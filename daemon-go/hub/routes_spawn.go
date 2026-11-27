@@ -218,8 +218,6 @@ type SpawnRequest struct {
 	// FromPeer is the spawner's identity, used as the sender of the opening
 	// message once the new peer registers. Empty → the daemon's MCP identity.
 	FromPeer string `json:"from_peer,omitempty"`
-	// Workspace attaches a hosted agent to a shared sandbox. Hosted only.
-	Workspace *string `json:"workspace,omitempty"`
 }
 
 // SpawnResponse mirrors spawn.py SpawnResponse.
@@ -258,11 +256,8 @@ func (h *Hub) handleSpawn(w http.ResponseWriter, r *http.Request) {
 // It preserves the route's validation, configured-command policy, and
 // ownership recording without requiring JSON plumbing.
 func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, error) {
-	if req.Backend != nil && *req.Backend == proto.AgentHosted {
-		return h.spawnHosted(ctx, req)
-	}
-	if req.Workspace != nil {
-		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: "workspace applies only to backend hosted"}
+	if err := service.CheckMessage(req.Message); err != nil {
+		return SpawnResponse{}, err
 	}
 	if h.spawn == nil || h.spawn.svc == nil || h.spawn.reg == nil {
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusServiceUnavailable, Detail: "spawn not configured"}
@@ -313,7 +308,7 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 	if !supportedSpawnBackend(backend) {
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
 			"error": "unsupported_backend", "backend": string(backend),
-			"hint": "Supported runtimes are claude-code, codex, opencode, pi, and hosted.",
+			"hint": "Supported runtimes are claude-code, codex, opencode, and pi.",
 		}}
 	}
 
@@ -412,44 +407,6 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 	return resp, nil
 }
 
-// spawnHosted registers a managed agent and creates it on the hosted runtime.
-// Nothing runs locally, so the path is only the peer's label and is not
-// checked against the spawn allowlist. The opening message is delivered at
-// once: the peer is registered before the runtime is asked to create it.
-func (h *Hub) spawnHosted(ctx context.Context, req SpawnRequest) (SpawnResponse, error) {
-	if h.hosted == nil {
-		return SpawnResponse{}, &service.SpawnError{Status: http.StatusServiceUnavailable, Detail: "hosted runtime not configured (hosted.url, hosted.token)"}
-	}
-	if req.Circle == "" {
-		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: "circle is required"}
-	}
-	if strings.TrimSpace(req.Path) == "" {
-		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: "path is required; it names the hosted peer"}
-	}
-	if req.Profile != nil || req.Command != nil {
-		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: "profile and command do not apply to backend hosted"}
-	}
-	id, name, err := h.hosted.Spawn(ctx, service.HostedSpawnParams{Path: req.Path, Circle: req.Circle, Role: req.Role, Workspace: req.Workspace})
-	if err != nil {
-		return SpawnResponse{}, &service.SpawnError{Status: http.StatusBadGateway, Detail: err.Error()}
-	}
-	idStr := string(id)
-	resp := SpawnResponse{OK: true, DisplayName: string(name), PeerID: &idStr, RegistrationState: "registered", Warnings: []string{}}
-	if req.Message != nil && strings.TrimSpace(*req.Message) != "" {
-		resp.SeedState = "delivered"
-		if h.ask == nil || h.ask.delivery == nil {
-			resp.SeedState = "undeliverable"
-			resp.Warnings = append(resp.Warnings, "opening message not delivered: delivery service unavailable")
-		} else if _, err := h.ask.delivery.Notify(ctx, service.NotifyParams{
-			FromPeer: firstNonempty(req.FromPeer, mcpDefaultIdentity), ToPeer: idStr, Text: *req.Message, BypassCircle: true,
-		}); err != nil {
-			resp.SeedState = "undeliverable"
-			resp.Warnings = append(resp.Warnings, "opening message not delivered: "+err.Error())
-		}
-	}
-	return resp, nil
-}
-
 // turnStateRegistry is the optional seam for seeding pending_first_turn after a
 // CLI-fallback pre-registration; *peer.Registry satisfies it (UpdateTurnState).
 type turnStateRegistry interface {
@@ -470,6 +427,9 @@ func (h *Hub) resolveLegacyCommand(command string) (proto.AgentType, bool) {
 // writeSpawnError surfaces a *service.SpawnError as its carried HTTP status + detail; any
 // other error is a 500.
 func (h *Hub) writeSpawnError(w http.ResponseWriter, err error) {
+	if writeTextTooLong(w, err) {
+		return
+	}
 	if se, ok := service.AsSpawnError(err); ok {
 		writeJSONError(w, se.Status, se.Detail)
 		return
@@ -669,7 +629,7 @@ func (h *Hub) handleForkBackend(w http.ResponseWriter, r *http.Request) {
 	if !supportedSpawnBackend(req.NewBackend) {
 		writeJSONError(w, http.StatusUnprocessableEntity, map[string]any{
 			"error": "unsupported_backend", "backend": string(req.NewBackend),
-			"hint": "Supported runtimes are claude-code, codex, opencode, pi, and hosted.",
+			"hint": "Supported runtimes are claude-code, codex, opencode, and pi.",
 		})
 		return
 	}
