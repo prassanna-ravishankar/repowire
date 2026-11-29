@@ -408,3 +408,45 @@ func TestScheduleAddressesItsTargetByPeerIDThroughARename(t *testing.T) {
 		t.Fatalf("schedules listed for the renamed sender = %d (%v), want 2", len(mine.Schedules), err)
 	}
 }
+
+// A sender that is not live (offline since a restart) still lists the
+// schedules that record its peer_id, by its name: the durable mapping names it
+// (#660 review). A name two mappings answer to adds no id, so it lists only
+// the rows made under that name without one.
+func TestListSchedulesKnowsAnOfflineSenderByItsMapping(t *testing.T) {
+	ctx := context.Background()
+	path := "/work/gone"
+	reg, err := peer.NewRegistry(ctx, mappedStore{mappings: []*proto.SessionMapping{
+		{SessionID: "repow-dev-gone0001", DisplayName: "gone-claude-code", Circle: "dev", Backend: proto.AgentClaudeCode, Path: &path, Role: proto.RoleAgent},
+		{SessionID: "repow-dev-twin0001", DisplayName: "twin-claude-code", Circle: "dev", Backend: proto.AgentClaudeCode, Path: &path, Role: proto.RoleAgent},
+		{SessionID: "repow-dev-twin0002", DisplayName: "twin-claude-code", Circle: "dev", Backend: proto.AgentClaudeCode, Path: &path, Role: proto.RoleAgent},
+	}}, deadLive{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.NewStore(t.TempDir() + "/state.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	at := time.Date(2030, 1, 2, 15, 4, 5, 0, time.UTC)
+	for _, from := range []state.ScheduleEnd{
+		{Name: "gone-claude-code", PeerID: "repow-dev-gone0001"},
+		{Name: "twin-claude-code", PeerID: "repow-dev-twin0001"},
+		{Name: "twin-claude-code"},
+	} {
+		if _, err := store.CreateSchedule(ctx, from, state.ScheduleEnd{Name: "bob"}, "t", at, "notify", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := (&Hub{reg: reg}).WithSchedules(store, &fakeWaker{})
+	for name, want := range map[string]int{"gone-claude-code": 1, "repow-dev-gone0001": 1, "twin-claude-code": 1} {
+		got, err := h.listSchedules(ctx, &name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Schedules) != want {
+			t.Errorf("from %q listed %d, want %d", name, len(got.Schedules), want)
+		}
+	}
+}

@@ -159,13 +159,17 @@ func (h *Hub) listSchedules(ctx context.Context, fromPeer *string) (scheduleList
 	}
 	// A sender is matched by the name it asked with, and, when the registry
 	// knows it, by its peer_id and current name: its schedules stay its own
-	// after a rename, including rows stored by name only.
+	// after a rename, including rows stored by name only. A sender that is
+	// not live (offline since a restart) is known by its durable mapping,
+	// when that names one peer, as a schedule's create-time check knows it.
 	var from []string
 	if fromPeer != nil {
 		from = append(from, *fromPeer)
 		if h.reg != nil {
 			if p, err := h.reg.ResolvePeer(*fromPeer, nil); err == nil && p != nil {
 				from = append(from, string(p.PeerID), string(p.DisplayName))
+			} else if m, ambiguous := h.reg.MappingFor(*fromPeer, nil); m != nil && !ambiguous {
+				from = append(from, string(m.SessionID), string(m.DisplayName))
 			}
 		}
 	}
