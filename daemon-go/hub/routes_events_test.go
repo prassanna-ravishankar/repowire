@@ -181,3 +181,40 @@ func getEventsT(t *testing.T, url string) []map[string]any {
 	}
 	return events
 }
+
+// A chat turn or delta posted by name alone carries its peer's id, so an
+// id-bound reader such as a share link still sees it after a rename. A name
+// that resolves to no peer is not stamped.
+func TestNameOnlyChatEventsCarryThePeerID(t *testing.T) {
+	h, srv := newEventsRig(t)
+	path := "/work/repowire"
+	id, name, err := h.reg.AllocateAndRegister(context.Background(), peer.AllocateParams{
+		Circle: "default", Backend: proto.AgentClaudeCode, Path: &path, Role: proto.RoleAgent, Machine: "test-machine",
+	})
+	if err != nil {
+		t.Fatalf("AllocateAndRegister: %v", err)
+	}
+	for _, post := range []struct{ route, peer, turn string }{
+		{"/events/chat", string(name), "turn-named"},
+		{"/events/chat_delta", string(name), "turn-delta"},
+		{"/events/chat", "nobody", "turn-unknown"},
+	} {
+		resp := postJSON(t, srv.URL+post.route, map[string]any{"peer": post.peer, "role": "assistant", "text": "hi", "turn_id": post.turn})
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST %s = %d", post.route, resp.StatusCode)
+		}
+	}
+	stamped := map[string]any{}
+	for _, ev := range getEventsT(t, srv.URL+"/events") {
+		if turn, _ := ev["turn_id"].(string); turn != "" {
+			stamped[turn] = ev["peer_id"]
+		}
+	}
+	if stamped["turn-named"] != string(id) || stamped["turn-delta"] != string(id) {
+		t.Fatalf("name-only events not stamped with %s: %v", id, stamped)
+	}
+	if got, ok := stamped["turn-unknown"]; !ok || got != nil {
+		t.Fatalf("an unknown name was stamped or lost: %v", stamped)
+	}
+}

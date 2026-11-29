@@ -137,6 +137,7 @@ func (h *Hub) ingestChatTurn(w http.ResponseWriter, r *http.Request) {
 		if p, ok := h.reg.ResolveByIdentifier(req.Peer); ok {
 			resolved = p
 		}
+		stampPeerID(h, data, req.Peer)
 	}
 
 	if req.TurnID != nil && *req.TurnID != "" && req.Role == "assistant" {
@@ -164,6 +165,19 @@ func (h *Hub) ingestChatTurn(w http.ResponseWriter, r *http.Request) {
 
 	h.reg.AddEvent(r.Context(), "chat_turn", data)
 	writeJSON(w, http.StatusOK, okResponse{OK: true})
+}
+
+// stampPeerID gives a chat event posted by name alone its peer's id, so an
+// id-bound reader (a share link) still sees it after a rename. Only a name
+// that resolves to exactly one peer is stamped: a guess could hand one peer's
+// turn to another's reader.
+func stampPeerID(h *Hub, data map[string]any, name string) {
+	if name == "" {
+		return
+	}
+	if p, err := h.reg.ResolvePeer(name, nil); err == nil && p != nil {
+		data["peer_id"] = string(p.PeerID)
+	}
 }
 
 // chatTurnDeltaRequest mirrors the Python ChatTurnDeltaRequest. role is always
@@ -243,10 +257,14 @@ func (h *Hub) ingestChatTurnDelta(w http.ResponseWriter, r *http.Request) {
 		data["peer_id"] = *req.PeerID
 	}
 
-	if (req.PeerID == nil || *req.PeerID == "") && req.PaneID != nil && *req.PaneID != "" {
-		if p, ok := h.reg.GetPeerByPane(*req.PaneID); ok {
-			data["peer_id"] = string(p.PeerID)
-			data["peer"] = string(p.DisplayName)
+	if req.PeerID == nil || *req.PeerID == "" {
+		if req.PaneID != nil && *req.PaneID != "" {
+			if p, ok := h.reg.GetPeerByPane(*req.PaneID); ok {
+				data["peer_id"] = string(p.PeerID)
+				data["peer"] = string(p.DisplayName)
+			}
+		} else {
+			stampPeerID(h, data, req.Peer)
 		}
 	}
 

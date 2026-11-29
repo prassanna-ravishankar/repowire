@@ -196,6 +196,11 @@ func TestShareByPeerIDSurvivesARename(t *testing.T) {
 		{map[string]any{"type": "peer_renamed", "peer_id": "repow-1-aaaa", "old_name": "worker", "new_name": "worker-renamed"}, true},
 		{map[string]any{"type": "chat_turn", "peer_id": "repow-1-bbbb", "peer": "worker"}, false},
 		{map[string]any{"type": "inbox_item", "to_peer_id": "repow-1-aaaa"}, false},
+		// A runtime session id or a name that equals the shared id is not the
+		// shared peer: another peer's turn stays out of the share.
+		{map[string]any{"type": "chat_turn", "peer_id": "repow-1-bbbb", "session_id": "repow-1-aaaa"}, false},
+		{map[string]any{"type": "chat_turn", "session_id": "repow-1-aaaa"}, false},
+		{map[string]any{"type": "spawn_seed_waiting", "from_peer": "repow-1-aaaa"}, false},
 	} {
 		if got := share.shows(tc.event); got != tc.want {
 			t.Errorf("%v: shown=%v, want %v", tc.event, got, tc.want)
