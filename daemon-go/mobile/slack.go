@@ -298,6 +298,9 @@ func (b *Slack) onText(ctx context.Context, text, root string) error {
 		origin = map[string]any{"surface": "slack", "ref": root}
 	}
 	result, err := b.daemon.SendFrom(ctx, target, message, mode, nil, origin)
+	if detail, ok := TooLong(err); ok {
+		return b.send(ctx, ":x: Too long to send: "+escapeSlack(detail), nil)
+	}
 	if err != nil {
 		return b.send(ctx, ":x: "+escapeSlack(err.Error()), nil)
 	}

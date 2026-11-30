@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
@@ -207,6 +208,9 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 
 // replyToInboxItem is the reply operation every surface shares.
 func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req InboxReplyRequest) (map[string]any, error) {
+	if err := service.CheckMessage(req.Text); err != nil {
+		return nil, err
+	}
 	surface := surfaceOr(req.Surface)
 	result := map[string]any{"ok": true, "item_id": item.ID}
 

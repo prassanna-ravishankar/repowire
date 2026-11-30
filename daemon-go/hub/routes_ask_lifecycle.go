@@ -340,11 +340,7 @@ func writeJSONError(w http.ResponseWriter, status int, detail any) {
 
 // decodeJSON reads the request body into dst, 400 on malformed JSON.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON body: "+err.Error())
-		return false
-	}
-	return true
+	return readJSONBody(w, r, dst)
 }
 
 // askReady reports whether the ask-lifecycle deps are wired; 503 otherwise.
@@ -505,6 +501,9 @@ func (h *Hub) handleAsk(w http.ResponseWriter, r *http.Request) {
 
 // openAsk is the typed ask operation shared by HTTP and MCP callers.
 func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) {
+	if err := service.CheckMessage(req.Text, req.Question); err != nil {
+		return AskResponse{}, err
+	}
 	if err := h.askOperationReady(); err != nil {
 		return AskResponse{}, err
 	}
@@ -755,6 +754,9 @@ func (h *Hub) handleAck(w http.ResponseWriter, r *http.Request) {
 
 // ackDirect is the typed ack operation shared by HTTP and MCP callers.
 func (h *Hub) ackDirect(ctx context.Context, req AckRequest) (AckResponse, error) {
+	if err := service.CheckMessage(req.Message); err != nil {
+		return AckResponse{}, err
+	}
 	if err := h.askOperationReady(); err != nil {
 		return AckResponse{}, err
 	}
@@ -840,6 +842,9 @@ func (h *Hub) handleDecline(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) declineDirect(ctx context.Context, req DeclineRequest) error {
+	if err := service.CheckMessage(req.Reason); err != nil {
+		return err
+	}
 	if err := h.askOperationReady(); err != nil {
 		return err
 	}
@@ -1037,6 +1042,9 @@ func (h *Hub) handleAnswer(w http.ResponseWriter, r *http.Request) {
 
 // answerDirect is the typed structured-answer operation shared by HTTP and MCP callers.
 func (h *Hub) answerDirect(ctx context.Context, req AnswerRequest) (AnswerResponse, error) {
+	if err := service.CheckMessage(req.Text, req.Message); err != nil {
+		return AnswerResponse{}, err
+	}
 	if err := h.askOperationReady(); err != nil {
 		return AnswerResponse{}, err
 	}
@@ -1370,6 +1378,9 @@ func (h *Hub) notAddressableRouteErr(err error) error {
 }
 
 func (h *Hub) openAskMany(ctx context.Context, req AskManyRequest) (AskManyResponse, error) {
+	if err := service.CheckMessage(req.Text); err != nil {
+		return AskManyResponse{}, err
+	}
 	if err := h.askOperationReady(); err != nil {
 		return AskManyResponse{}, err
 	}

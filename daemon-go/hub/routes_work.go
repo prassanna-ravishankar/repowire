@@ -210,6 +210,11 @@ func (h *Hub) jobCreate(ctx context.Context, req workCreateRequest) (map[string]
 	if code != 0 {
 		return nil, routeErr(code, detail)
 	}
+	// The prompt as the executor will get it: inline, read from prompt_file,
+	// or the title. Checked before any row or executor (rfcs/text-limits.md).
+	if err := service.CheckMessage(req.Title, mapAtAny(mapAtAny(merged, "execution"), "prompt")["body"]); err != nil {
+		return nil, err
+	}
 
 	if req.Cron != nil {
 		norm, err := service.ValidateCron(*req.Cron)
