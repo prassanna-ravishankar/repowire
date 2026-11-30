@@ -139,4 +139,15 @@ func TestValidateForPeerSurvivesARoleChange(t *testing.T) {
 	if got := ownership.validateDirect(peer); got.OK || got.Error != "ownership_identity_mismatch" {
 		t.Fatalf("an unbound record with another role = %#v, want ownership_identity_mismatch", got)
 	}
+
+	// A rehydrated peer with no pane id is found through its bound record too.
+	ownership.Record(OwnershipRecord{
+		PaneID: "%14", Path: path, Backend: "claude-code", Circle: "1", Role: "agent",
+		TmuxSession: "1:orchestrator", Machine: "host", PeerID: &pid,
+	})
+	rehydrated := *peer
+	rehydrated.PaneID = nil
+	if got := ownership.ValidateForPeer(&rehydrated); !got.OK || got.Record == nil || got.Record.PaneID != "%14" {
+		t.Fatalf("a rehydrated peer after claim-role = %#v, want its bound pane", got)
+	}
 }

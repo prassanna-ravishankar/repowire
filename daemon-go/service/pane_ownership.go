@@ -368,7 +368,7 @@ func (o *fileOwnership) validateDirect(p *proto.Peer) OwnershipValidation {
 	}
 	if !o.recordMatchesIdentity(rec, p) {
 		return OwnershipValidation{Record: &rec, Error: "ownership_identity_mismatch",
-			Hint: "Ownership proof no longer matches the peer backend/path/circle/role."}
+			Hint: "Ownership proof no longer matches the peer backend/path/circle (or role, for a record not bound to this peer)."}
 	}
 	ev := o.probe(paneID)
 	if ev == nil || recordPredatesServer(rec, ev) {
