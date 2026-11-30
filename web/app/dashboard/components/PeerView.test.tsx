@@ -1674,11 +1674,13 @@ describe("PeerView asks to the human: closed and answered (#706 review)", () => 
     const { rerender } = render(<PeerView {...props} events={[]} focusAsk={jump} />);
     await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
     scrollSpy.mockClear();
-    rerender(<PeerView {...props} events={[chatTurn("e9", "later", "2025-01-01T00:00:09Z")]} focusAsk={jump} />);
+    const later = [chatTurn("e9", "later", "2025-01-01T00:00:09Z")];
+    rerender(<PeerView {...props} events={later} focusAsk={jump} />);
     await new Promise((r) => setTimeout(r, 10));
     expect(scrollSpy).not.toHaveBeenCalledWith({ block: "center" });
 
-    rerender(<PeerView {...props} events={[chatTurn("e9", "later", "2025-01-01T00:00:09Z")]} focusAsk={{ correlationId: "ask-1", seq: 2 }} />);
+    // A repeat jump to the same ask, with nothing else changed, scrolls again.
+    rerender(<PeerView {...props} events={later} focusAsk={{ correlationId: "ask-1", seq: 2 }} />);
     await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
   });
 });

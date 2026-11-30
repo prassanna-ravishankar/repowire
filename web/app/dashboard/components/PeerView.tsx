@@ -238,9 +238,11 @@ export function PeerView({
   const timelineItemRefs = useRef(new Map<string, HTMLDivElement>());
   const lastMetadataSessionRef = useRef<string | null>(metadataSession);
   const protectedNow = useIsPeerProtected(peer.peer_id);
-  // The jump target already scrolled to: scrolled once, as soon as it is in
-  // the thread, so later events do not pull the view back to it.
-  const scrolledTargetRef = useRef<string | null>(null);
+  // Each jump (search result or banner ask) bumps jumpNonce; the highlight
+  // effect scrolls once per jump, as soon as the target is in the thread, so
+  // later events do not pull the view back and a repeat jump scrolls again.
+  const [jumpNonce, setJumpNonce] = useState(0);
+  const scrolledJumpRef = useRef(0);
   useEffect(() => {
     activeSessionRef.current = activeSessionState;
   }, [activeSessionState]);
@@ -321,6 +323,7 @@ export function PeerView({
       tool_calls: result.item.tool_calls,
     });
     setHighlightTarget(targetKey);
+    setJumpNonce((n) => n + 1);
     if (activeSessionRef.current.sessionId !== result.item.session_id) {
       setActiveSessionState({ peerId: peer.peer_id, sessionId: result.item.session_id });
     }
@@ -485,23 +488,19 @@ export function PeerView({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- runs once per jump, after the reset
     setActiveTab("chat");
     setHighlightTarget(askTargetKey(focusAsk.correlationId));
-    scrolledTargetRef.current = null; // a repeat jump to the same ask scrolls again
+    setJumpNonce((n) => n + 1);
   }, [focusAsk]);
 
   useEffect(() => {
-    if (!highlightTarget) {
-      scrolledTargetRef.current = null;
-      return;
-    }
-    if (scrolledTargetRef.current === highlightTarget) return;
+    if (!highlightTarget || scrolledJumpRef.current === jumpNonce) return;
     const timeout = window.setTimeout(() => {
       const el = timelineItemRefs.current.get(highlightTarget);
       if (!el) return;
       el.scrollIntoView({ block: "center" });
-      scrolledTargetRef.current = highlightTarget;
+      scrolledJumpRef.current = jumpNonce;
     }, 0);
     return () => window.clearTimeout(timeout);
-  }, [highlightTarget, thread]);
+  }, [highlightTarget, jumpNonce, thread]);
 
   // Reset to chat when switching peers so the tab choice doesn't leak across selections.
   useEffect(() => {
