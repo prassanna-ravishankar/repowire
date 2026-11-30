@@ -3,6 +3,8 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 
@@ -92,8 +94,7 @@ type chatTurnRequest struct {
 // recorded via reg.AddEvent("chat_turn", data).
 func (h *Hub) ingestChatTurn(w http.ResponseWriter, r *http.Request) {
 	var req chatTurnRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusUnprocessableEntity, "malformed chat turn: "+err.Error())
+	if !decodeChatBody(w, r, &req, "chat turn") {
 		return
 	}
 	if req.Role != "user" && req.Role != "assistant" {
@@ -205,8 +206,7 @@ type chatTurnDeltaRequest struct {
 // reg.AddEvent("chat_turn_delta", data).
 func (h *Hub) ingestChatTurnDelta(w http.ResponseWriter, r *http.Request) {
 	var req chatTurnDeltaRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusUnprocessableEntity, "malformed chat delta: "+err.Error())
+	if !decodeChatBody(w, r, &req, "chat delta") {
 		return
 	}
 	if req.Role == "" {
@@ -330,4 +330,25 @@ func isTurnFinalized(turnID string, sessionID *string) bool {
 	defer finalizedMu.Unlock()
 	_, seen := finalizedKeys[key]
 	return seen
+}
+
+// maxChatBody bounds what a chat post may take in memory. Senders cut their
+// posts to proto.ChatPostLimit (1 MiB); this is the daemon's own ceiling, so
+// it never refuses an ordinary turn for its length (rfcs/text-limits.md rule 2).
+const maxChatBody = 16 << 20
+
+// decodeChatBody reads a chat post of at most maxChatBody: 413 above it, 422
+// for anything malformed.
+func decodeChatBody(w http.ResponseWriter, r *http.Request, dst any, what string) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxChatBody)
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("%s is larger than %d bytes", what, maxChatBody))
+			return false
+		}
+		writeJSONError(w, http.StatusUnprocessableEntity, "malformed "+what+": "+err.Error())
+		return false
+	}
+	return true
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/peer"
@@ -216,5 +217,23 @@ func TestNameOnlyChatEventsCarryThePeerID(t *testing.T) {
 	}
 	if got, ok := stamped["turn-unknown"]; !ok || got != nil {
 		t.Fatalf("an unknown name was stamped or lost: %v", stamped)
+	}
+}
+
+// TestChatBodiesUpTo16MiBAreRead: the daemon never refuses an ordinary turn
+// for its length (an old sender can post 2 MiB), and bounds memory at 16 MiB.
+func TestChatBodiesUpTo16MiBAreRead(t *testing.T) {
+	_, srv := newEventsRig(t)
+	for _, path := range []string{"/events/chat", "/events/chat_delta"} {
+		resp := postJSON(t, srv.URL+path, map[string]any{"peer": "nobody", "role": "assistant", "text": strings.Repeat("a", 2<<20), "turn_id": "turn-big"})
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s with 2 MiB: status %d", path, resp.StatusCode)
+		}
+		resp = postJSON(t, srv.URL+path, map[string]any{"peer": "nobody", "role": "assistant", "text": strings.Repeat("a", 17<<20), "turn_id": "turn-huge"})
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestEntityTooLarge {
+			t.Fatalf("%s with 17 MiB: status %d, want 413", path, resp.StatusCode)
+		}
 	}
 }
