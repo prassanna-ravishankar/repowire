@@ -60,6 +60,8 @@ nonisolated enum Theme {
     enum Size {
         static let statusDot: CGFloat = 8
         static let avatar: CGFloat = 36
+        /// Leading status symbol column in list rows.
+        static let statusIcon: CGFloat = 24
         static let tapTarget: CGFloat = 44
         /// Thinking orb presets: inline with text, and header scale. Separate
         /// tunings, never one scaled into the other.

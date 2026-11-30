@@ -1,28 +1,38 @@
 import RepowireKit
 import SwiftUI
 
-/// Durable work: what is running now, then what finished recently.
+/// Durable work: what is running now, then what finished recently. A busy
+/// daemon holds thousands of jobs; the recent list shows a page at a time.
 struct JobsView: View {
     @Environment(AppModel.self) private var model
+    @State private var shown = JobsView.page
+    @State private var selected: Job?
 
-    private var active: [Job] { model.jobs.filter(\.isActive) }
-    private var finished: [Job] { model.jobs.filter { !$0.isActive } }
+    private static let page = 30
+
+    private var active: [Job] { model.jobs.filter(\.isActive).sorted(by: Self.newestFirst) }
+    private var finished: [Job] { model.jobs.filter { !$0.isActive }.sorted(by: Self.newestFirst) }
 
     var body: some View {
         NavigationStack {
             List {
                 if !active.isEmpty {
                     Section {
-                        ForEach(active) { JobRow(job: $0) }
+                        ForEach(active) { job in row(job) }
                     } header: {
-                        Eyebrow(text: "Active")
+                        SectionTitle(text: "Running", count: active.count)
                     }
                 }
                 if !finished.isEmpty {
                     Section {
-                        ForEach(finished) { JobRow(job: $0) }
+                        ForEach(finished.prefix(shown)) { job in row(job) }
+                        if finished.count > shown {
+                            Button("Show \(min(Self.page, finished.count - shown)) more") { shown += Self.page }
+                                .listRowBackground(Theme.Palette.surface)
+                                .accessibilityIdentifier("jobs.more")
+                        }
                     } header: {
-                        Eyebrow(text: "Recent")
+                        SectionTitle(text: "Recent", count: nil)
                     }
                 }
             }
@@ -39,6 +49,42 @@ struct JobsView: View {
             }
             .refreshable { await model.reloadJobs() }
             .navigationTitle("Jobs")
+            .sheet(item: $selected) { JobDetail(job: $0) }
+        }
+    }
+
+    private func row(_ job: Job) -> some View {
+        Button {
+            selected = job
+        } label: {
+            JobRow(job: job)
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(Theme.Palette.surface)
+    }
+
+    private static func newestFirst(_ lhs: Job, _ rhs: Job) -> Bool {
+        (lhs.updatedAt ?? "") > (rhs.updatedAt ?? "")
+    }
+}
+
+/// A job's state in words and a symbol, never a raw id.
+struct JobState {
+    let label: String
+    let symbol: String
+    let tint: Color
+
+    init(_ raw: String?) {
+        switch raw {
+        case "running": (label, symbol, tint) = ("Running", "play.circle.fill", Theme.Palette.accent)
+        case "queued", "pending", "scheduled": (label, symbol, tint) = ("Waiting to start", "clock", Theme.Palette.muted)
+        case "paused": (label, symbol, tint) = ("Paused", "pause.circle", Theme.Palette.warning)
+        case "completed": (label, symbol, tint) = ("Done", "checkmark.circle.fill", Theme.Palette.success)
+        case "failed": (label, symbol, tint) = ("Failed", "xmark.octagon.fill", Theme.Palette.danger)
+        case "cancelled": (label, symbol, tint) = ("Cancelled", "slash.circle", Theme.Palette.muted)
+        case "expired": (label, symbol, tint) = ("Expired", "hourglass", Theme.Palette.muted)
+        case "unavailable": (label, symbol, tint) = ("Runner unavailable", "exclamationmark.triangle", Theme.Palette.warning)
+        default: (label, symbol, tint) = ((raw ?? "Unknown").capitalized, "circle.dashed", Theme.Palette.muted)
         }
     }
 }
@@ -48,40 +94,82 @@ struct JobRow: View {
     let job: Job
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            HeaderRow {
+        let state = JobState(job.state)
+        HStack(alignment: .top, spacing: Theme.Space.m) {
+            Image(systemName: state.symbol)
+                .font(.body)
+                .foregroundStyle(state.tint)
+                .frame(width: Theme.Size.statusIcon)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 Text(job.title ?? job.id)
                     .font(.body.weight(.medium))
                     .foregroundStyle(Theme.Palette.foreground)
-            } trailing: {
-                Badge(text: job.state ?? "unknown", tint: tint)
-            }
-            if let detail = job.phase ?? job.resultSummary {
-                Text(detail)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.Palette.muted)
                     .lineLimit(2)
-            }
-            HStack(spacing: Theme.Space.s) {
-                if let owner = job.assignedPeerId.flatMap({ id in model.peers.first { $0.peerId == id } }) {
-                    Text("@\(owner.label)")
-                        .font(Theme.Typeface.mono(.caption))
-                        .foregroundStyle(Theme.Palette.subtle)
+                if let detail = job.phase ?? job.resultSummary {
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.Palette.muted)
+                        .lineLimit(2)
                 }
-                Timestamp(date: job.updatedAt.flatMap { MeshEvent(id: "", type: "", timestamp: $0).date })
+                HStack(spacing: Theme.Space.s) {
+                    Text(state.label)
+                    if let owner = job.assignedPeerId.flatMap(model.peer(id:)) { Text(owner.label) }
+                    Timestamp(date: job.updated)
+                }
+                .font(.caption)
+                .foregroundStyle(Theme.Palette.subtle)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, Theme.Space.xxs)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Shows details")
+    }
+}
+
+/// Everything the summary view carries about one job.
+private struct JobDetail: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let job: Job
+
+    var body: some View {
+        let state = JobState(job.state)
+        NavigationStack {
+            List {
+                Section {
+                    Label(state.label, systemImage: state.symbol)
+                        .foregroundStyle(state.tint)
+                    if let phase = job.phase { Text(phase) }
+                    if let summary = job.resultSummary { Text(summary).textSelection(.enabled) }
+                }
+                Section {
+                    if let owner = job.assignedPeerId.flatMap(model.peer(id:)) {
+                        LabeledContent("Agent", value: owner.label)
+                    }
+                    if let kind = job.kind { LabeledContent("Kind", value: kind.capitalized) }
+                    if let updated = job.updated {
+                        LabeledContent("Updated") { Text(updated, format: .dateTime.day().month().hour().minute()) }
+                    }
+                    LabeledContent("ID") {
+                        Text(job.id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .pageBackground()
+            .navigationTitle(job.title ?? "Job")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
-        .padding(.vertical, Theme.Space.xs)
-        .listRowBackground(Theme.Palette.surface)
-        .accessibilityElement(children: .combine)
+        .presentationDetents([.medium, .large])
     }
+}
 
-    private var tint: Color {
-        switch job.state {
-        case "running": Theme.Palette.accent
-        case "completed": Theme.Palette.success
-        case "failed", "cancelled": Theme.Palette.danger
-        default: Theme.Palette.muted
-        }
-    }
+extension Job {
+    var updated: Date? { updatedAt.flatMap { MeshEvent(id: "", type: "", timestamp: $0).date } }
 }

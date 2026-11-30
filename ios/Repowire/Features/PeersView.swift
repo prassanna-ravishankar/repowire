@@ -94,10 +94,17 @@ struct CircleHeader: View {
     var body: some View {
         Button(action: toggle) {
             HStack(spacing: Theme.Space.s) {
-                Eyebrow(text: "\(name) · \(peers.count)")
+                Text(name)
+                    .font(.headline)
+                    .foregroundStyle(Theme.Palette.foreground)
+                Text("\(peers.count)")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.Palette.subtle)
                 if collapsed && working > 0 {
                     ThinkingOrb()
-                    Eyebrow(text: "\(working) working", color: Theme.Palette.warning)
+                    Text("\(working) working")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.Palette.warning)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.down")
@@ -107,6 +114,7 @@ struct CircleHeader: View {
             }
             .frame(minHeight: Theme.Size.tapTarget)
             .contentShape(Rectangle())
+            .textCase(nil)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(name), \(peers.count) peers")
