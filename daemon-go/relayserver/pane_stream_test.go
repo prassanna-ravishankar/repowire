@@ -68,6 +68,17 @@ func TestPaneStreamTunnelsToTheOwner(t *testing.T) {
 		t.Fatalf("refusal = %d %s %q", resp.StatusCode, resp.Header.Get("Content-Type"), body)
 	}
 
+	for _, dots := range []string{"%2E", "%2E%2E"} {
+		resp, err := http.DefaultClient.Do(cookieRequest(t, http.MethodGet, server.URL+"/peers/"+dots+"/pane/stream", key, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("peer %s = %d, want 404 before reaching the daemon", dots, resp.StatusCode)
+		}
+	}
+
 	resp, err = http.Get(server.URL + "/peers/w/pane/stream")
 	if err != nil {
 		t.Fatal(err)

@@ -782,12 +782,19 @@ func (s *Server) paneStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	// One path segment, literally: PathEscape keeps "." and "..", which the
+	// daemon's router would resolve against the path.
+	peer := r.PathValue("peer")
+	if peer == "" || peer == "." || peer == ".." {
+		writeError(w, http.StatusNotFound, "Peer not found")
+		return
+	}
 	conn := s.anyDaemon(key.UserID)
 	if conn == nil {
 		writeError(w, http.StatusBadGateway, "No daemon connected")
 		return
 	}
-	s.streamTunnel(w, r, conn, nil, "/peers/"+url.PathEscape(r.PathValue("peer"))+"/pane/stream", r.URL.RawQuery)
+	s.streamTunnel(w, r, conn, nil, "/peers/"+url.PathEscape(peer)+"/pane/stream", r.URL.RawQuery)
 }
 
 func (s *Server) shareStream(w http.ResponseWriter, r *http.Request) {
