@@ -48,24 +48,33 @@ func TestLegacyMetadataNeverBlocksTheQueue(t *testing.T) {
 	}
 	defer store.Close()
 	now := time.Now().UTC()
-	for _, id := range []string{"d-empty", "d-bad", "d-ok"} {
+	legacy := map[string]string{"d-empty": "", "d-bad": "{not json", "d-null": "null", "d-array": "[]", "d-string": `"legacy"`}
+	for _, id := range []string{"d-empty", "d-bad", "d-null", "d-array", "d-string", "d-ok"} {
 		if _, err := store.EnqueueDelivery(ctx, QueuedDelivery{DeliveryID: id, PeerID: "p", Kind: DeliveryNotify, Text: id}, 3600, 10, now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := store.db.ExecContext(ctx, `UPDATE queued_deliveries SET metadata_json = '' WHERE delivery_id = 'd-empty'`); err != nil {
-		t.Fatal(err)
+	for id, value := range legacy {
+		if _, err := store.db.ExecContext(ctx, `UPDATE queued_deliveries SET metadata_json = ? WHERE delivery_id = ?`, value, id); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := store.db.ExecContext(ctx, `UPDATE queued_deliveries SET metadata_json = '{not json' WHERE delivery_id = 'd-bad'`); err != nil {
-		t.Fatal(err)
-	}
-	if listed, err := store.ListDeliveries(ctx, "p", 10, now); err != nil || len(listed) != 3 {
+	if listed, err := store.ListDeliveries(ctx, "p", 10, now); err != nil || len(listed) != 6 {
 		t.Fatalf("listed %d, %v", len(listed), err)
 	}
-	if parked, err := store.ParkDelivery(ctx, "d-bad", 1); err != nil || !parked {
-		t.Fatalf("park a malformed row: %v %v", parked, err)
+	// Each legacy shape parks exactly once and then leaves the list.
+	for id := range legacy {
+		if parked, err := store.ParkDelivery(ctx, id, 1); err != nil || !parked {
+			t.Fatalf("park %s: %v %v", id, parked, err)
+		}
+		if parked, err := store.ParkDelivery(ctx, id, 1); err != nil || parked {
+			t.Fatalf("park %s again: %v %v", id, parked, err)
+		}
 	}
-	if drained, err := store.DrainDeliveries(ctx, "p", 10, now); err != nil || len(drained) != 2 {
+	if listed, err := store.ListDeliveries(ctx, "p", 10, now); err != nil || len(listed) != 1 || listed[0].DeliveryID != "d-ok" {
+		t.Fatalf("listed after parking %v, %v", listed, err)
+	}
+	if drained, err := store.DrainDeliveries(ctx, "p", 10, now); err != nil || len(drained) != 1 {
 		t.Fatalf("drained %d, %v", len(drained), err)
 	}
 }

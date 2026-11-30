@@ -312,10 +312,14 @@ func parkTx(ctx context.Context, db interface {
 	return n > 0, err
 }
 
-// validMetadata is a row's metadata as JSON, with an empty or malformed
-// legacy value read as {} (as scanDelivery reads it), so one bad row never
-// fails the queries over its peer's queue.
-const validMetadata = `CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END`
+// validMetadata is a row's metadata as a JSON object. An empty, malformed or
+// non-object legacy value (null, an array, a string) reads as {}, as
+// scanDelivery reads it: one bad row never fails the queries over its peer's
+// queue, and json_set on it always takes (it leaves a non-object unchanged).
+// The nested CASE keeps json_type from seeing malformed JSON.
+const validMetadata = `CASE WHEN json_valid(metadata_json) THEN
+	CASE WHEN json_type(metadata_json) = 'object' THEN metadata_json ELSE '{}' END
+	ELSE '{}' END`
 
 // notParked selects rows ParkDelivery has not parked.
 const notParked = `COALESCE(json_extract(` + validMetadata + `, '$.parked'), 0) = 0`
