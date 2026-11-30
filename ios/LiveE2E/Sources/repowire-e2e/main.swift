@@ -217,7 +217,9 @@ await check("stream") {
     }
     reopened.cancel()
     guard live else { throw Failure("a reopened stream delivered nothing within 15s") }
-    let held = outcome == nil ? "held \(seconds)s without a cut" : "\(ending) after \(seconds)s (a timed cut in front of the relay; the app reopens quietly)"
+    let held =
+        outcome == nil
+        ? "held \(seconds)s without a cut" : "\(ending) after \(seconds)s (a timed cut in front of the relay; the app reopens quietly)"
     return "\(held); \(received) events on the first stream; a reopened stream delivers"
 }
 
