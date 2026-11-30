@@ -246,12 +246,53 @@ public struct Job: Codable, Hashable, Sendable, Identifiable {
     public var id: String { jobId ?? workId ?? UUID().uuidString }
     public var isActive: Bool {
         guard let state else { return false }
-        return !["completed", "failed", "cancelled", "expired"].contains(state)
+        return !["completed", "failed", "cancelled", "expired", "unavailable"].contains(state)
     }
 }
 
-public struct JobsPage: Codable, Sendable {
+/// One response from `GET /jobs`. A daemon that pages always sends
+/// `next_cursor` (null on the last page); an older one ignores `limit`, omits
+/// the key and returns the complete list. So the key's presence, not its value,
+/// says which (docs/reference/http-api.md#pages).
+public struct JobsPage: Decodable, Sendable {
     public var work: [Job]
+    public var nextCursor: String?
+    /// The daemon paged this response; false means `work` is the complete list.
+    public var paged: Bool
+
+    public init(work: [Job], nextCursor: String?, paged: Bool) {
+        self.work = work
+        self.nextCursor = nextCursor
+        self.paged = paged
+    }
+
+    enum CodingKeys: String, CodingKey { case work, nextCursor }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        work = (try? container.decode(Lossy<Job>.self, forKey: .work).elements) ?? []
+        paged = container.contains(.nextCursor)
+        nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
+    }
+}
+
+/// The daemon's job list views, the same groups the dashboard's tabs use.
+public enum JobGroup: String, Sendable, CaseIterable {
+    /// Failed or runner unavailable.
+    case attention
+    /// Not finished.
+    case active
+    /// Completed, cancelled or expired.
+    case closed
+
+    /// The same split, for a daemon that returns the complete list.
+    public func contains(_ job: Job) -> Bool {
+        switch self {
+        case .attention: ["failed", "unavailable"].contains(job.state ?? "")
+        case .active: job.isActive && !JobGroup.attention.contains(job)
+        case .closed: ["completed", "cancelled", "expired"].contains(job.state ?? "")
+        }
+    }
 }
 
 public struct AttachmentRef: Codable, Hashable, Sendable {

@@ -148,11 +148,15 @@ public struct RelayAPI: MeshService {
         _ = try await data(for: request("inbox/\(itemId)/reply", method: "POST", body: body))
     }
 
-    /// The summary view: the full one carries each job's provenance and runner,
-    /// tens of megabytes on a busy daemon, which no tunnel frame can carry.
-    public func jobs() async throws -> [Job] {
-        let query = [URLQueryItem(name: "view", value: "summary")]
-        return try Self.decoder.decode(JobsPage.self, from: await data(for: request("jobs", query: query))).work
+    /// The summary view, a page at a time: the full view carries each job's
+    /// provenance and runner, tens of megabytes on a busy daemon.
+    public func jobs(group: JobGroup, cursor: String?) async throws -> JobsPage {
+        var query = [
+            URLQueryItem(name: "view", value: "summary"), URLQueryItem(name: "limit", value: "100"),
+            URLQueryItem(name: "group", value: group.rawValue),
+        ]
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return try Self.decoder.decode(JobsPage.self, from: await data(for: request("jobs", query: query)))
     }
 
     public func registerDevice(token: String, environment: String, name: String) async throws {

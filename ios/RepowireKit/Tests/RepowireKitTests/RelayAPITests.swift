@@ -118,17 +118,30 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
             try await StubProtocol.api("e502.test") { _ in (502, json(#"{"detail":"No daemon connected"}"#)) }.peers()
         }
         await #expect(throws: MeshError.server(status: 500, message: "boom")) {
-            try await StubProtocol.api("e500.test") { _ in (500, json(#"{"detail":"boom"}"#)) }.jobs()
+            try await StubProtocol.api("e500.test") { _ in (500, json(#"{"detail":"boom"}"#)) }.jobs(group: .active, cursor: nil)
         }
     }
 
-    @Test func `lists jobs in the summary view`() async throws {
-        let api = StubProtocol.api("jobs.test") { _ in (200, json(#"{"work":[{"job_id":"j1","state":"running"}]}"#)) }
-        let jobs = try await api.jobs()
-        #expect(jobs.map(\.id) == ["j1"])
+    @Test func `asks for a page of a job group in the summary view`() async throws {
+        let api = StubProtocol.api("jobs.test") { _ in (200, json(#"{"work":[{"job_id":"j1","state":"running"}],"next_cursor":"c2"}"#)) }
+        let page = try await api.jobs(group: .active, cursor: nil)
+        #expect(page.work.map(\.id) == ["j1"])
+        #expect(page.paged)
+        #expect(page.nextCursor == "c2")
         let request = try #require(StubProtocol.requests("jobs.test").first)
         #expect(request.url?.path() == "/jobs")
-        #expect(request.url?.query() == "view=summary")
+        #expect(request.url?.query() == "view=summary&limit=100&group=active")
+    }
+
+    @Test func `a null cursor is the last page; a missing key is an older daemon`() async throws {
+        let last = try await StubProtocol.api("jobs-last.test") { _ in (200, json(#"{"work":[],"next_cursor":null}"#)) }
+            .jobs(group: .closed, cursor: "c2")
+        #expect(last.paged && last.nextCursor == nil)
+        #expect(StubProtocol.requests("jobs-last.test").first?.url?.query()?.hasSuffix("&cursor=c2") == true)
+        let complete = try await StubProtocol.api("jobs-old.test") { _ in (200, json(#"{"work":[{"job_id":"a","state":"failed"}]}"#)) }
+            .jobs(group: .active, cursor: nil)
+        #expect(!complete.paged)
+        #expect(JobGroup.attention.contains(complete.work[0]))
     }
 
     @Test func `registers push devices with the daemon`() async throws {

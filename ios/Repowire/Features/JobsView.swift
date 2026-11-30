@@ -6,12 +6,15 @@ import SwiftUI
 struct JobsView: View {
     @Environment(AppModel.self) private var model
     @State private var shown = JobsView.page
+    @State private var allAttention = false
+    @State private var loadingMore = false
     @State private var selected: Job?
 
     private static let page = 30
 
-    private var active: [Job] { model.jobs.filter(\.isActive).sorted(by: Self.newestFirst) }
-    private var finished: [Job] { model.jobs.filter { !$0.isActive }.sorted(by: Self.newestFirst) }
+    private var attention: [Job] { (model.jobGroups[.attention] ?? []).sorted(by: Self.newestFirst) }
+    private var active: [Job] { (model.jobGroups[.active] ?? []).sorted(by: Self.newestFirst) }
+    private var finished: [Job] { (model.jobGroups[.closed] ?? []).sorted(by: Self.newestFirst) }
 
     var body: some View {
         NavigationStack {
@@ -23,11 +26,28 @@ struct JobsView: View {
                         SectionTitle(text: "Running", count: active.count)
                     }
                 }
+                if !attention.isEmpty {
+                    // Old failures pile up; the newest three say whether something is wrong now.
+                    // Nothing from the past week means nothing is wrong now: one line, not a wall.
+                    let stale = (attention.first?.updated ?? .distantPast) < .now.addingTimeInterval(-7 * 86_400)
+                    Section {
+                        ForEach(attention.prefix(allAttention ? attention.count : stale ? 0 : 3)) { job in row(job) }
+                        if !allAttention && (stale || attention.count > 3) {
+                            Button(stale ? "\(attention.count) older failures, none this week" : "Show all \(attention.count)") {
+                                allAttention = true
+                            }
+                            .listRowBackground(Theme.Palette.surface)
+                        }
+                    } header: {
+                        SectionTitle(text: "Needs a look", count: attention.count)
+                    }
+                }
                 if !finished.isEmpty {
                     Section {
                         ForEach(finished.prefix(shown)) { job in row(job) }
-                        if finished.count > shown {
-                            Button("Show \(min(Self.page, finished.count - shown)) more") { shown += Self.page }
+                        if finished.count > shown || model.closedCursor != nil {
+                            Button(loadingMore ? "Loading" : "Show more") { showMore() }
+                                .disabled(loadingMore)
                                 .listRowBackground(Theme.Palette.surface)
                                 .accessibilityIdentifier("jobs.more")
                         }
@@ -50,6 +70,17 @@ struct JobsView: View {
             .refreshable { await model.reloadJobs() }
             .navigationTitle("Jobs")
             .sheet(item: $selected) { JobDetail(job: $0) }
+        }
+    }
+
+    /// Reveals what is loaded first, then asks the daemon for the next page.
+    private func showMore() {
+        shown += Self.page
+        guard finished.count < shown, model.closedCursor != nil else { return }
+        loadingMore = true
+        Task {
+            await model.loadMoreClosedJobs()
+            loadingMore = false
         }
     }
 

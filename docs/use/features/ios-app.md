@@ -9,7 +9,7 @@ The app has four tabs:
 - **Home** is your orchestrator's conversation, with what needs you above it and the agents at work below that. The orchestrator is the peer with `role: orchestrator`; if more than one runs, pick yours from the top-left button or Settings, and the app remembers it by `peer_id`. Settings opens from the gear.
 - **Inbox** lists open asks first (answer, approve, deny, or close a plain ask with **Got it**), then replies and notes from agents, with read state shared with Telegram and the dashboard. Its badge counts only what needs you.
 - **Agents** lists peers by circle, the orchestrator pinned on top. Each opens its conversation.
-- **Jobs** shows running and recent jobs.
+- **Jobs** shows running jobs, the newest failures (folded to one line when none is from the past week), and recent jobs a page at a time. Tap a job for its details. It uses the daemon's job groups and pages (`GET /jobs?view=summary&group=…`, see [HTTP API](../../reference/http-api.md#pages)); against a daemon that does not page yet it loads the summary list once and groups it the same way.
 
 In a conversation, messages from you (the app, Telegram, Slack or the dashboard) show as yours, messages from other agents show with their sender, and memory the daemon recalled for the agent folds into one line. Replies and notes the agent sent you appear in the thread, and an ask you sent shows **Waiting for a reply** until it is answered. Send as an ask (expects a reply) or a notification from the button left of the field; a draft is kept per agent. Long-press a message to copy it or see the original text. Tapping a notification opens its conversation, or the inbox for an open ask.
 

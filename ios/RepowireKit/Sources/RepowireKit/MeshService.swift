@@ -20,7 +20,9 @@ public protocol MeshService: Sendable {
     func markRead(itemId: String) async throws
     /// Replies to an item: acks or answers its open ask, or asks its sender back.
     func reply(itemId: String, text: String, optionId: String?) async throws
-    func jobs() async throws -> [Job]
+    /// One page of a job group, newest first; `cursor` is a page's `nextCursor`.
+    /// An older daemon answers with the complete list (`paged == false`).
+    func jobs(group: JobGroup, cursor: String?) async throws -> JobsPage
     func registerDevice(token: String, environment: String, name: String) async throws
     /// Echoes the nonce the relay sent this device in a background push, which
     /// proves the app holds the token it registered.

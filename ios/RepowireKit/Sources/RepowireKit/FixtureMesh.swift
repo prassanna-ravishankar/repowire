@@ -220,7 +220,10 @@ public actor FixtureMesh: MeshService {
         append(MeshEvent(id: nextID(), type: "inbox_updated", timestamp: FixtureMesh.iso(.now)))
     }
 
-    public func jobs() async throws -> [Job] { jobList }
+    /// Pages like a current daemon: the group's jobs, newest first, one page.
+    public func jobs(group: JobGroup, cursor: String?) async throws -> JobsPage {
+        JobsPage(work: jobList.filter(group.contains).sorted { ($0.updatedAt ?? "") > ($1.updatedAt ?? "") }, nextCursor: nil, paged: true)
+    }
 
     public func registerDevice(token: String, environment: String, name: String) async throws {
         registeredDevices.append(token)

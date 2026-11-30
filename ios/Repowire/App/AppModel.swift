@@ -56,7 +56,11 @@ final class AppModel {
     private(set) var connection: Connection = .connecting
     private(set) var peers: [Peer] = []
     private(set) var events: [MeshEvent] = []
-    private(set) var jobs: [Job] = []
+    /// Jobs by the daemon's own groups; Recent pages with `closedCursor`.
+    private(set) var jobGroups: [JobGroup: [Job]] = [:]
+    private(set) var closedCursor: String?
+    /// Bumps per job reload, so an older response never overwrites a newer one.
+    private var jobsGeneration = 0
     private(set) var inboxItems: [InboxItem] = []
     private(set) var answering: Set<String> = []
     private(set) var sentAsks: [SentAsk] = []
@@ -151,6 +155,8 @@ final class AppModel {
 
     var unreadCount: Int { messages.filter { !$0.read }.count }
 
+    var jobs: [Job] { JobGroup.allCases.flatMap { jobGroups[$0] ?? [] } }
+
     var listedPeers: [Peer] { peers.filter(\.isListed).sorted(by: Self.rosterOrder) }
 
     var workingPeers: [Peer] { listedPeers.filter { $0.isWorking && !$0.isOrchestrator } }
@@ -202,7 +208,8 @@ final class AppModel {
         service = nil
         peers = []
         events = []
-        jobs = []
+        jobGroups = [:]
+        closedCursor = nil
         inboxItems = []
         lastUpdated = nil
         phase = .onboarding
@@ -254,12 +261,12 @@ final class AppModel {
         guard let service else { return }
         async let peers = service.peers()
         async let events = service.events(since: nil)
-        async let jobs = service.jobs()
+        async let jobs: Void = loadJobs()
         async let inbox = service.inbox()
         var failure: Error?
         do { self.peers = try await peers } catch { failure = error }
         do { self.events = Array(try await events.suffix(Self.eventWindow)) } catch { failure = failure ?? error }
-        do { self.jobs = try await jobs } catch { failure = failure ?? error }
+        do { try await jobs } catch { failure = failure ?? error }
         // A daemon without a human peer answers 503 here; the rest still works.
         do { self.inboxItems = try await inbox } catch { log.error("inbox: \(error.localizedDescription, privacy: .public)") }
         if let failure {
@@ -306,7 +313,38 @@ final class AppModel {
     }
 
     func reloadJobs() async {
-        if let jobs = try? await service?.jobs() { self.jobs = jobs }
+        try? await loadJobs()
+    }
+
+    /// First pages of each group. An older daemon answers the first request with
+    /// the complete list, which is split locally the same way.
+    private func loadJobs() async throws {
+        guard let service else { return }
+        jobsGeneration += 1
+        let generation = jobsGeneration
+        let first = try await service.jobs(group: .active, cursor: nil)
+        guard first.paged else {
+            guard generation == jobsGeneration else { return }
+            jobGroups = Dictionary(uniqueKeysWithValues: JobGroup.allCases.map { ($0, first.work.filter($0.contains)) })
+            closedCursor = nil
+            return
+        }
+        async let attention = service.jobs(group: .attention, cursor: nil)
+        async let closed = service.jobs(group: .closed, cursor: nil)
+        let (needsLook, recent) = try await (attention, closed)
+        guard generation == jobsGeneration else { return }
+        jobGroups = [.active: first.work, .attention: needsLook.work, .closed: recent.work]
+        closedCursor = recent.nextCursor
+    }
+
+    /// The next page of recent jobs, merged by id.
+    func loadMoreClosedJobs() async {
+        guard let service, let cursor = closedCursor else { return }
+        let generation = jobsGeneration
+        guard let page = try? await service.jobs(group: .closed, cursor: cursor), generation == jobsGeneration else { return }
+        let known = Set((jobGroups[.closed] ?? []).map(\.id))
+        jobGroups[.closed, default: []] += page.work.filter { !known.contains($0.id) }
+        closedCursor = page.nextCursor
     }
 
     // MARK: Actions
