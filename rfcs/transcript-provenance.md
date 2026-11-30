@@ -178,6 +178,10 @@ object; absent means an older daemon.
   has `name: "human"`.
 - `role` and `surface` come from the snapshot (3).
 
+**`message_id` on a claim:** a `claimed` turn keeps the envelope's
+`message_id` when it names one. It is the envelope's claim, never deduped on.
+The same goes for its `message_kind` and `correlation_id`.
+
 **`body`:**
 
 - For `delivered` or `copy` with `delivered_as: push`, it is the record's text.
