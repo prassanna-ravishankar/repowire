@@ -193,15 +193,35 @@ func TestKeepaliveSendsNoPingWhileDraining(t *testing.T) {
 func TestSmallFrameKeepsALargeFramesDrainAllowance(t *testing.T) {
 	shrinkWriteGrace(t, 5*time.Second, 1<<20)
 	session, received := keepalivePeer(t, 0)
-	start := time.Now()
 	if err := session.writeFrame(context.Background(), bigFrame); err != nil {
 		t.Fatal(err)
 	}
+	afterLarge := session.drainUntil.Load()
 	if err := session.writeFrame(context.Background(), []byte(`"small"`)); err != nil {
 		t.Fatal(err)
 	}
 	<-received
-	if until := time.Unix(0, session.drainUntil.Load()); until.Before(start.Add(atRate(int64(len(bigFrame))))) {
-		t.Fatalf("drain allowance ends %s after the large frame started, want at least %s", until.Sub(start), atRate(int64(len(bigFrame))))
+	if got := session.drainUntil.Load(); got < afterLarge {
+		t.Fatalf("a small frame shortened the allowance by %s", time.Duration(afterLarge-got))
+	}
+	if left := time.Until(time.Unix(0, afterLarge)); left < atRate(maxBuffered)-time.Second {
+		t.Fatalf("allowance after the large frame = %s, want about %s", left, atRate(maxBuffered))
+	}
+}
+
+// TestDrainAllowanceIsBoundedAfterAWrite: bytes already delivered leave no
+// debt. After a write returns, at most maxBuffered can still be waiting, so a
+// long history of traffic cannot hold pings off a dead link for long.
+func TestDrainAllowanceIsBoundedAfterAWrite(t *testing.T) {
+	shrinkWriteGrace(t, 5*time.Second, 1<<10) // 1 KiB/s: 24 MiB would be ~7h
+	session, received := keepalivePeer(t, 0)
+	for range 3 {
+		if err := session.writeFrame(context.Background(), bigFrame); err != nil {
+			t.Fatal(err)
+		}
+		<-received
+	}
+	if left := time.Until(time.Unix(0, session.drainUntil.Load())); left > atRate(maxBuffered) {
+		t.Fatalf("drain allowance %s, want at most %s", left, atRate(maxBuffered))
 	}
 }

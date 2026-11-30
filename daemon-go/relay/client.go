@@ -101,13 +101,13 @@ type relaySession struct {
 	// may still sit in the socket buffer: a ping queues behind both, and a
 	// control frame blocked past the library's 5s write timeout closes the
 	// whole connection.
-	writingSince atomic.Int64  // unix nanos; 0 when no frame is being written
-	writingBytes atomic.Int64  // its size
-	writes       atomic.Uint64 // frames started, ever
-	// drainUntil is when everything written so far should have left at
+	writingSince atomic.Int64 // unix nanos; 0 when no frame is being written
+	writingBytes atomic.Int64 // its size
+	// drainUntil is when the bytes written so far should have left at
 	// minFrameRate (unix nanos). Each frame extends it from the later of now
 	// and the previous deadline, so a small frame never shortens a large
-	// one's allowance.
+	// one's allowance; and once Write returns, at most maxBuffered bytes can
+	// still be waiting, so it is capped there and old traffic leaves no debt.
 	drainUntil atomic.Int64
 }
 
@@ -133,11 +133,11 @@ func (s *relaySession) writeFrame(ctx context.Context, frame []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	start := time.Now()
-	s.writes.Add(1)
-	s.drainUntil.Store(max(s.drainUntil.Load(), start.UnixNano()) + int64(atRate(int64(len(frame)))))
+	until := max(s.drainUntil.Load(), start.UnixNano()) + int64(atRate(int64(len(frame))))
 	s.writingBytes.Store(int64(len(frame)))
 	s.writingSince.Store(start.UnixNano())
 	err := s.conn.Write(ctx, websocket.MessageText, frame)
+	s.drainUntil.Store(min(until, time.Now().UnixNano()+int64(atRate(maxBuffered))))
 	s.writingSince.Store(0)
 	if took := time.Since(start); took >= slowFrameWrite {
 		log.Printf("relay: a %d-byte frame took %s to write", len(frame), took.Round(time.Millisecond))
@@ -177,14 +177,18 @@ func writeGrace(size int64) time.Duration {
 // read loop, which reconnects. Bytes on their way out are progress, not
 // silence (#680): a ping would only queue behind them, and if its control
 // frame then blocks past the library's 5s write timeout the library closes
-// the connection itself. So no ping is sent while a frame is being written
-// within its grace or while the written bytes may still be draining at
-// minFrameRate; a failed ping that a write got in front of is not counted;
-// and a write past its grace closes the link. Pings resume once the drain
-// allowance passes, so a link that died mid-transfer is still closed. It
-// closes without a handshake: the close frame would queue behind the stalled
-// write, or wait on a peer that no longer answers. ping is the WS ping
-// (conn.Ping); tests pass their own.
+// the connection itself. So:
+//   - while a frame is being written, there is no ping; a write past its
+//     grace closes the link;
+//   - while the bytes written may still be draining (at most maxBuffered at
+//     minFrameRate after the last write), there is no ping;
+//   - otherwise the ping holds the session's writer, so no frame can get in
+//     front of it, and an unanswered ping closes the link. That delays new
+//     frames by one ping round trip, taken only on an idle writer.
+//
+// It closes without a handshake: the close frame would queue behind the
+// stalled write, or wait on a peer that no longer answers. ping is the WS
+// ping (conn.Ping); tests pass their own.
 func keepalive(ctx context.Context, session *relaySession, interval time.Duration, ping func(context.Context) error) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -202,17 +206,18 @@ func keepalive(ctx context.Context, session *relaySession, interval time.Duratio
 			}
 			continue
 		}
+		if !session.writeMu.TryLock() {
+			continue // a frame is about to be written: next beat
+		}
 		if session.draining() {
+			session.writeMu.Unlock()
 			continue
 		}
-		before := session.writes.Load()
 		pc, cancel := context.WithTimeout(ctx, interval)
 		err := ping(pc)
 		cancel()
+		session.writeMu.Unlock()
 		if err == nil || ctx.Err() != nil {
-			continue
-		}
-		if since, _ := session.writing(); !since.IsZero() || session.writes.Load() != before {
 			continue
 		}
 		log.Printf("relay: ping timeout (%v); closing the link", err)
@@ -593,9 +598,14 @@ const deadlineMargin = time.Second
 // A frame may take writeGraceBase plus its size at minFrameRate (bytes per
 // second, about 0.5 Mbit/s) before the keepalive calls the link stalled: a
 // full 16 MiB frame gets about 4.5 minutes. Variables so tests can shrink them.
+//
+// maxBuffered bounds the bytes that can still be waiting to leave after a
+// Write returns (socket send buffers top out at a few MiB), so the drain
+// allowance after the last write is at most about 2 minutes.
 var (
 	writeGraceBase = 30 * time.Second
 	minFrameRate   = float64(64 << 10)
+	maxBuffered    = int64(8 << 20)
 )
 
 // maxLongPolls is how many tunneled requests may hold a worker past the
