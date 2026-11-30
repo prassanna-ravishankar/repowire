@@ -57,6 +57,7 @@ struct SettingsView: View {
                                 notifications = await Notifications.status()
                             }
                         }
+                        .foregroundStyle(Theme.Palette.accent)
                         .accessibilityIdentifier("settings.notifications")
                     }
                 } header: {

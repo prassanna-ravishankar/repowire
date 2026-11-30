@@ -173,7 +173,12 @@ struct Timestamp: View {
 
 extension View {
     /// Warm-paper page background behind lists and scroll views.
+    /// The page colour behind a list, with the list's secondary text (system
+    /// section headers and footers) in `muted`, which passes contrast on it;
+    /// the system grey only nearly does on warm paper.
     func pageBackground() -> some View {
-        scrollContentBackground(.hidden).background(Theme.Palette.page)
+        scrollContentBackground(.hidden)
+            .background(Theme.Palette.page)
+            .foregroundStyle(Theme.Palette.foreground, Theme.Palette.muted)
     }
 }

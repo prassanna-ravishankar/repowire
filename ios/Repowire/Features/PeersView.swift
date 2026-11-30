@@ -92,7 +92,7 @@ struct CircleHeader: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.s) {
-            Text(name)
+            Text(name).foregroundStyle(Theme.Palette.muted)
             Spacer()
             if working > 0 { Text("\(working) working").foregroundStyle(Theme.Palette.muted) }
             Text("\(peers.count)").foregroundStyle(Theme.Palette.muted).monospacedDigit()

@@ -40,8 +40,6 @@ final class ScreenshotTour: XCTestCase {
             // Back puts the keyboard away. (Swiping the thread first minimizes the
             // tab bar, which then shows only the current tab.)
             app.navigationBars.buttons.element(boundBy: 0).tap()
-            app.tabBars.buttons["Jobs"].waitToAppear()
-
             app.tab("Jobs")
             app.staticTexts["Nightly dependency audit"].waitToAppear()
             capture(app, variant.name, "7-jobs")

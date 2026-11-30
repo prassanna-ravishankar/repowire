@@ -14,8 +14,12 @@ extension XCUIApplication {
         descendants(matching: .any)[identifier]
     }
 
+    /// Taps a tab. After scrolling, iOS 26 minimizes the tab bar to the current
+    /// tab only; scrolling back up brings the others back.
     func tab(_ name: String) {
-        tabBars.buttons[name].tap()
+        let button = tabBars.buttons[name]
+        if !button.waitForExistence(timeout: 1) { swipeDown() }
+        button.waitToAppear().tap()
     }
 
     /// A message bubble: VoiceOver reads it as "You: <text>", so match the text inside.
@@ -34,6 +38,13 @@ extension XCUIApplication {
         while !element.waitForExistence(timeout: 2) || !element.isHittable || !clear(), left > 0 {
             swipeUp()
             left -= 1
+        }
+        // A tap while the list still coasts only stops it: wait until it is still.
+        var last = element.frame
+        for _ in 0..<10 {
+            Thread.sleep(forTimeInterval: 0.3)
+            if element.frame == last { break }
+            last = element.frame
         }
         return element
     }
