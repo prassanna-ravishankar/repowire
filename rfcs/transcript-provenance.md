@@ -1,6 +1,6 @@
 # Transcript provenance: the daemon says who wrote each turn
 
-Status: draft, revision 4 (#667).
+Status: accepted, revision 4 (#667). Approved by the Codex design review and the iOS app peer.
 
 History:
 - **Revision 1** trusted Claude Code's inbox marker and matched records by text
@@ -61,7 +61,7 @@ only to the transport, and the transport passes it only to the runtime's inbox.
 So another producer can only copy it after it was delivered, and the earliest
 valid occurrence in that transcript is the delivery.
 
-### 2. A receipt needs explicit native acceptance
+### 2. A receipt records the transport's submission; the transcript proves arrival
 
 `message_deliveries` (schema 21) has one row per attempt:
 
@@ -73,7 +73,7 @@ valid occurrence in that transcript is the delivery.
 | `form` | `push` (the body) or `nudge` (the pull pointer) |
 | `rendered` | the exact envelope text handed to the runtime, as rendered for this attempt |
 | `sent_at` | when the frame was written |
-| `accepted_at` | set only on explicit acceptance |
+| `submitted_at` | set only when the transport confirms it handed the envelope to the runtime |
 
 Storing the rendered envelope pins every input to it:
 - the sender and recipient labels as they were then;
@@ -84,16 +84,22 @@ So a later rename or daemon upgrade cannot turn an old delivery into a mismatch.
 Its size is bounded by the message limit (64,000 bytes of text, #671), and it
 is kept for the same retention as the record.
 
-**What counts as acceptance:**
-- a WebSocket `delivery_ack` with status `accepted`, which is what the hook
-  sends after the runtime's inbox takes the message;
+**What counts as submission:**
+- a WebSocket `delivery_ack` with status `accepted`. Today the hook sends it once
+  its write to the runtime's inbox socket succeeds; it does not read a response
+  from the runtime.
 - for the codex bridge, success of `turn/start` or `turn/steer` carrying the
   envelope;
 - for ACP, an accepted prompt.
 
 **What does not count:**
-- an ack timeout (older hooks never ack) leaves the attempt unaccepted;
-- a write alone, including a replay, is not acceptance.
+- an ack timeout (older hooks never ack) leaves the attempt unsubmitted;
+- a write the daemon makes alone, including a replay, is not a submission.
+
+**A submission is not proof of arrival.** The proof that the envelope reached
+the runtime is the matching entry in its trusted transcript (step 3 in "Reading
+a turn"). A receipt without one, for example when the runtime dropped or
+rejected a message after the socket write, proves nothing and verifies no turn.
 
 **Changes this requires:**
 - Acks are handled by delivery id for every frame type. Today only the waiting
@@ -151,7 +157,7 @@ is read first. Each user turn goes through these steps in order.
    - Anything else around the envelope makes the turn `claimed`: nothing is
      silently discarded.
 3. **The receipt.**
-   - Look up the envelope's delivery id. It must exist and be accepted.
+   - Look up the envelope's delivery id. It must exist and have been submitted.
    - Its `runtime_session_id` must equal the entry's own session id. Claude
      entries carry `sessionId`, and Codex rollouts carry their session meta.
      History inherited by a fork, resume or import keeps its original session id,
@@ -212,7 +218,7 @@ restore the forgery this design removes.
 `message_kind` and `correlation_id` when present. They are claims, never deduped
 on.
 
-**`claim_reason`:** `no_delivery_id` (legacy), `unavailable`, `unaccepted`,
+**`claim_reason`:** `no_delivery_id` (legacy), `unavailable`, `unsubmitted`,
 `other_session`, `body_mismatch` or `unanchored`.
 
 `unavailable` means no receipt was found, either because the id was invented or
@@ -279,16 +285,21 @@ counterpart with the same session and turn id. With this design:
 - **Claimed**, with these reasons:
   - an edited body (`body_mismatch`), including a whitespace-only edit;
   - an envelope with no delivery id (`no_delivery_id`);
-  - an invented delivery id (`unknown_delivery`);
-  - an ack timeout (`unaccepted`);
+  - an invented delivery id (`unavailable`);
+  - an ack timeout (`unsubmitted`);
+  - a successful socket write that the runtime then rejected or dropped, leaving no transcript entry: no turn verifies, and the receipt alone shows nothing;
   - another session's delivery id (`other_session`);
   - extra text around the envelope (`unanchored`);
   - a database after retention has removed the receipt and the record
     (`unavailable`). The test uses the real post-sweep state, not a fixture.
 - **Forgery:** a native inbox message imitating the daemon is never `delivered`.
-- **Terminal:** an envelope typed in the terminal is `terminal` by its runtime
-  fields, whatever its content.
+- **Terminal:**
+  - an envelope typed in a Claude session's terminal is `terminal` by its runtime
+    fields, whatever its content;
+  - in Codex, fresh typed text is `terminal`, and a typed exact copy of an
+    envelope delivered earlier is `copy`.
 - **Replay and broadcast:** each gets a receipt once the hook acks it.
+- **Real-runtime fixtures:** fork, resume and import session ids, and how a delivery id first becomes visible, are checked against real Claude Code and Codex transcripts, not assumed.
 - **Earliest valid occurrence:** an earlier entry that quotes the token, is a
   compaction, or fails the body check does not turn the real delivery into a
   `copy`.
