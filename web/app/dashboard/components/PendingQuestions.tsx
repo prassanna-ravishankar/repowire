@@ -4,9 +4,10 @@ import { useMemo, useState } from "react";
 import { cn } from "../lib/utils";
 import type { AskQuestion, Event } from "../types";
 
-interface PendingQuestion {
+export interface PendingQuestion {
   correlation_id: string;
   from: string;
+  from_peer_id?: string;
   text: string;
   question: AskQuestion;
 }
@@ -25,6 +26,7 @@ function derivePending(events: Event[]): PendingQuestion[] {
       open.set(cid, {
         correlation_id: cid,
         from: event.from ?? "?",
+        from_peer_id: event.from_peer_id,
         text: event.text ?? "",
         question: event.question,
       });
@@ -38,9 +40,12 @@ function derivePending(events: Event[]): PendingQuestion[] {
 export function PendingQuestions({
   events,
   apiBase,
+  onJump,
 }: {
   events: Event[];
   apiBase: string;
+  /** Opens the asking peer's thread at this question. */
+  onJump?: (question: PendingQuestion) => void;
 }) {
   const pending = useMemo(() => derivePending(events), [events]);
   const [answering, setAnswering] = useState<Record<string, boolean>>({});
@@ -69,9 +74,20 @@ export function PendingQuestions({
       </div>
       {pending.map((q) => (
         <div key={q.correlation_id} className="mt-1.5 flex flex-wrap items-center gap-2">
-          <span className="font-mono text-[11px] text-on-tertiary-container">
-            <span className="font-semibold">@{q.from}</span> {q.text}
-          </span>
+          {onJump ? (
+            <button
+              type="button"
+              onClick={() => onJump(q)}
+              title={`Open @${q.from}'s thread at this question`}
+              className="text-left font-mono text-[11px] text-on-tertiary-container underline-offset-2 hover:underline"
+            >
+              <span className="font-semibold">@{q.from}</span> {q.text}
+            </button>
+          ) : (
+            <span className="font-mono text-[11px] text-on-tertiary-container">
+              <span className="font-semibold">@{q.from}</span> {q.text}
+            </span>
+          )}
           {q.question.kind === "choice" ? (
             <>
               {(q.question.options ?? []).map((opt) => (

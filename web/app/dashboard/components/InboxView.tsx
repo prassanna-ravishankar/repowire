@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, Inbox, RefreshCw, Send, XCircle } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
+import { isOpenAsk } from "../lib/peerAsks";
 import type { InboxState } from "../lib/useInbox";
 import type { InboxItem, InboxReply } from "../types";
 import { EmptyState } from "../../ui";
@@ -19,11 +20,6 @@ function kindTone(kind: InboxItem["kind"]): string {
   if (kind === "ask") return "border-warning/30 bg-warning-soft text-warning";
   if (kind === "answer") return "border-success/25 bg-success-soft text-success";
   return "border-border-faint bg-surface-container-low text-outline";
-}
-
-/** An ask the human has not answered yet: replying closes it. */
-function isOpenAsk(item: InboxItem): boolean {
-  return item.kind === "ask" && Boolean(item.correlation_id) && !item.replied;
 }
 
 function preview(text: string): string {

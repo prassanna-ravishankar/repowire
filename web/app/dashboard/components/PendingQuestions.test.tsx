@@ -91,4 +91,11 @@ describe("PendingQuestions tool-permission Deny", () => {
     render(<PendingQuestions events={[ev]} apiBase="http://x" />);
     expect(screen.queryByText(/Deny/)).toBeNull();
   });
+
+  it("jumps to the asking peer's thread when its question is clicked", () => {
+    const onJump = vi.fn();
+    render(<PendingQuestions events={[askEvent("ask-1", { from_peer_id: "peer-1" })]} apiBase="http://x" onJump={onJump} />);
+    fireEvent.click(screen.getByRole("button", { name: /@agent run rm -rf\?/ }));
+    expect(onJump).toHaveBeenCalledWith(expect.objectContaining({ correlation_id: "ask-1", from_peer_id: "peer-1" }));
+  });
 });

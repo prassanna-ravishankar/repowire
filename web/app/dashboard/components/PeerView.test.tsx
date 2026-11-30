@@ -5,7 +5,7 @@ import { __resetProtectionForTests, getFrozenThread, isProtected } from "../lib/
 import { __resetDraftsForTests, getDraftText, setDraftText } from "../lib/drafts";
 import { __resetHistoryForTests, getHistory, pushHistory } from "../lib/history";
 import { __resetTemplatesForTests, listTemplates, saveTemplate } from "../lib/templates";
-import type { Event, Peer } from "../types";
+import type { Event, InboxItem, Peer } from "../types";
 
 const PEER: Peer = {
   peer_id: "peer-1",
@@ -1548,5 +1548,91 @@ describe("transcript provenance", () => {
     expect(screen.getByText(/@impostor/).textContent).toContain("unverified");
     expect(screen.getByTestId("system-turn")).toHaveTextContent("compaction");
     expect(screen.queryByText("summary")).not.toBeInTheDocument();
+  });
+});
+
+describe("PeerView asks to the human (#706, app parity)", () => {
+  function inboxItem(id: string, opts: Partial<InboxItem>): InboxItem {
+    return {
+      id,
+      direction: "in",
+      kind: "ask",
+      from: PEER.name,
+      from_peer_id: PEER.peer_id,
+      text: `item ${id}`,
+      created_at: "2025-01-01T00:00:01Z",
+      read: false,
+      replied: false,
+      correlation_id: `ask-${id}`,
+      ...opts,
+    };
+  }
+
+  it("places an open ask in the thread at the time it was asked, with its quick answers", async () => {
+    const reply = vi.fn(async () => ({ action: "answered" }));
+    const events = [chatTurn("e1", "before", "2025-01-01T00:00:00Z"), chatTurn("e2", "after", "2025-01-01T00:00:02Z")];
+    const ask = inboxItem("1", {
+      text: "ship it?",
+      question: { kind: "choice", options: [{ id: "yes", title: "Yes" }, { id: "no", title: "No" }] },
+    });
+    render(<PeerView peer={PEER} events={events} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask]} onInboxReply={reply} />);
+
+    const order = ["before", "ship it?", "after"].map((text) => screen.getByText(text));
+    expect(order[0].compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(order[1].compareDocumentPosition(order[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("Needs your reply")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+    await waitFor(() => expect(reply).toHaveBeenCalledWith("1", { option_id: "yes" }));
+  });
+
+  it("closes a plain ask with Got it, and keeps an answered ask in place", async () => {
+    const reply = vi.fn(async () => ({ action: "acked" }));
+    const open = inboxItem("1", { text: "deployed, fyi" });
+    const answered = inboxItem("2", { text: "old question", replied: true, created_at: "2025-01-01T00:00:00Z" });
+    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[open, answered]} onInboxReply={reply} />);
+
+    expect(screen.getByText("Answered")).toBeInTheDocument();
+    expect(screen.getAllByRole("group", { name: "Quick answers" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Got it" }));
+    await waitFor(() => expect(reply).toHaveBeenCalledWith("1", { text: "Got it." }));
+  });
+
+  it("shows an ask once when its live event is also in the stream, and leaves other peers' items out", () => {
+    const ask = inboxItem("1", { text: "pick one" });
+    const live: Event = {
+      id: "ev-ask",
+      type: "ask",
+      timestamp: "2025-01-01T00:00:01Z",
+      from: PEER.name,
+      from_peer_id: PEER.peer_id,
+      to: "prass",
+      correlation_id: "ask-1",
+      text: "pick one",
+    };
+    const fromBob = inboxItem("3", { text: "bob's ask", from: OTHER.name, from_peer_id: OTHER.peer_id });
+    render(<PeerView peer={PEER} events={[live]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask, fromBob]} onInboxReply={vi.fn()} />);
+
+    expect(screen.getAllByText("pick one")).toHaveLength(1);
+    expect(screen.queryByText("bob's ask")).not.toBeInTheDocument();
+  });
+
+  it("scrolls to and rings the ask the banner jumped to", async () => {
+    const ask = inboxItem("1", { text: "the question" });
+    render(
+      <PeerView
+        peer={PEER}
+        events={[]}
+        apiBase=""
+        onClose={() => {}}
+        onSent={() => {}}
+        inboxItems={[ask]}
+        onInboxReply={vi.fn()}
+        focusAsk={{ correlationId: "ask-1", seq: 1 }}
+      />,
+    );
+    const target = screen.getByTestId("timeline-ask:ask-1");
+    expect(target.className).toContain("ring-2");
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
   });
 });
