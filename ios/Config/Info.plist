@@ -4,6 +4,10 @@
 <dict>
 	<!-- Merged with the generated Info.plist. Background pushes deliver the
 	     relay's device-possession challenge (docs/operate/relay.md). -->
+	<!-- Export compliance: the app uses only the system's HTTPS/WSS and the
+	     Keychain, no other encryption, so App Store Connect does not ask. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
