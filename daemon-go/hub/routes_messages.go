@@ -2,8 +2,8 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
-	"strconv"
 	"unicode/utf8"
 
 	"github.com/repowire/repowire/daemon-go/hooks"
@@ -65,6 +65,9 @@ type MessageListResponse struct {
 	PeerID   string        `json:"peer_id"`
 	Delivery string        `json:"delivery"`
 	Messages []MessageView `json:"messages"`
+	// NextCursor is on a paged list only: the cursor of the next page, or
+	// null on the last one.
+	NextCursor json.RawMessage `json:"next_cursor,omitempty"`
 }
 
 func (h *Hub) messageView(msg *state.PeerMessage, withBody bool) MessageView {
@@ -92,8 +95,8 @@ func (h *Hub) messagesReady() error {
 
 func (h *Hub) handleMessageList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	result, err := h.listMessages(r.Context(), q.Get("peer"), q.Get("unread") == "1" || q.Get("unread") == "true", limit)
+	page := messagePage{Limit: queryLimit(q, messagesPageDefault), Cursor: q.Get("cursor")}
+	result, err := h.listMessages(r.Context(), q.Get("peer"), q.Get("unread") == "1" || q.Get("unread") == "true", page)
 	if err != nil {
 		writeRouteError(w, err)
 		return
@@ -159,7 +162,18 @@ func (h *Hub) messageMode(ctx context.Context, p *proto.Peer) string {
 }
 
 // listMessages is the typed list operation shared by HTTP and MCP callers.
-func (h *Hub) listMessages(ctx context.Context, identifier string, unreadOnly bool, limit int) (MessageListResponse, error) {
+// messagesPageDefault is a message list's page when the request names none.
+const messagesPageDefault = 50
+
+// messagePage asks for one page of messages: with Limit or Cursor set the
+// list is paged (rfcs/bounded-lists.md) and answers with next_cursor; with
+// neither it is the newest 50, as before.
+type messagePage struct {
+	Limit  *int
+	Cursor string
+}
+
+func (h *Hub) listMessages(ctx context.Context, identifier string, unreadOnly bool, page messagePage) (MessageListResponse, error) {
 	if err := h.messagesReady(); err != nil {
 		return MessageListResponse{}, err
 	}
@@ -167,11 +181,31 @@ func (h *Hub) listMessages(ctx context.Context, identifier string, unreadOnly bo
 	if err != nil {
 		return MessageListResponse{}, err
 	}
-	msgs, err := h.messages.List(ctx, state.PeerMessageFilter{PeerID: string(p.PeerID), UnreadOnly: unreadOnly, Limit: limit})
+	paged := page.Limit != nil || page.Cursor != ""
+	filter := state.PeerMessageFilter{PeerID: string(p.PeerID), UnreadOnly: unreadOnly}
+	limit := pageLimit(page.Limit, messagesPageDefault, pageMax)
+	if paged {
+		filter.Limit = limit + 1
+		if page.Cursor != "" {
+			before, err := decodeCursor(page.Cursor)
+			if err != nil {
+				return MessageListResponse{}, err
+			}
+			filter.Before = &before
+		}
+	}
+	msgs, err := h.messages.List(ctx, filter)
 	if err != nil {
 		return MessageListResponse{}, routeErr(http.StatusInternalServerError, err.Error())
 	}
+	var next *string
+	if paged {
+		msgs, next = nextPage(msgs, limit, func(m state.PeerMessage) state.PageCursor { return state.PageCursor{At: m.CreatedAt, ID: m.ID} })
+	}
 	out := MessageListResponse{Peer: string(p.DisplayName), PeerID: string(p.PeerID), Delivery: h.messageMode(ctx, p), Messages: make([]MessageView, 0, len(msgs))}
+	if paged {
+		out.NextCursor, _ = json.Marshal(next)
+	}
 	for i := range msgs {
 		out.Messages = append(out.Messages, h.messageView(&msgs[i], false))
 	}

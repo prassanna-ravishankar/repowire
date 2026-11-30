@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { InboxItem, InboxReply } from "../types";
 
 /** The dashboard's name as an inbox surface. */
@@ -14,7 +14,15 @@ export interface InboxState {
   error: string | null;
   markRead: (id: string) => void;
   reply: (id: string, body: InboxReply) => Promise<{ action?: string; error?: string }>;
+  /** True while the daemon has older items than those loaded. */
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  loadOlder: () => Promise<void>;
 }
+
+/** Items per page, and the most a reload reads back (the daemon's page cap). */
+const INBOX_PAGE = 100;
+const INBOX_RELOAD_MAX = 500;
 
 /**
  * The human's inbox, newest first. It is read once and again whenever
@@ -22,13 +30,27 @@ export interface InboxState {
  * stream, so the list follows every surface without polling.
  */
 export function useInbox(apiBase: string, signal: number): InboxState {
-  const [items, setItems] = useState<InboxItem[]>([]);
+  // The loaded list and the cursor for the items older than it (null at the
+  // end, or from a daemon that does not page: it sends no next_cursor).
+  // gen is the load that produced the list: its cursor continues that list only.
+  const [list, setList] = useState<{ items: InboxItem[]; cursor: string | null; gen: number }>({ items: [], cursor: null, gen: 0 });
   const [loading, setLoading] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Every load starts a generation; a response writes only while its
+  // generation is current, so a reload overtakes a slower Load older.
+  const genRef = useRef(0);
+  // How many items are loaded. A reload reads that many again in one page,
+  // so every loaded item is fresh and the list has no gaps.
+  const depthRef = useRef(INBOX_PAGE);
+  const items = list.items;
 
   const load = useCallback(async () => {
+    const gen = ++genRef.current;
     try {
-      const res = await fetch(`${apiBase}/inbox?limit=100`);
+      const limit = Math.min(Math.max(depthRef.current, INBOX_PAGE), INBOX_RELOAD_MAX);
+      const res = await fetch(`${apiBase}/inbox?limit=${limit}`);
+      if (gen !== genRef.current) return;
       if (res.status === 503) {
         setError("unavailable");
         return;
@@ -37,15 +59,44 @@ export function useInbox(apiBase: string, signal: number): InboxState {
         setError(`Error ${res.status}`);
         return;
       }
-      const data = (await res.json()) as { items?: InboxItem[] };
-      setItems(data.items ?? []);
+      const data = (await res.json()) as { items?: InboxItem[]; next_cursor?: string | null };
+      if (gen !== genRef.current) return;
+      const fresh = data.items ?? [];
+      depthRef.current = fresh.length;
+      setList({ items: fresh, cursor: data.next_cursor ?? null, gen });
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load inbox");
+      if (gen === genRef.current) setError(err instanceof Error ? err.message : "Failed to load inbox");
     } finally {
-      setLoading(false);
+      if (gen === genRef.current) setLoading(false);
     }
   }, [apiBase]);
+
+  const loadOlder = useCallback(async () => {
+    const cursor = list.cursor;
+    // The generation of the list this cursor belongs to; a reload started
+    // since (even one still in flight) makes the cursor stale.
+    const gen = list.gen;
+    if (!cursor || gen !== genRef.current) return;
+    setLoadingOlder(true);
+    try {
+      const res = await fetch(`${apiBase}/inbox?limit=${INBOX_PAGE}&cursor=${encodeURIComponent(cursor)}`);
+      if (!res.ok) throw new Error(`Error ${res.status}`);
+      const data = (await res.json()) as { items?: InboxItem[]; next_cursor?: string | null };
+      if (gen !== genRef.current) return;
+      setList((prev) => {
+        if (prev.gen !== gen) return prev;
+        const ids = new Set(prev.items.map((item) => item.id));
+        const merged = [...prev.items, ...(data.items ?? []).filter((item) => !ids.has(item.id))];
+        depthRef.current = merged.length;
+        return { items: merged, cursor: data.next_cursor ?? null, gen };
+      });
+    } catch (err) {
+      if (gen === genRef.current) setError(err instanceof Error ? err.message : "Failed to load older items");
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [apiBase, list.cursor, list.gen]);
 
   useEffect(() => {
     void load();
@@ -53,7 +104,7 @@ export function useInbox(apiBase: string, signal: number): InboxState {
 
   const markRead = useCallback(
     (id: string) => {
-      setItems((current) => current.map((item) => (item.id === id ? { ...item, read: true } : item)));
+      setList((current) => ({ ...current, items: current.items.map((item) => (item.id === id ? { ...item, read: true } : item)) }));
       void fetch(`${apiBase}/inbox/${encodeURIComponent(id)}/read`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -85,5 +136,5 @@ export function useInbox(apiBase: string, signal: number): InboxState {
   );
 
   const unread = items.filter((item) => !item.read).length;
-  return { items, unread, loading, error, markRead, reply };
+  return { items, unread, loading, error, markRead, reply, hasOlder: list.cursor !== null, loadingOlder, loadOlder };
 }

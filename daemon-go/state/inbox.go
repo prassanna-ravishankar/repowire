@@ -73,6 +73,10 @@ type InboxPush struct {
 type InboxFilter struct {
 	UnreadOnly bool
 	Limit      int
+	// Before keeps only items older than this position in the list's own
+	// order (created_at, id). It pages the plain list only: with Surface,
+	// ThroughRef or MissedBy the order is a different one, so it is refused.
+	Before *PageCursor
 	// Surface keeps only items successfully pushed to that surface, newest
 	// rendered first: by the surface's numeric ref (Telegram message ids),
 	// which is its delivery order. Pushes run concurrently, so an item
@@ -195,6 +199,13 @@ func (s *Store) ListInbox(ctx context.Context, filter InboxFilter) ([]InboxItem,
 	}
 	where, order := `direction = 'in'`, `created_at DESC, id DESC`
 	var args []any
+	if filter.Before != nil {
+		if filter.Surface != "" || filter.ThroughRef > 0 || filter.MissedBy != "" {
+			return nil, fmt.Errorf("list inbox: a cursor pages the plain list only, not a surface's")
+		}
+		where += ` AND (created_at, id) < (?, ?)`
+		args = append(args, filter.Before.At, filter.Before.ID)
+	}
 	if filter.UnreadOnly {
 		where += ` AND read_at IS NULL`
 	}

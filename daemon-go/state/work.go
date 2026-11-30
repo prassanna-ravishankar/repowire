@@ -444,6 +444,14 @@ func (s *Store) ListWork(ctx context.Context, f WorkFilter) ([]*TrackedWork, err
 	return s.queryWork(ctx, `SELECT `+workColumns+` FROM tracked_work `+whereSQL(clauses)+` ORDER BY updated_at DESC`, params)
 }
 
+// PageCursor is a keyset position in a newest-first list: the sort
+// timestamp, compared as stored, and the row id that breaks ties. The next
+// page holds the rows strictly before it.
+type PageCursor struct {
+	At string
+	ID string
+}
+
 // WorkCursor is the position after which ListWorkPage continues: the last
 // row of the previous page. updated_at is compared as stored (every writer
 // uses nowISO's fixed format); work_id breaks ties.

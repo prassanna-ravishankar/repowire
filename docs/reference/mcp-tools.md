@@ -293,13 +293,13 @@ tag. Messages are kept for `retention.content_days` (7 by default). The human's 
 ### `list_messages`
 
 ```text
-list_messages(unread_only: bool = False, limit: int = 20) -> str
+list_messages(unread_only: bool = False, limit: int = 20, cursor: str | None = None) -> str
 ```
 
 List the messages you received, newest first, as JSON: each with its
 `message_id`, `kind` (`notify`, `ask`, `reply`), sender, `correlation_id`, a
 one-line `preview`, its size in `chars`, and `read_at`. Bodies are not included.
-The result also reports your `delivery` mode.
+The result also reports your `delivery` mode. The result carries `next_cursor`: pass it back as `cursor` for the older messages; it is `null` when there are none. `limit` is at most 500.
 
 ### `read_message`
 

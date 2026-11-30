@@ -114,8 +114,10 @@ export function JobsView({
   // page or older, writes only while its generation is current. So a tab
   // switch, a refresh or an action invalidates whatever is still in flight.
   const genRef = useRef(0);
-  // The group the loaded list belongs to, which Load older continues.
+  // The group and generation of the loaded list, which Load older continues:
+  // its cursor is stale once a newer first page starts, even before it lands.
   const listGroupRef = useRef<JobFilter>("all");
+  const listGenRef = useRef(0);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [paged, setPaged] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -161,6 +163,7 @@ export function JobsView({
       }
       if (gen !== genRef.current) return;
       listGroupRef.current = group;
+      listGenRef.current = gen;
       setJobs({ work: data.work || [], recurring: data.recurring || [] });
       setNextCursor(pagedRef.current ? data.next_cursor ?? null : null);
     } catch (err) {
@@ -181,8 +184,8 @@ export function JobsView({
   }, [filter, fetchJobs]);
 
   const loadOlder = useCallback(async () => {
-    if (!nextCursor) return;
-    const gen = genRef.current;
+    const gen = listGenRef.current;
+    if (!nextCursor || gen !== genRef.current) return;
     const group = listGroupRef.current;
     setLoadingMore(true);
     try {
