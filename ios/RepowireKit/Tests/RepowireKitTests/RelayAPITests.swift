@@ -122,6 +122,15 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         }
     }
 
+    @Test func `lists jobs in the summary view`() async throws {
+        let api = StubProtocol.api("jobs.test") { _ in (200, json(#"{"work":[{"job_id":"j1","state":"running"}]}"#)) }
+        let jobs = try await api.jobs()
+        #expect(jobs.map(\.id) == ["j1"])
+        let request = try #require(StubProtocol.requests("jobs.test").first)
+        #expect(request.url?.path() == "/jobs")
+        #expect(request.url?.query() == "view=summary")
+    }
+
     @Test func `registers push devices with the daemon`() async throws {
         let api = StubProtocol.api("push.test") { _ in (200, json(#"{"ok":true}"#)) }
         try await api.registerDevice(token: "abc", environment: "sandbox", name: "phone")
