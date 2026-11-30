@@ -19,7 +19,21 @@ Requirements: Xcode 26 or later with an iOS simulator runtime. The project uses 
 3. On the iPhone, turn on **Settings → Privacy & Security → Developer Mode**, then connect it to the Mac and trust the computer.
 4. Open `ios/Repowire.xcodeproj`, pick your iPhone as the run destination, and press Run. The first launch asks you to trust the developer under **Settings → General → VPN & Device Management**.
 
-Builds signed with a free Apple ID expire after 7 days; run again from Xcode to renew. For a build that lasts, use TestFlight (paid account).
+Builds signed with a free Apple ID expire after 7 days; run again from Xcode to renew. For a build that lasts, use [TestFlight](#testflight) (paid account).
+
+## TestFlight
+
+`ios/scripts/testflight.sh` archives a Release build, signs it for distribution, and uploads it for internal TestFlight testing only (`testFlightInternalTestingOnly`: it cannot reach external testers or the App Store). App Store Connect assigns the next build number on upload. Internal testers in a group with access to all builds get it once processing finishes, usually within minutes.
+
+One-time setup, all free with a paid Apple Developer account:
+
+1. An App Store Connect team API key (App Manager role), its `.p8` in `~/.appstoreconnect/private_keys/`.
+2. The explicit bundle id `io.repowire.app` with Push Notifications, and an app record for it (Apps → + → New App). The API can register the bundle id but not create the app record.
+3. An Apple Distribution certificate whose private key lives in a dedicated keychain with codesign pre-approved in its partition list (`security set-key-partition-list -S apple-tool:,apple:,codesign:`), so signing never waits on a keychain prompt. The script adds that keychain to the search list for its own run only.
+4. An `IOS_APP_STORE` provisioning profile for the bundle id and that certificate.
+5. `ios/Config/testflight.env` from `testflight.env.example`, and `DEVELOPMENT_TEAM` in `Local.xcconfig` without the free-Apple-ID lines.
+
+The app declares `ITSAppUsesNonExemptEncryption = NO` (it uses only the system's HTTPS/WSS and the Keychain), so builds skip the export compliance question.
 
 ## Run it
 
