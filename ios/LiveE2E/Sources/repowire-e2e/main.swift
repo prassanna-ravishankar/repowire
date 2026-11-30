@@ -137,7 +137,7 @@ await check("resync") {
     let before = try await api.events(since: nil)
     guard let last = before.last?.id else { throw Failure("no events to resume from") }
     let first = try await api.transcript(peerId: target, limit: 40, before: nil).turns
-    let stream = Task { for try await _ in api.eventStream() {} }
+    let stream = Task { for try await _ in api.eventStream(since: nil) {} }
     try await Task.sleep(for: .seconds(1))
     stream.cancel()
     let text = "[e2e] sent while the stream was down \(stamp)"
@@ -176,7 +176,7 @@ await check("stream") {
     var ending = "still open"
     let watcher = Task {
         do {
-            for try await _ in api.eventStream() { received += 1 }
+            for try await _ in api.eventStream(since: nil) { received += 1 }
             return "ended cleanly"
         } catch {
             return "ended with \(error.localizedDescription)"
@@ -200,7 +200,7 @@ await check("stream") {
     guard seconds >= 20 || outcome == nil else { throw Failure("the stream \(ending) after \(seconds)s") }
     // Reopen, as the app does after a cut: it must start delivering again.
     let reopened = Task { () -> Bool in
-        for try await _ in api.eventStream() { return true }
+        for try await _ in api.eventStream(since: nil) { return true }
         return false
     }
     try? await Task.sleep(for: .seconds(2))

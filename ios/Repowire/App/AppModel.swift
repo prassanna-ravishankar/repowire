@@ -348,7 +348,7 @@ final class AppModel {
                 dropped = false
                 connection = .live
                 opened = .now
-                for try await event in service.eventStream() {
+                for try await event in service.eventStream(since: events.last?.id) {
                     merge([event])
                 }
                 // The stream ended cleanly. Proxies in front of the relay close

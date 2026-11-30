@@ -134,7 +134,7 @@ public actor FixtureMesh: MeshService {
         return Array(log[(index + 1)...])
     }
 
-    public nonisolated func eventStream() -> AsyncThrowingStream<MeshEvent, Error> {
+    public nonisolated func eventStream(since: String?) -> AsyncThrowingStream<MeshEvent, Error> {
         AsyncThrowingStream { continuation in
             let id = UUID()
             Task { await self.subscribe(id, continuation) }

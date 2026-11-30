@@ -85,11 +85,11 @@ public struct RelayAPI: MeshService {
         return try Self.decoder.decode(Lossy<MeshEvent>.self, from: await data(for: request("events", query: query))).elements
     }
 
-    public func eventStream() -> AsyncThrowingStream<MeshEvent, Error> {
+    public func eventStream(since: String?) -> AsyncThrowingStream<MeshEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    var request = try request("events/stream")
+                    var request = try request("events/stream", query: since.map { [URLQueryItem(name: "since", value: $0)] } ?? [])
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     request.timeoutInterval = .infinity
                     let (bytes, response) = try await session.bytes(for: request)

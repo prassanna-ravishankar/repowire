@@ -8,8 +8,11 @@ public protocol MeshService: Sendable {
     func validate() async throws
     func peers() async throws -> [Peer]
     func events(since: String?) async throws -> [MeshEvent]
-    /// Live events. Ends when the connection drops; callers reconnect.
-    func eventStream() -> AsyncThrowingStream<MeshEvent, Error>
+    /// Live events after `since` (an event id), or the daemon's whole window
+    /// when nil. Ends when the connection drops; callers reconnect. A daemon
+    /// older than `?since` on the stream sends the whole window regardless, so
+    /// callers dedupe by id.
+    func eventStream(since: String?) -> AsyncThrowingStream<MeshEvent, Error>
     /// A page of a peer's conversation, newest last; `before` is a page's `nextBefore`.
     func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage
     /// Sends as the human; `attachments` come from `upload`.

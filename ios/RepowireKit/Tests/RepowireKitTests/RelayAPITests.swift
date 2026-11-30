@@ -259,7 +259,7 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
 @Suite struct FixtureMeshTests {
     @Test func `answering closes the question and streams the ack`() async throws {
         let mesh = FixtureMesh()
-        let stream = mesh.eventStream()
+        let stream = mesh.eventStream(since: nil)
         try await Task.sleep(for: .milliseconds(20))
         let before = PendingQuestion.derive(from: try await mesh.events(since: nil))
         #expect(before.count == 2)
