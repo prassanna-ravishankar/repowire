@@ -6,7 +6,9 @@ import RepowireKit
 /// Usage: repowire-e2e <relay-url> <key> <to-peer-id> [scenario...]
 let args = CommandLine.arguments
 guard args.count >= 4, let relay = URL(string: args[1]) else {
-    print("usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|ask|notify|roundtrip|nudge|resync|stream|messages|paging]")
+    print(
+        "usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|ask|notify|roundtrip|nudge|resync|stream|since|provenance|messages|paging]"
+    )
     exit(2)
 }
 let api = RelayAPI(baseURL: relay, key: args[2])
@@ -214,6 +216,39 @@ await check("stream") {
         outcome == nil
         ? "held \(seconds)s without a cut" : "\(ending) after \(seconds)s (a timed cut in front of the relay; the app reopens quietly)"
     return "\(held); \(received) events on the first stream; a reopened stream delivers"
+}
+
+await check("since") {
+    // A reopened stream resumes from the last event id: a current daemon
+    // replays only what followed it, not its whole window.
+    let window = try await api.events(since: nil)
+    guard window.count > 5 else { throw Failure("too few events to test") }
+    let resume = window[window.count - 5].id
+    var replayed = 0
+    let stream = Task {
+        for try await _ in api.eventStream(since: resume) { replayed += 1 }
+    }
+    try await Task.sleep(for: .seconds(3))
+    stream.cancel()
+    guard replayed < window.count / 2 else {
+        throw Failure("resuming from the 5th-newest event replayed \(replayed) of \(window.count): ?since is not live on this daemon")
+    }
+    return "resuming from the 5th-newest event replayed \(replayed) (the full window is \(window.count))"
+}
+
+await check("provenance") {
+    // A current daemon says who wrote each user turn; the app parses text
+    // only when the field is absent.
+    let turns = try await api.transcript(peerId: target, limit: 50, before: nil).turns.filter { $0.role == "user" }
+    guard !turns.isEmpty else { throw Failure("no user turns to read") }
+    let with = turns.filter { $0.provenance != nil }
+    guard with.count == turns.count else {
+        throw Failure("\(turns.count - with.count) of \(turns.count) user turns have no provenance: is #691 live?")
+    }
+    let kinds = Dictionary(grouping: with, by: { $0.provenance?.sender.kind ?? "?" }).mapValues(\.count)
+    let verified = with.filter { $0.provenance?.verified == true }.count
+    let summary = kinds.sorted { $0.key < $1.key }.map { "\($0.value) \($0.key)" }.joined(separator: ", ")
+    return "all \(turns.count) user turns carry provenance (\(summary)); \(verified) verified"
 }
 
 await check("messages") {
