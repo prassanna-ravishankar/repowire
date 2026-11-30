@@ -159,6 +159,23 @@ func UnwrapClaudeInbox(text string) (string, bool) {
 	return StripRecall(rest), true
 }
 
+// Claude Code records a channel message (an MCP server's notification, which
+// is how the experimental channel transport delivers) as
+// <channel source="server" key="value"...>\n{content}\n</channel>, with
+// origin.kind "channel".
+var claudeChannelRE = regexp.MustCompile(`(?s)\A<channel source="[^"]*"[^>]*>\n(.*)\n</channel>\z`)
+
+// UnwrapClaudeChannel returns the content of a Claude Code channel turn, with
+// the daemon's recall block removed. ok is false when text is not one channel
+// message.
+func UnwrapClaudeChannel(text string) (string, bool) {
+	m := claudeChannelRE.FindStringSubmatch(text)
+	if m == nil {
+		return "", false
+	}
+	return StripRecall(m[1]), true
+}
+
 // ParseInbound reads one rendered message (FormatInbound's output, with any
 // runtime wrapper already removed). ok is false when text is not exactly one
 // message in either form.

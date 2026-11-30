@@ -117,6 +117,8 @@ export interface InboundMessage {
   /** Composed delivery text (message text + rendered attachments). */
   content: string;
   fromPeer: string;
+  /** The recipient's name, as the daemon addressed it. */
+  toPeer?: string;
   /** "human" when the daemon's human peer sent it, whatever it is named. */
   fromRole?: string;
   correlationId?: string;
@@ -132,14 +134,31 @@ export type MessageHandler = (msg: InboundMessage) => void | Promise<void>;
 /** Called once when the daemon closes this peer for good and the session stops reconnecting. */
 export type StopHandler = (notice: string) => void | Promise<void>;
 
-function attachmentText(attachments: unknown): string {
+/**
+ * Go's url.PathEscape: unreserved characters and $&+:=@ stay, every other
+ * UTF-8 byte becomes %XX. (encodeURIComponent differs, for example on + and !.)
+ */
+function pathEscape(value: string): string {
+  let out = "";
+  for (const byte of new TextEncoder().encode(value)) {
+    const c = String.fromCharCode(byte);
+    out += /[A-Za-z0-9\-._~$&+:=@]/.test(c) ? c : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+  return out;
+}
+
+/** Attachment lines, as proto.FormatAttachments renders them. */
+export function attachmentText(attachments: unknown): string {
   if (!Array.isArray(attachments) || attachments.length === 0) return "";
   const lines = ["", "Attachments:"];
   for (const item of attachments) {
     if (!item || typeof item !== "object") continue;
     const att = item as Record<string, unknown>;
-    const label = att.filename ?? att.path ?? att.id ?? "attachment";
-    const target = att.path ?? (att.id ? `/attachments/${att.id}` : "");
+    const field = (key: string) => (typeof att[key] === "string" ? (att[key] as string) : "");
+    const id = field("id");
+    const path = field("path");
+    const label = field("filename") || path || id || "attachment";
+    const target = path || (id ? `/attachments/${pathEscape(id)}` : "");
     lines.push(target ? `- ${label}: ${target}` : `- ${label}`);
   }
   return lines.length > 2 ? lines.join("\n") : "";
@@ -256,6 +275,7 @@ export class DaemonSession {
           type: msg.type,
           content: `${msg.text ?? ""}${attachmentText(msg.attachments)}`,
           fromPeer: msg.from_peer ?? "unknown",
+          toPeer: msg.to_peer,
           fromRole: msg.from_role,
           correlationId: msg.correlation_id,
           replyTo: msg.reply_to,
@@ -355,24 +375,42 @@ export class DaemonSession {
   }
 }
 
+/** Go's html.EscapeString, so both renderers produce the same bytes. */
 const escapeMarkup = (value: string) =>
-  value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+  value
+    .replaceAll("&", "&amp;")
+    .replaceAll("'", "&#39;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&#34;");
+
+const escapeRecallTags = (value: string) =>
+  value.replaceAll("<repowire-recall>", "&lt;repowire-recall&gt;").replaceAll("</repowire-recall>", "&lt;/repowire-recall&gt;");
 
 /**
- * The channel content for an inbound message, matching the hooks' renderer:
- * a peer's text is escaped inside <peer-message>; a human's is passed through
- * with only recall tags escaped, so the daemon's own <repowire-recall> block
- * (added after the message, content escaped) is the only one a transcript
- * view can strip.
+ * The channel content for an inbound message: exactly what proto.FormatInbound
+ * and proto.RecallBlock render for the hooks, the codex bridge and ACP, so a
+ * transcript turn verifies against its message record (#692). The shared
+ * fixture daemon-go/proto/testdata/inbound_parity.json pins both renderers.
+ * A peer's text is escaped inside <peer-message>; a human's follows a plain
+ * head with only recall tags escaped, so the daemon's own <repowire-recall>
+ * block is the only one a transcript view can strip.
  */
 export function formatInboundContent(msg: InboundMessage): string {
   const from = msg.fromPeer.replace(/^@/, "");
+  const to = (msg.toPeer ?? "").replace(/^@/, "");
   const recallText = (msg.recall ?? "").trim();
   const recall = recallText ? `\n<repowire-recall>\n${escapeMarkup(recallText)}\n</repowire-recall>` : "";
   if (msg.fromRole === "human" || ["dashboard", "telegram", "slack", "human"].includes(from.toLowerCase())) {
-    return msg.content.replaceAll("<repowire-recall>", "&lt;repowire-recall&gt;").replaceAll("</repowire-recall>", "&lt;/repowire-recall&gt;") + recall;
+    let head = `@${from}`;
+    if (to) head += ` → @${to}`;
+    if (msg.messageId) head += ` [${msg.messageId}]`;
+    return `${head}: ${escapeRecallTags(msg.content)}${recall}`;
   }
-  const correlation = msg.correlationId ? ` correlation-id="${escapeMarkup(msg.correlationId)}"` : "";
-  const message = msg.messageId ? ` message-id="${escapeMarkup(msg.messageId)}"` : "";
-  return `<peer-message from="@${escapeMarkup(from)}" type="${escapeMarkup(msg.type)}"${correlation}${message}>\n${escapeMarkup(msg.content)}\n</peer-message>${recall}`;
+  let attrs = ` from="@${escapeMarkup(from)}"`;
+  if (to) attrs += ` to="@${escapeMarkup(to)}"`;
+  attrs += ` type="${escapeMarkup(msg.type)}"`;
+  if (msg.correlationId) attrs += ` correlation-id="${escapeMarkup(msg.correlationId)}"`;
+  if (msg.messageId) attrs += ` message-id="${escapeMarkup(msg.messageId)}"`;
+  return `<peer-message${attrs}>\n${escapeMarkup(msg.content)}\n</peer-message>${recall}`;
 }

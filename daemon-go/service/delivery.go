@@ -290,6 +290,22 @@ type DeliverAskParams struct {
 // Notify
 // ----------------------------------------------------------------------------
 
+// acpPrompt renders a delivery for an ACP session the way the hooks and the
+// codex bridge render theirs (proto.FormatInbound, with attachment lines and
+// the recall block after), so the agent sees who wrote it and its transcript
+// turn can be verified (#692). text is the wire text: an ask over ACP has no
+// ack hint, because the prompt's reply answers it.
+func (d *PeerDelivery) acpPrompt(from *proto.Peer, fromName proto.DisplayName, target *proto.Peer, typ proto.FrameType, correlationID, messageID, text string, attachments []map[string]any, recall string) string {
+	role := ""
+	if from != nil && d.router != nil && d.router.human != nil {
+		if id, _ := d.router.human.Human(); id == from.PeerID {
+			role = string(proto.RoleHuman)
+		}
+	}
+	body := text + proto.FormatAttachments(attachments)
+	return proto.FormatInbound(string(fromName), role, string(target.DisplayName), string(typ), correlationID, messageID, body) + proto.RecallBlock(recall)
+}
+
 // Notify resolves+authorizes the target via reg.CheckAccess, seed-gates a
 // pending_first_turn WS target, records the message for an agent recipient,
 // then sends the body (or, to a pull recipient, a nudge) via the chosen
@@ -359,7 +375,8 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	toSessionID := d.sessionIDForPeer(ctx, &target.PeerID)
 
 	if decision, ok := d.transport.ACPRoute(target); ok && decision != nil {
-		if err := decision.Prompt(proto.EscapeRecallTags(params.Text)+proto.RecallBlock(recall.Text), func(_ ACPPromptResult, err error) {
+		prompt := d.acpPrompt(from, fromName, target, proto.FrameNotify, "", messageID(msg), params.Text, params.Attachments, recall.Text)
+		if err := decision.Prompt(prompt, func(_ ACPPromptResult, err error) {
 			if err != nil {
 				log.Printf("delivery: ACP notify to %s failed: %v", target.PeerID, err)
 			}
@@ -660,7 +677,8 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		if callback == nil {
 			callback = d.completeACPAsk
 		}
-		err = decision.Prompt(proto.EscapeRecallTags(params.Text)+proto.RecallBlock(recall.Text), func(result ACPPromptResult, promptErr error) {
+		prompt := d.acpPrompt(from, fromName, target, proto.FrameAsk, params.CorrelationID, messageID(msg), params.Text, params.Attachments, recall.Text)
+		err = decision.Prompt(prompt, func(result ACPPromptResult, promptErr error) {
 			var reply, errText *string
 			if promptErr != nil {
 				text := promptErr.Error()
@@ -983,7 +1001,8 @@ func (d *PeerDelivery) Broadcast(ctx context.Context, fromPeer, text string, exc
 		if decision, ok := d.transport.ACPRoute(p); ok && decision != nil {
 			excludeIDs[p.PeerID] = struct{}{}
 			msg := record(p.PeerID)
-			if err := decision.Prompt(text, func(_ ACPPromptResult, err error) {
+			prompt := d.acpPrompt(fromObj, sender.Name, p, proto.FrameBroadcast, "", messageID(msg), text, nil, "")
+			if err := decision.Prompt(prompt, func(_ ACPPromptResult, err error) {
 				if err != nil {
 					log.Printf("delivery: ACP broadcast to %s failed: %v", p.PeerID, err)
 				}
