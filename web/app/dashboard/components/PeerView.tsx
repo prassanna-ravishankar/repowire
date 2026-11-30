@@ -26,6 +26,55 @@ interface TranscriptTurn {
   session_id: string;
   turn_id: string;
   tool_calls: { name: string; input: string }[];
+  /** Who wrote a user turn; absent from an older daemon. */
+  provenance?: Provenance;
+}
+
+/** Who wrote a user turn (docs/reference/http-api.md, "Who wrote a transcript turn"). */
+export interface Provenance {
+  sender: { kind: "peer" | "human" | "terminal" | "system" | "unknown"; name?: string; peer_id?: string; surface?: string };
+  system_kind?: string;
+  verified: boolean;
+  message_kind?: string;
+  message_id?: string;
+  correlation_id?: string;
+  delivered_as?: "push" | "nudge";
+  body: string;
+  attachments?: { id?: string; filename?: string }[];
+}
+
+/** How a user turn is shown: who it is from, what to show, and how. */
+export interface UserTurnView {
+  label: string;
+  body: string;
+  /** "human" and "terminal" sit on the user's side; "peer" and "unknown" are messages in. */
+  tone: "human" | "terminal" | "peer" | "unknown" | "system";
+  unverified: boolean;
+}
+
+/**
+ * userTurnView reads a user turn's provenance. Without one (an older daemon)
+ * the turn is shown as it always was. An unverified sender is the message's
+ * own claim and is marked so.
+ */
+export function userTurnView(turn: { text: string; provenance?: Provenance }): UserTurnView {
+  const p = turn.provenance;
+  if (!p) return { label: "@user", body: turn.text, tone: "human", unverified: false };
+  const body = p.body || turn.text;
+  switch (p.sender.kind) {
+    case "system":
+      return { label: (p.system_kind || "system").replace(/_/g, " "), body, tone: "system", unverified: false };
+    case "terminal":
+      return { label: "@terminal", body, tone: "terminal", unverified: false };
+    case "human": {
+      const via = p.sender.surface ? ` via ${p.sender.surface}` : "";
+      return { label: `@${p.sender.name || "human"}${via}`, body, tone: "human", unverified: !p.verified };
+    }
+    case "peer":
+      return { label: `@${p.sender.name || "peer"}`, body, tone: "peer", unverified: !p.verified };
+    default:
+      return { label: "unknown sender", body, tone: "unknown", unverified: true };
+  }
 }
 
 interface PendingAsk {
@@ -683,7 +732,7 @@ function ThreadItem({
     return (
       <div className={cn("mb-4 flex flex-col", isUser ? "items-end" : "items-start")}>
         <div className="mb-1 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
-          {isUser ? "@dashboard" : peerLabel(peer)} · {formatTime(event.timestamp)}
+          {isUser ? "@user" : peerLabel(peer)} · {formatTime(event.timestamp)}
         </div>
         <div
           className={cn(
@@ -874,21 +923,36 @@ function HistoryPane({ peer, apiBase }: { peer: Peer; apiBase: string }) {
 
 function HistoryTurn({ turn, peer }: { turn: TranscriptTurn; peer: Peer }) {
   const isUser = turn.role === "user";
+  const view = isUser ? userTurnView(turn) : null;
+  const when = turn.timestamp ? formatTime(turn.timestamp) : "—";
+  if (view?.tone === "system") {
+    return (
+      <div className="mb-3 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-outline" data-testid="system-turn">
+        <span className="h-px flex-1 bg-border" />
+        <span>{view.label} · {when}</span>
+        <span className="h-px flex-1 bg-border" />
+      </div>
+    );
+  }
+  const inbound = view?.tone === "peer" || view?.tone === "unknown";
   return (
-    <div className={cn("mb-4 flex flex-col", isUser ? "items-end" : "items-start")}>
+    <div className={cn("mb-4 flex flex-col", isUser && !inbound ? "items-end" : "items-start")}>
       <div className="mb-1 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
-        {isUser ? "@user" : peerLabel(peer)} · {turn.timestamp ? formatTime(turn.timestamp) : "—"}
+        {view ? view.label : peerLabel(peer)}
+        {view?.unverified ? <span className="text-error"> · unverified</span> : null} · {when}
       </div>
       <div
         className={cn(
           "max-w-[82%] min-w-0 rounded p-3 font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere]",
-          isUser
+          isUser && !inbound
             ? "border-r-2 border-primary/40 bg-primary/5"
+            : inbound
+            ? "border-l-2 border-outline/60 bg-surface-container"
             : "border-l-2 border-primary/40 bg-surface-container-high"
         )}
       >
-        {isUser ? (
-          <p className="whitespace-pre-wrap break-words">{turn.text}</p>
+        {view ? (
+          <p className="whitespace-pre-wrap break-words">{view.body}</p>
         ) : (
           <div className="prose prose-sm max-w-none break-words [&_pre]:overflow-x-auto">
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.text}</ReactMarkdown>

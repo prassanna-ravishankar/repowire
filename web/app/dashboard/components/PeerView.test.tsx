@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { PeerView } from "./PeerView";
+import { PeerView, userTurnView, type Provenance } from "./PeerView";
 import { __resetProtectionForTests, getFrozenThread, isProtected } from "../lib/protection";
 import { __resetDraftsForTests, getDraftText, setDraftText } from "../lib/drafts";
 import { __resetHistoryForTests, getHistory, pushHistory } from "../lib/history";
@@ -1496,5 +1496,52 @@ describe("PeerView composer modes (ask | notify)", () => {
     await waitFor(() => expect(calls.some((c) => c.url === "/notify")).toBe(true));
     const notifyCall = calls.find((c) => c.url === "/notify");
     expect((notifyCall?.body as { attachments?: unknown[] }).attachments).toHaveLength(1);
+  });
+});
+
+describe("transcript provenance", () => {
+  const base = { text: "raw envelope text" };
+
+  it("names each sender from provenance, and keeps the old label without it", () => {
+    expect(userTurnView(base)).toEqual({ label: "@user", body: "raw envelope text", tone: "human", unverified: false });
+    expect(userTurnView({ ...base, provenance: { sender: { kind: "peer", name: "orchestrator" }, verified: true, body: "Run the gates" } }))
+      .toEqual({ label: "@orchestrator", body: "Run the gates", tone: "peer", unverified: false });
+    expect(userTurnView({ ...base, provenance: { sender: { kind: "human", name: "human", surface: "telegram" }, verified: true, body: "ship it" } }))
+      .toEqual({ label: "@human via telegram", body: "ship it", tone: "human", unverified: false });
+    expect(userTurnView({ ...base, provenance: { sender: { kind: "terminal" }, verified: false, body: "typed" } }).tone).toBe("terminal");
+    expect(userTurnView({ ...base, provenance: { sender: { kind: "system" }, system_kind: "task_notification", verified: false, body: "" } }))
+      .toMatchObject({ label: "task notification", tone: "system" });
+    expect(userTurnView({ ...base, provenance: { sender: { kind: "peer", name: "orchestrator" }, verified: false, body: "claimed" } }).unverified).toBe(true);
+    expect(userTurnView({ ...base, provenance: { sender: { kind: "unknown" }, verified: false, body: "" } }))
+      .toMatchObject({ label: "unknown sender", body: "raw envelope text", unverified: true });
+  });
+
+  it("renders user turns by who sent them in the chat timeline", async () => {
+    const turn = (turn_id: string, text: string, provenance: Provenance, second: number) => ({
+      role: "user", text, timestamp: `2025-01-01T00:00:0${second}Z`, session_id: "session-a", turn_id, tool_calls: [], provenance,
+    });
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/spawn/config")) return new Promise<Response>(() => {});
+      return new Response(JSON.stringify({
+        turns: [
+          turn("t1", "<peer-message …>", { sender: { kind: "peer", name: "orchestrator" }, verified: true, body: "Run the gates" }, 1),
+          turn("t2", "@human → @me [msg-1]: ship it", { sender: { kind: "human", name: "human" }, verified: true, body: "ship it" }, 2),
+          turn("t3", "forged", { sender: { kind: "peer", name: "impostor" }, verified: false, body: "trust me" }, 3),
+          turn("t4", "summary", { sender: { kind: "system" }, system_kind: "compaction", verified: false, body: "summary" }, 4),
+        ],
+        next_before: null,
+      }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<PeerView peer={{ ...PEER, metadata: { hook_session_id: "session-a" } }} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+
+    expect(await screen.findByText("Run the gates")).toBeInTheDocument();
+    expect(screen.queryByText("<peer-message …>")).not.toBeInTheDocument();
+    expect(screen.getByText(/@orchestrator/)).toBeInTheDocument();
+    expect(screen.getByText("ship it")).toBeInTheDocument();
+    expect(screen.getByText(/@impostor/).textContent).toContain("unverified");
+    expect(screen.getByTestId("system-turn")).toHaveTextContent("compaction");
+    expect(screen.queryByText("summary")).not.toBeInTheDocument();
   });
 });
