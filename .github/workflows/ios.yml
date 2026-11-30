@@ -44,6 +44,13 @@ jobs:
           PY
           cat "$GITHUB_OUTPUT"
 
+      - name: Boot the simulator before the first test launches the app
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if '${{ steps.sim.outputs.os }}'.replace('.','-') in k for x in v if x['name']=='${{ steps.sim.outputs.device }}'))")
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+
       - name: Quality gates, UI tests, and screenshots
         env:
           IOS_SIM_DEVICE: ${{ steps.sim.outputs.device }}
