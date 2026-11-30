@@ -125,7 +125,7 @@ func TestDrainDuringABusyWriteStillSends1012(t *testing.T) {
 	big := map[string]any{"type": "http_request", "body": strings.Repeat("x", 12<<20)}
 	wrote := make(chan error, 1)
 	go func() { wrote <- daemon.write(context.Background(), big) }()
-	time.Sleep(200 * time.Millisecond)
+	waitWriting(t, daemon)
 	drained := make(chan struct{})
 	go func() { relay.Drain(drainBudget); close(drained) }()
 	time.Sleep(200 * time.Millisecond) // the drain is now waiting on the write
@@ -159,7 +159,7 @@ func TestNoNewWorkReachesADrainingDaemon(t *testing.T) {
 	go func() {
 		_ = daemon.write(context.Background(), map[string]any{"type": "http_request", "request_id": "busy", "body": strings.Repeat("x", 12<<20)})
 	}()
-	time.Sleep(200 * time.Millisecond)
+	waitWriting(t, daemon)
 	if _, ok := relay.addPending("probe", daemon); !ok {
 		t.Fatal("a live daemon refused work")
 	}
@@ -198,4 +198,20 @@ func TestNoNewWorkReachesADrainingDaemon(t *testing.T) {
 	if err := wsjson.Read(readCtx, conn, &frame); err == nil {
 		t.Fatalf("a request refused while draining reached the daemon: %v", frame["type"])
 	}
+}
+
+// waitWriting returns once a frame write holds c's write slot (its JSON is
+// encoded, which under -race on a slow runner takes a while), plus a moment
+// for it to reach the socket.
+func waitWriting(t *testing.T, c *daemonConn) {
+	t.Helper()
+	c.init() // the slot is made lazily; Once orders this read after it
+	deadline := time.Now().Add(10 * time.Second)
+	for len(c.writeSlot) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the busy write never started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
 }
