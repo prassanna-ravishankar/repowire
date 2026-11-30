@@ -96,15 +96,19 @@ type relaySession struct {
 	// default deadline, so long-polls cannot take every worker (#437).
 	longPolls chan struct{}
 
-	// The frame being written, for the keepalive (#680). A frame holds the
-	// socket's writer for its whole length, so a ping cannot go out behind
-	// it: the link is alive while the write runs within its grace.
+	// The frames on the wire, for the keepalive (#680). A frame holds the
+	// socket's writer for its whole length, and after Write returns its bytes
+	// may still sit in the socket buffer: a ping queues behind both, and a
+	// control frame blocked past the library's 5s write timeout closes the
+	// whole connection.
 	writingSince atomic.Int64  // unix nanos; 0 when no frame is being written
+	writingBytes atomic.Int64  // its size
 	writes       atomic.Uint64 // frames started, ever
-	// The last frame started, which may still be draining from the socket
-	// buffer after Write returns: a ping queues behind those bytes too.
-	lastStart atomic.Int64 // unix nanos
-	lastBytes atomic.Int64
+	// drainUntil is when everything written so far should have left at
+	// minFrameRate (unix nanos). Each frame extends it from the later of now
+	// and the previous deadline, so a small frame never shortens a large
+	// one's allowance.
+	drainUntil atomic.Int64
 }
 
 func newRelaySession(conn *websocket.Conn) *relaySession {
@@ -130,8 +134,8 @@ func (s *relaySession) writeFrame(ctx context.Context, frame []byte) error {
 	defer s.writeMu.Unlock()
 	start := time.Now()
 	s.writes.Add(1)
-	s.lastBytes.Store(int64(len(frame)))
-	s.lastStart.Store(start.UnixNano())
+	s.drainUntil.Store(max(s.drainUntil.Load(), start.UnixNano()) + int64(atRate(int64(len(frame)))))
+	s.writingBytes.Store(int64(len(frame)))
 	s.writingSince.Store(start.UnixNano())
 	err := s.conn.Write(ctx, websocket.MessageText, frame)
 	s.writingSince.Store(0)
@@ -148,14 +152,13 @@ func (s *relaySession) writing() (time.Time, int64) {
 	if since == 0 {
 		return time.Time{}, 0
 	}
-	return time.Unix(0, since), s.lastBytes.Load()
+	return time.Unix(0, since), s.writingBytes.Load()
 }
 
-// draining reports whether the last frame may still be on its way at
-// minFrameRate, plus interval for the ping's own round trip.
-func (s *relaySession) draining(interval time.Duration) bool {
-	start := s.lastStart.Load()
-	return start != 0 && time.Since(time.Unix(0, start)) < atRate(s.lastBytes.Load())+interval
+// draining reports whether what was written may still be leaving the socket
+// buffer at minFrameRate.
+func (s *relaySession) draining() bool {
+	return time.Now().UnixNano() < s.drainUntil.Load()
 }
 
 // atRate is how long size bytes take at minFrameRate.
@@ -171,15 +174,18 @@ func writeGrace(size int64) time.Duration {
 
 // keepalive pings the relay every interval and closes the link when it is
 // dead: the relay does not ping the daemon, and a closed socket breaks the
-// read loop, which reconnects. A frame being written is progress, not
-// silence: the ping would only queue behind it (#680), on the writer while
-// Write runs and in the socket buffer after it returns. So the beat is
-// skipped while a write runs within its grace; a failed ping is not counted
-// when a write got in front of it or the last frame may still be draining at
-// minFrameRate; and a write past its grace closes the link. It closes without
-// a handshake: the close frame would queue behind the stalled write, or wait
-// on a peer that no longer answers.
-func keepalive(ctx context.Context, session *relaySession, interval time.Duration) {
+// read loop, which reconnects. Bytes on their way out are progress, not
+// silence (#680): a ping would only queue behind them, and if its control
+// frame then blocks past the library's 5s write timeout the library closes
+// the connection itself. So no ping is sent while a frame is being written
+// within its grace or while the written bytes may still be draining at
+// minFrameRate; a failed ping that a write got in front of is not counted;
+// and a write past its grace closes the link. Pings resume once the drain
+// allowance passes, so a link that died mid-transfer is still closed. It
+// closes without a handshake: the close frame would queue behind the stalled
+// write, or wait on a peer that no longer answers. ping is the WS ping
+// (conn.Ping); tests pass their own.
+func keepalive(ctx context.Context, session *relaySession, interval time.Duration, ping func(context.Context) error) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
@@ -196,14 +202,17 @@ func keepalive(ctx context.Context, session *relaySession, interval time.Duratio
 			}
 			continue
 		}
+		if session.draining() {
+			continue
+		}
 		before := session.writes.Load()
 		pc, cancel := context.WithTimeout(ctx, interval)
-		err := session.conn.Ping(pc)
+		err := ping(pc)
 		cancel()
 		if err == nil || ctx.Err() != nil {
 			continue
 		}
-		if since, _ := session.writing(); !since.IsZero() || session.writes.Load() != before || session.draining(interval) {
+		if since, _ := session.writing(); !since.IsZero() || session.writes.Load() != before {
 			continue
 		}
 		log.Printf("relay: ping timeout (%v); closing the link", err)
@@ -475,7 +484,7 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 
 	pingCtx, pingCancel := context.WithCancel(ctx)
 	defer pingCancel()
-	go keepalive(pingCtx, session, pingInterval)
+	go keepalive(pingCtx, session, pingInterval, conn.Ping)
 
 	// Ordinary requests remain sequential. Streaming requests run in their own
 	// goroutine so the read loop can receive cancellation frames; relaySession

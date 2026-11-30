@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,11 +62,17 @@ func keepalivePeer(t *testing.T, readAfter time.Duration) (*relaySession, chan i
 	return newRelaySession(conn), received
 }
 
+// runKeepalive runs the keepalive until the test ends, and waits for it to
+// stop before the test's other cleanups restore what it reads.
 func runKeepalive(t *testing.T, session *relaySession, interval time.Duration) chan struct{} {
+	return runKeepaliveWith(t, session, interval, session.conn.Ping)
+}
+
+func runKeepaliveWith(t *testing.T, session *relaySession, interval time.Duration, ping func(context.Context) error) chan struct{} {
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	done := make(chan struct{})
-	go func() { keepalive(ctx, session, interval); close(done) }()
+	go func() { keepalive(ctx, session, interval, ping); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
 	return done
 }
 
@@ -150,5 +157,51 @@ func TestKeepaliveClosesALinkSilentAfterAFrameDrained(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("keepalive kept a silent link after its last frame drained")
+	}
+}
+
+// TestKeepaliveSendsNoPingWhileDraining: after Write returns, the frame may
+// still fill the socket buffer, and a ping control frame blocked there past
+// the library's 5s write timeout would close the connection itself. So no
+// ping is sent until the drain allowance passes; then pings resume.
+func TestKeepaliveSendsNoPingWhileDraining(t *testing.T) {
+	shrinkWriteGrace(t, 5*time.Second, 1<<20) // 1 MiB/s
+	session, received := keepalivePeer(t, 0)
+	frame := []byte(`"` + strings.Repeat("x", 512<<10) + `"`) // about 0.5s to drain
+	start := time.Now()
+	if err := session.writeFrame(context.Background(), frame); err != nil {
+		t.Fatal(err)
+	}
+	<-received
+	var early, pings atomic.Int32
+	ping := func(ctx context.Context) error {
+		if time.Since(start) < atRate(int64(len(frame))) {
+			early.Add(1)
+		}
+		pings.Add(1)
+		return session.conn.Ping(ctx)
+	}
+	runKeepaliveWith(t, session, 20*time.Millisecond, ping)
+	time.Sleep(atRate(int64(len(frame))) + 300*time.Millisecond)
+	if early.Load() != 0 || pings.Load() == 0 {
+		t.Fatalf("pings while draining = %d, pings after = %d", early.Load(), pings.Load())
+	}
+}
+
+// TestSmallFrameKeepsALargeFramesDrainAllowance: a small frame written behind
+// a large one extends the allowance; it never replaces it with its own.
+func TestSmallFrameKeepsALargeFramesDrainAllowance(t *testing.T) {
+	shrinkWriteGrace(t, 5*time.Second, 1<<20)
+	session, received := keepalivePeer(t, 0)
+	start := time.Now()
+	if err := session.writeFrame(context.Background(), bigFrame); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.writeFrame(context.Background(), []byte(`"small"`)); err != nil {
+		t.Fatal(err)
+	}
+	<-received
+	if until := time.Unix(0, session.drainUntil.Load()); until.Before(start.Add(atRate(int64(len(bigFrame))))) {
+		t.Fatalf("drain allowance ends %s after the large frame started, want at least %s", until.Sub(start), atRate(int64(len(bigFrame))))
 	}
 }
