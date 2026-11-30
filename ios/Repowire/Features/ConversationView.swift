@@ -81,6 +81,7 @@ struct ConversationView<Top: View>: View {
                     switch row {
                     case .separator(_, let date): DateSeparator(date: date)
                     case .entry(let entry): EntryView(entry: entry, peer: peer) { original = $0 }
+                    case .agentRun(_, let turns, let started): AgentRun(turns: turns, started: started, peer: peer)
                     }
                 }
                 ForEach(model.waiting(on: peer)) { ask in WaitingRow(ask: ask, peer: peer) }
@@ -297,16 +298,21 @@ enum Entry: Identifiable {
     }
 }
 
-/// Entries with a time separator wherever the conversation paused, as Messages
-/// shows time only between bursts rather than under every bubble.
+/// What the thread shows. Agent turns between two of your messages become one
+/// run, shown as its final words with the steps before it folded away (as
+/// ChatGPT's "Worked for 59s"). Time shows only where the conversation paused,
+/// as Messages does. Memory recalls are the agent's context, not conversation,
+/// and are left out.
 enum Row: Identifiable {
     case separator(id: String, date: Date)
     case entry(Entry)
+    case agentRun(id: String, turns: [TranscriptTurn], started: Date?)
 
     var id: String {
         switch self {
         case .separator(let id, _): id
         case .entry(let entry): entry.id
+        case .agentRun(let id, _, _): id
         }
     }
 
@@ -315,14 +321,125 @@ enum Row: Identifiable {
     static func build(from entries: [Entry]) -> [Row] {
         var rows: [Row] = []
         var previous: Date?
-        for entry in entries {
-            if let date = entry.date, previous.map({ date.timeIntervalSince($0) > pause }) ?? true {
-                rows.append(.separator(id: "s:\(entry.id)", date: date))
+        var run: [TranscriptTurn] = []
+        var runStarted: Date?
+        func separate(_ date: Date?, _ id: String) {
+            if let date, previous.map({ date.timeIntervalSince($0) > pause }) ?? true {
+                rows.append(.separator(id: "s:\(id)", date: date))
             }
-            previous = entry.date ?? previous
+            previous = date ?? previous
+        }
+        func flush() {
+            guard let first = run.first else { return }
+            rows.append(.agentRun(id: "r:\(first.id)", turns: run, started: runStarted ?? first.date))
+            previous = run.last?.date ?? previous
+            run = []
+        }
+        for entry in entries {
+            if case .turn(let turn) = entry, turn.envelope == nil {
+                if run.isEmpty {
+                    runStarted = previous
+                    separate(turn.date, "t:\(turn.id)")
+                    runStarted = runStarted ?? turn.date
+                }
+                run.append(turn)
+                continue
+            }
+            if case .turn(let turn) = entry, turn.envelope?.kind == .recall { continue }
+            flush()
+            separate(entry.date, entry.id)
             rows.append(.entry(entry))
         }
+        flush()
         return rows
+    }
+}
+
+/// An agent's run of turns: its last words in plain text, as Claude and ChatGPT
+/// show answers, and the work before them behind one quiet line.
+private struct AgentRun: View {
+    let turns: [TranscriptTurn]
+    let started: Date?
+    let peer: Peer
+    @State private var open = false
+
+    private var last: TranscriptTurn? { turns.last }
+    private var earlier: [TranscriptTurn] { Array(turns.dropLast()) }
+    private var tools: [TranscriptTurn.ToolCall] { turns.flatMap { $0.toolCalls ?? [] } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            if !earlier.isEmpty || !tools.isEmpty {
+                Button {
+                    withAnimation(Theme.Motion.standard) { open.toggle() }
+                } label: {
+                    HStack(spacing: Theme.Space.xs) {
+                        Text(summary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                            .accessibilityHidden(true)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(Theme.Palette.muted)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(open ? "Expanded" : "Collapsed")
+                .sensoryFeedback(.selection, trigger: open)
+                if open {
+                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                        ForEach(earlier) { turn in
+                            Text(markdown: turn.text)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.Palette.muted)
+                        }
+                        if !tools.isEmpty {
+                            Text(toolLine)
+                                .font(Theme.Typeface.mono(.caption))
+                                .foregroundStyle(Theme.Palette.muted)
+                        }
+                    }
+                    .padding(.leading, Theme.Space.m)
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(Theme.Palette.border).frame(width: Theme.Stroke.hairline)
+                    }
+                    .transition(.opacity)
+                }
+            }
+            if let last, !last.text.isEmpty {
+                Text(markdown: last.text)
+                    .font(.body)
+                    .foregroundStyle(Theme.Palette.foreground)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contextMenu {
+                        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = last.text }
+                        if let date = last.date { Text(date, format: .dateTime.weekday().day().month().hour().minute()) }
+                    }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(peer.label): \(last?.text ?? "")")
+    }
+
+    /// "Worked for 2 min", from your message to its last turn.
+    private var summary: String {
+        guard let started, let end = last?.date, end > started else { return "Worked through \(turns.count) steps" }
+        let seconds = end.timeIntervalSince(started)
+        if seconds < 60 { return "Worked for \(Int(seconds)) s" }
+        let minutes = Int((seconds / 60).rounded())
+        return minutes < 60 ? "Worked for \(minutes) min" : "Worked for \(minutes / 60) h \(minutes % 60) min"
+    }
+
+    /// "Bash ×3 · Read · Edit": what it used, counted.
+    private var toolLine: String {
+        var order: [String] = []
+        var counts: [String: Int] = [:]
+        for tool in tools {
+            if counts[tool.name] == nil { order.append(tool.name) }
+            counts[tool.name, default: 0] += 1
+        }
+        return order.map { counts[$0, default: 0] > 1 ? "\($0) ×\(counts[$0, default: 0])" : $0 }.joined(separator: " · ")
     }
 }
 
@@ -360,19 +477,13 @@ private struct EntryView: View {
             if let envelope = turn.envelope {
                 switch (envelope.kind, envelope.sender) {
                 case (.recall, _):
-                    RecallRow(recalled: envelope.body)
+                    EmptyView()
                 case (_, .peer(let name)):
-                    VStack(alignment: .leading, spacing: Theme.Space.s) {
-                        if let recall = envelope.recall { RecallRow(recalled: recall) }
-                        PeerMessageRow(name: name, envelope: envelope)
-                            .contextMenu { menu(envelope.body, date: turn.date, original: turn.text) }
-                    }
+                    PeerMessageRow(name: name, envelope: envelope)
+                        .contextMenu { menu(envelope.body, date: turn.date, original: turn.text) }
                 default:
-                    VStack(alignment: .leading, spacing: Theme.Space.s) {
-                        if let recall = envelope.recall { RecallRow(recalled: recall) }
-                        Bubble(text: envelope.body, style: .mine, sender: "You", caption: caption(envelope.sender), date: turn.date)
-                            .contextMenu { menu(envelope.body, date: turn.date, original: turn.text) }
-                    }
+                    Bubble(text: envelope.body, style: .mine, sender: "You", caption: caption(envelope.sender), date: turn.date)
+                        .contextMenu { menu(envelope.body, date: turn.date, original: turn.text) }
                 }
             } else {
                 Bubble(text: turn.text, style: .agent, sender: peer.label, date: turn.date, tools: turn.toolCalls ?? [])
@@ -512,31 +623,6 @@ private struct PeerMessageRow: View {
         case .broadcast: "broadcast"
         default: "wrote"
         }
-    }
-}
-
-/// Memory the daemon recalled for the agent: folded, one line, expandable.
-private struct RecallRow: View {
-    let recalled: String
-    @State private var open = false
-
-    private var notes: Int { recalled.split(separator: "\n").filter { $0.hasPrefix("- ") }.count }
-
-    var body: some View {
-        DisclosureGroup(isExpanded: $open) {
-            Text(recalled)
-                .font(.footnote)
-                .foregroundStyle(Theme.Palette.muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, Theme.Space.xs)
-        } label: {
-            Label(notes > 0 ? "Recalled \(notes) \(notes == 1 ? "memory" : "memories")" : "Recalled memory", systemImage: "brain")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(Theme.Palette.muted)
-        }
-        .tint(.secondary)
-        .padding(.horizontal, Theme.Space.m)
-        .sensoryFeedback(.selection, trigger: open)
     }
 }
 
