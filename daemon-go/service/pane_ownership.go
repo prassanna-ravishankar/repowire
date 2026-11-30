@@ -161,6 +161,7 @@ type PaneOwnership interface {
 	ValidateBootstrap(paneID string) OwnershipValidation
 	ValidateForPeer(p *proto.Peer) OwnershipValidation
 	BackfillPeerID(p *proto.Peer, v OwnershipValidation)
+	SetRoleForPeer(p *proto.Peer, role proto.PeerRole) int
 	PruneDead() int
 }
 
@@ -469,6 +470,47 @@ func (o *fileOwnership) BackfillPeerID(p *proto.Peer, v OwnershipValidation) {
 	rec.PeerID = &id
 	records[v.Record.PaneID] = rec
 	o.saveLocked(records)
+}
+
+// SetRoleForPeer keeps the role on p's ownership records in step with the
+// registry after a role change (claim-role, or demotion of a previous holder),
+// so a later re-registration from that pane comes back with the new role.
+// A record at p's pane that names no peer is first bound to p when it proves
+// p in every way but the role being changed (the destructive-proof checks:
+// host, backend/path/circle, live pane, the pane runs p's agent). Returns the
+// number of records changed.
+func (o *fileOwnership) SetRoleForPeer(p *proto.Peer, role proto.PeerRole) int {
+	if p == nil || p.PeerID == "" || !role.Valid() {
+		return 0
+	}
+	if p.PaneID != nil && *p.PaneID != "" {
+		o.mu.Lock()
+		rec, ok := o.loadLocked()[*p.PaneID]
+		o.mu.Unlock()
+		if ok && rec.PeerID == nil {
+			asRecorded := *p
+			asRecorded.Role = proto.PeerRole(rec.Role)
+			if v := o.validateDirect(&asRecorded); v.OK {
+				o.BackfillPeerID(p, v)
+			}
+		}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	records := o.loadLocked()
+	changed := 0
+	for pane, rec := range records {
+		if rec.PeerID == nil || *rec.PeerID != string(p.PeerID) || rec.Role == string(role) {
+			continue
+		}
+		rec.Role = string(role)
+		records[pane] = rec
+		changed++
+	}
+	if changed > 0 {
+		o.saveLocked(records)
+	}
+	return changed
 }
 
 // PruneDead drops records whose pane is no longer live in tmux (lazy-repair

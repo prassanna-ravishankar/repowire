@@ -1,6 +1,8 @@
 package service
 
 import (
+	"os"
+	"strconv"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -149,5 +151,80 @@ func TestValidateForPeerSurvivesARoleChange(t *testing.T) {
 	rehydrated.PaneID = nil
 	if got := ownership.ValidateForPeer(&rehydrated); !got.OK || got.Record == nil || got.Record.PaneID != "%14" {
 		t.Fatalf("a rehydrated peer after claim-role = %#v, want its bound pane", got)
+	}
+}
+
+// #707: SetRoleForPeer rewrites only records bound to that peer id.
+func TestSetRoleForPeerRewritesOnlyBoundRecords(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	own := NewFileOwnership("host", func(id string) *TmuxPaneEvidence {
+		return &TmuxPaneEvidence{PaneID: id, TmuxSession: "s:w", CurrentPath: "/p"}
+	})
+	bound, other := "repow-1-aaaa", "repow-1-bbbb"
+	own.Record(OwnershipRecord{PaneID: "%1", PeerID: &bound, Path: "/p", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
+	own.Record(OwnershipRecord{PaneID: "%2", PeerID: &other, Path: "/p", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
+	own.Record(OwnershipRecord{PaneID: "%3", Path: "/p", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
+
+	if n := own.SetRoleForPeer(&proto.Peer{PeerID: proto.PeerID(bound)}, proto.RoleOrchestrator); n != 1 {
+		t.Fatalf("changed %d records, want 1", n)
+	}
+	if n := own.SetRoleForPeer(&proto.Peer{PeerID: proto.PeerID(bound)}, proto.RoleOrchestrator); n != 0 {
+		t.Fatalf("repeat changed %d records, want 0", n)
+	}
+	if n := own.SetRoleForPeer(&proto.Peer{}, proto.RoleOrchestrator); n != 0 {
+		t.Fatalf("empty peer id changed %d records", n)
+	}
+	want := map[string]string{"%1": "orchestrator", "%2": "agent", "%3": "agent"}
+	for pane, role := range want {
+		if v := own.ValidateBootstrap(pane); v.Record == nil || v.Record.Role != role {
+			t.Fatalf("%s record = %+v, want role %s", pane, v.Record, role)
+		}
+	}
+}
+
+// #707: most spawned panes have a record that names no peer. A role change
+// binds that record to the peer when it proves the peer in every way but the
+// role, then updates it; a record that does not prove the peer is left alone.
+func TestSetRoleForPeerAdoptsUnboundRecordAtItsPane(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	self := os.Getpid()
+	own := NewFileOwnership("host", func(id string) *TmuxPaneEvidence {
+		return &TmuxPaneEvidence{PaneID: id, TmuxSession: "s:w", CurrentPath: "/p", PanePID: strconv.Itoa(self)}
+	})
+	own.Record(OwnershipRecord{PaneID: "%5", Path: "/p", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
+	own.Record(OwnershipRecord{PaneID: "%6", Path: "/elsewhere", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
+	pane5, pane6 := "%5", "%6"
+	peer := &proto.Peer{PeerID: "repow-1-cccc", Backend: proto.AgentClaudeCode, Circle: "c", Path: "/p", Role: proto.RoleOrchestrator, PaneID: &pane5, AgentPID: &self}
+
+	if n := own.SetRoleForPeer(peer, proto.RoleOrchestrator); n != 1 {
+		t.Fatalf("changed %d records, want 1", n)
+	}
+	v := own.ValidateBootstrap(pane5)
+	if v.Record == nil || v.Record.Role != "orchestrator" || v.Record.PeerID == nil || *v.Record.PeerID != "repow-1-cccc" {
+		t.Fatalf("%%5 record = %+v, want bound to the peer with role orchestrator", v.Record)
+	}
+	if got := own.ValidateForPeer(peer); !got.OK {
+		t.Fatalf("destructive proof after claim: %s (%s)", got.Error, got.Hint)
+	}
+
+	// Same backend, path and circle, but its agent is not in the pane's tree.
+	own.Record(OwnershipRecord{PaneID: "%7", Path: "/p", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
+	pane7, launchd := "%7", 1
+	stranger := *peer
+	stranger.PeerID, stranger.PaneID, stranger.AgentPID = "repow-1-eeee", &pane7, &launchd
+	if n := own.SetRoleForPeer(&stranger, proto.RoleOrchestrator); n != 0 {
+		t.Fatalf("a pane not running the peer's agent changed %d records", n)
+	}
+	if v := own.ValidateBootstrap(pane7); v.Record == nil || v.Record.PeerID != nil || v.Record.Role != "agent" {
+		t.Fatalf("%%7 record = %+v, want untouched", v.Record)
+	}
+
+	other := *peer
+	other.PeerID, other.PaneID = "repow-1-dddd", &pane6
+	if n := own.SetRoleForPeer(&other, proto.RoleOrchestrator); n != 0 {
+		t.Fatalf("a record for another path changed %d records", n)
+	}
+	if v := own.ValidateBootstrap(pane6); v.Record == nil || v.Record.PeerID != nil || v.Record.Role != "agent" {
+		t.Fatalf("%%6 record = %+v, want untouched", v.Record)
 	}
 }

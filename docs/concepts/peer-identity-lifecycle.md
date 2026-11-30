@@ -129,7 +129,10 @@ Orchestrator role repair follows the same boundary. The CLI-only
 `repowire peer claim-role orchestrator` command can repair stale, offline, or
 mapping-only holders, but they cannot demote a fresh or transport-connected online/busy orchestrator
 holder. To intentionally replace a live orchestrator, stop that holder first so
-the daemon no longer treats it as fresh.
+the daemon no longer treats it as fresh. A claim also updates the role on the
+pane ownership records of the claimer and of each demoted holder (binding an
+unbound record at the peer's pane when it proves that peer), so a pane that
+registers again keeps the role it was last given.
 
 ## Daemon restart
 
