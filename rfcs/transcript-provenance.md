@@ -1,6 +1,6 @@
 # Transcript provenance: the daemon says who wrote each turn
 
-Status: draft, revision 3 (#667).
+Status: draft, revision 4 (#667).
 
 History:
 - **Revision 1** trusted Claude Code's inbox marker and matched records by text
@@ -55,8 +55,11 @@ envelope, beside the message id:
 The hooks, the codex bridge, ACP and the channel server (mirrored, with a test
 pinning it) render through it.
 
-No one can write a valid delivery id before the daemon sends it. So a turn that
-carries one either is that delivery or repeats text that came from it.
+**The condition this rests on.** A delivery id first becomes visible when the
+runtime writes it into the recipient's trusted transcript. The daemon gives it
+only to the transport, and the transport passes it only to the runtime's inbox.
+So another producer can only copy it after it was delivered, and the earliest
+valid occurrence in that transcript is the delivery.
 
 ### 2. A receipt needs explicit native acceptance
 
@@ -68,8 +71,18 @@ carries one either is that delivery or repeats text that came from it.
 | `message_id` | the record delivered |
 | `peer_id`, `backend`, `runtime_session_id` | the recipient, and the runtime session it was bound to at send time |
 | `form` | `push` (the body) or `nudge` (the pull pointer) |
+| `rendered` | the exact envelope text handed to the runtime, as rendered for this attempt |
 | `sent_at` | when the frame was written |
 | `accepted_at` | set only on explicit acceptance |
+
+Storing the rendered envelope pins every input to it:
+- the sender and recipient labels as they were then;
+- attachment lines and nudge previews;
+- the renderer version.
+
+So a later rename or daemon upgrade cannot turn an old delivery into a mismatch.
+Its size is bounded by the message limit (64,000 bytes of text, #671), and it
+is kept for the same retention as the record.
 
 **What counts as acceptance:**
 - a WebSocket `delivery_ack` with status `accepted`, which is what the hook
@@ -108,21 +121,29 @@ Provenance is recomputed whenever a response is built, from:
 A read writes nothing, and the result does not depend on which page or search
 is read first. Each user turn goes through these steps in order.
 
-1. **Runtime structure, from structured fields only.** Message content is never
-   used.
+1. **Runtime structure, from structured fields only, per backend.** Message
+   content is never used.
+
+   **Claude Code** (each JSONL user entry):
 
    | runtime fields | result |
    |---|---|
-   | `isCompactSummary` | `system/compaction` |
-   | `origin.kind` other than `peer`: `task-notification`, auto-continuation, … | `system/<origin.kind>` |
+   | `isCompactSummary` (whatever `turnOrigin` says) | `system/compaction` |
    | `origin.kind = "peer"` | an inbox delivery, which goes on to step 2 |
+   | `origin.kind = "human"`, or no `origin` and no `isMeta` | `terminal` |
+   | `origin.kind = "task-notification"` | `system/task_notification` |
+   | an origin kind confirmed in fixtures, such as auto-continuation | `system/<kind>` |
    | no `origin`, `isMeta` (skill bodies, local-command caveats) | `system/meta` |
-   | no `origin`, no `isMeta` | `terminal` |
+   | any other origin kind | `unknown` |
 
-   The same rules apply to Codex rollouts' item types. Where neither runtime
-   gives a structured field, the result is `unknown`, never `terminal`. Stop-hook
-   reminders and local command output get a row only once a structured field is
-   confirmed in fixtures.
+   A terminal entry is never parsed, whatever it contains.
+
+   **Codex** (rollout `response_item` user messages): there is no origin field,
+   and the bridge wraps every delivery in an envelope. So:
+   - a user item with an envelope goes on to step 2;
+   - one without an envelope is `terminal`;
+   - one whose envelope fails step 3 is `claimed`.
+
 2. **Anchored envelope extraction (inbox deliveries only).**
    - The text must be the runtime's known inbox preamble, exactly one envelope,
      and optionally the daemon's recall block after it (#678). The preamble is
@@ -130,17 +151,23 @@ is read first. Each user turn goes through these steps in order.
    - Anything else around the envelope makes the turn `claimed`: nothing is
      silently discarded.
 3. **The receipt.**
-   - Look up the envelope's delivery id. It must exist, be accepted, and name
-     this transcript's runtime session.
-   - The envelope must equal the shared renderer's output for that receipt, re-
-     rendered from the record and the receipt's form, compared exactly with no
-     whitespace normalization. History reads raw text, so this is exact.
-   - If both hold, the turn is **delivered**.
-   - If an earlier turn in the same transcript already carried that delivery id,
-     the turn is a **copy**. The transcript's own order decides, so pages and
-     reads cannot change it.
-   - Otherwise the turn is **claimed**: unknown or unaccepted id, another
-     session's id, an edited body, an expired receipt, or no delivery id (legacy).
+   - Look up the envelope's delivery id. It must exist and be accepted.
+   - Its `runtime_session_id` must equal the entry's own session id. Claude
+     entries carry `sessionId`, and Codex rollouts carry their session meta.
+     History inherited by a fork, resume or import keeps its original session id,
+     so it never counts as a new delivery.
+   - The extracted envelope must equal the receipt's `rendered` text exactly,
+     with no whitespace normalization. History reads raw text.
+   - A turn that meets all of these is a **valid occurrence**.
+   - The earliest valid occurrence of a delivery id in the transcript is
+     **delivered**, and any later valid occurrence is a **copy**.
+   - An entry that merely contains the token, or fails a check, is never the
+     occurrence that counts. So a quoted, compacted or edited copy cannot
+     displace the real delivery.
+   - The index of earliest valid occurrences is built over the full raw
+     transcript, which `loadHistory` already reads, keyed by backend, session
+     and delivery id. It is built before a page or search result is chosen.
+   - Otherwise the turn is **claimed**.
 
 Codex: a bridge-delivered item carries the same envelope and delivery id. Typed
 text without one is `terminal`. Typed text with a copied one is a `copy`, or
@@ -185,8 +212,12 @@ restore the forgery this design removes.
 `message_kind` and `correlation_id` when present. They are claims, never deduped
 on.
 
-**`claim_reason`:** `no_delivery_id` (legacy), `unknown_delivery`, `unaccepted`,
-`other_session`, `body_mismatch`, `expired` or `unanchored`.
+**`claim_reason`:** `no_delivery_id` (legacy), `unavailable`, `unaccepted`,
+`other_session`, `body_mismatch` or `unanchored`.
+
+`unavailable` means no receipt was found, either because the id was invented or
+because the receipt passed retention. Once both rows are deleted the two cannot
+be told apart, so they share one reason.
 
 **`body`:**
 - For `delivered` or `copy` pushes, it is the record's text.
@@ -197,14 +228,27 @@ on.
 
 **Evidence is current, not frozen.** Receipts follow the records' 180-day
 retention. After that, an old delivered turn becomes `claimed` with
-`claim_reason: expired`, consistently in every view, because every view
+`claim_reason: unavailable`, consistently in every view, because every view
 recomputes.
+
+**Every user item a new daemon returns carries `provenance`.** That covers
+`/transcript`, `/timeline` and its search. Absence therefore always means an
+older daemon.
+
+`/timeline` today prefers a retained live `chat_turn` item over its history
+counterpart with the same session and turn id. With this design:
+- a **user** item is taken from history when the history has it, so it gets
+  computed provenance;
+- a live-only user item, with no history entry to verify against, carries
+  `provenance: {"evidence": "unknown", "sender": {"kind": "unknown"}}`, never
+  no field at all.
 
 ## Not in this design
 
-- **Live `chat_turn` events** get no provenance yet. The dashboard's live chat
-  keeps today's rendering, and a refresh reads `/transcript`. Binding a live
-  post to a transcript entry and its order is a follow-up, built on this one
+- **The live `chat_turn` stream** gets no provenance yet. The dashboard's live
+  chat keeps today's rendering, and a refresh reads `/transcript`; in
+  `/timeline`, live-origin user items carry the explicit `unknown` above.
+  Binding a live post to its transcript entry is a follow-up, built on this one
   function. The Stop hook must first stop collapsing whitespace in the evidence
   it posts.
 - **Recall as a field.** It is stripped. A legacy turn whose only content was an
@@ -239,9 +283,22 @@ recomputes.
   - an ack timeout (`unaccepted`);
   - another session's delivery id (`other_session`);
   - extra text around the envelope (`unanchored`);
-  - an expired receipt (`expired`).
+  - a database after retention has removed the receipt and the record
+    (`unavailable`). The test uses the real post-sweep state, not a fixture.
 - **Forgery:** a native inbox message imitating the daemon is never `delivered`.
 - **Terminal:** an envelope typed in the terminal is `terminal` by its runtime
   fields, whatever its content.
 - **Replay and broadcast:** each gets a receipt once the hook acks it.
+- **Earliest valid occurrence:** an earlier entry that quotes the token, is a
+  compaction, or fails the body check does not turn the real delivery into a
+  `copy`.
+- **Inherited history:** an entry inherited from another session with its own
+  session id is `claimed` (`other_session`), never a new delivery.
+- **Dispatch:**
+  - a Claude `origin.kind = "human"` entry is `terminal`, whatever its content;
+  - a Codex delivered item is `delivered`; a Codex typed item is `terminal`.
+- **Rename and upgrade:** a recipient renamed after delivery, and a renderer
+  changed after delivery, still verify against `rendered`.
+- **Timeline:** a live-only user item carries `evidence: unknown`, never no
+  field.
 - **Cost:** a 500-turn page makes one receipt query and one record query.
