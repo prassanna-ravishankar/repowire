@@ -37,7 +37,9 @@ xcodebuild test -project Repowire.xcodeproj -scheme Repowire \
   -derivedDataPath build/DerivedData -resultBundlePath "$RESULT" \
   2>&1 | grep -E "Test Case .*(passed|failed)|error:|\*\* TEST" || true
 xcrun xcresulttool get test-results summary --path "$RESULT" --compact > build/summary.json
-python3 - build/summary.json <<'PY'
+# The sheet is built even when a test fails: the screens are the evidence.
+tests_ok=0
+python3 - build/summary.json <<'PY' || tests_ok=1
 import json, sys
 s = json.load(open(sys.argv[1]))
 print(f"{s['passedTests']} passed, {s['failedTests']} failed, {s['skippedTests']} skipped")
@@ -49,6 +51,7 @@ mkdir -p "$OUT/raw"
 xcrun xcresulttool export attachments --path "$RESULT" --output-path "$OUT/raw" >/dev/null
 ./scripts/contact-sheet.py "$OUT/raw" "$OUT/index.html"
 for variant in light dark largetext; do
-  swift scripts/montage.swift "$OUT/$variant.png" "$OUT"/screens/"$variant"--*.png
+  ls "$OUT"/screens/"$variant"--*.png >/dev/null 2>&1 && swift scripts/montage.swift "$OUT/$variant.png" "$OUT"/screens/"$variant"--*.png
 done
 echo "montages: $OUT/{light,dark,largetext}.png"
+exit $tests_ok
