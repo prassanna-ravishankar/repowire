@@ -170,7 +170,8 @@ the envelope carries exactly that message's wire body:
   and the full text is fetched by `message_id`.
 
 Otherwise the sender is the envelope's own claim, and clients should show it as
-unverified. That covers older history without ids, an expired record, or an
+unverified. Its `body` is the message without the router's trailing `↳ ack(…)`
+or `↳ answer(…)` line, whose ask id fills `correlation_id`. That covers older history without ids, an expired record, or an
 edited body.
 
 **Field present means a current daemon.** On a current daemon every user turn

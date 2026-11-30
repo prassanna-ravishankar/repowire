@@ -119,7 +119,9 @@ It is never dropped and never given an empty parsed body.
 Anything else, meaning no message id (older history), no record (retention
 passed), or a body that does not match, is **unverified**:
 - the sender is the envelope's own claim;
-- the body is the envelope's inner text, unescaped;
+- the body is the envelope's inner text, unescaped, without the router's ask
+  hint when its last line is exactly one; that hint also supplies the ask's
+  correlation id, which the human form does not carry;
 - `verified: false`.
 
 Clients style an unverified sender as a claim.

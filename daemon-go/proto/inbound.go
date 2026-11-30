@@ -67,6 +67,30 @@ func AskHint(correlationID string, question bool) string {
 	return fmt.Sprintf(`↳ ack("%s"), ack("%s", "reply"), or decline("%s", "reason")`, correlationID, correlationID, correlationID)
 }
 
+// askHintRE matches a last line that is exactly AskHint's output, in either
+// form, and captures the correlation id (the same id at every place).
+var askHintRE = regexp.MustCompile(`\n↳ (?:ack\("([^"\n]+)"\), ack\("([^"\n]+)", "reply"\), or decline\("([^"\n]+)", "reason"\)|answer\("([^"\n]+)", option_id=\.\.\.\) or answer\("([^"\n]+)", text="\.\.\."\))\z`)
+
+// SplitAskHint removes the router's ask hint from the end of text, when the
+// last line is exactly one, and returns the ask's correlation id from it.
+func SplitAskHint(text string) (body, correlationID string, ok bool) {
+	m := askHintRE.FindStringSubmatchIndex(text)
+	if m == nil {
+		return text, "", false
+	}
+	sub := askHintRE.FindStringSubmatch(text)
+	ids := []string{sub[1], sub[2], sub[3]}
+	if sub[4] != "" {
+		ids = []string{sub[4], sub[5]}
+	}
+	for _, id := range ids[1:] {
+		if id != ids[0] {
+			return text, "", false
+		}
+	}
+	return text[:m[0]], ids[0], true
+}
+
 // WithAskHint appends hint to text as the router does.
 func WithAskHint(text, hint string) string {
 	return strings.TrimRight(text, " \t\r\n") + "\n" + hint

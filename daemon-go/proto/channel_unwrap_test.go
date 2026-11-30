@@ -19,3 +19,24 @@ func TestUnwrapClaudeChannel(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitAskHint(t *testing.T) {
+	ack := WithAskHint("ship it", AskHint("ask-1", false))
+	if body, cid, ok := SplitAskHint(ack); !ok || body != "ship it" || cid != "ask-1" {
+		t.Fatalf("ack hint: %q %q %v", body, cid, ok)
+	}
+	answer := WithAskHint("pick", AskHint("ask-2", true))
+	if body, cid, ok := SplitAskHint(answer); !ok || body != "pick" || cid != "ask-2" {
+		t.Fatalf("answer hint: %q %q %v", body, cid, ok)
+	}
+	for _, text := range []string{
+		"no hint here",
+		"quoted ↳ ack(\"x\"), ack(\"x\", \"reply\"), or decline(\"x\", \"reason\") mid-line",
+		"text\n↳ ack(\"a\"), ack(\"b\", \"reply\"), or decline(\"a\", \"reason\")",
+		ack + "\nmore after",
+	} {
+		if body, _, ok := SplitAskHint(text); ok || body != text {
+			t.Errorf("%q split as %q", text, body)
+		}
+	}
+}

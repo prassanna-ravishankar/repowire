@@ -397,3 +397,16 @@ func TestProvenanceACPAndChannelDeliveries(t *testing.T) {
 	}
 	wantSender(t, "another channel's message", got[3], "unknown", false)
 }
+
+// TestUnverifiedAskDropsTheRoutersHint: an unverified ask's body is the
+// message, not the router's hint, and the hint names the ask the human form
+// cannot carry.
+func TestUnverifiedAskDropsTheRoutersHint(t *testing.T) {
+	r := newProvRig(t)
+	old := proto.FormatInbound("dashboard", "human", "me", "ask", "ask-9", "", proto.WithAskHint("Test sent", proto.AskHint("ask-9", false)))
+	got := r.provenanceOf(t, []map[string]any{claudeUser(inboxText(old), peerOrigin)})
+	wantSender(t, "unverified human ask", got[0], "human", false)
+	if got[0].Body != "Test sent" || got[0].CorrelationID != "ask-9" || got[0].MessageKind != "ask" {
+		t.Fatalf("unverified ask = %+v", got[0])
+	}
+}
