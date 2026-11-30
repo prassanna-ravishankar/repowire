@@ -12,7 +12,8 @@ import {
   listTemplates,
   saveTemplate,
 } from "../lib/templates";
-import type { AttachmentRef, Event, Peer } from "../types";
+import { askTargetKey, byTime, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxThreadEntry } from "../lib/peerAsks";
+import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
 import { peerLabel } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
 import { PeerDescription } from "./PeerDescription";
@@ -177,7 +178,9 @@ interface HistoryTimelineTurn extends TranscriptTurn {
   id: string;
 }
 
-type ThreadItemEntry = Event | ChatTurnDeltaGroup | HistoryTimelineTurn;
+type ThreadItemEntry = Event | ChatTurnDeltaGroup | HistoryTimelineTurn | InboxThreadEntry;
+
+type InboxReplyFn = (id: string, body: InboxReply) => Promise<{ action?: string; error?: string }>;
 
 export function PeerView({
   peer,
@@ -186,6 +189,9 @@ export function PeerView({
   onClose,
   onSent,
   editDescriptionSignal = 0,
+  inboxItems = [],
+  onInboxReply,
+  focusAsk = null,
 }: {
   peer: Peer;
   events: Event[];
@@ -194,6 +200,11 @@ export function PeerView({
   onSent: () => void;
   /** A change opens the description editor (the command palette). */
   editDescriptionSignal?: number;
+  /** The human's inbox: the peer's asks, replies and notes sit in its thread. */
+  inboxItems?: InboxItem[];
+  onInboxReply?: InboxReplyFn;
+  /** The banner's jump: show this ask in the thread (seq repeats a jump). */
+  focusAsk?: { correlationId: string; seq: number } | null;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const [activeTab, setActiveTab] = useState<PeerTab>("chat");
@@ -227,6 +238,11 @@ export function PeerView({
   const timelineItemRefs = useRef(new Map<string, HTMLDivElement>());
   const lastMetadataSessionRef = useRef<string | null>(metadataSession);
   const protectedNow = useIsPeerProtected(peer.peer_id);
+  // Each jump (search result or banner ask) bumps jumpNonce; the highlight
+  // effect scrolls once per jump, as soon as the target is in the thread, so
+  // later events do not pull the view back and a repeat jump scrolls again.
+  const [jumpNonce, setJumpNonce] = useState(0);
+  const scrolledJumpRef = useRef(0);
   useEffect(() => {
     activeSessionRef.current = activeSessionState;
   }, [activeSessionState]);
@@ -256,8 +272,12 @@ export function PeerView({
       })
       .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
     const turns = pinnedSearchTurn ? [...timelineTurns, pinnedSearchTurn] : timelineTurns;
-    return mergeTimeline(turns, scopedEvents, activeSessionId);
-  }, [activeSessionId, events, peer.peer_id, pinnedSearchTurn, timelineTurns]);
+    const merged = mergeTimeline(turns, scopedEvents, activeSessionId);
+    const asks = peerInboxEntries(inboxItems, id);
+    if (asks.length === 0) return merged;
+    // One ordering rule, as in the app: every entry sorts by its own time.
+    return [...merged.filter((entry) => !shownAsInboxEntry(entry as Event, asks)), ...asks].sort(byTime);
+  }, [activeSessionId, events, inboxItems, peer.peer_id, pinnedSearchTurn, timelineTurns]);
 
   const runSearch = useCallback(async () => {
     const q = searchQuery.trim();
@@ -303,6 +323,7 @@ export function PeerView({
       tool_calls: result.item.tool_calls,
     });
     setHighlightTarget(targetKey);
+    setJumpNonce((n) => n + 1);
     if (activeSessionRef.current.sessionId !== result.item.session_id) {
       setActiveSessionState({ peerId: peer.peer_id, sessionId: result.item.session_id });
     }
@@ -460,14 +481,26 @@ export function PeerView({
     bottomRef.current?.scrollIntoView({ block: "end" });
   }, [thread.length, protectedNow]);
 
+  // The banner's jump: the chat tab, scrolled to the ask and ringed. An effect
+  // declared after the peer-change reset above, which clears the highlight.
   useEffect(() => {
-    if (!highlightTarget) return;
+    if (!focusAsk) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- runs once per jump, after the reset
+    setActiveTab("chat");
+    setHighlightTarget(askTargetKey(focusAsk.correlationId));
+    setJumpNonce((n) => n + 1);
+  }, [focusAsk]);
+
+  useEffect(() => {
+    if (!highlightTarget || scrolledJumpRef.current === jumpNonce) return;
     const timeout = window.setTimeout(() => {
       const el = timelineItemRefs.current.get(highlightTarget);
-      el?.scrollIntoView({ block: "center" });
+      if (!el) return;
+      el.scrollIntoView({ block: "center" });
+      scrolledJumpRef.current = jumpNonce;
     }, 0);
     return () => window.clearTimeout(timeout);
-  }, [highlightTarget, thread]);
+  }, [highlightTarget, jumpNonce, thread]);
 
   // Reset to chat when switching peers so the tab choice doesn't leak across selections.
   useEffect(() => {
@@ -612,7 +645,9 @@ export function PeerView({
                       isHighlighted && "ring-2 ring-primary/70 ring-offset-2 ring-offset-surface-dim",
                     )}
                   >
-                    {event.type === "chat_turn_delta_group" ? (
+                    {event.type === "inbox_entry" ? (
+                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} />
+                    ) : event.type === "chat_turn_delta_group" ? (
                       <StreamingTurnItem group={event} peer={peer} />
                     ) : event.type === "history_turn" ? (
                       <HistoryTurn turn={event} peer={peer} apiBase={apiBase} />
@@ -719,6 +754,151 @@ function TimelineSearch({
         </div>
       )}
     </div>
+  );
+}
+
+/** A tag over an agent's message: what it needs from you, or what it was. */
+function inboxTag(item: InboxItem): { text: string; tone: string } {
+  if (isOpenAsk(item)) {
+    return isApproval(item)
+      ? { text: "Needs your approval", tone: "text-warning" }
+      : { text: "Needs your reply", tone: "text-primary" };
+  }
+  if (item.kind === "ask") return { text: "Answered", tone: "text-outline" };
+  if (item.kind === "answer") return { text: "Reply to you", tone: "text-primary" };
+  return { text: "Note to you", tone: "text-primary" };
+}
+
+/**
+ * What the peer sent the human, in its thread at the time it was sent (the
+ * app's rule). An open ask carries its quick answers as chips under it; a
+ * written answer goes through the Inbox. An answered ask stays where it was.
+ */
+function InboxThreadItem({
+  item,
+  peer,
+  apiBase,
+  onReply,
+}: {
+  item: InboxItem;
+  peer: Peer;
+  apiBase: string;
+  onReply?: InboxReplyFn;
+}) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Answered here: the item may sit in a frozen thread (a draft is unsent) and
+  // not update, so the chips go as soon as an answer lands.
+  const [answered, setAnswered] = useState(false);
+  const open = isOpenAsk(item) && !answered;
+  const tag = answered ? { text: "Answered", tone: "text-outline" } : inboxTag(item);
+  const options = item.question?.options ?? [];
+
+  const run = async (act: () => Promise<{ error?: string }>) => {
+    setPending(true);
+    setError(null);
+    try {
+      const result = await act();
+      if (result.error) setError(result.error);
+      else setAnswered(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Reply failed");
+    } finally {
+      setPending(false);
+    }
+  };
+  const reply = (body: InboxReply) => run(() => onReply ? onReply(item.id, body) : Promise.resolve({}));
+  // Deny has no option to name; it answers the ask with its outcome.
+  const deny = () =>
+    run(async () => {
+      const res = await fetch(`${apiBase}/answer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ correlation_id: item.correlation_id, outcome: "denied" }),
+      });
+      return res.ok ? {} : { error: `Error ${res.status}` };
+    });
+
+  return (
+    <div className="mb-4 flex flex-col items-start" data-inbox-item={item.id}>
+      <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
+        <span className={cn("font-semibold", tag.tone)}>{tag.text}</span>
+        <span>
+          {peerLabel(peer)} · {formatTime(item.created_at)}
+        </span>
+      </div>
+      <div
+        className={cn(
+          "max-w-[82%] min-w-0 rounded border-l-2 bg-surface-container-high p-3 font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere]",
+          open ? "border-primary" : "border-primary/40",
+        )}
+      >
+        <div className="prose prose-sm max-w-none break-words [&_pre]:overflow-x-auto">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown>
+        </div>
+        <AttachmentChips attachments={item.attachments} apiBase={apiBase} />
+      </div>
+      {open && onReply && (
+        <div role="group" aria-label="Quick answers" className="mt-2 flex max-w-[82%] flex-wrap gap-2">
+          {isApproval(item) && (
+            <QuickAnswer disabled={pending} danger onClick={() => void deny()}>
+              Deny
+            </QuickAnswer>
+          )}
+          {options.map((option) => (
+            <QuickAnswer
+              key={option.id}
+              disabled={pending}
+              title={option.description ?? undefined}
+              onClick={() => void reply({ option_id: option.id })}
+            >
+              {option.title}
+            </QuickAnswer>
+          ))}
+          {options.length === 0 && !isApproval(item) && (
+            // Many asks are updates that only need closing: one tap acks them.
+            <QuickAnswer disabled={pending} title='Replies "Got it." and closes the ask' onClick={() => void reply({ text: "Got it." })}>
+              Got it
+            </QuickAnswer>
+          )}
+        </div>
+      )}
+      {error && (
+        <p role="status" className="mt-1 font-mono text-xs text-error">
+          ✗ {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** A quick answer under an ask: an outlined chip, as quick replies under a message. */
+function QuickAnswer({
+  children,
+  disabled,
+  danger = false,
+  title,
+  onClick,
+}: {
+  children: React.ReactNode;
+  disabled: boolean;
+  danger?: boolean;
+  title?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      title={title}
+      onClick={onClick}
+      className={cn(
+        "rounded-full border px-3 py-1 font-mono text-[11px] font-semibold transition-colors disabled:opacity-50",
+        danger ? "border-danger/50 text-danger hover:bg-danger/10" : "border-outline/50 text-on-surface hover:bg-surface-container-high",
+      )}
+    >
+      {children}
+    </button>
   );
 }
 
@@ -2424,6 +2604,9 @@ function timelineKey(sessionId?: string, turnId?: string): string | null {
 }
 
 function entryTargetKey(entry: ThreadItemEntry): string | null {
+  if (entry.type === "inbox_entry") {
+    return entry.item.kind === "ask" && entry.item.correlation_id ? askTargetKey(entry.item.correlation_id) : null;
+  }
   if (entry.type === "history_turn" || entry.type === "chat_turn_delta_group") {
     return timelineKey(entry.session_id, entry.turn_id);
   }
