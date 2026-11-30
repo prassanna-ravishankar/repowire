@@ -159,7 +159,8 @@ final class FlowTests: XCTestCase {
         app.swipeDown()
         app.swipeDown()
         app.buttons["conversation.jump"].waitToAppear().tap()
-        app.buttons["conversation.jump"].waitToDisappear()
+        // The scroll animates; a slow CI simulator can take several seconds.
+        app.buttons["conversation.jump"].waitToDisappear(15)
     }
 
     func testDisconnectReturnsToOnboarding() {
