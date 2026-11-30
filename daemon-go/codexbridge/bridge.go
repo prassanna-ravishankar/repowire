@@ -1189,7 +1189,7 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	p.publish() // a real request is the retry point for an owed push
-	text = hooks.FormatInboundMessage(firstNonempty(stringValue(frame, "from_peer"), "unknown"), stringValue(frame, "from_role"), stringValue(frame, "to_peer"), kind, cid, stringValue(frame, "message_id"), text)
+	text = hooks.FormatInboundMessage(firstNonempty(stringValue(frame, "from_peer"), "unknown"), stringValue(frame, "from_role"), stringValue(frame, "to_peer"), kind, cid, stringValue(frame, "message_id"), text) + proto.RecallBlock(stringValue(frame, "recall"))
 	input := []any{map[string]any{"type": "text", "text": text}}
 	input = append(input, attachmentInputs(frame["attachments"])...)
 	var err error
@@ -1438,7 +1438,7 @@ func (b *Bridge) postChatItem(params map[string]any) {
 	role, text := "", ""
 	switch stringValue(item, "type") {
 	case "userMessage":
-		role, text = "user", userText(item["content"])
+		role, text = "user", proto.StripRecall(userText(item["content"]))
 	case "agentMessage":
 		phase := stringValue(item, "phase")
 		if phase == "commentary" {

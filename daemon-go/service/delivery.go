@@ -81,7 +81,7 @@ type PeerDelivery struct {
 
 	queueTTLSeconds float64
 	queueMax        int
-	recall          config.OrchestratorRecallConfig
+	recall          *orchestratorRecall
 	// inbox, when wired, owns delivery to the human peer: a message to the
 	// human is stored there instead of written to a socket.
 	inbox *Inbox
@@ -141,7 +141,7 @@ func (d *PeerDelivery) MessageMode(ctx context.Context, p *proto.Peer) string {
 }
 
 func (d *PeerDelivery) WithOrchestratorRecall(settings config.OrchestratorRecallConfig) *PeerDelivery {
-	d.recall = settings
+	d.recall = newOrchestratorRecall(settings)
 	return d
 }
 
@@ -260,6 +260,9 @@ type NotifyParams struct {
 	// retry, for callers that promise at most one dispatch (cross-machine
 	// notifies). A busy recipient is still queued, and reported Queued.
 	NoFallbackQueue bool
+	// Scheduled marks a delivery a schedule fired: it gets no orchestrator
+	// recall (rfcs/orchestrator-recall.md).
+	Scheduled bool
 }
 
 // DeliverAskParams are the inputs to DeliverAsk (the ask is ALREADY registered
@@ -277,6 +280,8 @@ type DeliverAskParams struct {
 	// OnACPComplete is the ACP reply callback; nil → default (notify the asker /
 	// stash on offline). Relevant only when ACPRoute returns a decision.
 	OnACPComplete func(ctx context.Context, cid string, reply, errMsg *string)
+	// Scheduled marks an ask a schedule or job fired: no orchestrator recall.
+	Scheduled bool
 }
 
 // ----------------------------------------------------------------------------
@@ -320,7 +325,9 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	if !params.SkipSeedGate {
 		d.gateOnSeedSettled(ctx, target)
 	}
-	params.Text = addOrchestratorRecall(params.Text, string(fromName), peerIDString(fromID), target, d.recall)
+	// Recall is delivery context, not message text: it is never recorded,
+	// and it rides the frame beside the body (rfcs/orchestrator-recall.md).
+	recall := d.recall.For(params.Text, from, params.FromPeer, target, params.Scheduled)
 	kind := state.MessageNotify
 	if params.CorrelationID != "" {
 		kind = state.MessageReply
@@ -346,7 +353,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	toSessionID := d.sessionIDForPeer(ctx, &target.PeerID)
 
 	if decision, ok := d.transport.ACPRoute(target); ok && decision != nil {
-		if err := decision.Prompt(params.Text, func(_ ACPPromptResult, err error) {
+		if err := decision.Prompt(params.Text+proto.RecallBlock(recall), func(_ ACPPromptResult, err error) {
 			if err != nil {
 				log.Printf("delivery: ACP notify to %s failed: %v", target.PeerID, err)
 			}
@@ -377,7 +384,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 
 	hookDelivery, err := d.router.SendNotification(
 		ctx, SenderOf(from, params.FromPeer), target.PeerID, target.DisplayName,
-		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, messageID(msg),
+		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, messageID(msg), recall,
 	)
 	if err != nil {
 		if !params.NoFallbackQueue && (errors.Is(err, ErrNotConnected) || errors.Is(err, ErrTransportUnavailable)) {
@@ -606,7 +613,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 	}
 
 	d.gateOnSeedSettled(ctx, target)
-	params.Text = addOrchestratorRecall(params.Text, string(fromName), stringValuePeer(from), target, d.recall)
+	recall := d.recall.For(params.Text, from, params.FromPeer, target, params.Scheduled)
 	msg := d.messages.Record(ctx, state.PeerMessage{
 		Kind: state.MessageAsk, PeerID: string(target.PeerID), PeerName: string(target.DisplayName),
 		FromPeerID: stringValuePeer(from), FromName: string(fromName), CorrelationID: params.CorrelationID,
@@ -638,7 +645,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		if callback == nil {
 			callback = d.completeACPAsk
 		}
-		err = decision.Prompt(params.Text, func(result ACPPromptResult, promptErr error) {
+		err = decision.Prompt(params.Text+proto.RecallBlock(recall), func(result ACPPromptResult, promptErr error) {
 			var reply, errText *string
 			if promptErr != nil {
 				text := promptErr.Error()
@@ -671,7 +678,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 
 	hookDelivery, err := d.router.SendAsk(
 		ctx, SenderOf(from, params.FromPeer), target.PeerID, target.DisplayName, proto.DisplayName(params.ToPeer),
-		params.CorrelationID, params.Text, params.ReplyTo, params.Question, params.Attachments, messageID(msg),
+		params.CorrelationID, params.Text, params.ReplyTo, params.Question, params.Attachments, messageID(msg), recall,
 	)
 	if err != nil {
 		// Injection failure at a live pane: do NOT mark unreachable (fail loud,
@@ -822,6 +829,7 @@ func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, t
 		Text:          text,
 		CorrelationID: cid,
 		Circle:        circle,
+		Scheduled:     true,
 	}); err != nil {
 		_, _ = d.asks.Close(ctx, cid, "send_failed")
 		return "", err

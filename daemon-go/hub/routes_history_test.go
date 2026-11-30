@@ -52,3 +52,26 @@ func TestHistoryParsersReplayClaudeAndCodexTurns(t *testing.T) {
 		t.Fatalf("unexpected Codex replay: %#v", codexTurns)
 	}
 }
+
+// TestHistoryParsersDropRecallFromUserTurns: the transcript and timeline show
+// a delivered message without the orchestrator's recall block.
+func TestHistoryParsersDropRecallFromUserTurns(t *testing.T) {
+	dir := t.TempDir()
+	recall := `\n<repowire-recall>\n- memory/a.md: x\n</repowire-recall>`
+	claudePath := filepath.Join(dir, "claude.jsonl")
+	claude := `{"type":"user","sessionId":"s","timestamp":"2026-11-30T10:00:00Z","message":{"content":"@human → @orch: Hey` + recall + `"}}` + "\n"
+	codexPath := filepath.Join(dir, "rollout.jsonl")
+	codex := `{"type":"session_meta","payload":{"id":"c","cwd":"/tmp/repo"}}` + "\n" +
+		`{"type":"response_item","timestamp":"2026-11-30T10:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"@human → @orch: Hey` + recall + `"}]}}` + "\n"
+	if err := os.WriteFile(claudePath, []byte(claude), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codexPath, []byte(codex), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, turns := range map[string][]historyTurn{"claude": parseClaudeHistory(claudePath), "codex": parseCodexHistory(codexPath)} {
+		if len(turns) != 1 || turns[0].Text != "@human → @orch: Hey" {
+			t.Errorf("%s turns = %#v", name, turns)
+		}
+	}
+}

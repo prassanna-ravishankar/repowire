@@ -1,0 +1,185 @@
+package service
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/state"
+)
+
+// recallWorkspace writes an orchestrator workspace: a few memory files on
+// distinct topics plus filler entries, so word frequencies resemble a real one.
+func recallWorkspace(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	write := func(rel, content string) {
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("comms.md", "# Comms\n\n## Telegram constraints\n\nOne short paragraph per update.\n")
+	write("projects.md", "# Active projects\n\n## Webwhen landing redesign\n\nOwned by torale.\n")
+	write("memory/MEMORY.md", "- index, never an entry\n")
+	write("memory/reference_ios_testflight_signing.md", "---\nname: iOS TestFlight signing\ndescription: Where the TestFlight signing keychain and profile live, and how builds are cut unattended\n---\n\nThe keychain is unlocked by the build script.\n")
+	write("memory/himalaya_hermes_passwords.md", "---\nname: himalaya hermes passwords\ndescription: Himalaya Gmail passwords live in 1Password Hermes\n---\n\nUse op-hermes-read.\n")
+	for i, topic := range []string{"cloudflare zones", "posthog audit", "modal concurrency", "relay deploys", "sqlite migrations", "kubernetes pods", "obsidian vault", "calendar jobs", "slack bridge", "codex bridge"} {
+		write("memory/filler_"+string(rune('a'+i))+".md", "---\nname: "+topic+"\ndescription: notes about "+topic+"\n---\n\nThe status was checked and the report was sent.\n")
+	}
+	return root
+}
+
+func testRecall(t *testing.T, window int) *orchestratorRecall {
+	r := newOrchestratorRecall(config.OrchestratorRecallConfig{Enabled: true, MaxHits: 3, MaxChars: 900, MaxFileChars: 12000, MinScore: 4, RepeatWindowSeconds: window})
+	r.root = recallWorkspace(t)
+	return r
+}
+
+var (
+	recallOrch  = &proto.Peer{PeerID: "repow-default-orch", DisplayName: "orchestrator", Role: proto.RoleOrchestrator}
+	recallAgent = &proto.Peer{PeerID: "repow-default-agent", DisplayName: "mobile", Role: proto.RoleAgent}
+)
+
+const testflightReport = "Build 8 is VALID in TestFlight. The signing profile in the keychain worked unattended."
+
+func TestRecallHitsOnKeyWords(t *testing.T) {
+	r := testRecall(t, 0)
+	got := r.For(testflightReport, recallAgent, "mobile", recallOrch, false)
+	if !strings.HasPrefix(got, "- memory/reference_ios_testflight_signing.md: Where the TestFlight signing") || strings.Contains(got, "\n") {
+		t.Fatalf("recall = %q, want only the TestFlight memory", got)
+	}
+}
+
+func TestRecallIgnoresWeakMatches(t *testing.T) {
+	r := testRecall(t, 0)
+	for _, text := range []string{
+		"Hey",
+		"Sure",
+		"Are we using the right frameworks",
+		// Words only a body carries, and words every entry carries.
+		"Unlocked by the script. The status was checked and the report was sent.",
+		// One key word is not enough.
+		"The TestFlight build is processing.",
+	} {
+		if got := r.For(text, recallAgent, "mobile", recallOrch, false); got != "" {
+			t.Errorf("recall for %q = %q, want none", text, got)
+		}
+	}
+}
+
+func TestRecallSkipsSelfScheduledDaemonAndAgents(t *testing.T) {
+	r := testRecall(t, 0)
+	cases := map[string]string{
+		"self":      r.For(testflightReport, recallOrch, "orchestrator", recallOrch, false),
+		"scheduled": r.For(testflightReport, recallAgent, "mobile", recallOrch, true),
+		"daemon":    r.For(testflightReport, nil, "repowire:scheduler", recallOrch, false),
+		"agent":     r.For(testflightReport, recallOrch, "orchestrator", recallAgent, false),
+	}
+	for name, got := range cases {
+		if got != "" {
+			t.Errorf("%s: recall = %q, want none", name, got)
+		}
+	}
+	var none *orchestratorRecall
+	if got := none.For(testflightReport, recallAgent, "mobile", recallOrch, false); got != "" {
+		t.Errorf("nil recall = %q", got)
+	}
+}
+
+func TestRecallDoesNotRepeatWithinWindow(t *testing.T) {
+	r := testRecall(t, 3600)
+	now := time.Date(2026, 11, 30, 8, 0, 0, 0, time.UTC)
+	r.now = func() time.Time { return now }
+	if r.For(testflightReport, recallAgent, "mobile", recallOrch, false) == "" {
+		t.Fatal("first recall is empty")
+	}
+	now = now.Add(59 * time.Minute)
+	if got := r.For(testflightReport, recallAgent, "mobile", recallOrch, false); got != "" {
+		t.Fatalf("repeat within the window = %q", got)
+	}
+	other := &proto.Peer{PeerID: "repow-default-orch2", DisplayName: "orchestrator-codex", Role: proto.RoleOrchestrator}
+	if r.For(testflightReport, recallAgent, "mobile", other, false) == "" {
+		t.Fatal("another orchestrator must still get the hit")
+	}
+	now = now.Add(2 * time.Minute)
+	if r.For(testflightReport, recallAgent, "mobile", recallOrch, false) == "" {
+		t.Fatal("the hit must come back after the window")
+	}
+	if len(r.shown) != 2 {
+		t.Fatalf("shown = %v, want the expired record pruned and re-added", r.shown)
+	}
+}
+
+func TestRecallWindowZeroAllowsRepeats(t *testing.T) {
+	r := testRecall(t, 0)
+	for i := 0; i < 2; i++ {
+		if r.For(testflightReport, recallAgent, "mobile", recallOrch, false) == "" {
+			t.Fatalf("call %d: recall is empty", i)
+		}
+	}
+	if len(r.shown) != 0 {
+		t.Fatalf("shown = %v, want nothing kept without a window", r.shown)
+	}
+}
+
+// TestNotifyRecallRidesTheFrameNotTheMessage: the recorded message is the
+// sender's text alone; the hints go in the frame's recall field.
+func TestNotifyRecallRidesTheFrameNotTheMessage(t *testing.T) {
+	ctx := context.Background()
+	agent := peerWith("repow-default-aaaa", "mobile", "default", proto.StatusOnline)
+	orch := peerWith("repow-default-oooo", "orchestrator", "default", proto.StatusOnline)
+	orch.Role = proto.RoleOrchestrator
+	f := &fakeTransport{ackFrame: map[string]any{"status": "accepted"}}
+	d, messages, _ := deliveryWithMessages(t, f, nil, agent, orch)
+	d.recall = testRecall(t, 0)
+
+	res, err := d.Notify(ctx, NotifyParams{FromPeer: "mobile", ToPeer: "orchestrator", Text: testflightReport})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := f.lastFrame.(map[string]any)
+	if frame["text"] != testflightReport || !strings.Contains(frame["recall"].(string), "reference_ios_testflight_signing") {
+		t.Fatalf("frame = %#v", frame)
+	}
+	if msg, _ := messages.Get(ctx, res.MessageID); msg == nil || msg.Text != testflightReport {
+		t.Fatalf("record = %+v, want the sender's text alone", msg)
+	}
+
+	if _, err := d.Notify(ctx, NotifyParams{FromPeer: "mobile", ToPeer: "orchestrator", Text: testflightReport, Scheduled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if frame := f.lastFrame.(map[string]any); frame["recall"] != nil {
+		t.Fatalf("scheduled frame carries recall: %#v", frame)
+	}
+}
+
+func TestAskRecallRidesTheFrameNotTheMessage(t *testing.T) {
+	ctx := context.Background()
+	agent := peerWith("repow-default-aaaa", "mobile", "default", proto.StatusOnline)
+	orch := peerWith("repow-default-oooo", "orchestrator", "default", proto.StatusOnline)
+	orch.Role = proto.RoleOrchestrator
+	f := &fakeTransport{ackFrame: map[string]any{"status": "accepted"}}
+	d, messages, _ := deliveryWithMessages(t, f, nil, agent, orch)
+	d.recall = testRecall(t, 0)
+
+	res, err := d.DeliverAsk(ctx, DeliverAskParams{FromPeer: "mobile", ToPeer: "orchestrator", Text: testflightReport, CorrelationID: "ask-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := f.lastFrame.(map[string]any)
+	if !strings.HasPrefix(frame["text"].(string), testflightReport+"\n↳ ack(") || !strings.Contains(frame["recall"].(string), "reference_ios_testflight_signing") {
+		t.Fatalf("frame = %#v", frame)
+	}
+	if msg, _ := messages.Get(ctx, res.MessageID); msg == nil || msg.Kind != state.MessageAsk || msg.Text != testflightReport {
+		t.Fatalf("record = %+v, want the sender's text alone", msg)
+	}
+}

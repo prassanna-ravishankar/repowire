@@ -642,3 +642,18 @@ func TestWriteRuntimeIdentityConcurrentMergesKeepEveryKey(t *testing.T) {
 		t.Fatalf("merged %d of 32 keys", len(got))
 	}
 }
+
+// TestStopTurnDropsRecallFromTheUserTurn: the dashboard's user chat turn shows
+// the delivered message, not the orchestrator's recall.
+func TestStopTurnDropsRecallFromTheUserTurn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	line := `{"type":"user","message":{"role":"user","content":"@human → @orch: Hey\n<repowire-recall>\n- memory/a.md: x\n</repowire-recall>"}}` + "\n" +
+		`{"type":"assistant","uuid":"t1","message":{"role":"assistant","content":[{"type":"text","text":"<repowire-recall>kept</repowire-recall>"}]}}` + "\n"
+	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	user, assistant, _, _ := stopTurn(readTranscript(path), "")
+	if user != "@human → @orch: Hey" || assistant != "<repowire-recall>kept</repowire-recall>" {
+		t.Fatalf("user = %q, assistant = %q", user, assistant)
+	}
+}
