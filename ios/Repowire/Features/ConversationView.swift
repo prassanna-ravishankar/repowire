@@ -174,7 +174,7 @@ struct ConversationView<Top: View>: View {
     private func subtitle(_ peer: Peer) -> String {
         guard isHome else { return peer.activityLabel }
         let working = model.workingPeers.count
-        return working == 0 ? peer.activityLabel : "\(peer.activityLabel) · \(working) \(working == 1 ? "agent" : "agents") working"
+        return working == 0 ? peer.activityLabel : "\(peer.activityLabel) · \(working) other \(working == 1 ? "agent" : "agents") busy"
     }
 
     private static var bottom: String { "conversation.bottom" }
