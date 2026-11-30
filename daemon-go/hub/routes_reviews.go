@@ -145,6 +145,16 @@ func (s *ReviewQueueStore) ListFor(reviewer string) []ReviewEntry {
 // Delete removes the (reviewer, pr_url) entry. Returns true if something was
 // removed.
 func (s *ReviewQueueStore) Delete(reviewer, prURL string) bool {
+	return s.deleteWhere(reviewer, func(e ReviewEntry) bool { return e.PRURL == prURL })
+}
+
+// DeleteIfUnchanged removes entry only if the store still holds exactly it, so
+// a review recorded again since entry was read is kept.
+func (s *ReviewQueueStore) DeleteIfUnchanged(reviewer string, entry ReviewEntry) bool {
+	return s.deleteWhere(reviewer, func(e ReviewEntry) bool { return e == entry })
+}
+
+func (s *ReviewQueueStore) deleteWhere(reviewer string, match func(ReviewEntry) bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entries := s.data[reviewer]
@@ -153,7 +163,7 @@ func (s *ReviewQueueStore) Delete(reviewer, prURL string) bool {
 	}
 	kept := entries[:0:0]
 	for _, e := range entries {
-		if e.PRURL != prURL {
+		if !match(e) {
 			kept = append(kept, e)
 		}
 	}
@@ -227,6 +237,9 @@ func runGHAPI(path string) map[string]any {
 // fetchPRInfo returns the PR's current head SHA and merge/close state, cached for
 // ghCacheTTL. On any error returns {state: "unknown"} so callers fall back to
 // stored values.
+// lookupPR is how a listing reads a PR's state; tests replace it.
+var lookupPR = fetchPRInfo
+
 func fetchPRInfo(prURL string) prInfo {
 	owner, repo, number, ok := parsePRURL(prURL)
 	if !ok {
@@ -375,9 +388,10 @@ func (h *Hub) listReviewsDirect(reviewer string) ([]reviewItem, error) {
 	items := make([]reviewItem, 0, len(entries))
 	now := time.Now().UTC()
 	for _, e := range entries {
-		info := fetchPRInfo(e.PRURL)
-		if finishedReviewExpired(info.State, e.RecordedAt, now) {
-			h.reviews.Delete(reviewer, e.PRURL)
+		info := lookupPR(e.PRURL)
+		// The lookup can take a while (gh); a review recorded again meanwhile
+		// is not this entry any more, so only the unchanged one is removed.
+		if finishedReviewExpired(info.State, e.RecordedAt, now) && h.reviews.DeleteIfUnchanged(reviewer, e) {
 			continue
 		}
 		items = append(items, reviewItem{

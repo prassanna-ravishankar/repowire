@@ -133,3 +133,36 @@ func TestFinishedReviewsExpire(t *testing.T) {
 		}
 	}
 }
+
+// TestListingKeepsAReviewRecordedDuringItsLookup (#666): a listing that finds
+// a finished PR's review expired removes it only if nobody recorded it again
+// while the (slow) PR lookup ran. Otherwise the fresh review would be lost.
+func TestListingKeepsAReviewRecordedDuringItsLookup(t *testing.T) {
+	h := newTestHub(t)
+	h.reviews = NewReviewQueueStore(filepath.Join(t.TempDir(), "review_queue.json"))
+	const stale, refreshed = "https://github.com/o/r/pull/1", "https://github.com/o/r/pull/2"
+	h.reviews.Upsert("me", stale, "aaa")
+	h.reviews.Upsert("me", refreshed, "bbb")
+	old := time.Now().UTC().Add(-finishedReviewRetention - time.Hour).Format("2006-01-02T15:04:05.000000+00:00")
+	h.reviews.mu.Lock()
+	for i := range h.reviews.data["me"] {
+		h.reviews.data["me"][i].RecordedAt = old
+	}
+	h.reviews.mu.Unlock()
+
+	saved := lookupPR
+	t.Cleanup(func() { lookupPR = saved })
+	lookupPR = func(url string) prInfo {
+		if url == refreshed {
+			h.reviews.Upsert("me", refreshed, "ccc") // mark_reviewed lands mid-lookup
+		}
+		return prInfo{State: "merged", HeadSHA: "ccc"}
+	}
+	if _, err := h.listReviewsDirect("me"); err != nil {
+		t.Fatal(err)
+	}
+	left := h.reviews.ListFor("me")
+	if len(left) != 1 || left[0].PRURL != refreshed || left[0].LastReviewedSHA != "ccc" {
+		t.Fatalf("after the listing: %+v (the untouched stale review should go, the refreshed one stay)", left)
+	}
+}
