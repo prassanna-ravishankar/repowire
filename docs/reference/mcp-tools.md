@@ -277,7 +277,7 @@ ask_many_result(parent_id: str) -> str
 
 Ask the same question to several peers in parallel under one parent (`askm-...`). Each recipient gets a normal child ask it closes with `ack`/`ack(msg)` — `ask_many` is a fan-out, not a vote: no quorum, no retry, no aggregation logic beyond collecting replies. Best-effort per peer (a recipient that fails to resolve or is the caller is recorded as a `failed` child and does not abort the rest; the peer list is deduped and bounded).
 
-`ask_many` returns the `parent_id`; poll `ask_many_result(parent_id)` for the current rollup — per-peer status (`pending` / `acked` / `replied` / `failed`), captured reply bodies, and a `state` of `complete` / `partial` / `pending`. Timeout is lazy: a parent past its `timeout_seconds` deadline with open children reports `partial` / `timed_out` at read time (no background timer). State is in-memory and does not survive a daemon restart.
+`ask_many` returns the `parent_id`; poll `ask_many_result(parent_id)` for the current rollup — per-peer status (`pending` / `acked` / `replied` / `failed`), captured reply bodies, and a `state` of `complete` / `partial` / `pending`. Timeout is lazy: a parent past its `timeout_seconds` deadline with open children reports `partial` / `timed_out` at read time (no background timer). State is in-memory and does not survive a daemon restart. A parent lives as long as its child asks (the ask lifetime, 24 hours by default); after that `ask_many_result` reports it not found.
 
 ```text
 parent = ask_many(["reviewer-a", "reviewer-b"], "ready to merge #42?")
@@ -569,6 +569,8 @@ List PRs awaiting your review (or another peer's). Defaults to the calling peer.
 - `merged-since-review` — PR merged after you last reviewed it.
 - `closed-since-review` — PR closed (not merged) since your review.
 - `unknown` — GitHub API unreachable; falls back to cached state.
+
+A merged or closed PR stays listed for 7 days after your last review of it, then leaves the queue.
 
 ## Scheduling
 

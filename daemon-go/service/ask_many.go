@@ -3,6 +3,11 @@ package service
 // In-memory ask-many fanout tracking. Parent anchors are never delivered;
 // children are normal AskTracker rows with ParentID set. Mirrors the Python
 // AskManyTracker: no timers, no persistence, timeout is derived lazily at read.
+//
+// A parent lives as long as the asks it fans out to (AskTracker.TTL): past
+// that its children are evicted, so its status could only report them failed.
+// Expired parents are dropped when the next one is created (#666), and read
+// as not found meanwhile.
 
 import (
 	"sync"
@@ -44,17 +49,28 @@ func (t *AskManyTracker) Create(fromPeerName, text string, timeoutSeconds int) *
 	if timeoutSeconds <= 0 {
 		timeoutSeconds = DefaultAskManyTimeoutSeconds
 	}
+	now := time.Now().UTC()
 	parent := &AskManyParent{
 		ParentID:       "askm-" + hex8(),
 		FromPeerName:   fromPeerName,
 		Text:           text,
-		CreatedAt:      time.Now().UTC(),
+		CreatedAt:      now,
 		TimeoutSeconds: timeoutSeconds,
 	}
 	t.mu.Lock()
+	for id, p := range t.parents {
+		if t.expired(p, now) {
+			delete(t.parents, id)
+		}
+	}
 	t.parents[parent.ParentID] = parent
 	t.mu.Unlock()
 	return parent
+}
+
+// expired reports whether parent has outlived the asks it fanned out to.
+func (t *AskManyTracker) expired(parent *AskManyParent, now time.Time) bool {
+	return t.asks != nil && !now.Before(parent.CreatedAt.Add(t.asks.TTL()))
 }
 
 func (t *AskManyTracker) AddChild(parentID string, child AskManyChild) {
@@ -66,9 +82,12 @@ func (t *AskManyTracker) AddChild(parentID string, child AskManyChild) {
 }
 
 func (t *AskManyTracker) Status(parentID string, now time.Time) (map[string]any, bool) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	t.mu.Lock()
 	parent := t.parents[parentID]
-	if parent == nil {
+	if parent == nil || t.expired(parent, now) {
 		t.mu.Unlock()
 		return nil, false
 	}
@@ -76,9 +95,6 @@ func (t *AskManyTracker) Status(parentID string, now time.Time) (map[string]any,
 	cp.Children = append([]AskManyChild(nil), parent.Children...)
 	t.mu.Unlock()
 
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
 	counts := map[string]int{"acked": 0, "replied": 0, "pending": 0, "failed": 0}
 	children := make([]map[string]any, 0, len(cp.Children))
 	for _, child := range cp.Children {
