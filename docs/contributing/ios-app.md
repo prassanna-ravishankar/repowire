@@ -110,6 +110,8 @@ Debug builds take `-fixtures -tourScreen <screen> -tourOut <name>` (`home`, `inb
 - `image`: uploads a JPEG the app's way (`POST /attachments`, then the ask with `attachments` and an `[Attachment: path]` line) and waits for the daemon's trace to show it delivered;
 - `notify`: a notify is accepted;
 - `roundtrip`: an ask is delivered, acked by the recipient and closed in the daemon's trace, which is what clears "Waiting for a reply" in the app; it also reports whether the message reached the recipient's transcript (a message that arrives mid-turn never does, so the app shows what it sent from its own record);
+- `nudge`: an ask the echo peer leaves open (no `[e2e]` mark) shows open in the daemon's wire view, which the app reads for Sent, Delivered and Not answered yet; a nudge is accepted and a second one within 10 minutes is refused;
+- `messages`: the daemon's record of what the human sent the peer lists, and bodies read back;
 - `paging`: transcript pages are each older than the last.
 
 Point it at a disposable echo peer: spawn a session told to `ack` every ask that starts with `[e2e]`, run the check, then retire the peer. With `E2E_SELF_ACK=1` the check acks on the target's behalf, for a target that is your own session.

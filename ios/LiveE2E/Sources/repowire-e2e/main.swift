@@ -6,7 +6,7 @@ import RepowireKit
 /// Usage: repowire-e2e <relay-url> <key> <to-peer-id> [scenario...]
 let args = CommandLine.arguments
 guard args.count >= 4, let relay = URL(string: args[1]) else {
-    print("usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|ask|notify|paging|waiting]")
+    print("usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|ask|notify|roundtrip|nudge|messages|paging]")
     exit(2)
 }
 let api = RelayAPI(baseURL: relay, key: args[2])
@@ -106,7 +106,28 @@ await check("roundtrip") {
         seen
         ? "in the recipient's transcript as the human's own text"
         : "not in the transcript (arrived mid-turn); the app shows it from its own record"
-    return "ask \(cid) delivered, acked, closed (\(trace.suffix(2).joined(separator: " → "))); \(thread)"
+    let closed = try await api.thread(correlationId: cid)
+    guard !closed.open else { throw Failure("the wire view still shows \(cid) open after its ack") }
+    return "ask \(cid) delivered, acked, closed (\(trace.suffix(2).joined(separator: " → "))); wire view closed; \(thread)"
+}
+
+await check("nudge") {
+    // What the app shows under an open ask, and its Nudge. The text has no
+    // "[e2e]" mark, so an echo peer leaves it open; the peer is thrown away after.
+    guard let cid = try await api.send("e2e hold: nudge check \(stamp), no reply needed", to: target, mode: .ask, attachments: []) else {
+        throw Failure("no correlation id")
+    }
+    _ = try await waitForStage(cid, ["delivered", "thread_input_accepted", "inbox_stored", "routed"], seconds: 20)
+    let open = try await api.thread(correlationId: cid)
+    guard open.open else { throw Failure("the wire view shows \(cid) closed before any reply") }
+    try await api.nudge(correlationId: cid)
+    var again = "a second nudge was accepted (expected refused)"
+    do {
+        try await api.nudge(correlationId: cid)
+    } catch MeshError.server(429, _) {
+        again = "a second nudge refused (429): \(MeshError.server(status: 429, message: "").errorDescription ?? "")"
+    }
+    return "ask \(cid) state \(open.state), open, holder turns \(open.holderTurns ?? -1); nudged; \(again)"
 }
 
 await check("messages") {
