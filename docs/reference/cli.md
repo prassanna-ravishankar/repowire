@@ -409,7 +409,7 @@ Create one-shot or recurring scheduled mesh messages. Without `--cron`, `WHEN_OR
 repowire jobs create TITLE [--kind KIND] [--prompt TEXT | --prompt-file PATH] [--assigned-peer PEER] [--path PATH --backend BACKEND] [--profile NAME] [--due-at TIME | --cron EXPR] [--process-scope per-fire|persistent] [--continuity resume|fresh] [--result-surface NAME] [--json]
 repowire jobs run JOB_ID [--json]
 repowire jobs retry JOB_ID [--json]
-repowire jobs list [--state STATE] [--owner PEER_ID] [--created-by PEER_ID] [--session SESSION_ID] [--circle CIRCLE] [--json]
+repowire jobs list [--state STATE | --group GROUP] [--owner PEER_ID] [--created-by PEER_ID] [--session SESSION_ID] [--circle CIRCLE] [--view full|summary] [--limit N] [--cursor CURSOR] [--all] [--json]
 repowire jobs show JOB_ID [--json]
 repowire jobs update JOB_ID --state STATE [--attempt-id ATTEMPT_ID] [--reason REASON] [--phase PHASE] [--note NOTE] [--result-summary TEXT] [--json]
 repowire jobs cancel JOB_ID [--requested-by PEER_ID] [--reason REASON] [--json]
@@ -421,6 +421,8 @@ durable control state in `state.db`; they can exist without a live peer, ask
 thread, schedule, or session. Creating a one-shot job persists an execution
 spec but does not dispatch it until the daemon runner reaches `due_at` or you
 call `repowire jobs run JOB_ID`.
+
+`jobs list` prints the complete list unless it is asked for a page. `--limit` or `--cursor` prints one page, newest first, with `next_cursor`. `--all` follows `next_cursor` and prints one merged list. `--group` picks a list view (`all`, `attention`, `active`, `recurring`, `closed`); see [Jobs list views](http-api.md#pages). An older daemon that does not page answers with its complete list, which `--all` and `--limit` accept and `--group` refuses (it was never applied). A response the CLI cannot read whole (over 16 MiB, or not JSON) is an error, never an empty result.
 
 Pass `--cron` instead of `--due-at` to create a recurring durable job template.
 `--due-at` accepts the same one-shot time forms as `repowire schedule`

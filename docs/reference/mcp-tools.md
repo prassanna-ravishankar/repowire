@@ -469,10 +469,10 @@ Create a durable tracked work job through the daemon `/jobs` API. Pass `cron` to
 ### `job_list`
 
 ```text
-job_list(state: str | None = None, owner_peer_id: str | None = None, created_by_peer_id: str | None = None, repowire_session_id: str | None = None, circle: str | None = None) -> str
+job_list(state: str | None = None, owner_peer_id: str | None = None, created_by_peer_id: str | None = None, repowire_session_id: str | None = None, circle: str | None = None, view: str | None = None, limit: int | None = None, cursor: str | None = None, group: str | None = None) -> str
 ```
 
-List durable jobs through `/jobs`. Returns a JSON string shaped like `{"work": [status, ...]}`. Filters mirror the HTTP API.
+List durable jobs through `/jobs`. Returns a JSON string shaped like `{"work": [status, ...], "recurring": [...]}`. Filters mirror the HTTP API. `view="summary"` drops the heavy fields. With `limit` or `cursor`, the result is one page, newest first, with `next_cursor` (`null` on the last page). Pass it back as `cursor` to continue. `group` (`all`, `attention`, `active`, `recurring`, `closed`) selects a list view on a paged request; see [Jobs list views](http-api.md#pages).
 
 ### `job_status` / `job_show`
 

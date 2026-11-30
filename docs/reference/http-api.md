@@ -61,6 +61,35 @@ GET /jobs?view=summary
 
 The summary view keeps the same `{ "work": [...], "recurring": [...] }` envelope and preserves ids, state, timestamps, ownership/routing fields, result summaries, and trimmed execution target/delivery metadata. It omits heavier detail fields such as full requests, provenance, runner state, prompt bodies, and progress history. Fetch `GET /jobs/{id}/status` for the selected job or recurring `cal-*` template when full detail is needed.
 
+### Pages
+
+The list is complete unless the request asks for a page. A request with `limit` or `cursor` gets one page, newest first by `updated_at` (ties broken by id), and a `next_cursor`:
+
+```http
+GET /jobs?view=summary&limit=100
+GET /jobs?view=summary&limit=100&group=attention
+GET /jobs?view=summary&limit=100&cursor=<next_cursor>
+```
+
+- `limit`: 1 to 500, clamped; a value that is not a number means 100. With only `cursor`, the page holds 100.
+- `cursor`: the `next_cursor` of the previous page; opaque. A malformed one is a 400.
+- `next_cursor`: on every paged response, `null` on the last page. A daemon that does not page ignores `limit` and returns the complete list without this key, so clients check for the key, not its value.
+- `group` (paged requests only, not together with `state`) selects a list view. The dashboard tabs use these groups:
+
+| `group` | Work states | Recurring entries |
+|---|---|---|
+| `all` (default) | all | all |
+| `attention` | `failed`, `unavailable` | none |
+| `active` | not terminal | not `cancelled` |
+| `recurring` | none | all |
+| `closed` | `completed`, `cancelled`, `expired` | `cancelled` |
+
+- `state` on a paged request filters as it does on the complete list.
+- `recurring` entries are not paged. They come only on a page without `cursor`.
+- A page is a live view: a job updated while a client pages moves to the top and shows up on the next refresh.
+
+The design is in `rfcs/bounded-lists.md`.
+
 ## Auth
 
 When `daemon.auth_token` is configured, clients send:

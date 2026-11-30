@@ -11,11 +11,14 @@ package hub
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -131,6 +134,70 @@ type workListRequest struct {
 	RepowireSessionID *string
 	Circle            *string
 	View              string
+	// Paging (opt-in, rfcs/bounded-lists.md): set Limit or Cursor to get one
+	// page and next_cursor; with neither, the list is complete, as before.
+	Limit  *int
+	Cursor string
+	Group  string
+}
+
+// jobsPageDefault and jobsPageMax bound a paged jobs list.
+const (
+	jobsPageDefault = 100
+	jobsPageMax     = 500
+)
+
+// jobGroup is one list view of the jobs (the dashboard's and the app's tabs),
+// defined here once so that every client agrees. work nil means every work
+// state, an empty slice none; calendar nil means no recurring entries.
+type jobGroup struct {
+	work     []string
+	calendar *state.CalendarFilter
+}
+
+func jobGroups(name string) (jobGroup, bool) {
+	cancelled := "cancelled"
+	switch name {
+	case "", "all":
+		return jobGroup{work: nil, calendar: &state.CalendarFilter{}}, true
+	case "attention":
+		return jobGroup{work: []string{"failed", "unavailable"}}, true
+	case "active":
+		return jobGroup{work: state.OpenWorkStates(), calendar: &state.CalendarFilter{NotState: &cancelled}}, true
+	case "recurring":
+		return jobGroup{work: []string{}, calendar: &state.CalendarFilter{}}, true
+	case "closed":
+		return jobGroup{work: []string{"completed", "cancelled", "expired"}, calendar: &state.CalendarFilter{State: &cancelled}}, true
+	}
+	return jobGroup{}, false
+}
+
+func encodeWorkCursor(c *state.WorkCursor) any {
+	if c == nil {
+		return nil
+	}
+	raw, _ := json.Marshal([]string{c.UpdatedAt, c.WorkID})
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodeWorkCursor(s string) (*state.WorkCursor, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	var parts []string
+	if err == nil {
+		err = json.Unmarshal(raw, &parts)
+	}
+	if err != nil || len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return nil, routeErr(http.StatusBadRequest, "malformed cursor")
+	}
+	return &state.WorkCursor{UpdatedAt: parts[0], WorkID: parts[1]}, nil
+}
+
+// pageLimit is limit clamped to [1, max]; nil or a non-number gives def.
+func pageLimit(limit *int, def, most int) int {
+	if limit == nil {
+		return def
+	}
+	return min(max(*limit, 1), most)
 }
 
 func (h *Hub) workRouteReady() error {
@@ -249,6 +316,9 @@ func (h *Hub) handleListWork(w http.ResponseWriter, r *http.Request) {
 		RepowireSessionID: optQuery(q, "repowire_session_id"),
 		Circle:            optQuery(q, "circle"),
 		View:              q.Get("view"),
+		Limit:             queryLimit(q, jobsPageDefault),
+		Cursor:            q.Get("cursor"),
+		Group:             q.Get("group"),
 	})
 	if err != nil {
 		writeRouteError(w, err)
@@ -264,6 +334,12 @@ func (h *Hub) jobList(ctx context.Context, req workListRequest) (map[string]any,
 	}
 	if req.View != "" && req.View != "full" && req.View != "summary" {
 		return nil, routeErr(http.StatusBadRequest, "view must be one of: full, summary")
+	}
+	if req.Limit != nil || req.Cursor != "" {
+		return h.jobPage(ctx, req)
+	}
+	if req.Group != "" {
+		return nil, routeErr(http.StatusBadRequest, "group needs limit or cursor (a paged list)")
 	}
 	items, storeErr := h.work.store.ListWork(ctx, state.WorkFilter{
 		State: req.State, OwnerPeerID: req.OwnerPeerID, CreatedByPeerID: req.CreatedByPeerID,
@@ -284,7 +360,64 @@ func (h *Hub) jobList(ctx context.Context, req workListRequest) (map[string]any,
 		}
 	}
 
-	summarize := req.View == "summary"
+	return jobListBody(items, recurring, req.View == "summary"), nil
+}
+
+// jobPage is jobList's paged form: one page of work, newest first, with
+// next_cursor, and the recurring entries on the first page only.
+func (h *Hub) jobPage(ctx context.Context, req workListRequest) (map[string]any, error) {
+	if req.Group != "" && req.State != nil {
+		return nil, routeErr(http.StatusBadRequest, "give group or state, not both")
+	}
+	var after *state.WorkCursor
+	if req.Cursor != "" {
+		c, err := decodeWorkCursor(req.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		after = c
+	}
+	filter := state.WorkFilter{
+		State: req.State, OwnerPeerID: req.OwnerPeerID, CreatedByPeerID: req.CreatedByPeerID,
+		RepowireSessionID: req.RepowireSessionID, Circle: req.Circle,
+	}
+	// Which recurring entries come with the page: for state, the same rule as
+	// the complete list; for group, the group's own set.
+	var calendar *state.CalendarFilter
+	if req.State != nil {
+		if st := *req.State; st == "active" || st == "paused" || st == "cancelled" {
+			calendar = &state.CalendarFilter{State: req.State}
+		}
+	} else {
+		g, ok := jobGroups(req.Group)
+		if !ok {
+			return nil, routeErr(http.StatusBadRequest, "group must be one of: all, attention, active, recurring, closed")
+		}
+		filter.States, calendar = g.work, g.calendar
+	}
+	var items []*state.TrackedWork
+	var next *state.WorkCursor
+	if filter.States == nil || len(filter.States) > 0 {
+		var err error
+		items, next, err = h.work.store.ListWorkPage(ctx, filter, pageLimit(req.Limit, jobsPageDefault, jobsPageMax), after)
+		if err != nil {
+			return nil, routeErr(http.StatusBadRequest, err.Error())
+		}
+	}
+	var recurring []*state.CalendarEntry
+	if calendar != nil && after == nil {
+		calendar.OwnerPeerID, calendar.CreatedByPeerID, calendar.Circle = req.OwnerPeerID, req.CreatedByPeerID, req.Circle
+		var err error
+		if recurring, err = h.work.store.ListCalendarEntries(ctx, *calendar); err != nil {
+			return nil, routeErr(http.StatusInternalServerError, err.Error())
+		}
+	}
+	body := jobListBody(items, recurring, req.View == "summary")
+	body["next_cursor"] = encodeWorkCursor(next)
+	return body, nil
+}
+
+func jobListBody(items []*state.TrackedWork, recurring []*state.CalendarEntry, summarize bool) map[string]any {
 	workOut := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		s := item.Status()
@@ -301,7 +434,7 @@ func (h *Hub) jobList(ctx context.Context, req workListRequest) (map[string]any,
 		}
 		recurringOut = append(recurringOut, s)
 	}
-	return map[string]any{"work": workOut, "recurring": recurringOut}, nil
+	return map[string]any{"work": workOut, "recurring": recurringOut}
 }
 
 // ----------------------------------------------------------------------------
@@ -841,6 +974,18 @@ func readPromptFile(path string) (string, error) {
 		return "", fmt.Errorf("read prompt_file %q: %w", path, err)
 	}
 	return string(content), nil
+}
+
+// queryLimit reads an optional limit: nil when absent, def when not a number.
+func queryLimit(q url.Values, def int) *int {
+	if !q.Has("limit") {
+		return nil
+	}
+	v, err := strconv.Atoi(q.Get("limit"))
+	if err != nil {
+		v = def
+	}
+	return &v
 }
 
 func optQuery(q url.Values, key string) *string {
