@@ -104,3 +104,26 @@ func TestHeadWithinCutsOnRuneBoundaries(t *testing.T) {
 		t.Fatal("a text that fits is kept whole")
 	}
 }
+
+// TestBoundChatPostBoundsTheWholePost: a delta's single tool_call and the
+// envelope fields count too, so no post shape escapes the limit.
+func TestBoundChatPostBoundsTheWholePost(t *testing.T) {
+	huge := strings.Repeat("x", 1<<20)
+	delta := map[string]any{"peer": "a", "role": "assistant", "turn_id": "t1", "kind": "tool_use", "text": huge, "tool_call": map[string]string{"name": huge, "input": "y"}}
+	got := BoundChatPost(delta, ChatPostLimit)
+	if size := postSize(t, got); size > ChatPostLimit {
+		t.Fatalf("delta: %d bytes", size)
+	}
+	if got["tool_call"] != nil || got["tool_calls_omitted"] != 1 || got["tool_calls"] != nil {
+		t.Fatalf("delta tool_call %v omitted %v", got["tool_call"] != nil, got["tool_calls_omitted"])
+	}
+	small := map[string]any{"peer": "a", "role": "assistant", "text": huge, "tool_call": map[string]string{"name": "Bash", "input": "ls"}}
+	if got := BoundChatPost(small, ChatPostLimit); got["tool_call"] == nil || got["tool_calls_omitted"] != nil {
+		t.Fatalf("a short tool_call must stay: %v", got["tool_call"])
+	}
+	envelope := map[string]any{"peer": huge, "role": "assistant", "session_id": huge, "text": "hi"}
+	got = BoundChatPost(envelope, ChatPostLimit)
+	if size := postSize(t, got); size > ChatPostLimit || len(got["peer"].(string)) > chatPostFieldLimit || got["text"] != "hi" {
+		t.Fatalf("envelope: %d bytes, peer %d", size, len(got["peer"].(string)))
+	}
+}

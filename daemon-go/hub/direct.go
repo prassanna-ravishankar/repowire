@@ -60,24 +60,30 @@ func writeTextTooLong(w http.ResponseWriter, err error) bool {
 // envelope while bounding memory.
 const maxJSONBody = 1 << 20
 
+// decodeWholeBody decodes a body that must be exactly one JSON value of at
+// most limit bytes. Anything after the value, even a long run of whitespace,
+// is read too, so the limit covers the whole body; a larger body fails with
+// an *http.MaxBytesError.
+func decodeWholeBody(w http.ResponseWriter, r *http.Request, dst any, limit int64) error {
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra json.RawMessage
+	if next := dec.Decode(&extra); next != io.EOF {
+		if next == nil {
+			return errors.New("unexpected data after the JSON value")
+		}
+		return next
+	}
+	return nil
+}
+
 // readJSONBody decodes a request body of at most maxJSONBody. A larger body is
 // a 413, other decode errors a 400; it reports whether dst was filled.
 func readJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
-	dec := json.NewDecoder(r.Body)
-	err := dec.Decode(dst)
-	if err == nil {
-		// The whole body is one JSON value: anything after it, even a long
-		// run of whitespace, is read too, so the size limit covers it.
-		var extra json.RawMessage
-		if next := dec.Decode(&extra); next != io.EOF {
-			err = next
-			if err == nil {
-				err = errors.New("unexpected data after the JSON value")
-			}
-		}
-	}
-	if err != nil {
+	if err := decodeWholeBody(w, r, dst, maxJSONBody); err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body is larger than %d bytes", maxJSONBody))

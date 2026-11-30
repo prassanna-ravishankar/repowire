@@ -115,8 +115,8 @@ A JSON request body over 1 MiB, on any control route and on `/mcp`, is also a 41
   - `text_truncated: true` with `text_bytes`, the original length;
   - `tool_calls_omitted`, the number dropped.
 
-  The transcript file keeps the full turn. A durable job's turn is never long enough to be cut, so job completion always sees its markers.
-- **The daemon reads chat bodies up to 16 MiB,** and answers 413 only above that.
+  The `chat_turn` and `chat_turn_delta` events carry the same marks, so a cut turn never looks complete. The transcript file keeps the full turn. A durable job's turn is never long enough to be cut, so job completion always sees its markers.
+- **The daemon reads a chat body as one JSON value of up to 16 MiB.** It answers 413 only above that, and 422 for anything malformed or trailing.
 - **The hooks log any post the daemon does not accept** (`POST /events/chat: daemon answered …`).
 
 The design is in `rfcs/text-limits.md`.

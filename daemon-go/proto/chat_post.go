@@ -14,13 +14,19 @@ const ChatPostLimit = 1 << 20
 // chatPostSlack covers the marks BoundChatPost adds.
 const chatPostSlack = 128
 
+// chatPostFieldLimit bounds each other string field of a cut post (peer,
+// role, ids): they are short in practice, and must not eat the room.
+const chatPostFieldLimit = 1 << 10
+
 // BoundChatPost returns post, or a copy cut to at most limit bytes of JSON
 // when post is larger. It keeps the head of "text" and as many of
-// "tool_calls" as fit, in order, and marks what it cut: text_truncated and
-// text_bytes (the original length) for the text, tool_calls_omitted for the
-// calls. Neither part starves the other: each keeps what it needs up to half
-// of the room when both are long. Sizes are measured after JSON escaping, so
-// text full of characters Go escapes (<, >, &) is cut by what it encodes to.
+// "tool_calls" as fit, in order (a delta's single "tool_call" counts as a
+// list of one), and marks what it cut: text_truncated and text_bytes (the
+// original length) for the text, tool_calls_omitted for the calls. Neither
+// part starves the other: each keeps what it needs up to half of the room
+// when both are long. Any other string field is cut to chatPostFieldLimit
+// bytes. Sizes are measured after JSON escaping, so text full of characters
+// Go escapes (<, >, &) is cut by what it encodes to.
 func BoundChatPost(post map[string]any, limit int) map[string]any {
 	if encodedSize(post) <= limit {
 		return post
@@ -30,9 +36,18 @@ func BoundChatPost(post map[string]any, limit int) map[string]any {
 		out[key] = value
 	}
 	text, _ := post["text"].(string)
-	calls := toolCallList(post["tool_calls"])
+	calls, single := toolCallList(post["tool_calls"]), false
+	if call, ok := post["tool_call"]; ok && call != nil {
+		calls, single = []any{call}, true
+	}
 	delete(out, "text")
 	delete(out, "tool_calls")
+	delete(out, "tool_call")
+	for key, value := range out {
+		if field, ok := value.(string); ok && encodedSize(field) > chatPostFieldLimit {
+			out[key] = headWithin(field, chatPostFieldLimit)
+		}
+	}
 
 	room := limit - encodedSize(out) - chatPostSlack
 	if room < 0 {
@@ -63,7 +78,10 @@ func BoundChatPost(post map[string]any, limit int) map[string]any {
 		callRoom -= callSizes[n]
 		n++
 	}
-	if n > 0 {
+	switch {
+	case n > 0 && single:
+		out["tool_call"] = calls[0]
+	case n > 0:
 		out["tool_calls"] = calls[:n]
 	}
 	if omitted := len(calls) - n; omitted > 0 {
