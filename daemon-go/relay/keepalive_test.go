@@ -225,3 +225,38 @@ func TestDrainAllowanceIsBoundedAfterAWrite(t *testing.T) {
 		t.Fatalf("drain allowance %s, want at most %s", left, atRate(maxBuffered))
 	}
 }
+
+// TestSlowWriteStillReservesItsDrainTime: a write that took longer than its
+// size at the minimum rate (a stalled start) may still leave bytes buffered
+// when it returns, so the allowance is reserved from the return, not used up
+// inside Write, and no ping goes out right after it.
+func TestSlowWriteStillReservesItsDrainTime(t *testing.T) {
+	shrinkWriteGrace(t, 5*time.Second, 96<<20) // 24 MiB in 250ms, while the peer waits 800ms
+	session, received := keepalivePeer(t, 800*time.Millisecond)
+	reserve := atRate(min(int64(len(bigFrame)), maxBuffered)) // what may still be buffered
+	var writtenAt atomic.Int64
+	var early atomic.Int32
+	runKeepaliveWith(t, session, 10*time.Millisecond, func(ctx context.Context) error {
+		if at := writtenAt.Load(); at != 0 && time.Since(time.Unix(0, at)) < reserve {
+			early.Add(1)
+		}
+		return session.conn.Ping(ctx)
+	})
+	start := time.Now()
+	if err := session.writeFrame(context.Background(), bigFrame); err != nil {
+		t.Fatal(err)
+	}
+	end := time.Now()
+	writtenAt.Store(end.UnixNano())
+	if took := end.Sub(start); took <= atRate(int64(len(bigFrame))) {
+		t.Skipf("write took %s, not longer than its rate time; the stall did not happen", took)
+	}
+	if left := time.Unix(0, session.drainUntil.Load()).Sub(end); left < reserve-time.Millisecond {
+		t.Fatalf("allowance left after the write = %s, want %s", left, reserve)
+	}
+	<-received
+	time.Sleep(reserve + 50*time.Millisecond)
+	if early.Load() != 0 {
+		t.Fatalf("%d pings right after the write returned", early.Load())
+	}
+}

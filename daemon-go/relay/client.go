@@ -106,8 +106,9 @@ type relaySession struct {
 	// drainUntil is when the bytes written so far should have left at
 	// minFrameRate (unix nanos). Each frame extends it from the later of now
 	// and the previous deadline, so a small frame never shortens a large
-	// one's allowance; and once Write returns, at most maxBuffered bytes can
-	// still be waiting, so it is capped there and old traffic leaves no debt.
+	// one's allowance. When Write returns, the frame's own bytes (at most
+	// maxBuffered) get their time from then, and the whole is capped at
+	// maxBuffered from then, so old traffic leaves no debt.
 	drainUntil atomic.Int64
 }
 
@@ -137,7 +138,12 @@ func (s *relaySession) writeFrame(ctx context.Context, frame []byte) error {
 	s.writingBytes.Store(int64(len(frame)))
 	s.writingSince.Store(start.UnixNano())
 	err := s.conn.Write(ctx, websocket.MessageText, frame)
-	s.drainUntil.Store(min(until, time.Now().UnixNano()+int64(atRate(maxBuffered))))
+	// After Write returns up to min(frame, maxBuffered) bytes may still be
+	// waiting, however long Write itself took: reserve that much from now,
+	// keep any longer allowance from earlier frames, and never exceed what
+	// a socket can hold.
+	end := time.Now().UnixNano()
+	s.drainUntil.Store(max(min(until, end+int64(atRate(maxBuffered))), end+int64(atRate(min(int64(len(frame)), maxBuffered)))))
 	s.writingSince.Store(0)
 	if took := time.Since(start); took >= slowFrameWrite {
 		log.Printf("relay: a %d-byte frame took %s to write", len(frame), took.Round(time.Millisecond))
