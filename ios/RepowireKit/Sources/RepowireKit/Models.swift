@@ -22,6 +22,8 @@ public struct Peer: Codable, Identifiable, Hashable, Sendable {
     public var addressable: Bool?
     public var initiator: String?
     public var parentRuntimeId: String?
+    public var lastSeen: String?
+    public var lastSeenDate: Date? { lastSeen.flatMap(MeshEvent.parseDate) }
 
     public var id: String { peerId }
     public var label: String {

@@ -74,43 +74,51 @@ struct Composer: View {
                     .padding(.horizontal, Theme.Space.s)
                     .accessibilityIdentifier("composer.error")
             }
-            HStack(alignment: .bottom, spacing: Theme.Space.s) {
-                Menu {
-                    Button("Photo library", systemImage: "photo.on.rectangle") { pickingPhoto = true }
-                    Button("Files", systemImage: "folder") { pickingFile = true }
-                    Section("Send as") {
+            // One card, as ChatGPT and Happy draw it: what you are sending on
+            // top, the controls in a row beneath.
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                if let attachment { AttachmentChip(attachment: attachment) { self.attachment = nil } }
+                MessageField(text: $text, focused: $focused, placeholder: placeholder) { data, name, type in
+                    Task { await attachDropped(data, name: name, type: type) }
+                }
+                HStack(spacing: Theme.Space.s) {
+                    Menu {
+                        Button("Photo library", systemImage: "photo.on.rectangle") { pickingPhoto = true }
+                        Button("Files", systemImage: "folder") { pickingFile = true }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.body.weight(.medium))
+                            .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
+                            .contentShape(.circle)
+                    }
+                    .accessibilityLabel("Attach")
+                    .accessibilityIdentifier("composer.attach")
+
+                    Menu {
                         Picker("Send as", selection: $mode) {
                             Label("Ask, expect a reply", systemImage: "arrow.up").tag(SendMode.ask)
                             Label("Notify, no reply needed", systemImage: "bell").tag(SendMode.notify)
                         }
+                    } label: {
+                        Label(mode == .ask ? "Ask" : "Notify", systemImage: mode == .ask ? "arrow.up.message" : "bell")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(Theme.Palette.foreground)
+                            .padding(.horizontal, Theme.Space.m)
+                            .frame(minHeight: Theme.Size.roundButton)
+                            .background(.quaternary, in: .capsule)
                     }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.title3.weight(.medium))
-                        .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
-                }
-                .glassEffect(.regular.interactive(), in: .circle)
-                .accessibilityLabel("Attach")
-                .accessibilityIdentifier("composer.attach")
+                    .accessibilityLabel("Send as")
+                    .accessibilityValue(mode == .ask ? "Ask, expect a reply" : "Notify, no reply needed")
+                    .accessibilityIdentifier("composer.mode")
 
-                VStack(alignment: .leading, spacing: Theme.Space.s) {
-                    if let attachment { AttachmentChip(attachment: attachment) { self.attachment = nil } }
-                    HStack(alignment: .bottom, spacing: Theme.Space.xs) {
-                        MessageField(text: $text, focused: $focused, placeholder: placeholder) { data, name, type in
-                            Task { await attachDropped(data, name: name, type: type) }
-                        }
-                        // As in Messages, send appears once there is something to send.
-                        if hasContent || sending {
-                            sendButton.transition(.scale.combined(with: .opacity))
-                        }
-                    }
+                    Spacer(minLength: 0)
+                    sendButton
                 }
-                .animation(Theme.Motion.quick, value: hasContent)
-                .padding(.leading, Theme.Space.m)
-                .padding(.trailing, Theme.Space.xs)
-                .padding(.vertical, Theme.Space.xxs)
-                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
             }
+            .padding(.horizontal, Theme.Space.m)
+            .padding(.top, Theme.Space.xs)
+            .padding(.bottom, Theme.Space.s)
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         }
         .padding(.horizontal, Theme.Space.m)
         .padding(.vertical, Theme.Space.s)
@@ -134,10 +142,12 @@ struct Composer: View {
                 }
             }
         }
-        .sensoryFeedback(.success, trigger: sent)
+        // Haptics only for your own acts (Happy's rule): a light tap on send.
+        .sensoryFeedback(.impact(weight: .light), trigger: sent)
         .sensoryFeedback(.error, trigger: failed)
     }
 
+    /// Accent when there is something to send, quiet grey when not; a spinner while sending.
     private var sendButton: some View {
         Button(action: send) {
             Group {
@@ -149,18 +159,14 @@ struct Composer: View {
                         .contentTransition(.symbolEffect(.replace))
                 }
             }
+            .foregroundStyle(canSend || sending ? Theme.Palette.onBubble : Theme.Palette.muted)
             .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
+            .background(canSend || sending ? Theme.Palette.bubble : Theme.Palette.sunken, in: .circle)
+            .animation(Theme.Motion.quick, value: canSend)
         }
-        .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.circle)
-        .tint(Theme.Palette.bubble)
+        .buttonStyle(.plain)
         .disabled(!canSend)
-        .contextMenu {
-            Button("Ask, expect a reply", systemImage: "arrow.up") { mode = .ask }
-            Button("Notify, no reply needed", systemImage: "bell") { mode = .notify }
-        }
         .accessibilityLabel(mode == .ask ? "Send ask" : "Send notification")
-        .accessibilityHint("Touch and hold, or use the plus menu, to switch between ask and notify")
         .accessibilityIdentifier("composer.send")
     }
 

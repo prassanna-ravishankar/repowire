@@ -24,6 +24,8 @@ struct ConversationView<Top: View>: View {
     @State private var showInfo = false
     @State private var position = ScrollPosition()
     @State private var atBottom = true
+    /// You scrolled up yourself: stop following new messages until you return.
+    @State private var reading = false
     /// New entries that arrived while scrolled up, shown on the jump button.
     @State private var unseen = 0
     @State private var olderFailed = false
@@ -84,7 +86,13 @@ struct ConversationView<Top: View>: View {
                     case .agentRun(_, let turns, let started): AgentRun(turns: turns, started: started, peer: peer)
                     }
                 }
-                ForEach(model.waiting(on: peer)) { ask in WaitingRow(ask: ask, peer: peer) }
+                // What this agent needs from you, in its own thread (Happy, Claude).
+                ForEach(model.needsYou.filter { $0.fromPeerId == peer.peerId }) { item in
+                    QuestionCard(item: item, compact: true)
+                        .padding(Theme.Space.m)
+                        .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+                }
+                WorkingLine(peer: peer, waitingSince: model.waiting(on: peer).first?.sentAt)
             }
             .padding(.horizontal, Theme.Space.l)
             .padding(.vertical, Theme.Space.s)
@@ -96,7 +104,7 @@ struct ConversationView<Top: View>: View {
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         // Pinned to the newest message only while you are there; reading higher
         // up, new messages must not move the text under your eyes.
-        .defaultScrollAnchor(atBottom ? .bottom : nil, for: .sizeChanges)
+        .defaultScrollAnchor(reading ? nil : .bottom, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
         // A hard top edge, as Messages has: with the soft one, the thread's text
         // showed through the title and toolbar on a phone (build 8 screenshot).
@@ -110,19 +118,27 @@ struct ConversationView<Top: View>: View {
             return visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget
         } action: { _, isAtBottom in
             atBottom = isAtBottom
-            if isAtBottom { unseen = 0 }
+            if isAtBottom {
+                unseen = 0
+                reading = false
+            }
+        }
+        // Only your own scroll stops the follow; content settling after load does not.
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting { reading = true }
         }
         .onChange(of: rows.count) { old, new in
-            if !atBottom && new > old { unseen += new - old }
+            if reading && !atBottom && new > old { unseen += new - old }
         }
         .simultaneousGesture(TapGesture().onEnded { composing = false })
         .background(Theme.Palette.page)
         .overlay(alignment: .bottomTrailing) {
-            if !atBottom {
+            if reading && !atBottom {
                 Button("Jump to latest", systemImage: "arrow.down") {
                     // The scroll view's edge, which respects the composer's inset.
                     withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
                     atBottom = true
+                    reading = false
                     unseen = 0
                 }
                 .labelStyle(.iconOnly)
@@ -183,6 +199,9 @@ struct ConversationView<Top: View>: View {
     }
 
     private func subtitle(_ peer: Peer) -> String {
+        if peer.status == .offline, let seen = peer.lastSeenDate {
+            return "Last seen \(seen.formatted(.relative(presentation: .named)))"
+        }
         guard isHome else { return peer.activityLabel }
         let working = model.workingPeers.count
         return working == 0 ? peer.activityLabel : "\(peer.activityLabel) · \(working) other \(working == 1 ? "agent" : "agents") busy"
@@ -627,21 +646,32 @@ private struct PeerMessageRow: View {
     }
 }
 
-/// An ask from this phone with no reply yet.
-private struct WaitingRow: View {
-    let ask: AppModel.SentAsk
+/// The foot of the thread while something is in flight, as Happy and ChatGPT
+/// show it: a small orb, a clock, and what is happening. Nothing at rest.
+private struct WorkingLine: View {
     let peer: Peer
+    let waitingSince: Date?
 
     var body: some View {
-        HStack(spacing: Theme.Space.s) {
-            ThinkingOrb(tint: Theme.Palette.accent)
-            Text("Waiting for \(peer.label) to reply")
-                .font(.footnote)
-                .foregroundStyle(Theme.Palette.muted)
+        if peer.isWorking || waitingSince != nil {
+            HStack(spacing: Theme.Space.s) {
+                ThinkingOrb(tint: Theme.Palette.accent)
+                if let since = waitingSince {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(Duration.seconds(max(0, context.date.timeIntervalSince(since))), format: .time(pattern: .minuteSecond))
+                            .monospacedDigit()
+                    }
+                    Text("·").accessibilityHidden(true)
+                }
+                Text(peer.isWorking ? "Working" : "Waiting for a reply")
+            }
+            .font(.footnote)
+            .foregroundStyle(Theme.Palette.muted)
+            .padding(.top, Theme.Space.xs)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("conversation.waiting")
+            .transition(.opacity)
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("conversation.waiting")
     }
 }
 

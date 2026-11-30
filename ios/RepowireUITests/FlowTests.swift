@@ -105,7 +105,7 @@ final class FlowTests: XCTestCase {
         app.buttons["peer.web"].waitToAppear().tap()
 
         let field = app.textViews["composer.text"].waitToAppear()
-        XCTAssertFalse(app.buttons["composer.send"].exists, "Send appears once there is text, as in Messages")
+        XCTAssertFalse(app.buttons["composer.send"].isEnabled, "Send waits for text")
         field.tap()
         field.typeText("Ship the empty states")
         app.buttons["composer.send"].tap()
