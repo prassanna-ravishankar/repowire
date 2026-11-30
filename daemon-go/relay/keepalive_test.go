@@ -76,18 +76,18 @@ func runKeepaliveWith(t *testing.T, session *relaySession, interval time.Duratio
 	return done
 }
 
-func shrinkWriteGrace(t *testing.T, base time.Duration, rate float64) {
-	oldBase, oldRate := writeGraceBase, minFrameRate
-	writeGraceBase, minFrameRate = base, rate
-	t.Cleanup(func() { writeGraceBase, minFrameRate = oldBase, oldRate })
+// pace sets a session's frame pace before it is used: per session, so no
+// other test's relay goroutines can see it.
+func pace(session *relaySession, base time.Duration, rate float64) {
+	session.pace = framePace{graceBase: base, minRate: rate, maxBuffered: defaultPace.maxBuffered}
 }
 
 // TestKeepaliveSparesALinkBusyWritingAFrame: a frame that takes many ping
 // intervals to write (a slow uplink) is delivered, and the link stays up.
 func TestKeepaliveSparesALinkBusyWritingAFrame(t *testing.T) {
 	// 24 MiB at 4 MiB/s: about 6s to drain after Write returns.
-	shrinkWriteGrace(t, 5*time.Second, 4<<20)
 	session, received := keepalivePeer(t, 800*time.Millisecond)
+	pace(session, 5*time.Second, 4<<20)
 	done := runKeepalive(t, session, 50*time.Millisecond)
 
 	if err := session.writeFrame(context.Background(), bigFrame); err != nil {
@@ -111,8 +111,8 @@ func TestKeepaliveSparesALinkBusyWritingAFrame(t *testing.T) {
 
 // TestKeepaliveClosesAStalledWrite: a write past its grace is a dead link.
 func TestKeepaliveClosesAStalledWrite(t *testing.T) {
-	shrinkWriteGrace(t, 300*time.Millisecond, 1e12)
 	session, _ := keepalivePeer(t, -1)
+	pace(session, 300*time.Millisecond, 1e12)
 	done := runKeepalive(t, session, 50*time.Millisecond)
 
 	errc := make(chan error, 1)
@@ -147,8 +147,8 @@ func TestKeepaliveClosesASilentLink(t *testing.T) {
 // TestKeepaliveClosesALinkSilentAfterAFrameDrained: once the last frame has
 // had time to drain at the minimum rate, an unanswered ping closes the link.
 func TestKeepaliveClosesALinkSilentAfterAFrameDrained(t *testing.T) {
-	shrinkWriteGrace(t, 5*time.Second, 1e12)
 	session, _ := keepalivePeer(t, -1)
+	pace(session, 5*time.Second, 1e12)
 	if err := session.writeFrame(context.Background(), []byte(`"small"`)); err != nil {
 		t.Fatal(err)
 	}
@@ -165,8 +165,8 @@ func TestKeepaliveClosesALinkSilentAfterAFrameDrained(t *testing.T) {
 // the library's 5s write timeout would close the connection itself. So no
 // ping is sent until the drain allowance passes; then pings resume.
 func TestKeepaliveSendsNoPingWhileDraining(t *testing.T) {
-	shrinkWriteGrace(t, 5*time.Second, 1<<20) // 1 MiB/s
 	session, received := keepalivePeer(t, 0)
+	pace(session, 5*time.Second, 1<<20)                       // 1 MiB/s
 	frame := []byte(`"` + strings.Repeat("x", 512<<10) + `"`) // about 0.5s to drain
 	start := time.Now()
 	if err := session.writeFrame(context.Background(), frame); err != nil {
@@ -175,14 +175,14 @@ func TestKeepaliveSendsNoPingWhileDraining(t *testing.T) {
 	<-received
 	var early, pings atomic.Int32
 	ping := func(ctx context.Context) error {
-		if time.Since(start) < atRate(int64(len(frame))) {
+		if time.Since(start) < session.pace.atRate(int64(len(frame))) {
 			early.Add(1)
 		}
 		pings.Add(1)
 		return session.conn.Ping(ctx)
 	}
 	runKeepaliveWith(t, session, 20*time.Millisecond, ping)
-	time.Sleep(atRate(int64(len(frame))) + 300*time.Millisecond)
+	time.Sleep(session.pace.atRate(int64(len(frame))) + 300*time.Millisecond)
 	if early.Load() != 0 || pings.Load() == 0 {
 		t.Fatalf("pings while draining = %d, pings after = %d", early.Load(), pings.Load())
 	}
@@ -191,8 +191,8 @@ func TestKeepaliveSendsNoPingWhileDraining(t *testing.T) {
 // TestSmallFrameKeepsALargeFramesDrainAllowance: a small frame written behind
 // a large one extends the allowance; it never replaces it with its own.
 func TestSmallFrameKeepsALargeFramesDrainAllowance(t *testing.T) {
-	shrinkWriteGrace(t, 5*time.Second, 1<<20)
 	session, received := keepalivePeer(t, 0)
+	pace(session, 5*time.Second, 1<<20)
 	if err := session.writeFrame(context.Background(), bigFrame); err != nil {
 		t.Fatal(err)
 	}
@@ -204,8 +204,8 @@ func TestSmallFrameKeepsALargeFramesDrainAllowance(t *testing.T) {
 	if got := session.drainUntil.Load(); got < afterLarge {
 		t.Fatalf("a small frame shortened the allowance by %s", time.Duration(afterLarge-got))
 	}
-	if left := time.Until(time.Unix(0, afterLarge)); left < atRate(maxBuffered)-time.Second {
-		t.Fatalf("allowance after the large frame = %s, want about %s", left, atRate(maxBuffered))
+	if left := time.Until(time.Unix(0, afterLarge)); left < session.pace.atRate(session.pace.maxBuffered)-time.Second {
+		t.Fatalf("allowance after the large frame = %s, want about %s", left, session.pace.atRate(session.pace.maxBuffered))
 	}
 }
 
@@ -213,16 +213,16 @@ func TestSmallFrameKeepsALargeFramesDrainAllowance(t *testing.T) {
 // debt. After a write returns, at most maxBuffered can still be waiting, so a
 // long history of traffic cannot hold pings off a dead link for long.
 func TestDrainAllowanceIsBoundedAfterAWrite(t *testing.T) {
-	shrinkWriteGrace(t, 5*time.Second, 1<<10) // 1 KiB/s: 24 MiB would be ~7h
 	session, received := keepalivePeer(t, 0)
+	pace(session, 5*time.Second, 1<<10) // 1 KiB/s: 24 MiB would be ~7h
 	for range 3 {
 		if err := session.writeFrame(context.Background(), bigFrame); err != nil {
 			t.Fatal(err)
 		}
 		<-received
 	}
-	if left := time.Until(time.Unix(0, session.drainUntil.Load())); left > atRate(maxBuffered) {
-		t.Fatalf("drain allowance %s, want at most %s", left, atRate(maxBuffered))
+	if left := time.Until(time.Unix(0, session.drainUntil.Load())); left > session.pace.atRate(session.pace.maxBuffered) {
+		t.Fatalf("drain allowance %s, want at most %s", left, session.pace.atRate(session.pace.maxBuffered))
 	}
 }
 
@@ -231,9 +231,9 @@ func TestDrainAllowanceIsBoundedAfterAWrite(t *testing.T) {
 // when it returns, so the allowance is reserved from the return, not used up
 // inside Write, and no ping goes out right after it.
 func TestSlowWriteStillReservesItsDrainTime(t *testing.T) {
-	shrinkWriteGrace(t, 5*time.Second, 96<<20) // 24 MiB in 250ms, while the peer waits 800ms
 	session, received := keepalivePeer(t, 800*time.Millisecond)
-	reserve := atRate(min(int64(len(bigFrame)), maxBuffered)) // what may still be buffered
+	pace(session, 5*time.Second, 96<<20)                                                // 24 MiB in 250ms, while the peer waits 800ms
+	reserve := session.pace.atRate(min(int64(len(bigFrame)), session.pace.maxBuffered)) // what may still be buffered
 	var writtenAt atomic.Int64
 	var early atomic.Int32
 	runKeepaliveWith(t, session, 10*time.Millisecond, func(ctx context.Context) error {
@@ -248,7 +248,7 @@ func TestSlowWriteStillReservesItsDrainTime(t *testing.T) {
 	}
 	end := time.Now()
 	writtenAt.Store(end.UnixNano())
-	if took := end.Sub(start); took <= atRate(int64(len(bigFrame))) {
+	if took := end.Sub(start); took <= session.pace.atRate(int64(len(bigFrame))) {
 		t.Skipf("write took %s, not longer than its rate time; the stall did not happen", took)
 	}
 	if left := time.Unix(0, session.drainUntil.Load()).Sub(end); left < reserve-time.Millisecond {
