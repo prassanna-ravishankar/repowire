@@ -42,6 +42,21 @@ func waitForStage(_ cid: String, _ stages: Set<String>, seconds: Int) async thro
 
 let stamp = ISO8601DateFormatter().string(from: .now)
 
+/// Acks as the recipient through the daemon's own route. Only for a target the
+/// person running this owns (their own session): it speaks for that peer.
+func ackAsTarget(_ cid: String, message: String) async throws {
+    var request = URLRequest(url: relay.appending(path: "ack"))
+    request.httpMethod = "POST"
+    request.setValue(args[2], forHTTPHeaderField: "X-API-Key")
+    request.setValue("rw_token=\(args[2])", forHTTPHeaderField: "Cookie")
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try JSONSerialization.data(withJSONObject: ["correlation_id": cid, "from_peer": target, "message": message])
+    let (data, response) = try await URLSession.shared.data(for: request)
+    guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+        throw Failure("ack answered \((response as? HTTPURLResponse)?.statusCode ?? 0): \(String(decoding: data, as: UTF8.self))")
+    }
+}
+
 await check("image") {
     // The app's path: resize happens on the phone; here a ~1 MB JPEG stands in.
     let jpeg = try Data(contentsOf: URL(fileURLWithPath: ProcessInfo.processInfo.environment["E2E_IMAGE"] ?? ""))
@@ -64,6 +79,24 @@ await check("ask") {
     }
     let trace = try await waitForStage(cid, ["acked", "closed"], seconds: Int(ProcessInfo.processInfo.environment["E2E_ACK_WAIT"] ?? "90") ?? 90)
     return "ask \(cid) closed by the recipient: \(trace.suffix(2).joined(separator: " → "))"
+}
+
+await check("roundtrip") {
+    // The app's whole loop: its ask, the recipient's ack, the daemon's record
+    // that clears "Waiting for a reply", and the message in the recipient's thread.
+    let text = "[e2e] round trip \(stamp)"
+    guard let cid = try await api.send(text, to: target, mode: .ask, attachments: []) else { throw Failure("no correlation id") }
+    _ = try await waitForStage(cid, ["delivered", "thread_input_accepted", "routed"], seconds: 20)
+    try await ackAsTarget(cid, message: "[e2e] ack")
+    let trace = try await waitForStage(cid, ["acked", "closed"], seconds: 20)
+    var seen = false
+    for _ in 0..<30 where !seen {
+        let turns = try await api.transcript(peerId: target, limit: 40, before: nil).turns
+        seen = turns.compactMap(\.envelope).contains { $0.isFromHuman && $0.body.contains(text) }
+        if !seen { try await Task.sleep(for: .seconds(2)) }
+    }
+    guard seen else { throw Failure("the ask never appeared in the recipient's transcript as the human's message") }
+    return "ask \(cid) delivered, acked, closed (\(trace.suffix(2).joined(separator: " → "))); shows in the thread as the human's own text"
 }
 
 await check("paging") {

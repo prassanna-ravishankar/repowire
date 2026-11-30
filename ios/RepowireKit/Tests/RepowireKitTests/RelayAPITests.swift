@@ -33,9 +33,11 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         let handler = Self.handlers[id]
         Self.lock.unlock()
         let (status, data) = handler?(captured) ?? (404, Data())
-        client?.urlProtocol(
-            self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!,
-            cacheStoragePolicy: .notAllowed)
+        guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)
     }
@@ -48,7 +50,8 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         lock.unlock()
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [StubProtocol.self]
-        return RelayAPI(baseURL: URL(string: "https://\(host)")!, key: "rw_test_key_123", session: URLSession(configuration: config))
+        let base = URL(string: "https://\(host)") ?? URL(fileURLWithPath: "/")
+        return RelayAPI(baseURL: base, key: "rw_test_key_123", session: URLSession(configuration: config))
     }
 
     static func requests(_ host: String) -> [URLRequest] {
