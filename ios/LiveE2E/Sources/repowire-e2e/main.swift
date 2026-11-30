@@ -182,19 +182,16 @@ await check("stream") {
             return "ended with \(error.localizedDescription)"
         }
     }
-    let lifetime: Duration
-    let outcome = await withTaskGroup(of: String?.self) { group in
-        group.addTask { await watcher.value }
-        group.addTask {
-            try? await Task.sleep(for: .seconds(hold))
-            return nil
-        }
-        let first = await group.next() ?? nil
-        group.cancelAll()
-        return first
+    // The hold ends the watch by cancelling it; a cut ends it on its own.
+    let timer = Task {
+        try? await Task.sleep(for: .seconds(hold))
+        watcher.cancel()
     }
-    watcher.cancel()
-    lifetime = clock.now - start
+    let result = await watcher.value
+    let cut = !timer.isCancelled && clock.now - start < .seconds(hold) - .seconds(1)
+    timer.cancel()
+    let outcome: String? = cut ? result : nil
+    let lifetime = clock.now - start
     if let outcome { ending = outcome }
     let seconds = Int(lifetime.components.seconds)
     guard seconds >= 20 || outcome == nil else { throw Failure("the stream \(ending) after \(seconds)s") }
@@ -205,16 +202,12 @@ await check("stream") {
     }
     try? await Task.sleep(for: .seconds(2))
     _ = try await api.send("[e2e] stream reopen check \(stamp)", to: target, mode: .notify, attachments: [])
-    let live = await withTaskGroup(of: Bool.self) { group in
-        group.addTask { (try? await reopened.value) ?? false }
-        group.addTask {
-            try? await Task.sleep(for: .seconds(15))
-            return false
-        }
-        let first = await group.next() ?? false
-        group.cancelAll()
-        return first
+    let deadline = Task {
+        try? await Task.sleep(for: .seconds(15))
+        reopened.cancel()
     }
+    let live = (try? await reopened.value) ?? false
+    deadline.cancel()
     reopened.cancel()
     guard live else { throw Failure("a reopened stream delivered nothing within 15s") }
     let held =
