@@ -427,10 +427,16 @@ private struct AgentRun: View {
                     .transition(.opacity)
                 }
             }
+            // The agent's words in a grey bubble beside your blue ones, as in
+            // Prass's reference (ChatGPT's agent chat, true black behind).
             if let last, !last.text.isEmpty {
                 Text(markdown: last.text)
                     .font(.body)
                     .foregroundStyle(Theme.Palette.foreground)
+                    .padding(.horizontal, Theme.Space.m)
+                    .padding(.vertical, Theme.Space.s + Theme.Space.xxs)
+                    .background(Theme.Palette.agentBubble, in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
+                    .padding(.trailing, Theme.Space.xxl)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contextMenu {
                         Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = last.text }
@@ -646,31 +652,21 @@ private struct PeerMessageRow: View {
     }
 }
 
-/// The foot of the thread while something is in flight, as Happy and ChatGPT
-/// show it: a small orb, a clock, and what is happening. Nothing at rest.
+/// The foot of the thread while something is in flight: ChatGPT's breathing
+/// dot where the reply will land. Nothing at rest.
 private struct WorkingLine: View {
     let peer: Peer
     let waitingSince: Date?
 
     var body: some View {
         if peer.isWorking || waitingSince != nil {
-            HStack(spacing: Theme.Space.s) {
-                ThinkingOrb(tint: Theme.Palette.accent)
-                if let since = waitingSince {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        Text(Duration.seconds(max(0, context.date.timeIntervalSince(since))), format: .time(pattern: .minuteSecond))
-                            .monospacedDigit()
-                    }
-                    Text("·").accessibilityHidden(true)
-                }
-                Text(peer.isWorking ? "Working" : "Waiting for a reply")
-            }
-            .font(.footnote)
-            .foregroundStyle(Theme.Palette.muted)
-            .padding(.top, Theme.Space.xs)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("conversation.waiting")
-            .transition(.opacity)
+            ThinkingOrb(preset: .large)
+                .padding(.top, Theme.Space.xs)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement()
+                .accessibilityLabel(peer.isWorking ? "\(peer.label) is working" : "Waiting for \(peer.label) to reply")
+                .accessibilityIdentifier("conversation.waiting")
+                .transition(.opacity)
         }
     }
 }

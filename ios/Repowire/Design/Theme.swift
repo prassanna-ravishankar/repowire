@@ -7,11 +7,13 @@ import UIKit
 /// fails the build on raw values.
 nonisolated enum Theme {
     enum Palette {
-        // Values mirror the semantic tokens in web/app/globals.css (#602);
+        // Light values mirror the semantic tokens in web/app/globals.css (#602).
+        // Dark is the phone's own: true black with system greys, Prass's
+        // reference (ChatGPT on iOS), rather than the web's warm near-black.
         // docs/contributing/design-system.md lists them with their contrast floor.
-        static let page = dynamic(light: 0xFCFBFA, dark: 0x0E0E0D)
-        static let surface = dynamic(light: 0xFFFFFF, dark: 0x161614)
-        static let sunken = dynamic(light: 0xF7F6F3, dark: 0x0A0A09)
+        static let page = dynamic(light: 0xFCFBFA, dark: 0x000000)
+        static let surface = dynamic(light: 0xFFFFFF, dark: 0x1C1C1E)
+        static let sunken = dynamic(light: 0xF7F6F3, dark: 0x1C1C1E)
         static let foreground = dynamic(light: 0x141413, dark: 0xF3F1EC)
         static let muted = dynamic(light: 0x4E4B46, dark: 0xB5B1A8)
         /// Tertiary text and placeholders (`--fg-subtle`), the lightest neutral that is still text.
@@ -24,11 +26,11 @@ nonisolated enum Theme {
         static let accentSoft = dynamic(light: 0xEEF2FF, dark: 0x202636)
         /// Your side of a conversation: saturated cobalt with white text in both
         /// themes, as Messages keeps its blue, instead of dark mode's bright accent.
-        static let bubble = dynamic(light: 0x2C54DD, dark: 0x3557D6)
+        static let bubble = dynamic(light: 0x2C54DD, dark: 0x2F6BF5)
         static let onBubble = dynamic(light: 0xFFFFFF, dark: 0xFFFFFF)
         /// The agent's side of a conversation: a warm grey, as Messages uses grey.
-        static let agentBubble = dynamic(light: 0xEFEDE8, dark: 0x262523)
-        static let border = dynamic(light: 0xE8E5DF, dark: 0x2A2926)
+        static let agentBubble = dynamic(light: 0xEFEDE8, dark: 0x2C2C2E)
+        static let border = dynamic(light: 0xE8E5DF, dark: 0x2C2C2E)
         static let success = dynamic(light: 0x1A7349, dark: 0x4EB37E)
         static let warning = dynamic(light: 0x925810, dark: 0xE0B14A)
         static let danger = dynamic(light: 0xB83528, dark: 0xE57368)
@@ -57,6 +59,8 @@ nonisolated enum Theme {
         static let card: CGFloat = 20
         /// Conversation bubbles: rounder than cards, so messages read as speech.
         static let bubble: CGFloat = 20
+        /// The composer pill: round at one line, a soft rectangle as it grows.
+        static let pill: CGFloat = 24
     }
 
     enum Stroke {
@@ -73,10 +77,11 @@ nonisolated enum Theme {
         /// Leading status symbol column in list rows.
         static let statusIcon: CGFloat = 24
         static let tapTarget: CGFloat = 44
-        /// Thinking orb presets: inline with text, and header scale. Separate
-        /// tunings, never one scaled into the other.
+        /// The working dot sits in a box this size so rows line up with status dots.
         static let orbCompact: CGFloat = 16
-        static let orbLarge: CGFloat = 28
+        /// The breathing dot itself: small beside a name, ChatGPT-sized in a thread.
+        static let dotCompact: CGFloat = 8
+        static let orbLarge: CGFloat = 14
         /// The landing mark's width; matches the relay landing page.
         static let relayMark: CGFloat = 220
     }

@@ -74,51 +74,38 @@ struct Composer: View {
                     .padding(.horizontal, Theme.Space.s)
                     .accessibilityIdentifier("composer.error")
             }
-            // One card, as ChatGPT and Happy draw it: what you are sending on
-            // top, the controls in a row beneath.
+            // One pill, as ChatGPT draws it: + on the left, what you write, send on the right.
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 if let attachment { AttachmentChip(attachment: attachment) { self.attachment = nil } }
-                MessageField(text: $text, focused: $focused, placeholder: placeholder) { data, name, type in
-                    Task { await attachDropped(data, name: name, type: type) }
-                }
-                HStack(spacing: Theme.Space.s) {
+                HStack(alignment: .bottom, spacing: Theme.Space.s) {
                     Menu {
                         Button("Photo library", systemImage: "photo.on.rectangle") { pickingPhoto = true }
                         Button("Files", systemImage: "folder") { pickingFile = true }
+                        Section("Send as") {
+                            Picker("Send as", selection: $mode) {
+                                Label("Ask, expect a reply", systemImage: "arrow.up").tag(SendMode.ask)
+                                Label("Notify, no reply needed", systemImage: "bell").tag(SendMode.notify)
+                            }
+                        }
                     } label: {
                         Image(systemName: "plus")
-                            .font(.body.weight(.medium))
+                            .font(.title3.weight(.regular))
+                            .foregroundStyle(Theme.Palette.foreground)
                             .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
                             .contentShape(.circle)
                     }
-                    .accessibilityLabel("Attach")
+                    .accessibilityLabel("Attach, or send as \(mode == .ask ? "ask" : "notify")")
                     .accessibilityIdentifier("composer.attach")
 
-                    Menu {
-                        Picker("Send as", selection: $mode) {
-                            Label("Ask, expect a reply", systemImage: "arrow.up").tag(SendMode.ask)
-                            Label("Notify, no reply needed", systemImage: "bell").tag(SendMode.notify)
-                        }
-                    } label: {
-                        Label(mode == .ask ? "Ask" : "Notify", systemImage: mode == .ask ? "arrow.up.message" : "bell")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(Theme.Palette.foreground)
-                            .padding(.horizontal, Theme.Space.m)
-                            .frame(minHeight: Theme.Size.roundButton)
-                            .background(.quaternary, in: .capsule)
+                    MessageField(text: $text, focused: $focused, placeholder: placeholder) { data, name, type in
+                        Task { await attachDropped(data, name: name, type: type) }
                     }
-                    .accessibilityLabel("Send as")
-                    .accessibilityValue(mode == .ask ? "Ask, expect a reply" : "Notify, no reply needed")
-                    .accessibilityIdentifier("composer.mode")
-
-                    Spacer(minLength: 0)
                     sendButton
                 }
             }
-            .padding(.horizontal, Theme.Space.m)
-            .padding(.top, Theme.Space.xs)
-            .padding(.bottom, Theme.Space.s)
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+            .padding(.horizontal, Theme.Space.xs)
+            .padding(.vertical, Theme.Space.xxs)
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.pill, style: .continuous))
         }
         .padding(.horizontal, Theme.Space.m)
         .padding(.vertical, Theme.Space.s)
@@ -172,7 +159,7 @@ struct Composer: View {
 
     private var placeholder: String {
         if peer.status == .offline { return "\(peer.label) is offline" }
-        return mode == .ask ? "Ask \(peer.label)" : "Notify \(peer.label)"
+        return mode == .ask ? "Message \(peer.label)" : "Notify \(peer.label), no reply needed"
     }
 
     private func load(_ item: PhotosPickerItem?) async {

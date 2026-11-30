@@ -62,22 +62,34 @@ struct MainView: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            SwiftUI.Tab("Home", systemImage: "house", value: .home) {
+            SwiftUI.Tab(value: .home) {
                 HomeView(tab: $tab)
+            } label: {
+                // Icons only, as ChatGPT's tab bar: the selection pill says where you are.
+                Label("Home", systemImage: "house").labelStyle(.iconOnly)
             }
 
-            SwiftUI.Tab("Inbox", systemImage: "tray", value: .inbox) {
+            SwiftUI.Tab(value: .inbox) {
                 InboxView()
+            } label: {
+                // Icons only, as ChatGPT's tab bar: the selection pill says where you are.
+                Label("Inbox", systemImage: "tray").labelStyle(.iconOnly)
             }
             // Only what needs the human; unread replies show in the list.
             .badge(model.needsYou.count)
 
-            SwiftUI.Tab("Agents", systemImage: "point.3.connected.trianglepath.dotted", value: .agents) {
+            SwiftUI.Tab(value: .agents) {
                 PeersView(path: $agentsPath)
+            } label: {
+                // Icons only, as ChatGPT's tab bar: the selection pill says where you are.
+                Label("Agents", systemImage: "point.3.connected.trianglepath.dotted").labelStyle(.iconOnly)
             }
 
-            SwiftUI.Tab("Jobs", systemImage: "checklist", value: .jobs) {
+            SwiftUI.Tab(value: .jobs) {
                 JobsView()
+            } label: {
+                // Icons only, as ChatGPT's tab bar: the selection pill says where you are.
+                Label("Jobs", systemImage: "checklist").labelStyle(.iconOnly)
             }
         }
         .minimizingTabBarOnScroll()
