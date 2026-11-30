@@ -41,6 +41,23 @@
     "want": "\u003cpeer-message from=\"@worker\" to=\"@me\" type=\"notify\" message-id=\"msg-3\"\u003e\nsee these\nAttachments:\n- plan.pdf: /tmp/plan.pdf\n- att-7: /attachments/att-7\n- att-8: /attachments/att-8\n\u003c/peer-message\u003e"
   },
   {
+    "name": "an attachment id with reserved and non-ASCII characters",
+    "from": "worker",
+    "to": "me",
+    "type": "notify",
+    "message_id": "msg-6",
+    "text": "odd id",
+    "attachments": [
+      {
+        "id": "a+b!c é/x y"
+      },
+      {
+        "id": "$\u0026:=@~-._'()*"
+      }
+    ],
+    "want": "\u003cpeer-message from=\"@worker\" to=\"@me\" type=\"notify\" message-id=\"msg-6\"\u003e\nodd id\nAttachments:\n- a+b!c é/x y: /attachments/a+b%21c%20%C3%A9%2Fx%20y\n- $\u0026amp;:=@~-._\u0026#39;()*: /attachments/$\u0026amp;:=@~-._%27%28%29%2A\n\u003c/peer-message\u003e"
+  },
+  {
     "name": "a broadcast names no recipient",
     "from": "worker",
     "type": "broadcast",

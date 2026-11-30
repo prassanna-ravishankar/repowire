@@ -156,9 +156,11 @@ The design is in `rfcs/transcript-provenance.md`.
 text says. For Claude Code these are `origin.kind`, `isMeta` and
 `isCompactSummary`; for Codex, whether the item carries the daemon's envelope.
 Every transport delivers the same envelope: the hooks (Claude Code's inbox,
-`origin.kind: peer`), the codex bridge, ACP prompts (which Claude Code also
-marks `peer`) and the experimental channel (`origin.kind: channel`, inside the
-runtime's `<channel>` element). An ask over ACP carries no `ack(…)` line, since
+`origin.kind: peer`), the codex bridge, ACP prompts and the experimental channel (`origin.kind: channel`, inside the
+runtime's `<channel>` element). Claude Code marks a prompt that starts with
+a peer envelope `peer` by reading its text, which is how an ACP delivery
+appears; that label is not authentication. A turn is bound to its sender only
+by the record check below. An ask over ACP carries no `ack(…)` line, since
 the prompt's reply answers it, and verifies without it.
 
 **`verified: true`** means the envelope's message id names a stored message, and

@@ -134,6 +134,19 @@ export type MessageHandler = (msg: InboundMessage) => void | Promise<void>;
 /** Called once when the daemon closes this peer for good and the session stops reconnecting. */
 export type StopHandler = (notice: string) => void | Promise<void>;
 
+/**
+ * Go's url.PathEscape: unreserved characters and $&+:=@ stay, every other
+ * UTF-8 byte becomes %XX. (encodeURIComponent differs, for example on + and !.)
+ */
+function pathEscape(value: string): string {
+  let out = "";
+  for (const byte of new TextEncoder().encode(value)) {
+    const c = String.fromCharCode(byte);
+    out += /[A-Za-z0-9\-._~$&+:=@]/.test(c) ? c : `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+  return out;
+}
+
 /** Attachment lines, as proto.FormatAttachments renders them. */
 export function attachmentText(attachments: unknown): string {
   if (!Array.isArray(attachments) || attachments.length === 0) return "";
@@ -145,7 +158,7 @@ export function attachmentText(attachments: unknown): string {
     const id = field("id");
     const path = field("path");
     const label = field("filename") || path || id || "attachment";
-    const target = path || (id ? `/attachments/${encodeURIComponent(id)}` : "");
+    const target = path || (id ? `/attachments/${pathEscape(id)}` : "");
     lines.push(target ? `- ${label}: ${target}` : `- ${label}`);
   }
   return lines.length > 2 ? lines.join("\n") : "";
