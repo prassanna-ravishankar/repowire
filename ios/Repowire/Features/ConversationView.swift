@@ -73,11 +73,7 @@ struct ConversationView<Top: View>: View {
                 } else if let loadError, turns.isEmpty {
                     ErrorNote(error: loadError) { Task { await load(peer) } }
                 } else if rows.isEmpty {
-                    Text("No messages yet. Write the first one below.")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.Palette.muted)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, Theme.Space.xl)
+                    EmptyThread(peer: peer, isHome: isHome)
                 }
                 ForEach(rows) { row in
                     switch row {
@@ -667,6 +663,37 @@ private struct WorkingLine: View {
                 .accessibilityLabel(peer.isWorking ? "\(peer.label) is working" : "Waiting for \(peer.label) to reply")
                 .accessibilityIdentifier("conversation.waiting")
                 .transition(.opacity)
+        }
+    }
+}
+
+/// A thread with nothing in it yet: a greeting and one quiet question, centred,
+/// as ChatGPT's home greets you ("Afternoon / What's on your list?").
+private struct EmptyThread: View {
+    let peer: Peer
+    let isHome: Bool
+
+    var body: some View {
+        VStack(spacing: Theme.Space.xxs) {
+            Text(isHome ? Self.greeting(at: .now) : peer.label)
+                .font(.title3)
+                .foregroundStyle(Theme.Palette.foreground)
+            Text(isHome ? "What should your agents do?" : "What should \(peer.label) do?")
+                .font(.title3)
+                .foregroundStyle(Theme.Palette.muted)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .containerRelativeFrame(.vertical) { height, _ in height * 0.6 }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("conversation.empty")
+    }
+
+    static func greeting(at date: Date) -> String {
+        switch Calendar.current.component(.hour, from: date) {
+        case 5..<12: "Morning"
+        case 12..<17: "Afternoon"
+        default: "Evening"
         }
     }
 }
