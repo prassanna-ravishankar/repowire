@@ -99,6 +99,9 @@ final class AccessibilityAuditTests: XCTestCase {
         case .contrast, .textClipped:
             if !frame.isNull, !readable.contains(frame) { return "content scrolled under translucent chrome" }
             if issue.detailedDescription.contains("UISearchBarTextField") { return "system search field" }
+            if issue.auditType == .textClipped, element?.elementType == .textField, element?.label.isEmpty == true {
+                return "empty system text field (its placeholder scrolls inside the field)"
+            }
         case .dynamicType:
             // Text styles scale; ScreenshotTour's largetext variant is the check
             // that layouts hold at accessibility sizes.
