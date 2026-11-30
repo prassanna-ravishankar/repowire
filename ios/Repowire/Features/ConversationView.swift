@@ -85,9 +85,6 @@ struct ConversationView<Top: View>: View {
                     }
                 }
                 ForEach(model.waiting(on: peer)) { ask in WaitingRow(ask: ask, peer: peer) }
-                // The end of the thread: "at the newest message" means this is on screen.
-                // Tall enough to count as on screen even with the composer's glass over its edge.
-                Color.clear.frame(height: Theme.Space.l).id(Self.bottom)
             }
             .padding(.horizontal, Theme.Space.l)
             .padding(.vertical, Theme.Space.s)
@@ -105,9 +102,15 @@ struct ConversationView<Top: View>: View {
         // showed through the title and toolbar on a phone (build 8 screenshot).
         .scrollEdgeEffectStyle(.hard, for: .top)
         .scrollEdgeEffectStyle(.soft, for: .bottom)
-        .onScrollTargetVisibilityChange(idType: String.self) { visible in
-            atBottom = visible.contains(Self.bottom)
-            if atBottom { unseen = 0 }
+        // At the newest message when the scroll offset reaches the end of the
+        // content less the composer's inset (a marker's visibility proved
+        // unreliable on a phone under the glass).
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            let visibleBottom = geometry.contentOffset.y + geometry.containerSize.height - geometry.contentInsets.bottom
+            return visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget
+        } action: { _, isAtBottom in
+            atBottom = isAtBottom
+            if isAtBottom { unseen = 0 }
         }
         .onChange(of: rows.count) { old, new in
             if !atBottom && new > old { unseen += new - old }
@@ -185,7 +188,6 @@ struct ConversationView<Top: View>: View {
         return working == 0 ? peer.activityLabel : "\(peer.activityLabel) · \(working) other \(working == 1 ? "agent" : "agents") busy"
     }
 
-    private static var bottom: String { "conversation.bottom" }
 
     /// Design tours can scroll to the start, the way a reader would.
     private static var tourScrollsToTop: Bool {

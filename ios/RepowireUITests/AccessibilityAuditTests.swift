@@ -39,6 +39,8 @@ final class AccessibilityAuditTests: XCTestCase {
         app.buttons["peer.backend"].tap()
         app.textViews["composer.text"].waitToAppear()
         try audit(app, "peer detail")
+        // A pushed conversation hides the tab bar: put the keyboard away and go back.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
 
         app.tab("Jobs")
         app.staticTexts["Nightly dependency audit"].waitToAppear()
@@ -58,14 +60,16 @@ final class AccessibilityAuditTests: XCTestCase {
         // iOS 26 fades content for a short distance below the bar (the soft
         // scroll edge effect), so that band is chrome too.
         // Home's "needs you" pill floats on glass under the bar, so it is chrome too.
+        // Only what is on this screen: other tabs stay alive off screen.
         let pill = app.buttons["home.needsYou"]
         var top = app.frame.minY
         if nav.exists { top = nav.frame.maxY + Self.scrollEdgeEffect }
-        if pill.exists { top = max(top, pill.frame.maxY + Self.scrollEdgeEffect) }
+        if pill.exists && pill.isHittable { top = max(top, pill.frame.maxY + Self.scrollEdgeEffect) }
         // The composer floats on glass above the tab bar in a conversation.
         let composer = app.textViews["composer.text"]
         let bottom =
-            composer.exists ? composer.frame.minY - Self.scrollEdgeEffect : tabs.exists ? tabs.frame.minY : app.frame.maxY
+            composer.exists && composer.isHittable
+            ? composer.frame.minY - Self.scrollEdgeEffect : tabs.exists ? tabs.frame.minY : app.frame.maxY
         let readable = CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: bottom - top)
         try app.performAccessibilityAudit { issue in
             if let reason = Self.knownFalsePositive(issue, readable: readable) {

@@ -122,7 +122,7 @@ struct PeerRow: View {
                 Text(peer.description ?? peer.activityLabel)
                     .font(.subheadline)
                     .foregroundStyle(Theme.Palette.muted)
-                    .lineLimit(2)
+
                 if peer.turnState == "awaiting_input" {
                     Badge(text: "Waiting for input", tint: Theme.Palette.accent)
                 }

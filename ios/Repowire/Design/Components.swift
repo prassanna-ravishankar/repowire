@@ -49,13 +49,15 @@ struct Badge: View {
     let text: String
     var tint: Color = Theme.Palette.muted
 
+    /// A neutral badge reads in the text colour; a coloured one keeps its hue.
+    /// Either way the fill is strong enough that small text passes contrast.
     var body: some View {
         Text(text)
             .font(Theme.Typeface.mono(.caption2, weight: .medium))
-            .foregroundStyle(tint)
+            .foregroundStyle(tint == Theme.Palette.muted ? Theme.Palette.foreground : tint)
             .padding(.horizontal, Theme.Space.s)
             .padding(.vertical, Theme.Space.xxs)
-            .background(Capsule().fill(tint.opacity(0.12)))
+            .background(Capsule().fill(tint.opacity(0.16)))
             .lineLimit(1)
             .fixedSize()
     }
