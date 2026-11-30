@@ -15,7 +15,7 @@ final class AppModel {
     enum Connection: Equatable {
         case connecting
         case live
-        case reconnecting(retryIn: Int)
+        case reconnecting
         case failed(String)
     }
 
@@ -48,15 +48,23 @@ final class AppModel {
     /// never becomes a turn in its transcript. `closed` marks an ask the daemon
     /// has closed; only open asks show "Waiting for a reply".
     struct SentAsk: Codable, Hashable, Identifiable {
+        /// Where a message from this phone is before the daemon has it.
+        enum Delivery: String, Codable { case sending, failed }
+
         var correlationId: String
         var peerId: String
         var text: String
         var sentAt: Date
         var notify: Bool? = nil
         var closed: Bool? = nil
+        /// Set from the moment you tap send, so the bubble keeps its identity
+        /// when the daemon's correlation id arrives.
+        var localId: String? = nil
+        /// Nil once the daemon accepted it.
+        var delivery: Delivery? = nil
 
-        var id: String { correlationId }
-        var isOpenAsk: Bool { notify != true && closed != true }
+        var id: String { localId ?? correlationId }
+        var isOpenAsk: Bool { delivery == nil && notify != true && closed != true }
     }
 
     private(set) var phase: Phase = .onboarding
@@ -113,7 +121,12 @@ final class AppModel {
         if let data = UserDefaults.standard.data(forKey: Keys.sentAsks),
             let saved = try? JSONDecoder().decode([SentAsk].self, from: data)
         {
-            sentAsks = saved
+            // A send the app was killed during never finished: it can be retried.
+            sentAsks = saved.map { ask in
+                var ask = ask
+                if ask.delivery == .sending { ask.delivery = .failed }
+                return ask
+            }
         }
         if onboarding { return }
         #if DEBUG
@@ -247,7 +260,8 @@ final class AppModel {
         case working
         /// Delivered, the agent is idle, and the ask is still open.
         case unanswered(since: Date)
-        /// The agent is offline; the daemon delivers when it is back.
+        /// The agent went offline with the ask open (the daemon does not hold
+        /// asks for an offline agent, so it may never see it).
         case offline
         /// The daemon gave up delivering it.
         case failed
@@ -318,6 +332,7 @@ final class AppModel {
     /// the gap with `/events?since=`, mirroring the dashboard's `useEventStream`.
     private func run(_ service: any MeshService) async {
         var backoff: Double = 1
+        var dropped = false
         connection = .connecting
         await refresh()
         while !Task.isCancelled {
@@ -325,12 +340,16 @@ final class AppModel {
                 if let last = events.last?.id {
                     merge(try await service.events(since: last))
                 }
+                // Back after a drop: everything reloads, so open threads catch
+                // up (turns merge by id, so nothing repeats or goes missing).
+                if dropped { await refresh() }
+                dropped = true
                 connection = .live
                 backoff = 1
                 for try await event in service.eventStream() {
                     merge([event])
                 }
-                connection = .reconnecting(retryIn: Int(backoff))
+                connection = .reconnecting
             } catch is CancellationError {
                 return
             } catch {
@@ -339,11 +358,21 @@ final class AppModel {
                     connection = .failed(error.localizedDescription)
                     return
                 }
-                connection = .reconnecting(retryIn: Int(backoff))
+                connection = .reconnecting
             }
             try? await Task.sleep(for: .seconds(backoff))
-            backoff = min(backoff * 2, 30)
+            // A relay redeploy is about 10 s: keep the gaps short enough to be
+            // back within a few seconds of it.
+            backoff = min(backoff * 2, 8)
         }
+    }
+
+    /// Back in the foreground: iOS may have closed the live stream while the
+    /// app was away, so a long absence reconnects, which also resyncs.
+    func resume(after away: TimeInterval) {
+        guard let service, case .connected = phase, away > 10 else { return }
+        streamTask?.cancel()
+        streamTask = Task { await run(service) }
     }
 
     /// Reloads everything. A part that fails keeps what it had, so a failure
@@ -517,43 +546,77 @@ final class AppModel {
         route = item.needsReply ? .inbox : peer(for: item).map { .conversation(peerId: $0.peerId) } ?? .inbox
     }
 
-    /// Sends as the human, uploading an attachment first. An ask is remembered
+    /// What a send needs to be tried again, kept while the app runs.
+    private var outbox: [String: (text: String, mode: SendMode, attachment: PendingAttachment?)] = [:]
+
+    /// Sends as the human. The message shows in the thread at once and is
+    /// delivered in the background, riding through a relay blip; if it still
+    /// cannot get through it says so, with a retry. An ask is remembered
     /// until its reply arrives.
-    func send(_ text: String, to peer: Peer, mode: SendMode, attachment: PendingAttachment? = nil) async throws {
-        guard let service else { return }
-        var text = text
-        var refs: [AttachmentRef] = []
-        if let attachment {
-            let ref: AttachmentRef
-            do {
-                ref = try await service.upload(attachment.data, filename: attachment.filename, contentType: attachment.contentType)
-            } catch MeshError.attachmentTooLarge(let bytes) {
-                throw MeshError.attachmentTooLarge(bytes: bytes)
-            } catch {
-                // A relay reconnect can drop the reply to an upload that landed;
-                // one retry stores a second copy rather than losing the message.
-                try await Task.sleep(for: .seconds(1))
-                ref = try await service.upload(attachment.data, filename: attachment.filename, contentType: attachment.contentType)
-            }
-            refs = [ref]
-            // The daemon's convention, as the dashboard sends it: the agent reads the path.
-            if let path = ref.path { text = text.isEmpty ? "[Attachment: \(path)]" : "\(text)\n[Attachment: \(path)]" }
-        }
-        let cid = try await service.send(text, to: peer.peerId, mode: mode, attachments: refs)
+    func send(_ text: String, to peer: Peer, mode: SendMode, attachment: PendingAttachment? = nil) {
+        let localId = UUID().uuidString
+        let shown = attachment.map { text.isEmpty ? "[Attachment: \($0.filename)]" : "\(text)\n[Attachment: \($0.filename)]" } ?? text
         sentAsks.append(
             SentAsk(
-                correlationId: cid ?? "local-\(UUID().uuidString)", peerId: peer.peerId, text: text, sentAt: .now,
-                notify: mode == .notify ? true : nil))
+                correlationId: "local-\(localId)", peerId: peer.peerId, text: shown, sentAt: .now,
+                notify: mode == .notify ? true : nil, localId: localId, delivery: .sending))
         saveSent()
-        // One look once the daemon has had a moment to hand it over; after that,
-        // the peer's own status events move it along.
-        if mode == .ask {
-            Task {
+        outbox[localId] = (text, mode, attachment)
+        activity[peer.peerId, default: 0] += 1
+        Task { await deliver(localId, to: peer) }
+    }
+
+    /// Tries a message that did not get through again.
+    func retry(_ sent: SentAsk) {
+        guard let localId = sent.localId, let peer = peer(id: sent.peerId) else { return }
+        if outbox[localId] == nil { outbox[localId] = (sent.text, sent.notify == true ? .notify : .ask, nil) }
+        update(localId) { $0.delivery = .sending }
+        Task { await deliver(localId, to: peer) }
+    }
+
+    private func deliver(_ localId: String, to peer: Peer) async {
+        guard let service, let pending = outbox[localId] else { return }
+        do {
+            var text = pending.text
+            var refs: [AttachmentRef] = []
+            if let attachment = pending.attachment {
+                let ref = try await Blip.ride {
+                    try await service.upload(attachment.data, filename: attachment.filename, contentType: attachment.contentType)
+                }
+                refs = [ref]
+                // The daemon's convention, as the dashboard sends it: the agent reads the path.
+                if let path = ref.path { text = text.isEmpty ? "[Attachment: \(path)]" : "\(text)\n[Attachment: \(path)]" }
+            }
+            let cid = try await Blip.ride { try await service.send(text, to: peer.peerId, mode: pending.mode, attachments: refs) }
+            outbox[localId] = nil
+            update(localId) {
+                $0.delivery = nil
+                $0.text = text
+                if let cid { $0.correlationId = cid }
+            }
+            sent += 1
+            // One look once the daemon has had a moment to hand it over; after
+            // that, the peer's own status events move it along.
+            if pending.mode == .ask {
                 try? await Task.sleep(for: .seconds(2))
                 await reconcileSentAsks()
             }
+        } catch {
+            log.error("send failed: \(error.localizedDescription, privacy: .public)")
+            update(localId) { $0.delivery = .failed }
+            failedSends += 1
         }
         activity[peer.peerId, default: 0] += 1
+    }
+
+    /// Bumps on each delivered and each failed send, for haptics.
+    private(set) var sent = 0
+    private(set) var failedSends = 0
+
+    private func update(_ localId: String, _ change: (inout SentAsk) -> Void) {
+        guard let index = sentAsks.firstIndex(where: { $0.localId == localId }) else { return }
+        change(&sentAsks[index])
+        saveSent()
     }
 
     /// The newest messages the human sent this peer, with bodies (cached).

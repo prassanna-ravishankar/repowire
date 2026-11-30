@@ -53,7 +53,6 @@ struct Composer: View {
     @State private var text = ""
     @State private var mode: SendMode = .ask
     @State private var attachment: PendingAttachment?
-    @State private var sending = false
     @State private var error: String?
     @State private var sent = 0
     @State private var failed = 0
@@ -63,7 +62,8 @@ struct Composer: View {
 
     private var draftKey: String { "draft.\(peer.peerId)" }
     private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || attachment != nil }
-    private var canSend: Bool { hasContent && !sending && peer.status != .offline }
+    /// The daemon refuses a message to an offline agent rather than holding it.
+    private var canSend: Bool { hasContent && peer.status != .offline }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
@@ -132,24 +132,19 @@ struct Composer: View {
         // Haptics only for your own acts (Happy's rule): a light tap on send.
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         .sensoryFeedback(.error, trigger: failed)
+        .sensoryFeedback(.error, trigger: model.failedSends)
     }
 
-    /// Accent when there is something to send, quiet grey when not; a spinner while sending.
+    /// Accent when there is something to send, quiet grey when not.
     private var sendButton: some View {
         Button(action: send) {
-            Group {
-                if sending {
-                    ProgressView().tint(Theme.Palette.onBubble)
-                } else {
-                    Image(systemName: mode == .ask ? "arrow.up" : "bell.fill")
-                        .font(.body.weight(.bold))
-                        .contentTransition(.symbolEffect(.replace))
-                }
-            }
-            .foregroundStyle(canSend || sending ? Theme.Palette.onBubble : Theme.Palette.muted)
-            .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
-            .background(canSend || sending ? Theme.Palette.bubble : Theme.Palette.sunken, in: .circle)
-            .animation(Theme.Motion.quick, value: canSend)
+            Image(systemName: mode == .ask ? "arrow.up" : "bell.fill")
+                .font(.body.weight(.bold))
+                .contentTransition(.symbolEffect(.replace))
+                .foregroundStyle(canSend ? Theme.Palette.onBubble : Theme.Palette.muted)
+                .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
+                .background(canSend ? Theme.Palette.bubble : Theme.Palette.sunken, in: .circle)
+                .animation(Theme.Motion.quick, value: canSend)
         }
         .buttonStyle(.plain)
         .disabled(!canSend)
@@ -200,25 +195,17 @@ struct Composer: View {
         attachment = picked
     }
 
+    /// The message goes into the thread at once and the field clears; the
+    /// model delivers it, retrying through a relay blip.
     private func send() {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
-        sending = true
+        model.send(message, to: peer, mode: mode, attachment: attachment)
+        text = ""
+        attachment = nil
         error = nil
-        Task {
-            defer { sending = false }
-            do {
-                try await model.send(message, to: peer, mode: mode, attachment: attachment)
-                text = ""
-                attachment = nil
-                sent += 1
-                didSend()
-            } catch {
-                // The draft and the attachment stay; nothing is retried automatically.
-                self.error = error.localizedDescription
-                failed += 1
-            }
-        }
+        sent += 1
+        didSend()
     }
 }
 

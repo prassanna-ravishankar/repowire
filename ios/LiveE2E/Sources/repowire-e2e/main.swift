@@ -6,7 +6,7 @@ import RepowireKit
 /// Usage: repowire-e2e <relay-url> <key> <to-peer-id> [scenario...]
 let args = CommandLine.arguments
 guard args.count >= 4, let relay = URL(string: args[1]) else {
-    print("usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|ask|notify|roundtrip|nudge|messages|paging]")
+    print("usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|ask|notify|roundtrip|nudge|resync|messages|paging]")
     exit(2)
 }
 let api = RelayAPI(baseURL: relay, key: args[2])
@@ -128,6 +128,38 @@ await check("nudge") {
         again = "a second nudge refused (429): \(MeshError.server(status: 429, message: "").errorDescription ?? "")"
     }
     return "ask \(cid) state \(open.state), open, holder turns \(open.holderTurns ?? -1); nudged; \(again)"
+}
+
+await check("resync") {
+    // A relay blip mid-thread: the live stream is cut, a message goes out
+    // while it is down, and on the way back the app recovers the gap from
+    // `/events?since=` and merges the thread by turn id, as AppModel does.
+    let before = try await api.events(since: nil)
+    guard let last = before.last?.id else { throw Failure("no events to resume from") }
+    let first = try await api.transcript(peerId: target, limit: 40, before: nil).turns
+    let stream = Task { for try await _ in api.eventStream() {} }
+    try await Task.sleep(for: .seconds(1))
+    stream.cancel()
+    let text = "[e2e] sent while the stream was down \(stamp)"
+    _ = try await Blip.ride { try await api.send(text, to: target, mode: .notify, attachments: []) }
+    var gap: [MeshEvent] = []
+    for _ in 0..<10 {
+        gap = try await api.events(since: last)
+        if gap.contains(where: { $0.toPeerId == target || ($0.text ?? "").contains(stamp) }) { break }
+        try await Task.sleep(for: .seconds(1))
+    }
+    guard gap.contains(where: { $0.toPeerId == target || ($0.text ?? "").contains(stamp) }) else {
+        throw Failure("the gap since \(last) has \(gap.count) events, none for the message sent while down")
+    }
+    let page = try await api.transcript(peerId: target, limit: 40, before: nil).turns
+    let newest = Set(page.map(\.id))
+    let oldestNew = page.first?.date ?? .distantPast
+    let merged = first.filter { !newest.contains($0.id) && ($0.date ?? .distantPast) < oldestNew } + page
+    guard Set(merged.map(\.id)).count == merged.count else { throw Failure("the merged thread repeats a turn") }
+    let dates = merged.compactMap(\.date)
+    guard zip(dates, dates.dropFirst()).allSatisfy({ $0 <= $1 }) else { throw Failure("the merged thread is out of order") }
+    return
+        "stream cut; \(gap.count) events recovered since the last seen id, including the message sent while down; thread of \(merged.count) turns merged with no repeats, in order"
 }
 
 await check("messages") {

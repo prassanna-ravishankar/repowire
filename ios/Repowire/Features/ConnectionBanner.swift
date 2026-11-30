@@ -2,12 +2,35 @@ import RepowireKit
 import SwiftUI
 
 /// One status line over every tab, shown only when the app is not live or the
-/// last refresh failed. The data underneath stays, marked with its age.
+/// last refresh failed. The data underneath stays, marked with its age. A blip
+/// shorter than `grace` (a relay redeploy is about 10 s, often less) never
+/// shows: the app reconnects and resyncs on its own.
 struct ConnectionBanner: View {
     @Environment(AppModel.self) private var model
+    @State private var shown: String?
+
+    private static let grace: Duration = .seconds(5)
 
     var body: some View {
-        if let text {
+        content
+            .task(id: text) {
+                // A rejected key needs the human at once; anything else waits out the grace.
+                if case .failed = model.connection {
+                    shown = text
+                    return
+                }
+                guard text != nil else {
+                    shown = nil
+                    return
+                }
+                try? await Task.sleep(for: Self.grace)
+                if !Task.isCancelled { shown = text }
+            }
+            .animation(Theme.Motion.standard, value: shown)
+    }
+
+    @ViewBuilder private var content: some View {
+        if let text = shown {
             HStack(spacing: Theme.Space.s) {
                 Image(systemName: icon)
                     .accessibilityHidden(true)
@@ -38,7 +61,7 @@ struct ConnectionBanner: View {
         switch model.connection {
         case .live: model.lastError
         case .connecting: model.lastUpdated == nil ? "Connecting to the relay" : nil
-        case .reconnecting(let seconds): "Connection lost. Retrying in \(seconds)s."
+        case .reconnecting: "Reconnecting…"
         case .failed(let message): message
         }
     }

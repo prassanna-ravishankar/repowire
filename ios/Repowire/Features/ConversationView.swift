@@ -540,8 +540,18 @@ private struct EntryView: View {
             )
             .contextMenu { menu(message.text ?? "", date: message.date, original: message.body) }
         case .sent(let sent):
-            Bubble(text: sent.text, style: .mine, sender: "You", caption: sent.notify == true ? "Notified" : nil, date: sent.sentAt)
-                .contextMenu { menu(sent.text, date: sent.sentAt, original: nil) }
+            VStack(alignment: .trailing, spacing: Theme.Space.xs) {
+                Bubble(text: sent.text, style: .mine, sender: "You", caption: caption(sent), date: sent.sentAt)
+                    .opacity(sent.delivery == .sending ? 0.7 : 1)
+                    .contextMenu { menu(sent.text, date: sent.sentAt, original: nil) }
+                if sent.delivery == .failed {
+                    Button("Not sent. Try again", systemImage: "exclamationmark.circle") { model.retry(sent) }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.Palette.danger)
+                        .frame(minHeight: Theme.Size.tapTarget)
+                        .accessibilityIdentifier("conversation.retry")
+                }
+            }
         case .message(let item):
             Bubble(
                 text: item.text, style: .toYou, sender: peer.label, caption: item.kind == "answer" ? "Reply to you" : "Note to you",
@@ -562,6 +572,14 @@ private struct EntryView: View {
         // The daemon could not match it to a message it sent: say so.
         guard !envelope.verified, case .human = envelope.sender else { return place }
         return [place, "unverified"].compactMap(\.self).joined(separator: ", ")
+    }
+
+    private func caption(_ sent: AppModel.SentAsk) -> String? {
+        switch sent.delivery {
+        case .sending: "Sending…"
+        case .failed: nil
+        case nil: sent.notify == true ? "Notified" : nil
+        }
     }
 
     /// A nudged message's text is behind its id; the turn holds only the pointer.
@@ -733,7 +751,7 @@ private struct AskStatusLine: View {
         switch status {
         case .sent: "Sent"
         case .delivered: "Delivered"
-        case .offline: "\(peer.label) is offline; it gets this when it's back"
+        case .offline: "\(peer.label) went offline before answering"
         case .failed: "Not delivered"
         case .working, .unanswered: ""
         }

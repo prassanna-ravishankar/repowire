@@ -19,6 +19,9 @@ struct RepowireApp: App {
         scheme = appearance == "dark" ? .dark : appearance == "light" ? .light : nil
     }
 
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var leftAt: Date?
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -31,6 +34,16 @@ struct RepowireApp: App {
                         DesignTour.captureWhenSettled()
                     #endif
                 }
+        }
+        // Back from the background: reconnect and resync if the app was away long.
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background: leftAt = .now
+            case .active:
+                if let leftAt { model.resume(after: Date.now.timeIntervalSince(leftAt)) }
+                leftAt = nil
+            default: break
+            }
         }
     }
 }
