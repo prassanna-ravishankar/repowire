@@ -157,15 +157,25 @@ func deliveredProvenance(in proto.Inbound, rec *state.PeerMessage, senders sende
 			return withoutLegacyRecall(p)
 		}
 	}
-	// Unverified: the envelope's own claim.
+	// Unverified: the envelope's own claim. The router's ask hint is not the
+	// message, so it is removed, but only on the envelope's own evidence: an
+	// ask whose correlation id is the hint's. The same syntax ending a notify
+	// is text someone wrote. The human form carries neither type nor
+	// correlation id, so its body is left as delivered.
 	kind, messageKind := "peer", in.Type
 	if in.Human {
 		kind, messageKind = "human", "message"
 	}
+	body := in.Body
+	if !in.Human && in.Type == "ask" && in.CorrelationID != "" {
+		if text, cid, ok := proto.SplitAskHint(body); ok && cid == in.CorrelationID {
+			body = text
+		}
+	}
 	return withoutLegacyRecall(&Provenance{
 		Sender:    ProvenanceSender{Kind: kind, Name: in.From},
 		MessageID: in.MessageID, CorrelationID: in.CorrelationID, MessageKind: messageKind,
-		Body: in.Body,
+		Body: body,
 	})
 }
 

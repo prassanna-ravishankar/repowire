@@ -170,7 +170,10 @@ the envelope carries exactly that message's wire body:
   and the full text is fetched by `message_id`.
 
 Otherwise the sender is the envelope's own claim, and clients should show it as
-unverified. That covers older history without ids, an expired record, or an
+unverified. For an ask in the peer form, `body` drops the router's trailing
+`↳ ack(…)` or `↳ answer(…)` line when it names that envelope's own
+`correlation-id`. A human line carries no type or ask id, so its body is shown
+as delivered, hint included, until it verifies. That covers older history without ids, an expired record, or an
 edited body.
 
 **Field present means a current daemon.** On a current daemon every user turn
