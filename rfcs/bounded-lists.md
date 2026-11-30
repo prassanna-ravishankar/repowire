@@ -1,6 +1,6 @@
 # Bounded lists: opt-in pages for list views
 
-Status: design (issue #662), revision 3 (with the clarifications from its re-review). No code yet. Revision 2 set one
+Status: slices 1 and 2 implemented (#668, #669); slices 3 and 4 measured and not needed (revision 4, 2026-11-30). Revision 2 set one
 convention for every list route. Its review found that a universal fallback
 and bounded defaults would break old clients and the hooks, so revision 3
 makes paging opt-in, specifies only the first two slices, and leaves the
@@ -132,6 +132,35 @@ Requests with `surface` or `through_ref` stay on today's path even with
 Clients: dashboard `useInbox` and `PeerMessages`, iOS `RelayAPI.inbox`,
 CLI `--cursor`, MCP `list_messages`. On a legacy daemon, "older items
 unavailable on this daemon".
+
+## Slices 3 and 4: measured, not needed now
+
+Both slices shipped (#668 jobs, #669 inbox and messages). The remaining list
+routes were measured on the author's daemon on 2026-11-30, before deciding
+whether they need pages:
+
+| Route | Largest response | What bounds it |
+|---|---|---|
+| `/asks/pending` (busiest peer, both directions) | 2.9 KB | Open asks only, held in memory and evicted by the AskTracker TTL |
+| `/asks/history` (busiest peer) | 6 KB, 375 ids | Correlation ids only (about 16 bytes each), and trace retention (180 days); 775 closed asks in the whole ledger |
+| `/wire/threads/{id}` (largest thread) | 5 KB, 17 stages | Stages per thread: a few hops each |
+| `/peers/{n}/timeline`, `/transcript` | 185 KB, 95 KB | Already capped per request (500 at most) |
+
+None of these grows the way `/jobs` did. History would need about 500,000
+asks for one peer within retention to reach the relay's frame limit. So
+slices 3 and 4 are not built. Paging asks would also have to keep the hook
+paths complete by construction (the Stop reminder and `git_trailers`), which is
+cost without a measured need. A route joins the convention when a
+measurement shows it growing, by the same rules as slices 1 and 2.
+
+**What is unbounded is the item, not the list.** Nothing caps the text of a
+message, an ask, an inbox item or a chat event at ingestion: there is no
+length check and no `MaxBytesReader` on the routes that take them. One
+pasted 20 MB log makes any list that carries full text (pending asks, inbox,
+events) fail for that request (a 502 since #661), and paging cannot help,
+because a page of one is still too big. That is a separate design: a size
+limit where text enters the daemon, with attachments for anything larger
+(#671).
 
 ## Not in this design
 
