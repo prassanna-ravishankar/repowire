@@ -151,3 +151,31 @@ func TestValidateForPeerSurvivesARoleChange(t *testing.T) {
 		t.Fatalf("a rehydrated peer after claim-role = %#v, want its bound pane", got)
 	}
 }
+
+// #707: SetRoleForPeer rewrites only records bound to that peer id.
+func TestSetRoleForPeerRewritesOnlyBoundRecords(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	own := NewFileOwnership("host", func(id string) *TmuxPaneEvidence {
+		return &TmuxPaneEvidence{PaneID: id, TmuxSession: "s:w", CurrentPath: "/p"}
+	})
+	bound, other := "repow-1-aaaa", "repow-1-bbbb"
+	own.Record(OwnershipRecord{PaneID: "%1", PeerID: &bound, Path: "/p", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
+	own.Record(OwnershipRecord{PaneID: "%2", PeerID: &other, Path: "/p", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
+	own.Record(OwnershipRecord{PaneID: "%3", Path: "/p", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
+
+	if n := own.SetRoleForPeer(proto.PeerID(bound), proto.RoleOrchestrator); n != 1 {
+		t.Fatalf("changed %d records, want 1", n)
+	}
+	if n := own.SetRoleForPeer(proto.PeerID(bound), proto.RoleOrchestrator); n != 0 {
+		t.Fatalf("repeat changed %d records, want 0", n)
+	}
+	if n := own.SetRoleForPeer("", proto.RoleOrchestrator); n != 0 {
+		t.Fatalf("empty peer id changed %d records", n)
+	}
+	want := map[string]string{"%1": "orchestrator", "%2": "agent", "%3": "agent"}
+	for pane, role := range want {
+		if v := own.ValidateBootstrap(pane); v.Record == nil || v.Record.Role != role {
+			t.Fatalf("%s record = %+v, want role %s", pane, v.Record, role)
+		}
+	}
+}

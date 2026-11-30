@@ -79,6 +79,7 @@ func (h *Hub) handleClaimRole(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Peer not found: "+req.PeerName)
 		return
 	}
+	h.syncOwnershipRoles(result)
 
 	// Never serialize null for previous_holders: Python's wire shape is [] when
 	// nothing was demoted, and clients iterate it unconditionally.
@@ -94,4 +95,19 @@ func (h *Hub) handleClaimRole(w http.ResponseWriter, r *http.Request) {
 		AlreadyHeld:     result.AlreadyHeld,
 		PreviousHolders: prev,
 	})
+}
+
+// syncOwnershipRoles writes a role claim through to the pane ownership records
+// bound to the claimer and to each demoted holder. Registration takes a pane's
+// role from its record, so without this a re-registering orchestrator would
+// come back as the role it was spawned with (#707).
+func (h *Hub) syncOwnershipRoles(result *peer.ClaimResult) {
+	if result == nil || result.Peer == nil || h.spawn == nil || h.spawn.svc == nil {
+		return
+	}
+	own := h.spawn.svc.Ownership()
+	own.SetRoleForPeer(result.Peer.PeerID, result.Peer.Role)
+	for _, id := range result.PreviousHolders {
+		own.SetRoleForPeer(proto.PeerID(id), proto.RoleAgent)
+	}
 }

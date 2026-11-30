@@ -869,10 +869,11 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 	var warnings []string
 	if plan.peer.Role == proto.RoleOrchestrator && registered.Role != proto.RoleOrchestrator {
 		if claimer, ok := h.spawn.reg.(roleClaimer); ok {
-			if _, cerr := claimer.ClaimSpecialRole(ctx, string(registered.PeerID), proto.RoleOrchestrator, &registered.Circle, false); cerr != nil {
+			if claim, cerr := claimer.ClaimSpecialRole(ctx, string(registered.PeerID), proto.RoleOrchestrator, &registered.Circle, false); cerr != nil {
 				warnings = append(warnings, "orchestrator role was not re-claimed: "+cerr.Error())
 			} else {
 				registered.Role = proto.RoleOrchestrator
+				h.syncOwnershipRoles(claim)
 			}
 		}
 	}

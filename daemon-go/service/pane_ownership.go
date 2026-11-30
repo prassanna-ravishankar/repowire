@@ -161,6 +161,7 @@ type PaneOwnership interface {
 	ValidateBootstrap(paneID string) OwnershipValidation
 	ValidateForPeer(p *proto.Peer) OwnershipValidation
 	BackfillPeerID(p *proto.Peer, v OwnershipValidation)
+	SetRoleForPeer(peerID proto.PeerID, role proto.PeerRole) int
 	PruneDead() int
 }
 
@@ -469,6 +470,32 @@ func (o *fileOwnership) BackfillPeerID(p *proto.Peer, v OwnershipValidation) {
 	rec.PeerID = &id
 	records[v.Record.PaneID] = rec
 	o.saveLocked(records)
+}
+
+// SetRoleForPeer keeps the role on records bound to peerID in step with the
+// registry after a role change (claim-role, or demotion of a previous holder),
+// so a later re-registration from that pane comes back with the claimed role.
+// Returns the number of records changed.
+func (o *fileOwnership) SetRoleForPeer(peerID proto.PeerID, role proto.PeerRole) int {
+	if peerID == "" || !role.Valid() {
+		return 0
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	records := o.loadLocked()
+	changed := 0
+	for pane, rec := range records {
+		if rec.PeerID == nil || *rec.PeerID != string(peerID) || rec.Role == string(role) {
+			continue
+		}
+		rec.Role = string(role)
+		records[pane] = rec
+		changed++
+	}
+	if changed > 0 {
+		o.saveLocked(records)
+	}
+	return changed
 }
 
 // PruneDead drops records whose pane is no longer live in tmux (lazy-repair
