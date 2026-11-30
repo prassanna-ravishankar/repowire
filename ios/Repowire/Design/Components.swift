@@ -163,7 +163,7 @@ struct Timestamp: View {
         if let date {
             Text(date, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.Palette.muted)
                 .monospacedDigit()
         }
     }

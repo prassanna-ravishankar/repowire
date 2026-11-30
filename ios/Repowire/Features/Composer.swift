@@ -238,18 +238,18 @@ private struct AttachmentChip: View {
             } else {
                 Image(systemName: "doc")
                     .font(.title2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.Palette.muted)
                     .frame(width: Theme.Size.thumbnail, height: Theme.Size.thumbnail)
                     .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
             }
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 Text(attachment.filename).font(.footnote.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                Text(Int64(attachment.data.count), format: .byteCount(style: .file)).font(.caption2).foregroundStyle(.secondary)
+                Text(Int64(attachment.data.count), format: .byteCount(style: .file)).font(.caption2).foregroundStyle(Theme.Palette.muted)
             }
             Spacer(minLength: 0)
             Button("Remove attachment", systemImage: "xmark.circle.fill", action: remove)
                 .labelStyle(.iconOnly)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.Palette.muted)
                 .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
         }
         .padding(.top, Theme.Space.s)

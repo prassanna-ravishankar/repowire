@@ -94,8 +94,8 @@ struct CircleHeader: View {
         HStack(spacing: Theme.Space.s) {
             Text(name)
             Spacer()
-            if working > 0 { Text("\(working) working").foregroundStyle(.secondary) }
-            Text("\(peers.count)").foregroundStyle(.secondary).monospacedDigit()
+            if working > 0 { Text("\(working) working").foregroundStyle(Theme.Palette.muted) }
+            Text("\(peers.count)").foregroundStyle(Theme.Palette.muted).monospacedDigit()
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("circle.\(name)")

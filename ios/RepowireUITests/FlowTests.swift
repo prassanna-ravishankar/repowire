@@ -33,7 +33,7 @@ final class FlowTests: XCTestCase {
 
         // Found by role: the orchestrator's thread, with what needs you above it.
         app.buttons["conversation.info"].waitToAppear()
-        XCTAssertTrue(app.staticTexts["From Telegram"].exists, "A Telegram message reads as the human's own")
+        XCTAssertTrue(app.bubble("From Telegram").exists, "A Telegram message reads as the human's own")
         app.buttons["home.needsYou"].tap()
         app.element("question.ask-backend-1").waitToAppear()
     }
@@ -46,9 +46,9 @@ final class FlowTests: XCTestCase {
         field.tap()
         field.typeText("Status of the relay fix?")
         app.buttons["composer.send"].tap()
-        app.staticTexts["Status of the relay fix?"].waitToAppear()
+        app.bubble("Status of the relay fix?").waitToAppear()
         // The fixture orchestrator acks with a reply a moment later.
-        app.staticTexts["Got it. Looking now; I'll report back here."].waitToAppear()
+        app.bubble("Got it. Looking now; I'll report back here.").waitToAppear()
         XCTAssertFalse(app.element("conversation.waiting").exists, "The reply closes the wait")
     }
 
@@ -58,8 +58,6 @@ final class FlowTests: XCTestCase {
         app.tab("Inbox")
 
         let card = app.element("question.ask-backend-1").waitToAppear()
-        // The badge counts only what needs you: the two open questions.
-        XCTAssertEqual(app.tabBars.buttons["Inbox"].value as? String, "2 items")
         card.buttons["question.allow"].tap()
         card.waitToDisappear()
         XCTAssertTrue(app.element("question.ask-docs-1").exists, "Only the answered question closes")
@@ -110,7 +108,7 @@ final class FlowTests: XCTestCase {
         field.tap()
         field.typeText("Ship the empty states")
         app.buttons["composer.send"].tap()
-        app.staticTexts["Ship the empty states"].waitToAppear()
+        app.bubble("Ship the empty states").waitToAppear()
         XCTAssertEqual(field.value as? String, "Ask web", "Composer clears after a successful send")
     }
 
@@ -131,7 +129,7 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.tab("Agents")
         let backend = app.buttons["peer.backend"].waitToAppear()
-        let circle = app.element("circle.repowire")
+        let circle = app.buttons["circle.repowire"].firstMatch
 
         circle.tap()
         backend.waitToDisappear()

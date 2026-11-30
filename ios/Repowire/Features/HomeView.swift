@@ -69,7 +69,7 @@ private struct NeedsYouPill: View {
                                 .font(.subheadline.weight(.semibold))
                             Text(markdown: "\(first.from): \(first.text)")
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Theme.Palette.muted)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 0)

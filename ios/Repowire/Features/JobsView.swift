@@ -142,7 +142,7 @@ struct JobRow: View {
                 }
                 Text(meta(state))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.Palette.muted)
             }
             Spacer(minLength: 0)
         }

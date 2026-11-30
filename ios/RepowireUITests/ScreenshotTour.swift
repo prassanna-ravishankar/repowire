@@ -29,7 +29,7 @@ final class ScreenshotTour: XCTestCase {
             capture(app, variant.name, "3-inbox")
 
             app.tab("Agents")
-            app.buttons["peer.backend"].waitToAppear()
+            app.reveal(app.buttons["peer.backend"])
             capture(app, variant.name, "4-agents")
 
             app.buttons["peer.backend"].tap()

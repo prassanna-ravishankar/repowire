@@ -75,7 +75,7 @@ struct SectionTitle: View {
         HStack {
             Text(text)
             Spacer()
-            if let count { Text("\(count)").foregroundStyle(.secondary).monospacedDigit() }
+            if let count { Text("\(count)").foregroundStyle(Theme.Palette.muted).monospacedDigit() }
         }
         .accessibilityElement(children: .combine)
     }
@@ -97,7 +97,7 @@ struct MessageRow: View {
                     if item.kind == "answer" {
                         Text("replied")
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Theme.Palette.muted)
                     }
                 }
             } trailing: {
@@ -120,15 +120,17 @@ struct MessageRow: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("inbox.item.\(item.id)")
 
+        // The identifier goes on what you tap: a List cell takes its link's.
         if let peer = model.peer(for: item) {
             NavigationLink(value: ConversationLink(peerId: peer.peerId)) { content }
                 .simultaneousGesture(TapGesture().onEnded { Task { await model.markRead(item) } })
+                .accessibilityIdentifier("inbox.item.\(item.id)")
         } else {
             content
                 .contentShape(Rectangle())
                 .onTapGesture { Task { await model.markRead(item) } }
+                .accessibilityIdentifier("inbox.item.\(item.id)")
         }
     }
 }

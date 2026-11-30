@@ -128,7 +128,7 @@ private struct OutboundLink: View {
             HStack {
                 Text(title).foregroundStyle(Theme.Palette.foreground)
                 Spacer()
-                Image(systemName: "arrow.up.right").font(.footnote).foregroundStyle(.secondary)
+                Image(systemName: "arrow.up.right").font(.footnote).foregroundStyle(Theme.Palette.muted)
             }
         }
     }

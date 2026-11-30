@@ -17,6 +17,22 @@ extension XCUIApplication {
     func tab(_ name: String) {
         tabBars.buttons[name].tap()
     }
+
+    /// A message bubble: VoiceOver reads it as "You: <text>", so match the text inside.
+    func bubble(_ text: String) -> XCUIElement {
+        staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// Scrolls until the element is on screen (rows below the fold at large text sizes).
+    @discardableResult
+    func reveal(_ element: XCUIElement, swipes: Int = 4) -> XCUIElement {
+        var left = swipes
+        while !element.waitForExistence(timeout: 2) || !element.isHittable, left > 0 {
+            swipeUp()
+            left -= 1
+        }
+        return element
+    }
 }
 
 extension XCUIElement {

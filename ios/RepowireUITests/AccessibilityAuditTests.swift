@@ -57,10 +57,14 @@ final class AccessibilityAuditTests: XCTestCase {
         let tabs = app.tabBars.firstMatch
         // iOS 26 fades content for a short distance below the bar (the soft
         // scroll edge effect), so that band is chrome too.
-        let top = nav.exists ? nav.frame.maxY + Self.scrollEdgeEffect : app.frame.minY
-        // The composer floats above the tab bar on a peer's screen.
-        let composer = app.segmentedControls["composer.mode"]
-        let bottom = composer.exists ? composer.frame.minY : tabs.exists ? tabs.frame.minY : app.frame.maxY
+        // Home's "needs you" pill floats on glass under the bar, so it is chrome too.
+        let pill = app.buttons["home.needsYou"]
+        let chromeTop = pill.exists ? max(nav.frame.maxY, pill.frame.maxY) : nav.frame.maxY
+        let top = nav.exists ? chromeTop + Self.scrollEdgeEffect : app.frame.minY
+        // The composer floats on glass above the tab bar in a conversation.
+        let composer = app.textViews["composer.text"]
+        let bottom =
+            composer.exists ? composer.frame.minY - Self.scrollEdgeEffect : tabs.exists ? tabs.frame.minY : app.frame.maxY
         let readable = CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: bottom - top)
         try app.performAccessibilityAudit { issue in
             if let reason = Self.knownFalsePositive(issue, readable: readable) {

@@ -73,7 +73,7 @@ struct ConversationView<Top: View>: View {
                 } else if rows.isEmpty {
                     Text("No messages yet. Write the first one below.")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.Palette.muted)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, Theme.Space.xl)
                 }
@@ -112,7 +112,8 @@ struct ConversationView<Top: View>: View {
         .overlay(alignment: .bottomTrailing) {
             if !atBottom {
                 Button("Jump to latest", systemImage: "arrow.down") {
-                    withAnimation(Theme.Motion.standard) { position.scrollTo(id: Self.bottom, anchor: .bottom) }
+                    // The scroll view's edge, which respects the composer's inset.
+                    withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
                 }
                 .labelStyle(.iconOnly)
                 .font(.body.weight(.semibold))
@@ -139,7 +140,7 @@ struct ConversationView<Top: View>: View {
         .topBar(top)
         .safeAreaBar(edge: .bottom) {
             Composer(peer: peer, focused: $composing) {
-                withAnimation(Theme.Motion.standard) { position.scrollTo(id: Self.bottom, anchor: .bottom) }
+                withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
             }
         }
         .navigationTitle(peer.label)
@@ -151,7 +152,7 @@ struct ConversationView<Top: View>: View {
                     Text(peer.label).font(.headline).lineLimit(1)
                     HStack(spacing: Theme.Space.xs) {
                         PeerActivity(peer: peer)
-                        Text(subtitle(peer)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text(subtitle(peer)).font(.caption).foregroundStyle(Theme.Palette.muted).lineLimit(1)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -314,7 +315,7 @@ private struct DateSeparator: View {
             format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.weekday().day().month().hour().minute()
         )
         .font(.caption2.weight(.medium))
-        .foregroundStyle(.secondary)
+        .foregroundStyle(Theme.Palette.muted)
         .frame(maxWidth: .infinity)
         .padding(.top, Theme.Space.s)
         .accessibilityAddTraits(.isHeader)
@@ -425,7 +426,7 @@ private struct Bubble: View {
                 .padding(.vertical, Theme.Space.s + Theme.Space.xxs)
                 .background(fill, in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
                 if mine, let caption {
-                    Text(caption).font(.caption2).foregroundStyle(.secondary)
+                    Text(caption).font(.caption2).foregroundStyle(Theme.Palette.muted)
                 }
             }
             if !mine { Spacer(minLength: Theme.Space.xxl) }
@@ -468,7 +469,7 @@ private struct PeerMessageRow: View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             Label("\(name) \(verb)", systemImage: envelope.kind == .ask ? "questionmark.bubble" : "arrow.down.left")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.Palette.muted)
             Text(markdown: envelope.body)
                 .font(.subheadline)
                 .foregroundStyle(Theme.Palette.foreground)
@@ -499,13 +500,13 @@ private struct RecallRow: View {
         DisclosureGroup(isExpanded: $open) {
             Text(recalled)
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.Palette.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, Theme.Space.xs)
         } label: {
             Label(notes > 0 ? "Recalled \(notes) \(notes == 1 ? "memory" : "memories")" : "Recalled memory", systemImage: "brain")
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.Palette.muted)
         }
         .tint(.secondary)
         .padding(.horizontal, Theme.Space.m)
@@ -523,7 +524,7 @@ private struct WaitingRow: View {
             ThinkingOrb(tint: Theme.Palette.accent)
             Text("Waiting for \(peer.label) to reply")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.Palette.muted)
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .combine)
@@ -561,7 +562,7 @@ struct FlowTools: View {
         ForEach(Array(tools.prefix(4).enumerated()), id: \.offset) { _, tool in
             Text(tool.name)
                 .font(Theme.Typeface.mono(.caption2, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.Palette.muted)
                 .padding(.horizontal, Theme.Space.s)
                 .padding(.vertical, Theme.Space.xxs)
                 .background(Theme.Palette.page.opacity(0.6), in: .capsule)
@@ -653,7 +654,7 @@ struct ErrorNote: View {
             }
             .font(.subheadline.weight(.medium))
             if details, let detail = error.detail {
-                Text(detail).font(Theme.Typeface.mono(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(detail).font(Theme.Typeface.mono(.caption)).foregroundStyle(Theme.Palette.muted).textSelection(.enabled)
             }
         }
         .padding(Theme.Space.m)

@@ -44,6 +44,7 @@ struct OnboardingView: View {
                 Card {
                     field("Relay") {
                         TextField("relay.repowire.io", text: $relay)
+                            .fixedSize(horizontal: false, vertical: true)
                             .textContentType(.URL)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
@@ -146,7 +147,7 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             Text(label)
                 .font(.footnote.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.Palette.muted)
             content()
                 .font(Theme.Typeface.mono(.body))
                 .foregroundStyle(Theme.Palette.foreground)
