@@ -188,7 +188,6 @@ struct ConversationView<Top: View>: View {
         return working == 0 ? peer.activityLabel : "\(peer.activityLabel) · \(working) other \(working == 1 ? "agent" : "agents") busy"
     }
 
-
     /// Design tours can scroll to the start, the way a reader would.
     private static var tourScrollsToTop: Bool {
         #if DEBUG
