@@ -13,7 +13,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math"
@@ -38,6 +40,10 @@ const (
 	// finish, never hold a local connection open indefinitely.
 	maxTunnelTimeout = 90 * time.Second
 	readLimit        = 16 << 20 // 16 MiB; matches Python max_size (attachments)
+	// readBodyLimit bounds how much of a local response is read: its base64
+	// alone fills a readLimit frame, so a longer body can never be sent and
+	// sendHTTPResponse answers it 502.
+	readBodyLimit = readLimit/4*3 + 1
 )
 
 // strippedForwardHeaders are proxy headers removed before forwarding a tunneled
@@ -101,6 +107,13 @@ func (s *relaySession) write(ctx context.Context, value any) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return wsjson.Write(ctx, s.conn, value)
+}
+
+// writeFrame sends an already encoded JSON frame.
+func (s *relaySession) writeFrame(ctx context.Context, frame []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.conn.Write(ctx, websocket.MessageText, frame)
 }
 
 func (s *relaySession) addStream(id string, cancel context.CancelFunc) {
@@ -482,7 +495,7 @@ func (c *Client) handleHTTPRequest(ctx context.Context, session *relaySession, m
 		return
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, readBodyLimit))
 	c.sendHTTPResponse(ctx, session, reqID, resp.StatusCode, responseHeaders(resp.Header), respBody)
 }
 
@@ -513,11 +526,30 @@ func tunnelDeadline(msg map[string]any) time.Duration {
 	return time.Duration(ms * float64(time.Millisecond))
 }
 
+// sendHTTPResponse answers one tunneled request. The relay reads at most
+// readLimit per frame and closes the socket on a bigger one, failing every
+// request in flight, so a frame over it is measured here, as encoded, and
+// replaced by a 502 for this request alone.
 func (c *Client) sendHTTPResponse(ctx context.Context, session *relaySession, reqID string, status int, headers map[string]any, body []byte) {
+	frame, err := httpResponseFrame(reqID, status, headers, body)
+	if err == nil && len(frame) > readLimit {
+		log.Printf("relay: response to %s is a %d-byte frame, over the relay's %d; answered 502", reqID, len(frame), readLimit)
+		detail, _ := json.Marshal(map[string]string{"detail": fmt.Sprintf(
+			"Response is larger than the relay carries (%d-byte frames); request less, such as a summary view or a smaller page", readLimit)})
+		frame, err = httpResponseFrame(reqID, http.StatusBadGateway, map[string]any{"content-type": "application/json"}, detail)
+	}
+	if err != nil {
+		log.Printf("relay: response to %s not encoded: %v", reqID, err)
+		frame, _ = httpResponseFrame(reqID, http.StatusBadGateway, nil, []byte("response not encoded"))
+	}
+	_ = session.writeFrame(ctx, frame)
+}
+
+func httpResponseFrame(reqID string, status int, headers map[string]any, body []byte) ([]byte, error) {
 	if headers == nil {
 		headers = map[string]any{}
 	}
-	_ = session.write(ctx, map[string]any{
+	return json.Marshal(map[string]any{
 		"type":       "http_response",
 		"request_id": reqID,
 		"status":     status,
