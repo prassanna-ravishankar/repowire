@@ -486,6 +486,11 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 	}
 	conn.SetReadLimit(readLimit)
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	// Stopping the client closes the socket at once. Writes never carry a
+	// cancellable context (writeFrame), so nothing else would end a write the
+	// peer has stopped reading, nor the reader queued behind it.
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.CloseNow() })
+	defer stopClose()
 	session := newRelaySession(conn)
 	defer session.cancelAll()
 	// Workers live exactly as long as this connection: work queued on it
