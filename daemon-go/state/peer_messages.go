@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -100,6 +101,32 @@ func (s *Store) PeerMessage(ctx context.Context, id string) (*PeerMessage, error
 		return nil, nil
 	}
 	return msg, err
+}
+
+// PeerMessagesByID returns the messages with these ids, keyed by id, in one
+// query. Ids with no row are absent.
+func (s *Store) PeerMessagesByID(ctx context.Context, ids []string) (map[string]*PeerMessage, error) {
+	out := map[string]*PeerMessage{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+peerMessageColumns+` FROM peer_messages WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		msg, err := scanPeerMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[msg.ID] = msg
+	}
+	return out, rows.Err()
 }
 
 // ListPeerMessages returns one recipient's messages, newest first.

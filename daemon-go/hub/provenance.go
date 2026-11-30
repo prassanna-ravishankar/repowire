@@ -1,0 +1,212 @@
+package hub
+
+// provenance.go says who wrote each user turn of a runtime transcript
+// (rfcs/transcript-provenance.md, the minimal version). The runtime's own
+// structured fields classify a turn; a delivered message is read back from the
+// daemon's envelope and verified against its peer_messages record. Nothing is
+// stored.
+
+import (
+	"context"
+	"strings"
+
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
+)
+
+// turnRuntime is how the runtime recorded a user turn.
+type turnRuntime struct {
+	backend    string // claude-code | codex
+	raw        string // the entry's text, before recall stripping
+	originKind string // Claude Code: origin.kind
+	isMeta     bool   // Claude Code: isMeta
+	compact    bool   // Claude Code: isCompactSummary
+}
+
+// Provenance is who wrote a user turn.
+type Provenance struct {
+	Sender        ProvenanceSender `json:"sender"`
+	SystemKind    string           `json:"system_kind,omitempty"`
+	Verified      bool             `json:"verified"`
+	MessageKind   string           `json:"message_kind,omitempty"`
+	MessageID     string           `json:"message_id,omitempty"`
+	CorrelationID string           `json:"correlation_id,omitempty"`
+	DeliveredAs   string           `json:"delivered_as,omitempty"`
+	Body          string           `json:"body"`
+	Attachments   []map[string]any `json:"attachments,omitempty"`
+}
+
+// ProvenanceSender is a turn's author. Kind is peer, human, terminal, system
+// or unknown.
+type ProvenanceSender struct {
+	Kind    string `json:"kind"`
+	Name    string `json:"name,omitempty"`
+	PeerID  string `json:"peer_id,omitempty"`
+	Surface string `json:"surface,omitempty"`
+}
+
+// unknownProvenance is for a turn there is nothing to read provenance from,
+// such as a timeline user item that exists only as a live event.
+func unknownProvenance(text string) *Provenance {
+	return &Provenance{Sender: ProvenanceSender{Kind: "unknown"}, Body: text}
+}
+
+// classifyTurn reads a user turn's provenance from the runtime's structured
+// fields. A delivery is returned as its parsed envelope, for verification.
+func classifyTurn(turn historyTurn) (*Provenance, *proto.Inbound) {
+	rt := turn.runtime
+	system := func(kind string) *Provenance {
+		return &Provenance{Sender: ProvenanceSender{Kind: "system"}, SystemKind: kind, Body: turn.Text}
+	}
+	terminal := &Provenance{Sender: ProvenanceSender{Kind: "terminal"}, Body: turn.Text}
+	switch rt.backend {
+	case "claude-code":
+		switch {
+		case rt.compact:
+			return system("compaction"), nil
+		case rt.originKind == "task-notification":
+			return system("task_notification"), nil
+		case rt.originKind == "peer":
+			inner, ok := proto.UnwrapClaudeInbox(rt.raw)
+			if !ok {
+				return unknownProvenance(turn.Text), nil
+			}
+			in, ok := proto.ParseInbound(inner)
+			if !ok {
+				// The inbox carries other producers' messages too, such as
+				// Claude Code's own session-to-session messages.
+				return unknownProvenance(turn.Text), nil
+			}
+			return nil, &in
+		case rt.originKind == "human", rt.originKind == "" && !rt.isMeta:
+			return terminal, nil
+		case rt.originKind == "" && rt.isMeta:
+			return system("meta"), nil
+		default:
+			return unknownProvenance(turn.Text), nil
+		}
+	case "codex":
+		// No origin field; the bridge wraps every delivery in an envelope.
+		if in, ok := proto.ParseInbound(proto.StripRecall(rt.raw)); ok {
+			return nil, &in
+		}
+		return terminal, nil
+	}
+	return unknownProvenance(turn.Text), nil
+}
+
+// attachProvenance sets Provenance on every user turn in turns, reading the
+// records of the deliveries among them with one query.
+func (h *Hub) attachProvenance(ctx context.Context, turns []historyTurn) {
+	inbound := make([]*proto.Inbound, len(turns))
+	var ids []string
+	for i := range turns {
+		if turns[i].Role != "user" {
+			continue
+		}
+		prov, in := classifyTurn(turns[i])
+		turns[i].Provenance, inbound[i] = prov, in
+		if in != nil && in.MessageID != "" {
+			ids = append(ids, in.MessageID)
+		}
+	}
+	records := map[string]*state.PeerMessage{}
+	if h.messages != nil && len(ids) > 0 {
+		if found, err := h.messages.GetMany(ctx, ids); err == nil {
+			records = found
+		}
+	}
+	humanID := ""
+	if h.inbox != nil {
+		id, _ := h.inbox.Human()
+		humanID = string(id)
+	}
+	for i, in := range inbound {
+		if in != nil {
+			turns[i].Provenance = deliveredProvenance(*in, records[in.MessageID], humanID)
+		}
+	}
+}
+
+// deliveredProvenance verifies one delivered envelope against its record.
+func deliveredProvenance(in proto.Inbound, rec *state.PeerMessage, humanID string) *Provenance {
+	if rec != nil {
+		if form, ok := matchWireBody(in.Body, rec); ok {
+			p := &Provenance{
+				Verified: true, MessageKind: rec.Kind, MessageID: rec.ID, CorrelationID: rec.CorrelationID,
+				DeliveredAs: form, Body: rec.Text, Attachments: rec.Attachments,
+				Sender: recordSender(in, rec, humanID),
+			}
+			if form == "nudge" {
+				p.Body, p.Attachments = service.Nudge(rec), nil
+			}
+			return withoutLegacyRecall(p)
+		}
+	}
+	// Unverified: the envelope's own claim.
+	kind, messageKind := "peer", in.Type
+	if in.Human {
+		kind, messageKind = "human", "message"
+	}
+	return withoutLegacyRecall(&Provenance{
+		Sender:    ProvenanceSender{Kind: kind, Name: in.From},
+		MessageID: in.MessageID, CorrelationID: in.CorrelationID, MessageKind: messageKind,
+		Body: in.Body,
+	})
+}
+
+// matchWireBody reports whether body is exactly what the daemon sends for rec,
+// and in which form: the message (push) or the pull pointer (nudge).
+func matchWireBody(body string, rec *state.PeerMessage) (string, bool) {
+	hint := ""
+	if rec.Kind == state.MessageAsk {
+		hint = proto.AskHint(rec.CorrelationID, rec.Question != nil)
+	}
+	withHint := func(text string) string {
+		if hint == "" {
+			return text
+		}
+		return proto.WithAskHint(text, hint)
+	}
+	if body == withHint(rec.Text)+proto.FormatAttachments(rec.Attachments) {
+		return "push", true
+	}
+	if body == withHint(service.Nudge(rec)) {
+		return "nudge", true
+	}
+	return "", false
+}
+
+// recordSender is a verified message's author. The registry maps a surface
+// sender (telegram, dashboard) to the human before the message is recorded,
+// so the surface is known only when the record names one.
+func recordSender(in proto.Inbound, rec *state.PeerMessage, humanID string) ProvenanceSender {
+	if !in.Human {
+		return ProvenanceSender{Kind: "peer", Name: rec.FromName, PeerID: rec.FromPeerID}
+	}
+	sender := ProvenanceSender{Kind: "human", Name: "human", PeerID: rec.FromPeerID}
+	if rec.FromPeerID != humanID && rec.FromName != "" && rec.FromName != "human" {
+		sender.Surface = rec.FromName
+	}
+	return sender
+}
+
+// withoutLegacyRecall drops the recall block a daemon before #678 put at the
+// head of an orchestrator's message; a turn that was only that is a system
+// recall row.
+func withoutLegacyRecall(p *Provenance) *Provenance {
+	const open, close = "[repowire recall]", "[/repowire recall]"
+	if !strings.HasPrefix(p.Body, open) {
+		return p
+	}
+	end := strings.Index(p.Body, close)
+	if end < 0 {
+		return p
+	}
+	p.Body = strings.TrimLeft(p.Body[end+len(close):], "\n")
+	if strings.TrimSpace(p.Body) == "" {
+		return &Provenance{Sender: ProvenanceSender{Kind: "system"}, SystemKind: "recall", Body: ""}
+	}
+	return p
+}

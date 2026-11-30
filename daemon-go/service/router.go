@@ -3,9 +3,7 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
-	"strings"
 	"sync"
 	"time"
 
@@ -204,13 +202,7 @@ func (m *MessageRouter) SendAsk(
 	messageID string,
 	recall string,
 ) (hookDelivery map[string]any, err error) {
-	var hint string
-	if question != nil {
-		hint = fmt.Sprintf(`↳ answer("%s", option_id=...) or answer("%s", text="...")`, correlationID, correlationID)
-	} else {
-		hint = fmt.Sprintf(`↳ ack("%s"), ack("%s", "reply"), or decline("%s", "reason")`, correlationID, correlationID, correlationID)
-	}
-	hintedText := strings.TrimRight(text, " \t\r\n") + "\n" + hint
+	hintedText := proto.WithAskHint(text, proto.AskHint(correlationID, question != nil))
 
 	frame := map[string]any{
 		"type":           string(proto.FrameAsk),

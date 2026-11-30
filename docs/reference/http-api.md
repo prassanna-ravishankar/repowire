@@ -121,6 +121,55 @@ A JSON request body over 1 MiB, on any control route and on `/mcp`, is also a 41
 
 The design is in `rfcs/text-limits.md`.
 
+## Who wrote a transcript turn
+
+`GET /peers/{peer}/transcript`, `GET /peers/{peer}/timeline` and timeline search
+(`/timeline/search`) return each user turn with a `provenance` object. The
+daemon reads its own delivery envelopes back, so clients need not parse the text.
+The design is in `rfcs/transcript-provenance.md`.
+
+```json
+"provenance": {
+  "sender": {"kind": "peer", "name": "orchestrator-claude-code", "peer_id": "repow-1-1915fb4c"},
+  "verified": true,
+  "message_kind": "ask", "message_id": "msg-53b7d6a1", "correlation_id": "ask-703aac08",
+  "delivered_as": "push",
+  "body": "Run the gates & push",
+  "attachments": [{"id": "att-1", "filename": "plan.pdf"}]
+}
+```
+
+**`sender.kind`:**
+- `peer`: another agent.
+- `human`: the human, through the mesh; `surface` is set when the record names
+  one.
+- `terminal`: typed into the session itself.
+- `system`, with a `system_kind`:
+  - `compaction`;
+  - `task_notification`;
+  - `meta` (skill bodies, local caveats);
+  - `recall` (an old in-body recall block).
+- `unknown`: anything else, such as a message from another producer in the
+  runtime's inbox, or a live-only timeline row.
+
+**How a turn is classified.** From the runtime's own fields, never from what the
+text says. For Claude Code these are `origin.kind`, `isMeta` and
+`isCompactSummary`; for Codex, whether the item carries the daemon's envelope.
+
+**`verified: true`** means the envelope's message id names a stored message, and
+the envelope carries exactly that message's wire body:
+- the message itself (`delivered_as: push`); or
+- its pull pointer (`delivered_as: nudge`). In that case `body` is the pointer,
+  and the full text is fetched by `message_id`.
+
+Otherwise the sender is the envelope's own claim, and clients should show it as
+unverified. That covers older history without ids, an expired record, or an
+edited body.
+
+**Field present means a current daemon.** On a current daemon every user turn
+carries `provenance`, so a missing field means an older one. The human's
+message line now carries its id as well: `@telegram → @backend [msg-…]: text`.
+
 ## Auth
 
 When `daemon.auth_token` is configured, clients send:
