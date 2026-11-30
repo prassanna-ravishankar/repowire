@@ -1,6 +1,6 @@
 # Bounded lists: opt-in pages for list views
 
-Status: design (issue #662), revision 3. No code yet. Revision 2 set one
+Status: design (issue #662), revision 3 (with the clarifications from its re-review). No code yet. Revision 2 set one
 convention for every list route. Its review found that a universal fallback
 and bounded defaults would break old clients and the hooks, so revision 3
 makes paging opt-in, specifies only the first two slices, and leaves the
@@ -34,7 +34,9 @@ Measured on the live daemon, 2026-11-30:
    today's response. Old apps, the hooks, scripts and the CLI keep working
    with complete lists. Only a client that asks for a page gets one.
 2. **`limit`**: clamped to `[1, 500]`. A non-numeric value falls back to the
-   route's page default, as `queryInt` does today.
+   route's page default, as `queryInt` does today. Page defaults: 100 for
+   `/jobs`, 50 for `/inbox` and `/messages`. A request with `cursor` and no
+   `limit` gets the default page.
 3. **`cursor`**: opaque base64url of the route's sort key plus a unique id
    that breaks ties. That id is in both the `ORDER BY` and the `WHERE`. A
    malformed cursor is a 400.
@@ -64,7 +66,10 @@ daemon". Swift and TypeScript clients must tell a missing key from a `null`
 ## Slice 1: `/jobs` and `/work`
 
 **Paged request**: `limit`, `cursor`, `view` (unchanged), the existing
-filters, and a new `group`.
+filters, and a new `group`. `group` and `state` are exclusive (both is a 400).
+`state` on a paged request means what it means today: the same validation,
+including the 400 for an unknown or calendar-only state, and the same rule
+for which calendar entries it selects (`routes_work.go`'s calendar branch).
 
 **Sort key**: `(updated_at, work_id)`, both NOT NULL. The stored strings are
 compared as stored: every writer uses `nowISO`, which is fixed-microsecond
@@ -106,8 +111,8 @@ swarm restore, delegate lookup) keep `ListWork`, unpaged. No schema change.
   app keeps getting complete lists from a new daemon. The app adopts paging
   in #607 with the same capability check. `JobsPage` gains an optional
   `next_cursor` that tells missing from `null`.
-- **MCP** `job_list`: gains `limit`, `cursor`, `group`, `view`. With `limit`
-  set, it pages. Without it, the response is unchanged.
+- **MCP** `job_list`: gains `limit`, `cursor`, `group`, `view`. With `limit` or
+  `cursor` set, it pages; with neither, the response is unchanged.
 - **CLI** `repowire jobs list`: gains `--limit`, `--cursor`, `--group`,
   `--view`. Its JSON output is unchanged without them.
 
@@ -120,9 +125,10 @@ own review.
 
 Both are already newest first with SQL `LIMIT`. A paged request (rule 1)
 gets the clamp, a `cursor` over `(created_at, id)`, and `next_cursor`.
-`cursor` is refused (400) together with `/inbox?surface=` or `through_ref`:
-those requests order by the numeric `surface_ref` for reply selection, which
-a `(created_at, id)` keyset cannot follow. `MissedBy` keeps its rowid order.
+Requests with `surface` or `through_ref` stay on today's path even with
+`limit`: they order by the numeric `surface_ref` for reply selection, which a
+`(created_at, id)` keyset cannot follow. They get no `next_cursor`, and a
+`cursor` there is a 400. `MissedBy` keeps its rowid order.
 Clients: dashboard `useInbox` and `PeerMessages`, iOS `RelayAPI.inbox`,
 CLI `--cursor`, MCP `list_messages`. On a legacy daemon, "older items
 unavailable on this daemon".
@@ -157,5 +163,5 @@ bounded; they are deferred.
 ## Tests
 
 - **Store:** pages cover every row exactly once with ties on `updated_at`; `limit+1` decides `next_cursor`; filters compose with the cursor; each `group` matches its predicate. Old failed rows behind 100 newer completed rows appear under `attention`. A paused calendar entry appears under `active`, and recurring entries come only on the first page.
-- **HTTP:** a request without `limit` or `cursor` gets the same response as today (golden test). Also: clamped and non-numeric `limit`, a malformed cursor gives 400, `next_cursor` is present (`null` at the end), `/work` works as an alias, and an inbox `cursor` combined with `surface` gives 400.
+- **HTTP:** a request without `limit` or `cursor` gets the same response as today (golden test, with frozen timestamps and ids, asserting no tie order that `ORDER BY updated_at` never guaranteed). It covers: no state, `state=cancelled` (both kinds), an unknown state and `state=active` (the same 400 as today), summary and full, and the owner, circle and session filters. A paged `group` plus `state` gives 400. Also: clamped and non-numeric `limit`, a malformed cursor gives 400, `next_cursor` is present (`null` at the end), `/work` works as an alias, and on `/inbox`, `surface` with `limit` returns no `next_cursor` while `surface` with `cursor` gives 400.
 - **Clients:** against a fake legacy response with no `next_cursor`, going straight to the Active and Attention tabs works. Load older appends and merges by id, and the cursor resets on a filter change. The CLI and MCP pass the parameters through.
