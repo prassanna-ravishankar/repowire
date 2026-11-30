@@ -50,13 +50,11 @@ struct TerminalView: View {
     @ViewBuilder private var content: some View {
         if let unavailable {
             ContentUnavailableView {
-                Label(
-                    unavailable.needsUpdate ? "Needs a laptop update" : unavailable.noPane ? "No terminal" : "Terminal unavailable",
-                    systemImage: unavailable.needsUpdate ? "laptopcomputer.and.arrow.down" : "terminal")
+                Label(unavailable.title, systemImage: unavailable.needsUpdate ? "laptopcomputer.and.arrow.down" : "terminal")
             } description: {
-                Text(unavailable.hint)
+                Text(unavailable.message)
             } actions: {
-                if !unavailable.noPane { Button("Try again") { Task { await fetch(force: true) } } }
+                if unavailable.retryable { Button("Try again") { Task { await fetch(force: true) } } }
             }
             .accessibilityIdentifier("terminal.unavailable")
         } else if let snapshot {

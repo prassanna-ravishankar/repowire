@@ -45,3 +45,14 @@ import Testing
         await #expect(throws: PaneUnavailable.self) { try await mesh.pane(peerId: other.peerId) }
     }
 }
+
+@Suite struct PaneUnavailableTests {
+    @Test func plainWordsNotTheDaemonsHint() {
+        let error = PaneUnavailable(code: "ownership_peer_mismatch", hint: "Ownership proof no longer matches the peer backend/path/circle/role.")
+        #expect(error.message == "Repowire can't confirm this terminal belongs to this agent.")
+        #expect(error.errorDescription == error.message)
+        #expect(PaneUnavailable.unsupported.title == "Needs a laptop update")
+        #expect(!PaneUnavailable(code: "missing_pane", hint: "").retryable)
+        #expect(PaneUnavailable(code: "pane_changed", hint: "").retryable)
+    }
+}

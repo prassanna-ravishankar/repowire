@@ -35,15 +35,44 @@ public struct PaneUnavailable: LocalizedError, Hashable, Sendable {
         self.hint = hint
     }
 
-    public var errorDescription: String? { hint }
+    /// What the person reads: plain words from the code. The daemon's `hint`
+    /// is for operators and stays out of the app.
+    public var errorDescription: String? { message }
+
+    public var title: String {
+        switch code {
+        case "unsupported": "Needs a laptop update"
+        case "missing_pane": "No terminal"
+        default: "Terminal unavailable"
+        }
+    }
+
+    public var message: String {
+        switch code {
+        case "unsupported": "Update Repowire on your computer to see an agent's terminal here."
+        case "missing_pane": "This agent doesn't run in a terminal."
+        case "peer_not_found": "This agent isn't on the mesh any more."
+        case "ownership_unbound", "missing_ownership", "ownership_identity_mismatch", "ownership_peer_mismatch",
+            "ownership_machine_mismatch", "pane_identity_mismatch":
+            "Repowire can't confirm this terminal belongs to this agent."
+        case "pane_not_live": "The agent's terminal isn't running."
+        case "pane_changed": "The terminal restarted. Try again."
+        case "ambiguous_peer", "cross_host": "This agent runs on another machine, or more than one matches."
+        case "too_large": "The terminal window is too big to show."
+        case "too_many_viewers": "Too many people are watching this terminal. Try again shortly."
+        default: "Couldn't read the terminal."
+        }
+    }
+
+    /// Worth a retry: a passing state rather than a fact about the agent.
+    public var retryable: Bool { !["missing_pane", "peer_not_found", "too_large", "ambiguous_peer", "cross_host"].contains(code) }
 
     /// The agent has no pane at all (an ACP or app-server session), as
     /// opposed to a pane that could not be read.
     public var noPane: Bool { code == "missing_pane" }
 
     /// The daemon on the computer predates the terminal view.
-    public static let unsupported = PaneUnavailable(
-        code: "unsupported", hint: "Update Repowire on your computer to see an agent's terminal here.")
+    public static let unsupported = PaneUnavailable(code: "unsupported", hint: "the daemon has no pane route")
 
     public var needsUpdate: Bool { code == Self.unsupported.code }
 }

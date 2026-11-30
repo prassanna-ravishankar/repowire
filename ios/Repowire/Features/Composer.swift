@@ -74,6 +74,9 @@ struct Composer: View {
     let peer: Peer
     @Binding var focused: Bool
     @Binding var attachments: [PendingAttachment]
+    /// The agent's newest open ask: what you type answers it, until dismissed.
+    var replyTo: AppModel.NeedsYou?
+    var dismissReply: () -> Void = {}
     let didSend: () -> Void
     @State private var text = ""
     @State private var mode: SendMode = .ask
@@ -97,6 +100,25 @@ struct Composer: View {
                     .foregroundStyle(Theme.Palette.danger)
                     .padding(.horizontal, Theme.Space.s)
                     .accessibilityIdentifier("composer.error")
+            }
+            if let replyTo {
+                HStack(spacing: Theme.Space.s) {
+                    Label("Replying to \(model.name(id: replyTo.fromPeerId, fallback: replyTo.from))", systemImage: "arrowshape.turn.up.left.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.Palette.accent)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button("Send a new message instead", systemImage: "xmark", action: dismissReply)
+                        .labelStyle(.iconOnly)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.Palette.muted)
+                        .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                        .contentShape(.rect)
+                        .accessibilityIdentifier("composer.reply.dismiss")
+                }
+                .padding(.leading, Theme.Space.m)
+                .transition(.opacity)
+                .accessibilityIdentifier("composer.reply")
             }
             // One pill, as ChatGPT draws it: + on the left, what you write, send on the right.
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
@@ -169,7 +191,7 @@ struct Composer: View {
     /// Accent when there is something to send, quiet grey when not.
     private var sendButton: some View {
         Button(action: send) {
-            Image(systemName: mode == .ask ? "arrow.up" : "bell.fill")
+            Image(systemName: mode == .ask || replying ? "arrow.up" : "bell.fill")
                 .font(.body.weight(.bold))
                 .contentTransition(.symbolEffect(.replace))
                 .foregroundStyle(canSend ? Theme.Palette.onBubble : Theme.Palette.muted)
@@ -186,12 +208,16 @@ struct Composer: View {
                 Label("Notify, no reply needed", systemImage: "bell").tag(SendMode.notify)
             }
         }
-        .accessibilityLabel(mode == .ask ? "Send ask" : "Send notification")
+        .accessibilityLabel(replying ? "Send reply" : mode == .ask ? "Send ask" : "Send notification")
         .accessibilityIdentifier("composer.send")
     }
 
+    /// A written answer to the open ask; attachments go as a message of their own.
+    private var replying: Bool { replyTo != nil && attachments.isEmpty }
+
     private var placeholder: String {
         if peer.status == .offline { return "\(model.name(peer)) is offline" }
+        if replying { return "Reply to \(model.name(peer))" }
         return mode == .ask ? "Message \(model.name(peer))" : "Notify \(model.name(peer)), no reply needed"
     }
 
@@ -237,7 +263,11 @@ struct Composer: View {
     private func send() {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
-        model.send(message, to: peer, mode: mode, attachments: attachments)
+        if replying, let replyTo {
+            Task { await model.answer(replyTo, text: message) }
+        } else {
+            model.send(message, to: peer, mode: mode, attachments: attachments)
+        }
         text = ""
         attachments = []
         error = nil

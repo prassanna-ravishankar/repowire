@@ -39,6 +39,8 @@ struct ConversationView<Top: View>: View {
     @State private var composing = false
     /// The row briefly outlined after the banner brought it into view.
     @State private var highlighted: String?
+    /// An ask you chose not to answer from the composer.
+    @State private var dismissedReply: String?
 
     private var peer: Peer? { model.peer(id: peerId) }
 
@@ -70,7 +72,10 @@ struct ConversationView<Top: View>: View {
                 // landed on the send button on a phone (build 15 screenshot).
                 VStack(spacing: 0) {
                     if reading && !atBottom { jumpButton }
-                    Composer(peer: peer, focused: $composing, attachments: $attachments) {
+                    Composer(
+                        peer: peer, focused: $composing, attachments: $attachments, replyTo: replyTarget(peer),
+                        dismissReply: { dismissedReply = replyTarget(peer)?.correlationId }
+                    ) {
                         withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
                     }
                 }
@@ -114,6 +119,12 @@ struct ConversationView<Top: View>: View {
                 try? await Task.sleep(for: .seconds(1))
                 position.scrollTo(edge: .top)
             }
+    }
+
+    /// The newest open ask from this agent that takes a written answer
+    /// (approvals take their chips), unless you dismissed it.
+    private func replyTarget(_ peer: Peer) -> AppModel.NeedsYou? {
+        model.needsYou.first { $0.fromPeerId == peer.peerId && !$0.isApproval && $0.correlationId != dismissedReply }
     }
 
     /// The messages themselves, scrolling, with what drives the scroll.
@@ -326,7 +337,7 @@ struct ConversationView<Top: View>: View {
     }
 
     /// Back to the newest message, as ChatGPT and Messages do it: a small
-    /// round chip with a plain chevron, centred above the composer. A dot
+    /// round chip with a down arrow, centred above the composer (Oura, Otter, ChatGPT). A dot
     /// marks messages that arrived while you read; VoiceOver hears the count.
     private var jumpButton: some View {
         Button {
@@ -336,7 +347,7 @@ struct ConversationView<Top: View>: View {
             reading = false
             unseen = 0
         } label: {
-            Image(systemName: "chevron.down")
+            Image(systemName: "arrow.down")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
@@ -639,9 +650,7 @@ private struct EntryView: View {
         case .question(let item):
             // What this agent needs from you, in its own thread (Happy, Claude),
             // at the time it asked.
-            QuestionCard(item: item, compact: true)
-                .padding(Theme.Space.m)
-                .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+            AskBubble(item: item, sender: model.name(peer))
         case .received(let message):
             Bubble(
                 text: message.text ?? "", style: .mine, sender: "You", caption: message.kind == "notify" ? "Notified" : nil,
@@ -662,9 +671,12 @@ private struct EntryView: View {
                 }
             }
         case .message(let item):
+            let answered = item.kind == "ask"
+            // An answered ask stays where it was asked, as the agent's message.
             Bubble(
-                text: item.text, style: .toYou, sender: model.name(peer), caption: item.kind == "answer" ? "Reply to you" : item.kind == "ask" ? "Question, answered" : "Note to you",
-                date: item.date
+                text: item.text, style: answered ? .agent : .toYou, sender: model.name(peer),
+                caption: item.kind == "answer" ? "Reply to you" : "Note to you",
+                tag: answered ? .init(text: "Answered", symbol: "checkmark", tint: Theme.Palette.muted) : nil, date: item.date
             )
             .contextMenu { menu(item.text, date: item.date, original: nil) }
         }
@@ -705,13 +717,21 @@ private struct EntryView: View {
     }
 }
 
-private struct Bubble: View {
+struct Bubble: View {
     enum Style { case mine, agent, toYou }
+
+    /// A small label over an agent's bubble: "Needs your reply", "Answered".
+    struct Tag {
+        var text: String
+        var symbol: String
+        var tint: Color
+    }
 
     let text: String
     let style: Style
     let sender: String
     var caption: String?
+    var tag: Tag?
     let date: Date?
     var tools: [TranscriptTurn.ToolCall] = []
 
@@ -722,7 +742,11 @@ private struct Bubble: View {
         HStack {
             if mine { Spacer(minLength: Theme.Space.xxl) }
             VStack(alignment: mine ? .trailing : .leading, spacing: Theme.Space.xs) {
-                if style == .toYou, let caption {
+                if let tag {
+                    Label(tag.text, systemImage: tag.symbol)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(tag.tint)
+                } else if style == .toYou, let caption {
                     Label(caption, systemImage: "arrowshape.turn.up.left.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.Palette.accent)
@@ -750,7 +774,7 @@ private struct Bubble: View {
             if !mine { Spacer(minLength: Theme.Space.xxl) }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(caption.map { "\(sender), \($0)" } ?? sender): \(text)")
+        .accessibilityLabel("\((tag?.text ?? caption).map { "\(sender), \($0)" } ?? sender): \(text)")
         .accessibilityValue(date.map { $0.formatted(.relative(presentation: .named)) } ?? "")
     }
 
