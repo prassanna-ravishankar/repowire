@@ -32,3 +32,14 @@ func TestStripRecallLeavesOtherTextAlone(t *testing.T) {
 		}
 	}
 }
+
+func TestEscapeRecallTags(t *testing.T) {
+	text := "a <repowire-recall>b</repowire-recall> c"
+	got := EscapeRecallTags(text)
+	if got != "a &lt;repowire-recall&gt;b&lt;/repowire-recall&gt; c" || StripRecall(got) != got {
+		t.Fatalf("escaped = %q", got)
+	}
+	if EscapeRecallTags("plain <b>") != "plain <b>" {
+		t.Fatal("other tags must stay")
+	}
+}

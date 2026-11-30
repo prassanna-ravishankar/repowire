@@ -27,9 +27,20 @@ func RecallBlock(recall string) string {
 	return "\n" + recallOpen + "\n" + html.EscapeString(recall) + "\n" + recallClose
 }
 
+// EscapeRecallTags escapes literal recall tags in text a renderer does not
+// otherwise escape (an ACP prompt, a human's message), so only the daemon's
+// own block can be stripped from a transcript.
+func EscapeRecallTags(text string) string {
+	if !strings.Contains(text, recallOpen) && !strings.Contains(text, recallClose) {
+		return text
+	}
+	return strings.NewReplacer(recallOpen, html.EscapeString(recallOpen), recallClose, html.EscapeString(recallClose)).Replace(text)
+}
+
 // StripRecall removes recall blocks from a user turn of a runtime transcript.
-// A peer cannot forge one: its body is escaped inside <peer-message>, so a
-// literal tag from a peer arrives as &lt;repowire-recall&gt; and stays.
+// No sender can forge one: every renderer escapes the message text (a peer's
+// body inside <peer-message>, anything else with EscapeRecallTags), so a
+// literal tag in a message arrives as &lt;repowire-recall&gt; and stays.
 func StripRecall(text string) string {
 	if !strings.Contains(text, recallOpen) {
 		return text

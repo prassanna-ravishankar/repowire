@@ -489,7 +489,7 @@ func formatInboundMessage(from, fromRole, to, typ, correlationID, messageID, tex
 		toLabel = " → @" + to
 	}
 	if isHumanSender(from, fromRole) {
-		return "@" + from + toLabel + ": " + text
+		return "@" + from + toLabel + ": " + proto.EscapeRecallTags(text)
 	}
 	attrs := ` from="@` + html.EscapeString(from) + `"`
 	if to != "" {

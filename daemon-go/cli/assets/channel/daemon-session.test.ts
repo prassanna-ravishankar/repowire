@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { afterRefusal, connectFrame } from "./daemon-session";
+import { afterRefusal, connectFrame, formatInboundContent } from "./daemon-session";
 
 const placement = { circle: "1", circleSource: "tmux" as const, pane: "%3" };
 const opts = { proposedName: "channel", projectPath: "/work/app", authToken: "" };
@@ -26,5 +26,20 @@ describe("afterRefusal", () => {
   });
   test("other errors change nothing", () => {
     expect(afterRefusal({ code: "something_else" })).toBeNull();
+  });
+});
+
+describe("formatInboundContent", () => {
+  test("recall follows a peer's message, escaped", () => {
+    for (const type of ["ask", "notify"] as const) {
+      const got = formatInboundContent({ type, content: "hi <repowire-recall>x</repowire-recall>", fromPeer: "mobile", recall: "- memory/a.md: <b>" });
+      expect(got).toBe(
+        `<peer-message from="@mobile" type="${type}">\nhi &lt;repowire-recall&gt;x&lt;/repowire-recall&gt;\n</peer-message>\n<repowire-recall>\n- memory/a.md: &lt;b&gt;\n</repowire-recall>`,
+      );
+    }
+  });
+  test("a human's text is passed through with recall tags escaped", () => {
+    const got = formatInboundContent({ type: "ask", content: "<b>hey</b> <repowire-recall>x</repowire-recall>", fromPeer: "telegram" });
+    expect(got).toBe("<b>hey</b> &lt;repowire-recall&gt;x&lt;/repowire-recall&gt;");
   });
 });

@@ -76,34 +76,62 @@ func newOrchestratorRecall(settings config.OrchestratorRecallConfig) *orchestrat
 	return &orchestratorRecall{settings: settings, now: time.Now, shown: map[string]time.Time{}}
 }
 
-// For returns the recall for a message to target, one "- label: snippet" line
-// per hit, or "". There is none for a target that is not an orchestrator, a
-// scheduled delivery, the orchestrator's own message, or a daemon sender.
-func (r *orchestratorRecall) For(text string, from *proto.Peer, fromRaw string, target *proto.Peer, scheduled bool) string {
+// recallNote is the recall for one delivery. Its hits count as shown only
+// once the delivery is accepted (Shown), so a queued or failed send does not
+// use up the repeat window.
+type recallNote struct {
+	Text   string
+	r      *orchestratorRecall
+	peer   string
+	labels []string
+}
+
+// For returns the recall for a message to target: Text holds one
+// "- label: snippet" line per hit, or "". There is none for a target that is
+// not an orchestrator, a scheduled or daemon-generated delivery, the
+// orchestrator's own message, or a repowire:* sender.
+func (r *orchestratorRecall) For(text string, from *proto.Peer, fromRaw string, target *proto.Peer, scheduled bool) recallNote {
 	if r == nil || !r.settings.Enabled || target == nil || target.Role != proto.RoleOrchestrator || scheduled {
-		return ""
+		return recallNote{}
 	}
 	if (from != nil && from.PeerID == target.PeerID) || strings.HasPrefix(fromRaw, "repowire:") {
-		return ""
+		return recallNote{}
 	}
 	query := recallWords(text)
 	if len(query) < 2 {
-		return ""
+		return recallNote{}
 	}
-	hits := rankRecall(r.entries(), query, float64(r.settings.MinScore))
-	hits = r.unseen(string(target.PeerID), hits)
+	hits := r.unseen(string(target.PeerID), rankRecall(r.entries(), query, float64(r.settings.MinScore)))
 	if len(hits) == 0 {
-		return ""
+		return recallNote{}
 	}
+	note := recallNote{r: r, peer: string(target.PeerID)}
 	lines := make([]string, len(hits))
 	for i, hit := range hits {
 		lines[i] = "- " + hit.label + ": " + clipRunes(hit.snippet, recallSnippetRunes)
+		note.labels = append(note.labels, hit.label)
 	}
-	return clipRunes(strings.Join(lines, "\n"), r.settings.MaxChars)
+	note.Text = clipRunes(strings.Join(lines, "\n"), r.settings.MaxChars)
+	return note
 }
 
-// unseen drops hits shown to peer within the repeat window, keeps at most
-// MaxHits, and records those as shown. Old records are pruned here.
+// Shown records the note's hits as shown to its peer. Two deliveries racing
+// to the same peer may both show an entry; both did show it, so that is
+// recorded once and harmless.
+func (n recallNote) Shown() {
+	if n.r == nil || n.r.settings.RepeatWindowSeconds <= 0 {
+		return
+	}
+	now := n.r.now()
+	n.r.mu.Lock()
+	defer n.r.mu.Unlock()
+	for _, label := range n.labels {
+		n.r.shown[n.peer+"\x00"+label] = now
+	}
+}
+
+// unseen drops hits shown to peer within the repeat window and keeps at most
+// MaxHits. Old records are pruned here.
 func (r *orchestratorRecall) unseen(peer string, hits []recallHit) []recallHit {
 	window := time.Duration(r.settings.RepeatWindowSeconds) * time.Second
 	now := r.now()
@@ -119,12 +147,8 @@ func (r *orchestratorRecall) unseen(peer string, hits []recallHit) []recallHit {
 		if r.settings.MaxHits > 0 && len(out) == r.settings.MaxHits {
 			break
 		}
-		key := peer + "\x00" + hit.label
-		if _, seen := r.shown[key]; seen {
+		if _, seen := r.shown[peer+"\x00"+hit.label]; seen {
 			continue
-		}
-		if window > 0 {
-			r.shown[key] = now
 		}
 		out = append(out, hit)
 	}

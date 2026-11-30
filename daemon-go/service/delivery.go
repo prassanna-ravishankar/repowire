@@ -260,8 +260,9 @@ type NotifyParams struct {
 	// retry, for callers that promise at most one dispatch (cross-machine
 	// notifies). A busy recipient is still queued, and reported Queued.
 	NoFallbackQueue bool
-	// Scheduled marks a delivery a schedule fired: it gets no orchestrator
-	// recall (rfcs/orchestrator-recall.md).
+	// Scheduled marks a delivery a schedule fired or the daemon generated
+	// (a job completion): it gets no orchestrator recall
+	// (rfcs/orchestrator-recall.md).
 	Scheduled bool
 }
 
@@ -326,7 +327,8 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		d.gateOnSeedSettled(ctx, target)
 	}
 	// Recall is delivery context, not message text: it is never recorded,
-	// and it rides the frame beside the body (rfcs/orchestrator-recall.md).
+	// it rides the frame beside the body, and its hits count as shown only
+	// once a transport accepts the delivery (rfcs/orchestrator-recall.md).
 	recall := d.recall.For(params.Text, from, params.FromPeer, target, params.Scheduled)
 	kind := state.MessageNotify
 	if params.CorrelationID != "" {
@@ -353,7 +355,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	toSessionID := d.sessionIDForPeer(ctx, &target.PeerID)
 
 	if decision, ok := d.transport.ACPRoute(target); ok && decision != nil {
-		if err := decision.Prompt(params.Text+proto.RecallBlock(recall), func(_ ACPPromptResult, err error) {
+		if err := decision.Prompt(proto.EscapeRecallTags(params.Text)+proto.RecallBlock(recall.Text), func(_ ACPPromptResult, err error) {
 			if err != nil {
 				log.Printf("delivery: ACP notify to %s failed: %v", target.PeerID, err)
 			}
@@ -361,6 +363,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 			return NotifyResult{}, err
 		}
 		d.markPushed(ctx, msg, pull)
+		recall.Shown()
 		return NotifyResult{
 			Status:                "sent",
 			DeliveryState:         "delivered",
@@ -384,7 +387,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 
 	hookDelivery, err := d.router.SendNotification(
 		ctx, SenderOf(from, params.FromPeer), target.PeerID, target.DisplayName,
-		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, messageID(msg), recall,
+		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, messageID(msg), recall.Text,
 	)
 	if err != nil {
 		if !params.NoFallbackQueue && (errors.Is(err, ErrNotConnected) || errors.Is(err, ErrTransportUnavailable)) {
@@ -393,6 +396,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		return NotifyResult{}, err
 	}
 	d.markPushed(ctx, msg, pull)
+	recall.Shown()
 
 	return NotifyResult{
 		Status:                "sent",
@@ -645,7 +649,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		if callback == nil {
 			callback = d.completeACPAsk
 		}
-		err = decision.Prompt(params.Text+proto.RecallBlock(recall), func(result ACPPromptResult, promptErr error) {
+		err = decision.Prompt(proto.EscapeRecallTags(params.Text)+proto.RecallBlock(recall.Text), func(result ACPPromptResult, promptErr error) {
 			var reply, errText *string
 			if promptErr != nil {
 				text := promptErr.Error()
@@ -668,6 +672,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 			return AskResult{}, err
 		}
 		d.markPushed(ctx, msg, pull)
+		recall.Shown()
 		return AskResult{Transport: "acp", MessageID: messageID(msg)}, nil
 	}
 	// The open AskTracker row is the queue: Stop surfaces it after the active
@@ -678,7 +683,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 
 	hookDelivery, err := d.router.SendAsk(
 		ctx, SenderOf(from, params.FromPeer), target.PeerID, target.DisplayName, proto.DisplayName(params.ToPeer),
-		params.CorrelationID, params.Text, params.ReplyTo, params.Question, params.Attachments, messageID(msg), recall,
+		params.CorrelationID, params.Text, params.ReplyTo, params.Question, params.Attachments, messageID(msg), recall.Text,
 	)
 	if err != nil {
 		// Injection failure at a live pane: do NOT mark unreachable (fail loud,
@@ -693,6 +698,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 	}
 
 	d.markPushed(ctx, msg, pull)
+	recall.Shown()
 	return AskResult{Transport: "ws", HookDelivery: hookDelivery, MessageID: messageID(msg)}, nil
 }
 
