@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // newReviewTestHub builds a Hub with only the review store wired (auth disabled)
@@ -108,4 +109,27 @@ func pathEscapeReview(s string) string {
 		}
 	}
 	return out
+}
+
+// TestFinishedReviewsExpire (#666): a review of a merged or closed PR stays
+// listed for finishedReviewRetention after it was recorded, then goes; an open
+// PR's review, or an unreadable time, never expires.
+func TestFinishedReviewsExpire(t *testing.T) {
+	now := time.Now().UTC()
+	stamp := func(ago time.Duration) string { return now.Add(-ago).Format("2006-01-02T15:04:05.000000+00:00") } // nowISO's format
+	for _, c := range []struct {
+		state, recorded string
+		want            bool
+	}{
+		{"merged", stamp(finishedReviewRetention + time.Hour), true},
+		{"closed", stamp(finishedReviewRetention + time.Hour), true},
+		{"merged", stamp(time.Hour), false},
+		{"open", stamp(30 * 24 * time.Hour), false},
+		{"unknown", stamp(30 * 24 * time.Hour), false},
+		{"merged", "not a time", false},
+	} {
+		if got := finishedReviewExpired(c.state, c.recorded, now); got != c.want {
+			t.Errorf("%s recorded %q: expired %v, want %v", c.state, c.recorded, got, c.want)
+		}
+	}
 }

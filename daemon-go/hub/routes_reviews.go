@@ -265,6 +265,16 @@ func fetchPRInfo(prURL string) prInfo {
 	return info
 }
 
+// finishedReviewExpired reports whether a review of a finished PR has been
+// listed long enough. An unreadable time keeps the entry.
+func finishedReviewExpired(state, recordedAt string, now time.Time) bool {
+	if state != "merged" && state != "closed" {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, recordedAt)
+	return err == nil && now.Sub(at) >= finishedReviewRetention
+}
+
 func deriveReviewAction(state, lastReviewedSHA, currentHeadSHA string) string {
 	switch state {
 	case "open":
@@ -351,14 +361,25 @@ func (h *Hub) listReviews(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"reviews": items})
 }
 
+// finishedReviewRetention is how long a review of a merged or closed PR is
+// still listed (as merged- or closed-since-review). After that the entry is
+// removed when a listing finds the PR finished, so the queue does not grow
+// with every PR ever reviewed, each costing a gh call per listing (#666).
+const finishedReviewRetention = 7 * 24 * time.Hour
+
 func (h *Hub) listReviewsDirect(reviewer string) ([]reviewItem, error) {
 	if reviewer == "" {
 		return nil, routeErr(http.StatusUnprocessableEntity, "reviewer query parameter is required")
 	}
 	entries := h.reviews.ListFor(reviewer)
 	items := make([]reviewItem, 0, len(entries))
+	now := time.Now().UTC()
 	for _, e := range entries {
 		info := fetchPRInfo(e.PRURL)
+		if finishedReviewExpired(info.State, e.RecordedAt, now) {
+			h.reviews.Delete(reviewer, e.PRURL)
+			continue
+		}
 		items = append(items, reviewItem{
 			PRURL:           e.PRURL,
 			LastReviewedSHA: strPtr(e.LastReviewedSHA),
