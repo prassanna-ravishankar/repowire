@@ -37,8 +37,8 @@ final class ScreenshotTour: XCTestCase {
             capture(app, variant.name, "5-conversation")
             app.textViews["composer.text"].tap()
             capture(app, variant.name, "6-conversation-keyboard")
-            // Put the keyboard away (swipe down on the thread), then go back.
-            app.scrollViews.firstMatch.swipeDown()
+            // Back puts the keyboard away. (Swiping the thread first minimizes the
+            // tab bar, which then shows only the current tab.)
             app.navigationBars.buttons.element(boundBy: 0).tap()
             app.tabBars.buttons["Jobs"].waitToAppear()
 

@@ -130,41 +130,16 @@ struct ConversationView<Top: View>: View {
         }
         .simultaneousGesture(TapGesture().onEnded { composing = false })
         .background(Theme.Palette.page)
-        .overlay(alignment: .bottomTrailing) {
-            if reading && !atBottom {
-                Button("Jump to latest", systemImage: "arrow.down") {
-                    // The scroll view's edge, which respects the composer's inset.
-                    withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
-                    atBottom = true
-                    reading = false
-                    unseen = 0
-                }
-                .labelStyle(.iconOnly)
-                .font(.body.weight(.semibold))
-                .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .overlay(alignment: .topTrailing) {
-                    if unseen > 0 {
-                        Text("\(unseen)")
-                            .font(.caption2.weight(.bold))
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.Palette.onBubble)
-                            .padding(.horizontal, Theme.Space.xs + Theme.Space.xxs)
-                            .background(Theme.Palette.bubble, in: .capsule)
-                            .offset(x: Theme.Space.xs, y: -Theme.Space.xs)
-                    }
-                }
-                .accessibilityValue(unseen > 0 ? "\(unseen) new" : "")
-                .padding(Theme.Space.l)
-                .transition(.scale.combined(with: .opacity))
-                .accessibilityIdentifier("conversation.jump")
-            }
-        }
         .animation(Theme.Motion.quick, value: atBottom)
         .topBar(top)
         .safeAreaBar(edge: .bottom) {
             Composer(peer: peer, focused: $composing) {
                 withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
+            }
+            // Rides on the composer's bar, above it: an overlay on the thread
+            // sat under the bar's touch area and never got the tap on a phone.
+            .overlay(alignment: .topTrailing) {
+                if reading && !atBottom { jumpButton.alignmentGuide(.top) { $0[.bottom] } }
             }
         }
         .navigationTitle(peer.label)
@@ -265,6 +240,36 @@ struct ConversationView<Top: View>: View {
         } catch {
             olderFailed = true
         }
+    }
+    /// Back to the newest message, with a count of what arrived meanwhile.
+    private var jumpButton: some View {
+        Button("Jump to latest", systemImage: "arrow.down") {
+            // The scroll view's edge, which respects the composer's inset.
+            withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
+            atBottom = true
+            reading = false
+            unseen = 0
+        }
+        .labelStyle(.iconOnly)
+        .font(.body.weight(.semibold))
+        .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .overlay(alignment: .topTrailing) {
+            if unseen > 0 {
+                Text("\(unseen)")
+                    .font(.caption2.weight(.bold))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.Palette.onBubble)
+                    .padding(.horizontal, Theme.Space.xs + Theme.Space.xxs)
+                    .background(Theme.Palette.bubble, in: .capsule)
+                    .offset(x: Theme.Space.xs, y: -Theme.Space.xs)
+            }
+        }
+        .accessibilityValue(unseen > 0 ? "\(unseen) new" : "")
+        .padding(.trailing, Theme.Space.l)
+        .padding(.bottom, Theme.Space.s)
+        .transition(.scale.combined(with: .opacity))
+        .accessibilityIdentifier("conversation.jump")
     }
 }
 
@@ -400,7 +405,10 @@ private struct AgentRun: View {
                     }
                     .font(.footnote)
                     .foregroundStyle(Theme.Palette.muted)
+                    // A full-size touch area without taking a full row of space.
+                    .frame(minHeight: Theme.Size.tapTarget)
                     .contentShape(.rect)
+                    .padding(.vertical, -Theme.Space.m)
                 }
                 .buttonStyle(.plain)
                 .accessibilityValue(open ? "Expanded" : "Collapsed")
@@ -667,8 +675,8 @@ private struct AskStatusLine: View {
             switch status {
             case .working:
                 ThinkingOrb(preset: .large)
-                    .padding(.top, Theme.Space.xs)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget, alignment: .leading)
+                    .padding(.vertical, -Theme.Space.s)
                     .accessibilityElement()
                     .accessibilityLabel("\(peer.label) is working on it")
             case .unanswered(let since):

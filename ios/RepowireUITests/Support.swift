@@ -27,7 +27,11 @@ extension XCUIApplication {
     @discardableResult
     func reveal(_ element: XCUIElement, swipes: Int = 4) -> XCUIElement {
         var left = swipes
-        while !element.waitForExistence(timeout: 2) || !element.isHittable, left > 0 {
+        // Clear of the tab bar too: a row behind its glass reports hittable,
+        // but the tab bar takes the tap.
+        let tabs = tabBars.firstMatch
+        func clear() -> Bool { !tabs.exists || element.frame.maxY < tabs.frame.minY }
+        while !element.waitForExistence(timeout: 2) || !element.isHittable || !clear(), left > 0 {
             swipeUp()
             left -= 1
         }

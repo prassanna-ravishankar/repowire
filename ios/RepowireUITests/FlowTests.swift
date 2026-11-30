@@ -49,7 +49,8 @@ final class FlowTests: XCTestCase {
         app.bubble("Status of the relay fix?").waitToAppear()
         // The fixture orchestrator acks with a reply a moment later.
         app.bubble("Got it. Looking now; I'll report back here.").waitToAppear()
-        XCTAssertFalse(app.element("conversation.waiting").exists, "The reply closes the wait")
+        // The reply closes the wait (the status line fades out).
+        app.element("conversation.waiting").waitToDisappear()
     }
 
     func testApprovingAToolCallClearsIt() {

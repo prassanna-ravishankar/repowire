@@ -31,14 +31,12 @@ struct QuestionCard: View {
             Text(markdown: item.text)
                 .font(compact ? .subheadline : .body)
                 .foregroundStyle(Theme.Palette.foreground)
-                .lineLimit(compact ? 3 : nil)
                 .fixedSize(horizontal: false, vertical: true)
 
             if item.isApproval, let prompt = item.question?.prompt, prompt != item.text {
                 Text(prompt)
                     .font(Theme.Typeface.mono(.footnote))
                     .foregroundStyle(Theme.Palette.muted)
-                    .lineLimit(compact ? 2 : nil)
                     .padding(Theme.Space.m)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Theme.Palette.sunken))
