@@ -214,7 +214,7 @@ The block is delivery context, not message text:
 There is no recall in these cases:
 
 - for a message the orchestrator sent itself;
-- for a delivery fired by a schedule or a job;
+- for a delivery fired by a schedule or a job, or a job's completion report;
 - for the daemon's own `repowire:*` senders;
 - for a queued notify replayed later;
 - for an ask surfaced by the Stop hook.
@@ -228,7 +228,7 @@ runtime self-attestation. Design and measurements:
 - `max_chars`: the largest rendered block. Default: `900`.
 - `max_file_chars`: the most characters read from any one source file. Default: `12000`.
 - `min_score`: the IDF score a hit's matched key words must reach. Default: `10`.
-- `repeat_window_seconds`: an entry shown to a peer is not shown to it again within this window. Default: `21600` (6 hours). `0` allows repeats. The record is kept in memory, so a daemon restart clears it.
+- `repeat_window_seconds`: an entry shown to a peer is not shown to it again within this window. It counts as shown only when the delivery is accepted, not when it is queued or fails. Default: `21600` (6 hours). `0` allows repeats. The record is kept in memory, so a daemon restart clears it.
 
 ## `daemon.spawn`
 

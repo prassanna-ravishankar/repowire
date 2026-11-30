@@ -61,24 +61,34 @@ The hits that remain are on topic. For example, TestFlight reports hit
 `reference_ios_testflight_signing`, Himalaya plans hit `himalaya_hermes_passwords`,
 and the cache investigation hits `feedback_no_cache_busting_heavy_prod_endpoints`.
 
-**Who gets no recall.** There is none for a message the orchestrator sent itself,
-none for a delivery fired by a schedule (the heartbeat), and none for the daemon's
-own `repowire:*` senders.
+**Who gets no recall.** There is none for:
+
+- a message the orchestrator sent itself;
+- a delivery fired by a schedule (the heartbeat) or a job (`OpenScheduledAsk`);
+- the daemon's job completion reports (sender `jobs`);
+- the daemon's own `repowire:*` senders.
 
 **No repeats.** The daemon keeps an in-memory list of which entries it has shown
 to each target peer, with the time. An entry shown to a peer within
-`repeat_window_seconds` (default 21600, 6 hours) is not shown to it again. Old
-records are pruned when the list is next read, with no timer. A daemon restart
-forgets the list, which only means one extra repeat.
+`repeat_window_seconds` (default 21600, 6 hours) is not shown to it again.
+
+- A hit counts as shown only once a transport accepts the delivery: an ACP prompt
+  is accepted, or a ws send succeeds. A queued, deferred (busy) or failed delivery
+  shows nothing, so it uses up nothing.
+- Two deliveries racing to the same peer may both show an entry. Both did show it,
+  so this is harmless.
+- Old records are pruned when the list is next read, with no timer.
+- A daemon restart forgets the list, which only means one extra repeat.
 
 **Recall is not message text.** The block is delivery context, so it is never part
 of the message:
 
 - The message record, the inbox, `read_message` and a nudge's preview all carry
   only the sender's text.
-- The frame carries the hits in a separate `recall` field. The renderers (the
-  hooks' ws-hook, the codex bridge, and an ACP prompt) put it after the envelope as
-  `<repowire-recall>…</repowire-recall>`, with its content escaped.
+- The frame carries the hits in a separate `recall` field. The renderers put it
+  after the envelope as `<repowire-recall>…</repowire-recall>`, with its content
+  escaped. They are the hooks' ws-hook, the codex bridge, the channel server, and
+  an ACP prompt.
 - Every human-facing view of a runtime transcript strips that block from user turns:
   - the daemon's transcript and timeline (`GET /peers/{peer}/transcript`);
   - the user chat turn that the Stop hook posts to the dashboard;
@@ -86,10 +96,16 @@ of the message:
 
 The strip function sits next to the renderer in `proto`, so both sides use the same tag.
 
-A peer cannot forge the block to hide text from the human. A peer's body is
-HTML-escaped inside `<peer-message>`, so a literal `<repowire-recall>` from a peer
-arrives as `&lt;repowire-recall&gt;` and is not stripped. A human's own text is not
-escaped, so a human can hide text only from their own view.
+No sender can forge the block to hide text from the human:
+
+- A peer's body is HTML-escaped inside `<peer-message>`, by the hooks, the codex
+  bridge and the channel.
+- Text that is not otherwise escaped has its literal recall tags escaped
+  (`proto.EscapeRecallTags`). That covers an ACP prompt, which has no envelope,
+  and a human's message.
+
+So a literal `<repowire-recall>` in any message arrives as `&lt;repowire-recall&gt;`
+and is not stripped.
 
 **Not covered.** A notify that was queued and replayed later, and an ask surfaced by
 the Stop hook from `/asks/pending`, are delivered without recall. Recall is a hint
