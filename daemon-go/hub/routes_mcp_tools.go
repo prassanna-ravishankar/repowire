@@ -202,6 +202,10 @@ type mcpJobListArgs struct {
 	CreatedByPeerID   string `json:"created_by_peer_id,omitempty"`
 	RepowireSessionID string `json:"repowire_session_id,omitempty"`
 	Circle            string `json:"circle,omitempty"`
+	View              string `json:"view,omitempty" jsonschema:"full (default) or summary"`
+	Limit             int    `json:"limit,omitempty" jsonschema:"page size, 1 to 500 (default 100); with limit or cursor the list is one page with next_cursor, newest first"`
+	Cursor            string `json:"cursor,omitempty" jsonschema:"the next_cursor of the previous page"`
+	Group             string `json:"group,omitempty" jsonschema:"paged lists only: all, attention, active, recurring or closed; not with state"`
 }
 type mcpJobUpdateArgs struct {
 	JobID         string         `json:"job_id"`
@@ -411,7 +415,12 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		return jsonResult(result), err
 	})
 	addMCPTool(srv, "job_list", "List durable jobs as JSON.", func(ctx context.Context, _ string, a mcpJobListArgs) (string, error) {
-		result, err := h.jobList(ctx, workListRequest{State: strPtr(a.State), OwnerPeerID: strPtr(a.OwnerPeerID), CreatedByPeerID: strPtr(a.CreatedByPeerID), RepowireSessionID: strPtr(a.RepowireSessionID), Circle: strPtr(a.Circle)})
+		var limit *int
+		if a.Limit != 0 {
+			limit = &a.Limit
+		}
+		result, err := h.jobList(ctx, workListRequest{State: strPtr(a.State), OwnerPeerID: strPtr(a.OwnerPeerID), CreatedByPeerID: strPtr(a.CreatedByPeerID), RepowireSessionID: strPtr(a.RepowireSessionID), Circle: strPtr(a.Circle),
+			View: a.View, Limit: limit, Cursor: a.Cursor, Group: a.Group})
 		return jsonResult(result), err
 	})
 	jobStatus := func(ctx context.Context, _ string, a mcpJobIDArgs) (string, error) {

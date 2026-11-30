@@ -572,6 +572,13 @@ func runJobs(argv []string) int {
 		addQuery(q, "created_by_peer_id", a.string("created-by", ""))
 		addQuery(q, "repowire_session_id", a.string("session", ""))
 		addQuery(q, "circle", a.string("circle", ""))
+		addQuery(q, "view", a.string("view", ""))
+		addQuery(q, "group", a.string("group", ""))
+		addQuery(q, "limit", a.string("limit", ""))
+		addQuery(q, "cursor", a.string("cursor", ""))
+		if a.bool("all") {
+			return listAllJobs(c, q)
+		}
 		path = pathQuery("/jobs", q)
 	case "show":
 		if len(a.pos) < 1 {
@@ -618,6 +625,40 @@ func runJobs(argv []string) int {
 		return fatal(err)
 	}
 	printJSON(result)
+	return 0
+}
+
+// listAllJobs follows next_cursor to the last page and prints one merged
+// object: every work item, the first page's recurring entries, and
+// next_cursor null. An older daemon that does not page answers the first
+// request in full, without next_cursor, which ends the walk.
+func listAllJobs(c *client, q url.Values) int {
+	if q.Get("limit") == "" {
+		q.Set("limit", "500")
+	}
+	var merged map[string]any
+	var work []any
+	for {
+		page, err := c.request(http.MethodGet, pathQuery("/jobs", q), nil)
+		if err != nil {
+			return fatal(err)
+		}
+		if merged == nil {
+			merged = page
+		}
+		items, _ := page["work"].([]any)
+		work = append(work, items...)
+		next, _ := page["next_cursor"].(string)
+		if next == "" {
+			break
+		}
+		q.Set("cursor", next)
+	}
+	if work == nil {
+		work = []any{}
+	}
+	merged["work"], merged["next_cursor"] = work, nil
+	printJSON(merged)
 	return 0
 }
 

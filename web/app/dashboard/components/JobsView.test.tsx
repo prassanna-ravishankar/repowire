@@ -3,6 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { JobsView } from "./JobsView";
 import type { JobsResponse } from "../types";
 
+/** The jobs list, as the first (paged) request or a legacy one. */
+function isJobsList(url: string): boolean {
+  return /\/jobs\?view=summary(&|$)/.test(url);
+}
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -87,7 +92,7 @@ describe("JobsView", () => {
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith("/jobs?view=summary")) return jsonResponse(payload);
+      if (isJobsList(url)) return jsonResponse(payload);
       if (url.endsWith("/jobs/work-1/status")) return jsonResponse({ status: QUEUED_JOB });
       if (url.endsWith("/jobs/cal-1/status")) return jsonResponse({ status: RECURRING_JOB });
       return jsonResponse({ detail: "not found" }, 404);
@@ -100,7 +105,7 @@ describe("JobsView", () => {
     expect(screen.getByText("Nightly maintenance")).toBeInTheDocument();
     expect(await screen.findByText("Review the docs IA.")).toBeInTheDocument();
     expect(screen.getAllByText("active").length).toBeGreaterThan(0);
-    expect(fetchMock).toHaveBeenCalledWith("http://daemon.test/jobs?view=summary");
+    expect(fetchMock).toHaveBeenCalledWith("http://daemon.test/jobs?view=summary&limit=100");
     expect(fetchMock).toHaveBeenCalledWith(
       "http://daemon.test/jobs/work-1/status",
       expect.any(Object),
@@ -118,7 +123,7 @@ describe("JobsView", () => {
     let current = RECURRING_JOB;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith("/jobs?view=summary")) return jsonResponse({ work: [], recurring: [current] });
+      if (isJobsList(url)) return jsonResponse({ work: [], recurring: [current] });
       if (url.endsWith("/jobs/cal-1/status")) return jsonResponse({ status: current });
       if (url.endsWith("/jobs/cal-1/cancel") && init?.method === "POST") {
         current = { ...RECURRING_JOB, state: "cancelled" };
@@ -148,7 +153,7 @@ describe("JobsView", () => {
     let current = FAILED_JOB;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url.endsWith("/jobs?view=summary")) return jsonResponse({ work: [current], recurring: [] });
+      if (isJobsList(url)) return jsonResponse({ work: [current], recurring: [] });
       if (url.endsWith("/jobs/work-failed/status")) return jsonResponse({ status: current });
       if (url.endsWith("/jobs/work-failed/retry") && init?.method === "POST") {
         current = { ...FAILED_JOB, state: "queued", result_summary: null };
@@ -182,7 +187,7 @@ describe("JobsView", () => {
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith("/jobs?view=summary")) return jsonResponse(payload);
+      if (isJobsList(url)) return jsonResponse(payload);
       if (url.endsWith("/jobs/work-failed/status")) return jsonResponse({ status: FAILED_JOB });
       if (url.endsWith("/jobs/work-completed/status")) return jsonResponse({ status: COMPLETED_JOB });
       return jsonResponse({ detail: "not found" }, 404);
@@ -205,7 +210,7 @@ describe("JobsView", () => {
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith("/jobs?view=summary")) return jsonResponse(payload);
+      if (isJobsList(url)) return jsonResponse(payload);
       if (url.endsWith("/jobs/work-1/status")) return jsonResponse({ detail: "stale daemon" }, 500);
       if (url.endsWith("/jobs/cal-1/status")) return jsonResponse({ status: RECURRING_JOB });
       return jsonResponse({ detail: "not found" }, 404);
@@ -234,7 +239,7 @@ describe("JobsView", () => {
     });
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith("/jobs?view=summary")) return jsonResponse(payload);
+      if (isJobsList(url)) return jsonResponse(payload);
       // Like a real network response racing an abort, this ignores the signal.
       if (url.endsWith("/jobs/work-1/status")) return staleDetail;
       if (url.endsWith("/jobs/cal-1/status")) return jsonResponse({ status: RECURRING_JOB });
@@ -265,7 +270,7 @@ describe("JobsView", () => {
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith("/jobs?view=summary")) return jsonResponse(payload);
+      if (isJobsList(url)) return jsonResponse(payload);
       if (url.endsWith("/jobs/work-1/status")) return jsonResponse({ status: QUEUED_JOB });
       if (url.endsWith("/jobs/work-failed/status")) return jsonResponse({ status: FAILED_JOB });
       if (url.endsWith("/jobs/work-unavailable/status")) return jsonResponse({ status: UNAVAILABLE_JOB });
@@ -310,7 +315,7 @@ describe("JobsView", () => {
     };
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.endsWith("/jobs?view=summary")) return jsonResponse(payload);
+      if (isJobsList(url)) return jsonResponse(payload);
       if (url.endsWith("/jobs/work-1/status")) return jsonResponse({ status: QUEUED_JOB });
       return jsonResponse({ detail: "not found" }, 404);
     });
@@ -324,5 +329,58 @@ describe("JobsView", () => {
     expect(screen.getByText("no matching jobs")).toBeInTheDocument();
     expect(screen.getByText("select a job")).toBeInTheDocument();
     expect(screen.queryByText("Review the docs IA.")).not.toBeInTheDocument();
+  });
+
+  it("pages a daemon that answers with next_cursor, by group, with load older", async () => {
+    const older = { ...COMPLETED_JOB, job_id: "work-older", title: "Old release", updated_at: "2026-04-01T10:00:00Z" };
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      const q = new URL(url).searchParams;
+      if (url.includes("/jobs?")) {
+        if (q.get("group") === "attention") return jsonResponse({ work: [FAILED_JOB], recurring: [], next_cursor: null });
+        if (q.get("cursor") === "c1") return jsonResponse({ work: [older, COMPLETED_JOB], recurring: [], next_cursor: null });
+        return jsonResponse({ work: [QUEUED_JOB, COMPLETED_JOB], recurring: [RECURRING_JOB], next_cursor: "c1" });
+      }
+      return jsonResponse({ status: QUEUED_JOB });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<JobsView apiBase="http://daemon.test" refreshSignal={0} />);
+    expect((await screen.findAllByText("Audit docs")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("1+").length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: /load older jobs/i }));
+    expect(await screen.findByText("Old release")).toBeInTheDocument();
+    expect(calls).toContain("http://daemon.test/jobs?view=summary&limit=100&cursor=c1");
+    // merged by id: the completed job from both pages is listed once
+    expect(screen.getAllByText("Ship release")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /load older jobs/i })).not.toBeInTheDocument();
+    expect(screen.getByText("Nightly maintenance")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^attention$/i }));
+    expect((await screen.findAllByText("Fix CI")).length).toBeGreaterThan(0);
+    expect(calls).toContain("http://daemon.test/jobs?view=summary&limit=100&group=attention");
+  });
+
+  it("falls back to the complete list for an older daemon, even when it starts on a filtered tab", async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (new URL(url).searchParams.has("group")) return jsonResponse({ detail: "unexpected" }, 400);
+      if (isJobsList(url)) return jsonResponse({ work: [QUEUED_JOB, FAILED_JOB], recurring: [] });
+      return jsonResponse({ status: QUEUED_JOB });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<JobsView apiBase="http://daemon.test" refreshSignal={0} />);
+    expect((await screen.findAllByText("Audit docs")).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: /^attention$/i }));
+    expect((await screen.findAllByText("Fix CI")).length).toBeGreaterThan(0);
+    expect(calls.some((u) => u.includes("group="))).toBe(false);
+    expect(screen.queryByRole("button", { name: /load older jobs/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/\d\+$/)).not.toBeInTheDocument();
   });
 });

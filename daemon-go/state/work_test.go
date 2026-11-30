@@ -3,7 +3,10 @@ package state
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -397,5 +400,79 @@ func TestResumeInterruptedAttemptHonorsACancel(t *testing.T) {
 	}
 	if got, _ := s.GetWork(ctx, work.WorkID); got.State != "unavailable" {
 		t.Fatalf("cancelled job changed: %#v", got)
+	}
+}
+
+// ListWorkPage covers every matching row exactly once, newest first, with
+// ties on updated_at broken by work_id, and reports the last page.
+func TestListWorkPageWalksEveryRowOnce(t *testing.T) {
+	s := newWorkStore(t)
+	ctx := context.Background()
+	stamps := []string{"2026-11-30T01:00:00.000000+00:00", "2026-11-30T02:00:00.000000+00:00", "2026-11-30T02:00:00.000000+00:00", "2026-11-30T02:00:00.000000+00:00", "2026-11-30T03:00:00.000000+00:00", "2026-11-30T04:00:00.000000+00:00", "2026-11-30T04:00:00.000000+00:00"}
+	var want []string
+	for i, ts := range stamps {
+		w, err := s.CreateWork(ctx, WorkCreate{Title: fmt.Sprintf("w%d", i), Kind: "general", Visibility: "circle"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := "completed"
+		if i%2 == 0 {
+			st = "failed"
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE tracked_work SET updated_at = ?, state = ? WHERE work_id = ?`, ts, st, w.WorkID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := s.ListWork(ctx, WorkFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.SliceStable(all, func(i, j int) bool {
+		if all[i].UpdatedAt != all[j].UpdatedAt {
+			return all[i].UpdatedAt > all[j].UpdatedAt
+		}
+		return all[i].WorkID > all[j].WorkID
+	})
+	for _, w := range all {
+		want = append(want, w.WorkID)
+	}
+
+	for _, limit := range []int{1, 2, 3, 7, 50} {
+		var got []string
+		var after *WorkCursor
+		for pages := 0; ; pages++ {
+			if pages > len(stamps) {
+				t.Fatalf("limit %d: no end after %d pages", limit, pages)
+			}
+			rows, next, err := s.ListWorkPage(ctx, WorkFilter{}, limit, after)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) > limit {
+				t.Fatalf("limit %d: page of %d", limit, len(rows))
+			}
+			for _, w := range rows {
+				got = append(got, w.WorkID)
+			}
+			if next == nil {
+				break
+			}
+			after = next
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("limit %d: got %v, want %v", limit, got, want)
+		}
+	}
+
+	failed, next, err := s.ListWorkPage(ctx, WorkFilter{States: []string{"failed"}}, 10, nil)
+	if err != nil || next != nil || len(failed) != 4 {
+		t.Fatalf("States filter: %d rows, next %v, err %v; want 4, nil", len(failed), next, err)
+	}
+	none, _, err := s.ListWorkPage(ctx, WorkFilter{States: []string{}}, 10, nil)
+	if err != nil || len(none) != 0 {
+		t.Fatalf("empty States: %d rows, err %v; want none", len(none), err)
+	}
+	if _, _, err := s.ListWorkPage(ctx, WorkFilter{States: []string{"paused"}}, 10, nil); err == nil {
+		t.Fatal("a calendar-only state in States should be refused like State")
 	}
 }

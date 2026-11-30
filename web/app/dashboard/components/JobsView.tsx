@@ -1,13 +1,20 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BriefcaseBusiness, Play, RefreshCw, RotateCcw, XCircle } from "lucide-react";
 import { cn, shortPath, timeAgo } from "../lib/utils";
-import type { JobStatus, JobsResponse, RecurringJobStatus } from "../types";
+import type { JobStatus, JobsPage, JobsResponse, RecurringJobStatus } from "../types";
 import { EmptyState } from "../../ui";
 
 type JobItem =
   | { type: "work"; id: string; status: JobStatus }
   | { type: "recurring"; id: string; status: RecurringJobStatus };
 type JobFilter = "all" | "attention" | "active" | "recurring" | "closed";
+
+/** Jobs per page. The daemon groups match the filters below (rfcs/bounded-lists.md). */
+const JOBS_PAGE = 100;
+
+function jobKey(status: JobStatus): string {
+  return status.job_id || status.work_id || "";
+}
 
 const terminalStates = new Set(["completed", "failed", "cancelled", "expired", "unavailable"]);
 const retryableTerminalStates = new Set(["failed", "unavailable"]);
@@ -98,27 +105,73 @@ export function JobsView({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  // null until the first response tells whether the daemon pages: a daemon
+  // that pages answers a limit with next_cursor; an older one sends its
+  // complete list, which is then filtered here, as before.
+  const pagedRef = useRef<boolean | null>(null);
+  const filterRef = useRef<JobFilter>(filter);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [paged, setPaged] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  const fetchPage = useCallback(async (group: JobFilter, cursor: string | null): Promise<JobsPage> => {
+    const q = new URLSearchParams({ view: "summary" });
+    if (pagedRef.current !== false) {
+      q.set("limit", String(JOBS_PAGE));
+      if (pagedRef.current && group !== "all") q.set("group", group);
+      if (cursor) q.set("cursor", cursor);
+    }
+    const res = await fetch(`${apiBase}/jobs?${q}`);
+    if (!res.ok) throw new Error(`Error ${res.status}`);
+    return (await res.json()) as JobsPage;
+  }, [apiBase]);
+
   const fetchJobs = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${apiBase}/jobs?view=summary`);
-      if (!res.ok) {
-        setError(`Error ${res.status}`);
-        return;
+      const group = filterRef.current;
+      let data = await fetchPage(group, null);
+      if (pagedRef.current === null) {
+        pagedRef.current = "next_cursor" in data;
+        setPaged(pagedRef.current);
+        if (pagedRef.current && group !== "all") data = await fetchPage(group, null);
       }
-      const data = (await res.json()) as JobsResponse;
       setJobs({ work: data.work || [], recurring: data.recurring || [] });
+      setNextCursor(pagedRef.current ? data.next_cursor ?? null : null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load jobs");
     } finally {
       setLoading(false);
     }
-  }, [apiBase]);
+  }, [fetchPage]);
 
   useEffect(() => {
     void fetchJobs();
   }, [fetchJobs, refreshSignal]);
+
+  // A paged daemon filters on the server, so a new tab is a new first page.
+  useEffect(() => {
+    filterRef.current = filter;
+    if (pagedRef.current) void fetchJobs();
+  }, [filter, fetchJobs]);
+
+  const loadOlder = useCallback(async () => {
+    if (!nextCursor) return;
+    setLoadingMore(true);
+    try {
+      const data = await fetchPage(filterRef.current, nextCursor);
+      setJobs((prev) => {
+        const seen = new Set(prev.work.map(jobKey));
+        return { work: [...prev.work, ...(data.work || []).filter((w) => !seen.has(jobKey(w)))], recurring: prev.recurring };
+      });
+      setNextCursor(data.next_cursor ?? null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load older jobs");
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [fetchPage, nextCursor]);
 
   const items = useMemo<JobItem[]>(() => {
     const workItems = jobs.work.map((status): JobItem => ({
@@ -138,6 +191,10 @@ export function JobsView({
     });
   }, [jobs]);
 
+  // On a paged daemon a filtered tab loads only its own group, so the other
+  // counts are unknown, not zero.
+  const metric = (label: JobFilter, count: number): number | null =>
+    paged && filter !== "all" && filter !== label ? null : count;
   const activeCount = items.filter(isActiveItem).length;
   const attentionCount = items.filter(isAttentionItem).length;
   const closedCount = items.length - activeCount - attentionCount;
@@ -240,9 +297,9 @@ export function JobsView({
           <h1 className="mt-1 font-headline text-2xl font-semibold text-on-surface">tracked work</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <JobMetric label="active" value={activeCount} />
-          <JobMetric label="attention" value={attentionCount} />
-          <JobMetric label="closed" value={closedCount} />
+          <JobMetric label="active" value={metric("active", activeCount)} more={Boolean(nextCursor)} />
+          <JobMetric label="attention" value={metric("attention", attentionCount)} more={Boolean(nextCursor)} />
+          <JobMetric label="closed" value={metric("closed", closedCount)} more={Boolean(nextCursor)} />
           <button
             onClick={() => void fetchJobs()}
             aria-label="Refresh jobs"
@@ -259,7 +316,7 @@ export function JobsView({
             <EmptyState icon={<RefreshCw className="h-5 w-5 animate-spin" />} title="loading jobs">reading durable work from daemon</EmptyState>
           ) : error ? (
             <EmptyState icon={<XCircle className="h-5 w-5" />} title="jobs unavailable">{error}</EmptyState>
-          ) : items.length === 0 ? (
+          ) : items.length === 0 && filter === "all" ? (
             <EmptyState icon={<BriefcaseBusiness className="h-5 w-5" />} title="no jobs yet">create one with repowire jobs create or an MCP job_create tool call</EmptyState>
           ) : (
             <>
@@ -270,6 +327,17 @@ export function JobsView({
               <JobGroup title="active" items={activeItems} selectedId={selected?.id ?? null} onSelect={selectJob} />
               <JobGroup title="needs attention" items={attentionItems} selectedId={selected?.id ?? null} onSelect={selectJob} />
               <JobGroup title="closed" items={closedItems} selectedId={selected?.id ?? null} onSelect={selectJob} />
+              {nextCursor && (
+                <div className="px-4 py-3">
+                  <button
+                    onClick={() => void loadOlder()}
+                    disabled={loadingMore}
+                    className="w-full rounded border border-border px-3 py-2 font-mono text-[11px] uppercase tracking-[0.16em] text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface disabled:opacity-50"
+                  >
+                    {loadingMore ? "loading older jobs" : "load older jobs"}
+                  </button>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -319,10 +387,11 @@ function JobFilterBar({ filter, onChange }: { filter: JobFilter; onChange: (filt
   );
 }
 
-function JobMetric({ label, value }: { label: string; value: number }) {
+/** A count of the loaded jobs; "+" while older pages are not loaded. */
+function JobMetric({ label, value, more = false }: { label: string; value: number | null; more?: boolean }) {
   return (
     <div className="border border-border-faint bg-surface-container-low px-2.5 py-1 text-right font-mono">
-      <div className="text-sm font-bold tabular-nums text-primary-fixed">{value}</div>
+      <div className="text-sm font-bold tabular-nums text-primary-fixed">{value === null ? "–" : <>{value}{more && "+"}</>}</div>
       <div className="text-[9px] uppercase tracking-[0.16em] text-outline">{label}</div>
     </div>
   );

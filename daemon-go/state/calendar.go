@@ -169,6 +169,7 @@ func (s *Store) GetCalendarEntry(ctx context.Context, calendarID string) (*Calen
 // keyword-arg semantics where None == no filter).
 type CalendarFilter struct {
 	State           *string
+	NotState        *string
 	OwnerPeerID     *string
 	CreatedByPeerID *string
 	Circle          *string
@@ -181,6 +182,10 @@ func (s *Store) ListCalendarEntries(ctx context.Context, f CalendarFilter) ([]*C
 	if f.State != nil {
 		clauses = append(clauses, "state = ?")
 		params = append(params, *f.State)
+	}
+	if f.NotState != nil {
+		clauses = append(clauses, "state <> ?")
+		params = append(params, *f.NotState)
 	}
 	if f.OwnerPeerID != nil {
 		clauses = append(clauses, "owner_peer_id = ?")

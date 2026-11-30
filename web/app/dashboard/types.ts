@@ -116,6 +116,12 @@ export interface JobsResponse {
   recurring: RecurringJobStatus[];
 }
 
+/** A paged /jobs response. next_cursor is absent from an older daemon's
+ * complete list, and null on the last page. */
+export interface JobsPage extends JobsResponse {
+  next_cursor?: string | null;
+}
+
 export interface DaemonHealth {
   status: string;
   version: string;
