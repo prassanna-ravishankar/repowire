@@ -78,6 +78,12 @@ struct Composer: View {
                 Menu {
                     Button("Photo library", systemImage: "photo.on.rectangle") { pickingPhoto = true }
                     Button("Files", systemImage: "folder") { pickingFile = true }
+                    Section("Send as") {
+                        Picker("Send as", selection: $mode) {
+                            Label("Ask, expect a reply", systemImage: "arrow.up").tag(SendMode.ask)
+                            Label("Notify, no reply needed", systemImage: "bell").tag(SendMode.notify)
+                        }
+                    }
                 } label: {
                     Image(systemName: "plus")
                         .font(.title3.weight(.medium))
@@ -111,7 +117,10 @@ struct Composer: View {
         .padding(.horizontal, Theme.Space.m)
         .padding(.vertical, Theme.Space.s)
         .onAppear { text = UserDefaults.standard.string(forKey: draftKey) ?? "" }
-        .onChange(of: text) { _, value in UserDefaults.standard.set(value, forKey: draftKey) }
+        .onChange(of: text) { _, value in
+            UserDefaults.standard.set(value, forKey: draftKey)
+            error = nil
+        }
         .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: .images)
         .onChange(of: photo) { _, item in Task { await load(item) } }
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item]) { result in
@@ -123,6 +132,7 @@ struct Composer: View {
                     failed += 1
                 } catch {
                     self.error = "Couldn't open that file."
+                    failed += 1
                 }
             }
         }
@@ -132,21 +142,27 @@ struct Composer: View {
 
     private var sendButton: some View {
         Button(action: send) {
-            Image(systemName: sending ? "ellipsis" : mode == .ask ? "arrow.up" : "bell.fill")
-                .font(.body.weight(.bold))
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
+            Group {
+                if sending {
+                    ProgressView().tint(Theme.Palette.onBubble)
+                } else {
+                    Image(systemName: mode == .ask ? "arrow.up" : "bell.fill")
+                        .font(.body.weight(.bold))
+                        .contentTransition(.symbolEffect(.replace))
+                }
+            }
+            .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.circle)
-        .tint(Theme.Palette.accentFill)
+        .tint(Theme.Palette.bubble)
         .disabled(!canSend)
         .contextMenu {
             Button("Ask, expect a reply", systemImage: "arrow.up") { mode = .ask }
             Button("Notify, no reply needed", systemImage: "bell") { mode = .notify }
         }
         .accessibilityLabel(mode == .ask ? "Send ask" : "Send notification")
-        .accessibilityHint("Touch and hold to switch between ask and notify")
+        .accessibilityHint("Touch and hold, or use the plus menu, to switch between ask and notify")
         .accessibilityIdentifier("composer.send")
     }
 
@@ -160,6 +176,7 @@ struct Composer: View {
         defer { photo = nil }
         guard let data = try? await item.loadTransferable(type: Data.self), let picked = await PendingAttachment.photo(data) else {
             error = "Couldn't read that photo."
+            failed += 1
             return
         }
         attach(picked)
@@ -228,7 +245,7 @@ private struct AttachmentChip: View {
                 .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
         }
         .padding(.top, Theme.Space.s)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("composer.attachment")
     }
 }

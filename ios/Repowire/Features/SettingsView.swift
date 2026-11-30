@@ -83,7 +83,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button(role: .close) { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
             }
             .task { notifications = await Notifications.status() }
             .confirmationDialog("Disconnect from the relay?", isPresented: $confirmSignOut, titleVisibility: .visible) {

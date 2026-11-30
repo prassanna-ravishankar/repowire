@@ -22,6 +22,10 @@ nonisolated enum Theme {
         /// Dark mode keeps the bright accent and puts dark text on it.
         static let accentFill = dynamic(light: 0x2C54DD, dark: 0x7590EC)
         static let accentSoft = dynamic(light: 0xEEF2FF, dark: 0x202636)
+        /// Your side of a conversation: saturated cobalt with white text in both
+        /// themes, as Messages keeps its blue, instead of dark mode's bright accent.
+        static let bubble = dynamic(light: 0x2C54DD, dark: 0x3557D6)
+        static let onBubble = dynamic(light: 0xFFFFFF, dark: 0xFFFFFF)
         /// The agent's side of a conversation: a warm grey, as Messages uses grey.
         static let agentBubble = dynamic(light: 0xEFEDE8, dark: 0x262523)
         static let border = dynamic(light: 0xE8E5DF, dark: 0x2A2926)

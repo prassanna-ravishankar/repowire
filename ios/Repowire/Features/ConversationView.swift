@@ -24,6 +24,9 @@ struct ConversationView<Top: View>: View {
     @State private var showInfo = false
     @State private var position = ScrollPosition()
     @State private var atBottom = true
+    /// New entries that arrived while scrolled up, shown on the jump button.
+    @State private var unseen = 0
+    @State private var olderFailed = false
     @FocusState private var composing: Bool
 
     private var peer: Peer? { model.peer(id: peerId) }
@@ -50,10 +53,18 @@ struct ConversationView<Top: View>: View {
             LazyVStack(alignment: .leading, spacing: Theme.Space.s) {
                 if older != nil {
                     // Like Messages: earlier history loads as you reach the top.
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, Theme.Space.s)
-                        .onAppear { Task { await loadOlder(peer) } }
+                    Group {
+                        if olderFailed {
+                            Button("Couldn't load earlier messages. Retry", systemImage: "arrow.clockwise") {
+                                Task { await loadOlder(peer) }
+                            }
+                            .font(.footnote)
+                        } else {
+                            ProgressView().onAppear { Task { await loadOlder(peer) } }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, Theme.Space.s)
                 }
                 if loading && turns.isEmpty {
                     PlaceholderThread()
@@ -84,11 +95,17 @@ struct ConversationView<Top: View>: View {
         // Open at the newest message and stay pinned there as messages arrive,
         // unless you have scrolled up to read.
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        // Pinned to the newest message only while you are there; reading higher
+        // up, new messages must not move the text under your eyes.
+        .defaultScrollAnchor(atBottom ? .bottom : nil, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.soft, for: .all)
         .onScrollTargetVisibilityChange(idType: String.self) { visible in
             atBottom = visible.contains(Self.bottom)
+            if atBottom { unseen = 0 }
+        }
+        .onChange(of: rows.count) { old, new in
+            if !atBottom && new > old { unseen += new - old }
         }
         .simultaneousGesture(TapGesture().onEnded { composing = false })
         .background(Theme.Palette.page)
@@ -101,6 +118,18 @@ struct ConversationView<Top: View>: View {
                 .font(.body.weight(.semibold))
                 .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
                 .glassEffect(.regular.interactive(), in: .circle)
+                .overlay(alignment: .topTrailing) {
+                    if unseen > 0 {
+                        Text("\(unseen)")
+                            .font(.caption2.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.Palette.onBubble)
+                            .padding(.horizontal, Theme.Space.xs + Theme.Space.xxs)
+                            .background(Theme.Palette.bubble, in: .capsule)
+                            .offset(x: Theme.Space.xs, y: -Theme.Space.xs)
+                    }
+                }
+                .accessibilityValue(unseen > 0 ? "\(unseen) new" : "")
                 .padding(Theme.Space.l)
                 .transition(.scale.combined(with: .opacity))
                 .accessibilityIdentifier("conversation.jump")
@@ -114,9 +143,20 @@ struct ConversationView<Top: View>: View {
             }
         }
         .navigationTitle(peer.label)
-        .navigationSubtitle(subtitle(peer))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            // Name and live status, as Messages shows a contact under the notch.
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: Theme.Space.xxs) {
+                    Text(peer.label).font(.headline).lineLimit(1)
+                    HStack(spacing: Theme.Space.xs) {
+                        PeerActivity(peer: peer)
+                        Text(subtitle(peer)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("conversation.title")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("About \(peer.label)", systemImage: "info.circle") { showInfo = true }
                     .accessibilityIdentifier("conversation.info")
@@ -173,10 +213,14 @@ struct ConversationView<Top: View>: View {
         guard let cursor = older, !loadingOlder else { return }
         loadingOlder = true
         defer { loadingOlder = false }
-        if let page = try? await model.transcript(for: peer, before: cursor) {
+        do {
+            let page = try await model.transcript(for: peer, before: cursor)
             let known = Set(turns.map(\.id))
             turns = page.turns.filter { !known.contains($0.id) } + turns
             older = page.nextBefore
+            olderFailed = false
+        } catch {
+            olderFailed = true
         }
     }
 }
@@ -349,12 +393,12 @@ private struct Bubble: View {
                     if !parts.text.isEmpty {
                         Text(markdown: parts.text)
                             .font(.body)
-                            .foregroundStyle(mine ? Theme.Palette.onAccent : Theme.Palette.foreground)
+                            .foregroundStyle(mine ? Theme.Palette.onBubble : Theme.Palette.foreground)
                     }
                     ForEach(parts.files, id: \.self) { file in
                         Label((file as NSString).lastPathComponent, systemImage: "paperclip")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(mine ? Theme.Palette.onAccent : Theme.Palette.foreground)
+                            .foregroundStyle(mine ? Theme.Palette.onBubble : Theme.Palette.foreground)
                     }
                     if !tools.isEmpty { FlowTools(tools: tools) }
                 }
@@ -374,7 +418,7 @@ private struct Bubble: View {
 
     private var fill: Color {
         switch style {
-        case .mine: Theme.Palette.accentFill
+        case .mine: Theme.Palette.bubble
         case .agent: Theme.Palette.agentBubble
         case .toYou: Theme.Palette.accentSoft
         }
@@ -538,7 +582,7 @@ private struct AgentInfo: View {
             .navigationTitle(peer.label)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button(role: .close) { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
             }
         }
         .presentationDetents([.medium, .large])
@@ -562,7 +606,7 @@ private struct OriginalSheet: View {
             .navigationTitle("Original")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button(role: .close) { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
             }
         }
         .presentationDetents([.medium, .large])
