@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -506,17 +507,13 @@ func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string
 	items := []timelineItem{}
 	final := map[string]bool{}
 	// A user turn is read from history, which carries the runtime's fields
-	// and the full text. Its live event's ids do not match history's, so a
-	// live user event is dropped only when the same session's history holds a
-	// user turn with the same text (whitespace collapsed: the live path
-	// collapses it). Any other live user event stays, as unknown, so a turn
-	// history has not caught up with is never hidden.
-	historyUserTexts := map[string]bool{}
-	for _, turn := range history.Turns {
-		if turn.Role == "user" {
-			historyUserTexts[turn.SessionID+"\x00"+collapseSpace(turn.Text)] = true
-		}
-	}
+	// and the full text. Its live event's ids do not match history's, so each
+	// live user event claims at most one history user turn: same session,
+	// same text (whitespace collapsed, as the live path does), within
+	// liveMatchWindow of it. A claimed event is dropped for its history copy;
+	// any other stays, as unknown, so a repeated prompt or a turn history has
+	// not caught up with is never hidden.
+	claim := newHistoryClaims(history.Turns)
 	for _, event := range h.reg.GetEvents() {
 		typ, _ := event["type"].(string)
 		if typ != "chat_turn" {
@@ -537,8 +534,12 @@ func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string
 			continue
 		}
 		role, _ := event["role"].(string)
-		if text, _ := event["text"].(string); role == "user" && historyUserTexts[sid+"\x00"+collapseSpace(text)] {
-			continue
+		if role == "user" {
+			text, _ := event["text"].(string)
+			at, _ := event["timestamp"].(string)
+			if claim(sid, text, at) {
+				continue
+			}
 		}
 		key := sid + ":" + turnID
 		final[key] = true
@@ -738,4 +739,52 @@ func firstHistorySession(binding *state.SessionBinding, fallback string) any {
 // collapseSpace is text with each run of whitespace made one space, trimmed.
 func collapseSpace(text string) string {
 	return strings.Join(strings.Fields(text), " ")
+}
+
+// liveMatchWindow bounds how far apart a live user event and its history
+// entry can be. The only live user events the timeline carries are the codex
+// bridge's, posted as each user item completes.
+const liveMatchWindow = 5 * time.Minute
+
+// newHistoryClaims returns a function that pairs a live user event with one
+// unclaimed history user turn (same session, same collapsed text, nearest in
+// time within liveMatchWindow), reporting whether it found one.
+func newHistoryClaims(turns []historyTurn) func(session, text, at string) bool {
+	type candidate struct {
+		at      time.Time
+		claimed bool
+	}
+	byKey := map[string][]*candidate{}
+	for _, turn := range turns {
+		if turn.Role != "user" {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, turn.Timestamp)
+		if err != nil {
+			continue
+		}
+		key := turn.SessionID + "\x00" + collapseSpace(turn.Text)
+		byKey[key] = append(byKey[key], &candidate{at: at})
+	}
+	return func(session, text, at string) bool {
+		when, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			return false
+		}
+		var best *candidate
+		for _, c := range byKey[session+"\x00"+collapseSpace(text)] {
+			gap := when.Sub(c.at).Abs()
+			if c.claimed || gap > liveMatchWindow {
+				continue
+			}
+			if best == nil || gap < when.Sub(best.at).Abs() {
+				best = c
+			}
+		}
+		if best == nil {
+			return false
+		}
+		best.claimed = true
+		return true
+	}
 }

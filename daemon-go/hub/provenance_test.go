@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -36,8 +37,11 @@ func writeJSONL(t *testing.T, entries []map[string]any) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "s1.jsonl")
 	var b strings.Builder
+	base := time.Now().UTC().Add(-time.Minute)
 	for i, e := range entries {
-		e["timestamp"] = "2026-11-30T10:00:" + string(rune('0'+i/10)) + string(rune('0'+i%10)) + "Z"
+		if _, set := e["timestamp"]; !set || e["timestamp"] == "2026-11-30T10:00:00Z" {
+			e["timestamp"] = base.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano)
+		}
 		raw, _ := json.Marshal(e)
 		b.Write(raw)
 		b.WriteByte('\n')
@@ -321,5 +325,37 @@ func TestTimelineKeepsLiveUserTurnsHistoryLacks(t *testing.T) {
 	want := map[string]bool{"history:in history\nalready:terminal": true, "realtime:newer, not in history yet:unknown": true}
 	if len(users) != 2 || !want[users[0]] || !want[users[1]] {
 		t.Fatalf("user items %v", users)
+	}
+}
+
+// TestTimelineKeepsRepeatedPrompts: a prompt repeated later in a session is
+// its own turn. A live event claims at most one history turn, and only one
+// near it in time, so neither a repeat nor an aged-out earlier event hides a
+// turn.
+func TestTimelineKeepsRepeatedPrompts(t *testing.T) {
+	r := newProvRig(t)
+	peer := &proto.Peer{PeerID: "repow-1-me", DisplayName: "me"}
+	old := time.Now().UTC().Add(-30 * time.Minute).Format(time.RFC3339Nano)
+	recent := time.Now().UTC().Add(-10 * time.Second).Format(time.RFC3339Nano)
+	history := historyResult{Turns: parseClaudeHistory(writeJSONL(t, []map[string]any{
+		claudeUser("continue", map[string]any{"timestamp": old}),
+		claudeUser("continue", map[string]any{"timestamp": recent}),
+	}))}
+	// Two live "continue" events now: one is the recent history turn, the other
+	// a newer repeat history has not caught up with. The old turn's own event
+	// has aged out of the event journal.
+	for _, id := range []string{"live-a", "live-b"} {
+		r.h.reg.AddEvent(context.Background(), "chat_turn", map[string]any{"peer_id": "repow-1-me", "peer": "me", "role": "user", "text": "continue", "session_id": "s1", "turn_id": id})
+	}
+	items := r.h.timeline(peer, history, "")
+	r.h.withProvenance(context.Background(), items)
+	counts := map[string]int{}
+	for _, item := range items {
+		if item.Role == "user" {
+			counts[item.Source+":"+item.Provenance.Sender.Kind]++
+		}
+	}
+	if counts["history:terminal"] != 2 || counts["realtime:unknown"] != 1 || len(counts) != 2 {
+		t.Fatalf("user items %v, want both history turns and the one unmatched live repeat", counts)
 	}
 }
