@@ -19,6 +19,7 @@ import (
 	"io"
 	"log"
 	"math"
+	mathrand "math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -450,7 +451,7 @@ func (c *Client) runLoop(ctx context.Context) {
 		close(c.done)
 		c.mu.Unlock()
 	}()
-	backoff := initialBackoff
+	policy := reconnectPolicy{backoff: initialBackoff}
 	for {
 		if ctx.Err() != nil {
 			return
@@ -459,26 +460,62 @@ func (c *Client) runLoop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err != nil {
+		delay := policy.next(err, connected, time.Now(), reconnectJitter)
+		switch {
+		case websocket.CloseStatus(err) == websocket.StatusServiceRestart:
+			log.Printf("relay: relay restarting, reconnecting in %s", delay.Round(time.Millisecond))
+		case err != nil:
 			c.recordErr(err)
-			log.Printf("relay: connection lost, reconnecting in %s: %v", backoff, err)
-		} else {
-			log.Printf("relay: closed cleanly, reconnecting in %s", backoff)
-		}
-		if connected {
-			backoff = initialBackoff // reset once we had a live connection
+			log.Printf("relay: connection lost, reconnecting in %s: %v", delay.Round(time.Millisecond), err)
+		default:
+			log.Printf("relay: closed cleanly, reconnecting in %s", delay.Round(time.Millisecond))
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(backoff):
-		}
-		if !connected {
-			if backoff *= 2; backoff > maxBackoff {
-				backoff = maxBackoff
-			}
+		case <-time.After(delay):
 		}
 	}
+}
+
+// restartWindow is how long after the relay says it is restarting (close
+// status 1012) a daemon keeps redialling every second rather than backing off
+// (rfcs/relay-deploys.md). The new relay is usually up well inside it.
+const restartWindow = 60 * time.Second
+
+// reconnectPolicy decides how long to wait before the next dial.
+type reconnectPolicy struct {
+	backoff      time.Duration
+	restartUntil time.Time // monotonic: set by a 1012, never reset by a reconnect
+}
+
+// next returns the wait before the next dial after a connection attempt that
+// ended with err (connected reports whether it had been live). After a 1012
+// the first redial is immediate (jitter only), and every failure inside the
+// restart window, of any kind, retries after a second; outside it the usual
+// doubling backoff applies, reset by a live connection.
+func (p *reconnectPolicy) next(err error, connected bool, now time.Time, jitter func() time.Duration) time.Duration {
+	if websocket.CloseStatus(err) == websocket.StatusServiceRestart {
+		p.restartUntil = now.Add(restartWindow)
+		p.backoff = initialBackoff
+		return jitter()
+	}
+	if now.Before(p.restartUntil) {
+		return time.Second + jitter()
+	}
+	if connected {
+		p.backoff = initialBackoff
+	}
+	delay := p.backoff
+	if !connected {
+		p.backoff = min(p.backoff*2, maxBackoff)
+	}
+	return delay
+}
+
+// reconnectJitter spreads many daemons' redials over a quarter second.
+func reconnectJitter() time.Duration {
+	return time.Duration(mathrand.Int64N(int64(250 * time.Millisecond)))
 }
 
 // connectAndServe dials the relay and serves frames until the socket closes or

@@ -69,9 +69,11 @@ spec:
             port: {{ .Values.relay.port }}
           initialDelaySeconds: 10
           periodSeconds: 30
+        # /health answers 503 while the relay drains, and within a second of
+        # start: probe often so the pod is marked ready (and unready) fast.
         readinessProbe:
           httpGet:
             path: /health
             port: {{ .Values.relay.port }}
-          initialDelaySeconds: 5
-          periodSeconds: 10
+          initialDelaySeconds: 1
+          periodSeconds: 2

@@ -3,8 +3,12 @@ package relayserver
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -33,10 +37,19 @@ func (t ShareToken) expired(now time.Time) bool {
 	return t.ExpiresAt != nil && !now.Before(*t.ExpiresAt)
 }
 
+// tokenStore holds share links. With a database (rfcs/relay-deploys.md) they
+// survive restarts: every create and revoke commits before it succeeds, and
+// every lookup reads the table, so there is no cache to diverge. Without one
+// they live in memory, as a relay without a state file always did.
 type tokenStore struct {
 	mu     sync.Mutex
-	shares map[string]ShareToken
+	shares map[string]ShareToken // memory mode only
+	db     *sql.DB               // durable mode when set
 }
+
+// errShareStore is a share database failure; callers answer 503 rather than
+// treat a share as absent, so a revoked link cannot come back.
+var errShareStore = errors.New("share store unavailable")
 
 func newTokenStore() *tokenStore {
 	return &tokenStore{shares: map[string]ShareToken{}}
@@ -70,35 +83,102 @@ func (s *tokenStore) validate(key string) (APIKey, bool) {
 	return APIKey{Key: key, UserID: "token-" + secretHash(key)}, true
 }
 
-func (s *tokenStore) createShare(userID, peerName, peerID, permissions string, ttl time.Duration) ShareToken {
+func (s *tokenStore) createShare(userID, peerName, peerID, permissions string, ttl time.Duration) (ShareToken, error) {
 	now := time.Now().UTC()
 	share := ShareToken{ShareID: randomID("sh_", 12), UserID: userID, PeerName: peerName, PeerID: peerID, Permissions: permissions, CreatedAt: now}
 	if ttl > 0 {
 		expires := now.Add(ttl)
 		share.ExpiresAt = &expires
 	}
+	if s.db != nil {
+		var expires any
+		if share.ExpiresAt != nil {
+			expires = share.ExpiresAt.UnixNano()
+		}
+		if _, err := s.db.Exec(`INSERT INTO relay_shares(share_id,user_id,peer_name,peer_id,permissions,created_at,expires_at) VALUES(?,?,?,?,?,?,?)`,
+			share.ShareID, share.UserID, share.PeerName, share.PeerID, share.Permissions, share.CreatedAt.UnixNano(), expires); err != nil {
+			return ShareToken{}, errShareStore
+		}
+		return share, nil
+	}
 	s.mu.Lock()
 	s.shares[share.ShareID] = share
 	s.mu.Unlock()
-	return share
+	return share, nil
 }
 
-func (s *tokenStore) share(id string) (ShareToken, bool) {
+const shareColumns = `share_id,user_id,peer_name,peer_id,permissions,created_at,expires_at`
+
+func scanShare(row interface{ Scan(...any) error }) (ShareToken, error) {
+	var share ShareToken
+	var created int64
+	var expires sql.NullInt64
+	if err := row.Scan(&share.ShareID, &share.UserID, &share.PeerName, &share.PeerID, &share.Permissions, &created, &expires); err != nil {
+		return ShareToken{}, err
+	}
+	share.CreatedAt = time.Unix(0, created).UTC()
+	if expires.Valid {
+		at := time.Unix(0, expires.Int64).UTC()
+		share.ExpiresAt = &at
+	}
+	return share, nil
+}
+
+// share looks a share up; an expired one is dropped and reported absent.
+func (s *tokenStore) share(id string) (ShareToken, bool, error) {
+	now := time.Now().UTC()
+	if s.db != nil {
+		share, err := scanShare(s.db.QueryRow(`SELECT `+shareColumns+` FROM relay_shares WHERE share_id=?`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ShareToken{}, false, nil
+		}
+		if err != nil {
+			return ShareToken{}, false, errShareStore
+		}
+		if share.expired(now) {
+			if _, err := s.db.Exec(`DELETE FROM relay_shares WHERE share_id=?`, id); err != nil {
+				return ShareToken{}, false, errShareStore
+			}
+			return ShareToken{}, false, nil
+		}
+		return share, true, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	share, ok := s.shares[id]
-	if ok && share.expired(time.Now().UTC()) {
+	if ok && share.expired(now) {
 		delete(s.shares, id)
-		return ShareToken{}, false
+		return ShareToken{}, false, nil
 	}
-	return share, ok
+	return share, ok, nil
 }
 
-func (s *tokenStore) listShares(userID string) []ShareToken {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *tokenStore) listShares(userID string) ([]ShareToken, error) {
 	now := time.Now().UTC()
 	out := []ShareToken{}
+	if s.db != nil {
+		if _, err := s.db.Exec(`DELETE FROM relay_shares WHERE expires_at IS NOT NULL AND expires_at<=?`, now.UnixNano()); err != nil {
+			return nil, errShareStore
+		}
+		rows, err := s.db.Query(`SELECT `+shareColumns+` FROM relay_shares WHERE user_id=? ORDER BY created_at`, userID)
+		if err != nil {
+			return nil, errShareStore
+		}
+		defer rows.Close()
+		for rows.Next() {
+			share, err := scanShare(rows)
+			if err != nil {
+				return nil, errShareStore
+			}
+			out = append(out, share)
+		}
+		if rows.Err() != nil {
+			return nil, errShareStore
+		}
+		return out, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for id, share := range s.shares {
 		if share.expired(now) {
 			delete(s.shares, id)
@@ -108,17 +188,61 @@ func (s *tokenStore) listShares(userID string) []ShareToken {
 			out = append(out, share)
 		}
 	}
-	return out
+	return out, nil
 }
 
-func (s *tokenStore) revokeShare(id string) bool {
+// revokeShare removes a share; it commits before reporting success.
+func (s *tokenStore) revokeShare(id string) (bool, error) {
+	if s.db != nil {
+		res, err := s.db.Exec(`DELETE FROM relay_shares WHERE share_id=?`, id)
+		if err != nil {
+			return false, errShareStore
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return false, errShareStore
+		}
+		return n > 0, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.shares[id]; !ok {
-		return false
+		return false, nil
 	}
 	delete(s.shares, id)
-	return true
+	return true, nil
+}
+
+// openShareStore makes shares durable in the SQLite file at path, in their
+// own table (shares may never expire, unlike OAuth records). It fails when
+// the table cannot be created or read, so a relay never starts with its
+// shares silently gone.
+func openShareStore(path string) (*sql.DB, error) {
+	if path != ":memory:" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return nil, err
+		}
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	for _, q := range []string{
+		"PRAGMA busy_timeout=5000",
+		`CREATE TABLE IF NOT EXISTS relay_shares (share_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, peer_name TEXT NOT NULL, peer_id TEXT NOT NULL DEFAULT '', permissions TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER)`,
+		"CREATE INDEX IF NOT EXISTS relay_shares_user ON relay_shares(user_id)",
+		"SELECT count(*) FROM relay_shares",
+	} {
+		if _, err := db.Exec(q); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+	}
+	if path != ":memory:" {
+		_ = os.Chmod(path, 0o600)
+	}
+	return db, nil
 }
 
 // address is how the relay names the shared peer to the daemon: its peer_id

@@ -117,12 +117,16 @@ budget of 8 seconds, well under the pod's 30-second grace:
 2. **Fail work in flight promptly:**
    - pending tunneled requests and streams get their error now, through the
      existing failure and unregister paths;
-   - cross-machine work is cancelled through its own worker and request
-     contexts only, never through a daemon socket's request context or the
-     base context, which must still be live for step 3.
+   - cross-machine work waits on its target the same way, so it fails on the
+     same path, and a write still waiting on a drained connection fails at once.
+     Nothing cancels a daemon socket's request context or the base context,
+     which must still be live for step 3.
 3. **Close every daemon socket with status `1012`** (service restart),
-   concurrently. Each close waits at most 2 seconds, then the socket is closed
-   hard. No network call runs under the server's lock.
+   concurrently. The 1012 frame is written first, so every daemon learns of the
+   restart at once; only the wait for its reply can take long. The drain waits
+   at most 5 seconds for those replies. (A per-socket cap is not possible: the
+   WebSocket library cannot cut short a close handshake it has begun.) No
+   network call runs under the server's lock.
 4. **Only then is the base context cancelled**, followed by
    `http.Server.Shutdown` with the remaining budget, so long-lived event
    streams end rather than hold it open. The order matters:
