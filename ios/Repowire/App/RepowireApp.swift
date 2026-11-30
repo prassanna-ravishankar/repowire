@@ -111,7 +111,7 @@ struct MainView: View {
         .onAppear { follow(model.route) }
         #if DEBUG
             .task {
-                guard DesignTour.screen == .peer else { return }
+                guard DesignTour.screen == .peer || DesignTour.screen == .terminal else { return }
                 try? await Task.sleep(for: .milliseconds(600))
                 if let peer = model.peers.first(where: { $0.name == DesignTour.peerName }) {
                     agentsPath.append(ConversationLink(peerId: peer.peerId))
@@ -139,7 +139,7 @@ struct MainView: View {
         #if DEBUG
             switch DesignTour.screen {
             case .inbox: return .inbox
-            case .peers, .peer: return .agents
+            case .peers, .peer, .terminal: return .agents
             case .jobs: return .jobs
             default: return .home
             }

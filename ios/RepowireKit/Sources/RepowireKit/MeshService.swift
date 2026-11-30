@@ -26,6 +26,12 @@ public protocol MeshService: Sendable {
     func trace(correlationId: String) async throws -> [String]
     /// Where an ask stands: delivered or queued, open or closed.
     func thread(correlationId: String) async throws -> AskThread
+    /// The visible screen of a peer's pane; throws `PaneUnavailable` when the
+    /// daemon cannot show one.
+    func pane(peerId: String) async throws -> PaneSnapshot
+    /// The pane as it changes: a frame at once, then one per change of the
+    /// screen. Ends with `PaneUnavailable` when the daemon cannot show it.
+    func paneStream(peerId: String) -> AsyncThrowingStream<PaneSnapshot, Error>
     /// Reminds the ask's holder; the daemon allows one per 10 minutes per ask.
     func nudge(correlationId: String) async throws
     /// Stores a file on the daemon for a later send. Files over 10 MB are refused here.

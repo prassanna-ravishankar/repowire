@@ -170,6 +170,22 @@ final class FlowTests: XCTestCase {
         app.sheets.buttons["Disconnect"].firstMatch.waitToAppear().tap()
         app.buttons["onboarding.connect"].waitToAppear()
     }
+
+    func testTerminalShowsThePaneOrSaysWhyNot() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        app.buttons["conversation.terminal"].waitToAppear().tap()
+        XCTAssertTrue(
+            app.element("terminal.screen").waitToAppear().label.contains("go test -race"), "The pane's text shows, escapes stripped")
+        app.buttons["Close"].firstMatch.tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.reveal(app.buttons["peer.docs"]).tap()
+        app.buttons["conversation.terminal"].waitToAppear().tap()
+        XCTAssertTrue(
+            app.element("terminal.unavailable").waitToAppear().exists, "An agent without a pane says so, with the daemon's reason")
+    }
 }
 
 extension String {

@@ -22,6 +22,7 @@ struct ConversationView<Top: View>: View {
     @State private var loadError: MeshError?
     @State private var original: String?
     @State private var showInfo = false
+    @State private var showTerminal = false
     @State private var position = ScrollPosition()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var atBottom = true
@@ -162,10 +163,22 @@ struct ConversationView<Top: View>: View {
                 .accessibilityIdentifier("conversation.title")
             }
             ToolbarItem(placement: .topBarTrailing) {
+                Button("Terminal", systemImage: "terminal") { showTerminal = true }
+                    .accessibilityIdentifier("conversation.terminal")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button("About \(model.name(peer))", systemImage: "info.circle") { showInfo = true }
                     .accessibilityIdentifier("conversation.info")
             }
         }
+        .fullScreenCover(isPresented: $showTerminal) { TerminalView(peer: peer) }
+        #if DEBUG
+            .task {
+                guard DesignTour.screen == .terminal, peer.name == DesignTour.peerName else { return }
+                try? await Task.sleep(for: .milliseconds(400))
+                showTerminal = true
+            }
+        #endif
         .sheet(isPresented: $showInfo) { AgentInfo(peer: peer) }
         // Only a new last row animates (a send, an arrival): not the first
         // load, not older pages above. None under Reduce Motion.

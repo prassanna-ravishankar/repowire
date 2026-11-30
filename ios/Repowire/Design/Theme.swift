@@ -1,3 +1,4 @@
+import RepowireKit
 import SwiftUI
 import UIKit
 
@@ -47,6 +48,37 @@ nonisolated enum Theme {
 
         private static func dynamic(light: UInt32, dark: UInt32) -> Color {
             Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
+        }
+    }
+
+    /// A terminal is dark in both themes, as one is on the computer: ANSI
+    /// colours are chosen against a dark background.
+    enum Terminal {
+        static let background = Color(UIColor(hex: 0x0E0F12))
+        static let foreground = Color(UIColor(hex: 0xD7DAE0))
+        /// The 16 named colours (normal, then bright).
+        static let named: [Color] = [
+            0x1C1E24, 0xE06C6C, 0x7FBF7F, 0xE0B14A, 0x6E9BF5, 0xC28AE0, 0x5FBFBF, 0xC8CCD4,
+            0x5A606B, 0xF08A8A, 0x9FDF9F, 0xF0CB6A, 0x93B5FF, 0xD7A6F0, 0x7FDADA, 0xF3F4F6,
+        ].map { Color(UIColor(hex: $0)) }
+        static let fontSize: CGFloat = 11
+        static let fontRange: ClosedRange<CGFloat> = 6...22
+
+        /// 0 to 15 from the palette; 16 to 231 the 6×6×6 cube; 232 to 255 greys.
+        static func colour(_ colour: TerminalRun.Colour) -> Color {
+            switch colour {
+            case .rgb(let r, let g, let b):
+                return Color(red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
+            case .indexed(let index) where index < 16:
+                return Theme.Terminal.named[index]
+            case .indexed(let index) where index < 232:
+                let cube = index - 16
+                let level = { (step: Int) in step == 0 ? 0.0 : (Double(step) * 40 + 55) / 255 }
+                return Color(red: level(cube / 36), green: level(cube / 6 % 6), blue: level(cube % 6))
+            case .indexed(let index):
+                let grey = (Double(index - 232) * 10 + 8) / 255
+                return Color(red: grey, green: grey, blue: grey)
+            }
         }
     }
 

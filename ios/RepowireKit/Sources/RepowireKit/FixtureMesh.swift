@@ -162,6 +162,42 @@ public actor FixtureMesh: MeshService {
 
     public func nudge(correlationId: String) async throws {}
 
+    /// One frame, then held open, as a quiet pane is.
+    public nonisolated func paneStream(peerId: String) -> AsyncThrowingStream<PaneSnapshot, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    continuation.yield(try await self.pane(peerId: peerId))
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// The backend's pane mid-test run, in colour; every other agent has none.
+    public func pane(peerId: String) async throws -> PaneSnapshot {
+        guard peerList.first(where: { $0.peerId == peerId })?.name == "backend" else {
+            throw PaneUnavailable(code: "missing_pane", hint: "This agent runs without a terminal pane (an app-server session).")
+        }
+        let esc = "\u{1B}["
+        let lines = [
+            "\(esc)1m\(esc)38;5;75m●\(esc)0m Running the race tests next",
+            "",
+            "\(esc)2m$\(esc)22m go test -race ./...",
+            "\(esc)32mok  \(esc)0m  repowire/daemon-go/peer      2.114s",
+            "\(esc)32mok  \(esc)0m  repowire/daemon-go/service   6.882s",
+            "\(esc)31mFAIL\(esc)0m  repowire/daemon-go/state     0.913s",
+            "\(esc)31m    --- FAIL: TestSessionBindingsImport (0.02s)\(esc)0m",
+            "        bindings_test.go:48: legacy import ran twice",
+            "",
+            "\(esc)7m approve? \(esc)27m rm testdata/*.db  \(esc)38;2;224;177;74m[waiting for you]\(esc)0m",
+        ]
+        return PaneSnapshot(
+            paneId: "%3", cols: 80, rows: lines.count, capturedAt: FixtureMesh.iso(.now), text: lines.joined(separator: "\n"))
+    }
+
     public func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef {
         guard data.count <= AttachmentRef.maxBytes else { throw MeshError.attachmentTooLarge(bytes: data.count) }
         return AttachmentRef(

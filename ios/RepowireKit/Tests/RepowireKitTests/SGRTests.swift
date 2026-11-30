@@ -1,0 +1,47 @@
+import Foundation
+import Testing
+
+@testable import RepowireKit
+
+@Suite struct SGRTests {
+    private let esc = "\u{1B}["
+
+    @Test func `plain text is one unstyled run`() {
+        #expect(SGR.runs("hello") == [TerminalRun(text: "hello", style: .init())])
+    }
+
+    @Test func `named, bright, 256 and true colours`() {
+        let runs = SGR.runs("\(esc)31mred\(esc)92mgreen\(esc)38;5;75mcube\(esc)38;2;1;2;3mrgb\(esc)0mplain")
+        #expect(runs.map(\.text) == ["red", "green", "cube", "rgb", "plain"])
+        #expect(runs.map(\.style.foreground) == [.indexed(1), .indexed(10), .indexed(75), .rgb(1, 2, 3), nil])
+    }
+
+    @Test func `attributes turn on and off`() {
+        let runs = SGR.runs("\(esc)1;4mloud\(esc)22mquiet\(esc)24m\(esc)7minverse")
+        #expect(runs[0].style.bold && runs[0].style.underline)
+        #expect(!runs[1].style.bold && runs[1].style.underline)
+        #expect(runs[2].style.inverse && !runs[2].style.underline)
+    }
+
+    @Test func `other escapes are dropped, not shown`() {
+        // Cursor moves, title sets and a truncated sequence never reach the screen.
+        #expect(SGR.runs("a\(esc)2Kb\(esc)10;5Hc\u{1B}]0;title\u{07}d\(esc)").map(\.text).joined().hasPrefix("abc"))
+        #expect(!SGR.runs("x\(esc)2Ky").map(\.text).joined().contains("\u{1B}"))
+    }
+
+    @Test func `an empty reset clears the style`() {
+        let runs = SGR.runs("\(esc)31mred\(esc)mplain")
+        #expect(runs[1].style == TerminalRun.Style())
+    }
+
+    @Test func `the fixture pane decodes and parses`() async throws {
+        let mesh = FixtureMesh()
+        let peers = try await mesh.peers()
+        let backend = try #require(peers.first { $0.name == "backend" })
+        let pane = try await mesh.pane(peerId: backend.peerId)
+        #expect(pane.text.split(separator: "\n", omittingEmptySubsequences: false).count == pane.rows)
+        #expect(!SGR.runs(pane.text).isEmpty)
+        let other = try #require(peers.first { $0.name != "backend" })
+        await #expect(throws: PaneUnavailable.self) { try await mesh.pane(peerId: other.peerId) }
+    }
+}

@@ -7,7 +7,7 @@
     /// Runs anywhere the app runs, including "Designed for iPad" on a Mac.
     enum DesignTour {
         enum Screen: String {
-            case home, inbox, peers, jobs, settings, peer, orchestrator, onboarding
+            case home, inbox, peers, jobs, settings, peer, orchestrator, onboarding, terminal
         }
 
         static var screen: Screen? {

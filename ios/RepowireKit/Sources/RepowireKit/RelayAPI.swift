@@ -162,6 +162,46 @@ public struct RelayAPI: MeshService {
         try Self.decoder.decode(AskThread.self, from: try await data(for: request("wire/threads/\(correlationId)")))
     }
 
+    public func pane(peerId: String) async throws -> PaneSnapshot {
+        let (data, response) = try await session.data(for: request("peers/\(peerId)/pane"))
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let code = object["error"] as? String, object["hint"] != nil || code.contains("_")
+        {
+            throw PaneUnavailable(code: code, hint: object["hint"] as? String ?? "The terminal could not be read.")
+        }
+        try Self.check(response, data: data)
+        return try Self.decoder.decode(PaneSnapshot.self, from: data)
+    }
+
+    public func paneStream(peerId: String) -> AsyncThrowingStream<PaneSnapshot, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    var request = try request("peers/\(peerId)/pane/stream")
+                    request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    request.timeoutInterval = .infinity
+                    let (bytes, response) = try await session.bytes(for: request)
+                    try Self.check(response, data: Data())
+                    for try await line in bytes.lines {
+                        guard let payload = ServerSentEvents.payload(line) else { continue }
+                        let data = Data(payload.utf8)
+                        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                            let code = object["error"] as? String
+                        {
+                            throw PaneUnavailable(code: code, hint: object["hint"] as? String ?? "The terminal could not be read.")
+                        }
+                        if let snapshot = try? Self.decoder.decode(PaneSnapshot.self, from: data) { continuation.yield(snapshot) }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     public func nudge(correlationId: String) async throws {
         _ = try await data(for: request("wire/threads/\(correlationId)/nudge", method: "POST", body: [String: Any]()))
     }

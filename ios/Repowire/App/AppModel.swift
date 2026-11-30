@@ -284,6 +284,18 @@ final class AppModel {
         return started ? .unanswered(since: ask.sentAt) : .delivered
     }
 
+    /// The visible screen of a peer's pane.
+    func pane(for peer: Peer) async throws -> PaneSnapshot {
+        guard let service else { throw MeshError.noDaemon }
+        return try await service.pane(peerId: peer.peerId)
+    }
+
+    /// The pane as it changes, while someone is looking.
+    func paneStream(for peer: Peer) -> AsyncThrowingStream<PaneSnapshot, Error> {
+        guard let service else { return AsyncThrowingStream { $0.finish(throwing: MeshError.noDaemon) } }
+        return service.paneStream(peerId: peer.peerId)
+    }
+
     /// Reminds the agent of an open ask (the daemon's wire nudge).
     func nudge(_ ask: SentAsk) async throws {
         guard let service else { return }
