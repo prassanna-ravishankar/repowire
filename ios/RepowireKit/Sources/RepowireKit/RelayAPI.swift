@@ -173,11 +173,12 @@ public struct RelayAPI: MeshService {
             throw PaneUnavailable(code: code, hint: object["hint"] as? String ?? "The terminal could not be read.")
         }
         // A daemon from before the pane view (#701) has no such route: its
-        // router answers a plain-text 404, not a JSON error about the agent.
-        if let http = response as? HTTPURLResponse, http.statusCode == 404,
-            (try? JSONSerialization.jsonObject(with: data)) == nil
-        {
-            throw PaneUnavailable.unsupported
+        // peer router answers "Peer route not found" (any other router, plain
+        // text), not an error about the agent.
+        if let http = response as? HTTPURLResponse, http.statusCode == 404 {
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let detail = (object?["detail"] ?? object?["error"]) as? String
+            if object == nil || detail == "Peer route not found" { throw PaneUnavailable.unsupported }
         }
         try Self.check(response, data: data)
         return try Self.decoder.decode(PaneSnapshot.self, from: data)

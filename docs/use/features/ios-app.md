@@ -6,7 +6,7 @@ The Repowire iOS app is a native client for your mesh. It connects through the r
 
 The app has four tabs:
 
-- **Home** is your orchestrator's conversation, with what needs you above it and the agents at work below that. The orchestrator is the peer with `role: orchestrator`; if more than one runs, pick yours from the top-left button or Settings, and the app remembers it by `peer_id`. Settings opens from the gear.
+- **Home** is your orchestrator's conversation, with what needs you above it and the agents at work below that. Its questions sit in the thread at the time they were asked, like every other message; tapping the banner brings the orchestrator's question into view, and an answered one stays in place as text. The orchestrator is the peer with `role: orchestrator`; if more than one runs, pick yours from the top-left button or Settings, and the app remembers it by `peer_id`. Settings opens from the gear.
 - **Inbox** lists open asks first (answer, approve, deny, or close a plain ask with **Got it**), then replies and notes from agents, with read state shared with Telegram and the dashboard. Its badge counts only what needs you.
 - **Agents** lists peers by circle, the orchestrator pinned on top, the rest by activity: working, then waiting for input, online, busy, offline, the most recently seen first. Each row shows the agent's monogram with its state on the corner and one line of what it is doing. Each opens its conversation.
 

@@ -204,7 +204,8 @@ final class AppModel {
 
     /// Replies and notes a peer sent the human, oldest first, for its thread.
     func messages(from peer: Peer) -> [InboxItem] {
-        inboxItems.filter { ($0.kind == "answer" || $0.kind == "notify") && $0.fromPeerId == peer.peerId }
+        // A question you answered stays where it was asked, collapsed to text.
+        inboxItems.filter { ["answer", "notify", "ask"].contains($0.kind) && !$0.needsReply && $0.fromPeerId == peer.peerId }
             .sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
     }
 

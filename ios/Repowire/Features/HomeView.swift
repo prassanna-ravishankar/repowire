@@ -8,12 +8,15 @@ struct HomeView: View {
     @Binding var tab: MainView.Tab
     @State private var showSettings = HomeView.startWithSettings
     @State private var path = NavigationPath()
+    @State private var focus: String?
 
     var body: some View {
         NavigationStack(path: $path) {
             Group {
                 if let orchestrator = model.orchestrator {
-                    ConversationView(peerId: orchestrator.peerId, isHome: true) { NeedsYouPill(tab: $tab) }
+                    ConversationView(peerId: orchestrator.peerId, isHome: true, focus: $focus) {
+                        NeedsYouPill(tab: $tab, focus: $focus)
+                    }
                 } else {
                     NoOrchestrator(tab: $tab)
                 }
@@ -45,6 +48,7 @@ struct HomeView: View {
 private struct NeedsYouPill: View {
     @Environment(AppModel.self) private var model
     @Binding var tab: MainView.Tab
+    @Binding var focus: String?
 
     var body: some View {
         let needs = model.needsYou
@@ -57,7 +61,13 @@ private struct NeedsYouPill: View {
             }
             if let first = needs.first {
                 Button {
-                    tab = .inbox
+                    // The orchestrator's own question is in this thread: bring
+                    // it into view. Anyone else's waits in the inbox.
+                    if needs.count == 1, first.fromPeerId == model.orchestrator?.peerId {
+                        focus = first.correlationId
+                    } else {
+                        tab = .inbox
+                    }
                 } label: {
                     HStack(spacing: Theme.Space.m) {
                         Image(systemName: first.isApproval ? "hand.raised.fill" : "questionmark.bubble.fill")
@@ -84,7 +94,7 @@ private struct NeedsYouPill: View {
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
-                .accessibilityHint("Opens the inbox")
+                .accessibilityHint(needs.count == 1 && first.fromPeerId == model.orchestrator?.peerId ? "Shows the question" : "Opens the inbox")
                 .accessibilityIdentifier("home.needsYou")
             }
         }

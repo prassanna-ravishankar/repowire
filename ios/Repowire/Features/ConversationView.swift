@@ -14,6 +14,8 @@ struct ConversationView<Top: View>: View {
     @Environment(AppModel.self) private var model
     let peerId: String
     var isHome = false
+    /// A question to bring into view, set by Home's "needs you" banner.
+    var focus: Binding<String?> = .constant(nil)
     @ViewBuilder var top: Top
     @State private var turns: [TranscriptTurn] = []
     @State private var older: String?
@@ -35,6 +37,8 @@ struct ConversationView<Top: View>: View {
     @State private var unseen = 0
     @State private var olderFailed = false
     @State private var composing = false
+    /// The row briefly outlined after the banner brought it into view.
+    @State private var highlighted: String?
 
     private var peer: Peer? { model.peer(id: peerId) }
 
@@ -85,6 +89,18 @@ struct ConversationView<Top: View>: View {
                 }
             #endif
             .sheet(isPresented: $showInfo) { AgentInfo(peer: peer) }
+            .onChange(of: focus.wrappedValue) { _, cid in
+                guard let cid else { return }
+                focus.wrappedValue = nil
+                let id = Entry.questionId(cid)
+                reading = true
+                withAnimation(Theme.Motion.standard) { position.scrollTo(id: id, anchor: .center) }
+                Task {
+                    withAnimation(Theme.Motion.quick) { highlighted = id }
+                    try? await Task.sleep(for: .seconds(1.5))
+                    withAnimation(Theme.Motion.standard) { highlighted = nil }
+                }
+            }
             // Only a new last row animates (a send, an arrival): not the first
             // load, not older pages above. None under Reduce Motion.
             .animation(reduceMotion || loading ? nil : Theme.Motion.standard, value: rows.last?.id)
@@ -126,14 +142,15 @@ struct ConversationView<Top: View>: View {
                 } else if rows.isEmpty {
                     EmptyThread(peer: peer, isHome: isHome)
                 }
-                ForEach(rows) { row in rowView(row, peer: peer) }
-                // What this agent needs from you, in its own thread (Happy, Claude).
-                ForEach(model.needsYou.filter { $0.fromPeerId == peer.peerId }) { item in
-                    QuestionCard(item: item, compact: true)
-                        .padding(Theme.Space.m)
-                        .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+                let ask = model.waiting(on: peer).first
+                // The status sits under the message it is about, as Messages
+                // shows Delivered; at the end if that message is not shown.
+                let anchor = ask.flatMap { ask in rows.last { row in if case .entry(let e) = row { e.carries(ask) } else { false } }?.id }
+                ForEach(rows) { row in
+                    rowView(row, peer: peer)
+                    if let ask, row.id == anchor { AskStatusLine(ask: ask, status: model.status(of: ask, on: peer), peer: peer) }
                 }
-                if let ask = model.waiting(on: peer).first {
+                if let ask, anchor == nil {
                     AskStatusLine(ask: ask, status: model.status(of: ask, on: peer), peer: peer)
                 }
             }
@@ -220,7 +237,9 @@ struct ConversationView<Top: View>: View {
         let fromPhone = model.sent(to: peer)
             .filter { !daemonAsks.contains($0.correlationId) && !shown.contains(normalized($0.text)) }
             .map { Entry.sent($0) }
-        return (fromTranscript + fromInbox + fromDaemon.map { Entry.received($0) } + fromPhone)
+        let questions = model.needsYou.filter { $0.fromPeerId == peer.peerId }.map { Entry.question($0) }
+        // One ordering rule: every kind of entry sorts by its own time.
+        return (fromTranscript + fromInbox + fromDaemon.map { Entry.received($0) } + fromPhone + questions)
             .map { ($0.date ?? .distantPast, $0) }
             .sorted { $0.0 < $1.0 }.map(\.1)
     }
@@ -287,6 +306,13 @@ struct ConversationView<Top: View>: View {
             case .separator(_, let date): DateSeparator(date: date)
             case .entry(let entry): EntryView(entry: entry, peer: peer) { original = $0 }
             case .agentRun(_, let turns, let started): AgentRun(turns: turns, started: started, peer: peer)
+            }
+        }
+        .overlay {
+            if row.id == highlighted {
+                RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                    .strokeBorder(Theme.Palette.accent, lineWidth: Theme.Stroke.focus)
+                    .transition(.opacity)
             }
         }
         .transition(Self.arrival(of: row))
@@ -364,6 +390,8 @@ enum Entry: Identifiable {
     case message(InboxItem)
     case sent(AppModel.SentAsk)
     case received(PeerMessage)
+    /// An open question for you, at the time it was asked.
+    case question(AppModel.NeedsYou)
 
     var id: String {
         switch self {
@@ -371,6 +399,7 @@ enum Entry: Identifiable {
         case .message(let item): "m:\(item.id)"
         case .sent(let sent): "p:\(sent.id)"
         case .received(let message): "d:\(message.id)"
+        case .question(let item): Self.questionId(item.correlationId)
         }
     }
 
@@ -380,6 +409,24 @@ enum Entry: Identifiable {
         case .message(let item): item.date
         case .sent(let sent): sent.sentAt
         case .received(let message): message.date
+        case .question(let item): item.askedAt
+        }
+    }
+
+    static func questionId(_ correlationId: String) -> String { "q:\(correlationId)" }
+
+    /// Whether this entry is the message a sent ask carried, so its status
+    /// (Delivered, Working, Not answered yet) sits under it.
+    func carries(_ ask: AppModel.SentAsk) -> Bool {
+        let normalized = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        switch self {
+        case .sent(let sent): return sent.id == ask.id
+        case .received(let message):
+            return message.correlationId == ask.correlationId || message.text.map(normalized) == normalized(ask.text)
+        case .turn(let turn):
+            guard let envelope = turn.envelope, envelope.isFromHuman else { return false }
+            return normalized(envelope.body) == normalized(ask.text)
+        case .message, .question: return false
         }
     }
 }
@@ -589,6 +636,12 @@ private struct EntryView: View {
                 Bubble(text: turn.text, style: .agent, sender: model.name(peer), date: turn.date, tools: turn.toolCalls ?? [])
                     .contextMenu { menu(turn.text, date: turn.date, original: nil) }
             }
+        case .question(let item):
+            // What this agent needs from you, in its own thread (Happy, Claude),
+            // at the time it asked.
+            QuestionCard(item: item, compact: true)
+                .padding(Theme.Space.m)
+                .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         case .received(let message):
             Bubble(
                 text: message.text ?? "", style: .mine, sender: "You", caption: message.kind == "notify" ? "Notified" : nil,
@@ -610,7 +663,7 @@ private struct EntryView: View {
             }
         case .message(let item):
             Bubble(
-                text: item.text, style: .toYou, sender: model.name(peer), caption: item.kind == "answer" ? "Reply to you" : "Note to you",
+                text: item.text, style: .toYou, sender: model.name(peer), caption: item.kind == "answer" ? "Reply to you" : item.kind == "ask" ? "Question, answered" : "Note to you",
                 date: item.date
             )
             .contextMenu { menu(item.text, date: item.date, original: nil) }
