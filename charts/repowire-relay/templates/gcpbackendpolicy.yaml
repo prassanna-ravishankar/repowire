@@ -1,0 +1,16 @@
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: {{ .Release.Name }}-backend
+  namespace: {{ .Release.Namespace }}
+spec:
+  default:
+    # The load balancer ends any response still open after the backend
+    # timeout, 30s by default, and every /events/stream is one long response.
+    # A daemon tunnel is a WebSocket, where this is an idle limit that its
+    # 20s pings keep from firing.
+    timeoutSec: {{ .Values.relay.backendTimeoutSec }}
+  targetRef:
+    group: ""
+    kind: Service
+    name: {{ .Release.Name }}

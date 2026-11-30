@@ -4,6 +4,15 @@
 
 The relay is the optional hosted or self-hosted bridge for remote dashboard and remote MCP access to a local daemon. Local daemons connect outbound over WSS; the relay tunnels dashboard HTTP/SSE calls and relay MCP requests to the daemon. Between an owner's daemons it carries one thing: cross-machine requests (`machine_request` frames), which it re-issues to the target under its own request id, naming the sending machine. See [circles across machines](../concepts/peers-and-circles.md#circles-across-machines) and [multiple machines](../use/features/relay-access.md#multiple-machines).
 
+### Long responses through the hosted relay
+
+The hosted relay sits behind a Google load balancer, which ends any response
+still open after its backend timeout. The chart sets that to an hour
+(`relay.backendTimeoutSec`, through a `GCPBackendPolicy`); the default would be
+30 seconds, which cut every event stream. A client reopens a closed stream with
+`?since=<last event id>` and receives only what it missed. The daemon tunnel is
+a WebSocket, where the timeout is an idle limit that its pings keep from firing.
+
 ### Deploying the hosted relay
 
 A relay deploy restarts the relay, which briefly cuts every daemon's tunnel and

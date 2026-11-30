@@ -223,6 +223,8 @@ Inbox surfaces connect over `/ws` with `capabilities: ["inbox_surface"]`. The da
 
 The dashboard is a surface without a socket of its own. `GET /events/stream?surface=dashboard` marks the stream as the dashboard: the dashboard is live while one such stream is open, and a push to it is receipted (`surface_pushed`, `surface: dashboard`) once a stream has flushed the item's `inbox_item` event. The event stream carries `inbox_item` (`item_id`, `kind`, `from`, `from_peer_id`, `correlation_id`) and `inbox_updated` (`item_id`, `read`, `replied`, `surface`), never the text; the dashboard reads the item from `GET /inbox`. Relay share streams never carry inbox events.
 
+`GET /events/stream?since=<event id>` resumes a stream. Its first batch is only the events after that one, as with `GET /events?since`. An id the daemon no longer holds returns the whole window, so nothing is skipped; drop events already seen by `id`. Through the hosted relay a stream is closed after an hour at most, and a client reopens it with `since` set to the last event it received.
+
 ## Pull-delivery asks
 
 `POST /ask` accepts optional `reply_delivery: "pull"` (default `"push"`). Pull
