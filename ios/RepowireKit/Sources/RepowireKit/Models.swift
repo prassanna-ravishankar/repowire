@@ -241,6 +241,10 @@ public struct TranscriptTurn: Codable, Hashable, Sendable, Identifiable {
     public var sessionId: String
     public var turnId: String
     public var toolCalls: [ToolCall]?
+    /// Who wrote a user turn, as the daemon reads its own delivery envelope
+    /// back (docs/reference/http-api.md, "Who wrote a transcript turn"). Nil
+    /// on assistant turns and from a daemon older than #691.
+    public var provenance: Provenance?
 
     public var id: String { "\(sessionId):\(turnId)" }
     public var date: Date? { MeshEvent.parseDate(timestamp) }
@@ -432,4 +436,35 @@ public struct AskThread: Decodable, Hashable, Sendable {
 
     public var isDelivered: Bool { state == "delivered" }
     public var didFail: Bool { state == "failed" || state.hasPrefix("queue_") }
+}
+
+/// The daemon's account of who wrote a user turn.
+public struct Provenance: Codable, Hashable, Sendable {
+    public struct Sender: Codable, Hashable, Sendable {
+        /// `peer`, `human`, `terminal`, `system` or `unknown`.
+        public var kind: String
+        public var name: String?
+        public var peerId: String?
+        public var surface: String?
+    }
+
+    public struct Attachment: Codable, Hashable, Sendable {
+        public var id: String?
+        public var filename: String?
+    }
+
+    public var sender: Sender
+    /// For a `system` sender: `compaction`, `task_notification`, `meta` or `recall`.
+    public var systemKind: String?
+    /// The daemon's record matched the envelope. When false the sender is
+    /// only what the envelope claims.
+    public var verified: Bool?
+    /// `ask`, `notify`, `broadcast`, `reply` or `message`.
+    public var messageKind: String?
+    public var messageId: String?
+    public var correlationId: String?
+    /// `push`, or `nudge` when `body` is only the pull pointer.
+    public var deliveredAs: String?
+    public var body: String?
+    public var attachments: [Attachment]?
 }

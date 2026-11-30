@@ -13,12 +13,17 @@ public struct MessageEnvelope: Hashable, Sendable {
         case peer(String)
         /// Typed directly into the agent's terminal.
         case terminal
+        /// The daemon could not say who wrote it; shown as raw text.
+        case unknown
     }
 
     public enum Kind: String, Hashable, Sendable {
         case ask, notify, broadcast, message
         /// A memory recall the daemon injected, not a message anyone wrote.
         case recall
+        /// The runtime's own turn: a compaction summary, a task notification,
+        /// a skill body. Not conversation.
+        case system
     }
 
     public var sender: Sender
@@ -29,13 +34,23 @@ public struct MessageEnvelope: Hashable, Sendable {
     /// orchestrator receives it inside the human's own message, so it must not
     /// swallow the message (build 8 showed the recall and dropped the text).
     public var recall: String?
+    /// The daemon's record confirms the sender. False when the sender is only
+    /// what the envelope claims; such a turn is never matched by `messageId`.
+    public var verified = true
+    public var messageId: String?
+    /// Delivered as a pull pointer: `body` is the pointer and the message's
+    /// own text is read by `messageId`.
+    public var nudged = false
 
     public var isFromHuman: Bool {
         switch sender {
         case .human, .terminal: true
-        case .peer: false
+        case .peer, .unknown: false
         }
     }
+
+    /// Hidden from the conversation: recalls and the runtime's own turns.
+    public var isHidden: Bool { kind == .recall || kind == .system }
 
     /// Surfaces whose messages are the human's own (`isHumanSender` in the daemon).
     static let humanSurfaces: Set<String> = ["dashboard", "telegram", "slack", "human"]
@@ -97,9 +112,10 @@ public struct MessageEnvelope: Hashable, Sendable {
 
     // MARK: Human messages
 
-    /// `@from → @to: text`, the daemon's format for a human sender; `→ @to` is optional.
+    /// `@from → @to [msg-…]: text`, the daemon's format for a human sender;
+    /// `→ @to` and the message id are optional.
     private static var humanLine: Regex<(Substring, from: Substring, body: Substring)> {
-        /^@(?<from>[A-Za-z0-9._-]+)(?: → @[A-Za-z0-9._-]+)?: (?<body>[\s\S]*)$/
+        /^@(?<from>[A-Za-z0-9._-]+)(?: → @[A-Za-z0-9._-]+)?(?: \[msg-[A-Za-z0-9-]+\])?: (?<body>[\s\S]*)$/
     }
 
     private static func parseHumanLine(_ text: String) -> MessageEnvelope? {
@@ -147,9 +163,44 @@ public struct MessageEnvelope: Hashable, Sendable {
     }
 }
 
+extension MessageEnvelope {
+    /// The daemon's provenance, which replaces parsing the text.
+    public init(provenance p: Provenance, text: String) {
+        let name = p.sender.name ?? ""
+        switch p.sender.kind {
+        case "peer":
+            sender = Self.humanSurfaces.contains(name.lowercased()) ? .human(surface: name.lowercased()) : .peer(name)
+        case "human": sender = .human(surface: (p.sender.surface ?? name).lowercased())
+        case "terminal", "system": sender = .terminal
+        default: sender = .unknown
+        }
+        if p.sender.kind == "system" {
+            kind = p.systemKind == "recall" ? .recall : .system
+        } else {
+            switch p.messageKind {
+            case "ask": kind = .ask
+            case "notify": kind = .notify
+            case "broadcast": kind = .broadcast
+            default: kind = .message
+            }
+        }
+        body = p.body ?? text
+        correlationId = p.correlationId
+        recall = nil
+        verified = p.verified ?? false
+        messageId = p.messageId
+        nudged = p.deliveredAs == "nudge"
+    }
+}
+
 extension TranscriptTurn {
-    /// The envelope of a user-role turn; nil for the agent's own turns.
+    /// The envelope of a user-role turn; nil for the agent's own turns. A
+    /// current daemon says who wrote it; only an older one leaves the text to
+    /// be parsed (never parse a turn the daemon could not verify: that would
+    /// hand it the sender it claims).
     public var envelope: MessageEnvelope? {
-        role == "user" ? MessageEnvelope.parse(text) : nil
+        guard role == "user" else { return nil }
+        if let provenance { return MessageEnvelope(provenance: provenance, text: text) }
+        return MessageEnvelope.parse(text)
     }
 }

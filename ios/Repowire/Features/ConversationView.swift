@@ -196,8 +196,13 @@ struct ConversationView<Top: View>: View {
         // daemon's record (any surface, and messages that reached the agent
         // mid-turn); else this phone's own record of what it sent.
         let normalized = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines) }
-        var shown = Set(turns.compactMap(\.envelope).filter(\.isFromHuman).map { normalized($0.body) })
+        let human = turns.compactMap(\.envelope).filter(\.isFromHuman)
+        var shown = Set(human.map { normalized($0.body) })
+        // A verified turn names the very message it delivered; an unverified
+        // one only claims to, so it matches by text alone.
+        let shownIds = Set(human.filter(\.verified).compactMap(\.messageId))
         let fromDaemon = (model.humanMessages[peer.peerId] ?? []).filter { message in
+            guard !shownIds.contains(message.messageId) else { return false }
             guard let text = message.text.map(normalized), !shown.contains(text) else { return false }
             shown.insert(text)
             return true
@@ -221,6 +226,7 @@ struct ConversationView<Top: View>: View {
             turns = turns.filter { !newest.contains($0.id) && ($0.date ?? .distantPast) < oldestNew } + page.turns
             if older == nil || turns.count <= page.turns.count { older = page.nextBefore }
             loadError = nil
+            Task { await model.loadMessageTexts(for: page.turns, peer: peer) }
         } catch {
             loadError = (error as? MeshError) ?? .server(status: 0, message: error.localizedDescription)
         }
@@ -237,6 +243,7 @@ struct ConversationView<Top: View>: View {
             turns = page.turns.filter { !known.contains($0.id) } + turns
             older = page.nextBefore
             olderFailed = false
+            Task { await model.loadMessageTexts(for: page.turns, peer: peer) }
         } catch {
             olderFailed = true
         }
@@ -368,7 +375,7 @@ enum Row: Identifiable {
                 run.append(turn)
                 continue
             }
-            if case .turn(let turn) = entry, turn.envelope?.kind == .recall { continue }
+            if case .turn(let turn) = entry, turn.envelope?.isHidden == true { continue }
             flush()
             separate(entry.date, entry.id)
             rows.append(.entry(entry))
@@ -499,6 +506,7 @@ private struct OriginalText: Identifiable {
 // MARK: Entries
 
 private struct EntryView: View {
+    @Environment(AppModel.self) private var model
     let entry: Entry
     let peer: Peer
     let showOriginal: (String) -> Void
@@ -507,15 +515,19 @@ private struct EntryView: View {
         switch entry {
         case .turn(let turn):
             if let envelope = turn.envelope {
-                switch (envelope.kind, envelope.sender) {
-                case (.recall, _):
+                let body = text(of: envelope)
+                switch envelope.sender {
+                case _ where envelope.isHidden:
                     EmptyView()
-                case (_, .peer(let name)):
-                    PeerMessageRow(name: name, envelope: envelope)
-                        .contextMenu { menu(envelope.body, date: turn.date, original: turn.text) }
+                case .peer(let name):
+                    PeerMessageRow(name: envelope.verified ? name : "\(name), unverified", envelope: envelope, text: body)
+                        .contextMenu { menu(body, date: turn.date, original: turn.text) }
+                case .unknown:
+                    PeerMessageRow(name: "Unknown sender", envelope: envelope, text: body)
+                        .contextMenu { menu(body, date: turn.date, original: turn.text) }
                 default:
-                    Bubble(text: envelope.body, style: .mine, sender: "You", caption: caption(envelope.sender), date: turn.date)
-                        .contextMenu { menu(envelope.body, date: turn.date, original: turn.text) }
+                    Bubble(text: body, style: .mine, sender: "You", caption: caption(envelope), date: turn.date)
+                        .contextMenu { menu(body, date: turn.date, original: turn.text) }
                 }
             } else {
                 Bubble(text: turn.text, style: .agent, sender: peer.label, date: turn.date, tools: turn.toolCalls ?? [])
@@ -539,13 +551,23 @@ private struct EntryView: View {
         }
     }
 
-    private func caption(_ sender: MessageEnvelope.Sender) -> String? {
-        switch sender {
-        case .human(let surface) where surface == "telegram": "From Telegram"
-        case .human(let surface) where surface == "slack": "From Slack"
-        case .terminal: "In the terminal"
-        default: nil
-        }
+    private func caption(_ envelope: MessageEnvelope) -> String? {
+        let place: String? =
+            switch envelope.sender {
+            case .human(let surface) where surface == "telegram": "From Telegram"
+            case .human(let surface) where surface == "slack": "From Slack"
+            case .terminal: "In the terminal"
+            default: nil
+            }
+        // The daemon could not match it to a message it sent: say so.
+        guard !envelope.verified, case .human = envelope.sender else { return place }
+        return [place, "unverified"].compactMap(\.self).joined(separator: ", ")
+    }
+
+    /// A nudged message's text is behind its id; the turn holds only the pointer.
+    private func text(of envelope: MessageEnvelope) -> String {
+        guard envelope.nudged, envelope.verified, let id = envelope.messageId else { return envelope.body }
+        return model.messageText(id) ?? envelope.body
     }
 
     @ViewBuilder
@@ -633,13 +655,15 @@ enum Attachments {
 private struct PeerMessageRow: View {
     let name: String
     let envelope: MessageEnvelope
+    /// The message's text: the envelope's body, or a nudged message's own text.
+    let text: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             Label("\(name) \(verb)", systemImage: envelope.kind == .ask ? "questionmark.bubble" : "arrow.down.left")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.Palette.muted)
-            Text(markdown: envelope.body)
+            Text(markdown: text)
                 .font(.subheadline)
                 .foregroundStyle(Theme.Palette.foreground)
         }

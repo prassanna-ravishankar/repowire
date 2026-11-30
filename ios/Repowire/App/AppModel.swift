@@ -577,6 +577,22 @@ final class AppModel {
         }
     }
 
+    /// A message's own text by id, once read (`loadMessageTexts`).
+    func messageText(_ id: String) -> String? {
+        messageBodies[id].map { MessageEnvelope.make(sender: .terminal, kind: .message, body: $0).body }
+    }
+
+    /// Reads the text behind nudged turns: a pull delivery puts only a pointer
+    /// in the agent's session, and the daemon keeps the message by id.
+    func loadMessageTexts(for turns: [TranscriptTurn], peer: Peer) async {
+        guard let service else { return }
+        let ids = turns.compactMap(\.envelope).filter { $0.nudged && $0.verified }.compactMap(\.messageId)
+            .filter { messageBodies[$0] == nil }
+        for id in Set(ids).prefix(20) {
+            if let body = try? await service.messageBody(id: id, peerId: peer.peerId) { messageBodies[id] = body }
+        }
+    }
+
     /// A page of a peer's conversation by peer_id; `before` pages back.
     func transcript(for peer: Peer, before: String? = nil) async throws -> TranscriptPage {
         guard let service else { return TranscriptPage(turns: [], nextBefore: nil, repowireSessionId: nil) }
