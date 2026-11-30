@@ -62,7 +62,7 @@ MCP tools return the same detail as a tool error.
 two messages' text: a delegation carries the ask and its note, and every
 other frame carries one. Two messages are at most 128,000 bytes of text.
 JSON encoding can turn each byte into 6 (`<` becomes the six characters
-`<`), so the text in a frame is at most 768,000 bytes. With its envelope,
+`\u003c`), so the text in a frame is at most 768,000 bytes. With its envelope,
 the frame stays far under the 16 MiB receivers read. Nothing is refused at
 dispatch.
 
