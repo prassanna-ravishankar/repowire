@@ -318,12 +318,27 @@ func daemonGet(path string) map[string]any {
 	return result
 }
 
+// daemonPost posts payload and returns the daemon's JSON answer, or nil and a
+// log line on anything but a 2xx.
 func daemonPost(path string, payload any) map[string]any {
 	status, result := daemonRequest(http.MethodPost, path, payload, 2*time.Second)
 	if status < 200 || status >= 300 {
+		if status == 0 {
+			errf("POST %s: daemon unreachable", path)
+		} else {
+			errf("POST %s: daemon answered %d%s", path, status, detailOf(result))
+		}
 		return nil
 	}
 	return result
+}
+
+// detailOf is ": <detail>" from a daemon error body, or "".
+func detailOf(result map[string]any) string {
+	if detail := stringValue(result, "detail"); detail != "" {
+		return ": " + detail
+	}
+	return ""
 }
 
 // updateStatus reports status and turn state; native carries the runtime's
