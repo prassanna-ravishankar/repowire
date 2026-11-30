@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -97,5 +98,43 @@ func TestClaudeHistoryCacheIsBounded(t *testing.T) {
 	}
 	if _, ok := cache.files[filepath.Join(dir, fmt.Sprintf("s%d.jsonl", claudeHistoryFiles+3))]; !ok {
 		t.Fatal("the transcript just read was evicted")
+	}
+}
+
+// TestClaudeHistoryCacheRereadsAnInPlaceRewrite: a file rewritten in place to
+// the same size, or truncated and grown past the parsed offset, is parsed
+// from the start rather than resumed from a stale offset.
+func TestClaudeHistoryCacheRereadsAnInPlaceRewrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s1.jsonl")
+	cache := &claudeHistoryCache{files: map[string]*claudeHistoryFile{}}
+	appendFile(t, path, userLine(t, "old"))
+	cache.turns(path)
+	if err := os.WriteFile(path, []byte(userLine(t, "new")), 0o600); err != nil { // same length
+		t.Fatal(err)
+	}
+	if got := cache.turns(path); len(got) != 1 || got[0].Text != "new" {
+		t.Fatalf("after a same-size rewrite: %+v", got)
+	}
+	if err := os.WriteFile(path, []byte(userLine(t, "regrown")+userLine(t, "and longer")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cache.turns(path), parseClaudeHistory(path); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after truncate and regrow:\n got %+v\nwant %+v", got, want)
+	}
+	// A long file rewritten only near the parsed end is caught by the tail.
+	var long string
+	for i := range 200 {
+		long += userLine(t, fmt.Sprintf("line %03d", i))
+	}
+	if err := os.WriteFile(path, []byte(long), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cache.turns(path)
+	edited := long[:len(long)-40] + strings.Replace(long[len(long)-40:], "199", "xyz", 1)
+	if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cache.turns(path), parseClaudeHistory(path); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after an edit near the end: last %q, want %q", got[len(got)-1].Text, want[len(want)-1].Text)
 	}
 }

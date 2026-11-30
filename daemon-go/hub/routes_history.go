@@ -352,8 +352,34 @@ type claudeHistoryCache struct {
 type claudeHistoryFile struct {
 	info   os.FileInfo
 	offset int64 // bytes parsed: always the end of a complete line
+	print  []byte
 	parser *claudeHistoryParser
 	used   time.Time
+}
+
+// parsedPrint is the start of the parsed bytes and their last stretch before
+// offset: a file rewritten in place (same size, or truncated and grown again)
+// no longer matches it, so it is parsed from the start instead of resumed.
+func parsedPrint(path string, offset int64) []byte {
+	const head, tail = 4096, 256
+	file, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	n := min(offset, head)
+	buf := make([]byte, n, n+tail)
+	if _, err := io.ReadFull(file, buf); err != nil {
+		return nil
+	}
+	if offset > head {
+		end := make([]byte, min(offset-head, tail))
+		if _, err := file.ReadAt(end, offset-int64(len(end))); err != nil {
+			return nil
+		}
+		buf = append(buf, end...)
+	}
+	return buf
 }
 
 var claudeHistories = &claudeHistoryCache{files: map[string]*claudeHistoryFile{}}
@@ -368,7 +394,7 @@ func (c *claudeHistoryCache) turns(path string) []historyTurn {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	f := c.files[path]
-	if f == nil || !os.SameFile(f.info, info) || info.Size() < f.offset {
+	if f == nil || !os.SameFile(f.info, info) || info.Size() < f.offset || !bytes.Equal(parsedPrint(path, f.offset), f.print) {
 		f = &claudeHistoryFile{parser: newClaudeHistoryParser(path)}
 		c.files[path] = f
 		c.evict(path)
@@ -376,6 +402,7 @@ func (c *claudeHistoryCache) turns(path string) []historyTurn {
 	f.info, f.used = info, time.Now()
 	if info.Size() > f.offset {
 		f.offset += feedClaudeLines(path, f.offset, f.parser)
+		f.print = parsedPrint(path, f.offset)
 	}
 	return f.parser.turns()
 }
