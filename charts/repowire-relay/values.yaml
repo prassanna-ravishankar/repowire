@@ -12,6 +12,9 @@ service:
 relay:
   host: "0.0.0.0"
   port: 8000
+  # The longest a response may stay open through the load balancer: an event
+  # stream is closed after this and the client reopens it with ?since.
+  backendTimeoutSec: 3600
 
 resources:
   requests:

@@ -3,8 +3,10 @@ package hub
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -105,4 +107,74 @@ func TestEventsStreamRejectsNonGet(t *testing.T) {
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want 405", resp.StatusCode)
 	}
+}
+
+// openStream opens /events/stream with the given query and returns a scanner
+// over its body.
+func openStream(t *testing.T, srv *httptest.Server, query string) *bufio.Scanner {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/events/stream"+query, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return bufio.NewScanner(resp.Body)
+}
+
+func frameID(t *testing.T, payload string) string {
+	t.Helper()
+	var ev map[string]any
+	if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+		t.Fatalf("frame %q: %v", payload, err)
+	}
+	id, _ := ev["id"].(string)
+	return id
+}
+
+// TestEventsStreamResumesSince: a stream reopened with ?since=<id> replays
+// only what followed that event, not the whole window, then streams live.
+// An id no longer held replays the whole window, so nothing is skipped.
+func TestEventsStreamResumesSince(t *testing.T) {
+	h, srv := newStreamRig(t)
+	for _, text := range []string{"one", "two", "three"} {
+		h.reg.AddEvent(context.Background(), "chat_turn", map[string]any{"peer": "a", "text": text})
+	}
+	buffered := h.reg.GetEvents()
+	ids := make([]string, len(buffered))
+	for i, ev := range buffered {
+		ids[i], _ = ev["id"].(string)
+	}
+
+	t.Run("after the first event", func(t *testing.T) {
+		sc := openStream(t, srv, "?since="+url.QueryEscape(ids[0]))
+		for _, want := range ids[1:] {
+			if got := frameID(t, readDataFrame(t, sc)); got != want {
+				t.Fatalf("replayed %s, want %s", got, want)
+			}
+		}
+	})
+
+	t.Run("from the newest event replays nothing", func(t *testing.T) {
+		sc := openStream(t, srv, "?since="+url.QueryEscape(ids[len(ids)-1]))
+		time.Sleep(100 * time.Millisecond) // the stream is open and has sent its first batch
+		h.reg.AddEvent(context.Background(), "chat_turn", map[string]any{"peer": "a", "text": "live"})
+		live := h.reg.GetEvents()
+		want, _ := live[len(live)-1]["id"].(string)
+		if got := frameID(t, readDataFrame(t, sc)); got != want {
+			t.Fatalf("first frame %s, want only the live event %s", got, want)
+		}
+	})
+
+	t.Run("an unknown id replays the window", func(t *testing.T) {
+		sc := openStream(t, srv, "?since=evicted-long-ago")
+		if got := frameID(t, readDataFrame(t, sc)); got != ids[0] {
+			t.Fatalf("first frame %s, want the window from %s", got, ids[0])
+		}
+	})
 }
