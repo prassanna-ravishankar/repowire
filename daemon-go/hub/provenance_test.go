@@ -399,14 +399,30 @@ func TestProvenanceACPAndChannelDeliveries(t *testing.T) {
 }
 
 // TestUnverifiedAskDropsTheRoutersHint: an unverified ask's body is the
-// message, not the router's hint, and the hint names the ask the human form
-// cannot carry.
+// message, not the router's hint, but only on the envelope's own evidence (an
+// ask with that correlation id). A notify ending in the same syntax, or the
+// human form (no type, no correlation id), is left as delivered.
 func TestUnverifiedAskDropsTheRoutersHint(t *testing.T) {
 	r := newProvRig(t)
-	old := proto.FormatInbound("dashboard", "human", "me", "ask", "ask-9", "", proto.WithAskHint("Test sent", proto.AskHint("ask-9", false)))
-	got := r.provenanceOf(t, []map[string]any{claudeUser(inboxText(old), peerOrigin)})
-	wantSender(t, "unverified human ask", got[0], "human", false)
-	if got[0].Body != "Test sent" || got[0].CorrelationID != "ask-9" || got[0].MessageKind != "ask" {
+	hint := proto.AskHint("ask-9", false)
+	ask := proto.FormatInbound("worker", "", "me", "ask", "ask-9", "", proto.WithAskHint("Test sent", hint))
+	quoted := proto.FormatInbound("worker", "", "me", "notify", "", "", proto.WithAskHint("The syntax is:", hint))
+	otherID := proto.FormatInbound("worker", "", "me", "ask", "ask-1", "", proto.WithAskHint("Mismatch", hint))
+	human := proto.FormatInbound("dashboard", "human", "me", "ask", "ask-9", "", proto.WithAskHint("Hi", hint))
+	got := r.provenanceOf(t, []map[string]any{
+		claudeUser(inboxText(ask), peerOrigin), claudeUser(inboxText(quoted), peerOrigin),
+		claudeUser(inboxText(otherID), peerOrigin), claudeUser(inboxText(human), peerOrigin),
+	})
+	if got[0].Body != "Test sent" || got[0].CorrelationID != "ask-9" || got[0].Verified {
 		t.Fatalf("unverified ask = %+v", got[0])
+	}
+	if got[1].Body != proto.WithAskHint("The syntax is:", hint) || got[1].CorrelationID != "" {
+		t.Fatalf("a notify quoting the syntax was changed: %+v", got[1])
+	}
+	if got[2].Body != proto.WithAskHint("Mismatch", hint) {
+		t.Fatalf("a hint naming another ask was stripped: %+v", got[2])
+	}
+	if got[3].Body != proto.WithAskHint("Hi", hint) || got[3].CorrelationID != "" || got[3].MessageKind != "message" {
+		t.Fatalf("the human form was reinterpreted: %+v", got[3])
 	}
 }
