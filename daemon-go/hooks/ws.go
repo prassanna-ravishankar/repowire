@@ -251,6 +251,7 @@ func RunWS() int {
 			time.Sleep(backoff(failures))
 			continue
 		}
+		conn.SetReadLimit(proto.FrameReadLimit)
 		connect := map[string]any{
 			"type": "connect", "display_name": displayName, "circle": circle,
 			"backend": backend, "path": cwd, "pane_id": paneID, "circle_source": source,
