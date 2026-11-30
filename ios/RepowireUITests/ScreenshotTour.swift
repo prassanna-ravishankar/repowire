@@ -46,7 +46,8 @@ final class ScreenshotTour: XCTestCase {
 
             app.tab("Home")
             app.buttons["home.settings"].waitToAppear().tap()
-            app.buttons["settings.disconnect"].waitToAppear()
+            // Below the fold at large text sizes.
+            app.reveal(app.buttons["settings.disconnect"], in: app)
             capture(app, variant.name, "8-settings")
             app.terminate()
         }

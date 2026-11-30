@@ -27,16 +27,18 @@ extension XCUIApplication {
         staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
-    /// Scrolls until the element is on screen (rows below the fold at large text sizes).
+    /// Scrolls the list until the element is on screen and clear of the bottom
+    /// chrome (tab bar, composer), where a row reports hittable but the chrome
+    /// takes the tap. Rows sit below the fold at large text sizes.
     @discardableResult
-    func reveal(_ element: XCUIElement, swipes: Int = 4) -> XCUIElement {
+    /// `container` is what to swipe, by default the whole app (other tabs stay
+    /// alive off screen, so "the first list" may not be this screen's).
+    func reveal(_ element: XCUIElement, in container: XCUIElement? = nil, swipes: Int = 6) -> XCUIElement {
         var left = swipes
-        // Clear of the tab bar too: a row behind its glass reports hittable,
-        // but the tab bar takes the tap.
-        let tabs = tabBars.firstMatch
-        func clear() -> Bool { !tabs.exists || element.frame.maxY < tabs.frame.minY }
+        let list = container ?? self
+        func clear() -> Bool { element.frame.maxY < frame.maxY - 120 }
         while !element.waitForExistence(timeout: 2) || !element.isHittable || !clear(), left > 0 {
-            swipeUp()
+            list.swipeUp()
             left -= 1
         }
         // A tap while the list still coasts only stops it: wait until it is still.
