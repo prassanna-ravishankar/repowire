@@ -59,8 +59,9 @@ final class AccessibilityAuditTests: XCTestCase {
         // scroll edge effect), so that band is chrome too.
         // Home's "needs you" pill floats on glass under the bar, so it is chrome too.
         let pill = app.buttons["home.needsYou"]
-        let chromeTop = pill.exists ? max(nav.frame.maxY, pill.frame.maxY) : nav.frame.maxY
-        let top = nav.exists ? chromeTop + Self.scrollEdgeEffect : app.frame.minY
+        var top = app.frame.minY
+        if nav.exists { top = nav.frame.maxY + Self.scrollEdgeEffect }
+        if pill.exists { top = max(top, pill.frame.maxY + Self.scrollEdgeEffect) }
         // The composer floats on glass above the tab bar in a conversation.
         let composer = app.textViews["composer.text"]
         let bottom =

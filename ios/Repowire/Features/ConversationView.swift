@@ -85,7 +85,8 @@ struct ConversationView<Top: View>: View {
                 }
                 ForEach(model.waiting(on: peer)) { ask in WaitingRow(ask: ask, peer: peer) }
                 // The end of the thread: "at the newest message" means this is on screen.
-                Color.clear.frame(height: Theme.Stroke.hairline).id(Self.bottom)
+                // Tall enough to count as on screen even with the composer's glass over its edge.
+                Color.clear.frame(height: Theme.Space.l).id(Self.bottom)
             }
             .padding(.horizontal, Theme.Space.l)
             .padding(.vertical, Theme.Space.s)
@@ -117,6 +118,8 @@ struct ConversationView<Top: View>: View {
                 Button("Jump to latest", systemImage: "arrow.down") {
                     // The scroll view's edge, which respects the composer's inset.
                     withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
+                    atBottom = true
+                    unseen = 0
                 }
                 .labelStyle(.iconOnly)
                 .font(.body.weight(.semibold))

@@ -37,7 +37,10 @@ final class ScreenshotTour: XCTestCase {
             capture(app, variant.name, "5-conversation")
             app.textViews["composer.text"].tap()
             capture(app, variant.name, "6-conversation-keyboard")
-            app.navigationBars.buttons.firstMatch.tap()
+            // Put the keyboard away (swipe down on the thread), then go back.
+            app.scrollViews.firstMatch.swipeDown()
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            app.tabBars.buttons["Jobs"].waitToAppear()
 
             app.tab("Jobs")
             app.staticTexts["Nightly dependency audit"].waitToAppear()

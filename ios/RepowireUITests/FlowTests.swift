@@ -69,7 +69,8 @@ final class FlowTests: XCTestCase {
 
         app.tab("Inbox")
         app.element("question.ask-backend-1").waitToAppear()
-        let row = app.element("inbox.item.inb-1")
+        // Below the two open questions, so below the fold on a phone.
+        let row = app.reveal(app.element("inbox.item.inb-1"))
         XCTAssertTrue(row.label.contains("Unread"), "The infra notice lists under Messages, unread")
         row.tap()
         app.textViews["composer.text"].waitToAppear()
@@ -109,7 +110,7 @@ final class FlowTests: XCTestCase {
         field.typeText("Ship the empty states")
         app.buttons["composer.send"].tap()
         app.bubble("Ship the empty states").waitToAppear()
-        XCTAssertEqual(field.value as? String, "Ask web", "Composer clears after a successful send")
+        XCTAssertEqual((field.value as? String) ?? "", "", "Composer clears after a successful send")
     }
 
     func testOfflinePeerCannotBeMessaged() {
