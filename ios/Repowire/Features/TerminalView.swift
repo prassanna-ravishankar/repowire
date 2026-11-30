@@ -50,7 +50,9 @@ struct TerminalView: View {
     @ViewBuilder private var content: some View {
         if let unavailable {
             ContentUnavailableView {
-                Label(unavailable.noPane ? "No terminal" : "Terminal unavailable", systemImage: "terminal")
+                Label(
+                    unavailable.needsUpdate ? "Needs a laptop update" : unavailable.noPane ? "No terminal" : "Terminal unavailable",
+                    systemImage: unavailable.needsUpdate ? "laptopcomputer.and.arrow.down" : "terminal")
             } description: {
                 Text(unavailable.hint)
             } actions: {

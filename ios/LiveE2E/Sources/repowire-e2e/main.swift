@@ -7,7 +7,7 @@ import RepowireKit
 let args = CommandLine.arguments
 guard args.count >= 4, let relay = URL(string: args[1]) else {
     print(
-        "usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|images|ask|notify|roundtrip|nudge|resync|stream|since|provenance|order|messages|paging]"
+        "usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|images|ask|notify|roundtrip|nudge|resync|stream|since|provenance|order|messages|paging|pane]"
     )
     exit(2)
 }
@@ -365,6 +365,17 @@ await check("paging") {
     }
     let mine = try await api.transcript(peerId: target, limit: 50, before: nil).turns.compactMap(\.envelope).filter(\.isFromHuman).count
     return "\(pages) pages, \(turns) turns, each older than the last; \(mine) of the newest 50 are the human's own messages"
+}
+
+await check("pane") {
+    do {
+        let snapshot = try await api.pane(peerId: target)
+        return "snapshot of \(snapshot.cols)x\(snapshot.rows)"
+    } catch let error as PaneUnavailable where error.needsUpdate {
+        return "this daemon has no pane route (before #701): the app says \"Needs a laptop update\", not gone"
+    } catch let error as PaneUnavailable {
+        return "unavailable as \(error.code): \(error.hint)"
+    }
 }
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")

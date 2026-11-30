@@ -60,13 +60,15 @@ struct ConversationView<Top: View>: View {
             .animation(Theme.Motion.quick, value: atBottom)
             .topBar(top)
             .safeAreaBar(edge: .bottom) {
-                Composer(peer: peer, focused: $composing, attachments: $attachments) {
-                    withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
-                }
-                // Rides on the composer's bar, above it: an overlay on the thread
-                // sat under the bar's touch area and never got the tap on a phone.
-                .overlay(alignment: .topTrailing) {
-                    if reading && !atBottom { jumpButton.alignmentGuide(.top) { $0[.bottom] } }
+                // The jump button floats centred above the composer, as in
+                // ChatGPT, inside the bar so it owns its touches: an overlay on
+                // the thread sat under the bar, and one hung off the composer
+                // landed on the send button on a phone (build 15 screenshot).
+                VStack(spacing: 0) {
+                    if reading && !atBottom { jumpButton }
+                    Composer(peer: peer, focused: $composing, attachments: $attachments) {
+                        withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
+                    }
                 }
             }
             .navigationTitle(model.name(peer))
@@ -147,8 +149,9 @@ struct ConversationView<Top: View>: View {
         .scrollDismissesKeyboard(.interactively)
         // A hard top edge, as Messages has: with the soft one, the thread's text
         // showed through the title and toolbar on a phone (build 8 screenshot).
-        .scrollEdgeEffectStyle(.hard, for: .top)
-        .scrollEdgeEffectStyle(.soft, for: .bottom)
+        // Hard at the bottom too: with the soft edge, text read through the
+        // composer pill and around the minimized tab bar (build 15 screenshot).
+        .scrollEdgeEffectStyle(.hard, for: [.top, .bottom])
         // At the newest message when the scroll offset reaches the end of the
         // content less the composer's inset (a marker's visibility proved
         // unreliable on a phone under the glass).
@@ -319,8 +322,7 @@ struct ConversationView<Top: View>: View {
             }
         }
         .accessibilityValue(unseen > 0 ? "\(unseen) new" : "")
-        .padding(.trailing, Theme.Space.l)
-        .padding(.bottom, Theme.Space.s)
+        .padding(.top, Theme.Space.s)
         .transition(.scale.combined(with: .opacity))
         .accessibilityIdentifier("conversation.jump")
     }

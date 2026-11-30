@@ -25,7 +25,8 @@ public struct PaneSnapshot: Decodable, Hashable, Sendable {
 /// sentence for a person. Each one is shown as itself, never "No pane".
 public struct PaneUnavailable: LocalizedError, Hashable, Sendable {
     /// `missing_pane`, `pane_not_live`, `pane_metadata_mismatch`,
-    /// `agent_not_in_pane`, `tmux_failed` or `too_large`.
+    /// `agent_not_in_pane`, `tmux_failed` or `too_large`; `unsupported`
+    /// when the daemon has no pane route at all.
     public var code: String
     public var hint: String
 
@@ -39,6 +40,12 @@ public struct PaneUnavailable: LocalizedError, Hashable, Sendable {
     /// The agent has no pane at all (an ACP or app-server session), as
     /// opposed to a pane that could not be read.
     public var noPane: Bool { code == "missing_pane" }
+
+    /// The daemon on the computer predates the terminal view.
+    public static let unsupported = PaneUnavailable(
+        code: "unsupported", hint: "Update Repowire on your computer to see an agent's terminal here.")
+
+    public var needsUpdate: Bool { code == Self.unsupported.code }
 }
 
 /// One styled stretch of terminal text.

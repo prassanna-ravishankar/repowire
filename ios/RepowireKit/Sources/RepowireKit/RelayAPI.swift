@@ -172,6 +172,13 @@ public struct RelayAPI: MeshService {
         {
             throw PaneUnavailable(code: code, hint: object["hint"] as? String ?? "The terminal could not be read.")
         }
+        // A daemon from before the pane view (#701) has no such route: its
+        // router answers a plain-text 404, not a JSON error about the agent.
+        if let http = response as? HTTPURLResponse, http.statusCode == 404,
+            (try? JSONSerialization.jsonObject(with: data)) == nil
+        {
+            throw PaneUnavailable.unsupported
+        }
         try Self.check(response, data: data)
         return try Self.decoder.decode(PaneSnapshot.self, from: data)
     }

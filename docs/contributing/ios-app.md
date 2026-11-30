@@ -117,6 +117,7 @@ Debug builds take `-fixtures -tourScreen <screen> -tourOut <name>` (`home`, `inb
 - `provenance`: every user turn in the target's transcript carries the daemon's `provenance`, with a count by sender kind and how many are verified;
 - `messages`: the daemon's record of what the human sent the peer lists, and bodies read back;
 - `paging`: transcript pages are each older than the last.
+- `pane`: the target's terminal snapshot reads (`/peers/{id}/pane`), or the daemon answers why not; a daemon from before the pane view reports as needing an update, which the app shows as "Needs a laptop update".
 
 Point it at a disposable echo peer: spawn a session told to `ack` every ask that starts with `[e2e]`, run the check, then retire the peer. With `E2E_SELF_ACK=1` the check acks on the target's behalf, for a target that is your own session.
 
