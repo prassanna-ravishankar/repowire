@@ -79,19 +79,22 @@ func (c RetentionConfig) Durations() (content, records time.Duration) {
 }
 
 type DaemonConfig struct {
-	Host                    string                   `yaml:"host"`
-	Port                    int                      `yaml:"port"`
-	AuthToken               string                   `yaml:"auth_token"`
-	HeartbeatInterval       int                      `yaml:"heartbeat_interval"`
-	PruneMaxAgeHours        float64                  `yaml:"prune_max_age_hours"`
-	PeerReapTTLSeconds      float64                  `yaml:"peer_reap_ttl_seconds"`
-	StaleBusyTimeoutSeconds float64                  `yaml:"stale_busy_timeout_seconds"`
-	DeliveryQueueTTLSeconds float64                  `yaml:"delivery_queue_ttl_seconds"`
-	DeliveryQueueMaxPerPeer int                      `yaml:"delivery_queue_max_per_peer"`
-	CircleBoundary          proto.CircleBoundary     `yaml:"circle_boundary"`
-	OrchestratorRecall      OrchestratorRecallConfig `yaml:"orchestrator_recall"`
-	Spawn                   SpawnConfig              `yaml:"spawn"`
-	MCPHTTP                 MCPHTTPConfig            `yaml:"mcp_http"`
+	Host                    string               `yaml:"host"`
+	Port                    int                  `yaml:"port"`
+	AuthToken               string               `yaml:"auth_token"`
+	HeartbeatInterval       int                  `yaml:"heartbeat_interval"`
+	PruneMaxAgeHours        float64              `yaml:"prune_max_age_hours"`
+	PeerReapTTLSeconds      float64              `yaml:"peer_reap_ttl_seconds"`
+	StaleBusyTimeoutSeconds float64              `yaml:"stale_busy_timeout_seconds"`
+	DeliveryQueueTTLSeconds float64              `yaml:"delivery_queue_ttl_seconds"`
+	DeliveryQueueMaxPerPeer int                  `yaml:"delivery_queue_max_per_peer"`
+	CircleBoundary          proto.CircleBoundary `yaml:"circle_boundary"`
+	// MessageDelivery is the delivery mode (push or pull) of every agent peer
+	// that has not chosen one with set_message_delivery.
+	MessageDelivery    string                   `yaml:"message_delivery"`
+	OrchestratorRecall OrchestratorRecallConfig `yaml:"orchestrator_recall"`
+	Spawn              SpawnConfig              `yaml:"spawn"`
+	MCPHTTP            MCPHTTPConfig            `yaml:"mcp_http"`
 }
 
 type SpawnConfig struct {
@@ -156,7 +159,27 @@ type HumanSurfaceConfig struct {
 	// carries no text, so nothing an agent wrote reaches Apple or the lock
 	// screen.
 	Preview bool `yaml:"preview"`
+	// QuietHours holds pushes in a daily window (#476); nil pushes every
+	// item at once, as before. Only a bridge declaring inbox_hold is held.
+	QuietHours *QuietHours `yaml:"quiet_hours"`
+	// Digest delivers the items a quiet window held, other than asks, as one
+	// message when it ends (default off: one push per item).
+	Digest bool `yaml:"digest"`
 }
+
+// QuietWindow is surface's parsed quiet hours; ok is false when it has none
+// (an invalid block was dropped at load with a warning).
+func (h HumanConfig) QuietWindow(surface string) (QuietWindow, bool) {
+	q := h.Surfaces[surface].QuietHours
+	if q == nil {
+		return QuietWindow{}, false
+	}
+	w, err := q.Parse()
+	return w, err == nil
+}
+
+// Digests reports whether surface takes a release as one digest message.
+func (h HumanConfig) Digests(surface string) bool { return h.Surfaces[surface].Digest }
 
 // PushesBroadcast reports whether surface opted in to broadcast pushes.
 func (h HumanConfig) PushesBroadcast(surface string) bool {
@@ -176,6 +199,9 @@ type ExperimentsConfig struct {
 	// GitTrailers enables the repository prepare-commit-msg hook installed by
 	// setup --git-hooks to add Repowire-Thread / Repowire-Session trailers.
 	GitTrailers bool `yaml:"git_trailers"`
+	// SwarmSnapshot enables `repowire swarm snapshot` and its route (#505):
+	// a read-only record of the tmux layout and the agents running in it.
+	SwarmSnapshot bool `yaml:"swarm_snapshot"`
 }
 
 type RemoteToolApprovalConfig struct {
@@ -189,6 +215,7 @@ func Defaults() Config {
 		Daemon: DaemonConfig{
 			Host: defaultHost, Port: defaultPort, HeartbeatInterval: 30,
 			CircleBoundary:     proto.CircleBoundarySession,
+			MessageDelivery:    "push",
 			PruneMaxAgeHours:   24,
 			PeerReapTTLSeconds: 600, StaleBusyTimeoutSeconds: 1800,
 			DeliveryQueueTTLSeconds: 86400, DeliveryQueueMaxPerPeer: 100,
@@ -260,6 +287,23 @@ func LoadFile(path string) (Config, error) {
 	normalize(&cfg)
 	if !cfg.Daemon.CircleBoundary.Valid() {
 		return cfg, fmt.Errorf("daemon.circle_boundary must be session or window, got %q", cfg.Daemon.CircleBoundary)
+	}
+	if cfg.Daemon.MessageDelivery != "push" && cfg.Daemon.MessageDelivery != "pull" {
+		// Not a core key: an unknown mode keeps push and warns.
+		cfg.Warnings = append(cfg.Warnings, "config: daemon.message_delivery is ignored: it must be push or pull")
+		cfg.Daemon.MessageDelivery = "push"
+	}
+	for name, surface := range cfg.Human.Surfaces {
+		if surface.QuietHours == nil {
+			continue
+		}
+		// An optional feature never stops the daemon: a window that cannot
+		// be read is dropped, and the surface is pushed at once as before.
+		if _, err := surface.QuietHours.Parse(); err != nil {
+			cfg.Warnings = append(cfg.Warnings, fmt.Sprintf("config: human.surfaces.%s.quiet_hours is ignored: %v", name, err))
+			surface.QuietHours = nil
+			cfg.Human.Surfaces[name] = surface
+		}
 	}
 	if err := cfg.settleRouting(); err != nil {
 		return cfg, err
@@ -570,6 +614,9 @@ func applyEnv(cfg *Config) {
 	if value := os.Getenv("REPOWIRE_DAEMON__CIRCLE_BOUNDARY"); value != "" {
 		cfg.Daemon.CircleBoundary = proto.CircleBoundary(value)
 	}
+	if value := os.Getenv("REPOWIRE_DAEMON__MESSAGE_DELIVERY"); value != "" {
+		cfg.Daemon.MessageDelivery = value
+	}
 	setBoolEnv(&cfg.Daemon.MCPHTTP.Enabled, "REPOWIRE_DAEMON__MCP_HTTP__ENABLED")
 	if v := os.Getenv("REPOWIRE_DAEMON__MCP_HTTP__BIND"); v != "" {
 		cfg.Daemon.MCPHTTP.Bind = v
@@ -618,6 +665,7 @@ func applyEnv(cfg *Config) {
 	setBoolEnv(&cfg.Experiments.ACPBrokerClient, "REPOWIRE_EXPERIMENTS__ACP_BROKER_CLIENT")
 	setBoolEnv(&cfg.Experiments.ChatTurnStreaming, "REPOWIRE_EXPERIMENTS__CHAT_TURN_STREAMING")
 	setBoolEnv(&cfg.Experiments.GitTrailers, "REPOWIRE_EXPERIMENTS__GIT_TRAILERS")
+	setBoolEnv(&cfg.Experiments.SwarmSnapshot, "REPOWIRE_EXPERIMENTS__SWARM_SNAPSHOT")
 	setBoolEnv(&cfg.Experiments.RemoteToolApproval.Enabled, "REPOWIRE_EXPERIMENTS__REMOTE_TOOL_APPROVAL__ENABLED")
 	setFloatEnv(&cfg.Experiments.RemoteToolApproval.TimeoutSeconds, "REPOWIRE_EXPERIMENTS__REMOTE_TOOL_APPROVAL__TIMEOUT_SECONDS")
 	applyRoutingEnv(cfg)
@@ -640,6 +688,9 @@ func normalize(cfg *Config) {
 	}
 	if cfg.Daemon.CircleBoundary == "" {
 		cfg.Daemon.CircleBoundary = proto.CircleBoundarySession
+	}
+	if cfg.Daemon.MessageDelivery == "" {
+		cfg.Daemon.MessageDelivery = "push"
 	}
 	if cfg.Daemon.Spawn.Commands == nil {
 		cfg.Daemon.Spawn.Commands = map[string]string{}
@@ -700,6 +751,9 @@ func normalize(cfg *Config) {
 	}
 	if cfg.Routing.TimeoutSeconds <= 0 {
 		cfg.Routing.TimeoutSeconds = 8
+	}
+	if cfg.Routing.Frontier.KeyedScoresMaxCandidates <= 0 {
+		cfg.Routing.Frontier.KeyedScoresMaxCandidates = 69
 	}
 	if cfg.Experiments.RemoteToolApproval.TimeoutSeconds <= 0 {
 		cfg.Experiments.RemoteToolApproval.TimeoutSeconds = 45

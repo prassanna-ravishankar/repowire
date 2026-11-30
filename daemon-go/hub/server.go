@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/peer"
@@ -33,6 +34,8 @@ type Hub struct {
 	// beforeConnect, when set by a test, runs between a peer's registration
 	// and the attach of its socket.
 	beforeConnect func(proto.PeerID)
+	// seeds are spawn opening messages waiting for their peers (spawn_seed.go).
+	seeds spawnSeeds
 
 	// Read-path deps for the HTTP route groups. Optional and nil-safe: the
 	// peer-read handlers degrade gracefully (no inbound-health probe) when these
@@ -55,6 +58,14 @@ type Hub struct {
 	// attachmentRetention is the retention policy (WithRetention), for an
 	// upload that would hit the directory cap; the zero policy keeps files.
 	attachmentRetention state.RetentionPolicy
+	// swarmEnabled mounts the swarm snapshot route (experiments.swarm_snapshot).
+	swarmEnabled bool
+	// swarmPlans are the restore plans this daemon issued (swarm_restore.go).
+	swarmPlans     *issuedPlans
+	swarmPlansOnce sync.Once
+	// attachmentRefs lists the attachments stored messages still name, so
+	// expiry keeps a file in use (WithRetention). nil → none are.
+	attachmentRefs attachmentReferrer
 	// messages is the agent peers' message record behind /messages, wired
 	// via WithMessages. nil → those routes 503.
 	messages *service.Messages
@@ -285,6 +296,7 @@ func (h *Hub) Routes(mux *http.ServeMux) {
 	if h.spawn != nil {
 		h.registerSpawnRoutes(mux)
 	}
+	h.registerSwarmRoutes(mux)
 	h.registerMCPRoutes(mux)
 	// reviews/shares/attachments are independent leaf endpoints, always
 	// registered. Reviews lazily defaults its store; shares/attachments degrade

@@ -43,6 +43,9 @@ type Payload struct {
 	Model          string
 	Backend        string
 	PermissionMode string
+	// SessionTitle is the session's own name when one is set (Claude Code's
+	// session_title: -n, /rename or a hook). Absent for an unnamed session.
+	SessionTitle string
 }
 
 func Normalize(raw map[string]any, backend string) Payload {
@@ -63,6 +66,7 @@ func Normalize(raw map[string]any, backend string) Payload {
 		Event: event, SessionID: stringField("session_id"), CWD: stringField("cwd"),
 		TranscriptPath: stringField("transcript_path"), ResponseText: response,
 		Model: extractModel(raw["model"]), Backend: backend, PermissionMode: stringField("permission_mode"),
+		SessionTitle: strings.TrimSpace(stringField("session_title")),
 	}
 }
 
@@ -322,11 +326,16 @@ func daemonPost(path string, payload any) map[string]any {
 	return result
 }
 
-func updateStatus(identifier, status, turnState, model string, byPane bool) bool {
+// updateStatus reports status and turn state; native carries the runtime's
+// session name and title (nativeFields) on the same request.
+func updateStatus(identifier, status, turnState, model string, byPane bool, native map[string]any) bool {
 	if identifier == "" {
 		return false
 	}
 	payload := map[string]any{"name": identifier, "status": status}
+	for key, value := range native {
+		payload[key] = value
+	}
 	if byPane {
 		payload["pane_id"] = identifier
 		delete(payload, "name")
@@ -387,14 +396,10 @@ func getPaneID() string {
 			}
 		}
 	}
-	if os.Getenv("TMUX") == "" {
-		return ""
-	}
-	out, err = exec.Command("tmux", "display-message", "-p", "#{pane_id}").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
+	// No pane is ours. Fail closed: an untargeted `tmux display-message`
+	// answers for the $TMUX session's active pane, which can be another
+	// peer's (#647).
+	return ""
 }
 
 func getTmuxInfo() tmuxInfo {
@@ -486,6 +491,21 @@ func panePID(paneID string) (int, bool) {
 	return pid, err == nil
 }
 
+// paneGone reports that tmux, reached, does not have the pane. tmux 3.5
+// answers a missing target with exit 0 and an empty echo; older versions say
+// "can't find pane". Any failure to reach tmux at all (no server, a refused or
+// would-block socket, a socket path too long) exits 1 too, but says nothing
+// about the pane, so it is never "gone": unlike panePID, which counts every
+// exit error as an answer and is only read behind a strike limit.
+func paneGone(paneID string) bool {
+	out, err := exec.Command("tmux", "display-message", "-t", paneID, "-p", "#{pane_id}").Output()
+	if err == nil {
+		return strings.TrimSpace(string(out)) != paneID
+	}
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && strings.Contains(string(exit.Stderr), "can't find pane")
+}
+
 func commandIsShell(pid int) (bool, bool) {
 	out, err := exec.Command("ps", "-o", "comm=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
@@ -506,6 +526,17 @@ func ProcessStartTime(pid int) (string, bool) {
 	out, err := cmd.Output()
 	started := strings.TrimSpace(string(out))
 	return started, err == nil && started != ""
+}
+
+// ProcessStartedAt is ProcessStartTime as a time. ps lstart has one-second
+// resolution, so the result is at most a second earlier than the real start.
+func ProcessStartedAt(pid int) (time.Time, bool) {
+	started, ok := ProcessStartTime(pid)
+	if !ok {
+		return time.Time{}, false
+	}
+	at, err := time.ParseInLocation("Mon Jan 2 15:04:05 2006", strings.Join(strings.Fields(started), " "), time.UTC)
+	return at, err == nil
 }
 
 func findAgentPID(paneID string) int {

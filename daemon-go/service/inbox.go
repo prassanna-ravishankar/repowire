@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"regexp"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -59,6 +60,10 @@ type InboxStore interface {
 	MarkInboxReplied(ctx context.Context, id, surface string) (bool, error)
 	RecordTrace(ctx context.Context, traceID, kind, stage, status, deliveryID, peerID, fromPeerID string, detail map[string]any) error
 	UnrepliedInboxAsks(ctx context.Context, cid string) ([]state.InboxItem, error)
+	HeldInboxItems(ctx context.Context, surface string) ([]state.InboxItem, error)
+	HeldInboxCount(ctx context.Context, surface string) (int, error)
+	ClaimHeldInboxPush(ctx context.Context, itemID, surface string) (bool, error)
+	ResetReleasingInboxPushes(ctx context.Context) (int64, error)
 }
 
 // inboxRegistry is the slice of *peer.Registry the inbox reads and annotates.
@@ -82,6 +87,8 @@ type LocalSurface interface {
 type InboxReceipt struct {
 	ItemID   string
 	Surfaces []string
+	// Thread is the ask the item was filed under, "" when unthreaded.
+	Thread string
 }
 
 // InboxStoreParams describes one inbound item.
@@ -92,9 +99,13 @@ type InboxStoreParams struct {
 	FromPeerID    string
 	FromName      string
 	CorrelationID string
-	Text          string
-	Attachments   []map[string]any
-	Question      map[string]any
+	// ProgressOn is an ask a notify reports progress on (#477). It becomes
+	// the item's thread only when the ask is threadable and the sender asked
+	// or holds it; the item stays a notify either way.
+	ProgressOn  string
+	Text        string
+	Attachments []map[string]any
+	Question    map[string]any
 }
 
 // Inbox owns the human peer's items and their surface pushes.
@@ -129,6 +140,24 @@ type Inbox struct {
 	settles  []AskSettled
 	draining bool
 	applied  map[string]appliedSettle // per ask, the newest Seq published
+
+	// now is the clock quiet hours read (tests replace it). mayHold marks
+	// the surfaces that may have held items, so a Store outside quiet hours
+	// looks for a backlog only when one can exist; every surface starts
+	// marked, since the store may hold items from before a restart.
+	now func() time.Time
+	// presenceMu serializes SyncPresence, so a slower call never writes an
+	// older view (a stale held count) over a newer one.
+	presenceMu sync.Mutex
+	holdMu     sync.Mutex
+	mayHold    map[string]bool
+	cleared    map[string]bool // surfaces whose backlog was looked for and found empty
+	// retry is, per surface, when the Store trigger may next retry a
+	// release that failed, and the backoff that set it.
+	retry map[string]releaseBackoff
+	// releasing serializes releases per surface, so concurrent triggers
+	// deliver its backlog oldest first rather than interleaved.
+	releasing map[string]*sync.Mutex
 }
 
 // NewInbox wires the inbox. asks may be nil (no thread validation: items never
@@ -137,7 +166,7 @@ func NewInbox(store InboxStore, reg inboxRegistry, transport Transport, asks *As
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Inbox{store: store, reg: reg, transport: transport, asks: asks, cfg: cfg,
 		pushTimeout: inboxPushTimeout, catchUpLimit: inboxCatchUpLimit, pushing: map[pushKey]struct{}{},
-		baseCtx: ctx, cancel: cancel}
+		baseCtx: ctx, cancel: cancel, now: time.Now, mayHold: map[string]bool{}, cleared: map[string]bool{}, retry: map[string]releaseBackoff{}, releasing: map[string]*sync.Mutex{}}
 }
 
 // SetHuman records the registered human peer.
@@ -158,6 +187,23 @@ func (i *Inbox) localSurfaces() []LocalSurface {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 	return append([]LocalSurface(nil), i.local...)
+}
+
+// OwnerOf is who acts for name: the human for one of its local surfaces
+// (the dashboard, which is not a registered peer), else name itself. A
+// scheduler tells the owner when a schedule made there fails.
+func (i *Inbox) OwnerOf(name string) string {
+	if i == nil {
+		return name
+	}
+	for _, s := range i.localSurfaces() {
+		if s.Name() == name {
+			if _, humanName := i.Human(); humanName != "" {
+				return string(humanName)
+			}
+		}
+	}
+	return name
 }
 
 // Human returns the human peer's id and name ("" before registration).
@@ -193,7 +239,7 @@ func (i *Inbox) Store(ctx context.Context, params InboxStoreParams) (InboxReceip
 		FromName:      params.FromName,
 		ToPeerID:      string(human),
 		ToName:        string(humanName),
-		CorrelationID: i.threadable(params.CorrelationID),
+		CorrelationID: firstNonEmpty(i.threadable(params.CorrelationID), i.progressThread(params.ProgressOn, params.FromPeerID)),
 		Text:          params.Text,
 		Attachments:   params.Attachments,
 		Question:      params.Question,
@@ -232,13 +278,24 @@ func (i *Inbox) Store(ctx context.Context, params InboxStoreParams) (InboxReceip
 		names = append(names, target.name)
 	}
 	snapshot := *item
+	now := i.now()
 	for _, target := range targets {
 		target := target
-		if !i.spawn(func() { i.push(&snapshot, target) }) {
+		hold := i.holds(&snapshot, target, now)
+		if !i.spawn(func() {
+			if hold {
+				i.hold(&snapshot, target, now)
+				return
+			}
+			// Outside its quiet hours, a surface's backlog lands before
+			// the new item (the first of the lazy release triggers).
+			i.releaseIfDue(target, now)
+			i.push(&snapshot, target)
+		}) {
 			i.release(item.ID, target.name)
 		}
 	}
-	return InboxReceipt{ItemID: item.ID, Surfaces: names}, nil
+	return InboxReceipt{ItemID: item.ID, Surfaces: names, Thread: item.CorrelationID}, nil
 }
 
 // RecordOutbound stores what the human sent (an ask typed on a surface) so the
@@ -276,9 +333,28 @@ func (i *Inbox) List(ctx context.Context, filter state.InboxFilter) ([]state.Inb
 	return i.store.ListInbox(ctx, filter)
 }
 
-// BySurfaceRef finds the item a surface rendered as ref.
+// BySurfaceRef finds the item a reply to ref on surface acts on: the item
+// rendered as ref, unless that item cannot be answered and its thread holds
+// an ask the human can still answer. Then the reply answers that ask. A
+// progress notify filed under an open ask (#477) is such an item, and on
+// Slack, where a thread reply names only the thread, a reply in the thread
+// reaches the newest item there. Without this, an answer typed under "CI is
+// running" would open a new ask and leave the real question open.
 func (i *Inbox) BySurfaceRef(ctx context.Context, surface, ref string) (*state.InboxItem, error) {
-	return i.store.InboxItemBySurfaceRef(ctx, surface, ref)
+	item, err := i.store.InboxItemBySurfaceRef(ctx, surface, ref)
+	if err != nil || item == nil || item.CorrelationID == "" || i.Answerable(item) {
+		return item, err
+	}
+	open, err := i.store.UnrepliedInboxAsks(ctx, item.CorrelationID)
+	if err != nil {
+		return nil, err
+	}
+	for index := range open {
+		if i.Answerable(&open[index]) {
+			return &open[index], nil
+		}
+	}
+	return item, nil
 }
 
 // MarkRead marks the item read for every surface; repeat calls are no-ops.
@@ -404,6 +480,8 @@ func (i *Inbox) MarkReplied(ctx context.Context, item *state.InboxItem, surface 
 // SyncPresence publishes which surfaces are live on the human peer's
 // metadata. Called when a surface connects or drops; never on a timer.
 func (i *Inbox) SyncPresence(ctx context.Context) {
+	i.presenceMu.Lock()
+	defer i.presenceMu.Unlock()
 	human, _ := i.Human()
 	if human == "" {
 		return
@@ -418,7 +496,20 @@ func (i *Inbox) SyncPresence(ctx context.Context) {
 		if connected {
 			live++
 		}
-		surfaces[string(p.DisplayName)] = map[string]any{"live": connected}
+		entry := map[string]any{"live": connected}
+		// Quiet hours, where the surface can be held: whether its window is
+		// on now, and how many items wait for it (#476).
+		if w, ok := i.window(surfaceTarget{name: string(p.DisplayName), peer: p}); ok {
+			now := i.now()
+			entry["quiet"] = w.Quiet(now)
+			if w.Quiet(now) {
+				entry["quiet_until"] = w.End(now).Format(time.RFC3339)
+			}
+			if n, err := i.store.HeldInboxCount(ctx, string(p.DisplayName)); err == nil {
+				entry["held"] = n
+			}
+		}
+		surfaces[string(p.DisplayName)] = entry
 	}
 	for _, s := range i.localSurfaces() {
 		if s.Live() {
@@ -471,12 +562,23 @@ func (i *Inbox) CatchUp(p *proto.Peer, liveSince time.Time) {
 			log.Printf("inbox: catch-up for %s: %v", target.name, err)
 			return
 		}
+		now := i.now()
 		for n := len(items) - 1; n >= 0 && i.baseCtx.Err() == nil; n-- {
-			if i.claimPush(i.baseCtx, items[n].ID, target.name) {
-				i.push(&items[n], target)
+			if !i.claimPush(i.baseCtx, items[n].ID, target.name) {
+				continue
 			}
+			// A reconnect in the surface's quiet window holds what it
+			// missed, as a live Store would have.
+			if i.holds(&items[n], target, now) {
+				i.hold(&items[n], target, now)
+				continue
+			}
+			i.push(&items[n], target)
 		}
 	})
+	// A reconnect is a release trigger too: outside its window the backlog
+	// goes now, inside it the surface is told again when to come back.
+	i.SurfaceRelease(p)
 }
 
 // Close cancels in-flight pushes and waits for them; later Stores push nothing.
@@ -502,6 +604,28 @@ func (i *Inbox) threadable(cid string) string {
 	ask, ok := i.asks.Get(cid)
 	human, _ := i.Human()
 	if !ok || (ask.FromPeerID != human && ask.ToPeerID != human) {
+		return ""
+	}
+	return cid
+}
+
+// progressThread keeps cid as a progress notify's thread when it names an
+// open ask between the human and sender, its asker or current holder, so a
+// peer outside the ask cannot post into the human's thread and nothing posts
+// under an ask already closed. One snapshot answers every test: the ask can
+// be pruned at any moment. Like threadable, a cid that does not qualify
+// yields an unthreaded item, never an error.
+func (i *Inbox) progressThread(cid, sender string) string {
+	if cid == "" || sender == "" || i.asks == nil {
+		return ""
+	}
+	ask, ok := i.asks.Get(cid)
+	if !ok || ask.Closed {
+		return ""
+	}
+	human, _ := i.Human()
+	parties := []proto.PeerID{ask.FromPeerID, ask.ToPeerID}
+	if !slices.Contains(parties, human) || !slices.Contains(parties, proto.PeerID(sender)) {
 		return ""
 	}
 	return cid
@@ -563,10 +687,16 @@ func (i *Inbox) spawn(f func()) bool {
 // an inbox_item frame and must ack it; a legacy bridge gets today's notify
 // frame, which proves only the socket write.
 func (i *Inbox) push(item *state.InboxItem, target surfaceTarget) {
+	defer i.release(item.ID, target.name)
+	i.recordPush(item, target.name, i.deliver(item, target))
+}
+
+// deliver renders item on one surface and reports the outcome, recording
+// nothing: push records it for item, a digest for each item it carries.
+func (i *Inbox) deliver(item *state.InboxItem, target surfaceTarget) pushOutcome {
 	ctx, cancel := context.WithTimeout(i.baseCtx, i.pushTimeout+5*time.Second)
 	defer cancel()
 	name, surface := target.name, target.peer
-	defer i.release(item.ID, name)
 
 	if target.local != nil {
 		pushCtx, cancelPush := context.WithTimeout(ctx, i.pushTimeout)
@@ -578,14 +708,12 @@ func (i *Inbox) push(item *state.InboxItem, target surfaceTarget) {
 				out.errorClass = "no_receipt"
 			}
 		}
-		i.recordPush(item, name, out)
-		return
+		return out
 	}
 
 	if !proto.HasCapability(surface.Metadata, proto.CapInboxSurface) {
 		err := i.transport.Send(ctx, surface.PeerID, legacyInboxFrame(item, surface))
-		i.recordPush(item, name, pushOutcome{verified: false, err: err, errorClass: "network"})
-		return
+		return pushOutcome{verified: false, err: err, errorClass: "network"}
 	}
 
 	ref := ""
@@ -604,21 +732,20 @@ func (i *Inbox) push(item *state.InboxItem, target surfaceTarget) {
 	ack, err := i.transport.SendAndWaitDeliveryAck(ctx, surface.PeerID, frame, i.pushTimeout)
 	switch {
 	case err != nil:
-		i.recordPush(item, name, pushOutcome{verified: true, err: err, errorClass: "network"})
+		return pushOutcome{verified: true, err: err, errorClass: "network"}
 	case ack == nil:
-		i.recordPush(item, name, pushOutcome{verified: true, err: errors.New("no receipt"), errorClass: "no_receipt"})
-	default:
-		status, _ := ack["status"].(string)
-		errorClass, _ := ack["error_class"].(string)
-		out := pushOutcome{verified: true, refs: receiptRefs(ack)}
-		if status != state.PushPushed {
-			if errorClass == "" {
-				errorClass = "other"
-			}
-			out.err, out.errorClass = errors.New(status), errorClass
-		}
-		i.recordPush(item, name, out)
+		return pushOutcome{verified: true, err: errors.New("no receipt"), errorClass: "no_receipt"}
 	}
+	status, _ := ack["status"].(string)
+	errorClass, _ := ack["error_class"].(string)
+	out := pushOutcome{verified: true, refs: receiptRefs(ack)}
+	if status != state.PushPushed {
+		if errorClass == "" {
+			errorClass = "other"
+		}
+		out.err, out.errorClass = errors.New(status), errorClass
+	}
+	return out
 }
 
 type pushKey struct{ item, surface string }

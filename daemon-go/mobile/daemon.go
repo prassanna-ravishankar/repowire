@@ -36,6 +36,12 @@ type DaemonPeer struct {
 	// worker never interleave with the read loop's pongs.
 	connMu sync.Mutex
 	conn   *websocket.Conn
+
+	// holdTimer sends surface_release when the daemon's quiet window for
+	// this surface ends (#476). Armed only while the daemon holds items for
+	// it: the bridge keeps the timer, so the daemon needs none.
+	holdMu    sync.Mutex
+	holdTimer *time.Timer
 }
 
 // ErrNotConnected is returned by Write while the daemon socket is down.
@@ -152,10 +158,39 @@ func (p *DaemonPeer) runOnce(ctx context.Context, onMessage func(context.Context
 			}
 			continue
 		}
+		if message["type"] == "surface_hold" {
+			p.armRelease(ctx, textField(message, "release_at"))
+			continue
+		}
 		if err := onMessage(ctx, message); err != nil {
 			fmt.Printf("mobile: delivery failed: %v\n", err)
 		}
 	}
+}
+
+// armRelease (re)arms the one release timer for releaseAt, an RFC 3339
+// instant; one already past fires at once. The daemon re-checks its own
+// window on surface_release, so an early or duplicate one is harmless, and a
+// lost one is covered by the next item or reconnect.
+func (p *DaemonPeer) armRelease(ctx context.Context, releaseAt string) {
+	at, err := time.Parse(time.RFC3339, releaseAt)
+	if err != nil {
+		fmt.Printf("mobile: surface_hold with an unreadable release_at; waiting for the next item or reconnect\n")
+		return
+	}
+	p.holdMu.Lock()
+	defer p.holdMu.Unlock()
+	if p.holdTimer != nil {
+		p.holdTimer.Stop()
+	}
+	p.holdTimer = time.AfterFunc(max(time.Until(at), 0), func() {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := p.Write(ctx, map[string]string{"type": "surface_release"}); err != nil {
+			fmt.Printf("mobile: surface_release: %v; the next reconnect releases instead\n", err)
+		}
+	})
 }
 
 func (p *DaemonPeer) setConn(conn *websocket.Conn) {
@@ -331,14 +366,27 @@ func (p *DaemonPeer) DefaultTarget(ctx context.Context) string {
 // DefaultTargetInfo returns the canonical routing address and the human-facing
 // display name separately. Mobile UIs route by peer_id but must never leak that
 // internal identity into buttons or conversation copy.
+//
+// The orchestrator is the peer whose role says so. A name starting
+// "orchestrator-" is only a fallback when no peer has the role: other peers
+// can carry that prefix (a Codex thread started in the orchestrator's folder
+// is "orchestrator-codex"), and /peers comes back in no fixed order, so
+// matching either in one pass picked between them at random.
 func (p *DaemonPeer) DefaultTargetInfo(ctx context.Context) (string, string) {
 	peers, err := p.ActivePeers(ctx)
 	if err != nil {
 		return "", ""
 	}
-	for _, peer := range peers {
-		if textField(peer, "role") == "orchestrator" || strings.HasPrefix(textField(peer, "display_name"), "orchestrator-") {
-			return peerTarget(peer), textField(peer, "display_name")
+	for _, match := range []func(map[string]any) bool{
+		func(peer map[string]any) bool { return textField(peer, "role") == "orchestrator" },
+		func(peer map[string]any) bool {
+			return strings.HasPrefix(textField(peer, "display_name"), "orchestrator-")
+		},
+	} {
+		for _, peer := range peers {
+			if match(peer) {
+				return peerTarget(peer), textField(peer, "display_name")
+			}
 		}
 	}
 	return "", ""

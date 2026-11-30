@@ -246,6 +246,8 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		params.Metadata = md
 	}
 
+	params.ClaimedPeerID = paneConfirmedClaim(cf.PaneID, cf.AgentPID, cf.PeerID)
+
 	peerID, assignedName, err := h.reg.AllocateAndRegister(ctx, params)
 	if err != nil {
 		if errors.Is(err, peer.ErrPeerRetired) || errors.Is(err, peer.ErrPeerClosed) {
@@ -263,6 +265,9 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID = peerID
 	registered = true
+	if cf.NativeName != nil {
+		assignedName, _ = h.reg.ApplyNativeName(ctx, peerID, *cf.NativeName)
+	}
 
 	// The registry is the source of truth for pane ownership: it may have rejected
 	// the connect-frame pane (sticky orchestrator / unproven live-holder claim) and
@@ -310,7 +315,21 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	// Best-effort: a write failure stops the replay (a row is deleted only
 	// after its frame is written, so unsent rows survive for the next
 	// reconnect).
-	h.flushQueuedDeliveries(ctx, conn, peerID, assignedName)
+	//
+	// A spawn's opening message held for this peer goes first, live, and the
+	// queue replays behind it: a follow-up the spawner sent while the runtime
+	// sat at a first-run prompt must not become its first prompt. The live send
+	// waits for its delivery ack, which only the read loop below receives, so
+	// both run beside it. Nothing the read loop handles assumes the replay has
+	// run; coder/websocket allows the concurrent writes.
+	if h.seedHeldFor(peerID) {
+		go func() {
+			h.seedConnected(h.seedContext(), peerID)
+			h.flushQueuedDeliveries(ctx, conn, peerID, assignedName)
+		}()
+	} else {
+		h.flushQueuedDeliveries(ctx, conn, peerID, assignedName)
+	}
 
 	// Read loop: dispatch frames by type until the socket drops.
 	for {
@@ -488,20 +507,6 @@ func (h *Hub) dispatch(ctx context.Context, id proto.PeerID, raw []byte) {
 			h.reg.UpdateTurnState(ctx, id, *f.TurnState)
 		}
 
-	case proto.FrameUpdateDisplayName:
-		var f proto.UpdateDisplayNameFrame
-		if err := json.Unmarshal(raw, &f); err != nil {
-			log.Printf("ws: bad update_display_name frame from %s: %v", id, err)
-			return
-		}
-		if isValidIdentifier(string(f.DisplayName)) {
-			if _, err := h.reg.UpdateDisplayName(ctx, id, f.DisplayName); err != nil {
-				log.Printf("ws: update_display_name from %s failed: %v", id, err)
-			}
-		} else {
-			log.Printf("ws: update_display_name from %s invalid name %q", id, f.DisplayName)
-		}
-
 	case proto.FramePong:
 		h.transport.ResolvePong(id, decodeMap(raw))
 
@@ -513,6 +518,15 @@ func (h *Hub) dispatch(ctx context.Context, id proto.PeerID, raw []byte) {
 			return
 		}
 		h.transport.ResolveDeliveryAck(id, deliveryID, data)
+
+	case proto.FrameSurfaceRelease:
+		// An inbox surface's quiet window ended by its clock; the inbox
+		// checks its own before releasing anything (#476).
+		if h.inbox != nil {
+			if p, ok := h.reg.GetPeer(id); ok {
+				h.inbox.SurfaceRelease(p)
+			}
+		}
 
 	case proto.FrameError:
 		var f proto.ErrorFrame
@@ -556,4 +570,25 @@ func decodeMap(raw []byte) map[string]any {
 		return map[string]any{}
 	}
 	return m
+}
+
+// paneConfirmedClaim is the peer_id a pane-backed connect claims: the identity
+// the pane's hook last confirmed for this very agent process when its metadata
+// names one, else the frame's claim. A ws-hook started under an older identity
+// resends that one on every reconnect; after a daemon restart nothing live
+// contradicts it, and the registry's name reclaim then picks whichever mapping
+// holds the folder name, so the session came back under an identity it once
+// held. The registry's claim checks still apply to the result.
+func paneConfirmedClaim(paneID *string, agentPID *int, claim *proto.PeerID) *proto.PeerID {
+	if paneID == nil || agentPID == nil {
+		return claim
+	}
+	confirmed, ok := service.PaneConfirmedPeer(*paneID, *agentPID)
+	if !ok || (claim != nil && *claim == confirmed) {
+		return claim
+	}
+	if claim != nil {
+		log.Printf("ws: pane %s last confirmed %s for agent pid %d; claiming it instead of %s", *paneID, confirmed, *agentPID, *claim)
+	}
+	return &confirmed
 }

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -25,8 +26,43 @@ import (
 
 const (
 	defaultTunnelTimeout = 30 * time.Second
-	streamStartTimeout   = 10 * time.Second
+	// maxTunnelTimeout caps how long a tunneled request may hold a caller and
+	// a daemon connection, whatever it asks for. The daemon's long-poll routes
+	// cap their own waits below it (asks/{cid}/wait at 50s, ask-blocking at
+	// 55s), and proxies in front of a hosted relay commonly drop requests
+	// idle for 100s. relay/client.go enforces the same cap on its side.
+	maxTunnelTimeout   = 90 * time.Second
+	streamStartTimeout = 10 * time.Second
 )
+
+// TunnelTimeoutHeader is how a caller that long-polls through the tunnel
+// says how long to wait for the daemon, in seconds (#437). The request owns
+// its deadline, since only it knows it called a route that waits; the relay
+// caps it at maxTunnelTimeout and defaults to defaultTunnelTimeout, so an
+// ordinary request still fails fast on a hung daemon. The deadline travels
+// to the daemon in the http_request frame as timeout_ms.
+const TunnelTimeoutHeader = "X-Repowire-Timeout"
+
+// tunnelWaitMargin is added to a route's own wait, so the tunnel outlasts it
+// and the route's answer (not a 504) reaches the caller.
+const tunnelWaitMargin = 10 * time.Second
+
+// tunnelDeadline is how long the tunnel waits for r: the caller's
+// TunnelTimeoutHeader, capped, else the server's default.
+func (s *Server) tunnelDeadline(r *http.Request) time.Duration {
+	raw := strings.TrimSpace(r.Header.Get(TunnelTimeoutHeader))
+	if raw == "" {
+		return s.timeout
+	}
+	secs, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(secs) || secs <= 0 {
+		return s.timeout
+	}
+	if secs >= maxTunnelTimeout.Seconds() { // compared as a float: a huge value cannot wrap
+		return maxTunnelTimeout
+	}
+	return time.Duration(secs * float64(time.Second))
+}
 
 var tunnelRoots = []string{
 	"/ack", "/acp", "/answer", "/ask", "/ask-many", "/asks", "/attachments",
@@ -388,6 +424,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		PeerName    string `json:"peer_name"`
+		PeerID      string `json:"peer_id"`
 		Permissions string `json:"permissions"`
 		TTLSeconds  *int   `json:"ttl_secs"`
 	}
@@ -414,7 +451,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "No daemon connected")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.tokens.createShare(key.UserID, req.PeerName, req.Permissions, ttl))
+	writeJSON(w, http.StatusOK, s.tokens.createShare(key.UserID, req.PeerName, strings.TrimSpace(req.PeerID), req.Permissions, ttl))
 }
 
 func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
@@ -482,7 +519,7 @@ func (s *Server) shareAsk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	body, _ := json.Marshal(map[string]any{"from_peer": "guest", "to_peer": share.PeerName, "text": strings.TrimSpace(req.Text)})
+	body, _ := json.Marshal(map[string]any{"from_peer": "guest", "to_peer": share.address(), "text": strings.TrimSpace(req.Text)})
 	r2 := r.Clone(r.Context())
 	r2.Method = http.MethodPost
 	r2.Body = io.NopCloser(bytes.NewReader(body))
@@ -574,7 +611,11 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn
 		}
 		headers[name] = strings.Join(values, ", ")
 	}
-	msg := map[string]any{"type": "http_request", "request_id": id, "method": r.Method, "path": path, "headers": headers, "query_string": r.URL.RawQuery}
+	deadline := s.tunnelDeadline(r)
+	msg := map[string]any{"type": "http_request", "request_id": id, "method": r.Method, "path": path, "headers": headers, "query_string": r.URL.RawQuery,
+		// The daemon's relay client bounds its local request by this, so both
+		// ends give up together (an older client ignores it and keeps 30s).
+		"timeout_ms": deadline.Milliseconds()}
 	if len(body) > 0 {
 		msg["body"] = base64.StdEncoding.EncodeToString(body)
 	}
@@ -582,7 +623,7 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn
 		writeError(w, http.StatusBadGateway, "Failed to reach daemon")
 		return
 	}
-	timer := time.NewTimer(s.timeout)
+	timer := time.NewTimer(deadline)
 	defer timer.Stop()
 	select {
 	case response := <-ch:
@@ -609,7 +650,7 @@ func (s *Server) eventsStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "No daemon connected")
 		return
 	}
-	s.streamTunnel(w, r, conn, "", r.URL.RawQuery)
+	s.streamTunnel(w, r, conn, nil, r.URL.RawQuery)
 }
 
 func (s *Server) shareStream(w http.ResponseWriter, r *http.Request) {
@@ -623,12 +664,12 @@ func (s *Server) shareStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Session owner not connected")
 		return
 	}
-	s.streamTunnel(w, r, conn, share.PeerName, "")
+	s.streamTunnel(w, r, conn, &share, "")
 }
 
 // streamTunnel proxies the daemon's event stream. The owner's query passes
 // through (the dashboard opens it with surface=dashboard); a share's never does.
-func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn, peerFilter, query string) {
+func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn, share *ShareToken, query string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
@@ -669,14 +710,14 @@ func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daem
 		return
 	}
 
-	filter := &ssePeerFilter{peer: peerFilter}
+	filter := &ssePeerFilter{share: share}
 	for {
 		select {
 		case msg := <-ch:
 			switch msg["type"] {
 			case "http_stream_chunk":
 				body, _ := base64.StdEncoding.DecodeString(stringValue(msg["body"]))
-				if peerFilter != "" {
+				if share != nil {
 					body = filter.write(body)
 					if _, valid := s.tokens.share(r.PathValue("share_id")); !valid {
 						_, _ = io.WriteString(w, "data: {\"type\":\"share_expired\"}\n\n")
@@ -704,8 +745,8 @@ func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daem
 }
 
 type ssePeerFilter struct {
-	peer string
-	buf  []byte
+	share *ShareToken
+	buf   []byte
 }
 
 func (f *ssePeerFilter) write(chunk []byte) []byte {
@@ -725,25 +766,11 @@ func (f *ssePeerFilter) write(chunk []byte) []byte {
 		}
 		data := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 		var event map[string]any
-		if json.Unmarshal([]byte(data), &event) == nil && eventMentionsPeer(event, f.peer) {
+		if json.Unmarshal([]byte(data), &event) == nil && f.share.shows(event) {
 			out.Write(frame)
 		}
 	}
 	return out.Bytes()
-}
-
-// eventMentionsPeer decides what a share viewer sees. The human's inbox is
-// never part of a shared session.
-func eventMentionsPeer(event map[string]any, peerName string) bool {
-	if strings.HasPrefix(stringValue(event["type"]), "inbox_") {
-		return false
-	}
-	for _, key := range []string{"peer", "peer_name", "from", "from_peer", "to", "to_peer", "display_name"} {
-		if stringValue(event[key]) == peerName {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {

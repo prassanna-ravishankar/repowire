@@ -193,7 +193,16 @@ func RunWS() int {
 	}
 	displayName := getDisplayName()
 	backend := firstNonempty(os.Getenv("REPOWIRE_BACKEND"), "claude-code")
-	agentPID, _ := strconv.Atoi(os.Getenv("REPOWIRE_AGENT_PID"))
+	// Two pids (#542). sessionPID is the agent SessionStart registered; the
+	// hook reports it while it lives, so the daemon sees one pid per agent.
+	// agentPID is the pid watched for exit: the pane's first non-shell
+	// process, which under a wrapper (op run, time) is the wrapper.
+	sessionPID, _ := strconv.Atoi(os.Getenv("REPOWIRE_AGENT_PID"))
+	session := agentProcess{pid: sessionPID}
+	if started, ok := ProcessStartTime(sessionPID); ok {
+		session.started = started
+	}
+	agentPID := sessionPID
 	cwd, _ := os.Getwd()
 	peerID := os.Getenv("REPOWIRE_PEER_ID")
 	lastPeerID := peerID
@@ -209,8 +218,20 @@ func RunWS() int {
 			}
 		}
 	}
-	unsafeStrikes, failures := 0, 0
+	unsafeStrikes, failures, goneStrikes := 0, 0, 0
 	for {
+		// A gone pane ends the hook whatever is known of its agent (#553):
+		// with an unknown (0) or recycled live agent pid, the check below
+		// never fires, and a daemon that cannot be reached kept the hook
+		// retrying forever. Only tmux reached and the pane absent counts, on
+		// two retries in a row: a terminal offline retires the peer, and
+		// every hook reconnects at once after a daemon restart.
+		var gone bool
+		if goneStrikes, gone = nextGoneStrikes(goneStrikes, paneGone(paneID)); gone {
+			markOffline(lastPeerID, "pane_gone", "ws_hook", fmt.Sprintf("pane %s is gone", paneID), paneID, agentPID)
+			ClearPaneRuntimeState(paneID)
+			return 0
+		}
 		if agentPID > 0 && !pidAlive(agentPID) {
 			if replacement := findExpectedAgentPID(paneID, expectedCommand); replacement > 0 && replacement != agentPID {
 				agentPID = replacement
@@ -241,8 +262,8 @@ func RunWS() int {
 		if peerID != "" {
 			connect["peer_id"] = peerID
 		}
-		if agentPID > 0 {
-			connect["agent_pid"] = agentPID
+		if pid := reportedPID(session, agentPID); pid > 0 {
+			connect["agent_pid"] = pid
 		}
 		if model := os.Getenv("REPOWIRE_MODEL"); model != "" {
 			connect["model"] = model
@@ -280,10 +301,11 @@ func RunWS() int {
 		}
 		failures = 0
 		lastPeerID = stringValue(response, "session_id")
+		peerID, displayName = confirmedIdentity(peerID, displayName, response)
 		meta := ReadPaneRuntimeMetadata(paneID)
 		meta["backend"], meta["cwd"], meta["display_name"], meta["peer_id"] = backend, cwd, firstNonempty(stringValue(response, "display_name"), displayName), lastPeerID
-		if agentPID > 0 {
-			meta["agent_pid"] = agentPID
+		if pid := reportedPID(session, agentPID); pid > 0 {
+			meta["agent_pid"] = pid
 		}
 		_ = writeMetadata(paneID, meta)
 
@@ -318,6 +340,36 @@ func RunWS() int {
 		}
 		time.Sleep(2 * time.Second)
 	}
+}
+
+// agentProcess is a pid and the start time it had when the hook began, so a
+// recycled pid is not mistaken for it (hooks live for weeks).
+type agentProcess struct {
+	pid     int
+	started string
+}
+
+// running reports whether a is still the process the hook started with.
+func (a agentProcess) running() bool {
+	if a.pid <= 0 || !pidAlive(a.pid) {
+		return false
+	}
+	if a.started == "" {
+		return true
+	}
+	now, ok := ProcessStartTime(a.pid)
+	return ok && now == a.started
+}
+
+// reportedPID is the agent pid the hook tells the daemon: the one SessionStart
+// registered while that same process runs, else the watched one. Reporting a
+// wrapper's pid made the daemon refuse the hook's claim as a twin, since
+// SessionStart had registered the agent itself, which is also alive.
+func reportedPID(session agentProcess, watched int) int {
+	if session.running() {
+		return session.pid
+	}
+	return watched
 }
 
 func watchAgent(ctx context.Context, conn *websocket.Conn, paneID string, agentPID int, expectedCommand string, exited chan<- bool) {
@@ -520,6 +572,18 @@ func formatAttachments(value any) string {
 // may additionally pass supported files through their native input API.
 func FormatAttachments(value any) string { return formatAttachments(value) }
 
+// goneStrikeLimit is how many consecutive "pane gone" answers end a hook.
+const goneStrikeLimit = 2
+
+// nextGoneStrikes counts consecutive gone answers; any other answer resets
+// the count, so a single bad probe never adds up across a long run.
+func nextGoneStrikes(prev int, gone bool) (int, bool) {
+	if !gone {
+		return 0, false
+	}
+	return prev + 1, prev+1 >= goneStrikeLimit
+}
+
 func backoff(failures int) time.Duration {
 	seconds := 1
 	for i := 1; i < failures && seconds < 30; i++ {
@@ -529,4 +593,20 @@ func backoff(failures int) time.Duration {
 		seconds = 30
 	}
 	return time.Duration(seconds) * time.Second
+}
+
+// confirmedIdentity is what the next reconnect claims after a connected frame:
+// the identity the daemon confirmed, not the one the hook was started with. A
+// long-lived hook outlives daemon restarts and identity changes, and resending
+// its start-time claim left the daemon to guess after each restart. A wrong
+// confirmation is therefore sticky too: the daemon is the authority, and
+// recovery is a native session rename or an agent restart.
+func confirmedIdentity(peerID, displayName string, connected map[string]any) (string, string) {
+	if id := stringValue(connected, "session_id"); id != "" {
+		peerID = id
+	}
+	if name := stringValue(connected, "display_name"); name != "" {
+		displayName = name
+	}
+	return peerID, displayName
 }

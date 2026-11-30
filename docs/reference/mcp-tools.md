@@ -206,7 +206,7 @@ answer("ask-c1a1c7dd", text="Use the staging database")
 ### `notify_peer`
 
 ```text
-notify_peer(peer_name: str, message: str, circle: str | None = None, attachments: list[dict] | None = None) -> str
+notify_peer(peer_name: str, message: str, circle: str | None = None, attachments: list[dict] | None = None, correlation_id: str | None = None) -> str
 ```
 
 Fire-and-forget. No lifecycle, no expected response. Returns the `notif-delivery-XXXXXXXX` delivery ID, which is also its trace ID (`repowire trace <id>`), not a thread you can close. Use for FYIs, self-wakes, reminders, human phone updates, and nudges where no closure is expected.
@@ -234,7 +234,16 @@ notify_peer("telegram", "deploy finished, green across CI")
 # notif-delivery-1a2b3c4d inbox_item=inb-5e6f7a8b surfaces=telegram
 ```
 
-`surfaces=none` means the item is stored but no surface is live; the user sees it on their next `repowire inbox` or surface connect. Per-surface outcomes are trace stages (`surface_pushed`, `surface_failed` with an error class). A notify to the human never opens an ask; use `ask` when you need the user's reply. The `dashboard` already sees agent turns; you do not need to notify it.
+`surfaces=none` means the item is stored but no surface is live; the user sees it on their next `repowire inbox` or surface connect. Per-surface outcomes are trace stages (`surface_pushed`, `surface_failed` with an error class). A notify to the human never opens an ask; use `ask` when you need the user's reply.
+
+To post progress on an ask between you and the user, pass its `correlation_id`. The message lands in that ask's thread (on Telegram, as a reply under the ask) and the result ends with `thread=<correlation_id>`:
+
+```text
+notify_peer("telegram", "CI is running, 3 of 5 green", correlation_id="ask-1a2b3c4d")
+# notif-delivery-5e6f7a8b inbox_item=inb-9c0d1e2f surfaces=telegram thread=ask-1a2b3c4d
+```
+
+It stays a notify: it never answers, acks or closes the ask (use `ack` for that). It threads only while the ask is open, the user is a party to it, and you asked it or hold it now. Otherwise it is delivered unthreaded and the result ends with `thread=none`. A `correlation_id` on a notify to anyone but the user is refused, and so is one on a `name@machine` address. The `dashboard` already sees agent turns; you do not need to notify it.
 
 `ask`, reply `ack`, and `notify_peer` accept optional attachment metadata
 objects (`id`, `path`, `filename`, `size`, `content_type`). Text-only calls are
@@ -247,7 +256,7 @@ older transport that may ignore the structured field.
 broadcast(message: str) -> str
 ```
 
-Fan out to every online peer in your circle. No correlation, no reply. Use sparingly — treat it as a soft interrupt for everyone in scope.
+Fan out to every online peer in your circle. No correlation, no reply. Use sparingly — treat it as a soft interrupt for everyone in scope. Each recipient's copy is recorded with its own `message_id` (kind `broadcast`), so a peer on pull delivery gets a nudge instead of the body.
 
 The human peer and its surfaces are left out unless the user opted in with `human.broadcast: true`. Then the broadcast is stored in the inbox, and it is pushed only to surfaces whose own `broadcast` flag is on.
 
@@ -308,7 +317,7 @@ unless `peek`. Another peer's message id reads as not found.
 set_message_delivery(mode: "push" | "pull") -> str
 ```
 
-Choose how messages reach you. `push` (the default) puts each body in your
+Choose how messages reach you. `push` (the default unless `daemon.message_delivery` says otherwise) puts each body in your
 session. `pull` sends a one-line nudge instead, and you fetch the body with
 `read_message`:
 
@@ -317,8 +326,10 @@ session. `pull` sends a one-line nudge instead, and you fetch the body with
 ↳ read_message("msg-1a2b3c4d")
 ```
 
-An ask nudge keeps its correlation id and ack hint. The mode is kept per
-`peer_id` across daemon restarts.
+An ask nudge keeps its correlation id and ack hint. A spawned peer's opening
+message is always pushed, whatever the mode. The mode is kept per
+`peer_id` across daemon restarts, and dropped when the `peer_id` is closed
+for good (`kill_peer`, or the operator removing the peer).
 
 ### `set_wire_visibility`
 
@@ -330,8 +341,10 @@ Choose whether orchestrators may act on your threads. `visible` is the
 default. `private` protects every thread you take part in, earlier ones
 included: an orchestrator still sees its envelope in
 [`wire_query`](#wire_query) (who, state, age), never its text, and cannot act
-on it. Kept per `peer_id` across daemon restarts; a session that comes
-back under a new `peer_id` sets it again. Only you, or the operator
+on it. Kept per `peer_id` across daemon restarts, and dropped when the
+`peer_id` is closed for good; a session that comes back under a new
+`peer_id` sets it again. A closed peer's threads stay protected, since a
+party the daemon no longer knows protects them. Only you, or the operator
 (`repowire wire visibility`), can change it.
 
 ## Inspection
@@ -381,14 +394,6 @@ Update the free-form description visible in `list_peers`. Call this at the start
 set_description("rebuilding docs slice B")
 ```
 
-### `set_name`
-
-```text
-set_name(name: str) -> str
-```
-
-Rename the calling peer. Natural titles are normalized into address-safe lowercase names, so `set_name("Fix circle resume")` assigns `fix-circle-resume`. The rename is rejected if that name is already live in the same circle.
-
 ### `orchestrator_status`
 
 ```text
@@ -411,7 +416,7 @@ wire_query(circle: str | None = None, peer: str | None = None, kind: str | None 
 
 Orchestrator only. Lists ask and notify threads across every circle, newest activity first: who asked whom, who holds the ask now (and who held it before, after a delegation), its state, its age, the holder's assistant turns since it was assigned, and stuck signals. Returns TSV with columns `thread`, `kind`, `from`, `holder`, `via`, `state`, `age`, `holder_turns`, `stuck`, `protected`, and a final `cursor` row when there is another page (pass it back as `cursor`). Pages follow latest activity, so a thread that gets new activity while you page can move ahead of the cursor (skipped) or show twice.
 
-The output is metadata only: no message text, delegation notes or reasons. Display names are agent-chosen and printed with control characters removed; a thread id that is not plainly printable is shown as an `h-` alias, which `wire_show` accepts.
+The output is metadata only: no message text, delegation notes or reasons. Display names are agent-chosen and printed with control characters removed. A party the daemon no longer knows is printed as `@name(gone)`, with the last display name its thread recorded, or its `peer_id` when the thread recorded none. That name is historical, not an address: another peer may hold it now, so act on a gone party by its `peer_id`; a thread id that is not plainly printable is shown as an `h-` alias, which `wire_show` accepts.
 
 The caller must be a registered peer with a proven identity and `role=orchestrator`, checked on every call. Anonymous HTTP MCP and ordinary agents are refused. The operator's `GET /wire/threads` route is not an agent surface: like `/traces`, it answers whoever holds the daemon token (or a local request when the token is not required).
 
@@ -518,7 +523,7 @@ Claude self-registers via `SessionStart`; OpenCode and Pi register from their na
 Its stdio MCP shim validates the bridge's daemon-minted runtime certificate for
 Codex's per-call `_meta.threadId`, so tool calls from a shared App Server MCP
 process resolve to that same native-thread `peer_id`.
-The optional `message` is an opening prompt for every backend. The daemon launches the process, waits for the new peer to register on its pane (up to 90 seconds), then delivers the message as a normal notify from the spawner, bypassing the first-turn gate that holds other traffic until the seed lands. The result reports `opening_message=awaiting_registration`; delivery or failure is journaled as `spawn_seed_delivered` / `spawn_seed_failed` events so a lost opening prompt is visible in the dashboard timeline.
+The optional `message` is an opening prompt for every backend. The daemon launches the process and holds the message until the new peer connects on its pane; that connection delivers it as a normal notify from the spawner, bypassing the first-turn gate that holds other traffic until the seed lands. The result reports `opening_message=awaiting_registration`. A runtime can stop at a first-run prompt before it registers: Claude Code and Codex both ask whether to trust a folder they have not seen, such as a new worktree, and nothing registers until someone answers in the pane. If the peer is not on the mesh after 90 seconds, the spawner gets a notice from `repowire:spawn` naming the pane, and the message stays held for up to 30 minutes; after that it is dropped and the spawner is told. The message belongs to the runtime the spawn launched: another runtime (a different backend or project) that connects on the pane does not get it, and it stays held for the spawned one. It goes out before anything queued for the peer meanwhile. Outcomes are journaled as `spawn_seed_waiting`, `spawn_seed_delivered`, and `spawn_seed_failed` events.
 
 ### `kill_peer`
 
@@ -577,6 +582,8 @@ At `fire_at`, the daemon delivers `text` to `to_peer` on your behalf. `kind="not
 
 Use for self-wake reminders, post-stand-up nudges, or future check-ins that don't need a live caller waiting. Returns a `sched-XXXXXXXX` ID; pass it to `schedule_delete` to cancel.
 
+An unknown `to_peer` is refused at once, and so is one the circle boundary would refuse. The schedule records the `peer_id` that `to_peer` (and the sender) resolved to, so it still reaches the same peer after that peer is renamed. When a scheduled send fails as it fires (an ask to a peer with no live connection is not queued, unlike a notify), you get a notify from `repowire:scheduler` saying why. See [when a scheduled send cannot go out](../use/features/scheduling.md#when-a-scheduled-send-cannot-go-out).
+
 ### `schedule_self`
 
 ```text
@@ -633,6 +640,8 @@ asks** — do not share proactively. Requires relay to be configured.
 | `peer_name` | Display name of the peer to share. Defaults to the calling peer (yourself). |
 | `permissions` | `"ro"` (read-only, default) or `"rw"` (read-write — viewer can inject asks). |
 | `ttl_secs` | Link lifetime in seconds (must be > 0). `None` means no expiry. |
+
+The link is bound to the peer itself (its `peer_id`), not to its name. If the session is renamed while the link is live, the viewer keeps following it, and a peer that later takes the old name never shows up in the stream. An ambiguous `peer_name` is refused. Links made through a relay that predates this are bound to the name.
 
 Returns the share URL and `share_id`, e.g.:
 

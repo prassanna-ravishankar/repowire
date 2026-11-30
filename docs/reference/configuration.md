@@ -10,6 +10,7 @@ daemon:
   port: 8377
   auth_token: "rw_local_..."
   circle_boundary: session
+  message_delivery: push
   delivery_queue_ttl_seconds: 86400
   delivery_queue_max_per_peer: 100
   orchestrator_recall:
@@ -91,6 +92,8 @@ The daemon-owned human peer and its [inbox](../concepts/human-inbox.md).
 | `broadcast` | `false` | Store mesh broadcasts in the inbox. Off means a broadcast never reaches the user. |
 | `surfaces.<name>.broadcast` | `false` | Push stored broadcasts to that surface (`telegram`, `slack`, `dashboard`, `ios`). |
 | `surfaces.ios.preview` | `false` | Put up to 240 characters of the message text, and the lock-screen Allow, Deny and Reply actions, in the [iOS app](../use/features/ios-app.md#notifications)'s notifications. Off, a notification names only the sender and the kind of item. |
+| `surfaces.<name>.quiet_hours` | none | Hold that surface's pushes in a daily window: `{start: "22:30", end: "07:30", timezone: Europe/London, bypass: [blocking]}`. `start`/`end` are wall-clock `HH:MM` in `timezone` (default: the daemon's local zone); an `end` before `start` crosses midnight. `bypass` lists what is pushed anyway: `blocking` (a question with a deadline, such as a tool approval, which holding would decide; the default) and `ask`; `[]` holds everything. Only a bridge that declares `inbox_hold` (the Telegram and Slack bridges) is held. A malformed block is ignored with a startup warning, and the surface is pushed at once as without it. See [quiet hours](../concepts/human-inbox.md#quiet-hours). |
+| `surfaces.<name>.digest` | `false` | When a quiet window ends, deliver its held items other than asks as one summary message instead of one push each. |
 
 Environment overrides: `REPOWIRE_HUMAN__NAME`, `REPOWIRE_HUMAN__BROADCAST`.
 
@@ -147,6 +150,18 @@ Changing this setting does not rewrite durable peer identities already recorded
 in the daemon. Stop and recreate peers that should adopt the new boundary.
 Restart and backend-switch refuse to replace the last pane in a window, because
 killing it would destroy the window before tmux could place its replacement.
+
+## `daemon.message_delivery`
+
+The delivery mode of every agent and orchestrator peer that has not chosen one
+with `set_message_delivery`: `push` (the default) puts each message body in the
+peer's session, `pull` sends a one-line nudge naming the message instead. A
+peer's own choice, `push` included, always wins over this default, and changing
+the default applies to every peer that never chose. Service peers (bots and
+bridges, which cannot call `read_message`) are pushed unless they chose pull.
+ACP sessions, which have no `read_message`, and a spawned peer's opening
+message are always pushed. An unknown value keeps
+`push` and logs a warning. Environment: `REPOWIRE_DAEMON__MESSAGE_DELIVERY`.
 
 ## `daemon.mcp_http`
 
@@ -229,7 +244,10 @@ experiments:
     gated_tools: [Bash, Edit, Write, MultiEdit, NotebookEdit]
     timeout_seconds: 45
   git_trailers: true            # enables the Git hook installed with setup --git-hooks
+  swarm_snapshot: true          # repowire swarm snapshot and GET /swarm/snapshot (read-only)
 ```
+
+`swarm_snapshot` enables [`repowire swarm snapshot`](cli.md#repowire-swarm), a read-only record of the tmux layout and the agents running in it, for a later restore after tmux or the machine goes down. Env: `REPOWIRE_EXPERIMENTS__SWARM_SNAPSHOT`.
 
 `remote_tool_approval` gates `gated_tools` behind a blocking approval question: before a gated tool runs, a `PreToolUse` hook posts the question to the daemon and waits for an allow/deny from a human surface or peer, denying on timeout. The installer only registers the `PreToolUse` hook when `enabled` is set; toggling it off and re-running `repowire setup` removes the hook. Read-only tools are never gated. See [Structured questions](../concepts/message-types.md#pretooluse-tool-approval-claude-code).
 
@@ -250,7 +268,7 @@ routing:
   allow_service_targets: false  # let a strategy deliver to service- or human-role peers
   allow_human_targets: false    # let a strategy deliver to the human peer (service peers stay excluded)
   jev: {api_key: "", model: jev-1.13.0, base_url: "https://api.typesafe.ai"}
-  frontier: {api_key: "", model: claude-opus-5-5}
+  frontier: {api_key: "", model: claude-opus-5-5, keyed_scores_max_candidates: 69}
   clef:
     api_key: ""                 # Cloudflare API token with Workers AI access
     account_id: ""              # 32-digit hex Cloudflare account id
@@ -289,6 +307,10 @@ Named asks record `arm: explicit` under every strategy. With `record` off and no
 `shadow_arms` run off the request path beside each named ask, and each result is recorded as a `route_shadow` row. Paid arms should carry a `sample_every`. Shadow runs are bounded: at most 4 are in flight, and arms planned while the pool is full are recorded as `saturated` on the decision row itself, so overload adds no write to the ask. Each provider (Jev, Anthropic, Clef) sits behind a breaker shared by its shadow and strategy use. The breaker opens after 3 consecutive provider failures, rejects calls as `breaker_open` for 30 seconds, then lets the next request through as a probe. The `clef-*` and `clef-flash-*` arms share one breaker, because auth, billing and allocation are per account, so one model's failures can gate the other. A `breaker_open` result lists in `gated_by` the models whose failures opened it. A panicking arm is recorded as a `panic` fallback.
 
 Arms: `random`, and `jev-*` / `frontier-*` / `clef-*` / `clef-flash-*` over the views `claimed` (descriptions), `attested` (observed state) or `both`. Model arms see candidates under opaque keys, with peer text passed only as data inside a fixed template. `jev.api_key` falls back to `JEV_API_KEY` / `TYPESAFE_API_KEY`, `frontier.api_key` to `ANTHROPIC_API_KEY`, `clef.api_key` to `CLOUDFLARE_API_TOKEN` then `CLOUDFLARE_AUTH_TOKEN`, and `clef.account_id` to `CLOUDFLARE_ACCOUNT_ID`. A model arm without a key (or, for Clef, an account id) falls back with reason `unconfigured`. When a configured strategy or shadow arm is a Clef arm, a key without an account id, an account id without a key, or an account id that is not 32 hex digits is named in a startup warning. A malformed account id is never sent.
+
+The frontier arms ask a Claude model for a score per candidate through structured outputs. Up to `frontier.keyed_scores_max_candidates` candidates (default 69; zero or less keeps it; env `REPOWIRE_ROUTING__FRONTIER__KEYED_SCORES_MAX_CANDIDATES`), the output schema has one required property per candidate key, so the answer is guaranteed complete. The API compiles that schema into a grammar that grows with the keys and refuses it as too large past a limit: in the 2026-10-14 run every set of up to 69 candidates compiled on `claude-haiku-5-5`, `claude-sonnet-5-5` and `claude-opus-5-5`, and every set of 79 or more returned 400 "The compiled grammar is too large" (`request_error`, which does not trip the breaker). Larger sets are asked for `scores` as a list of `{key, score}` items, a schema that does not grow with the candidates (the API allows neither optional properties past 24 nor `additionalProperties` other than false, so the keys cannot simply become optional), with one more system line asking for every key exactly once. The parser checks that: a well-formed list that misses, repeats or invents a key falls back as `incomplete`, which, like `abstained`, does not count against the provider; a missing key on the keyed schema stays `unparseable`, since that schema guarantees every key. The listed form has its own template hash, and every frontier row records `scores_listed` (0 or 1) under `signals`.
+
+Each Jev result that built a request, failed or not, records its size as `request_bytes` under `signals`, beside `input_tokens` and `output_tokens` when TypeSafe reports them. A provider that refuses a large candidate set then reads as `request_error` at a known size: DecisionBench's c1 cards (about 125 KB for ten candidates) are refused with 400 on every row, while c2 (21 KB) and c3 (44 KB) are answered.
 
 The Clef arms call Cloudflare Workers AI's [Clef](https://developers.cloudflare.com/workers-ai/models/clef/) decision models through the REST API. They send the same System One template as `jev-*`, so the template hash per view is shared and only the model differs. Cloudflare truncates an oversized state without saying so, and a truncated state would score candidates the model never saw. The hosted endpoint scores at most 64,000 input tokens on `clef` and 24,000 on `clef-flash`, below the documented context windows (65,536 and 24,576). A longer state is cut to that cap and still answered with HTTP 200, reporting `usage.input_tokens` at the cap. These caps are measured (2026-10-12), not documented by Cloudflare, and may change. The guarantee is Cloudflare's own token count: an answer is scored only when `usage.input_tokens` is positive and more than 256 below the measured cap. An answer at or near the cap is refused as `state_truncated`; a missing, zero or negative count is `unparseable`. HTTP 413 (code `3006`, or the undocumented `5021` for a state far past the cap) is `state_too_large`. Before sending, a cheap heuristic skips a body larger than 4 bytes per token of the cap (`state_too_large`). Repowire's request bodies measure about 3.6 bytes per token, so such a body would be truncated anyway. The heuristic is not a bound: the Clef tokenizers normalize text before tokenizing, so some characters cost more tokens than bytes, and the server tokenizes its own rendering of the state. If Cloudflare lowers a cap, truncated answers would score again, so `TestLiveClefHostedCap` (opt-in with `REPOWIRE_CLEF_LIVE=1` and Cloudflare credentials) must be re-run on any Workers AI model change. Each Clef result, failed or not, records `request_bytes`, `context_tokens` (the documented window), `state_cap_tokens` (the measured cap) and, once answered, `input_tokens` (and `output_tokens` when reported) under `signals`.
 

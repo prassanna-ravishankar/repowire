@@ -13,7 +13,7 @@ Before the inbox, a person on a phone could only be reached by answering a quest
 | `display_name` | `human.name` from config (default `human`) |
 | `role` / `backend` | `human` / `human` |
 | Status | Always `online`: the inbox always accepts |
-| Surface presence | `metadata.surfaces` (`{telegram: {live: true}, dashboard: {live: false}}`) and `metadata.surfaces_live` |
+| Surface presence | `metadata.surfaces` (`{telegram: {live: true}, dashboard: {live: false}}`; a surface with quiet hours adds `quiet`, `quiet_until` and `held`) and `metadata.surfaces_live` |
 
 The peer is registered in-process at daemon start, so liveness sweeps never demote it, and its `peer_id` stays stable across restarts. Presence is republished when a surface connects or drops; nothing polls.
 
@@ -28,7 +28,7 @@ A surface is a client that displays the inbox and answers on the human's behalf.
 | [iOS app](../use/features/ios-app.md) (`ios`) | An APNs notification per item, sent through the relay, while an install is registered and the relay is connected | Opening the notification, or the item's sender in the app | The app's reply box; **Reply** on a notification with `preview` on | **Allow** and **Deny** on a tool-permission request, with `preview` on (`human.surfaces.ios.preview`); notifications are content-free without it |
 | [CLI](../reference/cli.md#repowire-inbox) | No; it reads on demand | `repowire inbox read` | `repowire inbox reply` | None |
 
-Read state is shared. Marking an item read on one surface marks it read everywhere, and an open dashboard updates as it happens. A reply from any surface acks the open ask behind it, or answers it for a structured question, and marks the item replied. A reply to anything else asks its sender back.
+Read state is shared. Marking an item read on one surface marks it read everywhere, and an open dashboard updates as it happens. A reply from any surface acks the open ask behind it, or answers it for a structured question, and marks the item replied. A reply to a progress note filed under an ask you can still answer answers that ask. A reply to anything else asks its sender back.
 
 The dashboard and the iOS app have no peer of their own. The iOS app's push is receipted (`surface_pushed`, `surface: ios`) once the relay reports that APNs accepted it for at least one install; a token APNs reports dead is forgotten.
 
@@ -49,7 +49,7 @@ Frames the human peer sends carry `from_role: "human"`. The daemon decides this 
 | `answer` | An `ack`/`answer`/`decline` reply to an ask the human sent | Yes, under the human's original message |
 | `broadcast` | `broadcast`, only when `human.broadcast: true` | No |
 
-An item is threaded only when its `correlation_id` names an ask the daemon still tracks (open, or closed within the ask TTL) and the human is one of its parties. A plain notify never creates, acks, or closes an ask.
+An item is threaded only when its `correlation_id` names an ask the daemon still tracks (open, or closed within the ask TTL) and the human is one of its parties. A plain notify never creates, acks, or closes an ask. An agent can thread a progress update under an ask by passing that ask's `correlation_id` to `notify_peer` or `POST /notify`. The item stays a `notify` and is threaded only while the ask is open and the sender asked it or holds it now; otherwise it is stored unthreaded. The dashboard marks a threaded notify with `re #<correlation_id>`.
 
 ## Receipts and traces
 
@@ -76,6 +76,14 @@ These stages never carry message text; the text lives in the inbox. (An ask's ex
 Broadcasts are opt-in. With `human.broadcast: false` (the default), a broadcast never reaches the inbox or a phone. With it on, the item is stored, and each surface pushes it only if its own `human.surfaces.<name>.broadcast` is true.
 
 A routing strategy never picks the human unless `routing.allow_human_targets: true`. Naming the human always works. See [Configuration](../reference/configuration.md#human).
+
+## Quiet hours
+
+A surface can be held in a daily window (`human.surfaces.<name>.quiet_hours`; nothing is held without it). During the window, an item for that surface is stored as usual but not pushed: its push record for the surface says `held`, and the inbox (CLI, dashboard) shows it at once. A blocking question (an ask with a deadline, such as a tool approval) is pushed anyway by default, since holding it would let its deadline decide; `bypass: [blocking, ask]` lets every ask through, and `bypass: []` holds everything.
+
+The daemon keeps no timer for this. It tells the surface's bridge (`surface_hold`, with the window's end as an absolute UTC time), and the bridge sends `surface_release` at that moment. The daemon then checks its own window: an early or duplicate release changes nothing and the hold is announced again. After the window, the held items are pushed oldest first, one release at a time per surface. The next stored item and a reconnect release them too. A reconnect inside the window holds what the surface missed, as a live push would have. A release pushes each held item once even when triggers race (a daemon stopped in the middle of a release may push an item again after it restarts, as any push interrupted by a stop may). A release whose push fails leaves the item held for the next trigger, so a failure does not strand it; the next stored item retries a failing release only after a backoff (1 minute, doubling to 15), while a reconnect or `surface_release` retries at once. A release skips the items the human already handled (read or replied on any surface, or an ask that was answered or moved). With `digest: true`, the released items other than asks arrive as one summary message; asks still arrive one by one. Replies to the summary are not threaded: reply on the item to answer it.
+
+Only a bridge that declares the `inbox_hold` capability is held (the Telegram and Slack bridges do). One that cannot be told when to come back, and the dashboard, which is on screen rather than paged, are pushed at once whatever the configuration. `repowire inbox` lists the surfaces that are quiet, with the time their window ends and how many items wait.
 
 ## Failure behaviour
 

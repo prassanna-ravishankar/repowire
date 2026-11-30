@@ -44,6 +44,12 @@ The dashboard is a surface of your [human inbox](../../concepts/human-inbox.md).
 - The reply box under an item answers it, exactly as `repowire inbox reply` does: on an open ask it closes the ask with your text; on anything else it sends the sender a new ask. A choice question also shows its options.
 - Reads and replies made on Telegram or the CLI show up here as they happen, and the inbox is reread whenever the dashboard reconnects to the daemon.
 
+A peer's **Messages** tab lists the messages it received (notifies, asks, replies and broadcasts, newest 50, with an unread-only filter) and its delivery mode (`push` or `pull`). Opening one shows its body without marking it read, so looking from the dashboard never changes what the peer sees as new. It reads `GET /messages?peer=` and `GET /messages/{id}` ([HTTP API](../../reference/http-api.md)).
+
+**Broadcast** (the megaphone in the top bar) sends one message to every online agent in every circle. It is mesh-wide, so it is not part of a peer's composer: the dialog lists the agents on this machine it will reach and asks for that count before sending. Agents on your other machines in a shared cross-machine circle are reached too; the dialog says so, and the result names them (sent, queued, failed, or unconfirmed) beside the local ones the daemon reached. It uses `POST /broadcast` from the dashboard.
+
+**Scheduling.** Under the composer's ask/notify switch, **now / later / repeat** chooses when the send goes out. *Later* takes a date and time in your local time. *Repeat* takes a five-field cron expression, which the daemon evaluates in **UTC**; presets cover the common cases. The ask/notify switch is the schedule's kind. A scheduled send carries text only, so attachments cannot be scheduled. A scheduled notify to an offline peer is queued like any notify, but a scheduled ask is not: if the peer is offline when it fires, it fails, and the scheduler tells you in the inbox. The peer's pending schedules made from the dashboard are listed under the composer with a cancel button (schedules made from the CLI, Telegram or MCP are listed by `repowire schedule list`), and the composer returns to *now* after each scheduled send. It uses `POST /schedules`, `GET /schedules` and `DELETE /schedules/{id}`.
+
 The peer chat view merges supported persisted local history with realtime `chat_turn` and `chat_turn_delta` events for Claude Code, Codex, and Codex ACP peers. Backends without a supported local history source contribute realtime events and report degraded history state in the timeline response.
 
 ## Commands and API
@@ -84,3 +90,9 @@ The peer header's `Fork to…` control starts a sibling agent on another configu
 - [Spawning](spawning.md)
 - [Relay access](relay-access.md)
 - [HTTP API](../../reference/http-api.md)
+
+## Command palette and peer description
+
+Press **Cmd-K** (macOS) or **Ctrl-K** (elsewhere; on macOS Ctrl-K stays the text fields' delete-to-end-of-line) to open the command palette, from anywhere but another open dialog. It lists the dashboard's own actions: broadcast, spawn, go to inbox, jobs or the mesh feed, settings and refresh. It also lists every visible peer to open, and, with a peer open, **Set description**. Type any words of a command or a peer's name, circle or status to filter; use the arrow keys and Enter to run one, and Escape to close. The palette adds no action of its own: each command does what its button does.
+
+A peer's description (its current task, as an agent sets it with `set_description`) shows under its name. Edit it with the pencil, or from the palette. Enter saves it through `POST /peers/{id}/description`, an empty description clears it, and Escape cancels. It is the same field the agent sets, so the agent's next `set_description` replaces what you wrote.

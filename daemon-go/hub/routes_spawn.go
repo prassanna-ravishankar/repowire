@@ -21,7 +21,6 @@ package hub
 
 import (
 	"context"
-	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -363,53 +362,11 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 		default:
 			resp.SeedState = "awaiting_registration"
 			from := firstNonempty(req.FromPeer, mcpDefaultIdentity)
-			go h.deliverSpawnSeed(h.spawn.ctx, result.PaneID, result.DisplayName, from, *req.Message)
+			h.holdSpawnSeed(h.spawn.ctx, result.PaneID, result.DisplayName, backend, req.Path, from, *req.Message)
 		}
 	}
 
 	return resp, nil
-}
-
-// spawnSeedTimeout bounds how long the daemon waits for a spawned peer to
-// register before giving up on its opening message. Generous for slow hosts
-// and Codex's late App Server registration.
-var spawnSeedTimeout = 90 * time.Second
-
-// deliverSpawnSeed is the spawn-with-message contract: create the process, wait
-// for it to register on its pane, then deliver the opening message as a normal
-// notify from the spawner. The seed bypasses the first-turn gate (it is the
-// seed); everything else for that peer still waits behind it. Outcomes are
-// journaled so a lost opening prompt is visible instead of silent.
-func (h *Hub) deliverSpawnSeed(ctx context.Context, paneID, displayName, from, text string) {
-	timeout := spawnSeedTimeout
-	deadline := time.Now().Add(timeout)
-	for {
-		if p, ok := h.ask.reg.GetPeerByPane(paneID); ok && p.Status != proto.StatusOffline {
-			res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{
-				FromPeer: from, ToPeer: string(p.PeerID), Text: text, BypassCircle: true, SkipSeedGate: true,
-			})
-			payload := map[string]any{"pane_id": paneID, "peer_id": string(p.PeerID), "peer_name": string(p.DisplayName), "from_peer": from}
-			if err != nil {
-				payload["error"] = err.Error()
-				log.Printf("spawn: opening message for %s (%s) failed: %v", p.DisplayName, p.PeerID, err)
-				h.ask.reg.AddEvent(ctx, "spawn_seed_failed", payload)
-				return
-			}
-			payload["delivery_state"] = res.DeliveryState
-			h.ask.reg.AddEvent(ctx, "spawn_seed_delivered", payload)
-			return
-		}
-		if time.Now().After(deadline) {
-			log.Printf("spawn: %s never registered on pane %s within %s; opening message dropped", displayName, paneID, timeout)
-			h.ask.reg.AddEvent(ctx, "spawn_seed_failed", map[string]any{"pane_id": paneID, "display_name": displayName, "from_peer": from, "error": "peer did not register before timeout"})
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
 }
 
 // turnStateRegistry is the optional seam for seeding pending_first_turn after a
@@ -488,18 +445,17 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 
 	// A plug that owns the peer outright stops it by peer; the operator close
 	// then applies as for every other backend.
-	if plug := h.spawn.svc.PeerContainerFor(resolved); plug != nil {
-		if err := plug.StopPeer(ctx, resolved); err != nil {
-			// Fail loud and keep the peer, as a failed pane stop does.
-			return KillResponse{}, &service.SpawnError{Status: http.StatusInternalServerError, Detail: map[string]any{
-				"error":     "kill_failed",
-				"hint":      "The " + plug.Kind() + " container could not stop the peer; it remains registered so the operator can inspect it.",
-				"container": plug.Kind(),
-				"detail":    err.Error(),
-			}}
-		}
+	if kind, err := h.stopOwnedPeer(ctx, resolved); err != nil {
+		// Fail loud and keep the peer, as a failed pane stop does.
+		return KillResponse{}, &service.SpawnError{Status: http.StatusInternalServerError, Detail: map[string]any{
+			"error":     "kill_failed",
+			"hint":      "The " + kind + " container could not stop the peer; it remains registered so the operator can inspect it.",
+			"container": kind,
+			"detail":    err.Error(),
+		}}
+	} else if kind != "" {
 		h.closeKilledPeer(ctx, resolved.PeerID)
-		return KillResponse{OK: true, Container: plug.Kind()}, nil
+		return KillResponse{OK: true, Container: kind}, nil
 	}
 
 	peerCopy := h.peerWithAdoptedOwnership(resolved)
@@ -520,6 +476,21 @@ func (h *Hub) killPeer(ctx context.Context, req KillPeerRequest) (KillResponse, 
 	h.closeKilledPeer(ctx, peerCopy.PeerID)
 	t := true
 	return KillResponse{OK: true, TmuxKilled: &t}, nil
+}
+
+// stopOwnedPeer stops p through the container plug that owns it outright,
+// before an operator close (kill_peer, DELETE /peers/{name}), so closing the
+// identity never leaves its execution running. It returns the plug's kind,
+// "" when no plug owns p. On error the caller keeps the peer registered.
+func (h *Hub) stopOwnedPeer(ctx context.Context, p *proto.Peer) (string, error) {
+	if h.spawn == nil || h.spawn.svc == nil {
+		return "", nil
+	}
+	plug := h.spawn.svc.PeerContainerFor(p)
+	if plug == nil {
+		return "", nil
+	}
+	return plug.Kind(), plug.StopPeer(ctx, p)
 }
 
 // closeKilledPeer is the operator close kill shares with DELETE /peers/{name}:

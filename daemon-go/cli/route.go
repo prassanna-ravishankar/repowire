@@ -92,7 +92,7 @@ func printRouting(w io.Writer, effective, requested config.RouterConfig, warning
 	fmt.Fprintf(w, "  service targets allowed  %t\n", effective.AllowServiceTargets)
 	fmt.Fprintf(w, "  human targets allowed    %t\n", effective.AllowHumanTargets || effective.AllowServiceTargets)
 	fmt.Fprintf(w, "  jev          %s, %s\n", effective.Jev.Model, keyState(effective.Jev))
-	fmt.Fprintf(w, "  frontier     %s, %s\n", effective.Frontier.Model, keyState(effective.Frontier))
+	fmt.Fprintf(w, "  frontier     %s, %s\n", effective.Frontier.Model, keyState(effective.Frontier.RouterModel))
 	fmt.Fprintf(w, "  clef         %s, %s, %s\n", effective.Clef.Model, effective.Clef.FlashModel, clefState(effective.Clef))
 	var ignored []string
 	if requested.Strategy != effective.Strategy {
@@ -399,6 +399,17 @@ func printReplayTable(w io.Writer, reports []routing.Report) {
 			fmt.Fprintf(w, "masked (%s, re-run): %s\n", rep.Arm, strings.Join(rep.Mask, ","))
 		}
 	}
+	// A property of the asks, not the arm: read it off the widest report
+	// (arms that skip rows score fewer).
+	widest := -1
+	for i, rep := range reports {
+		if rep.Scored > 0 && (widest < 0 || rep.Scored > reports[widest].Scored) {
+			widest = i
+		}
+	}
+	if widest >= 0 {
+		fmt.Fprintf(w, "repeat rate (declared = sender's most recent contact, %d asks): %.3f\n", reports[widest].Scored, reports[widest].RepeatRate)
+	}
 	for _, rep := range reports {
 		if h := rep.History; h != nil {
 			fmt.Fprintf(w, "history (%s votes from): %d labelled asks, %s to %s\n", rep.Arm, h.Asks, h.From, h.To)
@@ -419,6 +430,8 @@ func printReplayTable(w io.Writer, reports []routing.Report) {
 	printFallbackReasons(w, reports)
 	printSplit(w, "cohort", reports, func(rep routing.Report) map[string]*routing.Cohort { return rep.Cohorts })
 	printSplit(w, "recency", reports, func(rep routing.Report) map[string]*routing.Cohort { return rep.Recency })
+	printSplit(w, "model", reports, func(rep routing.Report) map[string]*routing.Cohort { return rep.Models })
+	printSplit(w, "scores", reports, func(rep routing.Report) map[string]*routing.Cohort { return rep.ScoresShapes })
 }
 
 // printFallbackReasons breaks each arm's fallbacks down by reason, so an arm

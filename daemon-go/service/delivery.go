@@ -127,6 +127,19 @@ func (d *PeerDelivery) WithMessages(messages *Messages) *PeerDelivery {
 	return d
 }
 
+// MessageMode is how messages reach p: its Messages mode, except that a peer
+// whose transport gives it no read_message is always pushed. An ACP session
+// is started without MCP tools, so it could not fetch a nudged body.
+func (d *PeerDelivery) MessageMode(ctx context.Context, p *proto.Peer) string {
+	if p == nil {
+		return MessageDeliveryPush
+	}
+	if decision, ok := d.transport.ACPRoute(p); ok && decision != nil {
+		return MessageDeliveryPush
+	}
+	return d.messages.Mode(ctx, p)
+}
+
 func (d *PeerDelivery) WithOrchestratorRecall(settings config.OrchestratorRecallConfig) *PeerDelivery {
 	d.recall = settings
 	return d
@@ -212,6 +225,10 @@ type AskResult struct {
 	MessageID    string
 }
 
+// ErrThreadNotHuman refuses a thread on a notify to anyone but the human: only
+// the inbox threads a notify under an ask.
+var ErrThreadNotHuman = errors.New("correlation_id threads a notify only to the human")
+
 // NotifyParams are the inputs to Notify. FromPeer/ToPeer are peer_id or
 // display_name as supplied by the caller (CheckAccess resolves them).
 type NotifyParams struct {
@@ -233,6 +250,12 @@ type NotifyParams struct {
 	// ThreadText is the reply body without the "[ack #cid from @x]" frame, for
 	// a recipient that threads natively. Empty means use Text.
 	ThreadText string
+	// ThreadID is an ask of the human's that this notify reports progress on
+	// (#477): the inbox files it under that ask's thread when the ask is
+	// threadable and the sender asked or holds it, and unthreaded otherwise.
+	// It stays a notify: it never answers, acks or closes the ask. Only a
+	// notify to the human may carry one (ErrThreadNotHuman).
+	ThreadID string
 	// NoFallbackQueue makes a failed send an error instead of a queued
 	// retry, for callers that promise at most one dispatch (cross-machine
 	// notifies). A busy recipient is still queued, and reported Queued.
@@ -290,6 +313,9 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	if d.inbox.Owns(target) {
 		return d.notifyInbox(ctx, params, fromID, fromName, target)
 	}
+	if params.ThreadID != "" {
+		return NotifyResult{}, ErrThreadNotHuman
+	}
 
 	if !params.SkipSeedGate {
 		d.gateOnSeedSettled(ctx, target)
@@ -310,7 +336,9 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		}
 	}()
 	var pull bool
-	params.Text, pull = d.messages.wireText(ctx, msg, params.Text)
+	// The spawn seed starts the session, before the peer could choose a mode
+	// or act on a nudge: it is always pushed.
+	params.Text, pull = wireText(msg, params.Text, !params.SkipSeedGate && d.MessageMode(ctx, target) == MessageDeliveryPull)
 	if pull {
 		params.Attachments = nil
 	}
@@ -393,7 +421,7 @@ func (d *PeerDelivery) notifyInbox(ctx context.Context, params NotifyParams, fro
 	receipt, err := d.inbox.Store(ctx, InboxStoreParams{
 		Kind: kind, TraceID: traceID, TraceKind: traceKind,
 		FromPeerID: peerIDString(fromID), FromName: string(fromName),
-		CorrelationID: params.CorrelationID, Text: text, Attachments: params.Attachments,
+		CorrelationID: params.CorrelationID, ProgressOn: params.ThreadID, Text: text, Attachments: params.Attachments,
 	})
 	if err != nil {
 		return NotifyResult{}, err
@@ -590,7 +618,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		}
 	}()
 	var pull bool
-	params.Text, pull = d.messages.wireText(ctx, msg, params.Text)
+	params.Text, pull = wireText(msg, params.Text, d.MessageMode(ctx, target) == MessageDeliveryPull)
 	if pull {
 		params.Attachments = nil
 	}
@@ -767,11 +795,21 @@ func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, t
 	if d.asks == nil {
 		return "", errors.New("delivery: AskTracker is required to open scheduled asks")
 	}
+	// A schedule names its ends by peer_id when it could resolve them; the
+	// ask records the peer's current name beside it.
+	identity := func(s string) (proto.PeerID, proto.DisplayName) {
+		if p, ok := d.reg.GetPeer(proto.PeerID(s)); ok {
+			return p.PeerID, p.DisplayName
+		}
+		return proto.PeerID(s), proto.DisplayName(s)
+	}
+	fromID, fromName := identity(fromPeer)
+	toID, toName := identity(toPeer)
 	cid, err := d.asks.Register(ctx, RegisterAskParams{
-		FromPeerID:    proto.PeerID(fromPeer),
-		FromPeerName:  proto.DisplayName(fromPeer),
-		ToPeerID:      proto.PeerID(toPeer),
-		ToPeerName:    proto.DisplayName(toPeer),
+		FromPeerID:    fromID,
+		FromPeerName:  fromName,
+		ToPeerID:      toID,
+		ToPeerName:    toName,
 		Text:          text,
 		ReplyDelivery: replyDelivery,
 	})
@@ -857,12 +895,30 @@ func (d *PeerDelivery) Broadcast(ctx context.Context, fromPeer, text string, exc
 		s := string(fromObj.PeerID)
 		fromIDPtr = &s
 	}
-	d.reg.AddEvent(ctx, "broadcast", map[string]any{
+	broadcastID := d.reg.AddEvent(ctx, "broadcast", map[string]any{
 		"from":         fromPeer,
 		"text":         text,
 		"exclude":      exclude,
 		"from_peer_id": fromIDPtr,
 	})
+
+	// Each agent recipient gets its own record, so a broadcast has a
+	// message_id like any other message and a pull recipient is nudged.
+	byID := map[proto.PeerID]*proto.Peer{}
+	for _, p := range peers {
+		byID[p.PeerID] = p
+	}
+	record := func(id proto.PeerID) *state.PeerMessage {
+		p := byID[id]
+		if p == nil {
+			return nil
+		}
+		return d.messages.Record(ctx, state.PeerMessage{
+			Kind: state.MessageBroadcast, PeerID: string(id), PeerName: string(p.DisplayName),
+			FromPeerID: stringValuePeer(fromObj), FromName: string(sender.Name), Text: text,
+			TraceID: broadcastID, // ties every copy to the one broadcast and its journal row
+		})
+	}
 
 	// ACP-routed recipients have no WS session, so route them separately before
 	// the WebSocket fanout. Broadcast replies are intentionally discarded.
@@ -875,13 +931,16 @@ func (d *PeerDelivery) Broadcast(ctx context.Context, fromPeer, text string, exc
 		}
 		if decision, ok := d.transport.ACPRoute(p); ok && decision != nil {
 			excludeIDs[p.PeerID] = struct{}{}
+			msg := record(p.PeerID)
 			if err := decision.Prompt(text, func(_ ACPPromptResult, err error) {
 				if err != nil {
 					log.Printf("delivery: ACP broadcast to %s failed: %v", p.PeerID, err)
 				}
 			}); err != nil {
+				d.messages.Discard(ctx, msg)
 				failed = append(failed, BroadcastFailure{PeerID: p.PeerID, Error: err.Error()})
 			} else {
+				d.messages.MarkRead(ctx, msg) // an ACP session is always pushed
 				sent = append(sent, p.DisplayName)
 			}
 		}
@@ -903,18 +962,34 @@ func (d *PeerDelivery) Broadcast(ctx context.Context, fromPeer, text string, exc
 			continue
 		}
 		excludeIDs[p.PeerID] = struct{}{}
-		d.deferBroadcastUntilSeedSettled(sender, text, p.PeerID)
+		d.deferBroadcastUntilSeedSettled(ctx, sender, text, p, record(p.PeerID))
 		deferredNames = append(deferredNames, p.DisplayName)
 	}
 
-	sentIDs, failures := d.router.Broadcast(ctx, sender, text, excludeIDs)
+	var (
+		recordsMu sync.Mutex
+		records   = map[proto.PeerID]*state.PeerMessage{}
+		pulled    = map[proto.PeerID]bool{}
+	)
+	sentIDs, failures := d.router.Broadcast(ctx, sender, excludeIDs, func(id proto.PeerID) BroadcastBody {
+		msg := record(id)
+		body, pull := wireText(msg, text, d.MessageMode(ctx, byID[id]) == MessageDeliveryPull)
+		recordsMu.Lock()
+		records[id], pulled[id] = msg, pull
+		recordsMu.Unlock()
+		return BroadcastBody{Text: body, MessageID: messageID(msg)}
+	})
 	for _, id := range sentIDs {
+		d.markPushed(ctx, records[id], pulled[id])
 		if name, ok := idToName[id]; ok {
 			sent = append(sent, name)
 		}
 	}
+	for _, f := range failures {
+		d.messages.Discard(ctx, records[f.PeerID])
+	}
 	sent = append(sent, deferredNames...)
-	return sent, failures
+	return sent, append(failed, failures...)
 }
 
 // broadcastToInbox stores a broadcast for the human when human.broadcast is on
@@ -993,10 +1068,11 @@ func (d *PeerDelivery) awaitSeedSettled(ctx context.Context, id proto.PeerID) {
 // connect) would strand the message — instead we wait out the seed gate and
 // send directly. One pending peer must never block the rest of the broadcast
 // fanout. No-op after Close (mirrors peer.Registry.spawnTracked's gate).
-func (d *PeerDelivery) deferBroadcastUntilSeedSettled(from Sender, text string, id proto.PeerID) {
+func (d *PeerDelivery) deferBroadcastUntilSeedSettled(ctx context.Context, from Sender, text string, target *proto.Peer, msg *state.PeerMessage) {
 	d.closeMu.Lock()
 	if d.closed {
 		d.closeMu.Unlock()
+		d.messages.Discard(ctx, msg)
 		return
 	}
 	d.wg.Add(1)
@@ -1004,10 +1080,14 @@ func (d *PeerDelivery) deferBroadcastUntilSeedSettled(from Sender, text string, 
 	go func() {
 		defer d.wg.Done()
 		ctx := context.Background()
-		d.awaitSeedSettled(ctx, id)
-		if err := d.router.BroadcastToSession(ctx, from, text, id); err != nil {
-			log.Printf("delivery: deferred broadcast to %s failed after seed gate: %v", id, err)
+		d.awaitSeedSettled(ctx, target.PeerID)
+		body, pull := wireText(msg, text, d.MessageMode(ctx, target) == MessageDeliveryPull)
+		if err := d.router.BroadcastToSession(ctx, from, BroadcastBody{Text: body, MessageID: messageID(msg)}, target.PeerID); err != nil {
+			d.messages.Discard(ctx, msg)
+			log.Printf("delivery: deferred broadcast to %s failed after seed gate: %v", target.PeerID, err)
+			return
 		}
+		d.markPushed(ctx, msg, pull)
 	}()
 }
 

@@ -16,6 +16,8 @@ const (
 	MessageNotify = "notify"
 	MessageAsk    = "ask"
 	MessageReply  = "reply"
+	// MessageBroadcast is one recipient's copy of a broadcast.
+	MessageBroadcast = "broadcast"
 )
 
 // PeerMessage is one message delivered to one agent peer: the durable record
@@ -205,5 +207,5 @@ var (
 			return nil, content
 		},
 	}
-	peerMessageDeliveryRetention = tableRetention{tables: []string{"peer_message_delivery"}, exempt: "a peer's delivery mode is live configuration"}
+	peerMessageDeliveryRetention = tableRetention{tables: []string{"peer_message_delivery"}, exempt: "a peer's delivery mode is live configuration", closedWithPeer: true}
 )

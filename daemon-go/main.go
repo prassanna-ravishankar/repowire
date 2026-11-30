@@ -360,15 +360,16 @@ func runDaemon() {
 	// queue seam). The router (WS-only) is the one the hub minted in step 5.
 	asks := service.NewAskTracker(time.Duration(cfg.Daemon.PruneMaxAgeHours * float64(time.Hour)))
 	// Retention (rfcs/retention.md): the store sweeps its tables, attachment
-	// files plug in as a pass, and the sweep is journaled through the
+	// files plug in as a pass that keeps the files the store's messages
+	// still name, and the sweep is journaled through the
 	// registry; nothing younger than an open ask expires.
 	content, records := cfg.Retention.Durations()
 	retention := state.RetentionPolicy{Content: content, Records: records, AskLife: asks.TTL()}
-	h.WithRetention(retention)
-	if err := store.StartRetention(retention, state.RetentionPlugs{Passes: []func(context.Context, state.RetentionPolicy, time.Time) map[string]int{hub.ExpireAttachments}, Emit: reg.AddEvent}); err != nil {
+	h.WithRetention(retention, store)
+	if err := store.StartRetention(retention, state.RetentionPlugs{Passes: []func(context.Context, state.RetentionPolicy, time.Time) map[string]int{h.ExpireAttachments}, Emit: reg.AddEvent}); err != nil {
 		log.Printf("retention: %v", err)
 	}
-	messages := service.NewMessages(store)
+	messages := service.NewMessages(store).WithDefaultMode(cfg.Daemon.MessageDelivery)
 	delivery := service.NewPeerDelivery(reg, h.Router(), transport, asks, store).WithQueueConfig(cfg.Daemon.DeliveryQueueTTLSeconds, cfg.Daemon.DeliveryQueueMaxPerPeer).WithOperationStore(store).WithOrchestratorRecall(cfg.Daemon.OrchestratorRecall).WithMessages(messages)
 	if recovered := service.ReconcileACPInflight(ctx, store, cfg.Daemon.DeliveryQueueTTLSeconds, cfg.Daemon.DeliveryQueueMaxPerPeer); recovered > 0 {
 		log.Printf("acp reconcile: closed %d ask(s) lost across restart", recovered)
@@ -377,6 +378,7 @@ func runDaemon() {
 	// it never delays startup; a failure leaves the daemon without a human
 	// peer (phone bridges stay plain service peers) rather than stopping it.
 	inbox := service.NewInbox(store, reg, transport, asks, cfg.Human)
+	inbox.RecoverReleases(ctx)
 	// The inbox plugs into the tracker's settle socket: an ask that closes or
 	// moves stops looking answerable on the human's surfaces (#591).
 	asks.SetOnSettled(inbox.AskSettled)
@@ -493,7 +495,7 @@ func runDaemon() {
 	jobCompletion := service.NewJobCompletion(store, asks, sessionControl, reg, delivery)
 	jobRunner.OnDeadline(jobCompletion.ExpireOverdue)
 	reg.OnTerminalOffline = jobCompletion.OnPeerTerminalOffline
-	scheduler := service.NewScheduler(store, delivery)
+	scheduler := service.NewScheduler(store, delivery).WithEvents(reg.AddEvent).WithOwner(inbox.OwnerOf)
 
 	// (10) Relay/shares config. A nil-or-keyless RelayConfig leaves /shares as
 	// the documented degrade (503 POST/DELETE, empty-list GET) — i.e. the 503
@@ -540,6 +542,7 @@ func runDaemon() {
 		WithRouting(router).
 		WithSessionRoutes(reg, store).
 		WithSpawn(spawnService, reg, asks, selfMachine, cfg.Daemon.CircleBoundary).
+		WithSwarmSnapshot(cfg.Experiments.SwarmSnapshot).
 		WithSpawnContext(ctx).
 		WithWork(jobRunner, store, reg).
 		WithJobCompletion(jobCompletion).

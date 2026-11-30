@@ -54,7 +54,12 @@ type Bridge struct {
 	threadsMu sync.Mutex
 	threads   map[string]*threadPeer
 	// closed tracks threads whose peer an operator closed (#530); guarded by threadsMu.
-	closed     map[string]tombstone
+	closed map[string]tombstone
+	// internal holds the runtime's own helper threads (see meshThread), so
+	// their status changes are not read again; guarded by threadsMu. An id is
+	// dropped on thread/closed; a helper that is never closed stays, about one
+	// id per conversation for the bridge's lifetime, which is accepted.
+	internal   map[string]bool
 	hintMu     sync.Mutex
 	daemonHTTP string
 	daemonWS   string
@@ -77,19 +82,25 @@ const (
 )
 
 type threadPeer struct {
-	bridge        *Bridge
-	id            string
-	cwd           string
-	circle        string
-	circleSrc     string
-	role          string
-	hintedID      string
-	hintedPane    string
-	birthCert     map[string]any
-	renewing      bool
-	peerID        string
-	displayName   string
-	model         string
+	bridge      *Bridge
+	id          string
+	cwd         string
+	circle      string
+	circleSrc   string
+	role        string
+	hintedID    string
+	hintedPane  string
+	birthCert   map[string]any
+	renewing    bool
+	peerID      string
+	displayName string
+	model       string
+	// nativeName is the thread's own name in Codex (Thread.name); the daemon
+	// makes it the peer's address. publishedName is the last one the daemon
+	// acknowledged; publishName drains the gap, latest name wins.
+	nativeName    string
+	publishedName string
+	naming        bool
 	branch        string
 	gitStatus     map[string]any
 	tmux          map[string]any
@@ -341,7 +352,7 @@ func (b *Bridge) loadExistingThreads(ctx context.Context) error {
 }
 
 func (b *Bridge) loadThread(ctx context.Context, id string, fresh bool) error {
-	if id == "" || b.thread(id) != nil {
+	if id == "" || b.thread(id) != nil || b.isInternal(id) {
 		return nil
 	}
 	threadRaw, err := b.call(ctx, "thread/read", map[string]any{"threadId": id})
@@ -398,13 +409,79 @@ func (b *Bridge) handleNotification(method string, params map[string]any) {
 		b.postChatItem(params)
 	case "thread/closed", "thread/deleted":
 		b.closeThread(stringValue(params, "threadId"))
+	case "thread/name/updated":
+		if p := b.thread(stringValue(params, "threadId")); p != nil {
+			p.rename(stringValue(params, "threadName"))
+		}
 	}
+}
+
+// rename records a Codex thread rename in notification order and publishes
+// it; the daemon makes the name the peer's address.
+func (p *threadPeer) rename(name string) {
+	p.mu.Lock()
+	if name != "" {
+		p.nativeName = name
+	}
+	p.mu.Unlock()
+	p.publishName()
+}
+
+// publishName sends the thread's latest name to the daemon, one request at a
+// time, until the daemon holds the latest one: renames in quick succession
+// land in order, and a rename made while the thread registers is sent once
+// registration returns. Before registration the name rides the register body.
+func (p *threadPeer) publishName() {
+	p.mu.Lock()
+	if p.peerID == "" || p.naming || p.nativeName == p.publishedName {
+		p.mu.Unlock()
+		return
+	}
+	p.naming = true
+	p.mu.Unlock()
+	go func() {
+		for {
+			p.mu.Lock()
+			name, peerID := p.nativeName, p.peerID
+			if peerID == "" || name == p.publishedName {
+				p.naming = false
+				p.mu.Unlock()
+				return
+			}
+			p.mu.Unlock()
+			ctx, cancel := context.WithTimeout(p.bridge.ctx, 5*time.Second)
+			result, err := p.bridge.daemonRequest(ctx, http.MethodPost, "/session/update", map[string]any{"peer_name": peerID, "native_name": name})
+			cancel()
+			p.mu.Lock()
+			if err != nil {
+				p.naming = false
+				p.mu.Unlock()
+				log.Printf("codex bridge: rename %s: %v", p.id, err)
+				return
+			}
+			p.publishedName = name
+			if displayName := stringValue(result, "display_name"); displayName != "" {
+				p.displayName = displayName
+			}
+			p.mu.Unlock()
+		}
+	}()
 }
 
 func (b *Bridge) captureCompletedTurn(threadID string) {
 	ctx, cancel := context.WithTimeout(b.ctx, 5*time.Second)
 	defer cancel()
-	raw, err := b.call(ctx, "thread/read", map[string]any{"threadId": threadID, "includeTurns": true})
+	// Only a peer is reconciled. The App Server keeps no turns for an
+	// ephemeral thread and refuses includeTurns (-32600); its turns arrive
+	// only as turn/completed.
+	peer := b.thread(threadID)
+	if peer == nil {
+		return
+	}
+	peer.mu.Lock()
+	ephemeral := peer.provenance.Ephemeral
+	peer.mu.Unlock()
+	raw, err := b.call(ctx, "thread/read", map[string]any{"threadId": threadID, "includeTurns": !ephemeral})
 	if err != nil {
 		log.Printf("codex bridge: reconcile completed turn for %s: %v", threadID, err)
 		return
@@ -463,6 +540,19 @@ func (b *Bridge) addThread(thread map[string]any, fresh bool) {
 	if id == "" || cwd == "" {
 		return
 	}
+	if !meshThread(thread) {
+		b.threadsMu.Lock()
+		first := !b.internal[id]
+		if b.internal == nil {
+			b.internal = map[string]bool{}
+		}
+		b.internal[id] = true
+		b.threadsMu.Unlock()
+		if first {
+			log.Printf("codex bridge: not registering %s: threadSource %q is the runtime's own", id, stringValue(thread, "threadSource"))
+		}
+		return
+	}
 	b.threadsMu.Lock()
 	switch b.tombstoneLocked(id) {
 	case threadClosing, threadClosingResumed, threadKilled:
@@ -508,7 +598,7 @@ func (b *Bridge) addThread(thread map[string]any, fresh bool) {
 	gitInfo, _ := thread["gitInfo"].(map[string]any)
 	p := &threadPeer{
 		bridge: b, id: id, cwd: cwd, circle: circle, circleSrc: source, role: role, hintedID: hintedID, hintedPane: hintedPane, birthCert: cert, cancel: cancel,
-		model: stringValue(thread, "model"), branch: stringValue(gitInfo, "branch"), gitStatus: repositoryStatus(cwd),
+		model: stringValue(thread, "model"), nativeName: stringValue(thread, "name"), branch: stringValue(gitInfo, "branch"), gitStatus: repositoryStatus(cwd),
 		toolCalls: map[string][]map[string]string{}, seenItems: map[string]map[string]bool{},
 	}
 	p.tmux = tmux.evidence()
@@ -537,6 +627,28 @@ func activeTurn(thread map[string]any) string {
 		}
 	}
 	return ""
+}
+
+func (b *Bridge) isInternal(id string) bool {
+	b.threadsMu.Lock()
+	defer b.threadsMu.Unlock()
+	return b.internal[id]
+}
+
+// meshThread reports whether a thread is a conversation the mesh may
+// register as a peer: one a person opened (threadSource "user") or an agent
+// spawned ("subagent"). Any other source is the runtime's own machinery (the
+// TUI's "thread_title" namer, the desktop app's "system" helpers, and
+// whatever a client names at thread/start); registering those minted
+// '<name>-2-codex' phantoms (#465, #475). A payload without threadSource,
+// from a runtime that predates it, counts as a conversation, so this relies on
+// thread/started carrying the field whenever thread/read does.
+func meshThread(thread map[string]any) bool {
+	switch stringValue(thread, "threadSource") {
+	case "", "user", "subagent":
+		return true
+	}
+	return false
 }
 
 func (b *Bridge) thread(id string) *threadPeer {
@@ -657,6 +769,7 @@ func (b *Bridge) closeThread(id string) {
 	b.threadsMu.Lock()
 	p := b.threads[id]
 	delete(b.threads, id)
+	delete(b.internal, id)
 	b.threadsMu.Unlock()
 	if p != nil {
 		p.cancel()
@@ -769,6 +882,7 @@ func (p *threadPeer) register(ctx context.Context) error {
 	p.pubMu.Unlock()
 	if err == nil {
 		p.publish()
+		p.publishName()
 	}
 	return err
 }
@@ -792,7 +906,7 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 		}
 	}
 	p.mu.Lock()
-	pane, tmux := p.hintedPane, p.tmux
+	pane, tmux, nativeName := p.hintedPane, p.tmux, p.nativeName
 	provenance, nickname, threadSource, version := p.provenance, p.nickname, p.threadSource, p.provVersion
 	p.mu.Unlock()
 	metadata := map[string]any{
@@ -816,6 +930,9 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 	}
 	if pane != "" {
 		body["pane_id"] = pane
+	}
+	if nativeName != "" {
+		body["native_name"] = nativeName
 	}
 	if p.model != "" {
 		body["model"] = p.model
@@ -852,10 +969,12 @@ func (p *threadPeer) registerLocked(ctx context.Context) error {
 		return err
 	}
 	p.mu.Lock()
-	// The registration body carried this version, so the daemon holds it.
+	// The registration body carried this version and name, so the daemon
+	// holds them.
 	if version > p.publishedVersion {
 		p.publishedVersion = version
 	}
+	p.publishedName = nativeName
 	p.peerID, p.displayName = stringValue(result, "peer_id"), stringValue(result, "display_name")
 	if circle := stringValue(result, "circle"); circle != "" {
 		p.circle = circle
