@@ -308,6 +308,8 @@ export interface InboxItem {
   created_at: string;
   read: boolean;
   replied: boolean;
+  /** False once the ask closed or moved elsewhere (answered, timed out, cancelled, reassigned). */
+  answerable?: boolean;
   correlation_id?: string;
   read_surface?: string;
   reply_surface?: string;

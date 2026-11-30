@@ -8,9 +8,13 @@ export interface InboxThreadEntry {
   item: InboxItem;
 }
 
-/** An ask the human has not answered yet: replying closes it. */
+/**
+ * An ask the human can still answer: replying closes it. The daemon's
+ * `answerable` is false once the ask closed any other way (Deny through
+ * /answer, a timeout, another surface), which `replied` does not record.
+ */
 export function isOpenAsk(item: InboxItem): boolean {
-  return item.kind === "ask" && Boolean(item.correlation_id) && !item.replied;
+  return item.kind === "ask" && Boolean(item.correlation_id) && !item.replied && item.answerable !== false;
 }
 
 /** A tool-permission request: Deny, or one of its allow options. */
@@ -45,7 +49,7 @@ export function shownAsInboxEntry(event: Event, entries: InboxThreadEntry[]): bo
     event.from_peer_id === item.from_peer_id &&
     (event.correlation_id && item.correlation_id
       ? event.correlation_id === item.correlation_id && (event.type === "ask") === (item.kind === "ask")
-      : (event.text ?? "").trim() === item.text.trim()),
+      : (!event.to || !item.to || event.to === item.to) && (event.text ?? "").trim() === item.text.trim()),
   );
 }
 

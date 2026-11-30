@@ -238,6 +238,9 @@ export function PeerView({
   const timelineItemRefs = useRef(new Map<string, HTMLDivElement>());
   const lastMetadataSessionRef = useRef<string | null>(metadataSession);
   const protectedNow = useIsPeerProtected(peer.peer_id);
+  // The jump target already scrolled to: scrolled once, as soon as it is in
+  // the thread, so later events do not pull the view back to it.
+  const scrolledTargetRef = useRef<string | null>(null);
   useEffect(() => {
     activeSessionRef.current = activeSessionState;
   }, [activeSessionState]);
@@ -482,13 +485,20 @@ export function PeerView({
     // eslint-disable-next-line react-hooks/set-state-in-effect -- runs once per jump, after the reset
     setActiveTab("chat");
     setHighlightTarget(askTargetKey(focusAsk.correlationId));
+    scrolledTargetRef.current = null; // a repeat jump to the same ask scrolls again
   }, [focusAsk]);
 
   useEffect(() => {
-    if (!highlightTarget) return;
+    if (!highlightTarget) {
+      scrolledTargetRef.current = null;
+      return;
+    }
+    if (scrolledTargetRef.current === highlightTarget) return;
     const timeout = window.setTimeout(() => {
       const el = timelineItemRefs.current.get(highlightTarget);
-      el?.scrollIntoView({ block: "center" });
+      if (!el) return;
+      el.scrollIntoView({ block: "center" });
+      scrolledTargetRef.current = highlightTarget;
     }, 0);
     return () => window.clearTimeout(timeout);
   }, [highlightTarget, thread]);
@@ -778,8 +788,11 @@ function InboxThreadItem({
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const tag = inboxTag(item);
-  const open = isOpenAsk(item);
+  // Answered here: the item may sit in a frozen thread (a draft is unsent) and
+  // not update, so the chips go as soon as an answer lands.
+  const [answered, setAnswered] = useState(false);
+  const open = isOpenAsk(item) && !answered;
+  const tag = answered ? { text: "Answered", tone: "text-outline" } : inboxTag(item);
   const options = item.question?.options ?? [];
 
   const run = async (act: () => Promise<{ error?: string }>) => {
@@ -788,6 +801,7 @@ function InboxThreadItem({
     try {
       const result = await act();
       if (result.error) setError(result.error);
+      else setAnswered(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Reply failed");
     } finally {

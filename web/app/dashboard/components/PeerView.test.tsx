@@ -1636,3 +1636,49 @@ describe("PeerView asks to the human (#706, app parity)", () => {
     await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
   });
 });
+
+describe("PeerView asks to the human: closed and answered (#706 review)", () => {
+  const base: InboxItem = {
+    id: "1",
+    direction: "in",
+    kind: "ask",
+    from: PEER.name,
+    from_peer_id: PEER.peer_id,
+    text: "deny me",
+    created_at: "2025-01-01T00:00:01Z",
+    read: false,
+    replied: false,
+    correlation_id: "ask-1",
+  };
+
+  it("shows an ask the daemon marks unanswerable as Answered, without chips", () => {
+    render(
+      <PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[{ ...base, answerable: false }]} onInboxReply={vi.fn()} />,
+    );
+    expect(screen.getByText("Answered")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Quick answers" })).not.toBeInTheDocument();
+  });
+
+  it("drops the chips once an answer lands, even if the item does not update", async () => {
+    const reply = vi.fn(async () => ({ action: "acked" }));
+    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[base]} onInboxReply={reply} />);
+    fireEvent.click(screen.getByRole("button", { name: "Got it" }));
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Quick answers" })).not.toBeInTheDocument());
+    expect(screen.getByText("Answered")).toBeInTheDocument();
+    expect(reply).toHaveBeenCalledTimes(1);
+  });
+
+  it("scrolls to a jumped-to ask once, not again on every new event", async () => {
+    const props = { peer: PEER, apiBase: "", onClose: () => {}, onSent: () => {}, inboxItems: [base], onInboxReply: vi.fn() };
+    const jump = { correlationId: "ask-1", seq: 1 }; // the page keeps the jump in state: one object per jump
+    const { rerender } = render(<PeerView {...props} events={[]} focusAsk={jump} />);
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
+    scrollSpy.mockClear();
+    rerender(<PeerView {...props} events={[chatTurn("e9", "later", "2025-01-01T00:00:09Z")]} focusAsk={jump} />);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(scrollSpy).not.toHaveBeenCalledWith({ block: "center" });
+
+    rerender(<PeerView {...props} events={[chatTurn("e9", "later", "2025-01-01T00:00:09Z")]} focusAsk={{ correlationId: "ask-1", seq: 2 }} />);
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
+  });
+});
