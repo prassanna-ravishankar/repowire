@@ -118,17 +118,15 @@ func (w *machineWork) forward(ctx context.Context, msg map[string]any) (int, []b
 		return http.StatusBadGateway, errorBody("source disconnected")
 	}
 	id := randomID("mreq_", 16)
-	ch := w.s.addPending(id, target)
+	ch, admitted := w.s.addPending(id, target)
+	if !admitted { // replaced or draining: never reaches a socket going away
+		return http.StatusBadGateway, errorBody("machine disconnected")
+	}
 	defer w.s.removePending(id)
 	out := map[string]any{
 		"type": "remote_request", "request_id": id, "from_machine": w.src.daemonID,
 		"method": stringValue(msg["method"]), "path": route, "body": stringValue(msg["body"]),
 		"deadline": deadline.UnixMilli(),
-	}
-	select {
-	case <-ch: // replaced before the send: never reaches a stale socket
-		return http.StatusBadGateway, errorBody("machine disconnected")
-	default:
 	}
 	if err := target.write(ctx, out); err != nil {
 		if errors.Is(err, errFrameTooLarge) {

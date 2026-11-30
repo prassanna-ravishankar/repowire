@@ -77,7 +77,10 @@ func TestDrainFailsPendingWorkAtOnce(t *testing.T) {
 	key := "rw_test-drain-pending-key"
 	_ = connectDaemon(t, server.URL, key)
 	daemon := waitDaemonConn(t, relay, key)
-	ch := relay.addPending("req-1", daemon)
+	ch, admitted := relay.addPending("req-1", daemon)
+	if !admitted {
+		t.Fatal("request on a live daemon was refused")
+	}
 	go relay.Drain(drainBudget)
 	select {
 	case msg := <-ch:
@@ -142,23 +145,57 @@ func TestDrainDuringABusyWriteStillSends1012(t *testing.T) {
 	<-drained
 }
 
-// TestNoNewWorkReachesADrainingDaemon: a tunneled request that starts after
-// the drain began fails at once instead of waiting on a closing socket.
+// TestNoNewWorkReachesADrainingDaemon: a tunneled request or stream that
+// starts after the drain began fails at once and never writes its frame, even
+// while an earlier frame is still being written to that daemon.
 func TestNoNewWorkReachesADrainingDaemon(t *testing.T) {
 	relay := New("")
-	daemon := &daemonConn{userID: "u", daemonID: "d"}
-	if _, ok := relay.registerConn(daemon); !ok {
-		t.Fatal("register")
+	server := httptest.NewServer(relay.Handler())
+	t.Cleanup(server.Close)
+	key := "rw_test-drain-admission-key"
+	conn := connectDaemon(t, server.URL, key) // never reads: the writer stays busy
+	conn.SetReadLimit(daemonFrameLimit)
+	daemon := waitDaemonConn(t, relay, key)
+	go func() {
+		_ = daemon.write(context.Background(), map[string]any{"type": "http_request", "request_id": "busy", "body": strings.Repeat("x", 12<<20)})
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if _, ok := relay.addPending("probe", daemon); !ok {
+		t.Fatal("a live daemon refused work")
 	}
+	relay.removePending("probe")
 	relay.mu.Lock()
 	relay.draining = true
 	relay.mu.Unlock()
-	select {
-	case msg := <-relay.addPending("req-late", daemon):
-		if msg["type"] != "daemon_disconnected" {
-			t.Fatalf("got %v", msg)
+
+	for _, path := range []string{"/api/peers", "/events/stream"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"text":"must not be sent"}`))
+		rec := httptest.NewRecorder()
+		start := time.Now()
+		if path == "/events/stream" {
+			relay.streamTunnel(rec, req, daemon, nil, "")
+		} else {
+			relay.tunnel(rec, req, daemon, path)
 		}
-	default:
-		t.Fatal("new work was queued on a draining daemon")
+		if took := time.Since(start); took > 500*time.Millisecond {
+			t.Fatalf("%s on a draining daemon took %s (waited behind the busy writer)", path, took)
+		}
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("%s on a draining daemon = %d, want 502", path, rec.Code)
+		}
+	}
+	relay.mu.Lock()
+	relay.draining = false // let the daemon drain the busy frame for the frame check
+	relay.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var frame map[string]any
+	if err := wsjson.Read(ctx, conn, &frame); err != nil || frame["request_id"] != "busy" {
+		t.Fatalf("first frame = %v, %v", frame["request_id"], err)
+	}
+	readCtx, readCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer readCancel()
+	if err := wsjson.Read(readCtx, conn, &frame); err == nil {
+		t.Fatalf("a request refused while draining reached the daemon: %v", frame["type"])
 	}
 }

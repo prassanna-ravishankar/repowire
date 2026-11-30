@@ -304,19 +304,19 @@ func (s *Server) failPendingLocked(c *daemonConn) {
 	}
 }
 
-// addPending registers a request on conn. A conn that is no longer current
-// (replaced or gone between lookup and here), or a relay that is draining,
-// fails the request at once.
-func (s *Server) addPending(id string, conn *daemonConn) chan map[string]any {
-	ch := make(chan map[string]any, 16)
+// addPending registers a request on conn and reports whether it was
+// admitted. It is refused when conn is no longer current (replaced or gone
+// between lookup and here) or the relay is draining; the caller must then not
+// send the request at all, so nothing reaches a socket that is going away.
+func (s *Server) addPending(id string, conn *daemonConn) (chan map[string]any, bool) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.draining || s.connections[connKey(conn.userID, conn.daemonID)] != conn {
-		ch <- map[string]any{"type": "daemon_disconnected"}
-	} else {
-		s.pending[id] = &pendingRequest{conn: conn, ch: ch}
+		return nil, false
 	}
-	s.mu.Unlock()
-	return ch
+	ch := make(chan map[string]any, 16)
+	s.pending[id] = &pendingRequest{conn: conn, ch: ch}
+	return ch, true
 }
 
 func (s *Server) removePending(id string) {
@@ -704,7 +704,11 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) bool {
 
 func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn, path string) {
 	id := randomID("req_", 16)
-	ch := s.addPending(id, conn)
+	ch, admitted := s.addPending(id, conn)
+	if !admitted {
+		writeError(w, http.StatusBadGateway, "Daemon disconnected")
+		return
+	}
 	defer s.removePending(id)
 	// One byte past the limit tells a body that was cut from one that fits.
 	body, _ := io.ReadAll(io.LimitReader(r.Body, daemonFrameLimit+1))
@@ -794,7 +798,11 @@ func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daem
 		return
 	}
 	id := randomID("stream_", 16)
-	ch := s.addPending(id, conn)
+	ch, admitted := s.addPending(id, conn)
+	if !admitted {
+		writeError(w, http.StatusBadGateway, "Daemon disconnected")
+		return
+	}
 	defer s.removePending(id)
 	ctx := r.Context()
 	if err := conn.write(ctx, map[string]any{"type": "http_stream_request", "request_id": id, "method": "GET", "path": "/events/stream", "headers": map[string]string{}, "query_string": query}); err != nil {
