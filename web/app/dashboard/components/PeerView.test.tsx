@@ -1808,4 +1808,43 @@ describe("PeerView composer answers the newest open ask (#710, app parity)", () 
     expect(reply).not.toHaveBeenCalled();
     expect(getDraftText(PEER.peer_id)).toBe("see file");
   });
+
+  it("keeps each peer's reply target across peer switches with drafts open", () => {
+    const reply = vi.fn();
+    const items = [ask("a1", "2025-01-01T00:00:01Z"), ask("b1", "2025-01-01T00:00:02Z", { from: OTHER.name, from_peer_id: OTHER.peer_id })];
+    const props = { events: [] as Event[], apiBase: "", onClose: () => {}, onSent: () => {}, onInboxReply: reply, inboxItems: items };
+    const { rerender } = render(<PeerView peer={PEER} {...props} />);
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "for alice" } });
+    rerender(<PeerView peer={OTHER} {...props} />);
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "for bob" } });
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("question b1");
+
+    // A newer ask from alice arrives while we are on bob; back on alice, her draft still answers a1.
+    const newer = [...items, ask("a2", "2025-01-01T00:00:09Z")];
+    rerender(<PeerView peer={OTHER} {...props} inboxItems={newer} />);
+    rerender(<PeerView peer={PEER} {...props} inboxItems={newer} />);
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("question a1");
+    rerender(<PeerView peer={OTHER} {...props} inboxItems={newer} />);
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("question b1");
+  });
+
+  it("pins the target when a draft starts with a file", () => {
+    const props = { peer: PEER, events: [] as Event[], apiBase: "", onClose: () => {}, onSent: () => {}, onInboxReply: vi.fn() };
+    const { rerender } = render(<PeerView {...props} inboxItems={[]} />);
+    fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+      target: { files: [new File(["x"], "x.txt", { type: "text/plain" })] },
+    });
+    rerender(<PeerView {...props} inboxItems={[ask("a", "2025-01-01T00:00:01Z")]} />);
+    expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
+  });
+
+  it("one dismissal hides every open ask until a newer one arrives", () => {
+    const props = { peer: PEER, events: [] as Event[], apiBase: "", onClose: () => {}, onSent: () => {}, onInboxReply: vi.fn() };
+    const two = [ask("old", "2025-01-01T00:00:01Z"), ask("new", "2025-01-01T00:00:05Z")];
+    const { rerender } = render(<PeerView {...props} inboxItems={two} />);
+    fireEvent.click(screen.getByRole("button", { name: /Stop replying/ }));
+    expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
+    rerender(<PeerView {...props} inboxItems={[...two, ask("newest", "2025-01-01T00:00:09Z")]} />);
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("question newest");
+  });
 });

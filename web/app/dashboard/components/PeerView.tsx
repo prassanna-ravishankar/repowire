@@ -1468,26 +1468,52 @@ function ComposeBar({
   // could arrive after onChange but before a dirty-effect ran.
   const text = useDraftText(peer.peer_id);
   const file = useDraftFile(peer.peer_id);
-  const setText = (next: string) => setDraftText(peer.peer_id, next);
-  const setFile = (next: File | null) => setDraftFile(peer.peer_id, next);
   const isDirty = text.trim().length > 0 || file !== null;
+  // Every way a draft starts (typing, a template, history, a file) goes through
+  // these, so the reply target is fixed at that moment (see replyPins).
+  const setText = (next: string) => {
+    if (!isDirty && next.trim()) pinReply();
+    setDraftText(peer.peer_id, next);
+  };
+  const setFile = (next: File | null) => {
+    if (!isDirty && next) pinReply();
+    setDraftFile(peer.peer_id, next);
+  };
 
   const [isPending, setIsPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingAsks, setPendingAsks] = useState<PendingAsk[]>([]);
-  // "Replying to": dismissed per ask, so a newer ask shows the chip again.
-  const [dismissedReplies, setDismissedReplies] = useState<string[]>([]);
-  // The reply target is fixed when a draft starts ("none" if no chip showed):
-  // an ask arriving mid-draft must not take an answer written for another,
-  // nor turn a new message into a reply. A pinned ask that closes meanwhile
-  // drops the chip, and the draft goes out as a new message.
-  const [replyPin, setReplyPin] = useState<string | null>(null);
-  if (!isDirty && replyPin !== null) setReplyPin(null);
-  const liveReply = onInboxReply ? replyAsks.find((item) => !dismissedReplies.includes(item.id)) ?? null : null;
+  // "Replying to", per peer (drafts are per peer and this composer outlives a
+  // peer switch):
+  // - Dismissing hides the chip for that ask and every older one; only a
+  //   newer ask shows it again.
+  // - The target is fixed when a draft starts ("none" if no chip showed): an
+  //   ask arriving mid-draft must not take an answer written for another, nor
+  //   turn a new message into a reply. A pinned ask that closes meanwhile
+  //   drops the chip, and the draft goes out as a new message.
+  const [dismissedThrough, setDismissedThrough] = useState<Record<string, string>>({});
+  const [replyPins, setReplyPins] = useState<Record<string, string>>({});
+  const replyPin = replyPins[peer.peer_id];
+  if (!isDirty && replyPin !== undefined) {
+    setReplyPins((pins) => {
+      const next = { ...pins };
+      delete next[peer.peer_id];
+      return next;
+    });
+  }
+  const dismissedAt = dismissedThrough[peer.peer_id];
+  const candidates = onInboxReply
+    ? replyAsks.filter((item) => !dismissedAt || byTime({ timestamp: item.created_at }, { timestamp: dismissedAt }) > 0)
+    : [];
+  const liveReply = candidates[0] ?? null;
   const replying =
-    isDirty && replyPin !== null
-      ? replyPin === "none" ? null : replyAsks.find((item) => item.id === replyPin && !dismissedReplies.includes(item.id)) ?? null
+    isDirty && replyPin !== undefined
+      ? replyPin === "none" ? null : candidates.find((item) => item.id === replyPin) ?? null
       : liveReply;
+  function pinReply() {
+    const pin = liveReply?.id ?? "none";
+    setReplyPins((pins) => ({ ...pins, [peer.peer_id]: pin }));
+  }
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // History navigation cursor: null = not navigating; otherwise an index into
@@ -1897,7 +1923,10 @@ function ComposeBar({
           <span className="min-w-0 flex-1 truncate text-on-surface-variant">{replying.text.replace(/\s+/g, " ").trim()}</span>
           <button
             type="button"
-            onClick={() => setDismissedReplies((ids) => [...ids, replying.id])}
+            onClick={() => {
+              const through = replyAsks[0]?.created_at ?? replying.created_at;
+              setDismissedThrough((d) => ({ ...d, [peer.peer_id]: through }));
+            }}
             aria-label="Stop replying; send a new message instead"
             title="Send a new message instead"
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-outline hover:bg-surface-container-high hover:text-on-surface"
@@ -1954,7 +1983,6 @@ function ComposeBar({
               }
             }
             if (notifyStatus) setNotifyStatus(null); // transient: clear on next edit
-            if (!isDirty) setReplyPin(liveReply?.id ?? "none"); // a draft starts: fix its reply target
             setText(event.target.value);
           }}
           onKeyDown={onKeyDown}
