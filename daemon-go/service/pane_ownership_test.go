@@ -1,6 +1,10 @@
 package service
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/repowire/repowire/daemon-go/proto"
+)
 
 func TestValidateBootstrapForgetsRecordFromReusedPaneID(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
@@ -100,5 +104,39 @@ func TestValidateBootstrapDoesNotCompareForeignMachineTimestamps(t *testing.T) {
 	}
 	if _, exists := ownership.loadLocked()["%76"]; !exists {
 		t.Fatal("foreign-machine ownership record was deleted using an incomparable timestamp")
+	}
+}
+
+// TestValidateForPeerSurvivesARoleChange: a pane spawned as an agent whose peer
+// later claimed the orchestrator role is still proven by its record bound to
+// that peer id. A record that names no peer still needs the role to match.
+func TestValidateForPeerSurvivesARoleChange(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	path := t.TempDir()
+	ownership := NewFileOwnership("host", func(string) *TmuxPaneEvidence {
+		return &TmuxPaneEvidence{PaneID: "%14", SessionName: "1", TmuxSession: "1:orchestrator", CurrentPath: path}
+	})
+	pid := "repow-1-orch"
+	ownership.Record(OwnershipRecord{
+		PaneID: "%14", Path: path, Backend: "claude-code", Circle: "1", Role: "agent",
+		TmuxSession: "1:orchestrator", Machine: "host", PeerID: &pid,
+	})
+	pane := "%14"
+	peer := &proto.Peer{PeerID: proto.PeerID(pid), PaneID: &pane, Path: path, Backend: "claude-code", Circle: "1", Role: proto.RoleOrchestrator}
+	if got := ownership.ValidateForPeer(peer); !got.OK {
+		t.Fatalf("a bound record after claim-role = %#v, want OK", got)
+	}
+
+	other := proto.PeerID("repow-1-other")
+	if got := ownership.validateDirect(&proto.Peer{PeerID: other, PaneID: &pane, Path: path, Backend: "claude-code", Circle: "1", Role: proto.RoleOrchestrator}); got.OK {
+		t.Fatalf("another peer id = %#v, want refused", got)
+	}
+
+	ownership.Record(OwnershipRecord{
+		PaneID: "%14", Path: path, Backend: "claude-code", Circle: "1", Role: "agent",
+		TmuxSession: "1:orchestrator", Machine: "host",
+	})
+	if got := ownership.validateDirect(peer); got.OK || got.Error != "ownership_identity_mismatch" {
+		t.Fatalf("an unbound record with another role = %#v, want ownership_identity_mismatch", got)
 	}
 }
