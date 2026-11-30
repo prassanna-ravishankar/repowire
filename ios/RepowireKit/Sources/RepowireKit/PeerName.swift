@@ -27,7 +27,9 @@ public enum PeerName {
     public static func friendly(for peers: [Peer]) -> [String: String] {
         let named = peers.map { ($0.peerId, $0.label, friendly(label: $0.label, isOrchestrator: $0.isOrchestrator)) }
         let counts = Dictionary(named.map { ($0.2.lowercased(), 1) }, uniquingKeysWith: +)
-        return Dictionary(named.map { id, label, name in (id, counts[name.lowercased(), default: 0] > 1 ? label : name) }, uniquingKeysWith: { a, _ in a })
+        return Dictionary(
+            named.map { id, label, name in (id, counts[name.lowercased(), default: 0] > 1 ? label : name) }, uniquingKeysWith: { a, _ in a }
+        )
     }
 
     /// Up to two letters for a monogram: the first word's initial and the
