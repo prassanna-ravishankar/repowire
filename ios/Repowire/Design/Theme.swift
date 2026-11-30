@@ -115,7 +115,7 @@ nonisolated enum Theme {
         static let avatarSmall: CGFloat = 24
         /// The badge on an avatar's corner (kind or status).
         static let avatarBadge: CGFloat = 16
-        /// The composer's round buttons (attach, send) and the jump-to-latest button.
+        /// The composer's round buttons (attach, send) and the jump-to-latest chip.
         static let roundButton: CGFloat = 36
         /// Attachment thumbnails in the composer.
         static let thumbnail: CGFloat = 56

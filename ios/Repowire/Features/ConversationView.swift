@@ -70,6 +70,8 @@ struct ConversationView<Top: View>: View {
                         withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
                     }
                 }
+                .animation(Theme.Motion.quick, value: reading && !atBottom)
+                .animation(Theme.Motion.quick, value: unseen > 0)
             }
             .navigationTitle(model.name(peer))
             .navigationBarTitleDisplayMode(.inline)
@@ -297,33 +299,39 @@ struct ConversationView<Top: View>: View {
         return .opacity
     }
 
-    /// Back to the newest message, with a count of what arrived meanwhile.
+    /// Back to the newest message, as ChatGPT and Messages do it: a small
+    /// round chip with a plain chevron, centred above the composer. A dot
+    /// marks messages that arrived while you read; VoiceOver hears the count.
     private var jumpButton: some View {
-        Button("Jump to latest", systemImage: "arrow.down") {
+        Button {
             // The scroll view's edge, which respects the composer's inset.
             withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
             atBottom = true
             reading = false
             unseen = 0
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .overlay(alignment: .topTrailing) {
+                    if unseen > 0 {
+                        Circle()
+                            .fill(Theme.Palette.accent)
+                            .frame(width: Theme.Size.statusDot, height: Theme.Size.statusDot)
+                            .transition(.opacity)
+                    }
+                }
+                // A full tap target around the smaller chip; with the composer's
+                // own padding this leaves 12 pt between chip and pill.
+                .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                .contentShape(.circle)
         }
-        .labelStyle(.iconOnly)
-        .font(.body.weight(.semibold))
-        .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-        .glassEffect(.regular.interactive(), in: .circle)
-        .overlay(alignment: .topTrailing) {
-            if unseen > 0 {
-                Text("\(unseen)")
-                    .font(.caption2.weight(.bold))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.Palette.onBubble)
-                    .padding(.horizontal, Theme.Space.xs + Theme.Space.xxs)
-                    .background(Theme.Palette.bubble, in: .capsule)
-                    .offset(x: Theme.Space.xs, y: -Theme.Space.xs)
-            }
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Jump to latest")
         .accessibilityValue(unseen > 0 ? "\(unseen) new" : "")
-        .padding(.top, Theme.Space.s)
-        .transition(.scale.combined(with: .opacity))
+        .transition(.opacity)
         .accessibilityIdentifier("conversation.jump")
     }
 }
