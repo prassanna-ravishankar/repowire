@@ -99,7 +99,10 @@ struct ConversationView<Top: View>: View {
         // up, new messages must not move the text under your eyes.
         .defaultScrollAnchor(atBottom ? .bottom : nil, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
-        .scrollEdgeEffectStyle(.soft, for: .all)
+        // A hard top edge, as Messages has: with the soft one, the thread's text
+        // showed through the title and toolbar on a phone (build 8 screenshot).
+        .scrollEdgeEffectStyle(.hard, for: .top)
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .onScrollTargetVisibilityChange(idType: String.self) { visible in
             atBottom = visible.contains(Self.bottom)
             if atBottom { unseen = 0 }
