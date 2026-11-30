@@ -316,7 +316,8 @@ func (c *JobCompletion) notifyOwner(ctx context.Context, work *state.TrackedWork
 		text += ": " + summary
 	}
 	for _, target := range targets {
-		result, err := c.delivery.Notify(ctx, NotifyParams{FromPeer: "jobs", ToPeer: target, Text: text, BypassCircle: true})
+		// Daemon-generated: no orchestrator recall (rfcs/orchestrator-recall.md).
+		result, err := c.delivery.Notify(ctx, NotifyParams{FromPeer: "jobs", ToPeer: target, Text: text, BypassCircle: true, Scheduled: true})
 		if err == nil && (result.Delivered() || result.Queued()) {
 			return
 		}

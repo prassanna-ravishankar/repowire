@@ -27,13 +27,22 @@ Use markdown memory only for rules that should change future behavior. Detailed 
 
 This memory is orchestrator-scoped. Other peers do not inherit it implicitly; give them the relevant context through explicit briefs, project-local agent files, native runtime skills, or future session/timeline lookup when that is the right surface.
 
-For inbound asks and notifications targeting a peer registered as
-`role=orchestrator`, the daemon performs a small recall pass before delivery.
-It scans `comms.md`, `projects.md`, and `memory/*.md` in the orchestrator
-workspace and prefixes the delivered message with a bounded `[repowire recall]`
-block when the inbound text matches stored preferences or procedures. This is
-role-as-data: the daemon reads the peer's existing role field. It is not a
-persona declaration or self-attestation ceremony.
+For inbound asks and notifications to a peer registered as `role=orchestrator`,
+the daemon runs a small recall pass before delivery. It matches the message
+against the keys of the orchestrator workspace: each memory file's name and
+description, and each section heading of `comms.md` and `projects.md`.
+
+When a key clearly matches, the hits go to the orchestrator after the message, in
+a `<repowire-recall>` block. The bar is two informative words and a minimum
+score. The same entry is not shown to the same peer again within 6 hours.
+
+Recall is agent context. It is not recorded with the message, and transcript and
+chat views strip it from what the human sees. The orchestrator's own messages,
+including its heartbeat schedule, get no recall.
+
+This is role-as-data: the daemon reads the peer's existing role field. It is not
+a persona declaration or a self-attestation ceremony. See
+[`daemon.orchestrator_recall`](../reference/configuration.md#daemonorchestrator_recall).
 
 Local skills are the on-demand procedure layer. `.agents/skills/` is the canonical cross-runtime location; Claude Code also sees the same skills through `.claude/skills/` symlinks. The top-level orchestrator instructions stay compact and always-loaded. Shipped skills cover general mechanics such as coordination, delegation, durable jobs, agent folders, skill creation, memory, handover, review cycles, worktree isolation, cleanup, and divergent ideation (adhd skill); user- or project-specific preferences belong in local workspace files, not the product template.
 

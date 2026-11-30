@@ -424,7 +424,7 @@ func handleMessage(ctx context.Context, conn *websocket.Conn, data map[string]an
 		return false, unsafeStrikes
 	}
 	from, to, text := firstNonempty(stringValue(data, "from_peer"), "unknown"), stringValue(data, "to_peer"), stringValue(data, "text")+formatAttachments(data["attachments"])
-	injected := formatInboundMessage(from, stringValue(data, "from_role"), to, typ, stringValue(data, "correlation_id"), stringValue(data, "message_id"), text)
+	injected := formatInboundMessage(from, stringValue(data, "from_role"), to, typ, stringValue(data, "correlation_id"), stringValue(data, "message_id"), text) + proto.RecallBlock(stringValue(data, "recall"))
 	backend := firstNonempty(os.Getenv("REPOWIRE_BACKEND"), "claude-code")
 	detail := "native runtime inbox unavailable"
 	if backend == "claude-code" {
@@ -489,7 +489,7 @@ func formatInboundMessage(from, fromRole, to, typ, correlationID, messageID, tex
 		toLabel = " → @" + to
 	}
 	if isHumanSender(from, fromRole) {
-		return "@" + from + toLabel + ": " + text
+		return "@" + from + toLabel + ": " + proto.EscapeRecallTags(text)
 	}
 	attrs := ` from="@` + html.EscapeString(from) + `"`
 	if to != "" {

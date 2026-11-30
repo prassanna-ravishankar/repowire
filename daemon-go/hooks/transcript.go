@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 type transcriptTurn struct {
@@ -79,7 +81,11 @@ func entryTurn(entry map[string]any) transcriptTurn {
 	if role != "user" && role != "assistant" {
 		return transcriptTurn{}
 	}
-	return transcriptTurn{Role: role, Text: cleanText(textContent(content))}
+	text := textContent(content)
+	if role == "user" {
+		text = proto.StripRecall(text)
+	}
+	return transcriptTurn{Role: role, Text: cleanText(text)}
 }
 
 func lastTurn(path string) (user, assistant, turnID string, calls []toolCall) {
@@ -111,7 +117,11 @@ func lastTurnIn(entries []map[string]any) (user, assistant, turnID string, calls
 			role = firstNonempty(stringValue(message, "role"), role)
 			content = message["content"]
 		}
-		turn := transcriptTurn{Role: role, Text: cleanText(textOnlyContent(content))}
+		text := textOnlyContent(content)
+		if role == "user" {
+			text = proto.StripRecall(text)
+		}
+		turn := transcriptTurn{Role: role, Text: cleanText(text)}
 		if turn.Role == "user" && turn.Text != "" {
 			user, boundary = turn.Text, i
 		}

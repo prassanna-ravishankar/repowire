@@ -123,6 +123,8 @@ export interface InboundMessage {
   replyTo?: string;
   /** The recipient's message record id; fetch it again with read_message. */
   messageId?: string;
+  /** Orchestrator recall hints: delivery context, rendered after the message. */
+  recall?: string;
 }
 
 export type MessageHandler = (msg: InboundMessage) => void | Promise<void>;
@@ -258,6 +260,7 @@ export class DaemonSession {
           correlationId: msg.correlation_id,
           replyTo: msg.reply_to,
           messageId: msg.message_id,
+          recall: msg.recall,
         });
       }
     });
@@ -350,4 +353,26 @@ export class DaemonSession {
       return "";
     }
   }
+}
+
+const escapeMarkup = (value: string) =>
+  value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+
+/**
+ * The channel content for an inbound message, matching the hooks' renderer:
+ * a peer's text is escaped inside <peer-message>; a human's is passed through
+ * with only recall tags escaped, so the daemon's own <repowire-recall> block
+ * (added after the message, content escaped) is the only one a transcript
+ * view can strip.
+ */
+export function formatInboundContent(msg: InboundMessage): string {
+  const from = msg.fromPeer.replace(/^@/, "");
+  const recallText = (msg.recall ?? "").trim();
+  const recall = recallText ? `\n<repowire-recall>\n${escapeMarkup(recallText)}\n</repowire-recall>` : "";
+  if (msg.fromRole === "human" || ["dashboard", "telegram", "slack", "human"].includes(from.toLowerCase())) {
+    return msg.content.replaceAll("<repowire-recall>", "&lt;repowire-recall&gt;").replaceAll("</repowire-recall>", "&lt;/repowire-recall&gt;") + recall;
+  }
+  const correlation = msg.correlationId ? ` correlation-id="${escapeMarkup(msg.correlationId)}"` : "";
+  const message = msg.messageId ? ` message-id="${escapeMarkup(msg.messageId)}"` : "";
+  return `<peer-message from="@${escapeMarkup(from)}" type="${escapeMarkup(msg.type)}"${correlation}${message}>\n${escapeMarkup(msg.content)}\n</peer-message>${recall}`;
 }

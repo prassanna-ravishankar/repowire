@@ -18,7 +18,7 @@ import {
   CallToolRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { DaemonSession } from "./daemon-session.js";
+import { DaemonSession, formatInboundContent } from "./daemon-session.js";
 
 // -- Daemon session --
 
@@ -83,15 +83,6 @@ session.connect(async (msg) => {
     params: { content: notice, meta: { from_peer: "repowire:operator", msg_type: "system" } },
   });
 });
-
-function formatInboundContent(msg: { fromPeer: string; fromRole?: string; type: string; correlationId?: string; messageId?: string; content: string }): string {
-  const from = msg.fromPeer.replace(/^@/, "");
-  if (msg.fromRole === "human" || ["dashboard", "telegram", "slack", "human"].includes(from.toLowerCase())) return msg.content;
-  const escape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-  const correlation = msg.correlationId ? ` correlation-id="${escape(msg.correlationId)}"` : "";
-  const message = msg.messageId ? ` message-id="${escape(msg.messageId)}"` : "";
-  return `<peer-message from="@${escape(from)}" type="${escape(msg.type)}"${correlation}${message}>\n${escape(msg.content)}\n</peer-message>`;
-}
 
 // -- Reply tool --
 

@@ -287,7 +287,7 @@ func parseClaudeHistory(path string) []historyTurn {
 				}
 			}
 			flush()
-			text := contentText(content)
+			text := proto.StripRecall(contentText(content))
 			if text == "" {
 				continue
 			}
@@ -390,6 +390,9 @@ func parseCodexHistory(path string) []historyTurn {
 			continue
 		}
 		text := contentText(payload["content"])
+		if role == "user" {
+			text = proto.StripRecall(text)
+		}
 		if text == "" {
 			continue
 		}
