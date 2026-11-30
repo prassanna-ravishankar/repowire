@@ -336,20 +336,30 @@ final class AppModel {
         connection = .connecting
         await refresh()
         while !Task.isCancelled {
+            // When the current stream opened; nil until it does.
+            var opened: ContinuousClock.Instant?
             do {
                 if let last = events.last?.id {
                     merge(try await service.events(since: last))
                 }
-                // Back after a drop: everything reloads, so open threads catch
-                // up (turns merge by id, so nothing repeats or goes missing).
+                // Back after a real drop: everything reloads, so open threads
+                // catch up (turns merge by id, so nothing repeats or goes missing).
                 if dropped { await refresh() }
-                dropped = true
+                dropped = false
                 connection = .live
-                backoff = 1
+                opened = .now
                 for try await event in service.eventStream() {
                     merge([event])
                 }
-                connection = .reconnecting
+                // The stream ended cleanly. Proxies in front of the relay close
+                // long responses on a timer (Google's load balancer at 30 s by
+                // default), so this is routine: reopen at once, quietly; the gap
+                // is recovered from the last event id above. A stream that ends
+                // as soon as it opens is a fault, and backs off.
+                if let opened, ContinuousClock.now - opened > .seconds(5) {
+                    backoff = 1
+                    continue
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -358,6 +368,13 @@ final class AppModel {
                     connection = .failed(error.localizedDescription)
                     return
                 }
+                // A stream that ran a while and then broke is the same timed cut,
+                // seen as an error: reopen at once. Failing to reopen is a drop.
+                if let opened, ContinuousClock.now - opened > .seconds(5) {
+                    backoff = 1
+                    continue
+                }
+                dropped = true
                 connection = .reconnecting
             }
             try? await Task.sleep(for: .seconds(backoff))

@@ -6,7 +6,7 @@ import RepowireKit
 /// Usage: repowire-e2e <relay-url> <key> <to-peer-id> [scenario...]
 let args = CommandLine.arguments
 guard args.count >= 4, let relay = URL(string: args[1]) else {
-    print("usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|ask|notify|roundtrip|nudge|resync|messages|paging]")
+    print("usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|ask|notify|roundtrip|nudge|resync|stream|messages|paging]")
     exit(2)
 }
 let api = RelayAPI(baseURL: relay, key: args[2])
@@ -163,6 +163,62 @@ await check("resync") {
     }
     return
         "stream cut; \(gap.count) events recovered since the last seen id, including the message sent while down; thread of \(merged.count) turns merged with no repeats, in transcript order"
+}
+
+await check("stream") {
+    // How long the app's live stream survives through the relay, and whether
+    // a reopened one works. A proxy in front of the relay may cut it on a
+    // timer (Google's load balancer defaults to 30 s); the app reopens quietly.
+    let hold = Double(ProcessInfo.processInfo.environment["E2E_STREAM_HOLD"] ?? "70") ?? 70
+    let clock = ContinuousClock()
+    let start = clock.now
+    var received = 0
+    var ending = "still open"
+    let watcher = Task {
+        do {
+            for try await _ in api.eventStream() { received += 1 }
+            return "ended cleanly"
+        } catch {
+            return "ended with \(error.localizedDescription)"
+        }
+    }
+    let lifetime: Duration
+    let outcome = await withTaskGroup(of: String?.self) { group in
+        group.addTask { await watcher.value }
+        group.addTask {
+            try? await Task.sleep(for: .seconds(hold))
+            return nil
+        }
+        let first = await group.next() ?? nil
+        group.cancelAll()
+        return first
+    }
+    watcher.cancel()
+    lifetime = clock.now - start
+    if let outcome { ending = outcome }
+    let seconds = Int(lifetime.components.seconds)
+    guard seconds >= 20 || outcome == nil else { throw Failure("the stream \(ending) after \(seconds)s") }
+    // Reopen, as the app does after a cut: it must start delivering again.
+    let reopened = Task { () -> Bool in
+        for try await _ in api.eventStream() { return true }
+        return false
+    }
+    try? await Task.sleep(for: .seconds(2))
+    _ = try await api.send("[e2e] stream reopen check \(stamp)", to: target, mode: .notify, attachments: [])
+    let live = await withTaskGroup(of: Bool.self) { group in
+        group.addTask { (try? await reopened.value) ?? false }
+        group.addTask {
+            try? await Task.sleep(for: .seconds(15))
+            return false
+        }
+        let first = await group.next() ?? false
+        group.cancelAll()
+        return first
+    }
+    reopened.cancel()
+    guard live else { throw Failure("a reopened stream delivered nothing within 15s") }
+    let held = outcome == nil ? "held \(seconds)s without a cut" : "\(ending) after \(seconds)s (a timed cut in front of the relay; the app reopens quietly)"
+    return "\(held); \(received) events on the first stream; a reopened stream delivers"
 }
 
 await check("messages") {
