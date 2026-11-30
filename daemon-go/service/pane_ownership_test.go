@@ -207,6 +207,18 @@ func TestSetRoleForPeerAdoptsUnboundRecordAtItsPane(t *testing.T) {
 		t.Fatalf("destructive proof after claim: %s (%s)", got.Error, got.Hint)
 	}
 
+	// Same backend, path and circle, but its agent is not in the pane's tree.
+	own.Record(OwnershipRecord{PaneID: "%7", Path: "/p", Backend: "claude-code", Circle: "c", Role: "agent", TmuxSession: "s:w"})
+	pane7, launchd := "%7", 1
+	stranger := *peer
+	stranger.PeerID, stranger.PaneID, stranger.AgentPID = "repow-1-eeee", &pane7, &launchd
+	if n := own.SetRoleForPeer(&stranger, proto.RoleOrchestrator); n != 0 {
+		t.Fatalf("a pane not running the peer's agent changed %d records", n)
+	}
+	if v := own.ValidateBootstrap(pane7); v.Record == nil || v.Record.PeerID != nil || v.Record.Role != "agent" {
+		t.Fatalf("%%7 record = %+v, want untouched", v.Record)
+	}
+
 	other := *peer
 	other.PeerID, other.PaneID = "repow-1-dddd", &pane6
 	if n := own.SetRoleForPeer(&other, proto.RoleOrchestrator); n != 0 {
