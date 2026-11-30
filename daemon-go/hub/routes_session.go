@@ -301,8 +301,7 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, PendingDeliveriesResponse{Deliveries: []PendingDelivery{}, DroppedNotAddressable: dropped, Reason: "peer_not_addressable"})
 		return
 	}
-	h.parkUnreadable(r.Context(), resolved, maxResults)
-	drained, err := h.session.store.DrainDeliveries(r.Context(), string(resolved), maxResults, time.Time{})
+	drained, err := h.drainReadable(r.Context(), resolved, maxResults)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -348,28 +347,34 @@ func (h *Hub) pendingDelivery(d state.QueuedDelivery) PendingDelivery {
 	}
 }
 
-// queuedParker parks queued rows no peer could read; *state.Store is one.
-type queuedParker interface {
-	ListDeliveries(ctx context.Context, peerID string, maxResults int, now time.Time) ([]state.QueuedDelivery, error)
-	ParkDelivery(ctx context.Context, deliveryID string, size int) (bool, error)
+// readableDrainer drains only rows a reader can take, parking the rest in the
+// same transaction; *state.Store is one.
+type readableDrainer interface {
+	DrainReadable(ctx context.Context, peerID string, maxResults int, now time.Time,
+		unreadable func(state.QueuedDelivery) (int, bool)) (drained, parked []state.QueuedDelivery, err error)
 }
 
-// parkUnreadable parks the rows a drain would hand out that are too large for
-// the hook to read, before the drain deletes them: one such row would make
-// the whole response unreadable, losing every row drained with it
-// (rfcs/text-limits.md rule 3). Parked rows are never drained.
-func (h *Hub) parkUnreadable(ctx context.Context, id proto.PeerID, maxResults int) {
-	store, ok := h.session.store.(queuedParker)
+// drainReadable drains a peer's queue for the Stop hook. A row too large for
+// the hook to read is parked, not handed out: one would make the whole
+// response unreadable, losing every row drained with it (rfcs/text-limits.md
+// rule 3). The check and the delete are one transaction, so no row leaves
+// the queue unchecked.
+func (h *Hub) drainReadable(ctx context.Context, id proto.PeerID, maxResults int) ([]state.QueuedDelivery, error) {
+	store, ok := h.session.store.(readableDrainer)
 	if !ok {
-		return
+		return h.session.store.DrainDeliveries(ctx, string(id), maxResults, time.Time{})
 	}
-	rows, err := store.ListDeliveries(ctx, string(id), maxResults, time.Time{})
-	if err != nil {
-		return
-	}
-	for _, d := range rows {
-		if _, err := proto.EncodeFrame(h.pendingDelivery(d)); err != nil {
-			parkQueued(ctx, store, h.reg, id, d, err)
+	causes := map[string]error{}
+	drained, parked, err := store.DrainReadable(ctx, string(id), maxResults, time.Time{}, func(d state.QueuedDelivery) (int, bool) {
+		_, err := proto.EncodeFrame(h.pendingDelivery(d))
+		if err == nil {
+			return 0, false
 		}
+		causes[d.DeliveryID] = err
+		return frameSize(err), true
+	})
+	for _, d := range parked {
+		journalParked(ctx, h.reg, id, d, causes[d.DeliveryID])
 	}
+	return drained, err
 }

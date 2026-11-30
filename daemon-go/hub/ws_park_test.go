@@ -148,3 +148,36 @@ func TestDrainParksARowTheHookCouldNotRead(t *testing.T) {
 		t.Fatalf("kept %v, events %d", kept, parkedEvents(h))
 	}
 }
+
+// TestDrainParksUnreadableRowsAcrossTheBatch: with max_results=1 and two
+// unreadable rows ahead of a readable one, both are parked and the readable
+// one is drained; neither unreadable row is handed out.
+func TestDrainParksUnreadableRowsAcrossTheBatch(t *testing.T) {
+	h, store, id, mux := parkRig(t)
+	if _, err := store.EnqueueDelivery(context.Background(), state.QueuedDelivery{
+		DeliveryID: "d-huge-2", PeerID: string(id), Kind: state.DeliveryNotify, FromPeerName: "alpha", ToPeerName: "app-codex", Text: hugeText,
+	}, 3600, 10, time.Now().UTC().Add(-90*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for range 3 {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/deliveries/pending?max_results=1&peer_id="+string(id), nil))
+		var out PendingDeliveriesResponse
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil || rec.Body.Len() > proto.FrameReadLimit {
+			t.Fatalf("drain: %d (%d bytes)", rec.Code, rec.Body.Len())
+		}
+		for _, d := range out.Deliveries {
+			got = append(got, d.DeliveryID)
+		}
+	}
+	events := 0
+	for _, e := range h.reg.GetEvents() {
+		if e["type"] == "delivery_parked" {
+			events++
+		}
+	}
+	if strings.Join(got, ",") != "d-1,d-3" || events != 2 {
+		t.Fatalf("drained %v, parked events %d", got, events)
+	}
+}

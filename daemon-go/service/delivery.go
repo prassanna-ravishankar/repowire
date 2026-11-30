@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -330,6 +331,9 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	// it rides the frame beside the body, and its hits count as shown only
 	// once a transport accepts the delivery (rfcs/orchestrator-recall.md).
 	recall := d.recall.For(params.Text, from, params.FromPeer, target, params.Scheduled)
+	if err := frameFits(params.Text, params.Attachments, recall.Text); err != nil {
+		return NotifyResult{}, err
+	}
 	kind := state.MessageNotify
 	if params.CorrelationID != "" {
 		kind = state.MessageReply
@@ -622,6 +626,9 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 
 	d.gateOnSeedSettled(ctx, target)
 	recall := d.recall.For(params.Text, from, params.FromPeer, target, params.Scheduled)
+	if err := frameFits(params.Text, params.Attachments, recall.Text); err != nil {
+		return AskResult{}, err
+	}
 	msg := d.messages.Record(ctx, state.PeerMessage{
 		Kind: state.MessageAsk, PeerID: string(target.PeerID), PeerName: string(target.DisplayName),
 		FromPeerID: stringValuePeer(from), FromName: string(fromName), CorrelationID: params.CorrelationID,
@@ -710,6 +717,26 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 func receiptFailed(receipt map[string]any) bool {
 	status, _ := receipt["status"].(string)
 	return status == "failed" || status == "rejected"
+}
+
+// frameEnvelope is room for a frame's other fields (ids, names, an ask's
+// hint) beside its text, attachments and recall.
+const frameEnvelope = 8 << 10
+
+// frameFits refuses, before any record, queue or deferral, a delivery whose
+// frame no peer could read (rfcs/text-limits.md rule 3). Only rows stored
+// before the message text limit can be this large: an old schedule or job.
+// Checking here, not only at the socket, covers an offline recipient (which
+// would queue it) and a busy one (which would defer it).
+func frameFits(text string, attachments []map[string]any, recall string) error {
+	raw, err := json.Marshal(map[string]any{"text": text, "attachments": attachments, "recall": recall})
+	if err != nil {
+		return err
+	}
+	if size := len(raw) + frameEnvelope; size > proto.FrameReadLimit {
+		return &proto.FrameTooLargeError{Size: size}
+	}
+	return nil
 }
 
 func wsRecipientBusy(peer *proto.Peer) bool {

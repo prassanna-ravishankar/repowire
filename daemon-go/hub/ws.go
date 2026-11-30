@@ -471,24 +471,39 @@ func parkQueued(ctx context.Context, store interface {
 }, events interface {
 	AddEvent(ctx context.Context, typ string, payload map[string]any) string
 }, id proto.PeerID, d state.QueuedDelivery, cause error) {
-	size := 0
-	var tooBig *proto.FrameTooLargeError
-	if errors.As(cause, &tooBig) {
-		size = tooBig.Size
-	}
-	parked, err := store.ParkDelivery(ctx, d.DeliveryID, size)
+	parked, err := store.ParkDelivery(ctx, d.DeliveryID, frameSize(cause))
 	if err != nil {
 		log.Printf("ws: park undeliverable %s for %s failed: %v", d.DeliveryID, id, err)
 		return
 	}
-	if !parked {
-		return
+	if parked {
+		journalParked(ctx, events, id, d, cause)
 	}
-	log.Printf("ws: parked queued %s for %s: %v", d.DeliveryID, id, cause)
+}
+
+// journalParked logs and journals a row this daemon just parked; callers
+// journal only rows their own update parked, so it happens once.
+func journalParked(ctx context.Context, events interface {
+	AddEvent(ctx context.Context, typ string, payload map[string]any) string
+}, id proto.PeerID, d state.QueuedDelivery, cause error) {
+	reason := "unreadable frame"
+	if cause != nil {
+		reason = cause.Error()
+	}
+	log.Printf("ws: parked queued %s for %s: %s", d.DeliveryID, id, reason)
 	events.AddEvent(ctx, "delivery_parked", map[string]any{
 		"delivery_id": d.DeliveryID, "peer_id": string(id), "kind": string(d.Kind),
-		"from_peer_id": d.FromPeerID, "bytes": size, "reason": cause.Error(),
+		"from_peer_id": d.FromPeerID, "bytes": frameSize(cause), "reason": reason,
 	})
+}
+
+// frameSize is the encoded size a FrameTooLargeError reports, or 0.
+func frameSize(err error) int {
+	var tooBig *proto.FrameTooLargeError
+	if errors.As(err, &tooBig) {
+		return tooBig.Size
+	}
+	return 0
 }
 
 // replayGate is dropQueuedIfNotAddressable unless a test installed an
