@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/repowire/repowire/daemon-go/service"
@@ -63,7 +64,20 @@ const maxJSONBody = 1 << 20
 // a 413, other decode errors a 400; it reports whether dst was filled.
 func readJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBody)
-	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+	dec := json.NewDecoder(r.Body)
+	err := dec.Decode(dst)
+	if err == nil {
+		// The whole body is one JSON value: anything after it, even a long
+		// run of whitespace, is read too, so the size limit covers it.
+		var extra json.RawMessage
+		if next := dec.Decode(&extra); next != io.EOF {
+			err = next
+			if err == nil {
+				err = errors.New("unexpected data after the JSON value")
+			}
+		}
+	}
+	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
 			writeJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body is larger than %d bytes", maxJSONBody))

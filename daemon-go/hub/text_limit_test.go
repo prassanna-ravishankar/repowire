@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -62,6 +63,10 @@ func TestMessageRoutesRefuseLongText(t *testing.T) {
 		options = append(options, map[string]any{"id": "o", "title": strings.Repeat("t", 250)})
 	}
 	expect413(t, "/ask with a long question", postJSON(t, u+"/ask", map[string]any{"from_peer": "alpha", "to_peer": "nobody", "text": "pick", "question": map[string]any{"kind": "choice", "options": options}}))
+	// Nothing was traced: a refusal happens before the first record.
+	if rows, err := s.store.TracesWithStage(ctx, "created", time.Time{}); err != nil || len(rows) != 0 {
+		t.Fatalf("a refused message left trace rows: %d (%v)", len(rows), err)
+	}
 	if pending, _ := s.asks.PendingForPeer(ctx, "alpha", -1, "both"); len(pending) != 0 {
 		t.Fatalf("a refused ask was opened: %v", pending)
 	}
@@ -162,4 +167,63 @@ func TestSpawnRefusesALongOpeningMessage(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.writeSpawnError(rec, err)
 	expect413(t, "spawn error", rec.Result())
+}
+
+// The paths that reach the service without the shared helpers refuse too.
+func TestDirectPathsRefuseLongText(t *testing.T) {
+	s := newInboxStack(t)
+	u := s.srv.URL
+	for path, body := range map[string]map[string]any{
+		"/query":                  {"from_peer": "alpha", "to_peer": "beta", "text": overLimit},
+		"/questions/ask-blocking": {"from_peer": "alpha", "prompt": overLimit},
+	} {
+		expect413(t, path, postJSON(t, u+path, body))
+	}
+	options := []map[string]any{}
+	for i := 0; i < 300; i++ {
+		options = append(options, map[string]any{"id": "o", "title": strings.Repeat("t", 250)})
+	}
+	controls := http.NewServeMux()
+	s.h.registerSessionControlRoutes(controls)
+	ctl := httptest.NewServer(controls)
+	defer ctl.Close()
+	expect413(t, "session notify", postJSON(t, ctl.URL+"/sessions/rs-1/controls/notify", map[string]any{"text": overLimit}))
+	expect413(t, "session resume", postJSON(t, ctl.URL+"/sessions/resume", map[string]any{"repowire_session_id": "rs-1", "message": overLimit}))
+	expect413(t, "blocking question with many options", postJSON(t, u+"/questions/ask-blocking", map[string]any{"from_peer": "alpha", "prompt": "pick", "options": options}))
+
+	h := newTestHub(t)
+	msg := overLimit
+	if _, err := h.restartPeer(context.Background(), "anyone", RestartPeerRequest{Message: &msg}); !errors.As(err, new(*service.TextTooLongError)) {
+		t.Fatalf("restartPeer: %v, want the text limit before anything else", err)
+	}
+}
+
+// The body limit covers the whole body, not just its first JSON value.
+func TestJSONBodyIsOneValueWithinTheLimit(t *testing.T) {
+	s := newInboxStack(t)
+	small := []byte(`{"from_peer":"alpha","to_peer":"nobody","text":"hi"}`)
+	resp, err := http.Post(s.srv.URL+"/ask", "application/json", bytes.NewReader(append(small, bytes.Repeat([]byte(" "), maxJSONBody+10)...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("trailing whitespace past the limit: %d, want 413", resp.StatusCode)
+	}
+	resp, err = http.Post(s.srv.URL+"/ask", "application/json", bytes.NewReader(append(small, []byte(` {"text":"again"}`)...)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("a second JSON value: %d, want 400", resp.StatusCode)
+	}
+	resp, err = http.Post(s.srv.URL+"/notify", "application/json", bytes.NewReader(append(small, '\n')))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusRequestEntityTooLarge {
+		t.Fatalf("one value and a newline must decode: %d", resp.StatusCode)
+	}
 }

@@ -205,6 +205,13 @@ func (h *Hub) handleAskBlockingQuestion(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	titles := make([]string, 0, len(req.Options))
+	for _, o := range req.Options {
+		titles = append(titles, o.Title)
+	}
+	if writeTextTooLong(w, service.CheckMessage(req.Prompt, titles)) {
+		return
+	}
 	if req.Prompt == "" {
 		writeJSONError(w, http.StatusUnprocessableEntity, "prompt is required")
 		return
@@ -1180,6 +1187,9 @@ func (h *Hub) handleQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	var req QueryRequest
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if writeTextTooLong(w, service.CheckMessage(req.Text)) {
 		return
 	}
 	ctx := r.Context()

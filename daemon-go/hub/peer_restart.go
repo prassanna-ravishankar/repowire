@@ -324,6 +324,11 @@ func newRestartID() string {
 // Request errors (unknown/ambiguous peer, spawn not configured) are errors;
 // everything after resolution is a typed RestartResult.
 func (h *Hub) restartPeer(ctx context.Context, name string, req RestartPeerRequest) (RestartResult, error) {
+	// Before any repair, reservation or kill: an opening message that cannot
+	// be delivered must not cost the peer its runtime.
+	if err := service.CheckMessage(req.Message); err != nil {
+		return RestartResult{}, err
+	}
 	if h.spawn == nil || h.spawn.svc == nil || h.spawn.reg == nil {
 		return RestartResult{}, &service.SpawnError{Status: 503, Detail: "spawn not configured"}
 	}

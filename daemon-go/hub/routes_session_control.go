@@ -43,6 +43,9 @@ func (h *Hub) handleResumeSession(w http.ResponseWriter, r *http.Request) {
 	h.resumeSession(w, r, r.PathValue("session_id"), req)
 }
 func (h *Hub) resumeSession(w http.ResponseWriter, r *http.Request, id string, req sessionResumeRequest) {
+	if writeTextTooLong(w, service.CheckMessage(req.Message)) {
+		return
+	}
 	binding, err := h.store.GetSessionBinding(r.Context(), id)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -130,6 +133,9 @@ type sessionNotifyRequest struct {
 func (h *Hub) handleNotifySession(w http.ResponseWriter, r *http.Request) {
 	var req sessionNotifyRequest
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if writeTextTooLong(w, service.CheckMessage(req.Text)) {
 		return
 	}
 	binding, err := h.store.GetSessionBinding(r.Context(), r.PathValue("session_id"))
