@@ -440,5 +440,30 @@ describe("JobsView", () => {
     expect(await screen.findByText("Old release")).toBeInTheDocument();
     expect(calls).toContain("http://daemon.test/jobs?view=summary&limit=100&cursor=fresh");
   });
+
+  it("does not continue the previous tab's list while the new tab loads", async () => {
+    const calls: string[] = [];
+    let holdTab: ((r: Response) => void) | null = null;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      const q = new URL(url).searchParams;
+      if (!url.includes("/jobs?")) return Promise.resolve(jsonResponse({ status: QUEUED_JOB }));
+      if (q.get("group") === "attention") return new Promise<Response>((resolve) => { holdTab = resolve; });
+      if (q.get("cursor")) return Promise.resolve(jsonResponse({ work: [COMPLETED_JOB], recurring: [], next_cursor: null }));
+      return Promise.resolve(jsonResponse({ work: [QUEUED_JOB], recurring: [], next_cursor: "all-c1" }));
+    }));
+    render(<JobsView apiBase="http://daemon.test" refreshSignal={0} />);
+    const older = await screen.findByRole("button", { name: /load older jobs/i });
+    fireEvent.click(screen.getByRole("button", { name: /^attention$/i }));
+    await waitFor(() => expect(holdTab).not.toBeNull());
+    fireEvent.click(older);
+    await act(async () => {
+      holdTab!(jsonResponse({ work: [FAILED_JOB], recurring: [], next_cursor: null }));
+    });
+    expect((await screen.findAllByText("Fix CI")).length).toBeGreaterThan(0);
+    expect(calls.some((u) => u.includes("cursor=all-c1"))).toBe(false);
+    expect(screen.queryByText("Ship release")).not.toBeInTheDocument();
+  });
 });
 

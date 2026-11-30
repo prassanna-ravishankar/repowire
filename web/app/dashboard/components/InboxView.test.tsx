@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InboxView } from "./InboxView";
 import { useInbox } from "../lib/useInbox";
@@ -195,6 +195,36 @@ describe("InboxView", () => {
     render(<Harness />);
     expect(await screen.findByText("merge #12?")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /load older items/i })).not.toBeInTheDocument();
+  });
+
+  it("does not continue a list with its old cursor while a reload is in flight", async () => {
+    const calls: string[] = [];
+    let holdReload: ((r: Response) => void) | null = null;
+    let reloads = 0;
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      calls.push(url);
+      if (url.includes("cursor=")) return Promise.resolve(jsonResponse({ items: [OLD_READ], next_cursor: null }));
+      if (url.startsWith("/inbox?")) {
+        reloads += 1;
+        if (reloads === 2) return new Promise<Response>((resolve) => { holdReload = resolve; });
+        return Promise.resolve(jsonResponse({ items: [ASK, NOTIFY], next_cursor: "c-old" }));
+      }
+      return Promise.resolve(jsonResponse({ ok: true }));
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    const button = await screen.findByRole("button", { name: /load older items/i });
+    rerender(<Harness signal={1} />);
+    await waitFor(() => expect(holdReload).not.toBeNull());
+    fireEvent.click(button);
+    await act(async () => {
+      holdReload!(jsonResponse({ items: [CHOICE, ASK], next_cursor: "c-new" }));
+    });
+    expect(await screen.findByText("ship it?")).toBeInTheDocument();
+    expect(calls.some((u) => u.includes("cursor=c-old"))).toBe(false);
+    expect(screen.queryByText("old news")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /load older items/i }));
+    expect(await screen.findByText("old news")).toBeInTheDocument();
+    expect(calls).toContain("/inbox?limit=100&cursor=c-new");
   });
 });
 

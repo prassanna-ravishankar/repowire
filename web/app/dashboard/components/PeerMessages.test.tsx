@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { PeerMessages } from "./PeerMessages";
 import type { Peer } from "../types";
 
@@ -142,8 +142,9 @@ describe("PeerMessages", () => {
     fireEvent.click(toggle);
     fireEvent.click(toggle);
     await screen.findByRole("button", { name: /load older messages/i });
-    hold!(new Response(JSON.stringify({ delivery: "pull", messages: [older], next_cursor: null }), { headers: { "Content-Type": "application/json" } }));
-    await new Promise((r) => setTimeout(r, 20));
+    await act(async () => {
+      hold!(new Response(JSON.stringify({ delivery: "pull", messages: [older], next_cursor: null }), { headers: { "Content-Type": "application/json" } }));
+    });
     expect(screen.queryByText(/last week's note/)).not.toBeInTheDocument();
   });
 });

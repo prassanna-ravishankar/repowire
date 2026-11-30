@@ -32,7 +32,8 @@ const INBOX_RELOAD_MAX = 500;
 export function useInbox(apiBase: string, signal: number): InboxState {
   // The loaded list and the cursor for the items older than it (null at the
   // end, or from a daemon that does not page: it sends no next_cursor).
-  const [list, setList] = useState<{ items: InboxItem[]; cursor: string | null }>({ items: [], cursor: null });
+  // gen is the load that produced the list: its cursor continues that list only.
+  const [list, setList] = useState<{ items: InboxItem[]; cursor: string | null; gen: number }>({ items: [], cursor: null, gen: 0 });
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +63,7 @@ export function useInbox(apiBase: string, signal: number): InboxState {
       if (gen !== genRef.current) return;
       const fresh = data.items ?? [];
       depthRef.current = fresh.length;
-      setList({ items: fresh, cursor: data.next_cursor ?? null });
+      setList({ items: fresh, cursor: data.next_cursor ?? null, gen });
       setError(null);
     } catch (err) {
       if (gen === genRef.current) setError(err instanceof Error ? err.message : "Failed to load inbox");
@@ -73,8 +74,10 @@ export function useInbox(apiBase: string, signal: number): InboxState {
 
   const loadOlder = useCallback(async () => {
     const cursor = list.cursor;
-    if (!cursor) return;
-    const gen = genRef.current;
+    // The generation of the list this cursor belongs to; a reload started
+    // since (even one still in flight) makes the cursor stale.
+    const gen = list.gen;
+    if (!cursor || gen !== genRef.current) return;
     setLoadingOlder(true);
     try {
       const res = await fetch(`${apiBase}/inbox?limit=${INBOX_PAGE}&cursor=${encodeURIComponent(cursor)}`);
@@ -82,17 +85,18 @@ export function useInbox(apiBase: string, signal: number): InboxState {
       const data = (await res.json()) as { items?: InboxItem[]; next_cursor?: string | null };
       if (gen !== genRef.current) return;
       setList((prev) => {
+        if (prev.gen !== gen) return prev;
         const ids = new Set(prev.items.map((item) => item.id));
         const merged = [...prev.items, ...(data.items ?? []).filter((item) => !ids.has(item.id))];
         depthRef.current = merged.length;
-        return { items: merged, cursor: data.next_cursor ?? null };
+        return { items: merged, cursor: data.next_cursor ?? null, gen };
       });
     } catch (err) {
       if (gen === genRef.current) setError(err instanceof Error ? err.message : "Failed to load older items");
     } finally {
       setLoadingOlder(false);
     }
-  }, [apiBase, list.cursor]);
+  }, [apiBase, list.cursor, list.gen]);
 
   useEffect(() => {
     void load();
