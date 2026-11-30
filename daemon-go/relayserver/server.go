@@ -13,6 +13,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -204,6 +205,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /dashboard", s.dashboard)
 	s.mux.HandleFunc("GET /health", s.health)
 	s.mux.HandleFunc("GET /events/stream", s.eventsStream)
+	s.mux.HandleFunc("GET /peers/{peer}/pane/stream", s.paneStream)
 	s.mux.HandleFunc("POST /api/v1/register", s.registerToken)
 	s.mux.HandleFunc("GET /api/v1/daemons", s.listDaemons)
 	s.mux.HandleFunc("POST /api/v1/share", s.createShare)
@@ -768,7 +770,24 @@ func (s *Server) eventsStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "No daemon connected")
 		return
 	}
-	s.streamTunnel(w, r, conn, nil, r.URL.RawQuery)
+	s.streamTunnel(w, r, conn, nil, "/events/stream", r.URL.RawQuery)
+}
+
+// paneStream tunnels a peer's read-only pane view (#665) to its owner. It is
+// owner only, like the event stream; a share link has no route to it (a pane
+// can show what the event feed never carries).
+func (s *Server) paneStream(w http.ResponseWriter, r *http.Request) {
+	key, ok := s.cookieKey(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	conn := s.anyDaemon(key.UserID)
+	if conn == nil {
+		writeError(w, http.StatusBadGateway, "No daemon connected")
+		return
+	}
+	s.streamTunnel(w, r, conn, nil, "/peers/"+url.PathEscape(r.PathValue("peer"))+"/pane/stream", r.URL.RawQuery)
 }
 
 func (s *Server) shareStream(w http.ResponseWriter, r *http.Request) {
@@ -786,12 +805,13 @@ func (s *Server) shareStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Session owner not connected")
 		return
 	}
-	s.streamTunnel(w, r, conn, &share, "")
+	s.streamTunnel(w, r, conn, &share, "/events/stream", "")
 }
 
-// streamTunnel proxies the daemon's event stream. The owner's query passes
-// through (the dashboard opens it with surface=dashboard); a share's never does.
-func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn, share *ShareToken, query string) {
+// streamTunnel proxies a daemon stream at path: the event stream, or an
+// owner's pane view. The owner's query passes through (the dashboard opens
+// the event stream with surface=dashboard); a share's never does.
+func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn, share *ShareToken, path, query string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
@@ -805,7 +825,7 @@ func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daem
 	}
 	defer s.removePending(id)
 	ctx := r.Context()
-	if err := conn.write(ctx, map[string]any{"type": "http_stream_request", "request_id": id, "method": "GET", "path": "/events/stream", "headers": map[string]string{}, "query_string": query}); err != nil {
+	if err := conn.write(ctx, map[string]any{"type": "http_stream_request", "request_id": id, "method": "GET", "path": path, "headers": map[string]string{}, "query_string": query}); err != nil {
 		writeError(w, http.StatusBadGateway, "Failed to reach daemon")
 		return
 	}
@@ -825,7 +845,10 @@ func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daem
 		}
 		status := intValue(start["status"], http.StatusOK)
 		copyHeaders(w.Header(), start["headers"])
-		w.Header().Set("Content-Type", "text/event-stream")
+		// A refusal (a pane view's JSON error, say) keeps its own type.
+		if status == http.StatusOK {
+			w.Header().Set("Content-Type", "text/event-stream")
+		}
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(status)
 		flusher.Flush()

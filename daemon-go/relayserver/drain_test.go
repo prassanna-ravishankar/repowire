@@ -173,7 +173,7 @@ func TestNoNewWorkReachesADrainingDaemon(t *testing.T) {
 		rec := httptest.NewRecorder()
 		start := time.Now()
 		if path == "/events/stream" {
-			relay.streamTunnel(rec, req, daemon, nil, "")
+			relay.streamTunnel(rec, req, daemon, nil, "/events/stream", "")
 		} else {
 			relay.tunnel(rec, req, daemon, path)
 		}
