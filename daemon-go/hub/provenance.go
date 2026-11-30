@@ -117,26 +117,26 @@ func (h *Hub) attachProvenance(ctx context.Context, turns []historyTurn) {
 			records = found
 		}
 	}
-	humanID := ""
+	senders := senderResolver{reg: h.reg}
 	if h.inbox != nil {
 		id, _ := h.inbox.Human()
-		humanID = string(id)
+		senders.humanID = string(id)
 	}
 	for i, in := range inbound {
 		if in != nil {
-			turns[i].Provenance = deliveredProvenance(*in, records[in.MessageID], humanID)
+			turns[i].Provenance = deliveredProvenance(*in, records[in.MessageID], senders)
 		}
 	}
 }
 
 // deliveredProvenance verifies one delivered envelope against its record.
-func deliveredProvenance(in proto.Inbound, rec *state.PeerMessage, humanID string) *Provenance {
+func deliveredProvenance(in proto.Inbound, rec *state.PeerMessage, senders senderResolver) *Provenance {
 	if rec != nil {
-		if form, ok := matchWireBody(in.Body, rec); ok {
+		if form, ok := matchWireBody(in, rec); ok {
 			p := &Provenance{
 				Verified: true, MessageKind: rec.Kind, MessageID: rec.ID, CorrelationID: rec.CorrelationID,
 				DeliveredAs: form, Body: rec.Text, Attachments: rec.Attachments,
-				Sender: recordSender(in, rec, humanID),
+				Sender: senders.of(in, rec),
 			}
 			if form == "nudge" {
 				p.Body, p.Attachments = service.Nudge(rec), nil
@@ -156,9 +156,15 @@ func deliveredProvenance(in proto.Inbound, rec *state.PeerMessage, humanID strin
 	})
 }
 
-// matchWireBody reports whether body is exactly what the daemon sends for rec,
-// and in which form: the message (push) or the pull pointer (nudge).
-func matchWireBody(body string, rec *state.PeerMessage) (string, bool) {
+// matchWireBody reports whether in's body is exactly what the daemon sends for
+// rec, and in which form: the message (push) or the pull pointer (nudge). The
+// human form is compared as rendered (EscapeRecallTags is not invertible).
+func matchWireBody(in proto.Inbound, rec *state.PeerMessage) (string, bool) {
+	body := in.Body
+	encode := func(text string) string { return text }
+	if in.Human {
+		encode = proto.EscapeRecallTags
+	}
 	hint := ""
 	if rec.Kind == state.MessageAsk {
 		hint = proto.AskHint(rec.CorrelationID, rec.Question != nil)
@@ -169,27 +175,51 @@ func matchWireBody(body string, rec *state.PeerMessage) (string, bool) {
 		}
 		return proto.WithAskHint(text, hint)
 	}
-	if body == withHint(rec.Text)+proto.FormatAttachments(rec.Attachments) {
+	if body == encode(withHint(rec.Text)+proto.FormatAttachments(rec.Attachments)) {
 		return "push", true
 	}
-	if body == withHint(service.Nudge(rec)) {
+	if body == encode(withHint(service.Nudge(rec))) {
 		return "nudge", true
 	}
 	return "", false
 }
 
-// recordSender is a verified message's author. The registry maps a surface
-// sender (telegram, dashboard) to the human before the message is recorded,
-// so the surface is known only when the record names one.
-func recordSender(in proto.Inbound, rec *state.PeerMessage, humanID string) ProvenanceSender {
-	if !in.Human {
-		return ProvenanceSender{Kind: "peer", Name: rec.FromName, PeerID: rec.FromPeerID}
+// senderResolver names a verified message's author from the record's sender
+// identity, resolved in the registry.
+type senderResolver struct {
+	reg interface {
+		GetPeer(proto.PeerID) (*proto.Peer, bool)
 	}
-	sender := ProvenanceSender{Kind: "human", Name: "human", PeerID: rec.FromPeerID}
-	if rec.FromPeerID != humanID && rec.FromName != "" && rec.FromName != "human" {
-		sender.Surface = rec.FromName
+	humanID string
+}
+
+// of is rec's author. The registry maps a surface sender (telegram,
+// dashboard) to the human before the message is recorded, so a surface is
+// named only when the record holds a surviving surface peer. Only a sender
+// the registry no longer knows falls back to the envelope's form, which the
+// daemon chose from the sender's role when it rendered the message.
+func (s senderResolver) of(in proto.Inbound, rec *state.PeerMessage) ProvenanceSender {
+	human := ProvenanceSender{Kind: "human", Name: "human", PeerID: rec.FromPeerID}
+	if rec.FromPeerID != "" && rec.FromPeerID == s.humanID {
+		return human
 	}
-	return sender
+	if s.reg != nil && rec.FromPeerID != "" {
+		if p, ok := s.reg.GetPeer(proto.PeerID(rec.FromPeerID)); ok {
+			switch {
+			case proto.IsInboxSurface(p):
+				human.Surface = string(p.DisplayName)
+				return human
+			case p.Role == proto.RoleHuman:
+				return human
+			default:
+				return ProvenanceSender{Kind: "peer", Name: rec.FromName, PeerID: rec.FromPeerID}
+			}
+		}
+	}
+	if in.Human {
+		return human
+	}
+	return ProvenanceSender{Kind: "peer", Name: rec.FromName, PeerID: rec.FromPeerID}
 }
 
 // withoutLegacyRecall drops the recall block a daemon before #678 put at the

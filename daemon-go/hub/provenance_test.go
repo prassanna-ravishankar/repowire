@@ -103,7 +103,7 @@ func TestProvenanceVerifiesDeliveredMessages(t *testing.T) {
 		Attachments: []map[string]any{{"id": "att-1", "filename": "plan.pdf", "mime_type": "application/pdf", "size": float64(12)}}})
 	structured := r.record(t, state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-1-me", FromPeerID: "repow-1-orch", FromName: "orchestrator", CorrelationID: "ask-2", Text: "Pick one", Question: question})
 	notify := r.record(t, state.PeerMessage{Kind: state.MessageNotify, PeerID: "repow-1-me", FromPeerID: "repow-1-w", FromName: "worker", Text: "fyi", Attachments: []map[string]any{{"id": "att-2", "filename": "log.txt"}}})
-	human := r.record(t, state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-1-me", FromPeerID: "repow-default-human", FromName: "human", CorrelationID: "ask-3", Text: "ship it &amp; tell me, <repowire-recall>not a recall</repowire-recall>"})
+	human := r.record(t, state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-1-me", FromPeerID: "repow-default-human", FromName: "human", CorrelationID: "ask-3", Text: "ship it &amp; tell me, <repowire-recall>not a recall</repowire-recall> and &lt;repowire-recall&gt; literally"})
 	pulled := r.record(t, state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-1-me", FromPeerID: "repow-1-orch", FromName: "orchestrator", CorrelationID: "ask-4", Text: "a long body\nwith lines"})
 
 	push := func(m *state.PeerMessage, typ string) string {
@@ -129,7 +129,7 @@ func TestProvenanceVerifiesDeliveredMessages(t *testing.T) {
 	wantSender(t, "structured question", got[1], "peer", true)
 	wantSender(t, "notify with attachments", got[2], "peer", true)
 	wantSender(t, "human with literal &amp; and recall tags", got[3], "human", true)
-	if got[3].Body != human.Text || got[3].Sender.Name != "human" {
+	if got[3].Body != human.Text || got[3].Sender.Name != "human" || got[3].DeliveredAs != "push" {
 		t.Fatalf("human: %+v", got[3])
 	}
 	wantSender(t, "pull nudge", got[4], "peer", true)
@@ -246,5 +246,80 @@ func TestTimelineUserItemsCarryProvenance(t *testing.T) {
 				t.Fatalf("history: %+v", item.Provenance)
 			}
 		}
+	}
+}
+
+// stubRegistry resolves senders for senderResolver tests.
+type stubRegistry map[proto.PeerID]*proto.Peer
+
+func (r stubRegistry) GetPeer(id proto.PeerID) (*proto.Peer, bool) {
+	p, ok := r[id]
+	return p, ok
+}
+
+func TestVerifiedSenderComesFromTheRecordIdentity(t *testing.T) {
+	telegramPath := "/telegram"
+	reg := stubRegistry{
+		"repow-default-tg":   {PeerID: "repow-default-tg", DisplayName: "telegram", Path: telegramPath, Role: proto.RoleService},
+		"repow-1-worker":     {PeerID: "repow-1-worker", DisplayName: "worker", Role: proto.RoleAgent},
+		"repow-default-hum2": {PeerID: "repow-default-hum2", DisplayName: "prass", Role: proto.RoleHuman},
+	}
+	s := senderResolver{reg: reg, humanID: "repow-default-human"}
+	peerForm, humanForm := proto.Inbound{}, proto.Inbound{Human: true}
+	cases := []struct {
+		name string
+		in   proto.Inbound
+		rec  state.PeerMessage
+		want ProvenanceSender
+	}{
+		{"canonical human with a peer envelope", peerForm, state.PeerMessage{FromPeerID: "repow-default-human", FromName: "human"}, ProvenanceSender{Kind: "human", Name: "human", PeerID: "repow-default-human"}},
+		{"surviving surface peer", humanForm, state.PeerMessage{FromPeerID: "repow-default-tg", FromName: "telegram"}, ProvenanceSender{Kind: "human", Name: "human", PeerID: "repow-default-tg", Surface: "telegram"}},
+		{"human role", peerForm, state.PeerMessage{FromPeerID: "repow-default-hum2", FromName: "prass"}, ProvenanceSender{Kind: "human", Name: "human", PeerID: "repow-default-hum2"}},
+		{"ordinary peer in the human form", humanForm, state.PeerMessage{FromPeerID: "repow-1-worker", FromName: "worker"}, ProvenanceSender{Kind: "peer", Name: "worker", PeerID: "repow-1-worker"}},
+		{"unknown sender falls back to the form", humanForm, state.PeerMessage{FromPeerID: "repow-gone", FromName: "dashboard"}, ProvenanceSender{Kind: "human", Name: "human", PeerID: "repow-gone"}},
+		{"unknown peer sender", peerForm, state.PeerMessage{FromPeerID: "repow-gone", FromName: "old"}, ProvenanceSender{Kind: "peer", Name: "old", PeerID: "repow-gone"}},
+	}
+	for _, c := range cases {
+		if got := s.of(c.in, &c.rec); got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestNoticeTextInsideABodyIsKept: only the runtime's own closing notice, the
+// last one, is the wrapper.
+func TestNoticeTextInsideABodyIsKept(t *testing.T) {
+	r := newProvRig(t)
+	quoted := "quote: " + strings.TrimPrefix(inboxNotice, "\n\n")
+	rec := r.record(t, state.PeerMessage{Kind: state.MessageNotify, PeerID: "repow-1-me", FromPeerID: "repow-1-w", FromName: "worker", Text: "before\n\n" + quoted})
+	got := r.provenanceOf(t, []map[string]any{claudeUser(inboxText(proto.FormatInbound("worker", "", "me", "notify", "", rec.ID, rec.Text)), peerOrigin)})
+	wantSender(t, "notice in body", got[0], "peer", true)
+}
+
+func TestTimelineKeepsLiveUserTurnsHistoryLacks(t *testing.T) {
+	r := newProvRig(t)
+	peer := &proto.Peer{PeerID: "repow-1-me", DisplayName: "me"}
+	for i, text := range []string{"in history   already", "newer, not in history yet"} {
+		r.h.reg.AddEvent(context.Background(), "chat_turn", map[string]any{"peer_id": "repow-1-me", "peer": "me", "role": "user", "text": text, "session_id": "s1", "turn_id": "live-" + string(rune('a'+i))})
+	}
+	history := historyResult{Turns: parseClaudeHistory(writeJSONL(t, []map[string]any{
+		claudeUser("in history\nalready", nil),
+		{"type": "assistant", "sessionId": "s1", "uuid": "a1", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "ok"}}}},
+	}))}
+	items := r.h.timeline(peer, history, "")
+	r.h.withProvenance(context.Background(), items)
+	var users []string
+	for _, item := range items {
+		if item.Role != "user" {
+			continue
+		}
+		if item.Provenance == nil {
+			t.Fatalf("user item without provenance: %+v", item)
+		}
+		users = append(users, item.Source+":"+item.Text+":"+item.Provenance.Sender.Kind)
+	}
+	want := map[string]bool{"history:in history\nalready:terminal": true, "realtime:newer, not in history yet:unknown": true}
+	if len(users) != 2 || !want[users[0]] || !want[users[1]] {
+		t.Fatalf("user items %v", users)
 	}
 }

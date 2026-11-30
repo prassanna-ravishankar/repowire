@@ -126,7 +126,10 @@ type Inbound struct {
 	Type          string // the envelope's type (peer form only)
 	CorrelationID string
 	MessageID     string
-	Body          string // the wire body, unescaped
+	// Body is the wire body. The peer form's HTML escaping is undone; the
+	// human form's EscapeRecallTags is not invertible, so its body stays as
+	// rendered: compare it with EscapeRecallTags of the expected text.
+	Body string
 }
 
 // Claude Code wraps each message its inbox delivers: a first line, the
@@ -183,11 +186,7 @@ func ParseInbound(text string) (Inbound, bool) {
 		return Inbound{}, false
 	}
 	if m := humanEnvelopeRE.FindStringSubmatch(text); m != nil {
-		return Inbound{Human: true, From: m[1], To: m[2], MessageID: m[3], Body: unescapeRecallTags(m[4])}, true
+		return Inbound{Human: true, From: m[1], To: m[2], MessageID: m[3], Body: m[4]}, true
 	}
 	return Inbound{}, false
-}
-
-func unescapeRecallTags(text string) string {
-	return strings.NewReplacer(html.EscapeString(recallOpen), recallOpen, html.EscapeString(recallClose), recallClose).Replace(text)
 }

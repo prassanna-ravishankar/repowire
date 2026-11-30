@@ -505,12 +505,17 @@ func (h *Hub) withProvenance(ctx context.Context, items []timelineItem) {
 func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string) []timelineItem {
 	items := []timelineItem{}
 	final := map[string]bool{}
-	// A user turn is read from history, which carries the runtime's fields and
-	// the full text; its live event's ids do not match history's, so a session
-	// that history covers takes its user turns from history alone.
-	historySessions := map[string]bool{}
+	// A user turn is read from history, which carries the runtime's fields
+	// and the full text. Its live event's ids do not match history's, so a
+	// live user event is dropped only when the same session's history holds a
+	// user turn with the same text (whitespace collapsed: the live path
+	// collapses it). Any other live user event stays, as unknown, so a turn
+	// history has not caught up with is never hidden.
+	historyUserTexts := map[string]bool{}
 	for _, turn := range history.Turns {
-		historySessions[turn.SessionID] = true
+		if turn.Role == "user" {
+			historyUserTexts[turn.SessionID+"\x00"+collapseSpace(turn.Text)] = true
+		}
 	}
 	for _, event := range h.reg.GetEvents() {
 		typ, _ := event["type"].(string)
@@ -532,7 +537,7 @@ func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string
 			continue
 		}
 		role, _ := event["role"].(string)
-		if role == "user" && historySessions[sid] {
+		if text, _ := event["text"].(string); role == "user" && historyUserTexts[sid+"\x00"+collapseSpace(text)] {
 			continue
 		}
 		key := sid + ":" + turnID
@@ -728,4 +733,9 @@ func firstHistorySession(binding *state.SessionBinding, fallback string) any {
 		return *binding.RuntimeSessionID
 	}
 	return nilIfEmpty(fallback)
+}
+
+// collapseSpace is text with each run of whitespace made one space, trimmed.
+func collapseSpace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
 }

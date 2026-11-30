@@ -166,6 +166,10 @@ Otherwise the sender is the envelope's own claim, and clients should show it as
 unverified. That covers older history without ids, an expired record, or an
 edited body.
 
+**Not covered yet:** ACP-routed sessions and the experimental channel transport
+deliver text without the daemon's envelope. Their delivered turns therefore read
+as `terminal` or `unknown`.
+
 **Field present means a current daemon.** On a current daemon every user turn
 carries `provenance`, so a missing field means an older one. The human's
 message line now carries its id as well: `@telegram → @backend [msg-…]: text`.
