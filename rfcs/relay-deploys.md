@@ -1,6 +1,6 @@
 # Relay deploys: fewer and shorter outages
 
-Status: draft, revision 2 (revised after a Codex design review).
+Status: accepted, revision 2 (reviewed as sound by a Codex design review).
 
 ## Problem
 
@@ -69,9 +69,12 @@ needs the relay sooner gets a manual dispatch.
 - All deploys share one `concurrency` group, without cancel-in-progress, so a
   push, the schedule, a tag and a manual dispatch never overlap.
 - Just before `helm upgrade`, it reads the live deployment's image tag. It
-  deploys only if the candidate is that commit or a descendant of it
+  deploys only if the candidate is a descendant of that commit
   (`git merge-base --is-ancestor live candidate`). A queued older run therefore
   cannot roll back a newer deploy.
+- A candidate that is already live ends the run successfully without
+  deploying. A deploy is an outage, so re-deploying the same code needs the
+  explicit `force` input on a manual dispatch.
 - A live tag that is missing, malformed or not in history fails the run loudly;
   it is never treated as "deploy anyway".
 
@@ -114,7 +117,9 @@ budget of 8 seconds, well under the pod's 30-second grace:
 2. **Fail work in flight promptly:**
    - pending tunneled requests and streams get their error now, through the
      existing failure and unregister paths;
-   - cross-machine work is cancelled.
+   - cross-machine work is cancelled through its own worker and request
+     contexts only, never through a daemon socket's request context or the
+     base context, which must still be live for step 3.
 3. **Close every daemon socket with status `1012`** (service restart),
    concurrently. Each close waits at most 2 seconds, then the socket is closed
    hard. No network call runs under the server's lock.
@@ -131,6 +136,7 @@ clock from that close. Reconnecting does not reset the window, since a redial
 may still reach the draining pod.
 
 Inside the window:
+- the first redial is immediate, after only up to 250 ms of jitter;
 - every dial failure retries after 1 second plus up to 250 ms of jitter;
 - this covers any failure: 503, 502, EOF, refused, timeout.
 
@@ -199,9 +205,13 @@ this is justified while deploys are rare and short.
 ## Tests
 
 - **PR A:**
-  - **Workflow:** a dashboard-only or daemon-only merge does not deploy; a
-    `relayserver/**`, `main.go` or `go.mod` merge does; the daily run deploys
-    only on a diff; the pull-request build has no credentials and no push.
+  - **Workflow:**
+    - a dashboard-only or daemon-only merge does not deploy;
+    - a `relayserver/**`, `main.go` or `go.mod` merge does;
+    - the daily run deploys only on a diff;
+    - a candidate that is already live is a no-op unless forced, and a stale
+      one is refused;
+    - the pull-request build has no credentials and no push.
   - **Shares:**
     - create, restart (same database) and open;
     - revoke, restart and confirm it stays revoked;
@@ -217,6 +227,8 @@ this is justified while deploys are rare and short.
     - a concurrent upgrade during the drain does not slip in;
     - pending work fails promptly;
     - a peer that never answers the close does not exceed the budget.
-  - **Reconnect:** the client retries at about 1 second through mixed dial
-    failures inside the window, does not reset the window on a short-lived
-    reconnect, and backs off after it.
+  - **Reconnect:** after a 1012 the first redial is immediate. The client then
+    retries at about 1 second through mixed dial failures inside the window, does
+    not reset the window on a short-lived reconnect, and backs off after it.
+  - **Order:** cancelling cross-machine work leaves the daemon socket open
+    until its 1012.
