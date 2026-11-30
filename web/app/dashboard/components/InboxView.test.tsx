@@ -159,4 +159,36 @@ describe("InboxView", () => {
     render(<Harness />);
     expect(await screen.findByText("inbox unavailable")).toBeInTheDocument();
   });
+
+  it("loads older items and keeps them when an inbox event reloads the newest page", async () => {
+    const calls: string[] = [];
+    let newest = [ASK, NOTIFY];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls.push(url);
+      if (url.includes("cursor=c1")) return jsonResponse({ items: [OLD_READ], next_cursor: null });
+      if (url.startsWith("/inbox?")) return jsonResponse({ items: newest, next_cursor: "c1" });
+      return jsonResponse({ ok: true });
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: /load older items/i }));
+    expect(await screen.findByText("old news")).toBeInTheDocument();
+    expect(calls).toContain("/inbox?limit=100&cursor=c1");
+    expect(screen.queryByRole("button", { name: /load older items/i })).not.toBeInTheDocument();
+
+    newest = [CHOICE, ASK];
+    rerender(<Harness signal={1} />);
+    expect(await screen.findByText("ship it?")).toBeInTheDocument();
+    // NOTIFY and OLD_READ are older than the new page: both stay, and the end stays the end.
+    expect(screen.getByText("old news")).toBeInTheDocument();
+    expect(screen.getByText(/PR is up/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /load older items/i })).not.toBeInTheDocument();
+  });
+
+  it("offers no load older from a daemon that does not page", async () => {
+    stubFetch([ASK, NOTIFY]);
+    render(<Harness />);
+    expect(await screen.findByText("merge #12?")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /load older items/i })).not.toBeInTheDocument();
+  });
 });
+

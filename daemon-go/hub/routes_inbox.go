@@ -59,6 +59,9 @@ func (h *Hub) inboxReady(w http.ResponseWriter) bool {
 	return true
 }
 
+// inboxPageDefault is a paged inbox list's page when the request names none.
+const inboxPageDefault = 50
+
 func (h *Hub) handleInboxList(w http.ResponseWriter, r *http.Request) {
 	if !h.inboxReady(w) {
 		return
@@ -67,13 +70,41 @@ func (h *Hub) handleInboxList(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(query.Get("limit"))
 	throughRef, _ := strconv.ParseInt(query.Get("through_ref"), 10, 64)
 	unread := query.Get("unread")
-	items, err := h.inbox.List(r.Context(), state.InboxFilter{
+	filter := state.InboxFilter{
 		UnreadOnly: unread == "1" || unread == "true", Limit: limit,
 		Surface: query.Get("surface"), ThroughRef: throughRef,
-	})
+	}
+	// The plain list pages (rfcs/bounded-lists.md) when asked with limit or
+	// cursor. A surface's list orders by that surface's message ids for
+	// reply selection, which a (created_at, id) cursor cannot follow, so it
+	// stays as it was: no next_cursor, and a cursor is refused.
+	cursor := query.Get("cursor")
+	surfaceList := filter.Surface != "" || filter.ThroughRef > 0
+	if surfaceList && cursor != "" {
+		writeJSONError(w, http.StatusBadRequest, "cursor pages the plain inbox list, not a surface's")
+		return
+	}
+	paged := !surfaceList && (query.Has("limit") || cursor != "")
+	if paged {
+		limit = pageLimit(queryLimit(query, inboxPageDefault), inboxPageDefault, pageMax)
+		filter.Limit = limit + 1
+		if cursor != "" {
+			before, err := decodeCursor(cursor)
+			if err != nil {
+				writeRouteError(w, err)
+				return
+			}
+			filter.Before = &before
+		}
+	}
+	items, err := h.inbox.List(r.Context(), filter)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	var next *string
+	if paged {
+		items, next = nextPage(items, limit, func(it state.InboxItem) state.PageCursor { return state.PageCursor{At: it.CreatedAt, ID: it.ID} })
 	}
 	out := make([]map[string]any, 0, len(items))
 	for i := range items {
@@ -81,6 +112,9 @@ func (h *Hub) handleInboxList(w http.ResponseWriter, r *http.Request) {
 	}
 	human, name := h.inbox.Human()
 	resp := map[string]any{"human_peer_id": human, "human": name, "items": out}
+	if paged {
+		resp["next_cursor"] = next
+	}
 	// The surfaces' presence, quiet hours included (#476): which are live,
 	// which are quiet and until when, and how many items wait for each.
 	// Refreshed here, on the request (lazy, no timer): a window's start or

@@ -45,6 +45,8 @@ type PeerMessageFilter struct {
 	PeerID     string
 	UnreadOnly bool
 	Limit      int
+	// Before keeps only messages older than this (created_at, id) position.
+	Before *PageCursor
 }
 
 const peerMessageColumns = `id, kind, peer_id, peer_name, from_peer_id, from_name, correlation_id,
@@ -106,12 +108,16 @@ func (s *Store) ListPeerMessages(ctx context.Context, filter PeerMessageFilter) 
 	if limit <= 0 {
 		limit = 50
 	}
-	where := `peer_id = ?`
+	where, args := `peer_id = ?`, []any{filter.PeerID}
 	if filter.UnreadOnly {
 		where += ` AND read_at IS NULL`
 	}
+	if filter.Before != nil {
+		where += ` AND (created_at, id) < (?, ?)`
+		args = append(args, filter.Before.At, filter.Before.ID)
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+peerMessageColumns+` FROM peer_messages WHERE `+where+
-		` ORDER BY created_at DESC, id DESC LIMIT ?`, filter.PeerID, limit)
+		` ORDER BY created_at DESC, id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("list peer messages: %w", err)
 	}

@@ -69,6 +69,17 @@ export function InboxView({ inbox, apiBase }: { inbox: InboxState; apiBase: stri
                   <InboxRow item={item} active={item.id === selectedId} onClick={() => open(item)} />
                 </li>
               ))}
+              {inbox.hasOlder && (
+                <li className="px-4 py-3">
+                  <button
+                    onClick={() => void inbox.loadOlder()}
+                    disabled={inbox.loadingOlder}
+                    className="w-full rounded border border-border px-3 py-2 font-mono text-[11px] uppercase tracking-[0.16em] text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface disabled:opacity-50"
+                  >
+                    {inbox.loadingOlder ? "loading older items" : "load older items"}
+                  </button>
+                </li>
+              )}
             </ul>
           )}
         </div>

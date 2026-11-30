@@ -11,14 +11,11 @@ package hub
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -170,34 +167,6 @@ func jobGroups(name string) (jobGroup, bool) {
 		return jobGroup{work: []string{"completed", "cancelled", "expired"}, calendar: &state.CalendarFilter{State: &cancelled}}, true
 	}
 	return jobGroup{}, false
-}
-
-func encodeWorkCursor(c *state.WorkCursor) any {
-	if c == nil {
-		return nil
-	}
-	raw, _ := json.Marshal([]string{c.UpdatedAt, c.WorkID})
-	return base64.RawURLEncoding.EncodeToString(raw)
-}
-
-func decodeWorkCursor(s string) (*state.WorkCursor, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(s)
-	var parts []string
-	if err == nil {
-		err = json.Unmarshal(raw, &parts)
-	}
-	if err != nil || len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return nil, routeErr(http.StatusBadRequest, "malformed cursor")
-	}
-	return &state.WorkCursor{UpdatedAt: parts[0], WorkID: parts[1]}, nil
-}
-
-// pageLimit is limit clamped to [1, max]; nil or a non-number gives def.
-func pageLimit(limit *int, def, most int) int {
-	if limit == nil {
-		return def
-	}
-	return min(max(*limit, 1), most)
 }
 
 func (h *Hub) workRouteReady() error {
@@ -371,11 +340,11 @@ func (h *Hub) jobPage(ctx context.Context, req workListRequest) (map[string]any,
 	}
 	var after *state.WorkCursor
 	if req.Cursor != "" {
-		c, err := decodeWorkCursor(req.Cursor)
+		at, err := decodeCursor(req.Cursor)
 		if err != nil {
 			return nil, err
 		}
-		after = c
+		after = &state.WorkCursor{UpdatedAt: at.At, WorkID: at.ID}
 	}
 	filter := state.WorkFilter{
 		State: req.State, OwnerPeerID: req.OwnerPeerID, CreatedByPeerID: req.CreatedByPeerID,
@@ -413,7 +382,10 @@ func (h *Hub) jobPage(ctx context.Context, req workListRequest) (map[string]any,
 		}
 	}
 	body := jobListBody(items, recurring, req.View == "summary")
-	body["next_cursor"] = encodeWorkCursor(next)
+	body["next_cursor"] = nil
+	if next != nil {
+		body["next_cursor"] = encodeCursor(state.PageCursor{At: next.UpdatedAt, ID: next.WorkID})
+	}
 	return body, nil
 }
 
@@ -974,18 +946,6 @@ func readPromptFile(path string) (string, error) {
 		return "", fmt.Errorf("read prompt_file %q: %w", path, err)
 	}
 	return string(content), nil
-}
-
-// queryLimit reads an optional limit: nil when absent, def when not a number.
-func queryLimit(q url.Values, def int) *int {
-	if !q.Has("limit") {
-		return nil
-	}
-	v, err := strconv.Atoi(q.Get("limit"))
-	if err != nil {
-		v = def
-	}
-	return &v
 }
 
 func optQuery(q url.Values, key string) *string {

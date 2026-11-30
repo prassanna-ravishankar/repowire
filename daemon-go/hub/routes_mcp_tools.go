@@ -158,8 +158,9 @@ type mcpDelegateArgs struct {
 	Circle        string `json:"circle,omitempty"`
 }
 type mcpListMessagesArgs struct {
-	UnreadOnly bool `json:"unread_only,omitempty" jsonschema:"Only messages not yet read"`
-	Limit      int  `json:"limit,omitempty" jsonschema:"Maximum messages, newest first (default 20)"`
+	UnreadOnly bool   `json:"unread_only,omitempty" jsonschema:"Only messages not yet read"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum messages, newest first (default 20, at most 500)"`
+	Cursor     string `json:"cursor,omitempty" jsonschema:"the next_cursor of the previous page, for older messages"`
 }
 type mcpReadMessageArgs struct {
 	MessageID string `json:"message_id"`
@@ -373,7 +374,8 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		if err != nil {
 			return "", err
 		}
-		result, err := h.listMessages(ctx, string(self.PeerID), a.UnreadOnly, defaultInt(a.Limit, 20))
+		limit := defaultInt(a.Limit, 20)
+		result, err := h.listMessages(ctx, string(self.PeerID), a.UnreadOnly, messagePage{Limit: &limit, Cursor: a.Cursor})
 		return jsonResult(result), err
 	})
 	addMCPTool(srv, "read_message", "Fetch one message you received by message_id; marks it read unless peek.", func(ctx context.Context, caller string, a mcpReadMessageArgs) (string, error) {

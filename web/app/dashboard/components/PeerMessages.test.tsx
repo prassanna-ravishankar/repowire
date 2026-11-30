@@ -88,4 +88,30 @@ describe("PeerMessages", () => {
     expect(await screen.findByText("Error 500")).toBeTruthy();
     expect(screen.getByText("deploy at noon")).toBeTruthy();
   });
+
+  it("loads older messages from next_cursor", async () => {
+    const older = { ...LISTED, message_id: "msg-older", preview: "last week's note", created_at: "2026-11-18T12:00:00Z" };
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      urls.push(url);
+      if (url.includes("cursor=m1")) return json({ delivery: "pull", messages: [older], next_cursor: null });
+      if (url.startsWith("/api/messages?")) return json({ delivery: "pull", messages: [LISTED], next_cursor: "m1" });
+      return json({}, 404);
+    }));
+    render(<PeerMessages peer={PEER} apiBase="/api" />);
+    fireEvent.click(await screen.findByRole("button", { name: /load older messages/i }));
+    expect(await screen.findByText(/last week's note/)).toBeInTheDocument();
+    expect(screen.getByText(/deploy at noon/)).toBeInTheDocument();
+    expect(urls.some((u) => u.includes("cursor=m1") && u.includes("limit=50"))).toBe(true);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /load older messages/i })).not.toBeInTheDocument());
+  });
+
+  it("says older messages are unavailable from a daemon that does not page", async () => {
+    const page = Array.from({ length: 50 }, (_, i) => ({ ...LISTED, message_id: `msg-${i}`, preview: `note ${i}` }));
+    vi.stubGlobal("fetch", vi.fn((url: string) => (url.startsWith("/api/messages?") ? json({ delivery: "push", messages: page }) : json({}, 404))));
+    render(<PeerMessages peer={PEER} apiBase="/api" />);
+    expect(await screen.findByText(/not available from this daemon/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /load older messages/i })).not.toBeInTheDocument();
+  });
 });
+

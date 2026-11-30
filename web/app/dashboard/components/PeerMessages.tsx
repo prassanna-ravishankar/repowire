@@ -24,6 +24,8 @@ export interface MessageView {
 interface MessageList {
   delivery: string;
   messages: MessageView[];
+  /** The next page's cursor; null at the end, absent from a daemon that does not page. */
+  next_cursor?: string | null;
 }
 
 const PAGE = 50;
@@ -62,9 +64,34 @@ export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string })
     };
   }, [apiBase, peer.peer_id, unreadOnly, requestKey]);
 
+  // Older pages loaded for the current request; reset with it.
+  const [older, setOlder] = useState<{ key: string; messages: MessageView[]; cursor: string | null } | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const list = result?.list ?? null;
   const error = result?.error ?? null;
-  const messages = list?.messages ?? [];
+  const olderHere = older?.key === result?.key ? older : null;
+  const firstIds = new Set((list?.messages ?? []).map((m) => m.message_id));
+  const messages = [...(list?.messages ?? []), ...(olderHere?.messages ?? []).filter((m) => !firstIds.has(m.message_id))];
+  const nextCursor = olderHere ? olderHere.cursor : (list?.next_cursor ?? null);
+  const loadOlder = async () => {
+    const key = result?.key;
+    if (!nextCursor || !key) return;
+    setLoadingOlder(true);
+    try {
+      const params = new URLSearchParams({ peer: peer.peer_id, limit: String(PAGE), cursor: nextCursor });
+      if (unreadOnly) params.set("unread", "1");
+      const res = await fetch(`${apiBase}/messages?${params}`, { credentials: "include" });
+      if (!res.ok) return;
+      const page = (await res.json()) as MessageList;
+      // Only for the list it continues: a refresh or filter change since makes it stale.
+      setOlder((prev) => {
+        const base = prev?.key === key ? prev.messages : [];
+        return { key, messages: [...base, ...page.messages], cursor: page.next_cursor ?? null };
+      });
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
   return (
     <div className="min-h-0 flex-1 px-4 py-4 md:overflow-y-auto md:px-6">
       <div className="mb-3 flex items-center gap-3 font-mono text-[11px] text-outline">
@@ -105,8 +132,19 @@ export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string })
           <MessageRow key={m.message_id} message={m} peer={peer} apiBase={apiBase} />
         ))}
       </ul>
-      {messages.length === PAGE && (
-        <div className="py-2 font-mono text-[10px] text-outline">showing the newest {PAGE}</div>
+      {nextCursor ? (
+        <button
+          type="button"
+          onClick={() => void loadOlder()}
+          disabled={loadingOlder}
+          className="mt-2 w-full rounded border border-border px-3 py-2 font-mono text-[11px] uppercase tracking-[0.16em] text-outline hover:text-on-surface disabled:opacity-50"
+        >
+          {loadingOlder ? "loading older messages" : "load older messages"}
+        </button>
+      ) : (
+        list && !("next_cursor" in list) && messages.length === PAGE && (
+          <div className="py-2 font-mono text-[10px] text-outline">showing the newest {PAGE}; older messages are not available from this daemon</div>
+        )
       )}
     </div>
   );

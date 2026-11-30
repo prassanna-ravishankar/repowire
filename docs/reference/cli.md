@@ -151,7 +151,7 @@ repowire peer deliveries [--peer-id ID | --pane-id PANE | --peer NAME] [--json]
 repowire peer ack CORR_ID [-m MESSAGE] [--from-peer NAME]
 repowire peer decline CORR_ID --reason REASON [--from-peer NAME]
 repowire peer delegate CORR_ID PEER [--note TEXT] [--from-peer NAME]
-repowire peer messages [--peer NAME_OR_ID] [--unread] [--limit N] [--json]
+repowire peer messages [--peer NAME_OR_ID] [--unread] [--limit N] [--cursor C] [--json]
 repowire peer read MESSAGE_ID [--peek] [--json]
 repowire peer delivery push|pull [--peer NAME_OR_ID]
 ```
@@ -160,7 +160,7 @@ repowire peer delivery push|pull [--peer NAME_OR_ID]
 
 Commands that need a sender identity resolve `$TMUX_PANE` to its registered canonical `peer_id`; they fail with a registration hint instead of lazily creating another runtime identity. Outside tmux they use the explicit `repowire-cli` admin identity.
 
-`peer delegate` hands an open ask to another peer; the reply still reaches the original asker (see [delegation](../concepts/message-types.md#delegation)). `peer messages` lists the messages a peer received (default: this pane's peer), `peer read` prints one (marking it read unless `--peek`), and `peer delivery` switches a peer between full messages (`push`) and one-line nudges (`pull`). See [Messages](mcp-tools.md#messages).
+`peer delegate` hands an open ask to another peer; the reply still reaches the original asker (see [delegation](../concepts/message-types.md#delegation)). `peer messages` lists the messages a peer received (default: this pane's peer); with `--limit` or `--cursor`, it and `inbox list` print `older: --cursor C` when there are older ones, `peer read` prints one (marking it read unless `--peek`), and `peer delivery` switches a peer between full messages (`push`) and one-line nudges (`pull`). See [Messages](mcp-tools.md#messages).
 
 `peer deliveries` drains one-shot queued deliveries for a peer. Draining deletes the queued rows to avoid duplicate paste/replay. For queued asks, `peer deliveries` shows the original ask text once, while `peer asks` continues to show the open ask until the agent closes it with `peer ack` or the MCP `ack` tool.
 
@@ -290,7 +290,7 @@ gone fail loudly with a non-zero exit instead of starting fresh.
 
 ```bash
 repowire inbox                       # unread items
-repowire inbox list [--all] [--json] [--limit N]
+repowire inbox list [--all] [--json] [--limit N] [--cursor C]
 repowire inbox show ITEM_ID [--json]
 repowire inbox read ITEM_ID
 repowire inbox reply ITEM_ID TEXT
