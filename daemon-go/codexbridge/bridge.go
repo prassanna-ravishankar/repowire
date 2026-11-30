@@ -824,6 +824,7 @@ func (p *threadPeer) connectMesh(ctx context.Context) (*websocket.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	conn.SetReadLimit(proto.FrameReadLimit)
 	p.mu.Lock()
 	peerID, displayName, busy := p.peerID, p.displayName, p.busy
 	p.mu.Unlock()

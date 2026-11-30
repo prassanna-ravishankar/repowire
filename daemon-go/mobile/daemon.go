@@ -17,6 +17,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 type DaemonPeer struct {
@@ -121,6 +123,7 @@ func (p *DaemonPeer) runOnce(ctx context.Context, onMessage func(context.Context
 		return false, err
 	}
 	defer conn.CloseNow()
+	conn.SetReadLimit(proto.FrameReadLimit)
 	connect := map[string]any{
 		"type": "connect", "display_name": p.Name(), "circle": p.circle,
 		"backend": "claude-code", "role": "service", "path": p.path,

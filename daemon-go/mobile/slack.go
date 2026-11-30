@@ -41,6 +41,9 @@ type Slack struct {
 	writeFrame func(context.Context, any) error
 }
 
+// slackReadLimit is the largest Socket Mode envelope the bridge reads.
+const slackReadLimit = 4 << 20
+
 func NewSlack(botToken, appToken, channel string, daemon *DaemonPeer) *Slack {
 	// An inbox surface (#468) that quiet hours may hold (#476).
 	daemon.capabilities = append(daemon.capabilities, inboxSurfaceCapability, inboxHoldCapability)
@@ -177,6 +180,10 @@ func (b *Slack) socketOnce(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer conn.CloseNow()
+	// A Slack message runs to about 40k characters, and its envelope adds
+	// blocks and metadata: over the library's 32 KiB default, which would
+	// close the socket and have Slack redeliver the same envelope (#673).
+	conn.SetReadLimit(slackReadLimit)
 	for {
 		var envelope map[string]any
 		if err := wsjson.Read(ctx, conn, &envelope); err != nil {
