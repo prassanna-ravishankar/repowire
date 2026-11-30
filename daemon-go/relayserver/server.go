@@ -67,9 +67,9 @@ func (s *Server) tunnelDeadline(r *http.Request) time.Duration {
 var tunnelRoots = []string{
 	"/ack", "/acp", "/answer", "/ask", "/ask-many", "/asks", "/attachments",
 	"/broadcast", "/circles", "/deliveries", "/events", "/health", "/hooks", "/inbox",
-	"/jobs", "/kill-peer", "/notify", "/panes", "/peer", "/peers", "/query",
+	"/jobs", "/kill-peer", "/messages", "/notify", "/panes", "/peer", "/peers", "/query",
 	"/questions", "/reviews", "/schedules", "/session", "/sessions",
-	"/shares", "/spawn", "/traces", "/work", "/ws",
+	"/shares", "/spawn", "/traces", "/wire", "/work", "/ws",
 }
 
 type daemonConn struct {
