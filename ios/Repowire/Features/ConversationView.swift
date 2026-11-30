@@ -23,6 +23,7 @@ struct ConversationView<Top: View>: View {
     @State private var original: String?
     @State private var showInfo = false
     @State private var position = ScrollPosition()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var atBottom = true
     /// You scrolled up yourself: stop following new messages until you return.
     @State private var reading = false
@@ -76,11 +77,14 @@ struct ConversationView<Top: View>: View {
                     EmptyThread(peer: peer, isHome: isHome)
                 }
                 ForEach(rows) { row in
-                    switch row {
-                    case .separator(_, let date): DateSeparator(date: date)
-                    case .entry(let entry): EntryView(entry: entry, peer: peer) { original = $0 }
-                    case .agentRun(_, let turns, let started): AgentRun(turns: turns, started: started, peer: peer)
+                    Group {
+                        switch row {
+                        case .separator(_, let date): DateSeparator(date: date)
+                        case .entry(let entry): EntryView(entry: entry, peer: peer) { original = $0 }
+                        case .agentRun(_, let turns, let started): AgentRun(turns: turns, started: started, peer: peer)
+                        }
                     }
+                    .transition(Self.arrival(of: row))
                 }
                 // What this agent needs from you, in its own thread (Happy, Claude).
                 ForEach(model.needsYou.filter { $0.fromPeerId == peer.peerId }) { item in
@@ -163,6 +167,10 @@ struct ConversationView<Top: View>: View {
             }
         }
         .sheet(isPresented: $showInfo) { AgentInfo(peer: peer) }
+        // Only a new last row animates (a send, an arrival): not the first
+        // load, not older pages above. None under Reduce Motion.
+        .animation(reduceMotion || loading ? nil : Theme.Motion.standard, value: rows.last?.id)
+        .sensoryFeedback(.success, trigger: model.needsYou.filter { $0.fromPeerId == peer.peerId }.count) { old, new in new < old }
         .task(id: model.activity[peer.peerId]) {
             await load(peer)
             await model.markRead(from: peer)
@@ -261,6 +269,13 @@ struct ConversationView<Top: View>: View {
             olderFailed = true
         }
     }
+    /// Your message rises out of the composer, as in Messages; everything
+    /// else arriving fades in.
+    private static func arrival(of row: Row) -> AnyTransition {
+        if case .entry(.sent) = row { return .move(edge: .bottom).combined(with: .opacity) }
+        return .opacity
+    }
+
     /// Back to the newest message, with a count of what arrived meanwhile.
     private var jumpButton: some View {
         Button("Jump to latest", systemImage: "arrow.down") {
