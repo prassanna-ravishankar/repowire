@@ -103,6 +103,21 @@ Tokens live in `ios/Repowire/Design/Theme.swift` and mirror [Design system](desi
 
 Debug builds take `-fixtures -tourScreen <screen> -tourOut <name>` (`home`, `inbox`, `peers`, `peer` with `-tourPeer <name>`, `jobs`, `settings`, `onboarding`; add `-onboarding` for the last, `-tourAnchor top` to open a conversation at its start). The app opens that screen, draws its own window, writes it to stdout as `TOUR <name> <base64 png>` and quits (`Repowire/App/DesignTour.swift`). On an Apple silicon Mac the app runs as "Designed for iPad", so a design review needs no simulator: build for `platform=macOS,variant=Designed for iPad` with a development profile that includes the Mac, wrap the product as `Repowire.app/Wrapper/Repowire.app` with a `WrappedBundle` link, register it with `lsregister`, then `open -g -n -W --stdout <file> Repowire.app --args …` and decode the line. Stdout rather than a file, because the app's sandbox container is not readable from outside without a privacy prompt.
 
+### Live client check
+
+`ios/scripts/live-client-e2e.sh <peer_id>` runs the app's own client code (RepowireKit, through `ios/LiveE2E`) against the live relay and daemon in `~/.repowire/config.yaml`, before every TestFlight build:
+
+- `image`: uploads a JPEG the app's way (`POST /attachments`, then the ask with `attachments` and an `[Attachment: path]` line) and waits for the daemon's trace to show it delivered;
+- `notify`: a notify is accepted;
+- `roundtrip`: an ask is delivered, acked by the recipient and closed in the daemon's trace, which is what clears "Waiting for a reply" in the app; it also reports whether the message reached the recipient's transcript (a message that arrives mid-turn never does, so the app shows what it sent from its own record);
+- `paging`: transcript pages are each older than the last.
+
+Point it at a disposable echo peer: spawn a session told to `ack` every ask that starts with `[e2e]`, run the check, then retire the peer. With `E2E_SELF_ACK=1` the check acks on the target's behalf, for a target that is your own session.
+
+### Simulator screenshots in CI
+
+`.github/workflows/ios.yml` runs `ios/scripts/check.sh` on a GitHub macOS runner with the newest iPhone simulator: the RepowireKit tests, lint, the UI flows, the accessibility audit, and the screenshot tour in light, dark and a large text size. The `ios-screens` artifact holds the contact sheet; judge the look from it, since a "Designed for iPad" render on a Mac is not what an iPhone draws.
+
 ### Taste
 
 Taste is reviewed against the contact sheet, not asserted in code. Score each screen 0 to 2 on every criterion. A screen passes at 14 of 16 with no zeros. Record scores and fixes in the PR.
