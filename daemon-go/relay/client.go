@@ -13,7 +13,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math"
@@ -38,6 +40,11 @@ const (
 	// finish, never hold a local connection open indefinitely.
 	maxTunnelTimeout = 90 * time.Second
 	readLimit        = 16 << 20 // 16 MiB; matches Python max_size (attachments)
+	// maxResponseBody is the largest local response the tunnel carries. The
+	// relay reads at most readLimit per frame and closes the socket on a
+	// bigger one, which fails every request in flight; the body travels as
+	// base64 (4/3 larger) inside a JSON frame, so 64 KiB is kept for the rest.
+	maxResponseBody = (readLimit - 64<<10) / 4 * 3
 )
 
 // strippedForwardHeaders are proxy headers removed before forwarding a tunneled
@@ -482,7 +489,17 @@ func (c *Client) handleHTTPRequest(ctx context.Context, session *relaySession, m
 		return
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody+1))
+	if len(respBody) > maxResponseBody {
+		// Fail this request alone, loudly, instead of a frame the relay
+		// rejects by dropping the whole tunnel.
+		path := requestPath(msg)
+		log.Printf("relay: %s response exceeds %d bytes; answered 502", path, maxResponseBody)
+		detail, _ := json.Marshal(map[string]string{"detail": fmt.Sprintf(
+			"Response from %s is larger than the relay carries (%d bytes); request less, such as a summary view or a smaller page", path, maxResponseBody)})
+		c.sendHTTPResponse(ctx, session, reqID, http.StatusBadGateway, map[string]any{"content-type": "application/json"}, detail)
+		return
+	}
 	c.sendHTTPResponse(ctx, session, reqID, resp.StatusCode, responseHeaders(resp.Header), respBody)
 }
 

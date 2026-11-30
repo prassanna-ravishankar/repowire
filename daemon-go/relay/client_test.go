@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"net/http"
@@ -307,5 +308,59 @@ func TestClient_DialErrorCarriesNoKey(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "daemon_id=d1") {
 		t.Fatalf("redaction dropped the rest of the error: %s", err)
+	}
+}
+
+// A local response too big for one relay frame is answered 502 with a
+// reason, and the tunnel stays up for the next request.
+func TestClient_OversizedResponseFailsOnlyThatRequest(t *testing.T) {
+	local := fakeLocal(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/jobs" {
+			_, _ = w.Write(bytes.Repeat([]byte("x"), maxResponseBody+1))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	got := make(chan map[string]any, 2)
+	relay, conns := startRelay(t, func(ctx context.Context, c *websocket.Conn) {
+		c.SetReadLimit(readLimit)
+		for _, req := range []map[string]any{
+			{"type": "http_request", "request_id": "big", "method": "GET", "path": "/jobs"},
+			{"type": "http_request", "request_id": "next", "method": "GET", "path": "/health"},
+		} {
+			_ = wsjson.Write(ctx, c, req)
+			var resp map[string]any
+			if err := wsjson.Read(ctx, c, &resp); err != nil {
+				t.Errorf("read %s: %v", req["request_id"], err)
+				return
+			}
+			got <- resp
+		}
+	})
+
+	c := NewClient(wsURL(relay.URL), "rw_test", "d1", local.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.Start(ctx)
+	defer c.Stop()
+
+	for _, want := range []struct {
+		id     string
+		status int
+		body   string
+	}{{"big", http.StatusBadGateway, "larger than the relay carries"}, {"next", http.StatusOK, `{"ok":true}`}} {
+		select {
+		case resp := <-got:
+			body, _ := base64.StdEncoding.DecodeString(resp["body"].(string))
+			if resp["request_id"] != want.id || int(resp["status"].(float64)) != want.status || !strings.Contains(string(body), want.body) {
+				t.Fatalf("%s: got id=%v status=%v body=%.120q", want.id, resp["request_id"], resp["status"], body)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("timed out waiting for %s", want.id)
+		}
+	}
+	if n := conns.Load(); n != 1 {
+		t.Fatalf("relay saw %d connections, want 1 (the tunnel must survive)", n)
 	}
 }
