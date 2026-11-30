@@ -133,14 +133,28 @@ func (s *relaySession) write(ctx context.Context, value any) error {
 
 // writeFrame sends an already encoded JSON frame, recording it for the
 // keepalive while it is on the wire.
+//
+// ctx is the request's or stream's, and it only decides whether the frame is
+// still wanted: a frame for one already cancelled (the app closed its stream,
+// the deadline passed) is dropped. It never reaches the socket, because
+// coder/websocket closes the whole connection when a write's context ends
+// during the write, and an already-done context ends it at once: one closed
+// stream would drop every request on the tunnel. A frame on the wire is
+// bounded by the keepalive's write grace instead.
 func (s *relaySession) writeFrame(ctx context.Context, frame []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if err := ctx.Err(); err != nil { // cancelled while waiting for the writer
+		return err
+	}
 	start := time.Now()
 	until := max(s.drainUntil.Load(), start.UnixNano()) + int64(s.pace.atRate(int64(len(frame))))
 	s.writingBytes.Store(int64(len(frame)))
 	s.writingSince.Store(start.UnixNano())
-	err := s.conn.Write(ctx, websocket.MessageText, frame)
+	err := s.conn.Write(context.WithoutCancel(ctx), websocket.MessageText, frame)
 	// After Write returns up to min(frame, maxBuffered) bytes may still be
 	// waiting, however long Write itself took: reserve that much from now,
 	// keep any longer allowance from earlier frames, and never exceed what
@@ -472,6 +486,11 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 	}
 	conn.SetReadLimit(readLimit)
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	// Stopping the client closes the socket at once. Writes never carry a
+	// cancellable context (writeFrame), so nothing else would end a write the
+	// peer has stopped reading, nor the reader queued behind it.
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.CloseNow() })
+	defer stopClose()
 	session := newRelaySession(conn)
 	defer session.cancelAll()
 	// Workers live exactly as long as this connection: work queued on it
