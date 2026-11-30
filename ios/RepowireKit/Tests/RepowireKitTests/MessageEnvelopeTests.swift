@@ -41,6 +41,36 @@ import Testing
         #expect(envelope.body == "- memory/a.md: one")
     }
 
+    /// The live shape from build 8: the daemon puts the orchestrator's recall in
+    /// front of the human's message, and the message was dropped.
+    @Test(arguments: ["dashboard", "telegram", "human"])
+    func `a human message after a recall keeps its text`(surface: String) {
+        let raw = """
+            Another Claude session sent a message:
+            @\(surface) → @orchestrator-claude-code: [repowire recall]
+            - memory/dashboard_notify_by_default.md: # Dashboard send defaults to notify
+            [/repowire recall]
+
+            Nice, test
+            ↳ ack("ask-6731225c")
+            """
+        let envelope = MessageEnvelope.parse(raw)
+        #expect(envelope.sender == .human(surface: surface))
+        #expect(envelope.kind == .message)
+        #expect(envelope.body == "Nice, test")
+        #expect(envelope.recall == "- memory/dashboard_notify_by_default.md: # Dashboard send defaults to notify")
+    }
+
+    @Test func `a peer message after a recall keeps its text`() {
+        let raw =
+            "<peer-message from=\"@ios\" type=\"ask\" correlation-id=\"ask-2\">\n[repowire recall]\n- memory/a.md: one\n[/repowire recall]\n\nShip it?\n</peer-message>"
+        let envelope = MessageEnvelope.parse(raw)
+        #expect(envelope.sender == .peer("ios"))
+        #expect(envelope.kind == .ask)
+        #expect(envelope.body == "Ship it?")
+        #expect(envelope.recall == "- memory/a.md: one")
+    }
+
     @Test func `text without an envelope was typed in the terminal`() {
         let envelope = MessageEnvelope.parse("Move the session store to SQLite.")
         #expect(envelope.sender == .terminal)

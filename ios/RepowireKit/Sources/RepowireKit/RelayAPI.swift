@@ -126,6 +126,18 @@ public struct RelayAPI: MeshService {
         return object?["correlation_id"] as? String
     }
 
+    /// The stages the daemon recorded for an ask (`GET /traces/{cid}`), oldest
+    /// first: the authoritative answer to "is it still open", unlike the event
+    /// window, which forgets.
+    public func trace(correlationId: String) async throws -> [String] {
+        struct Trace: Decodable {
+            struct Stage: Decodable { var stage: String? }
+            var stages: [Stage]?
+        }
+        let data = try await data(for: request("traces/\(correlationId)"))
+        return (try Self.decoder.decode(Trace.self, from: data).stages ?? []).compactMap(\.stage)
+    }
+
     /// Multipart `file` field, as the dashboard sends it.
     public func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef {
         guard data.count <= AttachmentRef.maxBytes else { throw MeshError.attachmentTooLarge(bytes: data.count) }

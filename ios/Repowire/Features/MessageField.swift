@@ -1,0 +1,139 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+
+/// The composer's text input. A SwiftUI TextField cannot take a pasted image on
+/// iOS: its Paste menu only offers text. This wraps UITextView, which Messages
+/// builds on, so long-press Paste with a photo on the clipboard attaches it, and
+/// dropping an image or a file onto the field does the same.
+struct MessageField: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+    let placeholder: String
+    /// A pasted or dropped image or file, as the composer's attachment.
+    let attach: (Data, String, UTType) -> Void
+
+    /// Grows to this many lines, then scrolls.
+    private static let maxLines: CGFloat = 6
+
+    func makeUIView(context: Context) -> PastingTextView {
+        let view = PastingTextView()
+        view.delegate = context.coordinator
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        view.backgroundColor = .clear
+        view.textContainerInset = UIEdgeInsets(top: Theme.Space.s, left: 0, bottom: Theme.Space.s, right: 0)
+        view.textContainer.lineFragmentPadding = 0
+        view.isScrollEnabled = false
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.accessibilityIdentifier = "composer.text"
+        view.attach = attach
+        view.placeholderLabel.text = placeholder
+        return view
+    }
+
+    func updateUIView(_ view: PastingTextView, context: Context) {
+        if view.text != text { view.text = text }
+        view.placeholderLabel.text = placeholder
+        view.placeholderLabel.isHidden = !text.isEmpty
+        view.accessibilityLabel = placeholder
+        view.attach = attach
+        if !focused, view.isFirstResponder { view.resignFirstResponder() }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView view: PastingTextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? view.bounds.width
+        guard width > 0 else { return nil }
+        let fitting = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let lineHeight = view.font?.lineHeight ?? UIFont.preferredFont(forTextStyle: .body).lineHeight
+        let cap = lineHeight * Self.maxLines + view.textContainerInset.top + view.textContainerInset.bottom
+        let scrolls = fitting > cap
+        if view.isScrollEnabled != scrolls { DispatchQueue.main.async { view.isScrollEnabled = scrolls } }
+        return CGSize(width: width, height: min(fitting, cap))
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: MessageField
+        init(_ parent: MessageField) { self.parent = parent }
+
+        func textViewDidChange(_ textView: UITextView) {
+            parent.text = textView.text
+            (textView as? PastingTextView)?.placeholderLabel.isHidden = !textView.text.isEmpty
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) { parent.focused = true }
+        func textViewDidEndEditing(_ textView: UITextView) { parent.focused = false }
+    }
+}
+
+/// UITextView that pastes and accepts drops of images and files as attachments.
+final class PastingTextView: UITextView, UITextDropDelegate {
+    var attach: ((Data, String, UTType) -> Void)?
+    let placeholderLabel = UILabel()
+
+    override init(frame: CGRect, textContainer: NSTextContainer?) {
+        super.init(frame: frame, textContainer: textContainer)
+        placeholderLabel.font = .preferredFont(forTextStyle: .body)
+        placeholderLabel.adjustsFontForContentSizeCategory = true
+        placeholderLabel.textColor = .placeholderText
+        placeholderLabel.isAccessibilityElement = false
+        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(placeholderLabel)
+        NSLayoutConstraint.activate([
+            placeholderLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+            placeholderLabel.topAnchor.constraint(equalTo: topAnchor, constant: Theme.Space.s),
+            placeholderLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
+        ])
+        textDropDelegate = self
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)), UIPasteboard.general.hasImages { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        let board = UIPasteboard.general
+        // Text wins when the clipboard holds both, as Messages does with a copied link and preview.
+        guard !board.hasStrings, let image = board.image, let jpeg = image.jpegData(compressionQuality: 0.9) else {
+            super.paste(sender)
+            return
+        }
+        attach?(jpeg, "pasted.jpg", .jpeg)
+    }
+
+    // MARK: Drops
+
+    func textDroppableView(_ view: UIView & UITextDroppable, proposalForDrop drop: UITextDropRequest) -> UITextDropProposal {
+        let proposal = UITextDropProposal(operation: .copy)
+        // Files and images become an attachment, performed here; text drops as text.
+        if drop.dropSession.items.map(\.itemProvider).contains(where: Self.isAttachment) { proposal.dropPerformer = .delegate }
+        return proposal
+    }
+
+    func textDroppableView(_ view: UIView & UITextDroppable, willPerformDrop drop: UITextDropRequest) {
+        for provider in drop.dropSession.items.map(\.itemProvider) where Self.isAttachment(provider) {
+            load(provider)
+        }
+    }
+
+    private static func isAttachment(_ provider: NSItemProvider) -> Bool {
+        !provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier)
+            && (provider.hasItemConformingToTypeIdentifier(UTType.image.identifier)
+                || provider.hasItemConformingToTypeIdentifier(UTType.data.identifier))
+    }
+
+    private func load(_ provider: NSItemProvider) {
+        let type = provider.registeredContentTypes.first { $0.conforms(to: .image) } ?? provider.registeredContentTypes.first ?? .data
+        let name = provider.suggestedName.map { $0 + (type.preferredFilenameExtension.map { ".\($0)" } ?? "") } ?? "dropped"
+        _ = provider.loadDataRepresentation(for: type) { [weak self] data, _ in
+            guard let data else { return }
+            DispatchQueue.main.async { self?.attach?(data, name, type) }
+        }
+    }
+}

@@ -14,6 +14,8 @@ public protocol MeshService: Sendable {
     func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage
     /// Sends as the human; `attachments` come from `upload`.
     func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> String?
+    /// The stages the daemon recorded for an ask, oldest first.
+    func trace(correlationId: String) async throws -> [String]
     /// Stores a file on the daemon for a later send. Files over 10 MB are refused here.
     func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef
     func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws

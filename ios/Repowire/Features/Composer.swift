@@ -48,7 +48,7 @@ struct PendingAttachment: Equatable {
 struct Composer: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
-    var focused: FocusState<Bool>.Binding
+    @Binding var focused: Bool
     let didSend: () -> Void
     @State private var text = ""
     @State private var mode: SendMode = .ask
@@ -96,11 +96,9 @@ struct Composer: View {
                 VStack(alignment: .leading, spacing: Theme.Space.s) {
                     if let attachment { AttachmentChip(attachment: attachment) { self.attachment = nil } }
                     HStack(alignment: .bottom, spacing: Theme.Space.xs) {
-                        TextField(placeholder, text: $text, axis: .vertical)
-                            .lineLimit(1...6)
-                            .focused(focused)
-                            .padding(.vertical, Theme.Space.s)
-                            .accessibilityIdentifier("composer.text")
+                        MessageField(text: $text, focused: $focused, placeholder: placeholder) { data, name, type in
+                            Task { await attachDropped(data, name: name, type: type) }
+                        }
                         // As in Messages, send appears once there is something to send.
                         if hasContent || sending {
                             sendButton.transition(.scale.combined(with: .opacity))
@@ -180,6 +178,16 @@ struct Composer: View {
             return
         }
         attach(picked)
+    }
+
+    /// A pasted or dropped item: photos are resized like the library's, other
+    /// files go as they are, within the daemon's limit.
+    private func attachDropped(_ data: Data, name: String, type: UTType) async {
+        if type.conforms(to: .image), let photo = await PendingAttachment.photo(data) {
+            attach(photo)
+        } else {
+            attach(PendingAttachment(data: data, filename: name, contentType: type.preferredMIMEType ?? "application/octet-stream"))
+        }
     }
 
     private func attach(_ picked: PendingAttachment) {

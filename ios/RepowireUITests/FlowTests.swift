@@ -42,7 +42,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
 
-        let field = app.textFields["composer.text"].waitToAppear()
+        let field = app.textViews["composer.text"].waitToAppear()
         field.tap()
         field.typeText("Status of the relay fix?")
         app.buttons["composer.send"].tap()
@@ -74,7 +74,7 @@ final class FlowTests: XCTestCase {
         let row = app.element("inbox.item.inb-1")
         XCTAssertTrue(row.label.contains("Unread"), "The infra notice lists under Messages, unread")
         row.tap()
-        app.textFields["composer.text"].waitToAppear()
+        app.textViews["composer.text"].waitToAppear()
         app.navigationBars.element.buttons.firstMatch.tap()
         XCTAssertFalse(app.element("inbox.item.inb-1").waitToAppear().label.contains("Unread"), "Opening it marks it read")
     }
@@ -105,7 +105,7 @@ final class FlowTests: XCTestCase {
         app.tab("Agents")
         app.buttons["peer.web"].waitToAppear().tap()
 
-        let field = app.textFields["composer.text"].waitToAppear()
+        let field = app.textViews["composer.text"].waitToAppear()
         XCTAssertFalse(app.buttons["composer.send"].exists, "Send appears once there is text, as in Messages")
         field.tap()
         field.typeText("Ship the empty states")
@@ -120,7 +120,7 @@ final class FlowTests: XCTestCase {
         app.tab("Agents")
         app.swipeUp()
         app.buttons["peer.reviewer"].waitToAppear().tap()
-        let field = app.textFields["composer.text"].waitToAppear()
+        let field = app.textViews["composer.text"].waitToAppear()
         field.tap()
         field.typeText("Are you there?")
         XCTAssertFalse(app.buttons["composer.send"].waitToAppear().isEnabled, "An offline agent cannot be messaged")

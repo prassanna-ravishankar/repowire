@@ -27,7 +27,7 @@ struct ConversationView<Top: View>: View {
     /// New entries that arrived while scrolled up, shown on the jump button.
     @State private var unseen = 0
     @State private var olderFailed = false
-    @FocusState private var composing: Bool
+    @State private var composing = false
 
     private var peer: Peer? { model.peer(id: peerId) }
 
@@ -331,11 +331,17 @@ private struct EntryView: View {
                 case (.recall, _):
                     RecallRow(recalled: envelope.body)
                 case (_, .peer(let name)):
-                    PeerMessageRow(name: name, envelope: envelope)
-                        .contextMenu { menu(envelope.body, date: turn.date, original: turn.text) }
+                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                        if let recall = envelope.recall { RecallRow(recalled: recall) }
+                        PeerMessageRow(name: name, envelope: envelope)
+                            .contextMenu { menu(envelope.body, date: turn.date, original: turn.text) }
+                    }
                 default:
-                    Bubble(text: envelope.body, style: .mine, sender: "You", caption: caption(envelope.sender), date: turn.date)
-                        .contextMenu { menu(envelope.body, date: turn.date, original: turn.text) }
+                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                        if let recall = envelope.recall { RecallRow(recalled: recall) }
+                        Bubble(text: envelope.body, style: .mine, sender: "You", caption: caption(envelope.sender), date: turn.date)
+                            .contextMenu { menu(envelope.body, date: turn.date, original: turn.text) }
+                    }
                 }
             } else {
                 Bubble(text: turn.text, style: .agent, sender: peer.label, date: turn.date, tools: turn.toolCalls ?? [])

@@ -9,6 +9,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 DEVICE="${IOS_SIM_DEVICE:-iPhone 18 Pro}"
+OS_SPEC="${IOS_SIM_OS:+,OS=$IOS_SIM_OS}"
 OUT=build/design-review
 RESULT=build/TestResults.xcresult
 
@@ -32,7 +33,7 @@ fi
 step "UI tests, accessibility audit, and screenshot tour on $DEVICE"
 rm -rf "$RESULT" "$OUT"
 xcodebuild test -project Repowire.xcodeproj -scheme Repowire \
-  -destination "platform=iOS Simulator,name=$DEVICE" \
+  -destination "platform=iOS Simulator,name=$DEVICE$OS_SPEC" \
   -derivedDataPath build/DerivedData -resultBundlePath "$RESULT" \
   SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
   2>&1 | grep -E "Test Case .*(passed|failed)|error:|\*\* TEST" || true

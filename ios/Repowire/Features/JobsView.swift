@@ -69,6 +69,8 @@ struct JobsView: View {
             }
             .refreshable { await model.reloadJobs() }
             .navigationTitle("Jobs")
+            .onAppear { model.jobsVisible = true }
+            .onDisappear { model.jobsVisible = false }
             .navigationDestination(for: Job.self) { JobDetail(job: $0) }
         }
     }

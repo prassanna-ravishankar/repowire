@@ -69,6 +69,11 @@ final class AppModel {
     /// Bumps when a peer's conversation may have changed; threads reload on it.
     private(set) var activity: [String: Int] = [:]
     var route: Route?
+    /// Jobs load only while their tab is on screen: on a daemon that does not
+    /// page, the list is megabytes, and the relay is the phone's only link.
+    var jobsVisible = false {
+        didSet { if jobsVisible && !oldValue { Task { await reloadJobs() } } }
+    }
     var lastError: String?
     var chosenOrchestratorId: String? {
         didSet { UserDefaults.standard.set(chosenOrchestratorId, forKey: Keys.orchestrator) }
@@ -175,10 +180,30 @@ final class AppModel {
     }
 
     /// Asks this phone sent the peer that have no reply yet.
+    /// The latest ask this phone sent the peer that has no reply yet, if any.
+    /// One row, under the newest unanswered ask, as Messages shows one status.
     func waiting(on peer: Peer) -> [SentAsk] {
         let answered = Set(inboxItems.filter { $0.kind == "answer" }.compactMap(\.correlationId))
             .union(events.filter { $0.type == "ack" }.compactMap(\.correlationId))
-        return sentAsks.filter { $0.peerId == peer.peerId && !answered.contains($0.correlationId) }
+        return Array(sentAsks.filter { $0.peerId == peer.peerId && !answered.contains($0.correlationId) }.suffix(1))
+    }
+
+    /// Stages after which an ask needs nothing more from its asker.
+    private static let finished: Set<String> = ["acked", "closed", "answered", "declined", "cancelled", "expired"]
+
+    /// Asks the daemon has closed leave `sentAsks`. The event window forgets
+    /// old acks, so it cannot be the judge; the daemon's trace is.
+    func reconcileSentAsks() async {
+        guard let service, !sentAsks.isEmpty else { return }
+        var closed: Set<String> = []
+        for ask in sentAsks {
+            if let stages = try? await service.trace(correlationId: ask.correlationId), !Self.finished.isDisjoint(with: stages) {
+                closed.insert(ask.correlationId)
+            }
+        }
+        guard !closed.isEmpty else { return }
+        sentAsks.removeAll { closed.contains($0.correlationId) }
+        UserDefaults.standard.set(try? JSONEncoder().encode(sentAsks), forKey: Keys.sentAsks)
     }
 
     private static func rosterOrder(_ lhs: Peer, _ rhs: Peer) -> Bool {
@@ -261,7 +286,7 @@ final class AppModel {
         guard let service else { return }
         async let peers = service.peers()
         async let events = service.events(since: nil)
-        async let jobs: Void = loadJobs()
+        async let jobs: Void = loadJobsIfVisible()
         async let inbox = service.inbox()
         var failure: Error?
         do { self.peers = try await peers } catch { failure = error }
@@ -277,6 +302,7 @@ final class AppModel {
             lastUpdated = .now
         }
         bumpAll()
+        await reconcileSentAsks()
     }
 
     private func merge(_ incoming: [MeshEvent]) {
@@ -290,7 +316,8 @@ final class AppModel {
             for id in [event.peerId, event.fromPeerId, event.toPeerId].compactMap(\.self) { activity[id, default: 0] += 1 }
         }
         if fresh.contains(where: \.isLifecycle) { Task { await reloadPeers() } }
-        if fresh.contains(where: { $0.type == "job_state_changed" }) { Task { await reloadJobs() } }
+        if jobsVisible, fresh.contains(where: { $0.type == "job_state_changed" }) { Task { await reloadJobs() } }
+        if fresh.contains(where: { $0.type == "ack" }) { Task { await reconcileSentAsks() } }
         // Inbox events carry no text; the items are read from /inbox.
         if fresh.contains(where: { $0.type.hasPrefix("inbox_") || $0.type == "ack" }) { Task { await reloadInbox() } }
     }
@@ -314,6 +341,10 @@ final class AppModel {
 
     func reloadJobs() async {
         try? await loadJobs()
+    }
+
+    private func loadJobsIfVisible() async throws {
+        if jobsVisible { try await loadJobs() }
     }
 
     /// First pages of each group. An older daemon answers the first request with
@@ -426,7 +457,17 @@ final class AppModel {
         var text = text
         var refs: [AttachmentRef] = []
         if let attachment {
-            let ref = try await service.upload(attachment.data, filename: attachment.filename, contentType: attachment.contentType)
+            let ref: AttachmentRef
+            do {
+                ref = try await service.upload(attachment.data, filename: attachment.filename, contentType: attachment.contentType)
+            } catch MeshError.attachmentTooLarge(let bytes) {
+                throw MeshError.attachmentTooLarge(bytes: bytes)
+            } catch {
+                // A relay reconnect can drop the reply to an upload that landed;
+                // one retry stores a second copy rather than losing the message.
+                try await Task.sleep(for: .seconds(1))
+                ref = try await service.upload(attachment.data, filename: attachment.filename, contentType: attachment.contentType)
+            }
             refs = [ref]
             // The daemon's convention, as the dashboard sends it: the agent reads the path.
             if let path = ref.path { text = text.isEmpty ? "[Attachment: \(path)]" : "\(text)\n[Attachment: \(path)]" }

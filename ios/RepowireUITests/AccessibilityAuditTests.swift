@@ -37,7 +37,7 @@ final class AccessibilityAuditTests: XCTestCase {
         try audit(app, "peers")
 
         app.buttons["peer.backend"].tap()
-        app.textFields["composer.text"].waitToAppear()
+        app.textViews["composer.text"].waitToAppear()
         try audit(app, "peer detail")
 
         app.tab("Jobs")

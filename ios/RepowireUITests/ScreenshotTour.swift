@@ -21,24 +21,32 @@ final class ScreenshotTour: XCTestCase {
 
             let app = XCUIApplication.fixtures(appearance: variant.appearance, textSize: variant.textSize)
             app.launch()
-            app.element("question.ask-backend-1").waitToAppear()
-            capture(app, variant.name, "2-inbox")
+            app.buttons["conversation.info"].waitToAppear()
+            capture(app, variant.name, "2-home")
 
-            app.tab("Peers")
+            app.tab("Inbox")
+            app.element("question.ask-backend-1").waitToAppear()
+            capture(app, variant.name, "3-inbox")
+
+            app.tab("Agents")
             app.buttons["peer.backend"].waitToAppear()
-            capture(app, variant.name, "3-peers")
+            capture(app, variant.name, "4-agents")
 
             app.buttons["peer.backend"].tap()
-            app.textFields["composer.text"].waitToAppear()
-            capture(app, variant.name, "4-peer-detail")
+            app.textViews["composer.text"].waitToAppear()
+            capture(app, variant.name, "5-conversation")
+            app.textViews["composer.text"].tap()
+            capture(app, variant.name, "6-conversation-keyboard")
+            app.navigationBars.buttons.firstMatch.tap()
 
             app.tab("Jobs")
             app.staticTexts["Nightly dependency audit"].waitToAppear()
-            capture(app, variant.name, "5-jobs")
+            capture(app, variant.name, "7-jobs")
 
-            app.tab("Settings")
+            app.tab("Home")
+            app.buttons["home.settings"].waitToAppear().tap()
             app.buttons["settings.disconnect"].waitToAppear()
-            capture(app, variant.name, "6-settings")
+            capture(app, variant.name, "8-settings")
             app.terminate()
         }
     }

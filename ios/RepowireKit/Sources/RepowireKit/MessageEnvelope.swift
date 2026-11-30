@@ -25,6 +25,10 @@ public struct MessageEnvelope: Hashable, Sendable {
     public var kind: Kind
     public var body: String
     public var correlationId: String?
+    /// Memory the daemon recalled and put in front of the message, if any. The
+    /// orchestrator receives it inside the human's own message, so it must not
+    /// swallow the message (build 8 showed the recall and dropped the text).
+    public var recall: String?
 
     public var isFromHuman: Bool {
         switch sender {
@@ -36,11 +40,22 @@ public struct MessageEnvelope: Hashable, Sendable {
     /// Surfaces whose messages are the human's own (`isHumanSender` in the daemon).
     static let humanSurfaces: Set<String> = ["dashboard", "telegram", "slack", "human"]
 
-    public init(sender: Sender, kind: Kind, body: String, correlationId: String? = nil) {
+    public init(sender: Sender, kind: Kind, body: String, correlationId: String? = nil, recall: String? = nil) {
         self.sender = sender
         self.kind = kind
         self.body = body
         self.correlationId = correlationId
+        self.recall = recall
+    }
+
+    /// A message whose body may open with a recall block: the recall is kept
+    /// aside, and only a body with nothing after the block is a pure recall.
+    static func make(sender: Sender, kind: Kind, body: String, correlationId: String? = nil) -> MessageEnvelope {
+        guard let (recalled, rest) = splitRecall(body) else {
+            return MessageEnvelope(sender: sender, kind: kind, body: body, correlationId: correlationId)
+        }
+        if rest.isEmpty { return MessageEnvelope(sender: sender, kind: .recall, body: recalled, correlationId: correlationId) }
+        return MessageEnvelope(sender: sender, kind: kind, body: rest, correlationId: correlationId, recall: recalled)
     }
 
     /// Parses one user-role turn. Never fails: text it does not recognise is a
@@ -53,8 +68,7 @@ public struct MessageEnvelope: Hashable, Sendable {
         }
         if let peer = parsePeerMessage(text) { return peer }
         if let human = parseHumanLine(text) { return human }
-        if isRecall(text) { return MessageEnvelope(sender: .human(surface: "human"), kind: .recall, body: recallBody(text)) }
-        return MessageEnvelope(sender: .terminal, kind: .message, body: text)
+        return make(sender: .terminal, kind: .message, body: text)
     }
 
     // MARK: Peer messages
@@ -70,8 +84,7 @@ public struct MessageEnvelope: Hashable, Sendable {
         let kind = Kind(rawValue: attrs["type"] ?? "") ?? .message
         let body = unescape(String(match.body)).trimmingCharacters(in: .whitespacesAndNewlines)
         let sender: Sender = humanSurfaces.contains(from.lowercased()) ? .human(surface: from.lowercased()) : .peer(String(from))
-        if isRecall(body) { return MessageEnvelope(sender: sender, kind: .recall, body: recallBody(body)) }
-        return MessageEnvelope(sender: sender, kind: kind, body: body, correlationId: attrs["correlation-id"])
+        return make(sender: sender, kind: kind, body: body, correlationId: attrs["correlation-id"])
     }
 
     private static var attribute: Regex<(Substring, key: Substring, value: Substring)> { /(?<key>[a-z-]+)="(?<value>[^"]*)"/ }
@@ -93,8 +106,7 @@ public struct MessageEnvelope: Hashable, Sendable {
         guard let match = text.firstMatch(of: humanLine) else { return nil }
         let from = String(match.from).lowercased()
         let body = stripTrailer(String(match.body))
-        if isRecall(body) { return MessageEnvelope(sender: .human(surface: from), kind: .recall, body: recallBody(body)) }
-        return MessageEnvelope(sender: .human(surface: from), kind: .message, body: body)
+        return make(sender: .human(surface: from), kind: .message, body: body)
     }
 
     /// Claude Code follows an inbox message with reply hints (`↳ ack(...)`) and a
@@ -109,12 +121,20 @@ public struct MessageEnvelope: Hashable, Sendable {
 
     // MARK: Recall
 
-    private static func isRecall(_ text: String) -> Bool { text.hasPrefix("[repowire recall]") }
-
-    private static func recallBody(_ text: String) -> String {
-        text.replacingOccurrences(of: "[repowire recall]", with: "")
-            .components(separatedBy: "[/repowire recall]").first?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    /// `[repowire recall] … [/repowire recall]` at the start of a body, and
+    /// whatever follows it. Nil when the body does not open with a recall.
+    private static func splitRecall(_ text: String) -> (recall: String, rest: String)? {
+        let open = "[repowire recall]"
+        let close = "[/repowire recall]"
+        guard text.hasPrefix(open) else { return nil }
+        let inside = text.dropFirst(open.count)
+        guard let end = inside.range(of: close) else {
+            return (String(inside).trimmingCharacters(in: .whitespacesAndNewlines), "")
+        }
+        return (
+            String(inside[..<end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines),
+            String(inside[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        )
     }
 
     private static func unescape(_ text: String) -> String {
