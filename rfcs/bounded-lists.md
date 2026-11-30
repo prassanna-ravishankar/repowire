@@ -1,0 +1,167 @@
+# Bounded lists: opt-in pages for list views
+
+Status: design (issue #662), revision 3 (with the clarifications from its re-review). No code yet. Revision 2 set one
+convention for every list route. Its review found that a universal fallback
+and bounded defaults would break old clients and the hooks, so revision 3
+makes paging opt-in, specifies only the first two slices, and leaves the
+other routes to their own designs.
+
+## Problem
+
+`GET /jobs` returned 24 MB on the author's daemon (2026-11-30, 1,625 items).
+That exceeded the relay's 16 MiB frame limit and dropped the tunnel, which
+took the phone app's replies with it. #661 now fails such a response alone
+with 502, and the app asks for `view=summary` (1.95 MB) instead. The summary
+still grows with every job until retention removes rows (180 days).
+
+Measured on the live daemon, 2026-11-30:
+
+| Route | Bytes | Bound today |
+|---|---|---|
+| `/jobs` (full) | 24,360,215 | none |
+| `/jobs?view=summary` | 1,953,521 | none |
+| `/events` | 353,831 | 500-event ring, full chat text per event |
+| `/peers/{n}/timeline` | 184,781 | tail 100 (max 500), no cursor |
+| `/peers/{n}/transcript` | 94,685 | 50 (max 500), `before` / `next_before` |
+| `/inbox` | 43,742 | default 50, no max, no cursor |
+| `/wire/threads` | 39,284 | 50 (max 100), `cursor` |
+| `/peers` | 17,994 | none (the live registry) |
+| `/schedules` | 4,831 | none |
+
+## Convention (for the routes that adopt it)
+
+1. **Opt-in.** A request with neither `limit` nor `cursor` gets exactly
+   today's response. Old apps, the hooks, scripts and the CLI keep working
+   with complete lists. Only a client that asks for a page gets one.
+2. **`limit`**: clamped to `[1, 500]`. A non-numeric value falls back to the
+   route's page default, as `queryInt` does today. Page defaults: 100 for
+   `/jobs`, 50 for `/inbox` and `/messages`. A request with `cursor` and no
+   `limit` gets the default page.
+3. **`cursor`**: opaque base64url of the route's sort key plus a unique id
+   that breaks ties. That id is in both the `ORDER BY` and the `WHERE`. A
+   malformed cursor is a 400.
+4. **Newest first.** The next page holds rows strictly older than the cursor.
+   The store reads `limit+1` rows with SQL `LIMIT`.
+5. **`next_cursor`** is in every paged response, `null` on the last page.
+6. **A page is a live traversal, not a snapshot.** A row updated while a
+   client pages moves to the top, so the client sees it on its next
+   refresh. Clients merge by id, and reset the cursor when the filter
+   changes or on refresh.
+7. **Row count is not a byte bound.** One huge record can still exceed a
+   relay frame; #661 answers that request 502 and the tunnel stays up. List
+   views use `view=summary` where it exists.
+
+**Capability check.** A paging client's first request is the route's plain
+paged list, with `limit` and no new filters (for jobs:
+`?view=summary&limit=100`). An old daemon ignores `limit` and returns
+today's response, which has no `next_cursor` key. The client then stays in
+legacy mode for that daemon, and only for that route: it uses the response
+as today and filters locally. It sends the new filters only after it has
+seen `next_cursor`. What legacy mode means depends on the route: for
+`/jobs`, the old response is complete; for `/inbox`, it is capped with no
+way to continue, so the client shows "older items unavailable on this
+daemon". Swift and TypeScript clients must tell a missing key from a `null`
+(`container.contains` in Swift, `"next_cursor" in data` in TypeScript).
+
+## Slice 1: `/jobs` and `/work`
+
+**Paged request**: `limit`, `cursor`, `view` (unchanged), the existing
+filters, and a new `group`. `group` and `state` are exclusive (both is a 400).
+`state` on a paged request means what it means today: the same validation,
+including the 400 for an unknown or calendar-only state, and the same rule
+for which calendar entries it selects (`routes_work.go`'s calendar branch).
+
+**Sort key**: `(updated_at, work_id)`, both NOT NULL. The stored strings are
+compared as stored: every writer uses `nowISO`, which is fixed-microsecond
+UTC (`state/store.go`).
+
+**`group`**: the dashboard's tabs, defined once in the daemon so that the
+dashboard and the app agree. `group` applies only to paged requests.
+
+| `group` | Work states | Recurring (calendar) states |
+|---|---|---|
+| `all` (default) | all | all |
+| `attention` | `failed`, `unavailable` | none |
+| `active` | not terminal | not `cancelled` |
+| `recurring` | none | all |
+| `closed` | `completed`, `cancelled`, `expired` | `cancelled` |
+
+These are exactly today's `JobsView.tsx` predicates (`isAttentionItem`,
+`isActiveItem`, `matchesFilter`). A test checks that every group matches
+its predicate.
+
+**Recurring entries** are not paged (they are few). A paged response carries
+them only when there is no `cursor`. The client replaces them on refresh and
+keeps them on Load older.
+
+**Response**: `{"work": [...], "recurring": [...], "next_cursor": ...}`.
+Tab counts are counts of loaded rows, shown with a `+` while `next_cursor`
+is not `null`.
+
+**Store**: a new `state.ListWorkPage` shares `ListWork`'s filter clauses and
+adds the keyset and `LIMIT`. Internal callers (job runner, completion,
+swarm restore, delegate lookup) keep `ListWork`, unpaged. No schema change.
+
+**Clients**:
+
+- **Dashboard** (`JobsView`): the capability check, then one paged request
+  per tab with Load older. Legacy mode is today's code path, unchanged.
+- **iOS app** (#607, the iOS peer): today `RelayAPI.jobs()` keeps only `work`
+  and filters active jobs locally. Because paging is opt-in, the current
+  app keeps getting complete lists from a new daemon. The app adopts paging
+  in #607 with the same capability check. `JobsPage` gains an optional
+  `next_cursor` that tells missing from `null`.
+- **MCP** `job_list`: gains `limit`, `cursor`, `group`, `view`. With `limit` or
+  `cursor` set, it pages; with neither, the response is unchanged.
+- **CLI** `repowire jobs list`: gains `--limit`, `--cursor`, `--group`,
+  `--view`. Its JSON output is unchanged without them.
+
+**Default**: unbounded requests stay unbounded in this slice. Once the
+dashboard, the app and MCP page, a later change can bound the default after
+the supported clients have shipped. That is a separate decision with its
+own review.
+
+## Slice 2: `/inbox` and `/messages`, the UI list only
+
+Both are already newest first with SQL `LIMIT`. A paged request (rule 1)
+gets the clamp, a `cursor` over `(created_at, id)`, and `next_cursor`.
+Requests with `surface` or `through_ref` stay on today's path even with
+`limit`: they order by the numeric `surface_ref` for reply selection, which a
+`(created_at, id)` keyset cannot follow. They get no `next_cursor`, and a
+`cursor` there is a 400. `MissedBy` keeps its rowid order.
+Clients: dashboard `useInbox` and `PeerMessages`, iOS `RelayAPI.inbox`,
+CLI `--cursor`, MCP `list_messages`. On a legacy daemon, "older items
+unavailable on this daemon".
+
+## Not in this design
+
+Each needs its own specification. These routes are not structurally
+bounded; they are deferred.
+
+- **Asks** (`/asks/pending`, `/asks/history`): the hooks need complete
+  results. `git_trailers` filters by time, and the Stop reminder filters
+  handled asks after fetching. History is grouped by `trace_id` and ordered
+  by `MIN(ts)` ascending. Paging here needs a hook path that is complete
+  by construction.
+- **Wire thread detail**: stages run oldest to newest with an integer
+  after-seq (`wire_show`, with a byte budget). That is a deliberate
+  exception to newest-first. HTTP paging has to keep the full thread
+  envelope.
+- **Timeline and search**: search's per-result `cursor` is a navigation
+  locator, not a next-page token, so the two need distinct field names.
+- **`/deliveries/pending`**: a drain queue that keeps `max_results`
+  (default 50).
+- **`/events`**: 500 events, but each one carries full chat text, and the
+  iOS app fetches `/events` at startup. A single huge chat event can fail
+  the phone's bootstrap (a 502 since #661). It is reachable from the phone,
+  and so recorded here.
+- **`/peers`, `/panes/orphans`, relay `/api/v1/daemons`**: live state.
+- **`/schedules`, `/reviews`, `/shares`, `/ask-many/{id}`**: growth paths
+  are in #666. `/reviews` also enriches every row through `gh`.
+- **Request-direction frames**: #663.
+
+## Tests
+
+- **Store:** pages cover every row exactly once with ties on `updated_at`; `limit+1` decides `next_cursor`; filters compose with the cursor; each `group` matches its predicate. Old failed rows behind 100 newer completed rows appear under `attention`. A paused calendar entry appears under `active`, and recurring entries come only on the first page.
+- **HTTP:** a request without `limit` or `cursor` gets the same response as today (golden test, with frozen timestamps and ids, asserting no tie order that `ORDER BY updated_at` never guaranteed). It covers: no state, `state=cancelled` (both kinds), an unknown state and `state=active` (the same 400 as today), summary and full, and the owner, circle and session filters. A paged `group` plus `state` gives 400. Also: clamped and non-numeric `limit`, a malformed cursor gives 400, `next_cursor` is present (`null` at the end), `/work` works as an alias, and on `/inbox`, `surface` with `limit` returns no `next_cursor` while `surface` with `cursor` gives 400.
+- **Clients:** against a fake legacy response with no `next_cursor`, going straight to the Active and Attention tabs works. Load older appends and merges by id, and the cursor resets on a filter change. The CLI and MCP pass the parameters through.
