@@ -33,7 +33,8 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         let handler = Self.handlers[id]
         Self.lock.unlock()
         let (status, data) = handler?(captured) ?? (404, Data())
-        guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil) else {
+        guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)
+        else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
