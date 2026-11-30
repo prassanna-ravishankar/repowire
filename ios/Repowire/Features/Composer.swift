@@ -153,6 +153,13 @@ struct Composer: View {
         }
         .buttonStyle(.plain)
         .disabled(!canSend)
+        // Touch and hold to choose how it goes, as Messages offers send options.
+        .contextMenu {
+            Picker("Send as", selection: $mode) {
+                Label("Ask, expect a reply", systemImage: "arrow.up").tag(SendMode.ask)
+                Label("Notify, no reply needed", systemImage: "bell").tag(SendMode.notify)
+            }
+        }
         .accessibilityLabel(mode == .ask ? "Send ask" : "Send notification")
         .accessibilityIdentifier("composer.send")
     }
