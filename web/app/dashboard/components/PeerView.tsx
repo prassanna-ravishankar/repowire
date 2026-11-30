@@ -40,7 +40,7 @@ export interface Provenance {
   correlation_id?: string;
   delivered_as?: "push" | "nudge";
   body: string;
-  attachments?: { id?: string; filename?: string }[];
+  attachments?: AttachmentRef[];
 }
 
 /** How a user turn is shown: who it is from, what to show, and how. */
@@ -50,6 +50,7 @@ export interface UserTurnView {
   /** "human" and "terminal" sit on the user's side; "peer" and "unknown" are messages in. */
   tone: "human" | "terminal" | "peer" | "unknown" | "system";
   unverified: boolean;
+  attachments: AttachmentRef[];
 }
 
 /**
@@ -59,21 +60,24 @@ export interface UserTurnView {
  */
 export function userTurnView(turn: { text: string; provenance?: Provenance }): UserTurnView {
   const p = turn.provenance;
-  if (!p) return { label: "@user", body: turn.text, tone: "human", unverified: false };
-  const body = p.body || turn.text;
+  if (!p) return { label: "@user", body: turn.text, tone: "human", unverified: false, attachments: [] };
+  // The body is used as given, even when empty (an attachment-only message);
+  // only a malformed payload without one falls back to the raw text.
+  const body = p.body ?? turn.text;
+  const attachments = p.attachments ?? [];
   switch (p.sender.kind) {
     case "system":
-      return { label: (p.system_kind || "system").replace(/_/g, " "), body, tone: "system", unverified: false };
+      return { label: (p.system_kind || "system").replace(/_/g, " "), body, tone: "system", unverified: false, attachments };
     case "terminal":
-      return { label: "@terminal", body, tone: "terminal", unverified: false };
+      return { label: "@terminal", body, tone: "terminal", unverified: false, attachments };
     case "human": {
       const via = p.sender.surface ? ` via ${p.sender.surface}` : "";
-      return { label: `@${p.sender.name || "human"}${via}`, body, tone: "human", unverified: !p.verified };
+      return { label: `@${p.sender.name || "human"}${via}`, body, tone: "human", unverified: !p.verified, attachments };
     }
     case "peer":
-      return { label: `@${p.sender.name || "peer"}`, body, tone: "peer", unverified: !p.verified };
+      return { label: `@${p.sender.name || "peer"}`, body, tone: "peer", unverified: !p.verified, attachments };
     default:
-      return { label: "unknown sender", body, tone: "unknown", unverified: true };
+      return { label: "unknown sender", body, tone: "unknown", unverified: true, attachments };
   }
 }
 
@@ -611,7 +615,7 @@ export function PeerView({
                     {event.type === "chat_turn_delta_group" ? (
                       <StreamingTurnItem group={event} peer={peer} />
                     ) : event.type === "history_turn" ? (
-                      <HistoryTurn turn={event} peer={peer} />
+                      <HistoryTurn turn={event} peer={peer} apiBase={apiBase} />
                     ) : (
                       <ThreadItem
                         event={event as Event}
@@ -915,13 +919,13 @@ function HistoryPane({ peer, apiBase }: { peer: Peer; apiBase: string }) {
         </div>
       )}
       {[...turns].reverse().map((turn, idx) => (
-        <HistoryTurn key={`${turn.session_id}-${turn.timestamp}-${idx}`} turn={turn} peer={peer} />
+        <HistoryTurn key={`${turn.session_id}-${turn.timestamp}-${idx}`} turn={turn} peer={peer} apiBase={apiBase} />
       ))}
     </div>
   );
 }
 
-function HistoryTurn({ turn, peer }: { turn: TranscriptTurn; peer: Peer }) {
+function HistoryTurn({ turn, peer, apiBase }: { turn: TranscriptTurn; peer: Peer; apiBase: string }) {
   const isUser = turn.role === "user";
   const view = isUser ? userTurnView(turn) : null;
   const when = turn.timestamp ? formatTime(turn.timestamp) : "—";
@@ -952,7 +956,10 @@ function HistoryTurn({ turn, peer }: { turn: TranscriptTurn; peer: Peer }) {
         )}
       >
         {view ? (
-          <p className="whitespace-pre-wrap break-words">{view.body}</p>
+          <>
+            {view.body ? <p className="whitespace-pre-wrap break-words">{view.body}</p> : null}
+            <AttachmentChips attachments={view.attachments} apiBase={apiBase} />
+          </>
         ) : (
           <div className="prose prose-sm max-w-none break-words [&_pre]:overflow-x-auto">
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.text}</ReactMarkdown>

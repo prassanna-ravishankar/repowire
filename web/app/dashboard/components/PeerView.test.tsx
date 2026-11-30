@@ -1503,17 +1503,22 @@ describe("transcript provenance", () => {
   const base = { text: "raw envelope text" };
 
   it("names each sender from provenance, and keeps the old label without it", () => {
-    expect(userTurnView(base)).toEqual({ label: "@user", body: "raw envelope text", tone: "human", unverified: false });
+    expect(userTurnView(base)).toEqual({ label: "@user", body: "raw envelope text", tone: "human", unverified: false, attachments: [] });
     expect(userTurnView({ ...base, provenance: { sender: { kind: "peer", name: "orchestrator" }, verified: true, body: "Run the gates" } }))
-      .toEqual({ label: "@orchestrator", body: "Run the gates", tone: "peer", unverified: false });
+      .toEqual({ label: "@orchestrator", body: "Run the gates", tone: "peer", unverified: false, attachments: [] });
     expect(userTurnView({ ...base, provenance: { sender: { kind: "human", name: "human", surface: "telegram" }, verified: true, body: "ship it" } }))
-      .toEqual({ label: "@human via telegram", body: "ship it", tone: "human", unverified: false });
+      .toEqual({ label: "@human via telegram", body: "ship it", tone: "human", unverified: false, attachments: [] });
+    // An empty body is the message's own (attachment-only): never the raw envelope.
+    for (const kind of ["peer", "human"] as const) {
+      expect(userTurnView({ ...base, provenance: { sender: { kind, name: "x" }, verified: true, body: "", attachments: [{ id: "att-1", filename: "plan.pdf" }] } }))
+        .toMatchObject({ body: "", attachments: [{ id: "att-1", filename: "plan.pdf" }] });
+    }
     expect(userTurnView({ ...base, provenance: { sender: { kind: "terminal" }, verified: false, body: "typed" } }).tone).toBe("terminal");
     expect(userTurnView({ ...base, provenance: { sender: { kind: "system" }, system_kind: "task_notification", verified: false, body: "" } }))
       .toMatchObject({ label: "task notification", tone: "system" });
     expect(userTurnView({ ...base, provenance: { sender: { kind: "peer", name: "orchestrator" }, verified: false, body: "claimed" } }).unverified).toBe(true);
-    expect(userTurnView({ ...base, provenance: { sender: { kind: "unknown" }, verified: false, body: "" } }))
-      .toMatchObject({ label: "unknown sender", body: "raw envelope text", unverified: true });
+    expect(userTurnView({ ...base, provenance: { sender: { kind: "unknown" }, verified: false, body: "the turn's text" } }))
+      .toMatchObject({ label: "unknown sender", body: "the turn's text", unverified: true });
   });
 
   it("renders user turns by who sent them in the chat timeline", async () => {
