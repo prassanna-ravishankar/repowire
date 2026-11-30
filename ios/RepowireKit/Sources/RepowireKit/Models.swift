@@ -320,12 +320,35 @@ public enum JobGroup: String, Sendable, CaseIterable {
     }
 }
 
+/// A file the daemon stored from `POST /attachments`, sent along with a message.
 public struct AttachmentRef: Codable, Hashable, Sendable {
     public var id: String?
     public var path: String?
     public var filename: String?
     public var size: Int?
     public var contentType: String?
+
+    public init(id: String?, path: String?, filename: String?, size: Int?, contentType: String?) {
+        self.id = id
+        self.path = path
+        self.filename = filename
+        self.size = size
+        self.contentType = contentType
+    }
+
+    /// The daemon refuses a larger file (`maxAttachmentFileSize`, 10 MB).
+    public static let maxBytes = 10 * 1024 * 1024
+
+    /// The JSON the daemon's send routes take in `attachments`.
+    var payload: [String: Any] {
+        var out: [String: Any] = [:]
+        if let id { out["id"] = id }
+        if let path { out["path"] = path }
+        if let filename { out["filename"] = filename }
+        if let size { out["size"] = size }
+        if let contentType { out["content_type"] = contentType }
+        return out
+    }
 }
 
 /// How a message to a peer is sent: `ask` expects an ack, `notify` does not.

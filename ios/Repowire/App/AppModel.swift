@@ -419,10 +419,19 @@ final class AppModel {
         route = item.needsReply ? .inbox : peer(for: item).map { .conversation(peerId: $0.peerId) } ?? .inbox
     }
 
-    /// Sends as the human. An ask is remembered until its reply arrives.
-    func send(_ text: String, to peer: Peer, mode: SendMode) async throws {
+    /// Sends as the human, uploading an attachment first. An ask is remembered
+    /// until its reply arrives.
+    func send(_ text: String, to peer: Peer, mode: SendMode, attachment: PendingAttachment? = nil) async throws {
         guard let service else { return }
-        let cid = try await service.send(text, to: peer.peerId, mode: mode)
+        var text = text
+        var refs: [AttachmentRef] = []
+        if let attachment {
+            let ref = try await service.upload(attachment.data, filename: attachment.filename, contentType: attachment.contentType)
+            refs = [ref]
+            // The daemon's convention, as the dashboard sends it: the agent reads the path.
+            if let path = ref.path { text = text.isEmpty ? "[Attachment: \(path)]" : "\(text)\n[Attachment: \(path)]" }
+        }
+        let cid = try await service.send(text, to: peer.peerId, mode: mode, attachments: refs)
         if let cid, mode == .ask {
             sentAsks.append(SentAsk(correlationId: cid, peerId: peer.peerId, text: text, sentAt: .now))
             // Keep the last 50 and nothing older than a week.

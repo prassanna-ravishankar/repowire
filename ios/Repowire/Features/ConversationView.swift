@@ -6,18 +6,25 @@ struct ConversationLink: Hashable {
     let peerId: String
 }
 
-/// One conversation with a peer, used by Home (the orchestrator) and by Agents.
-/// Merges the peer's transcript with the replies and notes it sent the human,
-/// and shows asks from this phone that are still waiting.
-struct ConversationView: View {
+/// One conversation with a peer, built the way Messages is: the thread scrolls
+/// under a floating composer, the keyboard goes away with a swipe or a tap, and
+/// a button jumps back to the newest message. Home uses it for the orchestrator
+/// (with its tab bar); Agents and Inbox push it (without).
+struct ConversationView<Top: View>: View {
     @Environment(AppModel.self) private var model
     let peerId: String
+    var isHome = false
+    @ViewBuilder var top: Top
     @State private var turns: [TranscriptTurn] = []
     @State private var older: String?
     @State private var loading = true
     @State private var loadingOlder = false
     @State private var loadError: MeshError?
     @State private var original: String?
+    @State private var showInfo = false
+    @State private var position = ScrollPosition()
+    @State private var atBottom = true
+    @FocusState private var composing: Bool
 
     private var peer: Peer? { model.peer(id: peerId) }
 
@@ -33,74 +40,118 @@ struct ConversationView: View {
                 }
             }
         }
+        .toolbar(isHome ? .automatic : .hidden, for: .tabBar)
         .sheet(item: Binding(get: { original.map(OriginalText.init) }, set: { original = $0?.text })) { OriginalSheet(text: $0.text) }
     }
 
     private func content(_ peer: Peer) -> some View {
-        let entries = timeline(peer)
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
-                    if older != nil {
-                        Button(action: { Task { await loadOlder(peer) } }) {
-                            Label(loadingOlder ? "Loading" : "Earlier messages", systemImage: "arrow.up")
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
-                        }
-                        .disabled(loadingOlder)
-                    }
-                    if loading && turns.isEmpty {
-                        ProgressView().frame(maxWidth: .infinity).padding(Theme.Space.xl)
-                    } else if let loadError, turns.isEmpty {
-                        ErrorNote(error: loadError) { Task { await load(peer) } }
-                    } else if entries.isEmpty {
-                        Text("No messages yet. Write the first one below.")
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.Palette.muted)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, Theme.Space.xl)
-                    }
-                    ForEach(entries) { entry in
-                        EntryView(entry: entry, peer: peer) { original = $0 }
-                            .id(entry.id)
-                    }
-                    ForEach(model.waiting(on: peer)) { ask in
-                        WaitingRow(ask: ask, peer: peer).id(ask.id)
+        let rows = Row.build(from: timeline(peer))
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: Theme.Space.s) {
+                if older != nil {
+                    // Like Messages: earlier history loads as you reach the top.
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, Theme.Space.s)
+                        .onAppear { Task { await loadOlder(peer) } }
+                }
+                if loading && turns.isEmpty {
+                    PlaceholderThread()
+                } else if let loadError, turns.isEmpty {
+                    ErrorNote(error: loadError) { Task { await load(peer) } }
+                } else if rows.isEmpty {
+                    Text("No messages yet. Write the first one below.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, Theme.Space.xl)
+                }
+                ForEach(rows) { row in
+                    switch row {
+                    case .separator(_, let date): DateSeparator(date: date)
+                    case .entry(let entry): EntryView(entry: entry, peer: peer) { original = $0 }
                     }
                 }
-                .padding(.horizontal, Theme.Space.l)
-                .padding(.vertical, Theme.Space.m)
+                ForEach(model.waiting(on: peer)) { ask in WaitingRow(ask: ask, peer: peer) }
+                // The end of the thread: "at the newest message" means this is on screen.
+                Color.clear.frame(height: Theme.Stroke.hairline).id(Self.bottom)
             }
-            .defaultScrollAnchor(Self.anchor)
-            .background(Theme.Palette.page)
-            .safeAreaInset(edge: .top, spacing: 0) { StatusStrip(peer: peer) }
-            .safeAreaInset(edge: .bottom, spacing: 0) { Composer(peer: peer) }
-            .onChange(of: entries.last?.id) { _, id in
-                guard let id, Self.anchor == .bottom else { return }
-                withAnimation(Theme.Motion.standard) { proxy.scrollTo(id, anchor: .bottom) }
+            .padding(.horizontal, Theme.Space.l)
+            .padding(.vertical, Theme.Space.s)
+            .scrollTargetLayout()
+        }
+        .scrollPosition($position)
+        // Open at the newest message and stay pinned there as messages arrive,
+        // unless you have scrolled up to read.
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        .scrollDismissesKeyboard(.interactively)
+        .scrollEdgeEffectStyle(.soft, for: .all)
+        .onScrollTargetVisibilityChange(idType: String.self) { visible in
+            atBottom = visible.contains(Self.bottom)
+        }
+        .simultaneousGesture(TapGesture().onEnded { composing = false })
+        .background(Theme.Palette.page)
+        .overlay(alignment: .bottomTrailing) {
+            if !atBottom {
+                Button("Jump to latest", systemImage: "arrow.down") {
+                    withAnimation(Theme.Motion.standard) { position.scrollTo(id: Self.bottom, anchor: .bottom) }
+                }
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.semibold))
+                .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .padding(Theme.Space.l)
+                .transition(.scale.combined(with: .opacity))
+                .accessibilityIdentifier("conversation.jump")
             }
         }
+        .animation(Theme.Motion.quick, value: atBottom)
+        .topBar(top)
+        .safeAreaBar(edge: .bottom) {
+            Composer(peer: peer, focused: $composing) {
+                withAnimation(Theme.Motion.standard) { position.scrollTo(id: Self.bottom, anchor: .bottom) }
+            }
+        }
+        .navigationTitle(peer.label)
+        .navigationSubtitle(subtitle(peer))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) { TitleView(peer: peer) }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("About \(peer.label)", systemImage: "info.circle") { showInfo = true }
+                    .accessibilityIdentifier("conversation.info")
+            }
         }
+        .sheet(isPresented: $showInfo) { AgentInfo(peer: peer) }
         .task(id: model.activity[peer.peerId]) { await load(peer) }
-        .refreshable { await load(peer) }
+        .task {
+            guard Self.tourScrollsToTop else { return }
+            try? await Task.sleep(for: .seconds(1))
+            position.scrollTo(edge: .top)
+        }
     }
 
-    /// Opens at the newest message; design tours can ask for the top.
-    private static var anchor: UnitPoint {
+    private func subtitle(_ peer: Peer) -> String {
+        guard isHome else { return peer.activityLabel }
+        let working = model.workingPeers.count
+        return working == 0 ? peer.activityLabel : "\(peer.activityLabel) · \(working) \(working == 1 ? "agent" : "agents") working"
+    }
+
+    private static var bottom: String { "conversation.bottom" }
+
+    /// Design tours can scroll to the start, the way a reader would.
+    private static var tourScrollsToTop: Bool {
         #if DEBUG
-            UserDefaults.standard.string(forKey: "tourAnchor") == "top" ? .top : .bottom
+            UserDefaults.standard.string(forKey: "tourAnchor") == "top"
         #else
-            .bottom
+            false
         #endif
     }
 
     private func timeline(_ peer: Peer) -> [Entry] {
         let fromTranscript = turns.map { Entry.turn($0) }
         let fromInbox = model.messages(from: peer).map { Entry.message($0) }
-        return (fromTranscript + fromInbox).sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
+        return (fromTranscript + fromInbox).map { ($0.date ?? .distantPast, $0) }.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
     private func load(_ peer: Peer) async {
@@ -108,9 +159,8 @@ struct ConversationView: View {
             let page = try await model.transcript(for: peer)
             // Keep pages already loaded above the newest one.
             let newest = Set(page.turns.map(\.id))
-            turns =
-                turns.filter { !newest.contains($0.id) && ($0.date ?? .distantPast) < (page.turns.first?.date ?? .distantPast) }
-                + page.turns
+            let oldestNew = page.turns.first?.date ?? .distantPast
+            turns = turns.filter { !newest.contains($0.id) && ($0.date ?? .distantPast) < oldestNew } + page.turns
             if older == nil || turns.count <= page.turns.count { older = page.nextBefore }
             loadError = nil
         } catch {
@@ -120,7 +170,7 @@ struct ConversationView: View {
     }
 
     private func loadOlder(_ peer: Peer) async {
-        guard let cursor = older else { return }
+        guard let cursor = older, !loadingOlder else { return }
         loadingOlder = true
         defer { loadingOlder = false }
         if let page = try? await model.transcript(for: peer, before: cursor) {
@@ -130,6 +180,27 @@ struct ConversationView: View {
         }
     }
 }
+
+extension View {
+    /// A top bar only when there is something to put in it: an empty
+    /// `safeAreaBar` still claims an inset and throws scrolling off.
+    @ViewBuilder
+    fileprivate func topBar<Content: View>(_ content: Content) -> some View {
+        if Content.self == EmptyView.self {
+            self
+        } else {
+            safeAreaBar(edge: .top) { content }
+        }
+    }
+}
+
+extension ConversationView where Top == EmptyView {
+    init(peerId: String) {
+        self.init(peerId: peerId, isHome: false) { EmptyView() }
+    }
+}
+
+// MARK: Timeline
 
 /// A transcript turn, or a reply or note the peer sent the human.
 enum Entry: Identifiable {
@@ -151,86 +222,54 @@ enum Entry: Identifiable {
     }
 }
 
+/// Entries with a time separator wherever the conversation paused, as Messages
+/// shows time only between bursts rather than under every bubble.
+enum Row: Identifiable {
+    case separator(id: String, date: Date)
+    case entry(Entry)
+
+    var id: String {
+        switch self {
+        case .separator(let id, _): id
+        case .entry(let entry): entry.id
+        }
+    }
+
+    static let pause: TimeInterval = 10 * 60
+
+    static func build(from entries: [Entry]) -> [Row] {
+        var rows: [Row] = []
+        var previous: Date?
+        for entry in entries {
+            if let date = entry.date, previous.map({ date.timeIntervalSince($0) > pause }) ?? true {
+                rows.append(.separator(id: "s:\(entry.id)", date: date))
+            }
+            previous = entry.date ?? previous
+            rows.append(.entry(entry))
+        }
+        return rows
+    }
+}
+
+private struct DateSeparator: View {
+    let date: Date
+
+    var body: some View {
+        Text(
+            date,
+            format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.weekday().day().month().hour().minute()
+        )
+        .font(.caption2.weight(.medium))
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity)
+        .padding(.top, Theme.Space.s)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
 private struct OriginalText: Identifiable {
     let text: String
     var id: String { text }
-}
-
-// MARK: Header
-
-/// Name and live status in the navigation bar.
-private struct TitleView: View {
-    let peer: Peer
-
-    var body: some View {
-        VStack(spacing: Theme.Space.xxs) {
-            Text(peer.label)
-                .font(.headline)
-                .foregroundStyle(Theme.Palette.foreground)
-                .lineLimit(1)
-            HStack(spacing: Theme.Space.xs) {
-                PeerActivity(peer: peer)
-                Text(peer.activityLabel)
-                    .font(.caption)
-                    .foregroundStyle(Theme.Palette.muted)
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("peer.header")
-    }
-}
-
-/// What the peer says it is doing, pinned under the bar; tap for where it runs.
-private struct StatusStrip: View {
-    let peer: Peer
-    @State private var expanded = false
-
-    var body: some View {
-        if peer.description != nil || peer.path != nil {
-            Button {
-                withAnimation(Theme.Motion.quick) { expanded.toggle() }
-            } label: {
-                VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                    HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                        Text(peer.description ?? "No focus set")
-                            .font(.subheadline)
-                            .foregroundStyle(peer.description == nil ? Theme.Palette.subtle : Theme.Palette.foreground)
-                            .lineLimit(expanded ? nil : 1)
-                            .multilineTextAlignment(.leading)
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.down")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Theme.Palette.subtle)
-                            .rotationEffect(.degrees(expanded ? 180 : 0))
-                            .accessibilityHidden(true)
-                    }
-                    if expanded {
-                        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                            if let path = peer.path {
-                                Text([peer.machine, path].compactMap(\.self).joined(separator: ":"))
-                                    .font(Theme.Typeface.mono(.caption))
-                                    .textSelection(.enabled)
-                            }
-                            Text(
-                                [peer.backend, peer.model, peer.circle.map { "circle \($0)" }].compactMap(\.self).joined(separator: " · ")
-                            )
-                            .font(.caption)
-                        }
-                        .foregroundStyle(Theme.Palette.muted)
-                        .transition(.opacity)
-                    }
-                }
-                .padding(.horizontal, Theme.Space.l)
-                .padding(.vertical, Theme.Space.s)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .background(.bar)
-            .accessibilityLabel("Focus: \(peer.description ?? "none")")
-            .accessibilityHint(expanded ? "Hides where it runs" : "Shows where it runs")
-        }
-    }
 }
 
 // MARK: Entries
@@ -246,45 +285,41 @@ private struct EntryView: View {
             if let envelope = turn.envelope {
                 switch (envelope.kind, envelope.sender) {
                 case (.recall, _):
-                    RecallRow(body: envelope.body, date: turn.date)
+                    RecallRow(recalled: envelope.body)
                 case (_, .peer(let name)):
-                    PeerMessageRow(name: name, envelope: envelope, date: turn.date)
-                        .contextMenu {
-                            copy(envelope.body)
-                            original(turn.text)
-                        }
+                    PeerMessageRow(name: name, envelope: envelope)
+                        .contextMenu { menu(envelope.body, date: turn.date, original: turn.text) }
                 default:
-                    Bubble(text: envelope.body, date: turn.date, style: .mine, caption: caption(envelope.sender))
-                        .contextMenu {
-                            copy(envelope.body)
-                            original(turn.text)
-                        }
+                    Bubble(text: envelope.body, style: .mine, sender: "You", caption: caption(envelope.sender), date: turn.date)
+                        .contextMenu { menu(envelope.body, date: turn.date, original: turn.text) }
                 }
             } else {
-                Bubble(text: turn.text, date: turn.date, style: .agent, tools: turn.toolCalls ?? [])
-                    .contextMenu { copy(turn.text) }
+                Bubble(text: turn.text, style: .agent, sender: peer.label, date: turn.date, tools: turn.toolCalls ?? [])
+                    .contextMenu { menu(turn.text, date: turn.date, original: nil) }
             }
         case .message(let item):
-            Bubble(text: item.text, date: item.date, style: .toYou, caption: item.kind == "answer" ? "Reply to you" : "Note to you")
-                .contextMenu { copy(item.text) }
+            Bubble(
+                text: item.text, style: .toYou, sender: peer.label, caption: item.kind == "answer" ? "Reply to you" : "Note to you",
+                date: item.date
+            )
+            .contextMenu { menu(item.text, date: item.date, original: nil) }
         }
     }
 
     private func caption(_ sender: MessageEnvelope.Sender) -> String? {
         switch sender {
-        case .human(let surface) where surface == "telegram": "You, from Telegram"
-        case .human(let surface) where surface == "slack": "You, from Slack"
+        case .human(let surface) where surface == "telegram": "From Telegram"
+        case .human(let surface) where surface == "slack": "From Slack"
         case .terminal: "In the terminal"
         default: nil
         }
     }
 
-    private func copy(_ text: String) -> some View {
+    @ViewBuilder
+    private func menu(_ text: String, date: Date?, original: String?) -> some View {
         Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
-    }
-
-    private func original(_ text: String) -> some View {
-        Button("View original", systemImage: "text.alignleft") { showOriginal(text) }
+        if let original { Button("View original", systemImage: "text.alignleft") { showOriginal(original) } }
+        if let date { Text(date, format: .dateTime.weekday().day().month().hour().minute()) }
     }
 }
 
@@ -292,62 +327,72 @@ private struct Bubble: View {
     enum Style { case mine, agent, toYou }
 
     let text: String
-    let date: Date?
     let style: Style
+    let sender: String
     var caption: String?
+    let date: Date?
     var tools: [TranscriptTurn.ToolCall] = []
 
     private var mine: Bool { style == .mine }
 
     var body: some View {
+        let parts = Attachments.split(text)
         HStack {
             if mine { Spacer(minLength: Theme.Space.xxl) }
             VStack(alignment: mine ? .trailing : .leading, spacing: Theme.Space.xs) {
                 if style == .toYou, let caption {
-                    Label(caption, systemImage: "arrowshape.turn.up.left")
+                    Label(caption, systemImage: "arrowshape.turn.up.left.fill")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.Palette.accent)
                 }
                 VStack(alignment: .leading, spacing: Theme.Space.s) {
-                    Text(markdown: text)
-                        .font(.body)
-                        .foregroundStyle(mine ? Theme.Palette.onAccent : Theme.Palette.foreground)
-                        .textSelection(.enabled)
+                    if !parts.text.isEmpty {
+                        Text(markdown: parts.text)
+                            .font(.body)
+                            .foregroundStyle(mine ? Theme.Palette.onAccent : Theme.Palette.foreground)
+                    }
+                    ForEach(parts.files, id: \.self) { file in
+                        Label((file as NSString).lastPathComponent, systemImage: "paperclip")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(mine ? Theme.Palette.onAccent : Theme.Palette.foreground)
+                    }
                     if !tools.isEmpty { FlowTools(tools: tools) }
                 }
                 .padding(.horizontal, Theme.Space.m)
                 .padding(.vertical, Theme.Space.s + Theme.Space.xxs)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous).fill(fill))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous)
-                        .strokeBorder(style == .agent ? Theme.Palette.border : .clear, lineWidth: Theme.Stroke.hairline))
-                HStack(spacing: Theme.Space.xs) {
-                    if mine, let caption {
-                        Text(caption).font(.caption2).foregroundStyle(Theme.Palette.subtle)
-                    }
-                    Timestamp(date: date)
+                .background(fill, in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
+                if mine, let caption {
+                    Text(caption).font(.caption2).foregroundStyle(.secondary)
                 }
             }
             if !mine { Spacer(minLength: Theme.Space.xxl) }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityText)
+        .accessibilityLabel("\(caption.map { "\(sender), \($0)" } ?? sender): \(text)")
+        .accessibilityValue(date.map { $0.formatted(.relative(presentation: .named)) } ?? "")
     }
 
     private var fill: Color {
         switch style {
         case .mine: Theme.Palette.accentFill
-        case .agent: Theme.Palette.surface
+        case .agent: Theme.Palette.agentBubble
         case .toYou: Theme.Palette.accentSoft
         }
     }
+}
 
-    private var accessibilityText: String {
-        switch style {
-        case .mine: "You\(caption.map { ", \($0)" } ?? ""): \(text)"
-        case .agent: "Agent: \(text)"
-        case .toYou: "\(caption ?? "Message"): \(text)"
+/// `[Attachment: <path>]` lines, the daemon's convention for a file sent with a
+/// message, become paperclip rows instead of raw paths.
+enum Attachments {
+    static func split(_ text: String) -> (text: String, files: [String]) {
+        var files: [String] = []
+        let kept = text.components(separatedBy: "\n").filter { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("[Attachment: "), trimmed.hasSuffix("]") else { return true }
+            files.append(String(trimmed.dropFirst("[Attachment: ".count).dropLast()))
+            return false
         }
+        return (kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), files)
     }
 }
 
@@ -355,27 +400,19 @@ private struct Bubble: View {
 private struct PeerMessageRow: View {
     let name: String
     let envelope: MessageEnvelope
-    let date: Date?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            HStack(spacing: Theme.Space.xs) {
-                Image(systemName: envelope.kind == .ask ? "questionmark.bubble" : "arrow.down.left")
-                    .accessibilityHidden(true)
-                Text("\(name) \(verb)")
-                    .font(.caption.weight(.semibold))
-                Spacer(minLength: 0)
-                Timestamp(date: date)
-            }
-            .foregroundStyle(Theme.Palette.muted)
+            Label("\(name) \(verb)", systemImage: envelope.kind == .ask ? "questionmark.bubble" : "arrow.down.left")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
             Text(markdown: envelope.body)
                 .font(.subheadline)
                 .foregroundStyle(Theme.Palette.foreground)
-                .textSelection(.enabled)
         }
         .padding(Theme.Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(Theme.Palette.sunken))
+        .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 
@@ -391,13 +428,7 @@ private struct PeerMessageRow: View {
 /// Memory the daemon recalled for the agent: folded, one line, expandable.
 private struct RecallRow: View {
     let recalled: String
-    let date: Date?
     @State private var open = false
-
-    init(body: String, date: Date?) {
-        recalled = body
-        self.date = date
-    }
 
     private var notes: Int { recalled.split(separator: "\n").filter { $0.hasPrefix("- ") }.count }
 
@@ -405,18 +436,17 @@ private struct RecallRow: View {
         DisclosureGroup(isExpanded: $open) {
             Text(recalled)
                 .font(.footnote)
-                .foregroundStyle(Theme.Palette.muted)
-                .textSelection(.enabled)
+                .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, Theme.Space.xs)
         } label: {
             Label(notes > 0 ? "Recalled \(notes) \(notes == 1 ? "memory" : "memories")" : "Recalled memory", systemImage: "brain")
                 .font(.caption.weight(.medium))
-                .foregroundStyle(Theme.Palette.subtle)
+                .foregroundStyle(.secondary)
         }
-        .tint(Theme.Palette.subtle)
+        .tint(.secondary)
         .padding(.horizontal, Theme.Space.m)
-        .padding(.vertical, Theme.Space.xs)
+        .sensoryFeedback(.selection, trigger: open)
     }
 }
 
@@ -430,13 +460,26 @@ private struct WaitingRow: View {
             ThinkingOrb(tint: Theme.Palette.accent)
             Text("Waiting for \(peer.label) to reply")
                 .font(.footnote)
-                .foregroundStyle(Theme.Palette.muted)
-            Spacer(minLength: 0)
-            Timestamp(date: ask.sentAt)
+                .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, Theme.Space.xs)
+        .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("conversation.waiting")
+    }
+}
+
+/// Grey bubbles while the first page loads, instead of a bare spinner.
+private struct PlaceholderThread: View {
+    var body: some View {
+        VStack(spacing: Theme.Space.s) {
+            ForEach(0..<4, id: \.self) { index in
+                Bubble(
+                    text: String(repeating: "Loading the conversation ", count: index % 2 == 0 ? 3 : 1), style: index == 2 ? .mine : .agent,
+                    sender: "", date: nil)
+            }
+        }
+        .redacted(reason: .placeholder)
+        .accessibilityLabel("Loading the conversation")
     }
 }
 
@@ -455,11 +498,50 @@ struct FlowTools: View {
         ForEach(Array(tools.prefix(4).enumerated()), id: \.offset) { _, tool in
             Text(tool.name)
                 .font(Theme.Typeface.mono(.caption2, weight: .medium))
-                .foregroundStyle(Theme.Palette.muted)
+                .foregroundStyle(.secondary)
                 .padding(.horizontal, Theme.Space.s)
                 .padding(.vertical, Theme.Space.xxs)
-                .background(Capsule().fill(Theme.Palette.sunken))
+                .background(Theme.Palette.page.opacity(0.6), in: .capsule)
         }
+    }
+}
+
+// MARK: Sheets
+
+/// Who the agent is and where it runs: tapping a contact's name in Messages.
+private struct AgentInfo: View {
+    @Environment(\.dismiss) private var dismiss
+    let peer: Peer
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    LabeledContent("Status", value: peer.activityLabel)
+                    if let focus = peer.description {
+                        LabeledContent("Focus") { Text(focus).multilineTextAlignment(.trailing) }
+                    }
+                }
+                Section {
+                    if let machine = peer.machine { LabeledContent("Machine", value: machine) }
+                    if let path = peer.path {
+                        LabeledContent("Folder") { Text(path).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+                    }
+                    if let circle = peer.circle { LabeledContent("Circle", value: circle) }
+                }
+                Section {
+                    if let backend = peer.backend { LabeledContent("Runtime", value: backend) }
+                    if let model = peer.model { LabeledContent("Model", value: model) }
+                    LabeledContent("Peer ID") { Text(peer.peerId).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+                }
+            }
+            .navigationTitle(peer.label)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button(role: .close) { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -473,117 +555,17 @@ private struct OriginalSheet: View {
             ScrollView {
                 Text(text)
                     .font(Theme.Typeface.mono(.footnote))
-                    .foregroundStyle(Theme.Palette.foreground)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Theme.Space.l)
             }
-            .background(Theme.Palette.page)
             .navigationTitle("Original")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(role: .close) { dismiss() } }
             }
         }
         .presentationDetents([.medium, .large])
-    }
-}
-
-// MARK: Composer
-
-/// Ask expects a reply; notify does not. The mode stays visible, the draft
-/// survives leaving the screen and failed sends.
-struct Composer: View {
-    @Environment(AppModel.self) private var model
-    let peer: Peer
-    @State private var mode: SendMode = .ask
-    @State private var sending = false
-    @State private var error: String?
-    @State private var text = ""
-    @FocusState private var focused: Bool
-
-    private var draftKey: String { "draft.\(peer.peerId)" }
-    private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending && peer.status != .offline }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s) {
-            if let error {
-                Label(error, systemImage: "exclamationmark.circle")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.Palette.danger)
-                    .accessibilityIdentifier("composer.error")
-            }
-            HStack(alignment: .bottom, spacing: Theme.Space.s) {
-                Menu {
-                    Picker("Send as", selection: $mode) {
-                        Label("Ask, expect a reply", systemImage: "questionmark.bubble").tag(SendMode.ask)
-                        Label("Notify, no reply needed", systemImage: "bell").tag(SendMode.notify)
-                    }
-                } label: {
-                    Image(systemName: mode == .ask ? "questionmark.bubble" : "bell")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(Theme.Palette.accent)
-                        .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-                }
-                .accessibilityLabel("Send as")
-                .accessibilityValue(mode == .ask ? "Ask" : "Notify")
-                .accessibilityIdentifier("composer.mode")
-
-                TextField(placeholder, text: $text, axis: .vertical)
-                    .lineLimit(1...6)
-                    .focused($focused)
-                    .padding(.horizontal, Theme.Space.m)
-                    .padding(.vertical, Theme.Space.s + Theme.Space.xxs)
-                    .background(Capsule().fill(Theme.Palette.surface))
-                    .overlay(Capsule().strokeBorder(Theme.Palette.border, lineWidth: Theme.Stroke.hairline))
-                    .accessibilityIdentifier("composer.text")
-                    .onChange(of: text) { _, value in UserDefaults.standard.set(value, forKey: draftKey) }
-
-                Button(action: send) {
-                    Group {
-                        if sending {
-                            ProgressView().tint(Theme.Palette.onAccent)
-                        } else {
-                            Image(systemName: "arrow.up").font(.body.weight(.bold))
-                        }
-                    }
-                    .foregroundStyle(Theme.Palette.onAccent)
-                    .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-                    .background(Circle().fill(canSend || sending ? Theme.Palette.accentFill : Theme.Palette.subtle))
-                }
-                .disabled(!canSend)
-                .accessibilityLabel(mode == .ask ? "Send ask" : "Send notification")
-                .accessibilityIdentifier("composer.send")
-            }
-        }
-        .padding(.horizontal, Theme.Space.m)
-        .padding(.vertical, Theme.Space.s)
-        .background(.bar)
-        .onAppear { text = UserDefaults.standard.string(forKey: draftKey) ?? "" }
-    }
-
-    private var placeholder: String {
-        if peer.status == .offline { return "\(peer.label) is offline" }
-        return mode == .ask ? "Ask \(peer.label)" : "Notify \(peer.label)"
-    }
-
-    private func send() {
-        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard canSend else { return }
-        sending = true
-        error = nil
-        Task {
-            defer { sending = false }
-            do {
-                try await model.send(message, to: peer, mode: mode)
-                text = ""
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-            } catch {
-                // The draft stays; nothing is retried automatically.
-                self.error = error.localizedDescription
-                UINotificationFeedbackGenerator().notificationOccurred(.error)
-            }
-        }
     }
 }
 
@@ -608,12 +590,12 @@ struct ErrorNote: View {
             }
             .font(.subheadline.weight(.medium))
             if details, let detail = error.detail {
-                Text(detail).font(Theme.Typeface.mono(.caption)).foregroundStyle(Theme.Palette.subtle).textSelection(.enabled)
+                Text(detail).font(Theme.Typeface.mono(.caption)).foregroundStyle(.secondary).textSelection(.enabled)
             }
         }
         .padding(Theme.Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(Theme.Palette.danger.opacity(0.08)))
+        .background(Theme.Palette.danger.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
     }
 }
 

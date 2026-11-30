@@ -99,42 +99,53 @@ struct Card<Content: View>: View {
     }
 }
 
-/// Primary is solid cobalt; secondary is a quiet bordered control. Feedback
-/// lands on press, not release.
+/// Primary is solid cobalt; secondary is a quiet bordered control. Capsules,
+/// as iOS 26 draws its own buttons. Feedback lands on press, not release, and a
+/// disabled button looks disabled rather than faded.
 struct RWButtonStyle: ButtonStyle {
     enum Kind { case primary, secondary, destructive }
     var kind: Kind = .primary
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.body.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
-            .padding(.horizontal, Theme.Space.m)
-            .foregroundStyle(foreground)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(background))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).strokeBorder(
-                    border, lineWidth: Theme.Stroke.hairline)
-            )
-            .opacity(configuration.isPressed ? 0.75 : 1)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(Theme.Motion.quick, value: configuration.isPressed)
+        Styled(kind: kind, configuration: configuration)
     }
 
-    private var foreground: Color {
-        switch kind {
-        case .primary: Theme.Palette.onAccent
-        case .secondary: Theme.Palette.foreground
-        case .destructive: Theme.Palette.danger
+    private struct Styled: View {
+        let kind: Kind
+        let configuration: Configuration
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            configuration.label
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
+                .padding(.horizontal, Theme.Space.l)
+                .foregroundStyle(foreground)
+                .background(background, in: .capsule)
+                .overlay(Capsule().strokeBorder(border, lineWidth: Theme.Stroke.hairline))
+                .opacity(configuration.isPressed ? 0.75 : 1)
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .animation(Theme.Motion.quick, value: configuration.isPressed)
+                .contentShape(.capsule)
         }
-    }
 
-    private var background: Color {
-        kind == .primary ? Theme.Palette.accentFill : Theme.Palette.surface
-    }
+        private var foreground: AnyShapeStyle {
+            guard enabled else { return AnyShapeStyle(.tertiary) }
+            switch kind {
+            case .primary: return AnyShapeStyle(Theme.Palette.onAccent)
+            case .secondary: return AnyShapeStyle(Theme.Palette.foreground)
+            case .destructive: return AnyShapeStyle(Theme.Palette.danger)
+            }
+        }
 
-    private var border: Color {
-        kind == .primary ? .clear : Theme.Palette.border
+        private var background: AnyShapeStyle {
+            guard enabled else { return AnyShapeStyle(.quaternary) }
+            return kind == .primary ? AnyShapeStyle(Theme.Palette.accentFill) : AnyShapeStyle(Theme.Palette.surface)
+        }
+
+        private var border: Color {
+            kind == .primary || !enabled ? .clear : Theme.Palette.border
+        }
     }
 }
 
@@ -144,16 +155,15 @@ extension ButtonStyle where Self == RWButtonStyle {
     static var rwDestructive: RWButtonStyle { RWButtonStyle(kind: .destructive) }
 }
 
-/// "2m ago" in mono, relative to now, refreshed by the system.
+/// "2 min ago" in grey, as Mail dates a row; refreshed by the system.
 struct Timestamp: View {
     let date: Date?
-    var tint: Color = Theme.Palette.subtle
 
     var body: some View {
         if let date {
             Text(date, format: .relative(presentation: .numeric, unitsStyle: .abbreviated))
-                .font(Theme.Typeface.mono(.caption2))
-                .foregroundStyle(tint)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
                 .monospacedDigit()
         }
     }

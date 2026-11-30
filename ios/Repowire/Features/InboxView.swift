@@ -13,9 +13,7 @@ struct InboxView: View {
                     Section {
                         ForEach(model.needsYou) { item in
                             QuestionCard(item: item)
-                                .listRowInsets(EdgeInsets(top: Theme.Space.s, leading: 0, bottom: Theme.Space.s, trailing: 0))
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
+                                .listRowBackground(Theme.Palette.surface)
                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .trailing)))
                         }
                     } header: {
@@ -27,9 +25,9 @@ struct InboxView: View {
                         ForEach(model.messages.prefix(100)) { item in
                             MessageRow(item: item)
                                 .listRowBackground(Theme.Palette.surface)
-                                .swipeActions(edge: .trailing) {
+                                .swipeActions(edge: .leading, allowsFullSwipe: true) {
                                     if !item.read {
-                                        Button("Mark read", systemImage: "envelope.open") { Task { await model.markRead(item) } }
+                                        Button("Read", systemImage: "envelope.open") { Task { await model.markRead(item) } }
                                             .tint(Theme.Palette.accent)
                                     }
                                 }
@@ -46,10 +44,12 @@ struct InboxView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .headerProminence(.increased)
             .pageBackground()
             .animation(Theme.Motion.standard, value: model.needsYou)
+            .sensoryFeedback(.success, trigger: model.needsYou.count) { old, new in new < old }
             .overlay {
-                if model.needsYou.isEmpty && model.messages.isEmpty {
+                if model.lastUpdated != nil && model.needsYou.isEmpty && model.messages.isEmpty {
                     ContentUnavailableView {
                         Label("Nothing needs you", systemImage: "checkmark.circle")
                     } description: {
@@ -65,19 +65,19 @@ struct InboxView: View {
     }
 }
 
-/// Section header in the system's own style: a word and, when it helps, a count.
+/// Section header as iOS lists label them: a word, and a count in grey on the
+/// trailing side (Mail).
 struct SectionTitle: View {
     let text: String
     let count: Int?
 
     var body: some View {
-        HStack(spacing: Theme.Space.s) {
-            Text(text).font(.headline).foregroundStyle(Theme.Palette.foreground)
-            if let count { Badge(text: "\(count)", tint: Theme.Palette.accent) }
+        HStack {
+            Text(text)
+            Spacer()
+            if let count { Text("\(count)").foregroundStyle(.secondary).monospacedDigit() }
         }
-        .textCase(nil)
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -91,19 +91,13 @@ struct MessageRow: View {
         let content = VStack(alignment: .leading, spacing: Theme.Space.xs) {
             HeaderRow {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                    if !item.read {
-                        Circle()
-                            .fill(Theme.Palette.accent)
-                            .frame(width: Theme.Size.statusDot, height: Theme.Size.statusDot)
-                            .accessibilityLabel("Unread")
-                    }
                     Text(item.from)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.Palette.foreground)
                     if item.kind == "answer" {
                         Text("replied")
                             .font(.subheadline)
-                            .foregroundStyle(Theme.Palette.subtle)
+                            .foregroundStyle(.secondary)
                     }
                 }
             } trailing: {
@@ -115,6 +109,16 @@ struct MessageRow: View {
                 .lineLimit(3)
         }
         .padding(.vertical, Theme.Space.xs)
+        // Mail's unread dot, in the leading gutter.
+        .overlay(alignment: .topLeading) {
+            if !item.read {
+                Circle()
+                    .fill(Theme.Palette.accent)
+                    .frame(width: Theme.Size.statusDot, height: Theme.Size.statusDot)
+                    .offset(x: -Theme.Space.m - Theme.Space.xxs, y: Theme.Space.s)
+                    .accessibilityLabel("Unread")
+            }
+        }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("inbox.item.\(item.id)")
 

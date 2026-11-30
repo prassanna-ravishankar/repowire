@@ -100,7 +100,7 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
 
     @Test func `posts ask as the dashboard surface and returns the correlation id`() async throws {
         let api = StubProtocol.api("send.test") { _ in (200, json(#"{"correlation_id":"ask-9"}"#)) }
-        let cid = try await api.send("ship it", to: "p1", mode: .ask)
+        let cid = try await api.send("ship it", to: "p1", mode: .ask, attachments: [])
         #expect(cid == "ask-9")
         let request = try #require(StubProtocol.requests("send.test").first)
         let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
@@ -142,6 +142,37 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
             .jobs(group: .active, cursor: nil)
         #expect(!complete.paged)
         #expect(JobGroup.attention.contains(complete.work[0]))
+    }
+
+    @Test func `uploads a file as multipart and sends its reference`() async throws {
+        let api = StubProtocol.api("upload.test") { request in
+            request.url?.path() == "/attachments"
+                ? (
+                    200,
+                    json(
+                        #"{"id":"a1","path":"/home/u/.repowire/attachments/a1.png","filename":"shot.png","size":3,"content_type":"image/png"}"#
+                    )
+                )
+                : (200, json(#"{"correlation_id":"ask-1"}"#))
+        }
+        let ref = try await api.upload(Data([1, 2, 3]), filename: "shot.png", contentType: "image/png")
+        #expect(ref.path == "/home/u/.repowire/attachments/a1.png")
+        _ = try await api.send("see this", to: "p1", mode: .ask, attachments: [ref])
+        let requests = StubProtocol.requests("upload.test")
+        let upload = try #require(requests.first)
+        #expect(upload.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
+        #expect(String(decoding: upload.httpBody ?? Data(), as: UTF8.self).contains(#"name="file"; filename="shot.png""#))
+        let body = try #require(try JSONSerialization.jsonObject(with: requests[1].httpBody ?? Data()) as? [String: Any])
+        let sent = try #require(body["attachments"] as? [[String: Any]])
+        #expect(sent.first?["path"] as? String == "/home/u/.repowire/attachments/a1.png")
+    }
+
+    @Test func `refuses a file over the daemon's limit before sending it`() async throws {
+        let api = StubProtocol.api("big.test") { _ in (200, json("{}")) }
+        await #expect(throws: MeshError.attachmentTooLarge(bytes: AttachmentRef.maxBytes + 1)) {
+            _ = try await api.upload(Data(count: AttachmentRef.maxBytes + 1), filename: "big.mov", contentType: "video/quicktime")
+        }
+        #expect(StubProtocol.requests("big.test").isEmpty)
     }
 
     @Test func `registers push devices with the daemon`() async throws {

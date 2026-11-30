@@ -43,7 +43,7 @@ struct OnboardingView: View {
 
                 Card {
                     field("Relay") {
-                        TextField("relay.repowire.io", text: $relay, axis: .vertical)
+                        TextField("relay.repowire.io", text: $relay)
                             .textContentType(.URL)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
@@ -89,10 +89,13 @@ struct OnboardingView: View {
                             if connecting { ProgressView().tint(Theme.Palette.onAccent) }
                             Text(connecting ? "Connecting" : "Connect")
                         }
+                        .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.rwPrimary)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
+                    .tint(Theme.Palette.accentFill)
                     .disabled(!canConnect)
-                    .opacity(canConnect || connecting ? 1 : 0.5)
                     .accessibilityIdentifier("onboarding.connect")
                 }
 
@@ -141,7 +144,9 @@ struct OnboardingView: View {
 
     private func field(_ label: String, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            Eyebrow(text: label)
+            Text(label)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.secondary)
             content()
                 .font(Theme.Typeface.mono(.body))
                 .foregroundStyle(Theme.Palette.foreground)

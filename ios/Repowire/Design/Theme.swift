@@ -22,6 +22,8 @@ nonisolated enum Theme {
         /// Dark mode keeps the bright accent and puts dark text on it.
         static let accentFill = dynamic(light: 0x2C54DD, dark: 0x7590EC)
         static let accentSoft = dynamic(light: 0xEEF2FF, dark: 0x202636)
+        /// The agent's side of a conversation: a warm grey, as Messages uses grey.
+        static let agentBubble = dynamic(light: 0xEFEDE8, dark: 0x262523)
         static let border = dynamic(light: 0xE8E5DF, dark: 0x2A2926)
         static let success = dynamic(light: 0x1A7349, dark: 0x4EB37E)
         static let warning = dynamic(light: 0x925810, dark: 0xE0B14A)
@@ -47,8 +49,8 @@ nonisolated enum Theme {
     }
 
     enum Radius {
-        static let control: CGFloat = 10
-        static let card: CGFloat = 14
+        static let control: CGFloat = 14
+        static let card: CGFloat = 20
         /// Conversation bubbles: rounder than cards, so messages read as speech.
         static let bubble: CGFloat = 20
     }
@@ -60,6 +62,10 @@ nonisolated enum Theme {
     enum Size {
         static let statusDot: CGFloat = 8
         static let avatar: CGFloat = 36
+        /// The composer's round buttons (attach, send) and the jump-to-latest button.
+        static let roundButton: CGFloat = 36
+        /// Attachment thumbnails in the composer.
+        static let thumbnail: CGFloat = 56
         /// Leading status symbol column in list rows.
         static let statusIcon: CGFloat = 24
         static let tapTarget: CGFloat = 44

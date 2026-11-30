@@ -14,7 +14,7 @@ struct QuestionCard: View {
     private var busy: Bool { model.answering.contains(item.correlationId) }
 
     var body: some View {
-        Card {
+        VStack(alignment: .leading, spacing: Theme.Space.m) {
             HeaderRow {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
                     Text(item.from)
@@ -50,6 +50,8 @@ struct QuestionCard: View {
                 .opacity(busy ? 0.6 : 1)
                 .overlay { if busy { ProgressView() } }
         }
+        .padding(.vertical, Theme.Space.s)
+        .sensoryFeedback(.impact(weight: .light), trigger: busy) { _, now in now }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("question.\(item.correlationId)")
     }
@@ -111,7 +113,6 @@ struct QuestionCard: View {
     }
 
     private func answer(optionId: String? = nil, outcome: String? = nil, text: String? = nil) {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         Task { await model.answer(item, optionId: optionId, outcome: outcome, text: text) }
     }
 }

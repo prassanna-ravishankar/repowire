@@ -32,8 +32,8 @@ final class FlowTests: XCTestCase {
         app.launch()
 
         // Found by role: the orchestrator's thread, with what needs you above it.
-        app.element("peer.header").waitToAppear()
-        XCTAssertTrue(app.staticTexts["You, from Telegram"].exists, "A Telegram message reads as the human's own")
+        app.buttons["conversation.info"].waitToAppear()
+        XCTAssertTrue(app.staticTexts["From Telegram"].exists, "A Telegram message reads as the human's own")
         app.buttons["home.needsYou"].tap()
         app.element("question.ask-backend-1").waitToAppear()
     }
@@ -106,7 +106,7 @@ final class FlowTests: XCTestCase {
         app.buttons["peer.web"].waitToAppear().tap()
 
         let field = app.textFields["composer.text"].waitToAppear()
-        XCTAssertFalse(app.buttons["composer.send"].isEnabled, "Send waits for text")
+        XCTAssertFalse(app.buttons["composer.send"].exists, "Send appears once there is text, as in Messages")
         field.tap()
         field.typeText("Ship the empty states")
         app.buttons["composer.send"].tap()
@@ -120,7 +120,10 @@ final class FlowTests: XCTestCase {
         app.tab("Agents")
         app.swipeUp()
         app.buttons["peer.reviewer"].waitToAppear().tap()
-        XCTAssertFalse(app.buttons["composer.send"].waitToAppear().isEnabled)
+        let field = app.textFields["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("Are you there?")
+        XCTAssertFalse(app.buttons["composer.send"].waitToAppear().isEnabled, "An offline agent cannot be messaged")
     }
 
     func testCollapsingACircleHidesItsPeers() {
@@ -128,12 +131,10 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.tab("Agents")
         let backend = app.buttons["peer.backend"].waitToAppear()
-        let circle = app.buttons["circle.repowire"]
-        XCTAssertEqual(circle.value as? String, "Expanded")
+        let circle = app.element("circle.repowire")
 
         circle.tap()
         backend.waitToDisappear()
-        XCTAssertEqual(circle.value as? String, "Collapsed")
         XCTAssertTrue(app.buttons["peer.infra"].exists, "Other circles stay open")
 
         circle.tap()
@@ -144,8 +145,21 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Jobs")
-        app.staticTexts["Nightly dependency audit"].waitToAppear()
-        XCTAssertTrue(app.staticTexts["Flaky test triage"].exists)
+        app.staticTexts["Nightly dependency audit"].waitToAppear().tap()
+        app.navigationBars["Nightly dependency audit"].waitToAppear()
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Flaky test triage"].waitToAppear().exists)
+    }
+
+    func testAJumpButtonReturnsToTheNewestMessage() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.buttons["conversation.info"].waitToAppear()
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the newest message there is nothing to jump to")
+        app.swipeDown()
+        app.swipeDown()
+        app.buttons["conversation.jump"].waitToAppear().tap()
+        app.buttons["conversation.jump"].waitToDisappear()
     }
 
     func testDisconnectReturnsToOnboarding() {

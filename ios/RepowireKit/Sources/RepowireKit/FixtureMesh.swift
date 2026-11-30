@@ -147,7 +147,13 @@ public actor FixtureMesh: MeshService {
         return TranscriptPage(turns: Array((transcripts[name] ?? []).suffix(limit)), nextBefore: nil, repowireSessionId: nil)
     }
 
-    public func send(_ text: String, to peerId: String, mode: SendMode) async throws -> String? {
+    public func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef {
+        guard data.count <= AttachmentRef.maxBytes else { throw MeshError.attachmentTooLarge(bytes: data.count) }
+        return AttachmentRef(
+            id: nextID(), path: "~/.repowire/attachments/\(filename)", filename: filename, size: data.count, contentType: contentType)
+    }
+
+    public func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> String? {
         guard let peer = peerList.first(where: { $0.peerId == peerId }) else {
             throw MeshError.server(status: 404, message: "Unknown peer")
         }
@@ -198,7 +204,7 @@ public actor FixtureMesh: MeshService {
         if let cid = item.correlationId {
             settle(correlationId: cid, text: optionId ?? text)
         } else {
-            _ = try await send(text, to: item.fromPeerId ?? "p-\(item.from)", mode: .ask)
+            _ = try await send(text, to: item.fromPeerId ?? "p-\(item.from)", mode: .ask, attachments: [])
         }
         markReplied(itemId)
     }

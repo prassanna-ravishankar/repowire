@@ -12,7 +12,10 @@ public protocol MeshService: Sendable {
     func eventStream() -> AsyncThrowingStream<MeshEvent, Error>
     /// A page of a peer's conversation, newest last; `before` is a page's `nextBefore`.
     func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage
-    func send(_ text: String, to peerId: String, mode: SendMode) async throws -> String?
+    /// Sends as the human; `attachments` come from `upload`.
+    func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> String?
+    /// Stores a file on the daemon for a later send. Files over 10 MB are refused here.
+    func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef
     func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws
     /// The human's inbox, newest first.
     func inbox() async throws -> [InboxItem]
@@ -34,6 +37,7 @@ public enum MeshError: LocalizedError, Equatable {
     case noDaemon
     case server(status: Int, message: String)
     case invalidURL
+    case attachmentTooLarge(bytes: Int)
 
     /// One plain sentence a person can act on. The relay's own text, when there
     /// is any, stays in `detail`.
@@ -42,12 +46,16 @@ public enum MeshError: LocalizedError, Equatable {
         case .unauthorized: "The relay didn't accept this key. Check it in Settings."
         case .noDaemon: "Your computer isn't connected to the relay. Is the Repowire daemon running?"
         case .invalidURL: "That relay address isn't valid."
+        case .attachmentTooLarge(let bytes):
+            "That file is \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)). Attachments can be up to 10 MB."
         case .server(let status, let message):
             switch status {
             case 502 where message.contains("larger than the relay carries"): "That was too much to send to your phone at once."
             case 502, 503: "Your computer didn't answer through the relay. Try again in a moment."
             case 504: "Your computer took too long to answer."
             case 404: "That isn't there any more."
+            case 413: "That file is too big to send. Attachments can be up to 10 MB."
+            case 507: "Your computer's attachment space is full. Old attachments clear out after a while."
             case 409: "More than one agent has that name."
             case 500..<600: "Something went wrong on your computer's side."
             default: message.isEmpty ? "The request failed." : message

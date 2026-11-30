@@ -11,7 +11,9 @@ The app has four tabs:
 - **Agents** lists peers by circle, the orchestrator pinned on top. Each opens its conversation.
 - **Jobs** shows running jobs, the newest failures (folded to one line when none is from the past week), and recent jobs a page at a time. Tap a job for its details. It uses the daemon's job groups and pages (`GET /jobs?view=summary&group=…`, see [HTTP API](../../reference/http-api.md#pages)); against a daemon that does not page yet it loads the summary list once and groups it the same way.
 
-In a conversation, messages from you (the app, Telegram, Slack or the dashboard) show as yours, messages from other agents show with their sender, and memory the daemon recalled for the agent folds into one line. Replies and notes the agent sent you appear in the thread, and an ask you sent shows **Waiting for a reply** until it is answered. Send as an ask (expects a reply) or a notification from the button left of the field; a draft is kept per agent. Long-press a message to copy it or see the original text. Tapping a notification opens its conversation, or the inbox for an open ask.
+A conversation works like Messages. Messages from you (the app, Telegram, Slack or the dashboard) show as yours, messages from other agents show with their sender, and memory the daemon recalled for the agent folds into one line. Replies and notes the agent sent you appear in the thread, and an ask you sent shows **Waiting for a reply** until it is answered. Time shows between bursts of messages, not under each one. Scroll up and a button in the corner returns to the newest message; swipe down on the thread or tap it to put the keyboard away. Send is an ask (expects a reply) by default; touch and hold the send button to switch to a notification. The **+** attaches a photo (sent as a JPEG, at most 2048 px) or a file from Files, up to the daemon's 10 MB limit. The **i** button shows where the agent runs. A draft is kept per agent. Long-press a message to copy it or see the original text. Tapping a notification opens its conversation, or the inbox for an open ask.
+
+The app requires iOS 26.
 
 ## Install
 

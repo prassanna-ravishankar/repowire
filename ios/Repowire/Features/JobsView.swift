@@ -8,7 +8,6 @@ struct JobsView: View {
     @State private var shown = JobsView.page
     @State private var allAttention = false
     @State private var loadingMore = false
-    @State private var selected: Job?
 
     private static let page = 30
 
@@ -57,9 +56,10 @@ struct JobsView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .headerProminence(.increased)
             .pageBackground()
             .overlay {
-                if model.jobs.isEmpty {
+                if model.lastUpdated != nil && model.jobs.isEmpty {
                     ContentUnavailableView {
                         Label("No jobs", systemImage: "checklist")
                     } description: {
@@ -69,7 +69,7 @@ struct JobsView: View {
             }
             .refreshable { await model.reloadJobs() }
             .navigationTitle("Jobs")
-            .sheet(item: $selected) { JobDetail(job: $0) }
+            .navigationDestination(for: Job.self) { JobDetail(job: $0) }
         }
     }
 
@@ -85,13 +85,8 @@ struct JobsView: View {
     }
 
     private func row(_ job: Job) -> some View {
-        Button {
-            selected = job
-        } label: {
-            JobRow(job: job)
-        }
-        .buttonStyle(.plain)
-        .listRowBackground(Theme.Palette.surface)
+        NavigationLink(value: job) { JobRow(job: job) }
+            .listRowBackground(Theme.Palette.surface)
     }
 
     private static func newestFirst(_ lhs: Job, _ rhs: Job) -> Bool {
@@ -143,61 +138,55 @@ struct JobRow: View {
                         .foregroundStyle(Theme.Palette.muted)
                         .lineLimit(2)
                 }
-                HStack(spacing: Theme.Space.s) {
-                    Text(state.label)
-                    if let owner = job.assignedPeerId.flatMap(model.peer(id:)) { Text(owner.label) }
-                    Timestamp(date: job.updated)
-                }
-                .font(.caption)
-                .foregroundStyle(Theme.Palette.subtle)
+                Text(meta(state))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
         }
         .padding(.vertical, Theme.Space.xxs)
-        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityHint("Shows details")
+    }
+
+    /// "Running · infra · 4 min ago".
+    private func meta(_ state: JobState) -> String {
+        let owner = job.assignedPeerId.flatMap(model.peer(id:))?.label
+        let when = job.updated?.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+        return [state.label, owner, when].compactMap(\.self).joined(separator: " · ")
     }
 }
 
 /// Everything the summary view carries about one job.
 private struct JobDetail: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     let job: Job
 
     var body: some View {
         let state = JobState(job.state)
-        NavigationStack {
-            List {
-                Section {
-                    Label(state.label, systemImage: state.symbol)
-                        .foregroundStyle(state.tint)
-                    if let phase = job.phase { Text(phase) }
-                    if let summary = job.resultSummary { Text(summary).textSelection(.enabled) }
-                }
-                Section {
-                    if let owner = job.assignedPeerId.flatMap(model.peer(id:)) {
-                        LabeledContent("Agent", value: owner.label)
-                    }
-                    if let kind = job.kind { LabeledContent("Kind", value: kind.capitalized) }
-                    if let updated = job.updated {
-                        LabeledContent("Updated") { Text(updated, format: .dateTime.day().month().hour().minute()) }
-                    }
-                    LabeledContent("ID") {
-                        Text(job.id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
-                    }
-                }
+        List {
+            Section {
+                Label(state.label, systemImage: state.symbol)
+                    .foregroundStyle(state.tint)
+                if let phase = job.phase { Text(phase) }
+                if let summary = job.resultSummary { Text(summary).textSelection(.enabled) }
             }
-            .listStyle(.insetGrouped)
-            .pageBackground()
-            .navigationTitle(job.title ?? "Job")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            Section {
+                if let owner = job.assignedPeerId.flatMap(model.peer(id:)) {
+                    LabeledContent("Agent", value: owner.label)
+                }
+                if let kind = job.kind { LabeledContent("Kind", value: kind.capitalized) }
+                if let updated = job.updated {
+                    LabeledContent("Updated") { Text(updated, format: .dateTime.day().month().hour().minute()) }
+                }
+                LabeledContent("ID") {
+                    Text(job.id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
+                }
             }
         }
-        .presentationDetents([.medium, .large])
+        .listStyle(.insetGrouped)
+        .pageBackground()
+        .navigationTitle(job.title ?? "Job")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

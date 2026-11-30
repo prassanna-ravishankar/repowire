@@ -14,10 +14,15 @@ struct PeersView: View {
         Set(collapsedStorage.split(separator: "\n").map(String.init))
     }
 
-    private func toggle(_ circle: String) {
-        var next = collapsed
-        if next.remove(circle) == nil { next.insert(circle) }
-        withAnimation(Theme.Motion.standard) { collapsedStorage = next.sorted().joined(separator: "\n") }
+    /// The system's own collapse for a circle, remembered across launches.
+    private func expanded(_ circle: String) -> Binding<Bool> {
+        Binding(
+            get: { !query.isEmpty || !collapsed.contains(circle) },
+            set: { open in
+                var next = collapsed
+                if open { next.remove(circle) } else { next.insert(circle) }
+                collapsedStorage = next.sorted().joined(separator: "\n")
+            })
     }
 
     private var circles: [(name: String, peers: [Peer])] {
@@ -45,25 +50,22 @@ struct PeersView: View {
                     }
                 }
                 ForEach(circles, id: \.name) { circle in
-                    // Searching shows every match, so collapse only applies to browsing.
-                    let isCollapsed = query.isEmpty && collapsed.contains(circle.name)
-                    Section {
-                        if !isCollapsed {
-                            ForEach(circle.peers) { peer in
-                                NavigationLink(value: ConversationLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
-                                    .listRowBackground(Theme.Palette.surface)
-                                    .accessibilityIdentifier("peer.\(peer.name)")
-                            }
+                    Section(isExpanded: expanded(circle.name)) {
+                        ForEach(circle.peers) { peer in
+                            NavigationLink(value: ConversationLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
+                                .listRowBackground(Theme.Palette.surface)
+                                .accessibilityIdentifier("peer.\(peer.name)")
                         }
                     } header: {
-                        CircleHeader(name: circle.name, peers: circle.peers, collapsed: isCollapsed) { toggle(circle.name) }
+                        CircleHeader(name: circle.name, peers: circle.peers)
                     }
                 }
             }
-            .listStyle(.insetGrouped)
+            .listStyle(.sidebar)
+            .sensoryFeedback(.selection, trigger: collapsedStorage)
             .pageBackground()
             .overlay {
-                if model.listedPeers.isEmpty {
+                if model.lastUpdated != nil && model.listedPeers.isEmpty {
                     ContentUnavailableView {
                         Label("No agents online", systemImage: "point.3.connected.trianglepath.dotted")
                     } description: {
@@ -81,45 +83,21 @@ struct PeersView: View {
     }
 }
 
-/// Tappable circle header: name, how many peers and how many are working, and a
-/// chevron that turns with the collapse.
+/// A circle's name, how many agents it holds, and how many are working.
 struct CircleHeader: View {
     let name: String
     let peers: [Peer]
-    let collapsed: Bool
-    let toggle: () -> Void
 
     private var working: Int { peers.filter(\.isWorking).count }
 
     var body: some View {
-        Button(action: toggle) {
-            HStack(spacing: Theme.Space.s) {
-                Text(name)
-                    .font(.headline)
-                    .foregroundStyle(Theme.Palette.foreground)
-                Text("\(peers.count)")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.Palette.subtle)
-                if collapsed && working > 0 {
-                    ThinkingOrb()
-                    Text("\(working) working")
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.Palette.warning)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.down")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.Palette.subtle)
-                    .rotationEffect(.degrees(collapsed ? -90 : 0))
-            }
-            .frame(minHeight: Theme.Size.tapTarget)
-            .contentShape(Rectangle())
-            .textCase(nil)
+        HStack(spacing: Theme.Space.s) {
+            Text(name)
+            Spacer()
+            if working > 0 { Text("\(working) working").foregroundStyle(Theme.Palette.warning) }
+            Text("\(peers.count)").foregroundStyle(.secondary).monospacedDigit()
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(name), \(peers.count) peers")
-        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
-        .accessibilityHint(collapsed ? "Shows the circle's peers" : "Hides the circle's peers")
+        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("circle.\(name)")
     }
 }

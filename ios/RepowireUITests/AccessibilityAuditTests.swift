@@ -25,7 +25,7 @@ final class AccessibilityAuditTests: XCTestCase {
 
         let app = XCUIApplication.fixtures(appearance: appearance)
         app.launch()
-        app.element("peer.header").waitToAppear()
+        app.buttons["conversation.info"].waitToAppear()
         try audit(app, "home")
 
         app.tab("Inbox")

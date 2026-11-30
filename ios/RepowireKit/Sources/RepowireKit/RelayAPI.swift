@@ -117,12 +117,28 @@ public struct RelayAPI: MeshService {
         return try Self.decoder.decode(TranscriptPage.self, from: data)
     }
 
-    public func send(_ text: String, to peerId: String, mode: SendMode) async throws -> String? {
-        let body: [String: Any] = ["from_peer": Self.senderName, "to_peer": peerId, "text": text, "bypass_circle": true]
+    public func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> String? {
+        var body: [String: Any] = ["from_peer": Self.senderName, "to_peer": peerId, "text": text, "bypass_circle": true]
+        if !attachments.isEmpty { body["attachments"] = attachments.map(\.payload) }
         let data = try await data(for: request(mode.rawValue, method: "POST", body: body))
         let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         if let error = object?["error"] as? String { throw MeshError.server(status: 200, message: error) }
         return object?["correlation_id"] as? String
+    }
+
+    /// Multipart `file` field, as the dashboard sends it.
+    public func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef {
+        guard data.count <= AttachmentRef.maxBytes else { throw MeshError.attachmentTooLarge(bytes: data.count) }
+        let boundary = "repowire-\(UUID().uuidString)"
+        var request = try request("attachments", method: "POST")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        let safeName = filename.replacingOccurrences(of: "\"", with: "'")
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n".utf8)
+        body.append(Data("Content-Type: \(contentType)\r\n\r\n".utf8))
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        request.httpBody = body
+        return try Self.decoder.decode(AttachmentRef.self, from: await self.data(for: request))
     }
 
     public func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws {

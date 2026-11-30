@@ -1,8 +1,8 @@
 import RepowireKit
 import SwiftUI
 
-/// Home is the orchestrator's conversation: what needs you sits above it, and
-/// the agents at work are one tap away. The orchestrator is found by role.
+/// Home is the orchestrator's conversation: what needs you floats above it, and
+/// how many agents are working sits under its name. Found by role.
 struct HomeView: View {
     @Environment(AppModel.self) private var model
     @Binding var tab: MainView.Tab
@@ -13,14 +13,13 @@ struct HomeView: View {
         NavigationStack(path: $path) {
             Group {
                 if let orchestrator = model.orchestrator {
-                    ConversationView(peerId: orchestrator.peerId)
-                        .safeAreaInset(edge: .top, spacing: 0) { HomeStrip(tab: $tab) }
+                    ConversationView(peerId: orchestrator.peerId, isHome: true) { NeedsYouPill(tab: $tab) }
                 } else {
                     NoOrchestrator(tab: $tab)
                 }
             }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button("Settings", systemImage: "gearshape") { showSettings = true }
                         .accessibilityIdentifier("home.settings")
                 }
@@ -32,9 +31,7 @@ struct HomeView: View {
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
     }
-}
 
-extension HomeView {
     fileprivate static var startWithSettings: Bool {
         #if DEBUG
             DesignTour.screen == .settings
@@ -44,85 +41,56 @@ extension HomeView {
     }
 }
 
-/// Above the conversation: open asks first (what you open the app for), then
-/// who is working. Both lead elsewhere; neither crowds the thread.
-private struct HomeStrip: View {
+/// What you open the app for, floating over the top of the conversation.
+private struct NeedsYouPill: View {
     @Environment(AppModel.self) private var model
     @Binding var tab: MainView.Tab
 
     var body: some View {
         let needs = model.needsYou
-        let working = model.workingPeers
-        if !needs.isEmpty || !working.isEmpty || model.orchestratorNeedsChoice {
-            VStack(spacing: Theme.Space.s) {
-                if model.orchestratorNeedsChoice {
-                    Label("More than one orchestrator is running. Pick yours with the button at the top left.", systemImage: "person.2")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.Palette.warning)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if let first = needs.first {
-                    Button {
-                        tab = .inbox
-                    } label: {
-                        HStack(spacing: Theme.Space.m) {
-                            Image(systemName: first.isApproval ? "hand.raised.fill" : "questionmark.bubble.fill")
-                                .font(.title3)
-                                .foregroundStyle(Theme.Palette.onAccent)
-                                .frame(width: Theme.Size.avatar, height: Theme.Size.avatar)
-                                .background(Circle().fill(Theme.Palette.accentFill))
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                                Text(needs.count == 1 ? "1 needs you" : "\(needs.count) need you")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Theme.Palette.foreground)
-                                Text(markdown: "\(first.from): \(first.text)")
-                                    .font(.footnote)
-                                    .foregroundStyle(Theme.Palette.muted)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(Theme.Palette.subtle)
-                                .accessibilityHidden(true)
-                        }
-                        .padding(Theme.Space.m)
-                        .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(Theme.Palette.accentSoft))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens the inbox")
-                    .accessibilityIdentifier("home.needsYou")
-                }
-                if !working.isEmpty {
-                    Button {
-                        tab = .agents
-                    } label: {
-                        HStack(spacing: Theme.Space.s) {
-                            ThinkingOrb()
-                            Text(workingText(working))
-                                .font(.footnote)
-                                .foregroundStyle(Theme.Palette.muted)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("Opens agents")
-                    .accessibilityIdentifier("home.working")
-                }
+        VStack(spacing: Theme.Space.s) {
+            if model.orchestratorNeedsChoice {
+                Label("More than one orchestrator is running. Pick yours at the top left.", systemImage: "person.2")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.Palette.warning)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, Theme.Space.l)
-            .padding(.vertical, Theme.Space.s)
-            .background(.bar)
+            if let first = needs.first {
+                Button {
+                    tab = .inbox
+                } label: {
+                    HStack(spacing: Theme.Space.m) {
+                        Image(systemName: first.isApproval ? "hand.raised.fill" : "questionmark.bubble.fill")
+                            .font(.body)
+                            .foregroundStyle(Theme.Palette.accent)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                            Text(needs.count == 1 ? "1 needs you" : "\(needs.count) need you")
+                                .font(.subheadline.weight(.semibold))
+                            Text(markdown: "\(first.from): \(first.text)")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, Theme.Space.l)
+                    .padding(.vertical, Theme.Space.m)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+                .accessibilityHint("Opens the inbox")
+                .accessibilityIdentifier("home.needsYou")
+            }
         }
-    }
-
-    private func workingText(_ peers: [Peer]) -> String {
-        let names = peers.prefix(3).map(\.label).joined(separator: ", ")
-        return peers.count > 3 ? "\(names) and \(peers.count - 3) more working" : "\(names) working"
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.bottom, Theme.Space.xs)
+        .animation(Theme.Motion.standard, value: needs.count)
     }
 }
 
@@ -160,8 +128,8 @@ private struct NoOrchestrator: View {
             )
         } actions: {
             Button("Open agents") { tab = .agents }
-                .buttonStyle(.rwSecondary)
-                .fixedSize()
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
         }
         .background(Theme.Palette.page)
         .navigationTitle("Home")

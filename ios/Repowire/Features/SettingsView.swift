@@ -14,24 +14,17 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section("Connection") {
-                    row("Relay", value: host)
-                    HStack {
-                        Text("Status")
-                        Spacer()
-                        StatusDot(status: model.connection == .live ? .online : .busy)
-                        Text(connectionLabel)
-                            .foregroundStyle(Theme.Palette.muted)
-                    }
-                    .accessibilityElement(children: .combine)
-                    if let updated = model.lastUpdated {
-                        HStack {
-                            Text("Updated")
-                            Spacer()
-                            Text(updated, format: .relative(presentation: .named))
-                                .foregroundStyle(Theme.Palette.muted)
+                    LabeledContent("Relay", value: host)
+                    LabeledContent("Status") {
+                        HStack(spacing: Theme.Space.s) {
+                            StatusDot(status: model.connection == .live ? .online : .busy)
+                            Text(connectionLabel)
                         }
                     }
-                    row("Agents", value: "\(model.listedPeers.count)")
+                    if let updated = model.lastUpdated {
+                        LabeledContent("Updated") { Text(updated, format: .relative(presentation: .named)) }
+                    }
+                    LabeledContent("Agents", value: "\(model.listedPeers.count)")
                 }
 
                 if model.orchestratorCandidates.count > 1 {
@@ -73,9 +66,9 @@ struct SettingsView: View {
                 }
 
                 Section("About") {
-                    row("Version", value: Self.version)
-                    Link("Documentation", destination: Links.docs)
-                    Link("Source on GitHub", destination: Links.github)
+                    LabeledContent("Version", value: Self.version)
+                    OutboundLink(title: "Documentation", url: Links.docs)
+                    OutboundLink(title: "Source on GitHub", url: Links.github)
                 }
 
                 Section {
@@ -90,7 +83,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(role: .close) { dismiss() } }
             }
             .task { notifications = await Notifications.status() }
             .confirmationDialog("Disconnect from the relay?", isPresented: $confirmSignOut, titleVisibility: .visible) {
@@ -123,14 +116,20 @@ struct SettingsView: View {
         }
     }
 
-    private func row(_ title: String, value: String) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Text(value)
-                .foregroundStyle(Theme.Palette.muted)
-                .textSelection(.enabled)
+}
+
+/// A link that leaves the app, marked the way Settings marks one.
+private struct OutboundLink: View {
+    let title: String
+    let url: URL
+
+    var body: some View {
+        Link(destination: url) {
+            HStack {
+                Text(title).foregroundStyle(Theme.Palette.foreground)
+                Spacer()
+                Image(systemName: "arrow.up.right").font(.footnote).foregroundStyle(.secondary)
+            }
         }
-        .accessibilityElement(children: .combine)
     }
 }
