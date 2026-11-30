@@ -85,3 +85,26 @@ import Testing
         #expect(!InboxItem(id: "k", kind: "ask", from: "orch", text: "old", answerable: false).needsReply)
     }
 }
+
+@Suite struct TimestampTests {
+    @Test(arguments: [
+        ("2026-11-30T03:25:40Z", 1_796_009_140.0),
+        ("2026-11-30T03:46:58.039Z", 1_796_010_418.039),
+        ("2026-11-30T03:25:40.94053Z", 1_796_009_140.94),
+        ("2026-11-30T03:25:40.962551+00:00", 1_796_009_140.962),
+    ])
+    func `parses every form the daemon sends`(stamp: String, seconds: Double) throws {
+        let date = try #require(MeshEvent.parseDate(stamp))
+        #expect(abs(date.timeIntervalSince1970 - seconds) < 0.01)
+    }
+
+    @Test func `sorting a conversation by date stays cheap`() {
+        // The regression behind the build 5 crash: a formatter per comparison.
+        let stamps = (0..<150).map { "2026-11-30T03:\(10 + $0 % 40):\(10 + $0 % 50).94053Z" }
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            for _ in 0..<20 { _ = stamps.sorted { (MeshEvent.parseDate($0) ?? .distantPast) < (MeshEvent.parseDate($1) ?? .distantPast) } }
+        }
+        #expect(elapsed < .milliseconds(200), "20 sorts of 150 timestamps took \(elapsed)")
+    }
+}

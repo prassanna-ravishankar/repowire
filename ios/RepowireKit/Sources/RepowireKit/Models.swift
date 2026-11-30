@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// A mesh peer as returned by `GET /peers`.
 public struct Peer: Codable, Identifiable, Hashable, Sendable {
@@ -118,10 +119,34 @@ public struct MeshEvent: Codable, Identifiable, Hashable, Sendable {
 
     public var date: Date? { MeshEvent.parseDate(timestamp) }
 
+    /// Parses each timestamp string once. Views sort by these dates on every
+    /// render, and a fresh `ISO8601DateFormatter` per call cost about a second
+    /// per Home render on a phone, enough for iOS to kill the app.
     static func parseDate(_ value: String) -> Date? {
+        dateCache.withLock { $0.date(value) }
+    }
+
+    private static let dateCache = Mutex(DateCache())
+}
+
+/// Timestamp strings the app has parsed, with the two formatters the daemon's
+/// forms need (with and without fractional seconds). Bounded, so a long
+/// session cannot grow it without limit.
+struct DateCache: ~Copyable {
+    private var dates: [String: Date] = [:]
+    private let fractional: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+        return formatter
+    }()
+    private let whole = ISO8601DateFormatter()
+
+    mutating func date(_ value: String) -> Date? {
+        if let known = dates[value] { return known }
+        guard let parsed = fractional.date(from: value) ?? whole.date(from: value) else { return nil }
+        if dates.count > 10_000 { dates.removeAll(keepingCapacity: true) }
+        dates[value] = parsed
+        return parsed
     }
 }
 

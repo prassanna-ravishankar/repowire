@@ -37,7 +37,8 @@ struct ConversationView: View {
     }
 
     private func content(_ peer: Peer) -> some View {
-        ScrollViewReader { proxy in
+        let entries = timeline(peer)
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
                     if older != nil {
@@ -52,14 +53,14 @@ struct ConversationView: View {
                         ProgressView().frame(maxWidth: .infinity).padding(Theme.Space.xl)
                     } else if let loadError, turns.isEmpty {
                         ErrorNote(error: loadError) { Task { await load(peer) } }
-                    } else if timeline(peer).isEmpty {
+                    } else if entries.isEmpty {
                         Text("No messages yet. Write the first one below.")
                             .font(.subheadline)
                             .foregroundStyle(Theme.Palette.muted)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, Theme.Space.xl)
                     }
-                    ForEach(timeline(peer)) { entry in
+                    ForEach(entries) { entry in
                         EntryView(entry: entry, peer: peer) { original = $0 }
                             .id(entry.id)
                     }
@@ -74,7 +75,7 @@ struct ConversationView: View {
             .background(Theme.Palette.page)
             .safeAreaInset(edge: .top, spacing: 0) { StatusStrip(peer: peer) }
             .safeAreaInset(edge: .bottom, spacing: 0) { Composer(peer: peer) }
-            .onChange(of: timeline(peer).last?.id) { _, id in
+            .onChange(of: entries.last?.id) { _, id in
                 guard let id, Self.anchor == .bottom else { return }
                 withAnimation(Theme.Motion.standard) { proxy.scrollTo(id, anchor: .bottom) }
             }
