@@ -81,7 +81,12 @@ func (w *machineWork) respond(ctx context.Context, id string, status int, body [
 		delete(w.active, id)
 		w.mu.Unlock()
 	}
-	_ = w.src.write(ctx, map[string]any{"type": "machine_response", "id": id, "status": status, "body": base64.StdEncoding.EncodeToString(body)})
+	err := w.src.write(ctx, map[string]any{"type": "machine_response", "id": id, "status": status, "body": base64.StdEncoding.EncodeToString(body)})
+	if errors.Is(err, errFrameTooLarge) {
+		// The answer would not fit the source's tunnel: say so instead.
+		_ = w.src.write(ctx, map[string]any{"type": "machine_response", "id": id, "status": http.StatusBadGateway,
+			"body": base64.StdEncoding.EncodeToString(errorBody("the machine's answer is larger than the tunnel carries"))})
+	}
 }
 
 func (w *machineWork) run(ctx context.Context, msg map[string]any) {
@@ -126,6 +131,9 @@ func (w *machineWork) forward(ctx context.Context, msg map[string]any) (int, []b
 	default:
 	}
 	if err := target.write(ctx, out); err != nil {
+		if errors.Is(err, errFrameTooLarge) {
+			return http.StatusRequestEntityTooLarge, errorBody("request is larger than the tunnel carries")
+		}
 		if ctx.Err() != nil {
 			return ended()
 		}

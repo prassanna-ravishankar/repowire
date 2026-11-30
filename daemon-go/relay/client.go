@@ -28,6 +28,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 const (
@@ -142,6 +143,11 @@ func (s *relaySession) write(ctx context.Context, value any) error {
 // stream would drop every request on the tunnel. A frame on the wire is
 // bounded by the keepalive's write grace instead.
 func (s *relaySession) writeFrame(ctx context.Context, frame []byte) error {
+	if len(frame) > readLimit {
+		// The relay reads at most readLimit too: a bigger frame would make it
+		// close the tunnel for every request in flight (#663).
+		return &proto.FrameTooLargeError{Size: len(frame)}
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

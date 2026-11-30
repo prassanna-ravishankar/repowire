@@ -14,7 +14,7 @@ import (
 
 // bigFrame is larger than loopback socket buffers, so writing it blocks
 // until the peer reads.
-var bigFrame = []byte(`"` + strings.Repeat("x", 24<<20) + `"`)
+var bigFrame = []byte(`"` + strings.Repeat("x", 15<<20) + `"`) // under the 16 MiB frame limit
 
 // keepalivePeer dials a relay stand-in that waits readAfter before reading
 // (forever when negative) and returns the daemon's session and what the
@@ -85,7 +85,7 @@ func pace(session *relaySession, base time.Duration, rate float64) {
 // TestKeepaliveSparesALinkBusyWritingAFrame: a frame that takes many ping
 // intervals to write (a slow uplink) is delivered, and the link stays up.
 func TestKeepaliveSparesALinkBusyWritingAFrame(t *testing.T) {
-	// 24 MiB at 4 MiB/s: about 6s to drain after Write returns.
+	// 15 MiB at 4 MiB/s: about 4s to drain after Write returns.
 	session, received := keepalivePeer(t, 800*time.Millisecond)
 	pace(session, 5*time.Second, 4<<20)
 	done := runKeepalive(t, session, 50*time.Millisecond)
@@ -214,7 +214,7 @@ func TestSmallFrameKeepsALargeFramesDrainAllowance(t *testing.T) {
 // long history of traffic cannot hold pings off a dead link for long.
 func TestDrainAllowanceIsBoundedAfterAWrite(t *testing.T) {
 	session, received := keepalivePeer(t, 0)
-	pace(session, 5*time.Second, 1<<10) // 1 KiB/s: 24 MiB would be ~7h
+	pace(session, 5*time.Second, 1<<10) // 1 KiB/s: 15 MiB would be ~4h
 	for range 3 {
 		if err := session.writeFrame(context.Background(), bigFrame); err != nil {
 			t.Fatal(err)
@@ -232,7 +232,7 @@ func TestDrainAllowanceIsBoundedAfterAWrite(t *testing.T) {
 // inside Write, and no ping goes out right after it.
 func TestSlowWriteStillReservesItsDrainTime(t *testing.T) {
 	session, received := keepalivePeer(t, 800*time.Millisecond)
-	pace(session, 5*time.Second, 96<<20)                                                // 24 MiB in 250ms, while the peer waits 800ms
+	pace(session, 5*time.Second, 96<<20)                                                // 15 MiB in about 160ms, while the peer waits 800ms
 	reserve := session.pace.atRate(min(int64(len(bigFrame)), session.pace.maxBuffered)) // what may still be buffered
 	var writtenAt atomic.Int64
 	var early atomic.Int32

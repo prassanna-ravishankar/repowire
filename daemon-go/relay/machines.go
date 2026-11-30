@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"time"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 // Cross-machine requests (rfcs/cross-machine-circles.md). Outbound, the
@@ -92,6 +94,10 @@ func (c *Client) machineFrame(ctx context.Context, frame map[string]any) (int, [
 		session.machinesMu.Unlock()
 	}()
 	if err := session.write(ctx, frame); err != nil {
+		var tooBig *proto.FrameTooLargeError
+		if errors.As(err, &tooBig) {
+			return http.StatusRequestEntityTooLarge, []byte(`{"detail":"request is larger than the tunnel carries"}`), nil
+		}
 		return 0, nil, fmt.Errorf("relay write: %w", err)
 	}
 	select {

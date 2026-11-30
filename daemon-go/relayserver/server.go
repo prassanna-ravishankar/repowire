@@ -100,11 +100,41 @@ func (c *daemonConn) retire() {
 	c.end()
 }
 
+// daemonFrameLimit is the largest frame a daemon's relay client reads
+// (relay/client.go readLimit); a bigger one would make it close the whole
+// tunnel, failing every request in flight (#663). It also bounds what the
+// relay reads from a daemon.
+const daemonFrameLimit = 16 << 20
+
+// errFrameTooLarge is a frame over daemonFrameLimit once encoded; it is
+// refused here and never reaches the socket.
+var errFrameTooLarge = errors.New("frame is larger than a daemon reads")
+
+// A frame write may take frameWriteBase plus its size at frameWriteRate
+// (about 0.5 Mbit/s) before the link counts as stuck and is closed.
+const (
+	frameWriteBase = 30 * time.Second
+	frameWriteRate = 64 << 10
+)
+
 // write serializes frames on the socket. Waiting for the slot honours ctx and
 // the connection's life, so neither a stuck writer nor a replaced socket can
 // hold a caller past its deadline.
+//
+// The write itself never carries ctx (#686): coder/websocket closes the whole
+// socket when a write's context ends, so one phone request cancelled mid-write
+// would drop the daemon's tunnel for every other request. A frame whose
+// caller is gone is dropped before it starts; one on the wire is bounded by
+// its own size-based timeout and by the connection's life.
 func (c *daemonConn) write(ctx context.Context, value any) error {
 	c.init()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	if len(raw) > daemonFrameLimit {
+		return fmt.Errorf("%w: %d bytes", errFrameTooLarge, len(raw))
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	defer context.AfterFunc(c.life, func() { cancel(errConnEnded) })()
@@ -114,7 +144,13 @@ func (c *daemonConn) write(ctx context.Context, value any) error {
 		return context.Cause(ctx)
 	}
 	defer func() { <-c.writeSlot }()
-	if err := wsjson.Write(ctx, c.ws, value); err != nil {
+	if ctx.Err() != nil { // the caller left while waiting for the slot
+		return context.Cause(ctx)
+	}
+	wctx, wcancel := context.WithTimeout(context.Background(), frameWriteBase+time.Duration(len(raw))*time.Second/frameWriteRate)
+	defer wcancel()
+	defer context.AfterFunc(c.life, wcancel)()
+	if err := c.ws.Write(wctx, websocket.MessageText, raw); err != nil {
 		if c.life.Err() != nil {
 			return errConnEnded
 		}
@@ -576,7 +612,12 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn
 	id := randomID("req_", 16)
 	ch := s.addPending(id, conn)
 	defer s.removePending(id)
-	body, _ := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+	// One byte past the limit tells a body that was cut from one that fits.
+	body, _ := io.ReadAll(io.LimitReader(r.Body, daemonFrameLimit+1))
+	if len(body) > daemonFrameLimit {
+		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Request body is larger than the tunnel carries (%d bytes)", daemonFrameLimit))
+		return
+	}
 	headers := map[string]string{}
 	for name, values := range r.Header {
 		lower := strings.ToLower(name)
@@ -594,6 +635,12 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn
 		msg["body"] = base64.StdEncoding.EncodeToString(body)
 	}
 	if err := conn.write(r.Context(), msg); err != nil {
+		if errors.Is(err, errFrameTooLarge) {
+			// Base64 grows a body by a third: about 12 MiB is the most a
+			// tunneled request can carry.
+			writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Request is larger than the tunnel carries (%d-byte frames once encoded); send less, such as a smaller attachment", daemonFrameLimit))
+			return
+		}
 		writeError(w, http.StatusBadGateway, "Failed to reach daemon")
 		return
 	}
@@ -757,7 +804,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	conn.SetReadLimit(16 << 20)
+	conn.SetReadLimit(daemonFrameLimit)
 	daemon := &daemonConn{userID: key.UserID, daemonID: daemonID, connectedAt: time.Now().UTC(), ws: conn}
 	ctx := r.Context()
 	work := s.startMachineWorkers(ctx, daemon)
