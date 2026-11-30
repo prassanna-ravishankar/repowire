@@ -130,8 +130,9 @@ struct MessageRow: View {
 
         // The identifier goes on what you tap: a List cell takes its link's.
         if let peer = model.peer(for: item) {
+            // Opening the conversation marks it read (ConversationView); a tap
+            // gesture on the link itself can swallow the link's own tap.
             NavigationLink(value: ConversationLink(peerId: peer.peerId)) { content }
-                .simultaneousGesture(TapGesture().onEnded { Task { await model.markRead(item) } })
                 .accessibilityIdentifier("inbox.item.\(item.id)")
         } else {
             content

@@ -163,7 +163,10 @@ struct ConversationView<Top: View>: View {
             }
         }
         .sheet(isPresented: $showInfo) { AgentInfo(peer: peer) }
-        .task(id: model.activity[peer.peerId]) { await load(peer) }
+        .task(id: model.activity[peer.peerId]) {
+            await load(peer)
+            await model.markRead(from: peer)
+        }
         .task {
             guard Self.tourScrollsToTop else { return }
             try? await Task.sleep(for: .seconds(1))

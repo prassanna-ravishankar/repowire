@@ -71,7 +71,7 @@ final class FlowTests: XCTestCase {
         app.tab("Inbox")
         app.element("question.ask-backend-1").waitToAppear()
         // Below the two open questions, so below the fold on a phone.
-        let row = app.reveal(app.element("inbox.item.inb-1"), in: app.collectionViews.firstMatch)
+        let row = app.reveal(app.element("inbox.item.inb-1"), in: app.collectionViews.firstMatch, swipes: 2)
         XCTAssertTrue(row.label.contains("Unread"), "The infra notice lists under Messages, unread")
         row.tap()
         app.textViews["composer.text"].waitToAppear()

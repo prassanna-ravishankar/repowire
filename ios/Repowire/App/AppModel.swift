@@ -561,6 +561,15 @@ final class AppModel {
         }
     }
 
+    /// Marks read the replies and notes a peer sent the human: they are in its
+    /// thread, so opening the thread reads them (on every surface).
+    func markRead(from peer: Peer) async {
+        let shown = inboxItems.filter {
+            !$0.read && ($0.kind == "answer" || $0.kind == "notify") && self.peer(for: $0)?.peerId == peer.peerId
+        }
+        for item in shown { await markRead(item) }
+    }
+
     /// Replies through the inbox, for notification actions: the daemon acks or
     /// answers the ask behind the item and marks it replied on every surface.
     func reply(itemId: String, text: String, optionId: String? = nil) async {
