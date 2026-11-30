@@ -97,10 +97,24 @@ struct OnboardingView: View {
                 }
 
                 VStack(spacing: Theme.Space.m) {
-                    Text("Run `repowire setup --relay` to get your key. It is `relay.api_key` in `~/.repowire/config.yaml`.")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.Palette.muted)
-                        .multilineTextAlignment(.center)
+                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                        Text("Where the key comes from")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.Palette.foreground)
+                        Label {
+                            Text("On the computer running your agents, run `repowire setup --relay`.")
+                        } icon: {
+                            Image(systemName: "1.circle")
+                        }
+                        Label {
+                            Text("Copy `relay.api_key` from `~/.repowire/config.yaml` and paste it above.")
+                        } icon: {
+                            Image(systemName: "2.circle")
+                        }
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(Theme.Palette.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     HStack(spacing: Theme.Space.xs) {
                         footerLink("Docs", Links.docs)
                         Text("·").foregroundStyle(Theme.Palette.subtle).accessibilityHidden(true)
