@@ -251,6 +251,14 @@ public struct TranscriptTurn: Codable, Hashable, Sendable, Identifiable {
 }
 
 public struct TranscriptPage: Codable, Sendable {
+    /// The daemon pages newest first (`pageHistory` in daemon-go/hub); the app
+    /// reads a conversation oldest first. A page already oldest first (a
+    /// fixture, an older daemon) is left as it is.
+    public static func oldestFirst(_ turns: [TranscriptTurn]) -> [TranscriptTurn] {
+        guard let first = turns.first?.date, let last = turns.last?.date, first > last else { return turns }
+        return turns.reversed()
+    }
+
     public var turns: [TranscriptTurn]
     public var nextBefore: String?
     public var repowireSessionId: String?

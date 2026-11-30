@@ -114,7 +114,9 @@ public struct RelayAPI: MeshService {
         var query = [URLQueryItem(name: "limit", value: String(limit))]
         if let before { query.append(URLQueryItem(name: "before", value: before)) }
         let data = try await data(for: request("peers/\(peerId)/transcript", query: query))
-        return try Self.decoder.decode(TranscriptPage.self, from: data)
+        var page = try Self.decoder.decode(TranscriptPage.self, from: data)
+        page.turns = TranscriptPage.oldestFirst(page.turns)
+        return page
     }
 
     public func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> String? {

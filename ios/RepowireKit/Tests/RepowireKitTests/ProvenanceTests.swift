@@ -74,4 +74,21 @@ import Testing
         #expect(try turn(nil, text: "@telegram → @backend [msg-ab12]: ship it").envelope?.body == "ship it")
         #expect(try turn(nil, text: "@dashboard → @backend: hello").envelope?.body == "hello")
     }
+
+    @Test func `reply hints never show as part of a message`() throws {
+        // JSON-escaped, as the daemon sends it.
+        let body = #"Test sent\n↳ ack(\"ask-1\"), ack(\"ask-1\", \"reply\"), or decline(\"ask-1\", \"reason\")"#
+        let envelope = try #require(
+            try turn(#"{"sender": {"kind": "human", "name": "human"}, "verified": false, "body": "\#(body)"}"#).envelope)
+        #expect(envelope.body == "Test sent")
+    }
+
+    @Test func `a newest-first page reads oldest first`() throws {
+        let newer = try turn(nil, text: "b")
+        var older = try turn(nil, text: "a")
+        older.timestamp = "2026-11-30T08:00:00Z"
+        older.turnId = "t0"
+        #expect(TranscriptPage.oldestFirst([newer, older]).map(\.text) == ["a", "b"])
+        #expect(TranscriptPage.oldestFirst([older, newer]).map(\.text) == ["a", "b"])
+    }
 }

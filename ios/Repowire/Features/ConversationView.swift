@@ -215,15 +215,6 @@ struct ConversationView<Top: View>: View {
 
     private func timeline(_ peer: Peer) -> [Entry] {
         let fromTranscript = turns.map { Entry.turn($0) }
-        // Transcript order is the truth; a turn's timestamp can run behind a
-        // message that arrived during it. Times that never go backwards keep
-        // that order when the thread is merged by time.
-        var floor = Date.distantPast
-        var turnDates: [String: Date] = [:]
-        for turn in turns {
-            floor = max(floor, turn.date ?? floor)
-            turnDates["t:\(turn.id)"] = floor
-        }
         let fromInbox = model.messages(from: peer).map { Entry.message($0) }
         // The human's messages: the transcript's when it has them; else the
         // daemon's record (any surface, and messages that reached the agent
@@ -245,7 +236,7 @@ struct ConversationView<Top: View>: View {
             .filter { !daemonAsks.contains($0.correlationId) && !shown.contains(normalized($0.text)) }
             .map { Entry.sent($0) }
         return (fromTranscript + fromInbox + fromDaemon.map { Entry.received($0) } + fromPhone)
-            .map { (turnDates[$0.id] ?? $0.date ?? .distantPast, $0) }
+            .map { ($0.date ?? .distantPast, $0) }
             .sorted { $0.0 < $1.0 }.map(\.1)
     }
 

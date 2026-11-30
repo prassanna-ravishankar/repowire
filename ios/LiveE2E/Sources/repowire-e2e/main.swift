@@ -7,7 +7,7 @@ import RepowireKit
 let args = CommandLine.arguments
 guard args.count >= 4, let relay = URL(string: args[1]) else {
     print(
-        "usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|ask|notify|roundtrip|nudge|resync|stream|since|provenance|messages|paging]"
+        "usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|ask|notify|roundtrip|nudge|resync|stream|since|provenance|order|messages|paging]"
     )
     exit(2)
 }
@@ -249,6 +249,65 @@ await check("provenance") {
     let verified = with.filter { $0.provenance?.verified == true }.count
     let summary = kinds.sorted { $0.key < $1.key }.map { "\($0.value) \($0.key)" }.joined(separator: ", ")
     return "all \(turns.count) user turns carry provenance (\(summary)); \(verified) verified"
+}
+
+await check("dump") {
+    // Diagnostic: the target's recent user turns and the human's messages to
+    // it, with the clocks each carries, as the app merges them.
+    let page = try await api.transcript(peerId: target, limit: 60, before: nil)
+    print("TRANSCRIPT (newest last), nextBefore=\(page.nextBefore ?? "nil")")
+    for turn in page.turns.suffix(40) where turn.role == "user" {
+        let p = turn.provenance
+        let body = (p?.body ?? turn.text).replacingOccurrences(of: "\n", with: " ").prefix(60)
+        print(
+            "  \(turn.timestamp)  \(p?.sender.kind ?? "-")/\(p?.sender.name ?? "-") v=\(p?.verified.map(String.init) ?? "-") mid=\(p?.messageId ?? "-") id=\(turn.id.suffix(12))  \(body)"
+        )
+    }
+    let messages = try await api.messages(to: target, limit: 30)
+    print("MESSAGES (as listed)")
+    for m in messages where m.isFromHuman {
+        let body = (try? await api.messageBody(id: m.messageId, peerId: target)) ?? ""
+        print(
+            "  \(m.createdAt ?? "-")  \(m.from ?? "-") \(m.kind ?? "-") mid=\(m.messageId)  \(body.replacingOccurrences(of: "\n", with: " ").prefix(60))"
+        )
+    }
+    return "dumped"
+}
+
+await check("order") {
+    // The thread reads in send order and keeps the newest messages, also after
+    // a reopen (build 12 put the oldest turn last and hid the recent ones).
+    let texts = (1...3).map { "[e2e] order \($0) of 3, \(stamp)" }
+    for text in texts {
+        _ = try await api.send(text, to: target, mode: .notify, attachments: [])
+        try await Task.sleep(for: .milliseconds(700))
+    }
+    try await Task.sleep(for: .seconds(4))
+    let first = try await api.transcript(peerId: target, limit: 40, before: nil).turns
+    let dates = first.compactMap(\.date)
+    guard zip(dates, dates.dropFirst()).allSatisfy({ $0 <= $1 }) else { throw Failure("a transcript page does not read oldest first") }
+    // The human's record has all three, newest first.
+    let listed = try await api.messages(to: target, limit: 20).filter(\.isFromHuman)
+    var bodies: [String] = []
+    for message in listed.prefix(6) { bodies.append((try? await api.messageBody(id: message.messageId, peerId: target)) ?? "") }
+    let order = texts.map { text in bodies.firstIndex { $0.contains(text) } }
+    guard order.allSatisfy({ $0 != nil }) else { throw Failure("the human's record is missing one of the three messages") }
+    guard order.compactMap(\.self) == order.compactMap(\.self).sorted(by: >) else {
+        throw Failure("the record lists them out of send order")
+    }
+    // In the transcript, those that became turns are in send order and at the end.
+    let positions = texts.compactMap { text in first.lastIndex { ($0.envelope?.body ?? "").contains(text) } }
+    guard positions == positions.sorted() else { throw Failure("the transcript has them out of send order: \(positions)") }
+    // A reopen merges with no turn lost or repeated, newest still last.
+    let again = try await api.transcript(peerId: target, limit: 40, before: nil).turns
+    let newest = Set(again.map(\.id))
+    let oldestNew = again.first?.date ?? .distantPast
+    let merged = first.filter { !newest.contains($0.id) && ($0.date ?? .distantPast) < oldestNew } + again
+    guard Set(merged.map(\.id)).count == merged.count else { throw Failure("the reopened thread repeats a turn") }
+    guard Set(first.map(\.id)).isSubset(of: Set(merged.map(\.id))) else { throw Failure("the reopened thread lost a turn") }
+    guard merged.last?.id == again.last?.id else { throw Failure("the newest turn is not last after a reopen") }
+    return
+        "three messages in send order (\(positions.count) in the transcript, all in the record); pages read oldest first; a reopen loses and repeats nothing"
 }
 
 await check("messages") {

@@ -184,7 +184,9 @@ extension MessageEnvelope {
             default: kind = .message
             }
         }
-        body = p.body ?? text
+        // An unverified body is the envelope's own text, which can still carry
+        // Claude Code's reply hints (`↳ ack(...)`); they are never the message.
+        body = Self.stripTrailer(p.body ?? text)
         correlationId = p.correlationId
         recall = nil
         verified = p.verified ?? false
