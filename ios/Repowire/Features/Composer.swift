@@ -103,10 +103,13 @@ struct Composer: View {
             }
             if let replyTo {
                 HStack(spacing: Theme.Space.s) {
-                    Label("Replying to \(model.name(id: replyTo.fromPeerId, fallback: replyTo.from))", systemImage: "arrowshape.turn.up.left.fill")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.Palette.accent)
-                        .lineLimit(1)
+                    Label(
+                        "Replying to \(model.name(id: replyTo.fromPeerId, fallback: replyTo.from))",
+                        systemImage: "arrowshape.turn.up.left.fill"
+                    )
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.Palette.accent)
+                    .lineLimit(1)
                     Spacer(minLength: 0)
                     Button("Send a new message instead", systemImage: "xmark", action: dismissReply)
                         .labelStyle(.iconOnly)

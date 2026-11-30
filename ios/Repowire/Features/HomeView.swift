@@ -94,7 +94,9 @@ private struct NeedsYouPill: View {
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
-                .accessibilityHint(needs.count == 1 && first.fromPeerId == model.orchestrator?.peerId ? "Shows the question" : "Opens the inbox")
+                .accessibilityHint(
+                    needs.count == 1 && first.fromPeerId == model.orchestrator?.peerId ? "Shows the question" : "Opens the inbox"
+                )
                 .accessibilityIdentifier("home.needsYou")
             }
         }

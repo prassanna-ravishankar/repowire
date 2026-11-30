@@ -48,7 +48,8 @@ import Testing
 
 @Suite struct PaneUnavailableTests {
     @Test func plainWordsNotTheDaemonsHint() {
-        let error = PaneUnavailable(code: "ownership_peer_mismatch", hint: "Ownership proof no longer matches the peer backend/path/circle/role.")
+        let error = PaneUnavailable(
+            code: "ownership_peer_mismatch", hint: "Ownership proof no longer matches the peer backend/path/circle/role.")
         #expect(error.message == "Repowire can't confirm this terminal belongs to this agent.")
         #expect(error.errorDescription == error.message)
         #expect(PaneUnavailable.unsupported.title == "Needs a laptop update")
