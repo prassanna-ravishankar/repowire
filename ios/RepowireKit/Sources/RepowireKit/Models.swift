@@ -414,3 +414,22 @@ struct Lossy<Element: Decodable>: Decodable {
 
     private struct Discard: Decodable {}
 }
+
+/// Where an ask stands, from the daemon's wire view (`GET /wire/threads/{id}`).
+public struct AskThread: Decodable, Hashable, Sendable {
+    /// `delivered` once the holder's runtime accepted it; `deferred` while a busy
+    /// holder has it queued; `pending`, `failed`, `queue_expired` and others otherwise.
+    public var state: String
+    public var open: Bool
+    /// The holder's assistant turns since it was handed the ask; -1 when not counted.
+    public var holderTurns: Int?
+
+    public init(state: String, open: Bool, holderTurns: Int? = nil) {
+        self.state = state
+        self.open = open
+        self.holderTurns = holderTurns
+    }
+
+    public var isDelivered: Bool { state == "delivered" }
+    public var didFail: Bool { state == "failed" || state.hasPrefix("queue_") }
+}

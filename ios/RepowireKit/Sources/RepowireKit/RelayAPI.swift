@@ -158,6 +158,14 @@ public struct RelayAPI: MeshService {
         return (try Self.decoder.decode(Trace.self, from: data).stages ?? []).compactMap(\.stage)
     }
 
+    public func thread(correlationId: String) async throws -> AskThread {
+        try Self.decoder.decode(AskThread.self, from: try await data(for: request("wire/threads/\(correlationId)")))
+    }
+
+    public func nudge(correlationId: String) async throws {
+        _ = try await data(for: request("wire/threads/\(correlationId)/nudge", method: "POST", body: [String: Any]()))
+    }
+
     /// Multipart `file` field, as the dashboard sends it.
     public func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef {
         guard data.count <= AttachmentRef.maxBytes else { throw MeshError.attachmentTooLarge(bytes: data.count) }

@@ -88,7 +88,9 @@ struct ConversationView<Top: View>: View {
                         .padding(Theme.Space.m)
                         .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
                 }
-                WorkingLine(peer: peer, waitingSince: model.waiting(on: peer).first?.sentAt)
+                if let ask = model.waiting(on: peer).first {
+                    AskStatusLine(ask: ask, status: model.status(of: ask, on: peer), peer: peer)
+                }
             }
             .padding(.horizontal, Theme.Space.l)
             .padding(.vertical, Theme.Space.s)
@@ -648,22 +650,82 @@ private struct PeerMessageRow: View {
     }
 }
 
-/// The foot of the thread while something is in flight: ChatGPT's breathing
-/// dot where the reply will land. Nothing at rest.
-private struct WorkingLine: View {
+/// Under your open ask: where it stands, as the daemon reports it. Only a
+/// running turn breathes (ChatGPT's dot); every other state is still text, as
+/// Messages says Delivered.
+private struct AskStatusLine: View {
+    @Environment(AppModel.self) private var model
+    let ask: AppModel.SentAsk
+    let status: AppModel.AskStatus
     let peer: Peer
-    let waitingSince: Date?
+    @State private var nudging = false
+    @State private var nudged = 0
+    @State private var error: String?
 
     var body: some View {
-        if peer.isWorking || waitingSince != nil {
-            ThinkingOrb(preset: .large)
-                .padding(.top, Theme.Space.xs)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement()
-                .accessibilityLabel(peer.isWorking ? "\(peer.label) is working" : "Waiting for \(peer.label) to reply")
-                .accessibilityIdentifier("conversation.waiting")
-                .transition(.opacity)
+        Group {
+            switch status {
+            case .working:
+                ThinkingOrb(preset: .large)
+                    .padding(.top, Theme.Space.xs)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement()
+                    .accessibilityLabel("\(peer.label) is working on it")
+            case .unanswered(let since):
+                HStack(spacing: Theme.Space.s) {
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        Text("Not answered yet · \(Self.age(since, now: context.date))")
+                    }
+                    Spacer(minLength: Theme.Space.s)
+                    Button(nudged > 0 ? "Nudged" : "Nudge", action: nudge)
+                        .font(.footnote.weight(.semibold))
+                        .disabled(nudging || nudged > 0)
+                        .accessibilityIdentifier("conversation.nudge")
+                }
+                .frame(maxWidth: .infinity)
+            default:
+                Text(caption).frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            if let error {
+                Text(error).foregroundStyle(Theme.Palette.danger).frame(maxWidth: .infinity, alignment: .trailing)
+            }
         }
+        .font(.footnote)
+        .foregroundStyle(status == .failed ? Theme.Palette.danger : Theme.Palette.muted)
+        .accessibilityIdentifier("conversation.waiting")
+        .sensoryFeedback(.impact(weight: .light), trigger: nudged)
+        .animation(Theme.Motion.quick, value: status)
+    }
+
+    private var caption: String {
+        switch status {
+        case .sent: "Sent"
+        case .delivered: "Delivered"
+        case .offline: "\(peer.label) is offline; it gets this when it's back"
+        case .failed: "Not delivered"
+        case .working, .unanswered: ""
+        }
+    }
+
+    private func nudge() {
+        nudging = true
+        error = nil
+        Task {
+            do {
+                try await model.nudge(ask)
+                nudged += 1
+            } catch {
+                self.error = (error as? MeshError)?.errorDescription ?? error.localizedDescription
+            }
+            nudging = false
+        }
+    }
+
+    static func age(_ since: Date, now: Date) -> String {
+        let minutes = max(1, Int(now.timeIntervalSince(since) / 60))
+        if minutes < 60 { return "\(minutes)m" }
+        let hours = minutes / 60
+        return hours < 24 ? "\(hours)h" : "\(hours / 24)d"
     }
 }
 

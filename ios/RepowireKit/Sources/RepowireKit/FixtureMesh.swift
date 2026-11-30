@@ -155,6 +155,13 @@ public actor FixtureMesh: MeshService {
         log.contains { $0.type == "ack" && $0.correlationId == correlationId } ? ["delivered", "acked", "closed"] : ["delivered"]
     }
 
+    public func thread(correlationId: String) async throws -> AskThread {
+        let answered = log.contains { $0.type == "ack" && $0.correlationId == correlationId }
+        return AskThread(state: "delivered", open: !answered, holderTurns: answered ? 1 : 0)
+    }
+
+    public func nudge(correlationId: String) async throws {}
+
     public func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef {
         guard data.count <= AttachmentRef.maxBytes else { throw MeshError.attachmentTooLarge(bytes: data.count) }
         return AttachmentRef(

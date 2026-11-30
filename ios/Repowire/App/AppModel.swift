@@ -211,22 +211,65 @@ final class AppModel {
         UserDefaults.standard.set(try? JSONEncoder().encode(sentAsks), forKey: Keys.sentAsks)
     }
 
-    /// Stages after which an ask needs nothing more from its asker.
-    private static let finished: Set<String> = ["acked", "closed", "answered", "declined", "cancelled", "expired"]
+    /// Where each open ask stands, from the daemon's wire view. Not persisted:
+    /// it is re-read whenever the mesh changes.
+    private(set) var askThreads: [String: AskThread] = [:]
 
-    /// Marks asks the daemon has closed. The event window forgets old acks, so
-    /// it cannot be the judge; the daemon's trace is.
-    func reconcileSentAsks() async {
-        guard let service, sentAsks.contains(where: \.isOpenAsk) else { return }
+    /// Reads where open asks stand and marks the ones the daemon closed. The
+    /// event window forgets old acks, so it cannot be the judge; the daemon is.
+    /// `all` checks every open ask; otherwise only each peer's latest, the one
+    /// its thread shows.
+    func reconcileSentAsks(all: Bool = false) async {
+        guard let service else { return }
+        var asks = sentAsks.filter(\.isOpenAsk)
+        if !all { asks = Dictionary(asks.map { ($0.peerId, $0) }, uniquingKeysWith: { $1 }).map(\.value) }
+        guard !asks.isEmpty else { return }
         var closed: Set<String> = []
-        for ask in sentAsks where ask.isOpenAsk {
-            if let stages = try? await service.trace(correlationId: ask.correlationId), !Self.finished.isDisjoint(with: stages) {
-                closed.insert(ask.correlationId)
-            }
+        for ask in asks {
+            guard let thread = try? await service.thread(correlationId: ask.correlationId) else { continue }
+            askThreads[ask.correlationId] = thread
+            if !thread.open { closed.insert(ask.correlationId) }
         }
         guard !closed.isEmpty else { return }
         for index in sentAsks.indices where closed.contains(sentAsks[index].correlationId) { sentAsks[index].closed = true }
         saveSent()
+    }
+
+    /// What the human sees under an open ask. Each state is what the daemon
+    /// reports, never a guess: the breathing dot means the agent's turn is
+    /// running with the ask delivered, and nothing else.
+    enum AskStatus: Equatable {
+        /// Accepted by the relay; not yet confirmed in the agent's session.
+        case sent
+        /// In the agent's session or queue, and the agent has not started on it.
+        case delivered
+        /// Delivered, and the agent's turn is running.
+        case working
+        /// Delivered, the agent is idle, and the ask is still open.
+        case unanswered(since: Date)
+        /// The agent is offline; the daemon delivers when it is back.
+        case offline
+        /// The daemon gave up delivering it.
+        case failed
+    }
+
+    func status(of ask: SentAsk, on peer: Peer) -> AskStatus {
+        let thread = askThreads[ask.correlationId]
+        if thread?.didFail == true { return .failed }
+        if peer.status == .offline { return .offline }
+        guard let thread else { return .sent }
+        guard thread.isDelivered else { return thread.state == "deferred" ? .delivered : .sent }
+        if peer.isWorking { return .working }
+        // An idle agent that has taken a turn since, or has had a while, read it
+        // and has not answered. Right after delivery it is still starting.
+        let started = (thread.holderTurns ?? 0) > 0 || ask.sentAt < .now.addingTimeInterval(-120)
+        return started ? .unanswered(since: ask.sentAt) : .delivered
+    }
+
+    /// Reminds the agent of an open ask (the daemon's wire nudge).
+    func nudge(_ ask: SentAsk) async throws {
+        guard let service else { return }
+        try await service.nudge(correlationId: ask.correlationId)
     }
 
     private static func rosterOrder(_ lhs: Peer, _ rhs: Peer) -> Bool {
@@ -325,7 +368,7 @@ final class AppModel {
             lastUpdated = .now
         }
         bumpAll()
-        await reconcileSentAsks()
+        await reconcileSentAsks(all: true)
     }
 
     private func merge(_ incoming: [MeshEvent]) {
@@ -340,7 +383,8 @@ final class AppModel {
         }
         if fresh.contains(where: \.isLifecycle) { Task { await reloadPeers() } }
         if jobsVisible, fresh.contains(where: { $0.type == "job_state_changed" }) { Task { await reloadJobs() } }
-        if fresh.contains(where: { $0.type == "ack" }) { Task { await reconcileSentAsks() } }
+        // An ack closes an ask; a peer starting or ending a turn moves it along.
+        if fresh.contains(where: { $0.type == "ack" || $0.isLifecycle }) { Task { await reconcileSentAsks() } }
         // Inbox events carry no text; the items are read from /inbox.
         if fresh.contains(where: { $0.type.hasPrefix("inbox_") || $0.type == "ack" }) { Task { await reloadInbox() } }
     }
@@ -501,6 +545,14 @@ final class AppModel {
                 correlationId: cid ?? "local-\(UUID().uuidString)", peerId: peer.peerId, text: text, sentAt: .now,
                 notify: mode == .notify ? true : nil))
         saveSent()
+        // One look once the daemon has had a moment to hand it over; after that,
+        // the peer's own status events move it along.
+        if mode == .ask {
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                await reconcileSentAsks()
+            }
+        }
         activity[peer.peerId, default: 0] += 1
     }
 

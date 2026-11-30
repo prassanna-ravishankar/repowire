@@ -21,6 +21,10 @@ public protocol MeshService: Sendable {
     func messageBody(id: String, peerId: String) async throws -> String
     /// The stages the daemon recorded for an ask, oldest first.
     func trace(correlationId: String) async throws -> [String]
+    /// Where an ask stands: delivered or queued, open or closed.
+    func thread(correlationId: String) async throws -> AskThread
+    /// Reminds the ask's holder; the daemon allows one per 10 minutes per ask.
+    func nudge(correlationId: String) async throws
     /// Stores a file on the daemon for a later send. Files over 10 MB are refused here.
     func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef
     func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws
@@ -64,6 +68,7 @@ public enum MeshError: LocalizedError, Equatable {
             case 413: "That file is too big to send. Attachments can be up to 10 MB."
             case 507: "Your computer's attachment space is full. Old attachments clear out after a while."
             case 409: "More than one agent has that name."
+            case 429: "Already nudged in the last 10 minutes."
             case 500..<600: "Something went wrong on your computer's side."
             default: message.isEmpty ? "The request failed." : message
             }
