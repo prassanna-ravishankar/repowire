@@ -96,12 +96,9 @@ func (h *Hub) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wrote(initial)
-	// Drain any wake raised during the initial flush: we have already delivered
-	// everything currently buffered, so collapse a stale signal.
-	select {
-	case <-wake:
-	default:
-	}
+	// A wake raised since subscribing is left pending, never drained: it may
+	// be the only signal for an event added after the batch above was read
+	// (say during its flush). A stale wake costs one empty EventsSince.
 
 	ticker := time.NewTicker(sseHeartbeat)
 	defer ticker.Stop()

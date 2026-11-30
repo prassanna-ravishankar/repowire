@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -177,4 +178,65 @@ func TestEventsStreamResumesSince(t *testing.T) {
 			t.Fatalf("first frame %s, want the window from %s", got, ids[0])
 		}
 	})
+}
+
+// flushHookWriter is a ResponseWriter whose first Flush runs onFirstFlush,
+// so a test can add an event exactly while the initial batch is flushing.
+type flushHookWriter struct {
+	mu           sync.Mutex
+	header       http.Header
+	body         strings.Builder
+	flushes      int
+	onFirstFlush func()
+}
+
+func (w *flushHookWriter) Header() http.Header { return w.header }
+func (w *flushHookWriter) WriteHeader(int)     {}
+func (w *flushHookWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.body.Write(p)
+}
+func (w *flushHookWriter) Flush() {
+	w.mu.Lock()
+	w.flushes++
+	first := w.flushes == 1
+	w.mu.Unlock()
+	if first {
+		w.onFirstFlush()
+	}
+}
+func (w *flushHookWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.body.String()
+}
+
+// TestEventsStreamDeliversAnEventAddedDuringTheFirstFlush: an event added
+// after the first batch was read but while it is flushing raises the only
+// wake for it, so it must still be streamed without waiting for another one.
+func TestEventsStreamDeliversAnEventAddedDuringTheFirstFlush(t *testing.T) {
+	h := newTestHub(t)
+	h.reg.AddEvent(context.Background(), "chat_turn", map[string]any{"peer": "a", "text": "before"})
+	newest, _ := h.reg.GetEvents()[0]["id"].(string)
+	w := &flushHookWriter{header: http.Header{}}
+	w.onFirstFlush = func() {
+		h.reg.AddEvent(context.Background(), "chat_turn", map[string]any{"peer": "a", "text": "during-flush"})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/events/stream?since="+url.QueryEscape(newest), nil).WithContext(ctx)
+	done := make(chan struct{})
+	go func() { h.handleEventsStream(w, req); close(done) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(w.String(), "during-flush") {
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatalf("an event added during the first flush was never streamed; body=%q", w.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
 }
