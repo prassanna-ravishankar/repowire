@@ -75,23 +75,46 @@ step 2, and one without is `terminal`.
 ### 3. Verified when the record matches
 
 A delivery is **verified** when its record exists and the envelope's body is
-what the daemon sends for that record. That body is one of:
-- the record's text, followed only by the ask hint line (`↳ ack(…)` or
-  `↳ answer(…)`) and the attachment lines the transport adds;
-- the pull nudge for that record (`Nudge(msg)`, plus the hint).
+exactly what the daemon composes for that record. The shared wire-body function
+is the same one the router and hooks use, not a loose suffix strip:
+- **push:** the record's text, then the router's full hint (all the ack or
+  decline alternatives, or the answer alternatives for a structured question),
+  then the attachment lines the hooks append (`FormatAttachments`);
+- **pull:** the two-line `Nudge(msg)`, the preview line and the `read_message`
+  line, then the hint, with no attachment lines (pull clears them).
+
+Each form uses its own escaping: HTML escaping inside `<peer-message>`, and only
+`EscapeRecallTags` in the human form. The parser undoes exactly that.
+Round-trip fixtures pin each composition:
+- push ask with attachments;
+- a structured-question answer hint;
+- notify with attachments;
+- pull ask;
+- human text containing a literal `&amp;` and recall tags.
 
 When verified:
 - **Sender** comes from the record's `from_peer_id`, resolved in the registry:
   - Prass is the human peer's id;
   - a human surface peer, such as `telegram` or `dashboard`, is
-    `kind: human` with that `surface`;
+    `kind: human`, with that `surface` (`proto.IsInboxSurface`);
   - anyone else is `kind: peer`.
+  - `surface` is optional. The registry maps a surface sender to the canonical
+    human before the message is recorded, so a human message usually records
+    the human peer and its surface cannot be recovered. It is then omitted.
   - A sender no longer in the registry keeps the record's `from_name`, with
     `kind: peer`.
 - **Message fields:** `message_kind`, `correlation_id` and `attachments` come
   from the record.
 - **Body:** for a push, the record's text. For a nudge, the nudge line, with
   `delivered_as: nudge`. The app fetches the full message by `message_id`.
+
+**An inbox entry with no Repowire envelope**, such as Claude Code's own
+session-to-session messages, gets:
+- `sender.kind: unknown`;
+- `verified: false`;
+- the whole original text as `body`.
+
+It is never dropped and never given an empty parsed body.
 
 Anything else, meaning no message id (older history), no record (retention
 passed), or a body that does not match, is **unverified**:
@@ -106,6 +129,10 @@ Clients style an unverified sender as a claim.
 The daemon's recall block follows the envelope, and #678 already strips it from
 `text`. A legacy turn whose whole content was an old in-body recall block is
 `system`, `system_kind: recall`.
+
+It is classified from the raw entry, before recall stripping. Today's parsers
+drop a turn left empty by stripping, so the classification has to happen first
+or the row would never be returned.
 
 ### 5. The fields
 
@@ -128,6 +155,13 @@ Each user item keeps `text` and gains one nested object:
 - **`system_kind`:** `compaction`, `task_notification`, `meta` or `recall`.
 - **Coverage:** every user item that a new daemon returns from `/transcript`,
   `/timeline` or timeline search carries `provenance`.
+  - `/timeline` selects the history entry for a user turn over the live event,
+    even though their ids differ today:
+    - the Stop hook's user event has no `turn_id`;
+    - Codex posts its `turnId`, while history uses the entry offset.
+
+    A live user event matched to a history entry is replaced by it, so it gets
+    computed provenance.
   - A timeline user item that exists only as a live event, with no history entry
     to read, carries `sender.kind: unknown` and `verified: false`.
   - So an absent `provenance` always means an older daemon, which is the only
@@ -157,7 +191,14 @@ Each user item keeps `text` and gains one nested object:
   real transcripts.
 - **Senders:** a human surface's message is `human` with its surface, and Prass's
   own is `human` by the human peer's id.
-- **Timeline:** a live-only user item carries `unknown`, never no field.
+- **Timeline:**
+  - a live-only user item carries `unknown`, never no field;
+  - a user turn present in both live events and history is returned from
+    history, with computed provenance.
+- **Edge rows:**
+  - an `origin.kind = "peer"` entry without a Repowire envelope is `unknown`,
+    with its full text;
+  - a legacy recall-only entry is `system/recall`, not dropped.
 - **Cost:** a 500-turn page makes one message query.
 
 ## Appendix: revision 4, if a real forgery threat appears
