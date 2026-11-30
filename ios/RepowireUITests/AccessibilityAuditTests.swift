@@ -65,11 +65,16 @@ final class AccessibilityAuditTests: XCTestCase {
         var top = app.frame.minY
         if nav.exists { top = nav.frame.maxY + Self.scrollEdgeEffect }
         if pill.exists && pill.isHittable { top = max(top, pill.frame.maxY + Self.scrollEdgeEffect) }
+        // A search field under the bar (Agents) is glass too, with the same fade below it.
+        let search = app.searchFields.firstMatch
+        if search.exists && search.isHittable { top = max(top, search.frame.maxY + Self.scrollEdgeEffect) }
         // The composer floats on glass above the tab bar in a conversation.
         let composer = app.textViews["composer.text"]
         let bottom =
             composer.exists && composer.isHittable
-            ? composer.frame.minY - Self.scrollEdgeEffect : tabs.exists ? tabs.frame.minY : app.frame.maxY
+            ? composer.frame.minY - Self.scrollEdgeEffect
+            // The tab bar fades content above it the same way.
+            : tabs.exists ? tabs.frame.minY - Self.scrollEdgeEffect : app.frame.maxY
         let readable = CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: bottom - top)
         try app.performAccessibilityAudit { issue in
             if let reason = Self.knownFalsePositive(issue, readable: readable, screen: screen) {
