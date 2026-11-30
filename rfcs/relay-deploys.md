@@ -63,6 +63,18 @@ Everything else that is in the image waits for one of those deploys:
 That is a policy choice, not a claim that they are irrelevant. A change that
 needs the relay sooner gets a manual dispatch.
 
+**Every deploy, of any kind, is one candidate commit, run one at a time:**
+- It pins one candidate sha at the start. CI must be green for exactly that sha,
+  and that is the sha it builds and deploys.
+- All deploys share one `concurrency` group, without cancel-in-progress, so a
+  push, the schedule, a tag and a manual dispatch never overlap.
+- Just before `helm upgrade`, it reads the live deployment's image tag. It
+  deploys only if the candidate is that commit or a descendant of it
+  (`git merge-base --is-ancestor live candidate`). A queued older run therefore
+  cannot roll back a newer deploy.
+- A live tag that is missing, malformed or not in history fails the run loudly;
+  it is never treated as "deploy anyway".
+
 **2. Build every image on pull requests, without deploying.** A separate,
 unprivileged workflow builds the relay image for any pull request that touches
 its inputs (`daemon-go/**`, `web/**`, `Dockerfile`, `.dockerignore`). It holds no
@@ -96,7 +108,9 @@ budget of 8 seconds, well under the pod's 30-second grace:
    - `/health` answers 503, so the pod is no longer ready;
    - new daemon WebSocket upgrades are refused with 503.
 
-   Nothing new attaches to the old pod.
+   `draining` is set under the same lock that registers a daemon connection, so
+   no upgrade can register after the drain begins. Nothing new attaches to the
+   old pod.
 2. **Fail work in flight promptly:**
    - pending tunneled requests and streams get their error now, through the
      existing failure and unregister paths;
@@ -104,8 +118,12 @@ budget of 8 seconds, well under the pod's 30-second grace:
 3. **Close every daemon socket with status `1012`** (service restart),
    concurrently. Each close waits at most 2 seconds, then the socket is closed
    hard. No network call runs under the server's lock.
-4. **`http.Server.Shutdown`** with the remaining budget. Its base context is
-   cancelled first, so long-lived event streams end, not hold it open.
+4. **Only then is the base context cancelled**, followed by
+   `http.Server.Shutdown` with the remaining budget, so long-lived event
+   streams end rather than hold it open. The order matters:
+   - each daemon socket's handler reads under its request context, and closes
+     the socket hard when that context ends;
+   - so cancelling before step 3 would turn the intended 1012 into a bare EOF.
 
 **5. Daemons reconnect quickly, within bounds.** When a daemon's tunnel ends
 with `1012`, it opens a restart window of 60 seconds, measured on a monotonic
