@@ -105,7 +105,7 @@ private struct OrchestratorPicker: View {
                 selection: Binding(get: { model.orchestrator?.peerId }, set: { model.chosenOrchestratorId = $0 })
             ) {
                 ForEach(model.orchestratorCandidates) { peer in
-                    Text("\(peer.label), \(peer.activityLabel.lowercased())").tag(Optional(peer.peerId))
+                    Text("\(model.name(peer)), \(peer.activityLabel.lowercased())").tag(Optional(peer.peerId))
                 }
             }
         } label: {

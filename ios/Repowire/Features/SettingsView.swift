@@ -34,7 +34,7 @@ struct SettingsView: View {
                             selection: Binding(get: { model.orchestrator?.peerId }, set: { model.chosenOrchestratorId = $0 })
                         ) {
                             ForEach(model.orchestratorCandidates) { peer in
-                                Text(peer.label).tag(Optional(peer.peerId))
+                                Text(model.name(peer)).tag(Optional(peer.peerId))
                             }
                         }
                     } footer: {

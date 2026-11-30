@@ -69,7 +69,11 @@ final class AppModel {
 
     private(set) var phase: Phase = .onboarding
     private(set) var connection: Connection = .connecting
-    private(set) var peers: [Peer] = []
+    private(set) var peers: [Peer] = [] {
+        didSet { names = PeerName.friendly(for: peers) }
+    }
+    /// Friendly names by peer id (`PeerName`), kept with the roster.
+    private(set) var names: [String: String] = [:]
     private(set) var events: [MeshEvent] = []
     /// Jobs by the daemon's own groups; Recent pages with `closedCursor`.
     private(set) var jobGroups: [JobGroup: [Job]] = [:]
@@ -286,8 +290,25 @@ final class AppModel {
         try await service.nudge(correlationId: ask.correlationId)
     }
 
+    /// The name a person reads for a peer.
+    func name(_ peer: Peer) -> String { names[peer.peerId] ?? peer.label }
+
+    /// The name for a sender known by id and by display name.
+    func name(id: String?, fallback: String) -> String {
+        id.flatMap(peer(id:)).map(name) ?? peers.first { $0.name == fallback || $0.label == fallback }.map(name) ?? fallback
+    }
+
+    /// The name for whoever sent an inbox item: the peer's, when it is known.
+    func name(from item: InboxItem) -> String { peer(for: item).map(name) ?? item.from }
+
+    /// By activity, as Linear lists what moves: working agents first, then
+    /// ones waiting for input, online, busy, offline; the most recently seen
+    /// first within each; then by name.
     private static func rosterOrder(_ lhs: Peer, _ rhs: Peer) -> Bool {
-        (lhs.status.rank, lhs.label) < (rhs.status.rank, rhs.label)
+        if lhs.activityRank != rhs.activityRank { return lhs.activityRank < rhs.activityRank }
+        let seen = (lhs.lastSeenDate ?? .distantPast, rhs.lastSeenDate ?? .distantPast)
+        if seen.0 != seen.1 { return seen.0 > seen.1 }
+        return lhs.label < rhs.label
     }
 
     // MARK: Connection
@@ -708,9 +729,18 @@ final class AppModel {
 extension Peer.Status {
     fileprivate var rank: Int {
         switch self {
-        case .busy: 0
-        case .online: 1
-        case .offline: 2
+        case .online: 2
+        case .busy: 3
+        case .offline: 4
         }
+    }
+}
+
+extension Peer {
+    /// 0 working, 1 waiting for input, then the status rank.
+    fileprivate var activityRank: Int {
+        if isWorking { return 0 }
+        if turnState == "awaiting_input" { return 1 }
+        return status.rank
     }
 }

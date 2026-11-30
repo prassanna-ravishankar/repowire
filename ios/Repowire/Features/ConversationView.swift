@@ -142,13 +142,13 @@ struct ConversationView<Top: View>: View {
                 if reading && !atBottom { jumpButton.alignmentGuide(.top) { $0[.bottom] } }
             }
         }
-        .navigationTitle(peer.label)
+        .navigationTitle(model.name(peer))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             // Name and live status, as Messages shows a contact under the notch.
             ToolbarItem(placement: .principal) {
                 VStack(spacing: Theme.Space.xxs) {
-                    Text(peer.label).font(.headline).lineLimit(1)
+                    Text(model.name(peer)).font(.headline).lineLimit(1)
                     HStack(spacing: Theme.Space.xs) {
                         PeerActivity(peer: peer)
                         Text(subtitle(peer)).font(.caption).foregroundStyle(Theme.Palette.muted).lineLimit(1)
@@ -158,7 +158,7 @@ struct ConversationView<Top: View>: View {
                 .accessibilityIdentifier("conversation.title")
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("About \(peer.label)", systemImage: "info.circle") { showInfo = true }
+                Button("About \(model.name(peer))", systemImage: "info.circle") { showInfo = true }
                     .accessibilityIdentifier("conversation.info")
             }
         }
@@ -540,7 +540,7 @@ private struct EntryView: View {
                         .contextMenu { menu(body, date: turn.date, original: turn.text) }
                 }
             } else {
-                Bubble(text: turn.text, style: .agent, sender: peer.label, date: turn.date, tools: turn.toolCalls ?? [])
+                Bubble(text: turn.text, style: .agent, sender: model.name(peer), date: turn.date, tools: turn.toolCalls ?? [])
                     .contextMenu { menu(turn.text, date: turn.date, original: nil) }
             }
         case .received(let message):
@@ -564,7 +564,7 @@ private struct EntryView: View {
             }
         case .message(let item):
             Bubble(
-                text: item.text, style: .toYou, sender: peer.label, caption: item.kind == "answer" ? "Reply to you" : "Note to you",
+                text: item.text, style: .toYou, sender: model.name(peer), caption: item.kind == "answer" ? "Reply to you" : "Note to you",
                 date: item.date
             )
             .contextMenu { menu(item.text, date: item.date, original: nil) }
@@ -761,7 +761,7 @@ private struct AskStatusLine: View {
         switch status {
         case .sent: "Sent"
         case .delivered: "Delivered"
-        case .offline: "\(peer.label) went offline before answering"
+        case .offline: "\(model.name(peer)) went offline before answering"
         case .failed: "Not delivered"
         case .working, .unanswered: ""
         }
@@ -792,15 +792,16 @@ private struct AskStatusLine: View {
 /// A thread with nothing in it yet: a greeting and one quiet question, centred,
 /// as ChatGPT's home greets you ("Afternoon / What's on your list?").
 private struct EmptyThread: View {
+    @Environment(AppModel.self) private var model
     let peer: Peer
     let isHome: Bool
 
     var body: some View {
         VStack(spacing: Theme.Space.xxs) {
-            Text(isHome ? Self.greeting(at: .now) : peer.label)
+            Text(isHome ? Self.greeting(at: .now) : model.name(peer))
                 .font(.title3)
                 .foregroundStyle(Theme.Palette.foreground)
-            Text(isHome ? "What should your agents do?" : "What should \(peer.label) do?")
+            Text(isHome ? "What should your agents do?" : "What should \(model.name(peer)) do?")
                 .font(.title3)
                 .foregroundStyle(Theme.Palette.muted)
         }
@@ -862,6 +863,7 @@ struct FlowTools: View {
 
 /// Who the agent is and where it runs: tapping a contact's name in Messages.
 private struct AgentInfo: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let peer: Peer
 
@@ -882,12 +884,14 @@ private struct AgentInfo: View {
                     if let circle = peer.circle { LabeledContent("Circle", value: circle) }
                 }
                 Section {
+                    // The name agents and the CLI address it by.
+                    LabeledContent("Address") { Text("@\(peer.label)").font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                     if let backend = peer.backend { LabeledContent("Runtime", value: backend) }
-                    if let model = peer.model { LabeledContent("Model", value: model) }
+                    if let runtimeModel = peer.model { LabeledContent("Model", value: runtimeModel) }
                     LabeledContent("Peer ID") { Text(peer.peerId).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                 }
             }
-            .navigationTitle(peer.label)
+            .navigationTitle(model.name(peer))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }

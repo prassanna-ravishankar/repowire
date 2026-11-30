@@ -87,35 +87,42 @@ struct MessageRow: View {
     @Environment(AppModel.self) private var model
     let item: InboxItem
 
+    /// Linear's inbox row: the sender's monogram with what the item is on its
+    /// corner, the name in bold while unread, one or two grey lines of text.
     var body: some View {
-        let content = VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            HeaderRow {
-                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                    Text(item.from)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.Palette.foreground)
-                    if item.kind == "answer" {
-                        Text("replied")
+        let sender = model.name(from: item)
+        let peer = model.peer(for: item)
+        let content = HStack(alignment: .top, spacing: Theme.Space.m) {
+            Monogram(name: sender, seed: peer?.peerId ?? item.from, isOrchestrator: peer?.isOrchestrator == true) {
+                AvatarBadge(symbol: item.kind == "answer" ? "arrowshape.turn.up.left.fill" : "bell.fill", tint: Theme.Palette.subtle)
+            }
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                HeaderRow {
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                        Text(sender)
+                            .font(.subheadline.weight(item.read ? .regular : .semibold))
+                            .foregroundStyle(Theme.Palette.foreground)
+                        Text(item.kind == "answer" ? "replied" : "wrote")
                             .font(.subheadline)
                             .foregroundStyle(Theme.Palette.muted)
                     }
+                } trailing: {
+                    Timestamp(date: item.date)
                 }
-            } trailing: {
-                Timestamp(date: item.date)
+                Text(markdown: item.text)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.Palette.muted)
+                    .lineLimit(2)
             }
-            Text(markdown: item.text)
-                .font(.subheadline)
-                .foregroundStyle(Theme.Palette.muted)
-                .lineLimit(3)
         }
-        .padding(.vertical, Theme.Space.xs)
+        .padding(.vertical, Theme.Space.xxs)
         // Mail's unread dot, in the leading gutter.
         .overlay(alignment: .topLeading) {
             if !item.read {
                 Circle()
                     .fill(Theme.Palette.accent)
                     .frame(width: Theme.Size.statusDot, height: Theme.Size.statusDot)
-                    .offset(x: -Theme.Space.m - Theme.Space.xxs, y: Theme.Space.s)
+                    .offset(x: -Theme.Space.m - Theme.Space.xxs, y: Theme.Space.m)
                     .accessibilityLabel("Unread")
             }
         }

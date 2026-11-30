@@ -182,3 +182,56 @@ extension View {
             .foregroundStyle(Theme.Palette.foreground, Theme.Palette.muted)
     }
 }
+
+/// An agent's monogram: its initials on a colour of its own, the same on every
+/// screen, with an optional badge on the corner (what an item is, or the
+/// agent's status). Decorative: the row beside it says the name and state.
+struct Monogram<Badge: View>: View {
+    let name: String
+    let seed: String
+    var isOrchestrator = false
+    var size: CGFloat = Theme.Size.avatar
+    @ViewBuilder var badge: Badge
+
+    var body: some View {
+        Text(PeerName.initials(name))
+            .font(.system(size: size * 0.4, weight: .semibold, design: .rounded))
+            .foregroundStyle(Theme.Palette.onBubble)
+            .minimumScaleFactor(0.5)
+            .frame(width: size, height: size)
+            .background(fill, in: .circle)
+            .overlay(alignment: .bottomTrailing) {
+                badge.offset(x: size * 0.08, y: size * 0.08)
+            }
+            .accessibilityHidden(true)
+    }
+
+    private var fill: Color {
+        if isOrchestrator { return Theme.Palette.bubble }
+        let palette = Theme.Palette.monograms
+        // A stable hash: String.hashValue changes between launches.
+        let sum = seed.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0x7fff_ffff }
+        return palette[sum % palette.count]
+    }
+}
+
+extension Monogram where Badge == EmptyView {
+    init(name: String, seed: String, isOrchestrator: Bool = false, size: CGFloat = Theme.Size.avatar) {
+        self.init(name: name, seed: seed, isOrchestrator: isOrchestrator, size: size) { EmptyView() }
+    }
+}
+
+/// A small symbol in a ring of the page colour, for a monogram's corner.
+struct AvatarBadge: View {
+    let symbol: String
+    let tint: Color
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: Theme.Size.avatarBadge * 0.55, weight: .bold))
+            .foregroundStyle(Theme.Palette.onBubble)
+            .frame(width: Theme.Size.avatarBadge, height: Theme.Size.avatarBadge)
+            .background(tint, in: .circle)
+            .background(Circle().fill(Theme.Palette.surface).padding(-2))
+    }
+}

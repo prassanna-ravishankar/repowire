@@ -12,13 +12,23 @@ struct QuestionCard: View {
     @State private var reply = ""
 
     private var busy: Bool { model.answering.contains(item.correlationId) }
+    private var sender: String { model.name(id: item.fromPeerId, fallback: item.from) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             HeaderRow {
-                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                    Text(item.from)
+                HStack(alignment: .center, spacing: Theme.Space.s) {
+                    if !compact {
+                        Monogram(
+                            name: sender, seed: item.fromPeerId ?? item.from,
+                            isOrchestrator: item.fromPeerId.flatMap(model.peer(id:))?.isOrchestrator == true,
+                            size: Theme.Size.avatarSmall)
+                    }
+                    Text(sender)
                         .font(.subheadline.weight(.semibold))
+                        // A short name never breaks mid-word; a long one truncates.
+                        .lineLimit(1)
+                        .layoutPriority(1)
                         .foregroundStyle(Theme.Palette.foreground)
                     Badge(
                         text: item.isApproval ? "Approval" : "Question",
@@ -96,7 +106,7 @@ struct QuestionCard: View {
                 .accessibilityHint("Replies \"Got it\" and closes the question")
                 .accessibilityIdentifier("question.ack")
             HStack(alignment: .bottom, spacing: Theme.Space.s) {
-                TextField("Or reply to \(item.from)", text: $reply, axis: .vertical)
+                TextField("Or reply to \(sender)", text: $reply, axis: .vertical)
                     .lineLimit(1...4)
                     .padding(.horizontal, Theme.Space.m)
                     .frame(minHeight: Theme.Size.tapTarget)

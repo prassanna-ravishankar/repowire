@@ -160,8 +160,8 @@ struct Composer: View {
     }
 
     private var placeholder: String {
-        if peer.status == .offline { return "\(peer.label) is offline" }
-        return mode == .ask ? "Message \(peer.label)" : "Notify \(peer.label), no reply needed"
+        if peer.status == .offline { return "\(model.name(peer)) is offline" }
+        return mode == .ask ? "Message \(model.name(peer))" : "Notify \(model.name(peer)), no reply needed"
     }
 
     private func load(_ item: PhotosPickerItem?) async {

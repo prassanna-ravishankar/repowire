@@ -28,7 +28,9 @@ struct PeersView: View {
     private var circles: [(name: String, peers: [Peer])] {
         let matches = model.listedPeers.filter { !$0.isOrchestrator }.filter { peer in
             query.isEmpty
-                || [peer.label, peer.description ?? "", peer.circle ?? ""].contains { $0.localizedCaseInsensitiveContains(query) }
+                || [peer.label, model.name(peer), peer.description ?? "", peer.circle ?? ""].contains {
+                    $0.localizedCaseInsensitiveContains(query)
+                }
         }
         return Dictionary(grouping: matches) { $0.circle ?? "global" }
             .map { (name: $0.key, peers: $0.value) }
@@ -103,15 +105,19 @@ struct CircleHeader: View {
 }
 
 struct PeerRow: View {
+    @Environment(AppModel.self) private var model
     let peer: Peer
 
+    /// Linear's row: a monogram carrying the agent's state on its corner, one
+    /// bold line with the name, one grey line with what it is doing.
     var body: some View {
-        HStack(alignment: .top, spacing: Theme.Space.m) {
-            PeerActivity(peer: peer)
-                .padding(.top, Theme.Space.xxs)
-            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+        HStack(alignment: .center, spacing: Theme.Space.m) {
+            Monogram(name: model.name(peer), seed: peer.peerId, isOrchestrator: peer.isOrchestrator) {
+                stateBadge
+            }
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 HeaderRow {
-                    Text(peer.label)
+                    Text(model.name(peer))
                         .font(.body.weight(.semibold))
                         .foregroundStyle(peer.status == .offline ? Theme.Palette.muted : Theme.Palette.foreground)
                 } trailing: {
@@ -119,17 +125,41 @@ struct PeerRow: View {
                         Badge(text: backend)
                     }
                 }
-                Text(peer.description ?? peer.activityLabel)
+                Text(line)
                     .font(.subheadline)
-                    .foregroundStyle(Theme.Palette.muted)
-
-                if peer.turnState == "awaiting_input" {
-                    Badge(text: "Waiting for input", tint: Theme.Palette.accent)
-                }
+                    .foregroundStyle(peer.turnState == "awaiting_input" ? Theme.Palette.accent : Theme.Palette.muted)
+                    .lineLimit(2)
             }
         }
-        .padding(.vertical, Theme.Space.xs)
+        .padding(.vertical, Theme.Space.xxs)
         .accessibilityElement(children: .combine)
         .accessibilityValue(peer.activityLabel)
+    }
+
+    /// What it is doing; its description when it is idle.
+    private var line: String {
+        if peer.isWorking || peer.turnState == "awaiting_input" {
+            return [peer.activityLabel, peer.description].compactMap(\.self).joined(separator: " · ")
+        }
+        if peer.status == .offline, let seen = peer.lastSeenDate {
+            return "Last seen \(seen.formatted(.relative(presentation: .named)))"
+        }
+        return peer.description ?? peer.activityLabel
+    }
+
+    @ViewBuilder private var stateBadge: some View {
+        if peer.isWorking {
+            ThinkingOrb(tint: Theme.Palette.onBubble)
+                .frame(width: Theme.Size.avatarBadge, height: Theme.Size.avatarBadge)
+                .background(Theme.Palette.accentFill, in: .circle)
+                .background(Circle().fill(Theme.Palette.surface).padding(-2))
+        } else if peer.turnState == "awaiting_input" {
+            AvatarBadge(symbol: "hand.raised.fill", tint: Theme.Palette.accentFill)
+        } else if peer.status != .offline {
+            Circle()
+                .fill(Theme.Palette.success)
+                .frame(width: Theme.Size.statusDot + 2, height: Theme.Size.statusDot + 2)
+                .background(Circle().fill(Theme.Palette.surface).padding(-2))
+        }
     }
 }

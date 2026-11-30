@@ -152,7 +152,7 @@ struct JobRow: View {
 
     /// "Running · infra · 4 min ago".
     private func meta(_ state: JobState) -> String {
-        let owner = job.assignedPeerId.flatMap(model.peer(id:))?.label
+        let owner = job.assignedPeerId.flatMap(model.peer(id:)).map(model.name)
         let when = job.updated?.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
         return [state.label, owner, when].compactMap(\.self).joined(separator: " · ")
     }
@@ -174,7 +174,7 @@ private struct JobDetail: View {
             }
             Section {
                 if let owner = job.assignedPeerId.flatMap(model.peer(id:)) {
-                    LabeledContent("Agent", value: owner.label)
+                    LabeledContent("Agent", value: model.name(owner))
                 }
                 if let kind = job.kind { LabeledContent("Kind", value: kind.capitalized) }
                 if let updated = job.updated {
