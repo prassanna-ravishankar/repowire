@@ -83,7 +83,14 @@ func (s *tokenStore) validate(key string) (APIKey, bool) {
 	return APIKey{Key: key, UserID: "token-" + secretHash(key)}, true
 }
 
+// defaultShareTTL is the lifetime of a share made without one. A link used to
+// last until revoked, so the share list only grew (#666).
+const defaultShareTTL = 30 * 24 * time.Hour
+
 func (s *tokenStore) createShare(userID, peerName, peerID, permissions string, ttl time.Duration) (ShareToken, error) {
+	if ttl <= 0 {
+		ttl = defaultShareTTL
+	}
 	now := time.Now().UTC()
 	share := ShareToken{ShareID: randomID("sh_", 12), UserID: userID, PeerName: peerName, PeerID: peerID, Permissions: permissions, CreatedAt: now}
 	if ttl > 0 {

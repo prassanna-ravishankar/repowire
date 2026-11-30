@@ -382,7 +382,7 @@ installation to open.
 |---|---|
 | `PEER_NAME` | Display name of the peer to share. Required — use `repowire peer list` to see registered peers. |
 | `--rw` | Read-write link; viewer can inject asks. Default is read-only. |
-| `--ttl SECS` | Link lifetime in seconds (> 0). Default: no expiry. |
+| `--ttl SECS` | Link lifetime in seconds (> 0). Default: 30 days. |
 | `--list` | Show all active share links for this daemon. |
 | `--revoke SHARE_ID` | Revoke a share link immediately. |
 

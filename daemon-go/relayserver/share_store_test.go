@@ -36,7 +36,7 @@ func TestSharesSurviveARestart(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("kept share after restart: %v %v", ok, err)
 	}
-	if got.UserID != "user-a" || got.PeerName != "worker" || got.PeerID != "repow-1-w" || got.Permissions != "rw" || got.ExpiresAt != nil || !got.CreatedAt.Equal(kept.CreatedAt) {
+	if got.UserID != "user-a" || got.PeerName != "worker" || got.PeerID != "repow-1-w" || got.Permissions != "rw" || got.ExpiresAt == nil || !got.ExpiresAt.Equal(*kept.ExpiresAt) || !got.CreatedAt.Equal(kept.CreatedAt) {
 		t.Fatalf("share after restart = %+v, want %+v", got, kept)
 	}
 	if _, ok, _ := after.share(revoked.ShareID); ok {
@@ -97,5 +97,27 @@ func TestAnUnreadableShareStoreFailsStart(t *testing.T) {
 	if db, err := openShareStore(path); err == nil {
 		db.Close()
 		t.Fatal("opened a corrupt share store")
+	}
+}
+
+// TestAShareWithoutATTLExpiresAfterTheDefault (#666): a link made without a
+// lifetime expires after defaultShareTTL, in memory and durably, so the share
+// list cannot only grow. An explicit TTL is kept.
+func TestAShareWithoutATTLExpiresAfterTheDefault(t *testing.T) {
+	for name, store := range map[string]*tokenStore{
+		"memory":  {shares: map[string]ShareToken{}},
+		"durable": durableStore(t, filepath.Join(t.TempDir(), "state.db")),
+	} {
+		share, err := store.createShare("u", "w", "", "ro", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if share.ExpiresAt == nil || share.ExpiresAt.Sub(share.CreatedAt) != defaultShareTTL {
+			t.Fatalf("%s: a share without a TTL expires at %v", name, share.ExpiresAt)
+		}
+		hour, _ := store.createShare("u", "w", "", "ro", time.Hour)
+		if hour.ExpiresAt.Sub(hour.CreatedAt) != time.Hour {
+			t.Fatalf("%s: an explicit TTL became %v", name, hour.ExpiresAt.Sub(hour.CreatedAt))
+		}
 	}
 }
