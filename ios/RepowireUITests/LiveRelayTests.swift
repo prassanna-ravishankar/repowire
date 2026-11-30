@@ -30,15 +30,16 @@ final class LiveRelayTests: XCTestCase {
 
         let cid = "ask-e2e-\(Int.random(in: 1000...9999))"
         let (relay, key) = try XCTUnwrap(Self.target)
-        let outcome = Task.detached { try await Self.askBlocking(cid, relay: relay, key: key) }
+        // The blocking ask runs alongside the UI steps and is awaited at the end.
+        async let chosen = Self.askBlocking(cid, relay: relay, key: key)
         let card = app.element("question.\(cid)")
         XCTAssertTrue(card.waitForExistence(timeout: 15), "The question should stream to the app over SSE")
         print("live-e2e: card shown")
         card.buttons["question.allow"].tap()
         print("live-e2e: tapped allow")
 
-        let chosen = try await outcome.value
-        XCTAssertEqual(chosen, "allow", "The daemon should receive the app's answer")
+        let answer = try await chosen
+        XCTAssertEqual(answer, "allow", "The daemon should receive the app's answer")
     }
 
     @MainActor
