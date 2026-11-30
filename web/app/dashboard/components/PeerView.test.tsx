@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PeerView, userTurnView, type Provenance } from "./PeerView";
 import { __resetProtectionForTests, getFrozenThread, isProtected } from "../lib/protection";
-import { __resetDraftsForTests, getDraftText, setDraftText } from "../lib/drafts";
+import { __resetDraftsForTests, getDraftText, setDraftFile, setDraftText } from "../lib/drafts";
 import { __resetHistoryForTests, getHistory, pushHistory } from "../lib/history";
 import { __resetTemplatesForTests, listTemplates, saveTemplate } from "../lib/templates";
 import type { Event, InboxItem, Peer } from "../types";
@@ -1577,7 +1577,7 @@ describe("PeerView asks to the human (#706, app parity)", () => {
     });
     render(<PeerView peer={PEER} events={events} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask]} onInboxReply={reply} />);
 
-    const order = ["before", "ship it?", "after"].map((text) => screen.getByText(text));
+    const order = [screen.getByText("before"), within(screen.getByTestId("timeline-ask:ask-1")).getByText("ship it?"), screen.getByText("after")];
     expect(order[0].compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(order[1].compareDocumentPosition(order[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText("Needs your reply")).toBeInTheDocument();
@@ -1613,7 +1613,9 @@ describe("PeerView asks to the human (#706, app parity)", () => {
     const fromBob = inboxItem("3", { text: "bob's ask", from: OTHER.name, from_peer_id: OTHER.peer_id });
     render(<PeerView peer={PEER} events={[live]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask, fromBob]} onInboxReply={vi.fn()} />);
 
-    expect(screen.getAllByText("pick one")).toHaveLength(1);
+    // Once in the thread (the composer's Replying to chip quotes it too).
+    expect(document.querySelectorAll("[data-inbox-item]")).toHaveLength(1);
+    expect(screen.queryByText(/ask alice -> prass/)).not.toBeInTheDocument();
     expect(screen.queryByText("bob's ask")).not.toBeInTheDocument();
   });
 
@@ -1682,5 +1684,167 @@ describe("PeerView asks to the human: closed and answered (#706 review)", () => 
     // A repeat jump to the same ask, with nothing else changed, scrolls again.
     rerender(<PeerView {...props} events={later} focusAsk={{ correlationId: "ask-1", seq: 2 }} />);
     await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
+  });
+});
+
+describe("PeerView composer answers the newest open ask (#710, app parity)", () => {
+  const ask = (id: string, created_at: string, opts: Partial<InboxItem> = {}): InboxItem => ({
+    id,
+    direction: "in",
+    kind: "ask",
+    from: PEER.name,
+    from_peer_id: PEER.peer_id,
+    text: `question ${id}`,
+    created_at,
+    read: false,
+    replied: false,
+    correlation_id: `ask-${id}`,
+    ...opts,
+  });
+
+  it("replies to the newest open ask from the composer, closing it", async () => {
+    const reply = vi.fn(async () => ({ action: "acked" }));
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetchMock);
+    const items = [ask("old", "2025-01-01T00:00:01Z"), ask("new", "2025-01-01T00:00:05Z"), ask("done", "2025-01-01T00:00:09Z", { replied: true })];
+    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={items} onInboxReply={reply} />);
+
+    const chip = screen.getByTestId("replying-to");
+    expect(chip).toHaveTextContent("Replying to @alice");
+    expect(chip).toHaveTextContent("question new");
+    expect(screen.queryByTestId("mode-ask")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "yes, go ahead" } });
+    fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
+    await waitFor(() => expect(reply).toHaveBeenCalledWith("new", { text: "yes, go ahead" }));
+    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining("/ask"), expect.anything());
+    await waitFor(() => expect(getDraftText(PEER.peer_id)).toBe(""));
+  });
+
+  it("sends a normal ask once Replying to is dismissed, and shows the chip again for a newer ask", async () => {
+    const reply = vi.fn(async () => ({}));
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ correlation_id: "ask-x" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const first = [ask("a", "2025-01-01T00:00:01Z")];
+    const props = { peer: PEER, events: [] as Event[], apiBase: "", onClose: () => {}, onSent: () => {}, onInboxReply: reply };
+    const { rerender } = render(<PeerView {...props} inboxItems={first} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Stop replying/ }));
+    expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mode-ask")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "unrelated" } });
+    fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/ask", expect.anything()));
+    expect(reply).not.toHaveBeenCalled();
+
+    rerender(<PeerView {...props} inboxItems={[...first, ask("b", "2025-01-01T00:00:07Z")]} />);
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("question b");
+  });
+
+  it("shows no Replying to chip without an open ask", () => {
+    render(
+      <PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask("z", "2025-01-01T00:00:01Z", { answerable: false })]} onInboxReply={vi.fn()} />,
+    );
+    expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
+  });
+
+  it("offers no chip for a choice or approval ask, and picks an older plain ask instead", () => {
+    const choice = ask("c", "2025-01-01T00:00:08Z", { question: { kind: "choice", options: [{ id: "y", title: "Yes" }] } });
+    const approval = ask("p", "2025-01-01T00:00:09Z", { question: { kind: "choice", scope: "tool_permission", options: [{ id: "a", title: "Allow" }] } });
+    render(
+      <PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask("plain", "2025-01-01T00:00:01Z"), choice, approval]} onInboxReply={vi.fn()} />,
+    );
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("question plain");
+  });
+
+  it("keeps the draft and shows the error when the reply fails", async () => {
+    const reply = vi.fn(async () => ({ error: "ask already closed" }));
+    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask("a", "2025-01-01T00:00:01Z")]} onInboxReply={reply} />);
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "my answer" } });
+    fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
+    expect(await screen.findByText(/ask already closed/)).toBeInTheDocument();
+    expect(getDraftText(PEER.peer_id)).toBe("my answer");
+  });
+
+  it("keeps the reply target fixed while drafting; a closed target falls back to a new ask", async () => {
+    const reply = vi.fn(async () => ({}));
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ correlation_id: "ask-x" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const a = ask("a", "2025-01-01T00:00:01Z");
+    const props = { peer: PEER, events: [] as Event[], apiBase: "", onClose: () => {}, onSent: () => {}, onInboxReply: reply };
+    const { rerender } = render(<PeerView {...props} inboxItems={[a]} />);
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "about a" } });
+
+    // A newer ask arrives mid-draft: the chip stays on the ask the draft answers.
+    const b = ask("b", "2025-01-01T00:00:05Z");
+    rerender(<PeerView {...props} inboxItems={[a, b]} />);
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("question a");
+
+    // That ask closes elsewhere: no chip, and the draft goes out as a new ask.
+    rerender(<PeerView {...props} inboxItems={[{ ...a, answerable: false }, b]} />);
+    expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
+    fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/ask", expect.anything()));
+    expect(reply).not.toHaveBeenCalled();
+  });
+
+  it("does not turn a new-message draft into a reply when an ask arrives mid-draft", () => {
+    const props = { peer: PEER, events: [] as Event[], apiBase: "", onClose: () => {}, onSent: () => {}, onInboxReply: vi.fn() };
+    const { rerender } = render(<PeerView {...props} inboxItems={[]} />);
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "new topic" } });
+    rerender(<PeerView {...props} inboxItems={[ask("a", "2025-01-01T00:00:01Z")]} />);
+    expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mode-ask")).toBeInTheDocument();
+  });
+
+  it("refuses a file in a reply and keeps the draft", async () => {
+    const reply = vi.fn(async () => ({}));
+    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask("a", "2025-01-01T00:00:01Z")]} onInboxReply={reply} />);
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "see file" } });
+    act(() => setDraftFile(PEER.peer_id, new File(["x"], "x.txt", { type: "text/plain" })));
+    fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
+    expect(await screen.findByText(/can't carry a file/)).toBeInTheDocument();
+    expect(reply).not.toHaveBeenCalled();
+    expect(getDraftText(PEER.peer_id)).toBe("see file");
+  });
+
+  it("keeps each peer's reply target across peer switches with drafts open", () => {
+    const reply = vi.fn();
+    const items = [ask("a1", "2025-01-01T00:00:01Z"), ask("b1", "2025-01-01T00:00:02Z", { from: OTHER.name, from_peer_id: OTHER.peer_id })];
+    const props = { events: [] as Event[], apiBase: "", onClose: () => {}, onSent: () => {}, onInboxReply: reply, inboxItems: items };
+    const { rerender } = render(<PeerView peer={PEER} {...props} />);
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "for alice" } });
+    rerender(<PeerView peer={OTHER} {...props} />);
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "for bob" } });
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("question b1");
+
+    // A newer ask from alice arrives while we are on bob; back on alice, her draft still answers a1.
+    const newer = [...items, ask("a2", "2025-01-01T00:00:09Z")];
+    rerender(<PeerView peer={OTHER} {...props} inboxItems={newer} />);
+    rerender(<PeerView peer={PEER} {...props} inboxItems={newer} />);
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("question a1");
+    rerender(<PeerView peer={OTHER} {...props} inboxItems={newer} />);
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("question b1");
+  });
+
+  it("pins the target when a draft starts with a file", () => {
+    const props = { peer: PEER, events: [] as Event[], apiBase: "", onClose: () => {}, onSent: () => {}, onInboxReply: vi.fn() };
+    const { rerender } = render(<PeerView {...props} inboxItems={[]} />);
+    fireEvent.change(document.querySelector('input[type="file"]') as HTMLInputElement, {
+      target: { files: [new File(["x"], "x.txt", { type: "text/plain" })] },
+    });
+    rerender(<PeerView {...props} inboxItems={[ask("a", "2025-01-01T00:00:01Z")]} />);
+    expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
+  });
+
+  it("one dismissal hides every open ask until a newer one arrives", () => {
+    const props = { peer: PEER, events: [] as Event[], apiBase: "", onClose: () => {}, onSent: () => {}, onInboxReply: vi.fn() };
+    const two = [ask("old", "2025-01-01T00:00:01Z"), ask("new", "2025-01-01T00:00:05Z")];
+    const { rerender } = render(<PeerView {...props} inboxItems={two} />);
+    fireEvent.click(screen.getByRole("button", { name: /Stop replying/ }));
+    expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
+    rerender(<PeerView {...props} inboxItems={[...two, ask("newest", "2025-01-01T00:00:09Z")]} />);
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("question newest");
   });
 });
