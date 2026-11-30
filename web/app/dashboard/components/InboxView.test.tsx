@@ -160,28 +160,34 @@ describe("InboxView", () => {
     expect(await screen.findByText("inbox unavailable")).toBeInTheDocument();
   });
 
-  it("loads older items and keeps them when an inbox event reloads the newest page", async () => {
+  it("reloads every loaded item in one page, so older rows are fresh and the list has no gap", async () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => ({ ...NOTIFY, id: `inb-n${String(i).padStart(3, "0")}`, text: `new ${i}`, created_at: `2026-10-14T10:${String(59 - (i % 60)).padStart(2, "0")}:00Z` }));
+    const older = { ...ASK, id: "inb-old", text: "older ask", created_at: "2026-10-13T00:00:00Z" };
     const calls: string[] = [];
-    let newest = [ASK, NOTIFY];
+    let olderReplied = false;
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       calls.push(url);
-      if (url.includes("cursor=c1")) return jsonResponse({ items: [OLD_READ], next_cursor: null });
-      if (url.startsWith("/inbox?")) return jsonResponse({ items: newest, next_cursor: "c1" });
+      if (url.includes("cursor=c1")) return jsonResponse({ items: [older], next_cursor: null });
+      if (url === "/inbox?limit=100") return jsonResponse({ items: page1, next_cursor: "c1" });
+      if (url === "/inbox?limit=101") {
+        // Answered from another surface meanwhile, and a newer item arrived past
+        // what fits: the daemon has more again.
+        olderReplied = true;
+        return jsonResponse({ items: [...page1, { ...older, read: true, replied: true, text: "older ask (answered)" }], next_cursor: "c2" });
+      }
       return jsonResponse({ ok: true });
     }));
     const { rerender } = render(<Harness signal={0} />);
     fireEvent.click(await screen.findByRole("button", { name: /load older items/i }));
-    expect(await screen.findByText("old news")).toBeInTheDocument();
-    expect(calls).toContain("/inbox?limit=100&cursor=c1");
+    expect(await screen.findByText("older ask")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /load older items/i })).not.toBeInTheDocument();
 
-    newest = [CHOICE, ASK];
     rerender(<Harness signal={1} />);
-    expect(await screen.findByText("ship it?")).toBeInTheDocument();
-    // NOTIFY and OLD_READ are older than the new page: both stay, and the end stays the end.
-    expect(screen.getByText("old news")).toBeInTheDocument();
-    expect(screen.getByText(/PR is up/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /load older items/i })).not.toBeInTheDocument();
+    expect(await screen.findByText("older ask (answered)")).toBeInTheDocument();
+    expect(olderReplied).toBe(true);
+    expect(calls).toContain("/inbox?limit=101");
+    // The fresh page's cursor, not the old end: what lies past it can be loaded.
+    expect(screen.getByRole("button", { name: /load older items/i })).toBeInTheDocument();
   });
 
   it("offers no load older from a daemon that does not page", async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Paperclip, RefreshCw } from "lucide-react";
 import { cn } from "../lib/utils";
 import type { Peer } from "../types";
@@ -35,14 +35,18 @@ const PAGE = 50;
 // dashboard never changes what the peer itself sees as new.
 export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string }) {
   const [unreadOnly, setUnreadOnly] = useState(false);
-  const [refreshes, setRefreshes] = useState(0);
+  // One number per list request, bumped by a refresh and by the unread
+  // toggle alike, so a key is never reused (All, Unread, All are three lists).
+  const [generation, setGeneration] = useState(0);
+  const keyRef = useRef("");
   // The latest answer, tagged with the request it answers; the previous list
   // stays on screen while a new request is in flight.
   const [result, setResult] = useState<{ key: string; list: MessageList | null; error: string | null } | null>(null);
-  const requestKey = `${unreadOnly}|${refreshes}`;
+  const requestKey = String(generation);
   const loading = result?.key !== requestKey;
 
   useEffect(() => {
+    keyRef.current = requestKey;
     let live = true;
     const params = new URLSearchParams({ peer: peer.peer_id, limit: String(PAGE) });
     if (unreadOnly) params.set("unread", "1");
@@ -66,17 +70,19 @@ export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string })
 
   // Older pages loaded for the current request; reset with it.
   const [older, setOlder] = useState<{ key: string; messages: MessageView[]; cursor: string | null } | null>(null);
-  const [loadingOlder, setLoadingOlder] = useState(false);
+  // Which list a Load older is running for: a new list starts idle.
+  const [loadingOlderKey, setLoadingOlderKey] = useState<string | null>(null);
   const list = result?.list ?? null;
   const error = result?.error ?? null;
   const olderHere = older?.key === result?.key ? older : null;
   const firstIds = new Set((list?.messages ?? []).map((m) => m.message_id));
   const messages = [...(list?.messages ?? []), ...(olderHere?.messages ?? []).filter((m) => !firstIds.has(m.message_id))];
   const nextCursor = olderHere ? olderHere.cursor : (list?.next_cursor ?? null);
+  const loadingOlder = loadingOlderKey !== null && loadingOlderKey === result?.key;
   const loadOlder = async () => {
     const key = result?.key;
     if (!nextCursor || !key) return;
-    setLoadingOlder(true);
+    setLoadingOlderKey(key);
     try {
       const params = new URLSearchParams({ peer: peer.peer_id, limit: String(PAGE), cursor: nextCursor });
       if (unreadOnly) params.set("unread", "1");
@@ -84,12 +90,13 @@ export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string })
       if (!res.ok) return;
       const page = (await res.json()) as MessageList;
       // Only for the list it continues: a refresh or filter change since makes it stale.
+      if (keyRef.current !== key) return;
       setOlder((prev) => {
         const base = prev?.key === key ? prev.messages : [];
         return { key, messages: [...base, ...page.messages], cursor: page.next_cursor ?? null };
       });
     } finally {
-      setLoadingOlder(false);
+      setLoadingOlderKey((k) => (k === key ? null : k));
     }
   };
   return (
@@ -101,12 +108,15 @@ export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string })
           </span>
         )}
         <label className="flex cursor-pointer items-center gap-1.5">
-          <input type="checkbox" checked={unreadOnly} onChange={(e) => setUnreadOnly(e.target.checked)} />
+          <input type="checkbox" checked={unreadOnly} onChange={(e) => {
+              setUnreadOnly(e.target.checked);
+              setGeneration((n) => n + 1);
+            }} />
           unread only
         </label>
         <button
           type="button"
-          onClick={() => setRefreshes((n) => n + 1)}
+          onClick={() => setGeneration((n) => n + 1)}
           disabled={loading}
           aria-label="Refresh messages"
           className="ml-auto flex items-center gap-1 hover:text-on-surface disabled:opacity-50"

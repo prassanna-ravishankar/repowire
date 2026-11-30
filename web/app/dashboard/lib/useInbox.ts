@@ -20,13 +20,9 @@ export interface InboxState {
   loadOlder: () => Promise<void>;
 }
 
-/** Items per page. */
+/** Items per page, and the most a reload reads back (the daemon's page cap). */
 const INBOX_PAGE = 100;
-
-/** a sorts before b in the inbox's order: created_at, then id, newest first. */
-function newer(a: InboxItem, b: InboxItem): boolean {
-  return a.created_at > b.created_at || (a.created_at === b.created_at && a.id > b.id);
-}
+const INBOX_RELOAD_MAX = 500;
 
 /**
  * The human's inbox, newest first. It is read once and again whenever
@@ -43,12 +39,16 @@ export function useInbox(apiBase: string, signal: number): InboxState {
   // Every load starts a generation; a response writes only while its
   // generation is current, so a reload overtakes a slower Load older.
   const genRef = useRef(0);
+  // How many items are loaded. A reload reads that many again in one page,
+  // so every loaded item is fresh and the list has no gaps.
+  const depthRef = useRef(INBOX_PAGE);
   const items = list.items;
 
   const load = useCallback(async () => {
     const gen = ++genRef.current;
     try {
-      const res = await fetch(`${apiBase}/inbox?limit=${INBOX_PAGE}`);
+      const limit = Math.min(Math.max(depthRef.current, INBOX_PAGE), INBOX_RELOAD_MAX);
+      const res = await fetch(`${apiBase}/inbox?limit=${limit}`);
       if (gen !== genRef.current) return;
       if (res.status === 503) {
         setError("unavailable");
@@ -60,15 +60,9 @@ export function useInbox(apiBase: string, signal: number): InboxState {
       }
       const data = (await res.json()) as { items?: InboxItem[]; next_cursor?: string | null };
       if (gen !== genRef.current) return;
-      const first = data.items ?? [];
-      // The inbox reloads on every inbox event. Keep the older items already
-      // loaded (and the cursor past them); the newest page is fresh.
-      setList((prev) => {
-        const oldest = first[first.length - 1];
-        const ids = new Set(first.map((item) => item.id));
-        const older = oldest ? prev.items.filter((item) => !ids.has(item.id) && newer(oldest, item)) : [];
-        return older.length > 0 ? { items: [...first, ...older], cursor: prev.cursor } : { items: first, cursor: data.next_cursor ?? null };
-      });
+      const fresh = data.items ?? [];
+      depthRef.current = fresh.length;
+      setList({ items: fresh, cursor: data.next_cursor ?? null });
       setError(null);
     } catch (err) {
       if (gen === genRef.current) setError(err instanceof Error ? err.message : "Failed to load inbox");
@@ -89,7 +83,9 @@ export function useInbox(apiBase: string, signal: number): InboxState {
       if (gen !== genRef.current) return;
       setList((prev) => {
         const ids = new Set(prev.items.map((item) => item.id));
-        return { items: [...prev.items, ...(data.items ?? []).filter((item) => !ids.has(item.id))], cursor: data.next_cursor ?? null };
+        const merged = [...prev.items, ...(data.items ?? []).filter((item) => !ids.has(item.id))];
+        depthRef.current = merged.length;
+        return { items: merged, cursor: data.next_cursor ?? null };
       });
     } catch (err) {
       if (gen === genRef.current) setError(err instanceof Error ? err.message : "Failed to load older items");

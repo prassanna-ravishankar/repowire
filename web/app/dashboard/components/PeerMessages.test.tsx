@@ -113,5 +113,38 @@ describe("PeerMessages", () => {
     expect(await screen.findByText(/not available from this daemon/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /load older messages/i })).not.toBeInTheDocument();
   });
+
+  it("does not bring back an older page after All, Unread, All", async () => {
+    const older = { ...LISTED, message_id: "msg-older", preview: "last week's note" };
+    let hold: ((r: Response) => void) | null = null;
+    let deferNext = false;
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      if (url.includes("cursor=m1")) {
+        if (deferNext) return new Promise<Response>((resolve) => { hold = resolve; });
+        return json({ delivery: "pull", messages: [older], next_cursor: null });
+      }
+      if (url.startsWith("/api/messages?")) return json({ delivery: "pull", messages: [LISTED], next_cursor: "m1" });
+      return json({}, 404);
+    }));
+    render(<PeerMessages peer={PEER} apiBase="/api" />);
+    // Settled: load older, then toggle Unread on and off.
+    fireEvent.click(await screen.findByRole("button", { name: /load older messages/i }));
+    expect(await screen.findByText(/last week's note/)).toBeInTheDocument();
+    const toggle = screen.getByRole("checkbox");
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    await waitFor(() => expect(screen.queryByText(/last week's note/)).not.toBeInTheDocument());
+
+    // In flight: the older page answers after the toggles.
+    deferNext = true;
+    fireEvent.click(await screen.findByRole("button", { name: /load older messages/i }));
+    await waitFor(() => expect(hold).not.toBeNull());
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    await screen.findByRole("button", { name: /load older messages/i });
+    hold!(new Response(JSON.stringify({ delivery: "pull", messages: [older], next_cursor: null }), { headers: { "Content-Type": "application/json" } }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText(/last week's note/)).not.toBeInTheDocument();
+  });
 });
 
