@@ -41,7 +41,7 @@ The `relay` block reports the real connection, not just the config flag:
 - `status: down` — relay is enabled but not connected; `last_error`/`last_error_at` carry the cause. Hitting `/health` also lazily relaunches the loop if it had stopped.
 - `status: disabled` — relay is not enabled in config.
 
-`relay_mode` remains the config intent (`relay.enabled`); `relay.status` is the truth. The relay client keeps an application-level keepalive ping so half-open connections are detected and reconnected rather than silently wedging.
+`relay_mode` remains the config intent (`relay.enabled`); `relay.status` is the truth. The relay client pings the relay every 20 seconds and reconnects when a ping goes unanswered, so a half-open connection is detected rather than silently wedging. A frame being written counts as progress. A large tunneled response on a slow uplink can take longer than one ping, and the ping waits behind it. So the client skips the ping while a frame is being written, and does not count a missed pong while the last frame could still be draining. It assumes at least 64 KiB/s. A frame still being written after 30 seconds plus that time closes the link. The daemon log records each reconnect's cause (`relay: ping timeout` or `relay: a N-byte frame has been writing for …`), and any frame write that took 5 seconds or more.
 
 ## Related
 
