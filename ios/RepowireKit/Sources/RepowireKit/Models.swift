@@ -320,6 +320,42 @@ public enum JobGroup: String, Sendable, CaseIterable {
     }
 }
 
+/// A message a peer received, from the daemon's record (`GET /messages?peer=`).
+/// The list carries a preview; `body` comes from `GET /messages/{id}`.
+public struct PeerMessage: Decodable, Hashable, Sendable, Identifiable {
+    public var messageId: String
+    public var kind: String?
+    public var from: String?
+    public var fromPeerId: String?
+    public var fromRole: String?
+    public var correlationId: String?
+    public var preview: String?
+    public var createdAt: String?
+    public var body: String?
+
+    public var id: String { messageId }
+    /// Sent by the human, from any surface (the app, Telegram, Slack, the dashboard).
+    public var isFromHuman: Bool {
+        fromRole == "human" || MessageEnvelope.humanSurfaces.contains((from ?? "").lowercased())
+    }
+    public var date: Date? { createdAt.flatMap(MeshEvent.parseDate) }
+
+    public init(
+        messageId: String, kind: String?, from: String?, fromPeerId: String?, correlationId: String?, createdAt: String?, body: String?
+    ) {
+        self.messageId = messageId
+        self.kind = kind
+        self.from = from
+        self.fromPeerId = fromPeerId
+        self.correlationId = correlationId
+        self.createdAt = createdAt
+        self.body = body
+    }
+
+    /// The text without a recall block the daemon put in front of it.
+    public var text: String? { body.map { MessageEnvelope.make(sender: .terminal, kind: .message, body: $0).body } }
+}
+
 /// A file the daemon stored from `POST /attachments`, sent along with a message.
 public struct AttachmentRef: Codable, Hashable, Sendable {
     public var id: String?

@@ -50,7 +50,7 @@ public struct MessageEnvelope: Hashable, Sendable {
 
     /// A message whose body may open with a recall block: the recall is kept
     /// aside, and only a body with nothing after the block is a pure recall.
-    static func make(sender: Sender, kind: Kind, body: String, correlationId: String? = nil) -> MessageEnvelope {
+    public static func make(sender: Sender, kind: Kind, body: String, correlationId: String? = nil) -> MessageEnvelope {
         guard let (recalled, rest) = splitRecall(body) else {
             return MessageEnvelope(sender: sender, kind: kind, body: body, correlationId: correlationId)
         }

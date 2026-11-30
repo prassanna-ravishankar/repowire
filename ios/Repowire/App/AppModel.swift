@@ -71,6 +71,11 @@ final class AppModel {
     private(set) var inboxItems: [InboxItem] = []
     private(set) var answering: Set<String> = []
     private(set) var sentAsks: [SentAsk] = []
+    /// The human's messages each peer received, from the daemon's record: what
+    /// Prass sent from any surface, including messages that reached the agent
+    /// mid-turn and so never became transcript turns.
+    private(set) var humanMessages: [String: [PeerMessage]] = [:]
+    private var messageBodies: [String: String] = [:]
     /// When the screens last matched the daemon. Failures keep the old data and this date.
     private(set) var lastUpdated: Date?
     /// Bumps when a peer's conversation may have changed; threads reload on it.
@@ -497,6 +502,27 @@ final class AppModel {
                 notify: mode == .notify ? true : nil))
         saveSent()
         activity[peer.peerId, default: 0] += 1
+    }
+
+    /// The newest messages the human sent this peer, with bodies (cached).
+    func loadHumanMessages(for peer: Peer) async {
+        guard let service, let list = try? await service.messages(to: peer.peerId, limit: 30) else { return }
+        let human = list.filter(\.isFromHuman)
+        let missing = human.map(\.messageId).filter { messageBodies[$0] == nil }
+        let fetched = await withTaskGroup(of: (String, String?).self) { group in
+            for id in missing.prefix(30) {
+                group.addTask { (id, try? await service.messageBody(id: id, peerId: peer.peerId)) }
+            }
+            var out: [(String, String?)] = []
+            for await pair in group { out.append(pair) }
+            return out
+        }
+        for case (let id, let body?) in fetched { messageBodies[id] = body }
+        humanMessages[peer.peerId] = human.compactMap { message in
+            var message = message
+            message.body = messageBodies[message.messageId]
+            return message.body == nil ? nil : message
+        }
     }
 
     /// A page of a peer's conversation by peer_id; `before` pages back.

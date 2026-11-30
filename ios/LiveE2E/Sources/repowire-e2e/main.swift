@@ -63,7 +63,9 @@ await check("image") {
     let ref = try await api.upload(jpeg, filename: "e2e-\(stamp).jpg", contentType: "image/jpeg")
     guard let path = ref.path else { throw Failure("upload returned no path: \(ref)") }
     let text = "[e2e] image via the app's client, ignore\n[Attachment: \(path)]"
-    guard let cid = try await api.send(text, to: target, mode: .ask, attachments: [ref]) else { throw Failure("ask returned no correlation id") }
+    guard let cid = try await api.send(text, to: target, mode: .ask, attachments: [ref]) else {
+        throw Failure("ask returned no correlation id")
+    }
     let trace = try await waitForStage(cid, ["delivered", "thread_input_accepted", "acked", "closed"], seconds: 20)
     return "uploaded \(ref.size ?? 0) bytes as \(ref.id ?? "?"), ask \(cid) reached: \(trace.suffix(3).joined(separator: " → "))"
 }
@@ -77,7 +79,8 @@ await check("ask") {
     guard let cid = try await api.send("[e2e] ask via the app's client; please ack", to: target, mode: .ask, attachments: []) else {
         throw Failure("no correlation id")
     }
-    let trace = try await waitForStage(cid, ["acked", "closed"], seconds: Int(ProcessInfo.processInfo.environment["E2E_ACK_WAIT"] ?? "90") ?? 90)
+    let trace = try await waitForStage(
+        cid, ["acked", "closed"], seconds: Int(ProcessInfo.processInfo.environment["E2E_ACK_WAIT"] ?? "90") ?? 90)
     return "ask \(cid) closed by the recipient: \(trace.suffix(2).joined(separator: " → "))"
 }
 
@@ -99,8 +102,28 @@ await check("roundtrip") {
     }
     // A message that reaches an agent mid-turn never becomes a transcript turn;
     // the app shows it from its own record of what it sent, so this is a note.
-    let thread = seen ? "in the recipient's transcript as the human's own text" : "not in the transcript (arrived mid-turn); the app shows it from its own record"
+    let thread =
+        seen
+        ? "in the recipient's transcript as the human's own text"
+        : "not in the transcript (arrived mid-turn); the app shows it from its own record"
     return "ask \(cid) delivered, acked, closed (\(trace.suffix(2).joined(separator: " → "))); \(thread)"
+}
+
+await check("messages") {
+    // The daemon's record of what the human sent the peer, through the relay:
+    // the app's source for messages that never became transcript turns.
+    let list = try await api.messages(to: target, limit: 30)
+    let human = list.filter(\.isFromHuman)
+    var withText = 0
+    for message in human.prefix(10) {
+        let body = try await api.messageBody(id: message.messageId, peerId: target)
+        var copy = message
+        copy.body = body
+        if !(copy.text ?? "").isEmpty { withText += 1 }
+    }
+    guard !list.isEmpty else { throw Failure("no messages listed for \(target); is /messages tunneled by this relay?") }
+    return
+        "\(list.count) messages listed, \(human.count) from the human; \(withText) of the first \(min(10, human.count)) read back with text"
 }
 
 await check("paging") {

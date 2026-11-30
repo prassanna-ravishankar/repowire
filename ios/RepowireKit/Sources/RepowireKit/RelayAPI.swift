@@ -126,6 +126,26 @@ public struct RelayAPI: MeshService {
         return object?["correlation_id"] as? String
     }
 
+    public func messages(to peerId: String, limit: Int) async throws -> [PeerMessage] {
+        struct Page: Decodable { var messages: Lossy<PeerMessage>? }
+        do {
+            let query = [URLQueryItem(name: "peer", value: peerId), URLQueryItem(name: "limit", value: String(limit))]
+            return try Self.decoder.decode(Page.self, from: await data(for: request("messages", query: query))).messages?.elements ?? []
+        } catch MeshError.server(status: 404, _) {
+            return []
+        }
+    }
+
+    public func messageBody(id: String, peerId: String) async throws -> String {
+        struct One: Decodable {
+            var body: String?
+            var text: String?
+        }
+        let data = try await data(for: request("messages/\(id)", query: [URLQueryItem(name: "peer", value: peerId)]))
+        let one = try Self.decoder.decode(One.self, from: data)
+        return one.body ?? one.text ?? ""
+    }
+
     /// The stages the daemon recorded for an ask (`GET /traces/{cid}`), oldest
     /// first: the authoritative answer to "is it still open", unlike the event
     /// window, which forgets.

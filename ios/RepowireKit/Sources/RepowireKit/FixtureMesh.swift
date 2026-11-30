@@ -147,6 +147,10 @@ public actor FixtureMesh: MeshService {
         return TranscriptPage(turns: Array((transcripts[name] ?? []).suffix(limit)), nextBefore: nil, repowireSessionId: nil)
     }
 
+    public func messages(to peerId: String, limit: Int) async throws -> [PeerMessage] { [] }
+
+    public func messageBody(id: String, peerId: String) async throws -> String { "" }
+
     public func trace(correlationId: String) async throws -> [String] {
         log.contains { $0.type == "ack" && $0.correlationId == correlationId } ? ["delivered", "acked", "closed"] : ["delivered"]
     }

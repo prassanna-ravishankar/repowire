@@ -192,16 +192,27 @@ struct ConversationView<Top: View>: View {
     private func timeline(_ peer: Peer) -> [Entry] {
         let fromTranscript = turns.map { Entry.turn($0) }
         let fromInbox = model.messages(from: peer).map { Entry.message($0) }
-        // What this phone sent shows from its own record unless the transcript
-        // already has it (a message that reached a busy agent mid-turn never does).
-        let human = Set(turns.compactMap(\.envelope).filter(\.isFromHuman).map { $0.body.trimmingCharacters(in: .whitespacesAndNewlines) })
+        // The human's messages: the transcript's when it has them; else the
+        // daemon's record (any surface, and messages that reached the agent
+        // mid-turn); else this phone's own record of what it sent.
+        let normalized = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var shown = Set(turns.compactMap(\.envelope).filter(\.isFromHuman).map { normalized($0.body) })
+        let fromDaemon = (model.humanMessages[peer.peerId] ?? []).filter { message in
+            guard let text = message.text.map(normalized), !shown.contains(text) else { return false }
+            shown.insert(text)
+            return true
+        }
+        let daemonAsks = Set(fromDaemon.compactMap(\.correlationId))
         let fromPhone = model.sent(to: peer)
-            .filter { !human.contains($0.text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .filter { !daemonAsks.contains($0.correlationId) && !shown.contains(normalized($0.text)) }
             .map { Entry.sent($0) }
-        return (fromTranscript + fromInbox + fromPhone).map { ($0.date ?? .distantPast, $0) }.sorted { $0.0 < $1.0 }.map(\.1)
+        return (fromTranscript + fromInbox + fromDaemon.map { Entry.received($0) } + fromPhone).map { ($0.date ?? .distantPast, $0) }.sorted
+        { $0.0 < $1.0 }.map(\.1)
     }
 
     private func load(_ peer: Peer) async {
+        // The daemon's record of the human's messages loads alongside.
+        Task { await model.loadHumanMessages(for: peer) }
         do {
             let page = try await model.transcript(for: peer)
             // Keep pages already loaded above the newest one.
@@ -259,12 +270,14 @@ enum Entry: Identifiable {
     case turn(TranscriptTurn)
     case message(InboxItem)
     case sent(AppModel.SentAsk)
+    case received(PeerMessage)
 
     var id: String {
         switch self {
         case .turn(let turn): "t:\(turn.id)"
         case .message(let item): "m:\(item.id)"
         case .sent(let sent): "p:\(sent.id)"
+        case .received(let message): "d:\(message.id)"
         }
     }
 
@@ -273,6 +286,7 @@ enum Entry: Identifiable {
         case .turn(let turn): turn.date
         case .message(let item): item.date
         case .sent(let sent): sent.sentAt
+        case .received(let message): message.date
         }
     }
 }
@@ -358,6 +372,12 @@ private struct EntryView: View {
                 Bubble(text: turn.text, style: .agent, sender: peer.label, date: turn.date, tools: turn.toolCalls ?? [])
                     .contextMenu { menu(turn.text, date: turn.date, original: nil) }
             }
+        case .received(let message):
+            Bubble(
+                text: message.text ?? "", style: .mine, sender: "You", caption: message.kind == "notify" ? "Notified" : nil,
+                date: message.date
+            )
+            .contextMenu { menu(message.text ?? "", date: message.date, original: message.body) }
         case .sent(let sent):
             Bubble(text: sent.text, style: .mine, sender: "You", caption: sent.notify == true ? "Notified" : nil, date: sent.sentAt)
                 .contextMenu { menu(sent.text, date: sent.sentAt, original: nil) }

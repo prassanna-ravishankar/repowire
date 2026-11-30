@@ -14,6 +14,11 @@ public protocol MeshService: Sendable {
     func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage
     /// Sends as the human; `attachments` come from `upload`.
     func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> String?
+    /// Messages the peer received, newest first, without bodies. Empty from a
+    /// daemon or relay that does not expose `/messages`.
+    func messages(to peerId: String, limit: Int) async throws -> [PeerMessage]
+    /// One message's body, without marking it read.
+    func messageBody(id: String, peerId: String) async throws -> String
     /// The stages the daemon recorded for an ask, oldest first.
     func trace(correlationId: String) async throws -> [String]
     /// Stores a file on the daemon for a later send. Files over 10 MB are refused here.
