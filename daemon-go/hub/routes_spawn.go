@@ -98,6 +98,7 @@ func (h *Hub) registerSpawnRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /peers/{name}/restart", h.requireAuth(h.handleRestartPeer))
 	mux.HandleFunc("GET /peers/{name}/restart", h.requireAuth(h.handleRestartStatus))
 	mux.HandleFunc("DELETE /peers/{name}/restart", h.requireAuth(h.handleRestartCancel))
+	h.registerPaneViewRoutes(mux)
 	mux.HandleFunc("POST /peers/{name}/fork-backend", h.requireAuth(h.handleForkBackend))
 	mux.HandleFunc("POST /peers/{name}/rehook", h.requireAuth(h.handleRehookPeer))
 }

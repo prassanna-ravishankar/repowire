@@ -201,6 +201,41 @@ peer stays registered.
 `POST /peer/unregister` is intentionally non-terminal. Transport and service
 clients use it to drop a registration before reconnecting the same session.
 
+## Viewing a peer's pane
+
+A read-only view of a peer's tmux pane (#665, step 1). Owner auth only: share
+links never reach it. Typing into a pane is not part of this.
+
+- `GET /peers/{name-or-id}/pane` returns `{pane_id, cols, rows, captured_at,
+  text}`. The text is the visible screen, exactly `rows` lines joined by `\n`,
+  with SGR colour (`ESC[…m`) kept and every other control removed. tmux trims
+  trailing blanks within a line.
+- `GET /peers/{name-or-id}/pane/stream` is the same as server-sent events. Each
+  `data:` frame is a snapshot: the first at once, then one whenever the screen
+  changes. The pane is captured only while the stream is open, at most every
+  500 ms, with a `: keepalive` comment every 15 s. A failure arrives as one
+  `{error, hint}` frame, then the stream closes. At most 8 streams are open at
+  once; the next gets 429 `too_many_viewers`.
+
+Every view proves pane ownership as kill and restart do, and captures the
+proven pane. A stream proves it again every 10 s, and at once if the pane's
+root process changes. A refused view answers `{error, hint}`:
+- 404: `peer_not_found`, `missing_pane`;
+- 409: `ambiguous_peer`, `cross_host`, and the proof's codes (`pane_not_live`,
+  `pane_metadata_mismatch`, `missing_pane_metadata`, `pane_metadata_stale`,
+  `agent_not_in_pane`, and the durable-ownership codes);
+- 413: `too_large` (over 500 × 200 cells or 256 KiB);
+- 502: `tmux_failed`.
+
+Each snapshot, and each stream when it opens, writes a `pane_viewed` delivery
+trace row (kind `pane`) with the peer, the pane, the mode and the outcome. Its
+`principal` is what the daemon can prove: `local_dashboard`, or `token` (the
+daemon token, whether the owner's app through the relay or a local agent). It
+does not claim to know who looked.
+
+Through the hosted relay the snapshot is an ordinary tunneled GET. The stream
+needs the relay to tunnel it, which comes with a relay release.
+
 ## Related
 
 - [CLI](cli.md)
