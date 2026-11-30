@@ -5,7 +5,8 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   default:
-    checkIntervalSec: 15
+    # Short, so a restarted relay is admitted quickly (rfcs/relay-deploys.md).
+    checkIntervalSec: 5
     timeoutSec: 5
     healthyThreshold: 1
     unhealthyThreshold: 2

@@ -4,6 +4,43 @@
 
 The relay is the optional hosted or self-hosted bridge for remote dashboard and remote MCP access to a local daemon. Local daemons connect outbound over WSS; the relay tunnels dashboard HTTP/SSE calls and relay MCP requests to the daemon. Between an owner's daemons it carries one thing: cross-machine requests (`machine_request` frames), which it re-issues to the target under its own request id, naming the sending machine. See [circles across machines](../concepts/peers-and-circles.md#circles-across-machines) and [multiple machines](../use/features/relay-access.md#multiple-machines).
 
+### Deploying the hosted relay
+
+A relay deploy restarts the relay, which briefly cuts every daemon's tunnel and
+every phone or dashboard session. The hosted relay (`.github/workflows/relay.yml`)
+therefore deploys on purpose:
+
+- **A push to `main`** deploys at once only when it changes the relay server
+  (`daemon-go/relayserver/**`), the entry file and Go dependencies
+  (`daemon-go/main.go`, `go.mod`, `go.sum`), the `Dockerfile` and
+  `.dockerignore`, the chart, or the workflow.
+- **Everything else in the image** waits for the next deploy. That covers the
+  hosted dashboard (`web/`), the CLI, config and daemon packages. The next deploy
+  is one of:
+  - a release tag (`v*`);
+  - a manual run (`gh workflow run relay.yml`);
+  - the daily run at 04:00 UTC, which deploys only if the image's inputs changed
+    since the commit that is live.
+- **Every deploy:**
+  - builds and deploys one commit;
+  - runs one at a time;
+  - refuses a commit older than the live one;
+  - does nothing for the live commit, unless forced (`force` on a manual run).
+
+Pull requests build the image in CI without deploying.
+
+**A restart is short.** On shutdown the relay stops taking daemons (`/health`
+answers 503), fails the requests waiting on them, and closes each daemon's
+tunnel with status 1012 (service restart). It then exits within about 8
+seconds. A daemon that sees 1012 redials at once, then every second for 60
+seconds, instead of backing off. The new relay is marked ready within seconds
+of starting. The daemon log shows `relay: relay restarting, reconnecting in …`.
+
+**Share links survive a restart.** They are stored in a `relay_shares` table, in
+the file named by `REPOWIRE_RELAY_STATE_DB`, or else in the OAuth database
+(`REPOWIRE_RELAY_OAUTH_DB`). With neither set, they are kept in memory and end
+with the process, and the relay logs that when it starts.
+
 ### Tunneled frame size
 
 The relay and the daemon each read frames of at most 16 MiB. A frame carries its body base64-encoded, so about 12 MiB of request or response body fits.

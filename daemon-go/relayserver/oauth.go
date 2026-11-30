@@ -83,11 +83,17 @@ func validHTTPSOrLoopback(u *url.URL) bool {
 	ip := net.ParseIP(u.Hostname())
 	return u.Scheme == "https" || (u.Scheme == "http" && (u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback())))
 }
+
+// Close releases the relay's databases (OAuth and share links).
 func (s *Server) Close() error {
+	var errs []error
 	if s.oauth != nil {
-		return s.oauth.store.db.Close()
+		errs = append(errs, s.oauth.store.db.Close())
 	}
-	return nil
+	if s.tokens.db != nil {
+		errs = append(errs, s.tokens.db.Close())
+	}
+	return errors.Join(errs...)
 }
 func (s *Server) oauthRoutes() {
 	s.mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.oauthResource)

@@ -64,11 +64,13 @@ That is a policy choice, not a claim that they are irrelevant. A change that
 needs the relay sooner gets a manual dispatch.
 
 **Every deploy, of any kind, is one candidate commit, run one at a time:**
-- It pins one candidate sha at the start. CI must be green for exactly that sha,
-  and that is the sha it builds and deploys.
+- It pins one candidate sha at the start. The full CI run on `main` must have
+  succeeded for exactly that sha (the deploy waits for it), and that is the sha
+  it builds and deploys.
 - All deploys share one `concurrency` group, without cancel-in-progress, so a
   push, the schedule, a tag and a manual dispatch never overlap.
-- Just before `helm upgrade`, it reads the live deployment's image tag. It
+- Before building, it reads the live deployment's image tag (the concurrency
+  group keeps it current until `helm upgrade`). It
   deploys only if the candidate is a descendant of that commit
   (`git merge-base --is-ancestor live candidate`). A queued older run therefore
   cannot roll back a newer deploy.
@@ -117,12 +119,21 @@ budget of 8 seconds, well under the pod's 30-second grace:
 2. **Fail work in flight promptly:**
    - pending tunneled requests and streams get their error now, through the
      existing failure and unregister paths;
-   - cross-machine work is cancelled through its own worker and request
-     contexts only, never through a daemon socket's request context or the
-     base context, which must still be live for step 3.
+   - cross-machine work waits on its target the same way, so it fails on the
+     same path;
+   - no new work is given to a draining connection.
+
+   Nothing cancels a write already on the wire, a daemon socket's request
+   context or the base context, all of which must still be live for step 3.
 3. **Close every daemon socket with status `1012`** (service restart),
-   concurrently. Each close waits at most 2 seconds, then the socket is closed
-   hard. No network call runs under the server's lock.
+   concurrently. A close waits for a frame already being written to finish, then
+   sends 1012 and waits for the reply. Only after its close is a connection
+   retired, which fails writes still waiting for it. Retiring first would cancel
+   the write on the wire, and the WebSocket library answers that by closing the
+   socket hard: a busy daemon would see EOF. Each wait is capped at 5 seconds by
+   the library, and the drain as a whole by 5 seconds. A per-socket cap below
+   that is not possible: the library cannot cut short a close it has begun. No
+   network call runs under the server's lock.
 4. **Only then is the base context cancelled**, followed by
    `http.Server.Shutdown` with the remaining budget, so long-lived event
    streams end rather than hold it open. The order matters:
@@ -132,8 +143,9 @@ budget of 8 seconds, well under the pod's 30-second grace:
 
 **5. Daemons reconnect quickly, within bounds.** When a daemon's tunnel ends
 with `1012`, it opens a restart window of 60 seconds, measured on a monotonic
-clock from that close. Reconnecting does not reset the window, since a redial
-may still reach the draining pod.
+clock from that close. Neither a reconnect nor a further 1012 resets the
+window, since a redial may still reach the draining pod; a 1012 after the window
+has ended opens a new one.
 
 Inside the window:
 - the first redial is immediate, after only up to 250 ms of jitter;
