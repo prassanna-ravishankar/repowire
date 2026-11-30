@@ -1,151 +1,157 @@
 # Transcript provenance: the daemon says who wrote each turn
 
-Status: draft, revision 2 (#667).
+Status: draft, revision 3 (#667).
 
-- **Revision 1** matched records by text and time and trusted Claude Code's inbox
-  marker. A Codex design review showed that neither proves the daemon delivered a
-  given turn.
-- **Revision 2** binds each verified turn to a delivery receipt.
+History:
+- **Revision 1** trusted Claude Code's inbox marker and matched records by text
+  and time.
+- **Revision 2** bound turns to receipts by a digest of public text, in read
+  order.
+
+A Codex design review found neither proves that the daemon delivered a given
+turn. Revision 3 rests on an id no one else can produce.
 
 ## Problem
 
-`GET /peers/{peer}/transcript`, `GET /peers/{peer}/timeline` and the dashboard's
-live `chat_turn` events return user turns as raw text. When the daemon delivered a
-message, that text is its own envelope inside Claude Code's inbox preamble:
+`GET /peers/{peer}/transcript` and `GET /peers/{peer}/timeline` return user turns
+as raw text. When the daemon delivered a message, that text is the daemon's own
+envelope (`<peer-message from=… type=… message-id=…>`, or
+`@telegram → @backend: …` for the human), inside the runtime's inbox preamble.
+Clients guess who wrote a turn:
+- the iOS app parses the envelope (`MessageEnvelope`);
+- the dashboard (`PeerView.tsx`) treats every user turn as the human's.
 
-```
-Another Claude session sent a message:
-<peer-message from="@orchestrator-claude-code" to="@backend" type="ask" correlation-id="ask-1" message-id="msg-1">
-Run the gates &amp; push
-</peer-message>
-```
-
-A message from the human uses another form: `@telegram → @backend: ship it`.
-
-Clients therefore guess who wrote a turn:
-- The iOS app parses the envelope (`MessageEnvelope` in RepowireKit).
-- The dashboard (`PeerView.tsx`) treats every user turn as the human's.
-
-The daemon writes these envelopes, so it should say who wrote each turn.
+The daemon writes these envelopes, so it should say who wrote each turn, and
+nothing a peer, the human or another session writes should be able to make a
+turn look as if someone else sent it.
 
 ## Threat boundary
 
-Trusted:
+**Trusted:**
 - the local host;
-- the runtime's transcript files;
+- the runtime's own append-only transcript files (Claude Code JSONL, Codex
+  rollouts);
 - callers of the authenticated daemon API.
 
-Not trusted:
+**Not trusted:**
 - what messages say, whether from peers, the human or pasted text;
-- other producers that can inject into a runtime's inbox. Claude Code's native
-  session-to-session messages arrive through the same inbox, with the same
-  `origin.kind = "peer"` marker as the daemon's deliveries.
-
-The goal: no text a peer, the human or another session writes can make a turn
-appear to come from someone who did not send it.
+- any other producer that can inject into a runtime's inbox. Claude Code's
+  native session-to-session messages arrive with the same
+  `origin.kind = "peer"` as the daemon's.
 
 ## Design
 
-### 1. Every envelope carries the message id, from one renderer
+### 1. Each delivery attempt has an unguessable id, rendered in the envelope
 
-`formatInboundMessage` moves to `proto` as the one renderer. The hooks, the
-codex bridge, ACP prompts and the daemon itself all use it, and the channel
-server mirrors it, with a test pinning the two together.
+The daemon mints a delivery id for every attempt: a first send, a retry, a
+replay on reconnect, each recipient of a broadcast. It is 128 random bits, for
+example `dlv-3f9c…`.
 
-- The peer form already carries `message-id`.
-- The human form gains it: `@telegram → @backend [msg-…]: ship it`.
+The shared renderer (`formatInboundMessage`, moved to `proto`) puts it in every
+envelope, beside the message id:
+- `<peer-message … message-id="msg-…" delivery="dlv-…">`;
+- `@telegram → @backend [msg-… dlv-…]: ship it`.
 
-Every delivered message is then named by id, with no text matching.
+The hooks, the codex bridge, ACP and the channel server (mirrored, with a test
+pinning it) render through it.
 
-### 2. Delivery receipts
+No one can write a valid delivery id before the daemon sends it. So a turn that
+carries one either is that delivery or repeats text that came from it.
 
-When a transport accepts a frame, the daemon records a receipt:
-- the hook acks `accepted`;
-- the codex bridge starts or steers the turn;
-- ACP accepts the prompt;
-- a replayed queued frame is written.
+### 2. A receipt needs explicit native acceptance
 
-It records the receipt in a new table, `message_deliveries` (schema 21):
+`message_deliveries` (schema 21) has one row per attempt:
 
 | column | |
 |---|---|
-| `message_id` | the record delivered (`peer_messages.id`) |
-| `peer_id` | the recipient |
+| `delivery_id` | primary key |
+| `message_id` | the record delivered |
+| `peer_id`, `backend`, `runtime_session_id` | the recipient, and the runtime session it was bound to at send time |
 | `form` | `push` (the body) or `nudge` (the pull pointer) |
-| `digest` | sha256 of the rendered text the runtime received, whitespace collapsed |
-| `delivered_at` | when the transport accepted it |
-| `bound_turn` | the transcript item first matched to it (see 4), empty until then |
+| `sent_at` | when the frame was written |
+| `accepted_at` | set only on explicit acceptance |
 
-**Why whitespace is collapsed.** The digest covers the rendered envelope with its
-whitespace runs collapsed. The live path (the Stop hook's `cleanText`) and the
-history path then hash the same turn alike.
+**What counts as acceptance:**
+- a WebSocket `delivery_ack` with status `accepted`, which is what the hook
+  sends after the runtime's inbox takes the message;
+- for the codex bridge, success of `turn/start` or `turn/steer` carrying the
+  envelope;
+- for ACP, an accepted prompt.
 
-**Retention.** Receipts follow the records' retention: records are kept 180
-days, and a receipt goes with its record.
+**What does not count:**
+- an ack timeout (older hooks never ack) leaves the attempt unaccepted;
+- a write alone, including a replay, is not acceptance.
 
-**Rollback.** Schema 21 means a rollback restores the pre-switch backup, as
-schema 20 did.
+**Changes this requires:**
+- Acks are handled by delivery id for every frame type. Today only the waiting
+  sender sees one. Replays and broadcasts get receipts once the hook acks them.
+- The hook already acks notifies and asks. It also acks broadcasts.
 
-### 3. Sender identity is snapshotted when the message is recorded
+**Retries.** A retried delivery is a new attempt with a new id. Two genuine
+deliveries are two receipts, never "a copy".
+
+### 3. The sender is snapshotted when the message is recorded
 
 `peer_messages` gains `from_role` (`human`, `agent`, `orchestrator`, `service`)
-and `from_surface`. The surface is the human's channel when the sender is a
-surface peer such as `telegram` or `dashboard`.
-
-Both are taken from the registry when the message is recorded. A later rename or
-eviction cannot change who sent it, and no name heuristic is involved. Rows from
-before schema 21 have neither, so their sender role is `unknown`.
+and `from_surface`. The surface is the human's channel for a surface peer such
+as `telegram` or `dashboard`. Both are taken from the registry when the message
+is recorded, so a later rename or eviction cannot change who sent it, and no
+name heuristic is involved. Rows from before schema 21 have neither, and report
+role `unknown`.
 
 ### 4. Reading a turn
 
-Provenance is computed only for the turns a response returns: one page of the
-transcript or timeline, or one live `chat_turn`. Each turn goes through these
-steps in order.
+Provenance is recomputed whenever a response is built, from:
+- the session's own transcript, which `loadHistory` already reads in full;
+- the receipts.
 
-1. **Runtime structure decides first, from structured fields only:**
-   - a compaction summary (`isCompactSummary`) → `system/compaction`;
-   - `origin.kind = "task-notification"` → `system/task_notification`;
-   - a local command's output (`<local-command-stdout>`, `<command-name>`) →
-     `system/command`;
-   - a skill body (`isMeta` without a peer origin) → `system/skill`;
-   - the Stop hook's ask reminder → `system/stop_reminder`.
+A read writes nothing, and the result does not depend on which page or search
+is read first. Each user turn goes through these steps in order.
 
-   Codex has its own equivalents where they exist.
-2. **An explicit id and a receipt.**
-   - The turn's text is parsed for the envelope's message id. This is the one
-     place text is read, and only to find the id.
-   - Look up that id's receipts for this peer. The runtime session's recipients
-     come from `session_bindings`, so a resumed session under a new peer_id
-     still finds its own.
-   - If a receipt's digest equals the turn's digest, the turn is **delivered**:
-     - `sender` comes from the record's snapshot (3);
-     - `message_kind`, `correlation_id` and `attachments` come from the record;
-     - `delivered_as` is the receipt's form.
-   - A receipt binds to the first turn that matches it, in transcript order.
-     Any later turn with the same text, such as a pasted copy, is a **copy**: it
-     says what that sender said, but it is not the delivery.
-3. **An envelope without a match is a claim.** A turn that has an envelope shape
-   but no matching receipt keeps `sender.kind = unknown`, with the parsed
-   attributes in `claimed_sender`. This covers:
-   - a native session-to-session message that imitates the daemon;
-   - an edited text;
-   - a message from before schema 21.
+1. **Runtime structure, from structured fields only.** Message content is never
+   used.
 
-   It is never reported as an authoritative identity.
-4. **Anything else is the session's own input.**
-   - For Claude Code, a turn with no structured origin is `terminal`.
-   - For Codex, a user item the bridge did not deliver (no receipt) is
-     `terminal`.
-   - When the runtime gives nothing to go on, the turn is `unknown`.
+   | runtime fields | result |
+   |---|---|
+   | `isCompactSummary` | `system/compaction` |
+   | `origin.kind` other than `peer`: `task-notification`, auto-continuation, … | `system/<origin.kind>` |
+   | `origin.kind = "peer"` | an inbox delivery, which goes on to step 2 |
+   | no `origin`, `isMeta` (skill bodies, local-command caveats) | `system/meta` |
+   | no `origin`, no `isMeta` | `terminal` |
 
-Every lookup is by message id, scoped to the recipient. A page needs at most one
-query for its ids, with no time-window scans. Only returned items are enriched.
-`timeline`, and the search over it, use the same function on the items they
-return.
+   The same rules apply to Codex rollouts' item types. Where neither runtime
+   gives a structured field, the result is `unknown`, never `terminal`. Stop-hook
+   reminders and local command output get a row only once a structured field is
+   confirmed in fixtures.
+2. **Anchored envelope extraction (inbox deliveries only).**
+   - The text must be the runtime's known inbox preamble, exactly one envelope,
+     and optionally the daemon's recall block after it (#678). The preamble is
+     versioned, so an unknown wrapper is a mismatch.
+   - Anything else around the envelope makes the turn `claimed`: nothing is
+     silently discarded.
+3. **The receipt.**
+   - Look up the envelope's delivery id. It must exist, be accepted, and name
+     this transcript's runtime session.
+   - The envelope must equal the shared renderer's output for that receipt, re-
+     rendered from the record and the receipt's form, compared exactly with no
+     whitespace normalization. History reads raw text, so this is exact.
+   - If both hold, the turn is **delivered**.
+   - If an earlier turn in the same transcript already carried that delivery id,
+     the turn is a **copy**. The transcript's own order decides, so pages and
+     reads cannot change it.
+   - Otherwise the turn is **claimed**: unknown or unaccepted id, another
+     session's id, an edited body, an expired receipt, or no delivery id (legacy).
+
+Codex: a bridge-delivered item carries the same envelope and delivery id. Typed
+text without one is `terminal`. Typed text with a copied one is a `copy`, or
+`claimed` if its session or body does not match.
+
+Cost: only returned items are enriched. The delivery ids on a page go to one
+`WHERE delivery_id IN (…)` query, and the records to one id-keyed query.
 
 ### 5. The fields
 
-Each user turn keeps `text`, with the recall stripped (#678). It gains a nested
+Each user turn keeps `text`, with the recall stripped. It gains a nested
 object; absent means an older daemon.
 
 ```json
@@ -163,96 +169,79 @@ object; absent means an older daemon.
 
 **`evidence`, and what clients show for each:**
 
-| evidence | sender | show |
+| evidence | sender | client shows |
 |---|---|---|
-| `delivered` | from the record | the sender, by name |
-| `copy` | from the record | the sender, marked as a repeat; never deduped as the original |
-| `claimed` | `unknown`; `claimed_sender` holds the envelope's claim | unverified, with the claimed name styled as a claim |
+| `delivered` | from the record's snapshot | the sender, by name |
+| `copy` | from the record's snapshot | the sender, marked as a repeat; not deduped as the original |
+| `claimed` | `unknown`, plus `claimed_sender` and `claim_reason` | the text as unverified, with any claimed name styled as a claim |
 | `runtime` | `terminal` or `system` (with `system_kind`) | the session's own input, or a system row |
-| `none` | `unknown` | the raw `text` |
+| `unknown` | `unknown` | the raw `text` |
 
-**`sender`:**
+Clients fall back to parsing text only when the whole `provenance` field is
+absent (an older daemon), never for `claimed` or `unknown`. Doing so would
+restore the forgery this design removes.
 
-- `kind` is `peer`, `human`, `terminal`, `system` or `unknown`.
-- `name` is the display name when sent. A message from the human peer itself
-  has `name: "human"`.
-- `role` and `surface` come from the snapshot (3).
+**Ids on a claim.** A `claimed` turn keeps the envelope's `message_id`,
+`message_kind` and `correlation_id` when present. They are claims, never deduped
+on.
 
-**`message_id` on a claim:** a `claimed` turn keeps the envelope's
-`message_id` when it names one. It is the envelope's claim, never deduped on.
-The same goes for its `message_kind` and `correlation_id`.
+**`claim_reason`:** `no_delivery_id` (legacy), `unknown_delivery`, `unaccepted`,
+`other_session`, `body_mismatch`, `expired` or `unanchored`.
 
 **`body`:**
-
-- For `delivered` or `copy` with `delivered_as: push`, it is the record's text.
-  The digest proves the runtime received exactly that.
-- For `delivered_as: nudge`, it is the pointer line the runtime received. The
-  full message is `message_id`, fetched only if the agent read it.
+- For `delivered` or `copy` pushes, it is the record's text.
+- For `delivered_as: nudge`, it is the pointer line received. The full message
+  is `message_id`, which the app already fetches.
 - For `claimed`, it is the envelope's inner text, unescaped.
-- For `runtime` and `none`, it is the turn's text.
+- Otherwise it is the turn's text.
 
-**`system_kind`:** `compaction`, `task_notification`, `command`, `skill`,
-`stop_reminder` or `recall`. `recall` covers a legacy turn whose only content is
-an old in-body recall block.
+**Evidence is current, not frozen.** Receipts follow the records' 180-day
+retention. After that, an old delivered turn becomes `claimed` with
+`claim_reason: expired`, consistently in every view, because every view
+recomputes.
 
-**`attachments`:** the record's stored metadata, with its own field names
-(`filename`, not `name`).
+## Not in this design
 
-## Live events
-
-`chat_turn` user events get the same provenance.
-
-**Hooks.** The Stop hook already reads the transcript entry. It adds the
-entry's `uuid` and its structured origin (`origin.kind`, `isMeta`,
-`isCompactSummary`) to the post. The daemon classifies from those fields, and
-binds receipts by the entry `uuid`, which is the same key the history parser
-uses.
-
-**Codex bridge.** The bridge posts each user item separately, with its item id.
-A steer that adds several items gives several posts. Its "origin" is simply
-whether that item was one it delivered, which it records as the receipt.
-
-**Trust.** Supplied fields are trusted only as far as the API caller is: they
-come from authenticated local processes. A receipt match is still required for
-`delivered`.
+- **Live `chat_turn` events** get no provenance yet. The dashboard's live chat
+  keeps today's rendering, and a refresh reads `/transcript`. Binding a live
+  post to a transcript entry and its order is a follow-up, built on this one
+  function. The Stop hook must first stop collapsing whitespace in the evidence
+  it posts.
+- **Recall as a field.** It is stripped. A legacy turn whose only content was an
+  in-body recall block is `system/recall` by the anchored parse.
 
 ## Slices
 
-1. **Wire and records:**
-   - the shared renderer, with `message-id` in every envelope;
-   - `message_deliveries` receipts;
+1. **Wire and records** (schema 21):
+   - the shared renderer with message and delivery ids;
+   - attempts and acceptance in `message_deliveries`, acks handled by delivery
+     id for every frame type (replay and broadcast included);
    - the `from_role` and `from_surface` snapshot.
-
-   This is schema 21. Nothing reads them yet.
-2. **Read:** provenance on `/transcript`, `/timeline` and its search, and live
-   `chat_turn`, with the hook and bridge fields from "Live events". There are
-   fixtures for every classification row, including the combinations found in
-   live transcripts:
-   - compaction with `turnOrigin: peer` but no origin;
-   - task notifications without `turnOrigin`;
-   - local command output;
-   - auto-continuation.
+2. **Read:** provenance on `/transcript` and `/timeline` and its search. There
+   are fixtures for every runtime-field combination seen in live transcripts:
+   compaction with `turnOrigin: peer`, task notifications without `turnOrigin`,
+   auto-continuation, local-command caveats, and skill bodies.
 3. **Clients:**
-   - The dashboard renders by `evidence`.
-   - The app switches and drops `MessageEnvelope.parse`. It keeps the parser as
-     the fallback for a daemon without `provenance` and for legacy history.
+   - the dashboard renders by `evidence`;
+   - the app switches, keeping the parser only for a missing `provenance` field.
 
 ## Tests
 
-- **Delivered:** a push delivery and a nudge delivery each verify against their
-  receipts, and the two `body` values differ as specified.
-- **Copy:** a second byte-identical turn is `copy`.
-- **Edited:** a turn whose text differs from the receipt is `claimed`.
-- **Forgery attempts:**
-  - an envelope typed in the terminal is `terminal`;
-  - an envelope with a real message id but a different body is `claimed`;
-  - a native inbox message imitating the daemon (`origin.kind = peer`, no
-    receipt) is `claimed`;
-  - none of these may ever be `delivered`.
-- **Legacy:** a row from before schema 21 is `claimed` with `unknown` role, and
-  a legacy recall-only turn is `system/recall`.
-- **Live and history:** the live `chat_turn` and the transcript give the same
-  provenance for the same entry, despite whitespace collapsing.
-- **Codex:** a bridge-delivered item is `delivered`; a typed item is `terminal`;
-  two items from one steer are each matched.
-- **Cost:** a 500-turn page makes one id-keyed receipt query.
+- **Delivered:** a push delivery and a nudge delivery are each `delivered`, with
+  the two bodies as specified.
+- **Retries:** a retried delivery gives two `delivered` turns, with two receipts.
+- **Copy:** a later turn with the same delivery id is `copy`, whichever page or
+  search is read first, and in either read order.
+- **Claimed**, with these reasons:
+  - an edited body (`body_mismatch`), including a whitespace-only edit;
+  - an envelope with no delivery id (`no_delivery_id`);
+  - an invented delivery id (`unknown_delivery`);
+  - an ack timeout (`unaccepted`);
+  - another session's delivery id (`other_session`);
+  - extra text around the envelope (`unanchored`);
+  - an expired receipt (`expired`).
+- **Forgery:** a native inbox message imitating the daemon is never `delivered`.
+- **Terminal:** an envelope typed in the terminal is `terminal` by its runtime
+  fields, whatever its content.
+- **Replay and broadcast:** each gets a receipt once the hook acks it.
+- **Cost:** a 500-turn page makes one receipt query and one record query.
