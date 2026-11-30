@@ -30,4 +30,12 @@ PY
 sips -s format jpeg -s formatOptions 80 "$work/noise.png" --out "$work/e2e.jpg" >/dev/null
 
 (cd LiveE2E && swift build -q)
-E2E_IMAGE="$work/e2e.jpg" LiveE2E/.build/debug/repowire-e2e "$url" "$key" "$target" "$@"
+# Tunnel drops are the relay link's, not the app's: count them over the run and
+# report them apart, so a lost reply is not mistaken for an app bug.
+log=~/.repowire/daemon.log
+before=$( (grep -c "relay: connection lost" "$log" 2>/dev/null) || echo 0)
+status=0
+E2E_IMAGE="$work/e2e.jpg" LiveE2E/.build/debug/repowire-e2e "$url" "$key" "$target" "$@" || status=$?
+after=$( (grep -c "relay: connection lost" "$log" 2>/dev/null) || echo 0)
+echo "relay tunnel drops during the run: $((after - before))"
+exit $status
