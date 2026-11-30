@@ -156,10 +156,13 @@ await check("resync") {
     let oldestNew = page.first?.date ?? .distantPast
     let merged = first.filter { !newest.contains($0.id) && ($0.date ?? .distantPast) < oldestNew } + page
     guard Set(merged.map(\.id)).count == merged.count else { throw Failure("the merged thread repeats a turn") }
-    let dates = merged.compactMap(\.date)
-    guard zip(dates, dates.dropFirst()).allSatisfy({ $0 <= $1 }) else { throw Failure("the merged thread is out of order") }
+    // Transcript order is the daemon's (a turn's timestamp can run behind a
+    // message that arrived during it): the merge must keep it.
+    guard merged.suffix(page.count).map(\.id) == page.map(\.id) else {
+        throw Failure("the merged thread does not end with the fresh page in its own order")
+    }
     return
-        "stream cut; \(gap.count) events recovered since the last seen id, including the message sent while down; thread of \(merged.count) turns merged with no repeats, in order"
+        "stream cut; \(gap.count) events recovered since the last seen id, including the message sent while down; thread of \(merged.count) turns merged with no repeats, in transcript order"
 }
 
 await check("messages") {
