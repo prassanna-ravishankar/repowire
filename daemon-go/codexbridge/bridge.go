@@ -1475,7 +1475,7 @@ func (b *Bridge) postChatItem(params map[string]any) {
 	p.mu.Unlock()
 	postCtx, cancel := context.WithTimeout(b.ctx, 3*time.Second)
 	defer cancel()
-	if _, err := b.daemonRequest(postCtx, http.MethodPost, "/events/chat", body); err != nil {
+	if _, err := b.daemonRequest(postCtx, http.MethodPost, "/events/chat", proto.BoundChatPost(body, proto.ChatPostLimit)); err != nil {
 		log.Printf("codex bridge: post chat item for %s: %v", p.id, err)
 	}
 }

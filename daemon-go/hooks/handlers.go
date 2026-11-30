@@ -506,7 +506,7 @@ func postChatTurn(peer, role, text string, calls []toolCall, paneID, sessionID, 
 		}
 		payload["tool_calls"] = items
 	}
-	daemonPost("/events/chat", payload)
+	daemonPost("/events/chat", proto.BoundChatPost(payload, proto.ChatPostLimit))
 }
 
 func summarizeToolInput(input map[string]any) string {

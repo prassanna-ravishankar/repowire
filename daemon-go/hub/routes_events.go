@@ -2,7 +2,8 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 
@@ -80,6 +81,7 @@ type chatTurnRequest struct {
 	TurnID    *string        `json:"turn_id,omitempty"`
 	PeerID    *string        `json:"peer_id,omitempty"`
 	PaneID    *string        `json:"pane_id,omitempty"`
+	chatPostMarks
 }
 
 // ingestChatTurn handles POST /events/chat: a finalised chat turn from the Stop
@@ -92,8 +94,7 @@ type chatTurnRequest struct {
 // recorded via reg.AddEvent("chat_turn", data).
 func (h *Hub) ingestChatTurn(w http.ResponseWriter, r *http.Request) {
 	var req chatTurnRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusUnprocessableEntity, "malformed chat turn: "+err.Error())
+	if !decodeChatBody(w, r, &req, "chat turn") {
 		return
 	}
 	if req.Role != "user" && req.Role != "assistant" {
@@ -114,6 +115,7 @@ func (h *Hub) ingestChatTurn(w http.ResponseWriter, r *http.Request) {
 	if req.ToolCalls != nil {
 		data["tool_calls"] = req.ToolCalls
 	}
+	req.chatPostMarks.addTo(data)
 	if req.TurnID != nil {
 		data["turn_id"] = *req.TurnID
 	}
@@ -194,6 +196,7 @@ type chatTurnDeltaRequest struct {
 	IsFinal    bool          `json:"is_final"`
 	PeerID     *string       `json:"peer_id,omitempty"`
 	PaneID     *string       `json:"pane_id,omitempty"`
+	chatPostMarks
 }
 
 // ingestChatTurnDelta handles POST /events/chat_delta: a streaming chat-turn
@@ -205,8 +208,7 @@ type chatTurnDeltaRequest struct {
 // reg.AddEvent("chat_turn_delta", data).
 func (h *Hub) ingestChatTurnDelta(w http.ResponseWriter, r *http.Request) {
 	var req chatTurnDeltaRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusUnprocessableEntity, "malformed chat delta: "+err.Error())
+	if !decodeChatBody(w, r, &req, "chat delta") {
 		return
 	}
 	if req.Role == "" {
@@ -253,6 +255,7 @@ func (h *Hub) ingestChatTurnDelta(w http.ResponseWriter, r *http.Request) {
 	if req.ToolCall != nil {
 		data["tool_call"] = req.ToolCall
 	}
+	req.chatPostMarks.addTo(data)
 	if req.PeerID != nil {
 		data["peer_id"] = *req.PeerID
 	}
@@ -330,4 +333,42 @@ func isTurnFinalized(turnID string, sessionID *string) bool {
 	defer finalizedMu.Unlock()
 	_, seen := finalizedKeys[key]
 	return seen
+}
+
+// chatPostMarks are what a sender cut from a chat post (proto.BoundChatPost);
+// the event carries them, so a cut turn never looks complete.
+type chatPostMarks struct {
+	TextTruncated    bool `json:"text_truncated,omitempty"`
+	TextBytes        int  `json:"text_bytes,omitempty"`
+	ToolCallsOmitted int  `json:"tool_calls_omitted,omitempty"`
+}
+
+func (m chatPostMarks) addTo(data map[string]any) {
+	if m.TextTruncated {
+		data["text_truncated"] = true
+		data["text_bytes"] = m.TextBytes
+	}
+	if m.ToolCallsOmitted > 0 {
+		data["tool_calls_omitted"] = m.ToolCallsOmitted
+	}
+}
+
+// maxChatBody bounds what a chat post may take in memory. Senders cut their
+// posts to proto.ChatPostLimit (1 MiB); this is the daemon's own ceiling, so
+// it never refuses an ordinary turn for its length (rfcs/text-limits.md rule 2).
+const maxChatBody = 16 << 20
+
+// decodeChatBody reads a chat post, one JSON value of at most maxChatBody in
+// all: 413 above it, 422 for anything malformed or trailing.
+func decodeChatBody(w http.ResponseWriter, r *http.Request, dst any, what string) bool {
+	if err := decodeWholeBody(w, r, dst, maxChatBody); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("%s is larger than %d bytes", what, maxChatBody))
+			return false
+		}
+		writeJSONError(w, http.StatusUnprocessableEntity, "malformed "+what+": "+err.Error())
+		return false
+	}
+	return true
 }

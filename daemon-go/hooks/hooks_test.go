@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 func TestDescriptionReminder(t *testing.T) {
@@ -655,5 +657,73 @@ func TestStopTurnDropsRecallFromTheUserTurn(t *testing.T) {
 	user, assistant, _, _ := stopTurn(readTranscript(path), "")
 	if user != "@human → @orch: Hey" || assistant != "<repowire-recall>kept</repowire-recall>" {
 		t.Fatalf("user = %q, assistant = %q", user, assistant)
+	}
+}
+
+// TestChatTurnPostsAreBoundedBySender: the Stop hook cuts each chat post to
+// proto.ChatPostLimit and marks the cut (rfcs/text-limits.md rule 2).
+func TestChatTurnPostsAreBoundedBySender(t *testing.T) {
+	bodies := make(chan []byte, 4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies <- raw
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	t.Setenv("HOME", t.TempDir())
+	configureHookTestDaemon(t, server.URL)
+
+	many := make([]toolCall, 20000)
+	for i := range many {
+		many[i] = toolCall{Name: "Bash", Input: map[string]any{"command": strconv.Itoa(i) + " " + strings.Repeat("x", 100)}} // summarized to 80 bytes
+	}
+	for name, turn := range map[string]struct {
+		role, text string
+		calls      []toolCall
+	}{
+		"2 MiB user":       {"user", strings.Repeat("u", 2<<20), nil},
+		"2 MiB assistant":  {"assistant", strings.Repeat("<", 2<<20), nil},
+		"20000 tool calls": {"assistant", "done", many},
+	} {
+		postChatTurn("peer", turn.role, turn.text, turn.calls, "%1", "s1", "t1")
+		raw := <-bodies
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) > proto.ChatPostLimit {
+			t.Errorf("%s: posted %d bytes", name, len(raw))
+		}
+		if turn.calls == nil && (got["text_truncated"] != true || got["text_bytes"] != float64(len(turn.text))) {
+			t.Errorf("%s: marks %v %v", name, got["text_truncated"], got["text_bytes"])
+		}
+		if turn.calls != nil && (got["text"] != "done" || got["tool_calls_omitted"] == nil) {
+			t.Errorf("%s: text %v, omitted %v", name, got["text"], got["tool_calls_omitted"])
+		}
+	}
+}
+
+// TestDaemonPostLogsAFailure: a refused post is logged, not dropped silently.
+func TestDaemonPostLogsAFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = w.Write([]byte(`{"detail":"chat turn is larger than 16777216 bytes"}`))
+	}))
+	defer server.Close()
+	t.Setenv("HOME", t.TempDir())
+	configureHookTestDaemon(t, server.URL)
+
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = write
+	result := daemonPost("/events/chat", map[string]any{"text": "x"})
+	os.Stderr = stderr
+	write.Close()
+	logged, _ := io.ReadAll(read)
+	if result != nil || !strings.Contains(string(logged), "POST /events/chat: daemon answered 413: chat turn is larger than 16777216 bytes") {
+		t.Fatalf("result %v, log %q", result, logged)
 	}
 }
