@@ -1,6 +1,6 @@
 # Bounded lists: opt-in pages for list views
 
-Status: slices 1 and 2 implemented (#668, #669); slices 3 and 4 measured and not needed (revision 4, 2026-11-30). Revision 2 set one
+Status: slices 1 and 2 implemented (#668, #669); slices 3 and 4 measured and deferred (revision 4, 2026-11-30). Revision 2 set one
 convention for every list route. Its review found that a universal fallback
 and bounded defaults would break old clients and the hooks, so revision 3
 makes paging opt-in, specifies only the first two slices, and leaves the
@@ -133,33 +133,41 @@ Clients: dashboard `useInbox` and `PeerMessages`, iOS `RelayAPI.inbox`,
 CLI `--cursor`, MCP `list_messages`. On a legacy daemon, "older items
 unavailable on this daemon".
 
-## Slices 3 and 4: measured, not needed now
+## Slices 3 and 4: measured, deferred
 
 Both slices shipped (#668 jobs, #669 inbox and messages). The remaining list
-routes were measured on the author's daemon on 2026-11-30, before deciding
-whether they need pages:
+routes were measured on the author's daemon on 2026-11-30:
 
-| Route | Largest response | What bounds it |
-|---|---|---|
-| `/asks/pending` (busiest peer, both directions) | 2.9 KB | Open asks only, held in memory and evicted by the AskTracker TTL |
-| `/asks/history` (busiest peer) | 6 KB, 375 ids | Correlation ids only (about 16 bytes each), and trace retention (180 days); 775 closed asks in the whole ledger |
-| `/wire/threads/{id}` (largest thread) | 5 KB, 17 stages | Stages per thread: a few hops each |
-| `/peers/{n}/timeline`, `/transcript` | 185 KB, 95 KB | Already capped per request (500 at most) |
+| Route | Largest response | What limits it today | How it can still grow |
+|---|---|---|---|
+| `/asks/pending` (busiest peer, both directions) | 2.9 KB | Asks expire from the in-memory tracker by their original `created_at` (TTL), delegated ones included | The count is uncapped (`PendingForPeer(..., -1, ...)`): many small asks inside one TTL window. Stashed replies are reaped by the registry's lazy repair, not the TTL sweep, and a failed remote-settlement write can delay eviction. Reachable from the phone through relay MCP `list_requests` |
+| `/asks/history` (busiest peer) | 6 KB, 375 ids | Correlation ids only (about 16 bytes each), and `records_days` retention, 180 by default | `records_days: 0` keeps records forever, and the query has no `LIMIT`, so a long-lived busy peer grows without end |
+| `/wire/threads/{id}` (largest thread) | 5 KB, 17 stages | A few stages per hop | One stage per permitted nudge (rate-limited to one per 10 minutes) for as long as the ask lives. The `h-` alias also scans every retained thread before the lookup, a cost the response size does not show |
+| `/peers/{n}/timeline`, `/transcript` | 185 KB, 95 KB | Capped per request (500 at most); the transcript already pages with `before` (the iOS app asks for 50) | Not by count. The re-parse cost is #666 |
 
-None of these grows the way `/jobs` did. History would need about 500,000
-asks for one peer within retention to reach the relay's frame limit. So
-slices 3 and 4 are not built. Paging asks would also have to keep the hook
-paths complete by construction (the Stop reminder and `git_trailers`), which is
-cost without a measured need. A route joins the convention when a
-measurement shows it growing, by the same rules as slices 1 and 2.
+None of these is near the relay's frame limit on today's workload. History,
+for one, would need about 500,000 ids for a single peer at the default
+retention. So slices 3 and 4 are deferred, not built. This is a judgment about
+today's workload, not a structural bound. Paging asks would also have to keep
+the hook paths complete by construction (the Stop reminder and
+`git_trailers`), which costs effort for no measured need.
 
-**What is unbounded is the item, not the list.** Nothing caps the text of a
-message, an ask, an inbox item or a chat event at ingestion: there is no
-length check and no `MaxBytesReader` on the routes that take them. One
-pasted 20 MB log makes any list that carries full text (pending asks, inbox,
-events) fail for that request (a 502 since #661), and paging cannot help,
-because a page of one is still too big. That is a separate design: a size
-limit where text enters the daemon, with attachments for anything larger
+**What reopens them:** a measurement showing one of these lists growing (a
+peer with hundreds of open asks, history past a few thousand ids, a thread
+with many nudge stages), retention set to keep records forever on a busy
+daemon, or the `h-` alias scan showing in a profile. Each then joins the
+convention by the rules of slices 1 and 2.
+
+**One item can be too big on its own.** On the daemon's own routes (`/notify`,
+`/ask`, `/broadcast`, chat events and hook posts), nothing caps the text of a
+message, an ask, an inbox item or a chat event: there is no length check and
+no `MaxBytesReader`. The relay MCP surface does cap what it forwards: 1 MiB per
+request body and 64,000 bytes per message (`relayserver/mcp.go`). Text sent to
+the daemon directly is unbounded. One pasted multi-megabyte log
+then makes any list that carries full text (pending asks, inbox, events)
+fail for that request (a 502 over the relay since #661), and paging cannot
+help, because a page of one is still too big. That is a separate design: a
+size limit where text enters the daemon, with attachments for anything larger
 (#671).
 
 ## Not in this design
