@@ -259,6 +259,14 @@ export function PeerView({
     }
     return ids;
   }, [events, peer.peer_id]);
+  // The peer's newest open ask: the composer answers it ("Replying to"), as the app does.
+  const replyTo = useMemo(
+    () =>
+      inboxItems
+        .filter((item) => item.from_peer_id === peer.peer_id && isOpenAsk(item))
+        .reduce<InboxItem | undefined>((newest, item) => (!newest || byTime({ timestamp: item.created_at }, { timestamp: newest.created_at }) > 0 ? item : newest), undefined),
+    [inboxItems, peer.peer_id],
+  );
   const liveThread = useMemo(() => {
     const id = peer.peer_id;
     const scopedEvents = events
@@ -671,7 +679,7 @@ export function PeerView({
             repowireSessionId={activeRepowireSessionId}
             onSent={onSent}
           />
-          <ComposeBar peer={peer} apiBase={apiBase} events={events} onSent={onSent} />
+          <ComposeBar peer={peer} apiBase={apiBase} events={events} onSent={onSent} replyTo={replyTo} onInboxReply={onInboxReply} />
         </>
       ) : activeTab === "history" ? (
         <HistoryPane peer={peer} apiBase={apiBase} />
@@ -1440,11 +1448,16 @@ function ComposeBar({
   apiBase,
   events,
   onSent,
+  replyTo,
+  onInboxReply,
 }: {
   peer: Peer;
   apiBase: string;
   events: Event[];
   onSent?: () => void;
+  /** The peer's newest open ask: while shown, sending answers it. */
+  replyTo?: InboxItem;
+  onInboxReply?: InboxReplyFn;
 }) {
   // Draft text / file live in a per-peer external store, not local state, so
   // they survive peer switches without leaking across peers via shared
@@ -1460,6 +1473,9 @@ function ComposeBar({
   const [isPending, setIsPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingAsks, setPendingAsks] = useState<PendingAsk[]>([]);
+  // "Replying to": dismissed per ask, so a newer ask shows the chip again.
+  const [dismissedReply, setDismissedReply] = useState<string | null>(null);
+  const replying = replyTo && onInboxReply && replyTo.id !== dismissedReply ? replyTo : null;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // History navigation cursor: null = not navigating; otherwise an index into
@@ -1576,6 +1592,28 @@ function ComposeBar({
     setIsPending(true);
 
     try {
+      if (replying && onInboxReply) {
+        // An inbox reply carries text only; it closes the ask on every surface.
+        if (file) {
+          setError("A reply can't carry a file: dismiss Replying to, or remove the file");
+          return;
+        }
+        const sentTo = peer.peer_id;
+        const result = await onInboxReply(replying.id, { text: text.trim() });
+        if (result.error) {
+          setError(result.error);
+          return;
+        }
+        pushHistory(sentTo, text);
+        clearDraft(sentTo);
+        if (composerPeer.current === sentTo) {
+          setNotifyStatus({ ok: true, text: "replied, ask closed" });
+          historyIdx.current = null;
+          setHistoryTick((t) => t + 1);
+        }
+        onSent?.();
+        return;
+      }
       let msg = text.trim();
       let attachments: AttachmentRef[] = [];
       const hint = "\n(from @dashboard - reply naturally, dashboard sees your response automatically)";
@@ -1762,6 +1800,7 @@ function ComposeBar({
   return (
     <div className="sticky bottom-0 z-10 border-t border-border-faint bg-surface-dim p-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] md:static md:p-4">
       <div className="mb-2 flex items-center gap-2">
+        {!replying && (
         <div className="inline-flex overflow-hidden rounded border border-border-faint" role="group" aria-label="composer mode">
           {(["ask", "notify"] as const).map((m) => (
             <button
@@ -1781,6 +1820,7 @@ function ComposeBar({
             </button>
           ))}
         </div>
+        )}
         <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-outline">
           &rarr; {peerLabel(peer)}
         </span>
@@ -1839,7 +1879,23 @@ function ComposeBar({
         )}
       </div>
 
-      <ScheduleControls choice={schedule} onChange={setSchedule} mode={mode} peer={peer} />
+      {replying ? (
+        <div data-testid="replying-to" className="mb-2 flex min-w-0 items-center gap-2 rounded-full border border-primary/40 bg-primary/10 py-1 pl-3 pr-1 font-mono text-[11px] text-on-surface">
+          <span className="shrink-0 font-semibold text-primary">Replying to @{peerLabel(peer)}</span>
+          <span className="min-w-0 flex-1 truncate text-on-surface-variant">{replying.text.replace(/\s+/g, " ").trim()}</span>
+          <button
+            type="button"
+            onClick={() => setDismissedReply(replying.id)}
+            aria-label="Stop replying; send a new message instead"
+            title="Send a new message instead"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-outline hover:bg-surface-container-high hover:text-on-surface"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : (
+        <ScheduleControls choice={schedule} onChange={setSchedule} mode={mode} peer={peer} />
+      )}
 
       {file && (
         <div className="mb-2 flex items-center gap-2 border border-border-faint bg-surface-container-lowest px-2 py-1.5 font-mono text-xs text-on-surface-variant">
@@ -1889,7 +1945,7 @@ function ComposeBar({
             setText(event.target.value);
           }}
           onKeyDown={onKeyDown}
-          placeholder={`${mode} ${peerLabel(peer)} something...`}
+          placeholder={replying ? `reply to ${peerLabel(peer)}; this closes their ask` : `${mode} ${peerLabel(peer)} something...`}
           rows={1}
           className={cn(
             "max-h-32 min-h-10 flex-1 resize-none rounded border bg-surface-container-lowest px-3 py-2.5 font-mono text-base text-on-surface outline-none placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary md:text-sm",

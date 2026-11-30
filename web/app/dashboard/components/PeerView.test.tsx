@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PeerView, userTurnView, type Provenance } from "./PeerView";
 import { __resetProtectionForTests, getFrozenThread, isProtected } from "../lib/protection";
 import { __resetDraftsForTests, getDraftText, setDraftText } from "../lib/drafts";
@@ -1577,7 +1577,7 @@ describe("PeerView asks to the human (#706, app parity)", () => {
     });
     render(<PeerView peer={PEER} events={events} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask]} onInboxReply={reply} />);
 
-    const order = ["before", "ship it?", "after"].map((text) => screen.getByText(text));
+    const order = [screen.getByText("before"), within(screen.getByTestId("timeline-ask:ask-1")).getByText("ship it?"), screen.getByText("after")];
     expect(order[0].compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(order[1].compareDocumentPosition(order[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText("Needs your reply")).toBeInTheDocument();
@@ -1613,7 +1613,9 @@ describe("PeerView asks to the human (#706, app parity)", () => {
     const fromBob = inboxItem("3", { text: "bob's ask", from: OTHER.name, from_peer_id: OTHER.peer_id });
     render(<PeerView peer={PEER} events={[live]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask, fromBob]} onInboxReply={vi.fn()} />);
 
-    expect(screen.getAllByText("pick one")).toHaveLength(1);
+    // Once in the thread (the composer's Replying to chip quotes it too).
+    expect(document.querySelectorAll("[data-inbox-item]")).toHaveLength(1);
+    expect(screen.queryByText(/ask alice -> prass/)).not.toBeInTheDocument();
     expect(screen.queryByText("bob's ask")).not.toBeInTheDocument();
   });
 
@@ -1682,5 +1684,68 @@ describe("PeerView asks to the human: closed and answered (#706 review)", () => 
     // A repeat jump to the same ask, with nothing else changed, scrolls again.
     rerender(<PeerView {...props} events={later} focusAsk={{ correlationId: "ask-1", seq: 2 }} />);
     await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
+  });
+});
+
+describe("PeerView composer answers the newest open ask (#710, app parity)", () => {
+  const ask = (id: string, created_at: string, opts: Partial<InboxItem> = {}): InboxItem => ({
+    id,
+    direction: "in",
+    kind: "ask",
+    from: PEER.name,
+    from_peer_id: PEER.peer_id,
+    text: `question ${id}`,
+    created_at,
+    read: false,
+    replied: false,
+    correlation_id: `ask-${id}`,
+    ...opts,
+  });
+
+  it("replies to the newest open ask from the composer, closing it", async () => {
+    const reply = vi.fn(async () => ({ action: "acked" }));
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetchMock);
+    const items = [ask("old", "2025-01-01T00:00:01Z"), ask("new", "2025-01-01T00:00:05Z"), ask("done", "2025-01-01T00:00:09Z", { replied: true })];
+    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={items} onInboxReply={reply} />);
+
+    const chip = screen.getByTestId("replying-to");
+    expect(chip).toHaveTextContent("Replying to @alice");
+    expect(chip).toHaveTextContent("question new");
+    expect(screen.queryByTestId("mode-ask")).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "yes, go ahead" } });
+    fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
+    await waitFor(() => expect(reply).toHaveBeenCalledWith("new", { text: "yes, go ahead" }));
+    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining("/ask"), expect.anything());
+    await waitFor(() => expect(getDraftText(PEER.peer_id)).toBe(""));
+  });
+
+  it("sends a normal ask once Replying to is dismissed, and shows the chip again for a newer ask", async () => {
+    const reply = vi.fn(async () => ({}));
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ correlation_id: "ask-x" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const first = [ask("a", "2025-01-01T00:00:01Z")];
+    const props = { peer: PEER, events: [] as Event[], apiBase: "", onClose: () => {}, onSent: () => {}, onInboxReply: reply };
+    const { rerender } = render(<PeerView {...props} inboxItems={first} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Stop replying/ }));
+    expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mode-ask")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "unrelated" } });
+    fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/ask", expect.anything()));
+    expect(reply).not.toHaveBeenCalled();
+
+    rerender(<PeerView {...props} inboxItems={[...first, ask("b", "2025-01-01T00:00:07Z")]} />);
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("question b");
+  });
+
+  it("shows no Replying to chip without an open ask", () => {
+    render(
+      <PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask("z", "2025-01-01T00:00:01Z", { answerable: false })]} onInboxReply={vi.fn()} />,
+    );
+    expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
   });
 });
