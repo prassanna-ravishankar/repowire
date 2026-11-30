@@ -73,7 +73,7 @@ to each target peer, with the time. An entry shown to a peer within
 `repeat_window_seconds` (default 21600, 6 hours) is not shown to it again.
 
 - A hit counts as shown only once a transport accepts the delivery: an ACP prompt
-  is accepted, or a ws send succeeds. A queued, deferred (busy) or failed delivery
+  is accepted, or a ws send succeeds without a failed or rejected receipt. A queued, deferred (busy) or failed delivery
   shows nothing, so it uses up nothing.
 - Two deliveries racing to the same peer may both show an entry. Both did show it,
   so this is harmless.

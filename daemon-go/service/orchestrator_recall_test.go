@@ -222,8 +222,10 @@ func TestQueuedOrFailedNotifyDoesNotUseTheWindow(t *testing.T) {
 	ctx := context.Background()
 	params := NotifyParams{FromPeer: "mobile", ToPeer: "orchestrator", Text: testflightReport}
 	for name, f := range map[string]*fakeTransport{
-		"queued": {ackErr: ErrNotConnected},
-		"failed": {ackErr: errors.New("boom")},
+		"queued":           {ackErr: ErrNotConnected},
+		"failed":           {ackErr: errors.New("boom")},
+		"receipt failed":   {ackFrame: map[string]any{"status": "failed"}},
+		"receipt rejected": {ackFrame: map[string]any{"status": "rejected"}},
 	} {
 		d, r := recallDelivery(t, f, &fakeQueue{})
 		_, _ = d.Notify(ctx, params)

@@ -396,7 +396,11 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		return NotifyResult{}, err
 	}
 	d.markPushed(ctx, msg, pull)
-	recall.Shown()
+	// A notify receipt that reports failure is returned, not raised: the
+	// recall was not shown, so it uses up nothing.
+	if !receiptFailed(hookDelivery) {
+		recall.Shown()
+	}
 
 	return NotifyResult{
 		Status:                "sent",
@@ -700,6 +704,12 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 	d.markPushed(ctx, msg, pull)
 	recall.Shown()
 	return AskResult{Transport: "ws", HookDelivery: hookDelivery, MessageID: messageID(msg)}, nil
+}
+
+// receiptFailed reports a hook receipt whose status says nothing was injected.
+func receiptFailed(receipt map[string]any) bool {
+	status, _ := receipt["status"].(string)
+	return status == "failed" || status == "rejected"
 }
 
 func wsRecipientBusy(peer *proto.Peer) bool {
