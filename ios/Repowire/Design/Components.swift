@@ -78,7 +78,8 @@ struct HeaderRow<Leading: View, Trailing: View>: View {
             }
         } else {
             HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                leading
+                // The name side keeps its width; a timestamp or badge yields first.
+                leading.layoutPriority(1)
                 Spacer(minLength: 0)
                 trailing
             }

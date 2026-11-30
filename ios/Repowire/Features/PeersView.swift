@@ -93,11 +93,14 @@ struct CircleHeader: View {
     private var working: Int { peers.filter(\.isWorking).count }
 
     var body: some View {
-        HStack(spacing: Theme.Space.s) {
+        // Stacks at accessibility sizes, so a circle's name never breaks mid-word.
+        HeaderRow {
             Text(name).foregroundStyle(Theme.Palette.muted)
-            Spacer()
-            if working > 0 { Text("\(working) working").foregroundStyle(Theme.Palette.muted) }
-            Text("\(peers.count)").foregroundStyle(Theme.Palette.muted).monospacedDigit()
+        } trailing: {
+            HStack(spacing: Theme.Space.s) {
+                if working > 0 { Text("\(working) working").foregroundStyle(Theme.Palette.muted) }
+                Text("\(peers.count)").foregroundStyle(Theme.Palette.muted).monospacedDigit()
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("circle.\(name)")
@@ -106,14 +109,18 @@ struct CircleHeader: View {
 
 struct PeerRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     let peer: Peer
 
     /// Linear's row: a monogram carrying the agent's state on its corner, one
     /// bold line with the name, one grey line with what it is doing.
     var body: some View {
         HStack(alignment: .center, spacing: Theme.Space.m) {
-            Monogram(name: model.name(peer), seed: peer.peerId, isOrchestrator: peer.isOrchestrator) {
-                stateBadge
+            // At accessibility sizes the words need the width more than the picture.
+            if !typeSize.isAccessibilitySize {
+                Monogram(name: model.name(peer), seed: peer.peerId, isOrchestrator: peer.isOrchestrator) {
+                    stateBadge
+                }
             }
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 HeaderRow {

@@ -18,7 +18,7 @@ struct QuestionCard: View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             HeaderRow {
                 HStack(alignment: .center, spacing: Theme.Space.s) {
-                    if !compact {
+                    if !compact && !typeSize.isAccessibilitySize {
                         Monogram(
                             name: sender, seed: item.fromPeerId ?? item.from,
                             isOrchestrator: item.fromPeerId.flatMap(model.peer(id:))?.isOrchestrator == true,

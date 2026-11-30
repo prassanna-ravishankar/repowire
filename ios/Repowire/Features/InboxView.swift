@@ -85,6 +85,7 @@ struct SectionTitle: View {
 /// conversation marks the item read on every surface.
 struct MessageRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     let item: InboxItem
 
     /// Linear's inbox row: the sender's monogram with what the item is on its
@@ -93,8 +94,10 @@ struct MessageRow: View {
         let sender = model.name(from: item)
         let peer = model.peer(for: item)
         let content = HStack(alignment: .top, spacing: Theme.Space.m) {
-            Monogram(name: sender, seed: peer?.peerId ?? item.from, isOrchestrator: peer?.isOrchestrator == true) {
-                AvatarBadge(symbol: item.kind == "answer" ? "arrowshape.turn.up.left.fill" : "bell.fill", tint: Theme.Palette.subtle)
+            if !typeSize.isAccessibilitySize {
+                Monogram(name: sender, seed: peer?.peerId ?? item.from, isOrchestrator: peer?.isOrchestrator == true) {
+                    AvatarBadge(symbol: item.kind == "answer" ? "arrowshape.turn.up.left.fill" : "bell.fill", tint: Theme.Palette.subtle)
+                }
             }
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 HeaderRow {
