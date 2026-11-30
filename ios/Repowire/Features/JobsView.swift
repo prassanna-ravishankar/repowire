@@ -60,11 +60,7 @@ struct JobsView: View {
             .pageBackground()
             .overlay {
                 if model.lastUpdated != nil && model.jobs.isEmpty {
-                    ContentUnavailableView {
-                        Label("No jobs", systemImage: "checklist")
-                    } description: {
-                        Text("Scheduled and tracked work from your agents shows up here.")
-                    }
+                    CalmEmpty(title: "No jobs yet", line: "Scheduled and tracked work from your agents shows up here.")
                 }
             }
             .refreshable { await model.reloadJobs() }

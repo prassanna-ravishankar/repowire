@@ -238,3 +238,39 @@ struct AvatarBadge: View {
             .background(Circle().fill(Theme.Palette.surface).padding(-2))
     }
 }
+
+/// A calm empty state, as ChatGPT greets an empty screen: two lines, centred,
+/// no illustration. The first says what is true, the second what comes next;
+/// an optional third gives a concrete step. Errors keep ContentUnavailableView.
+struct CalmEmpty: View {
+    let title: String
+    let line: String
+    var detail: String?
+
+    var body: some View {
+        VStack(spacing: Theme.Space.xxs) {
+            Text(title).foregroundStyle(Theme.Palette.foreground)
+            Text(line).foregroundStyle(Theme.Palette.muted)
+            if let detail {
+                Text(markdown: detail)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.Palette.muted)
+                    .padding(.top, Theme.Space.m)
+            }
+        }
+        .font(.title3)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, Theme.Space.xl)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// "Morning", "Afternoon" or "Evening", for screens that greet you.
+    static func greeting(at date: Date) -> String {
+        switch Calendar.current.component(.hour, from: date) {
+        case 5..<12: "Morning"
+        case 12..<17: "Afternoon"
+        default: "Evening"
+        }
+    }
+}

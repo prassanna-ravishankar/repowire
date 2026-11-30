@@ -50,12 +50,8 @@ struct InboxView: View {
             .sensoryFeedback(.success, trigger: model.needsYou.count) { old, new in new < old }
             .overlay {
                 if model.lastUpdated != nil && model.needsYou.isEmpty && model.messages.isEmpty {
-                    ContentUnavailableView {
-                        Label("Nothing needs you", systemImage: "checkmark.circle")
-                    } description: {
-                        Text("Questions, approvals, and replies from your agents land here.")
-                    }
-                    .accessibilityIdentifier("inbox.empty")
+                    CalmEmpty(title: "All clear", line: "Questions and replies from your agents land here.")
+                        .accessibilityIdentifier("inbox.empty")
                 }
             }
             .refreshable { await model.refresh() }

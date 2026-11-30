@@ -68,11 +68,9 @@ struct PeersView: View {
             .pageBackground()
             .overlay {
                 if model.lastUpdated != nil && model.listedPeers.isEmpty {
-                    ContentUnavailableView {
-                        Label("No agents online", systemImage: "point.3.connected.trianglepath.dotted")
-                    } description: {
-                        Text("Start an agent session on a machine running `repowire up` and it appears here.")
-                    }
+                    CalmEmpty(
+                        title: "No agents yet", line: "Your agents appear here when they start.",
+                        detail: "Start a session on a computer running `repowire up`.")
                 } else if circles.isEmpty {
                     ContentUnavailableView.search(text: query)
                 }

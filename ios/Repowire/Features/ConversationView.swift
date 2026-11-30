@@ -833,27 +833,12 @@ private struct EmptyThread: View {
     let isHome: Bool
 
     var body: some View {
-        VStack(spacing: Theme.Space.xxs) {
-            Text(isHome ? Self.greeting(at: .now) : model.name(peer))
-                .font(.title3)
-                .foregroundStyle(Theme.Palette.foreground)
-            Text(isHome ? "What should your agents do?" : "What should \(model.name(peer)) do?")
-                .font(.title3)
-                .foregroundStyle(Theme.Palette.muted)
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
+        CalmEmpty(
+            title: isHome ? CalmEmpty.greeting(at: .now) : model.name(peer),
+            line: isHome ? "What should your agents do?" : "What should \(model.name(peer)) do?"
+        )
         .containerRelativeFrame(.vertical) { height, _ in height * 0.6 }
-        .accessibilityElement(children: .combine)
         .accessibilityIdentifier("conversation.empty")
-    }
-
-    static func greeting(at date: Date) -> String {
-        switch Calendar.current.component(.hour, from: date) {
-        case 5..<12: "Morning"
-        case 12..<17: "Afternoon"
-        default: "Evening"
-        }
     }
 }
 

@@ -120,17 +120,17 @@ private struct NoOrchestrator: View {
     @Binding var tab: MainView.Tab
 
     var body: some View {
-        ContentUnavailableView {
-            Label("No orchestrator running", systemImage: "person.crop.circle.badge.questionmark")
-        } description: {
-            Text(
-                "Home shows your orchestrator's conversation. Start one on your computer with `repowire orchestrator start`, or message any agent from Agents."
+        VStack(spacing: Theme.Space.l) {
+            CalmEmpty(
+                title: CalmEmpty.greeting(at: .now), line: "No orchestrator is running.",
+                detail: "Start one on your computer with `repowire orchestrator start`, or message any agent from Agents."
             )
-        } actions: {
+            .fixedSize(horizontal: false, vertical: true)
             Button("Open agents") { tab = .agents }
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.Palette.page)
         .navigationTitle("Home")
     }
