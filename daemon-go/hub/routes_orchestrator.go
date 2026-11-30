@@ -98,16 +98,20 @@ func (h *Hub) handleClaimRole(w http.ResponseWriter, r *http.Request) {
 }
 
 // syncOwnershipRoles writes a role claim through to the pane ownership records
-// bound to the claimer and to each demoted holder. Registration takes a pane's
-// role from its record, so without this a re-registering orchestrator would
-// come back as the role it was spawned with (#707).
+// of the claimer and of each demoted holder. Registration takes a pane's role
+// from its record, so without this a re-registering orchestrator would come
+// back as the role it was spawned with (#707).
 func (h *Hub) syncOwnershipRoles(result *peer.ClaimResult) {
 	if result == nil || result.Peer == nil || h.spawn == nil || h.spawn.svc == nil {
 		return
 	}
 	own := h.spawn.svc.Ownership()
-	own.SetRoleForPeer(result.Peer.PeerID, result.Peer.Role)
+	own.SetRoleForPeer(result.Peer, result.Peer.Role)
 	for _, id := range result.PreviousHolders {
-		own.SetRoleForPeer(proto.PeerID(id), proto.RoleAgent)
+		holder := &proto.Peer{PeerID: proto.PeerID(id)}
+		if p, ok := h.reg.GetPeer(holder.PeerID); ok && p != nil {
+			holder = p
+		}
+		own.SetRoleForPeer(holder, proto.RoleAgent)
 	}
 }

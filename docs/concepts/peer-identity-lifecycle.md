@@ -130,8 +130,9 @@ Orchestrator role repair follows the same boundary. The CLI-only
 mapping-only holders, but they cannot demote a fresh or transport-connected online/busy orchestrator
 holder. To intentionally replace a live orchestrator, stop that holder first so
 the daemon no longer treats it as fresh. A claim also updates the role on the
-pane ownership records bound to the claimer and to each demoted holder, so a
-pane that registers again keeps the role it was last given.
+pane ownership records of the claimer and of each demoted holder (binding an
+unbound record at the peer's pane when it proves that peer), so a pane that
+registers again keeps the role it was last given.
 
 ## Daemon restart
 
