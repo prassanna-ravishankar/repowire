@@ -4,7 +4,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// A file picked for the next message, held on the phone until it is sent.
-struct PendingAttachment: Equatable {
+struct PendingAttachment: Equatable, Identifiable {
+    var id = UUID()
     var data: Data
     var filename: String
     var contentType: String
@@ -23,8 +24,31 @@ struct PendingAttachment: Equatable {
         guard let jpeg = resized.jpegData(compressionQuality: 0.8) else { return nil }
         let stamp = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false)).replacingOccurrences(
             of: ":", with: "")
-        return PendingAttachment(data: jpeg, filename: "photo-\(stamp).jpg", contentType: "image/jpeg", preview: resized)
+        return PendingAttachment(
+            data: jpeg, filename: "photo-\(stamp)-\(UUID().uuidString.prefix(4)).jpg", contentType: "image/jpeg", preview: resized)
     }
+
+    /// A pasted or dropped item: photos are resized like the library's, other
+    /// files go as they are.
+    @concurrent
+    nonisolated static func dropped(_ data: Data, name: String, type: UTType) async -> PendingAttachment {
+        if type.conforms(to: .image), let photo = await photo(data) { return photo }
+        return PendingAttachment(data: data, filename: name, contentType: type.preferredMIMEType ?? "application/octet-stream")
+    }
+
+    /// One dragged item, as data: an image, or any file.
+    nonisolated static func load(_ provider: NSItemProvider) async -> PendingAttachment? {
+        let type = provider.registeredContentTypes.first { $0.conforms(to: .image) } ?? provider.registeredContentTypes.first ?? .data
+        let name = provider.suggestedName.map { $0 + (type.preferredFilenameExtension.map { ".\($0)" } ?? "") } ?? "dropped"
+        let data: Data? = await withCheckedContinuation { continuation in
+            _ = provider.loadDataRepresentation(for: type) { data, _ in continuation.resume(returning: data) }
+        }
+        guard let data else { return nil }
+        return await dropped(data, name: name, type: type)
+    }
+
+    /// Up to this many in one message.
+    static let maxCount = 10
 
     /// Checks the size before reading, so a large video is refused rather than
     /// loaded; reads off the main thread.
@@ -49,19 +73,19 @@ struct Composer: View {
     @Environment(AppModel.self) private var model
     let peer: Peer
     @Binding var focused: Bool
+    @Binding var attachments: [PendingAttachment]
     let didSend: () -> Void
     @State private var text = ""
     @State private var mode: SendMode = .ask
-    @State private var attachment: PendingAttachment?
     @State private var error: String?
     @State private var sent = 0
     @State private var failed = 0
     @State private var pickingPhoto = false
     @State private var pickingFile = false
-    @State private var photo: PhotosPickerItem?
+    @State private var photos: [PhotosPickerItem] = []
 
     private var draftKey: String { "draft.\(peer.peerId)" }
-    private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || attachment != nil }
+    private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
     /// The daemon refuses a message to an offline agent rather than holding it.
     private var canSend: Bool { hasContent && peer.status != .offline }
 
@@ -76,7 +100,11 @@ struct Composer: View {
             }
             // One pill, as ChatGPT draws it: + on the left, what you write, send on the right.
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                if let attachment { AttachmentChip(attachment: attachment) { self.attachment = nil } }
+                if !attachments.isEmpty {
+                    AttachmentStrip(attachments: attachments) { removed in
+                        attachments.removeAll { $0.id == removed.id }
+                    }
+                }
                 HStack(alignment: .bottom, spacing: Theme.Space.s) {
                     Menu {
                         Button("Photo library", systemImage: "photo.on.rectangle") { pickingPhoto = true }
@@ -114,12 +142,15 @@ struct Composer: View {
             UserDefaults.standard.set(value, forKey: draftKey)
             error = nil
         }
-        .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: .images)
-        .onChange(of: photo) { _, item in Task { await load(item) } }
-        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item]) { result in
+        .photosPicker(
+            isPresented: $pickingPhoto, selection: $photos, maxSelectionCount: max(1, PendingAttachment.maxCount - attachments.count),
+            selectionBehavior: .ordered, matching: .images
+        )
+        .onChange(of: photos) { _, items in Task { await load(items) } }
+        .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             Task {
                 do {
-                    attach(try await PendingAttachment.file(at: result.get()))
+                    for url in try result.get() { attach(try await PendingAttachment.file(at: url)) }
                 } catch let error as MeshError {
                     self.error = error.errorDescription
                     failed += 1
@@ -164,25 +195,26 @@ struct Composer: View {
         return mode == .ask ? "Message \(model.name(peer))" : "Notify \(model.name(peer)), no reply needed"
     }
 
-    private func load(_ item: PhotosPickerItem?) async {
-        guard let item else { return }
-        defer { photo = nil }
-        guard let data = try? await item.loadTransferable(type: Data.self), let picked = await PendingAttachment.photo(data) else {
-            error = "Couldn't read that photo."
-            failed += 1
-            return
+    /// The picked photos, in the order they were picked.
+    private func load(_ items: [PhotosPickerItem]) async {
+        guard !items.isEmpty else { return }
+        defer { photos = [] }
+        var unreadable = 0
+        for item in items {
+            if let data = try? await item.loadTransferable(type: Data.self), let picked = await PendingAttachment.photo(data) {
+                attach(picked)
+            } else {
+                unreadable += 1
+            }
         }
-        attach(picked)
+        if unreadable > 0 {
+            error = unreadable == 1 ? "Couldn't read one of those photos." : "Couldn't read \(unreadable) of those photos."
+            failed += 1
+        }
     }
 
-    /// A pasted or dropped item: photos are resized like the library's, other
-    /// files go as they are, within the daemon's limit.
     private func attachDropped(_ data: Data, name: String, type: UTType) async {
-        if type.conforms(to: .image), let photo = await PendingAttachment.photo(data) {
-            attach(photo)
-        } else {
-            attach(PendingAttachment(data: data, filename: name, contentType: type.preferredMIMEType ?? "application/octet-stream"))
-        }
+        attach(await PendingAttachment.dropped(data, name: name, type: type))
     }
 
     private func attach(_ picked: PendingAttachment) {
@@ -191,8 +223,13 @@ struct Composer: View {
             failed += 1
             return
         }
+        guard attachments.count < PendingAttachment.maxCount else {
+            error = "Up to \(PendingAttachment.maxCount) attachments in one message."
+            failed += 1
+            return
+        }
         error = nil
-        attachment = picked
+        attachments.append(picked)
     }
 
     /// The message goes into the thread at once and the field clears; the
@@ -200,47 +237,104 @@ struct Composer: View {
     private func send() {
         let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
-        model.send(message, to: peer, mode: mode, attachment: attachment)
+        model.send(message, to: peer, mode: mode, attachments: attachments)
         text = ""
-        attachment = nil
+        attachments = []
         error = nil
         sent += 1
         didSend()
     }
 }
 
-/// The picked file above the field, with a way to take it back out.
-private struct AttachmentChip: View {
-    let attachment: PendingAttachment
-    let remove: () -> Void
+/// What goes with the message, above the text: a thumbnail per photo, a tile
+/// per file, each with its own remove button, as Messages shows them.
+private struct AttachmentStrip: View {
+    let attachments: [PendingAttachment]
+    let remove: (PendingAttachment) -> Void
 
     var body: some View {
-        HStack(spacing: Theme.Space.s) {
-            if let preview = attachment.preview {
-                Image(uiImage: preview)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: Theme.Size.thumbnail, height: Theme.Size.thumbnail)
-                    .clipShape(.rect(cornerRadius: Theme.Radius.control, style: .continuous))
-            } else {
-                Image(systemName: "doc")
-                    .font(.title2)
-                    .foregroundStyle(Theme.Palette.muted)
-                    .frame(width: Theme.Size.thumbnail, height: Theme.Size.thumbnail)
-                    .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+        ScrollView(.horizontal) {
+            HStack(spacing: Theme.Space.s) {
+                ForEach(attachments) { attachment in
+                    tile(attachment)
+                        .overlay(alignment: .topTrailing) {
+                            Button("Remove \(attachment.filename)", systemImage: "xmark.circle.fill") { remove(attachment) }
+                                .labelStyle(.iconOnly)
+                                .font(.body)
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(Theme.Palette.onBubble, Theme.Palette.foreground.opacity(0.7))
+                                .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                                .offset(x: Theme.Space.m, y: -Theme.Space.m)
+                        }
+                        .transition(.scale.combined(with: .opacity))
+                }
             }
-            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                Text(attachment.filename).font(.footnote.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                Text(Int64(attachment.data.count), format: .byteCount(style: .file)).font(.caption2).foregroundStyle(Theme.Palette.muted)
-            }
-            Spacer(minLength: 0)
-            Button("Remove attachment", systemImage: "xmark.circle.fill", action: remove)
-                .labelStyle(.iconOnly)
-                .foregroundStyle(Theme.Palette.muted)
-                .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+            .padding(.top, Theme.Space.m)
+            .padding(.trailing, Theme.Space.m)
         }
-        .padding(.top, Theme.Space.s)
+        .scrollIndicators(.hidden)
+        .animation(Theme.Motion.quick, value: attachments.map(\.id))
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(attachments.count == 1 ? "1 attachment" : "\(attachments.count) attachments")
         .accessibilityIdentifier("composer.attachment")
+    }
+
+    @ViewBuilder private func tile(_ attachment: PendingAttachment) -> some View {
+        if let preview = attachment.preview {
+            Image(uiImage: preview)
+                .resizable()
+                .scaledToFill()
+                .frame(width: Theme.Size.thumbnail, height: Theme.Size.thumbnail)
+                .clipShape(.rect(cornerRadius: Theme.Radius.control, style: .continuous))
+                .accessibilityLabel(attachment.filename)
+        } else {
+            VStack(spacing: Theme.Space.xxs) {
+                Image(systemName: "doc").font(.title3)
+                Text(attachment.filename).font(.caption2).lineLimit(1).truncationMode(.middle)
+            }
+            .foregroundStyle(Theme.Palette.muted)
+            .padding(Theme.Space.xs)
+            .frame(width: Theme.Size.thumbnail, height: Theme.Size.thumbnail)
+            .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+extension View {
+    /// Photos and files dropped here join the next message (from Photos or
+    /// Files, or another app beside this one on iPad), up to the message's
+    /// limit; the area is outlined while something hovers over it.
+    func attachmentDrop(into attachments: Binding<[PendingAttachment]>) -> some View {
+        modifier(AttachmentDrop(attachments: attachments))
+    }
+}
+
+private struct AttachmentDrop: ViewModifier {
+    @Binding var attachments: [PendingAttachment]
+    @State private var targeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .onDrop(of: [.image, .data], isTargeted: $targeted) { providers in
+                Task {
+                    for provider in providers.prefix(max(0, PendingAttachment.maxCount - attachments.count)) {
+                        if let item = await PendingAttachment.load(provider), item.data.count <= AttachmentRef.maxBytes {
+                            attachments.append(item)
+                        }
+                    }
+                }
+                return true
+            }
+            .overlay {
+                if targeted {
+                    RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                        .strokeBorder(
+                            Theme.Palette.accent, style: StrokeStyle(lineWidth: Theme.Stroke.focus, dash: [Theme.Space.s, Theme.Space.xs])
+                        )
+                        .padding(Theme.Space.s)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }

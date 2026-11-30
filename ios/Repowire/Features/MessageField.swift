@@ -100,11 +100,14 @@ final class PastingTextView: UITextView, UITextDropDelegate {
     override func paste(_ sender: Any?) {
         let board = UIPasteboard.general
         // Text wins when the clipboard holds both, as Messages does with a copied link and preview.
-        guard !board.hasStrings, let image = board.image, let jpeg = image.jpegData(compressionQuality: 0.9) else {
+        guard !board.hasStrings, let images = board.images, !images.isEmpty else {
             super.paste(sender)
             return
         }
-        attach?(jpeg, "pasted.jpg", .jpeg)
+        // Every image on the clipboard, as when several are copied in Photos.
+        for (index, image) in images.enumerated() {
+            if let jpeg = image.jpegData(compressionQuality: 0.9) { attach?(jpeg, "pasted-\(index + 1).jpg", .jpeg) }
+        }
     }
 
     // MARK: Drops

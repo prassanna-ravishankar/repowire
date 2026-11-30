@@ -606,21 +606,21 @@ final class AppModel {
     }
 
     /// What a send needs to be tried again, kept while the app runs.
-    private var outbox: [String: (text: String, mode: SendMode, attachment: PendingAttachment?)] = [:]
+    private var outbox: [String: (text: String, mode: SendMode, attachments: [PendingAttachment])] = [:]
 
     /// Sends as the human. The message shows in the thread at once and is
     /// delivered in the background, riding through a relay blip; if it still
     /// cannot get through it says so, with a retry. An ask is remembered
     /// until its reply arrives.
-    func send(_ text: String, to peer: Peer, mode: SendMode, attachment: PendingAttachment? = nil) {
+    func send(_ text: String, to peer: Peer, mode: SendMode, attachments: [PendingAttachment] = []) {
         let localId = UUID().uuidString
-        let shown = attachment.map { text.isEmpty ? "[Attachment: \($0.filename)]" : "\(text)\n[Attachment: \($0.filename)]" } ?? text
+        let shown = ([text] + attachments.map { "[Attachment: \($0.filename)]" }).filter { !$0.isEmpty }.joined(separator: "\n")
         sentAsks.append(
             SentAsk(
                 correlationId: "local-\(localId)", peerId: peer.peerId, text: shown, sentAt: .now,
                 notify: mode == .notify ? true : nil, localId: localId, delivery: .sending))
         saveSent()
-        outbox[localId] = (text, mode, attachment)
+        outbox[localId] = (text, mode, attachments)
         activity[peer.peerId, default: 0] += 1
         Task { await deliver(localId, to: peer) }
     }
@@ -628,7 +628,7 @@ final class AppModel {
     /// Tries a message that did not get through again.
     func retry(_ sent: SentAsk) {
         guard let localId = sent.localId, let peer = peer(id: sent.peerId) else { return }
-        if outbox[localId] == nil { outbox[localId] = (sent.text, sent.notify == true ? .notify : .ask, nil) }
+        if outbox[localId] == nil { outbox[localId] = (sent.text, sent.notify == true ? .notify : .ask, []) }
         update(localId) { $0.delivery = .sending }
         Task { await deliver(localId, to: peer) }
     }
@@ -638,12 +638,14 @@ final class AppModel {
         do {
             var text = pending.text
             var refs: [AttachmentRef] = []
-            if let attachment = pending.attachment {
+            // Each file goes up on its own (the daemon's limit is per file),
+            // then one message carries them all, as the dashboard sends them.
+            for attachment in pending.attachments {
                 let ref = try await Blip.ride {
                     try await service.upload(attachment.data, filename: attachment.filename, contentType: attachment.contentType)
                 }
-                refs = [ref]
-                // The daemon's convention, as the dashboard sends it: the agent reads the path.
+                refs.append(ref)
+                // The daemon's convention: the agent reads the path.
                 if let path = ref.path { text = text.isEmpty ? "[Attachment: \(path)]" : "\(text)\n[Attachment: \(path)]" }
             }
             let cid = try await Blip.ride { try await service.send(text, to: peer.peerId, mode: pending.mode, attachments: refs) }

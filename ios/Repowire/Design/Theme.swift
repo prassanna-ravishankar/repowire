@@ -104,6 +104,8 @@ nonisolated enum Theme {
 
     enum Stroke {
         static let hairline: CGFloat = 1
+        /// A drop target's outline.
+        static let focus: CGFloat = 2
     }
 
     enum Size {

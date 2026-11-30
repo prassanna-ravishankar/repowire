@@ -138,6 +138,10 @@ struct TerminalView: View {
             snapshot = try await model.pane(for: peer)
             unavailable = nil
             failure = nil
+        } catch let error as PaneUnavailable where error.code == "pane_changed" {
+            // The pane's occupant changed mid-read; the next read proves it again.
+            try? await Task.sleep(for: .milliseconds(500))
+            if let again = try? await model.pane(for: peer) { snapshot = again } else { unavailable = error }
         } catch let error as PaneUnavailable {
             unavailable = error
         } catch {

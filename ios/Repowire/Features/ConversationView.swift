@@ -23,6 +23,9 @@ struct ConversationView<Top: View>: View {
     @State private var original: String?
     @State private var showInfo = false
     @State private var showTerminal = false
+    /// What goes with the next message: owned here so a drop on the thread
+    /// lands in the composer.
+    @State private var attachments: [PendingAttachment] = []
     @State private var position = ScrollPosition()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var atBottom = true
@@ -53,7 +56,49 @@ struct ConversationView<Top: View>: View {
 
     private func content(_ peer: Peer) -> some View {
         let rows = Row.build(from: timeline(peer))
-        return ScrollView {
+        return thread(peer, rows: rows)
+            .animation(Theme.Motion.quick, value: atBottom)
+            .topBar(top)
+            .safeAreaBar(edge: .bottom) {
+                Composer(peer: peer, focused: $composing, attachments: $attachments) {
+                    withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
+                }
+                // Rides on the composer's bar, above it: an overlay on the thread
+                // sat under the bar's touch area and never got the tap on a phone.
+                .overlay(alignment: .topTrailing) {
+                    if reading && !atBottom { jumpButton.alignmentGuide(.top) { $0[.bottom] } }
+                }
+            }
+            .navigationTitle(model.name(peer))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { toolbarItems(peer) }
+            .fullScreenCover(isPresented: $showTerminal) { TerminalView(peer: peer) }
+            #if DEBUG
+                .task {
+                    guard DesignTour.screen == .terminal, peer.name == DesignTour.peerName else { return }
+                    try? await Task.sleep(for: .milliseconds(400))
+                    showTerminal = true
+                }
+            #endif
+            .sheet(isPresented: $showInfo) { AgentInfo(peer: peer) }
+            // Only a new last row animates (a send, an arrival): not the first
+            // load, not older pages above. None under Reduce Motion.
+            .animation(reduceMotion || loading ? nil : Theme.Motion.standard, value: rows.last?.id)
+            .sensoryFeedback(.success, trigger: model.needsYou.filter { $0.fromPeerId == peer.peerId }.count) { old, new in new < old }
+            .task(id: model.activity[peer.peerId]) {
+                await load(peer)
+                await model.markRead(from: peer)
+            }
+            .task {
+                guard Self.tourScrollsToTop else { return }
+                try? await Task.sleep(for: .seconds(1))
+                position.scrollTo(edge: .top)
+            }
+    }
+
+    /// The messages themselves, scrolling, with what drives the scroll.
+    private func thread(_ peer: Peer, rows: [Row]) -> some View {
+        ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.Space.s) {
                 if older != nil {
                     // Like Messages: earlier history loads as you reach the top.
@@ -77,16 +122,7 @@ struct ConversationView<Top: View>: View {
                 } else if rows.isEmpty {
                     EmptyThread(peer: peer, isHome: isHome)
                 }
-                ForEach(rows) { row in
-                    Group {
-                        switch row {
-                        case .separator(_, let date): DateSeparator(date: date)
-                        case .entry(let entry): EntryView(entry: entry, peer: peer) { original = $0 }
-                        case .agentRun(_, let turns, let started): AgentRun(turns: turns, started: started, peer: peer)
-                        }
-                    }
-                    .transition(Self.arrival(of: row))
-                }
+                ForEach(rows) { row in rowView(row, peer: peer) }
                 // What this agent needs from you, in its own thread (Happy, Claude).
                 ForEach(model.needsYou.filter { $0.fromPeerId == peer.peerId }) { item in
                     QuestionCard(item: item, compact: true)
@@ -135,64 +171,8 @@ struct ConversationView<Top: View>: View {
         }
         .simultaneousGesture(TapGesture().onEnded { composing = false })
         .background(Theme.Palette.page)
-        .animation(Theme.Motion.quick, value: atBottom)
-        .topBar(top)
-        .safeAreaBar(edge: .bottom) {
-            Composer(peer: peer, focused: $composing) {
-                withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
-            }
-            // Rides on the composer's bar, above it: an overlay on the thread
-            // sat under the bar's touch area and never got the tap on a phone.
-            .overlay(alignment: .topTrailing) {
-                if reading && !atBottom { jumpButton.alignmentGuide(.top) { $0[.bottom] } }
-            }
-        }
-        .navigationTitle(model.name(peer))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            // Name and live status, as Messages shows a contact under the notch.
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: Theme.Space.xxs) {
-                    Text(model.name(peer)).font(.headline).lineLimit(1)
-                    HStack(spacing: Theme.Space.xs) {
-                        PeerActivity(peer: peer)
-                        Text(subtitle(peer)).font(.caption).foregroundStyle(Theme.Palette.muted).lineLimit(1)
-                    }
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("conversation.title")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Terminal", systemImage: "terminal") { showTerminal = true }
-                    .accessibilityIdentifier("conversation.terminal")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("About \(model.name(peer))", systemImage: "info.circle") { showInfo = true }
-                    .accessibilityIdentifier("conversation.info")
-            }
-        }
-        .fullScreenCover(isPresented: $showTerminal) { TerminalView(peer: peer) }
-        #if DEBUG
-            .task {
-                guard DesignTour.screen == .terminal, peer.name == DesignTour.peerName else { return }
-                try? await Task.sleep(for: .milliseconds(400))
-                showTerminal = true
-            }
-        #endif
-        .sheet(isPresented: $showInfo) { AgentInfo(peer: peer) }
-        // Only a new last row animates (a send, an arrival): not the first
-        // load, not older pages above. None under Reduce Motion.
-        .animation(reduceMotion || loading ? nil : Theme.Motion.standard, value: rows.last?.id)
-        .sensoryFeedback(.success, trigger: model.needsYou.filter { $0.fromPeerId == peer.peerId }.count) { old, new in new < old }
-        .task(id: model.activity[peer.peerId]) {
-            await load(peer)
-            await model.markRead(from: peer)
-        }
-        .task {
-            guard Self.tourScrollsToTop else { return }
-            try? await Task.sleep(for: .seconds(1))
-            position.scrollTo(edge: .top)
-        }
+        // Photos and files dragged onto the thread join the next message.
+        .attachmentDrop(into: $attachments)
     }
 
     private func subtitle(_ peer: Peer) -> String {
@@ -273,6 +253,40 @@ struct ConversationView<Top: View>: View {
             olderFailed = true
         }
     }
+    @ToolbarContentBuilder private func toolbarItems(_ peer: Peer) -> some ToolbarContent {
+        // Name and live status, as Messages shows a contact under the notch.
+        ToolbarItem(placement: .principal) {
+            VStack(spacing: Theme.Space.xxs) {
+                Text(model.name(peer)).font(.headline).lineLimit(1)
+                HStack(spacing: Theme.Space.xs) {
+                    PeerActivity(peer: peer)
+                    Text(subtitle(peer)).font(.caption).foregroundStyle(Theme.Palette.muted).lineLimit(1)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("conversation.title")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Terminal", systemImage: "terminal") { showTerminal = true }
+                .accessibilityIdentifier("conversation.terminal")
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("About \(model.name(peer))", systemImage: "info.circle") { showInfo = true }
+                .accessibilityIdentifier("conversation.info")
+        }
+    }
+
+    @ViewBuilder private func rowView(_ row: Row, peer: Peer) -> some View {
+        Group {
+            switch row {
+            case .separator(_, let date): DateSeparator(date: date)
+            case .entry(let entry): EntryView(entry: entry, peer: peer) { original = $0 }
+            case .agentRun(_, let turns, let started): AgentRun(turns: turns, started: started, peer: peer)
+            }
+        }
+        .transition(Self.arrival(of: row))
+    }
+
     /// Your message rises out of the composer, as in Messages; everything
     /// else arriving fades in.
     private static func arrival(of row: Row) -> AnyTransition {

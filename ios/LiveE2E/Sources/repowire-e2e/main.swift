@@ -7,7 +7,7 @@ import RepowireKit
 let args = CommandLine.arguments
 guard args.count >= 4, let relay = URL(string: args[1]) else {
     print(
-        "usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|ask|notify|roundtrip|nudge|resync|stream|since|provenance|order|messages|paging]"
+        "usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|images|ask|notify|roundtrip|nudge|resync|stream|since|provenance|order|messages|paging]"
     )
     exit(2)
 }
@@ -70,6 +70,29 @@ await check("image") {
     }
     let trace = try await waitForStage(cid, ["delivered", "thread_input_accepted", "acked", "closed"], seconds: 20)
     return "uploaded \(ref.size ?? 0) bytes as \(ref.id ?? "?"), ask \(cid) reached: \(trace.suffix(3).joined(separator: " → "))"
+}
+
+await check("images") {
+    // Several photos in one message, the app's way: each uploaded on its own,
+    // then one ask carrying every ref and an [Attachment: path] line each.
+    guard let path = ProcessInfo.processInfo.environment["E2E_IMAGE"] else { throw Failure("E2E_IMAGE not set") }
+    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    var refs: [AttachmentRef] = []
+    for index in 1...3 {
+        refs.append(try await Blip.ride { try await api.upload(data, filename: "e2e-\(index).jpg", contentType: "image/jpeg") })
+    }
+    let lines = refs.compactMap(\.path).map { "[Attachment: \($0)]" }
+    guard lines.count == 3 else { throw Failure("an upload returned no path") }
+    let text = (["[e2e] three photos \(stamp)"] + lines).joined(separator: "\n")
+    guard let cid = try await api.send(text, to: target, mode: .ask, attachments: refs) else { throw Failure("no correlation id") }
+    let trace = try await waitForStage(cid, ["delivered", "thread_input_accepted", "inbox_stored", "routed"], seconds: 20)
+    let record = try await api.messages(to: target, limit: 10).first { $0.correlationId == cid }
+    var body = ""
+    if let record { body = try await api.messageBody(id: record.messageId, peerId: target) }
+    let carried = lines.filter { body.contains($0) }.count
+    guard carried == 3 else { throw Failure("the daemon's record carries \(carried) of the 3 attachment lines") }
+    return
+        "3 photos uploaded (\(refs.compactMap(\.size).reduce(0, +)) bytes) and sent as one ask \(cid): \(trace.suffix(2).joined(separator: " → ")); the record carries all 3"
 }
 
 await check("notify") {
