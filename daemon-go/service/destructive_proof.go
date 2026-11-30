@@ -13,6 +13,9 @@ type DestructiveProof struct {
 	Mode        string
 	ErrCode     string
 	Hint        string
+	// PanePID is the pane's root process when the proof checked it. A pane
+	// view shows the pane only while that is still its root (#665).
+	PanePID string
 }
 
 // DestructivePaneProof ports _destructive_pane_proof: the only accepted proofs
@@ -30,9 +33,13 @@ func (s *SpawnService) DestructivePaneProof(proc ProcessControl, p *proto.Peer) 
 	// A known agent outside a visible pane vetoes every Mode: the pane's proof
 	// was earned by a runtime that is no longer there. An unseen pane is left to
 	// the caller, which cannot kill it either.
-	if ev := s.Container().Probe(proof.PaneID); ev != nil && !PaneRunsPeer(proc, ev, p) {
+	ev := s.Container().Probe(proof.PaneID)
+	if ev != nil && !PaneRunsPeer(proc, ev, p) {
 		return DestructiveProof{PaneID: proof.PaneID, TmuxSession: proof.TmuxSession, ErrCode: "agent_not_in_pane",
 			Hint: "The peer's agent is not running in its proven pane; refusing to kill whatever runs there now."}
+	}
+	if ev != nil {
+		proof.PanePID = ev.PanePID
 	}
 	return proof
 }
