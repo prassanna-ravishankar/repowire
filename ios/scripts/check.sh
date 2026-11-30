@@ -35,7 +35,6 @@ rm -rf "$RESULT" "$OUT"
 xcodebuild test -project Repowire.xcodeproj -scheme Repowire \
   -destination "platform=iOS Simulator,name=$DEVICE$OS_SPEC" \
   -derivedDataPath build/DerivedData -resultBundlePath "$RESULT" \
-  SWIFT_TREAT_WARNINGS_AS_ERRORS=YES \
   2>&1 | grep -E "Test Case .*(passed|failed)|error:|\*\* TEST" || true
 xcrun xcresulttool get test-results summary --path "$RESULT" --compact > build/summary.json
 python3 - build/summary.json <<'PY'

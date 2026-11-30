@@ -191,7 +191,13 @@ struct ConversationView<Top: View>: View {
     private func timeline(_ peer: Peer) -> [Entry] {
         let fromTranscript = turns.map { Entry.turn($0) }
         let fromInbox = model.messages(from: peer).map { Entry.message($0) }
-        return (fromTranscript + fromInbox).map { ($0.date ?? .distantPast, $0) }.sorted { $0.0 < $1.0 }.map(\.1)
+        // What this phone sent shows from its own record unless the transcript
+        // already has it (a message that reached a busy agent mid-turn never does).
+        let human = Set(turns.compactMap(\.envelope).filter(\.isFromHuman).map { $0.body.trimmingCharacters(in: .whitespacesAndNewlines) })
+        let fromPhone = model.sent(to: peer)
+            .filter { !human.contains($0.text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            .map { Entry.sent($0) }
+        return (fromTranscript + fromInbox + fromPhone).map { ($0.date ?? .distantPast, $0) }.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
     private func load(_ peer: Peer) async {
@@ -246,15 +252,18 @@ extension ConversationView where Top == EmptyView {
 
 // MARK: Timeline
 
-/// A transcript turn, or a reply or note the peer sent the human.
+/// A transcript turn, a reply or note the peer sent the human, or a message
+/// this phone sent that the transcript does not hold.
 enum Entry: Identifiable {
     case turn(TranscriptTurn)
     case message(InboxItem)
+    case sent(AppModel.SentAsk)
 
     var id: String {
         switch self {
         case .turn(let turn): "t:\(turn.id)"
         case .message(let item): "m:\(item.id)"
+        case .sent(let sent): "p:\(sent.id)"
         }
     }
 
@@ -262,6 +271,7 @@ enum Entry: Identifiable {
         switch self {
         case .turn(let turn): turn.date
         case .message(let item): item.date
+        case .sent(let sent): sent.sentAt
         }
     }
 }
@@ -347,6 +357,9 @@ private struct EntryView: View {
                 Bubble(text: turn.text, style: .agent, sender: peer.label, date: turn.date, tools: turn.toolCalls ?? [])
                     .contextMenu { menu(turn.text, date: turn.date, original: nil) }
             }
+        case .sent(let sent):
+            Bubble(text: sent.text, style: .mine, sender: "You", caption: sent.notify == true ? "Notified" : nil, date: sent.sentAt)
+                .contextMenu { menu(sent.text, date: sent.sentAt, original: nil) }
         case .message(let item):
             Bubble(
                 text: item.text, style: .toYou, sender: peer.label, caption: item.kind == "answer" ? "Reply to you" : "Note to you",

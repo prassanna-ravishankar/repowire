@@ -43,13 +43,20 @@ final class AppModel {
 
     /// An ask sent from this phone, kept until its reply arrives so the thread
     /// can say it is waiting. Persisted, so a relaunch does not forget.
+    /// A message this phone sent, ask or notify. Kept so the thread shows it at
+    /// once and keeps showing it: a message that reaches a busy agent mid-turn
+    /// never becomes a turn in its transcript. `closed` marks an ask the daemon
+    /// has closed; only open asks show "Waiting for a reply".
     struct SentAsk: Codable, Hashable, Identifiable {
         var correlationId: String
         var peerId: String
         var text: String
         var sentAt: Date
+        var notify: Bool? = nil
+        var closed: Bool? = nil
 
         var id: String { correlationId }
+        var isOpenAsk: Bool { notify != true && closed != true }
     }
 
     private(set) var phase: Phase = .onboarding
@@ -185,25 +192,36 @@ final class AppModel {
     func waiting(on peer: Peer) -> [SentAsk] {
         let answered = Set(inboxItems.filter { $0.kind == "answer" }.compactMap(\.correlationId))
             .union(events.filter { $0.type == "ack" }.compactMap(\.correlationId))
-        return Array(sentAsks.filter { $0.peerId == peer.peerId && !answered.contains($0.correlationId) }.suffix(1))
+        return Array(sentAsks.filter { $0.peerId == peer.peerId && $0.isOpenAsk && !answered.contains($0.correlationId) }.suffix(1))
+    }
+
+    /// Everything this phone sent the peer, oldest first, for its thread.
+    func sent(to peer: Peer) -> [SentAsk] {
+        sentAsks.filter { $0.peerId == peer.peerId }
+    }
+
+    /// Keeps the last 200 messages and nothing older than 30 days.
+    private func saveSent() {
+        sentAsks = Array(sentAsks.filter { $0.sentAt > .now.addingTimeInterval(-30 * 86_400) }.suffix(200))
+        UserDefaults.standard.set(try? JSONEncoder().encode(sentAsks), forKey: Keys.sentAsks)
     }
 
     /// Stages after which an ask needs nothing more from its asker.
     private static let finished: Set<String> = ["acked", "closed", "answered", "declined", "cancelled", "expired"]
 
-    /// Asks the daemon has closed leave `sentAsks`. The event window forgets
-    /// old acks, so it cannot be the judge; the daemon's trace is.
+    /// Marks asks the daemon has closed. The event window forgets old acks, so
+    /// it cannot be the judge; the daemon's trace is.
     func reconcileSentAsks() async {
-        guard let service, !sentAsks.isEmpty else { return }
+        guard let service, sentAsks.contains(where: \.isOpenAsk) else { return }
         var closed: Set<String> = []
-        for ask in sentAsks {
+        for ask in sentAsks where ask.isOpenAsk {
             if let stages = try? await service.trace(correlationId: ask.correlationId), !Self.finished.isDisjoint(with: stages) {
                 closed.insert(ask.correlationId)
             }
         }
         guard !closed.isEmpty else { return }
-        sentAsks.removeAll { closed.contains($0.correlationId) }
-        UserDefaults.standard.set(try? JSONEncoder().encode(sentAsks), forKey: Keys.sentAsks)
+        for index in sentAsks.indices where closed.contains(sentAsks[index].correlationId) { sentAsks[index].closed = true }
+        saveSent()
     }
 
     private static func rosterOrder(_ lhs: Peer, _ rhs: Peer) -> Bool {
@@ -473,12 +491,11 @@ final class AppModel {
             if let path = ref.path { text = text.isEmpty ? "[Attachment: \(path)]" : "\(text)\n[Attachment: \(path)]" }
         }
         let cid = try await service.send(text, to: peer.peerId, mode: mode, attachments: refs)
-        if let cid, mode == .ask {
-            sentAsks.append(SentAsk(correlationId: cid, peerId: peer.peerId, text: text, sentAt: .now))
-            // Keep the last 50 and nothing older than a week.
-            sentAsks = Array(sentAsks.filter { $0.sentAt > .now.addingTimeInterval(-7 * 86_400) }.suffix(50))
-            UserDefaults.standard.set(try? JSONEncoder().encode(sentAsks), forKey: Keys.sentAsks)
-        }
+        sentAsks.append(
+            SentAsk(
+                correlationId: cid ?? "local-\(UUID().uuidString)", peerId: peer.peerId, text: text, sentAt: .now,
+                notify: mode == .notify ? true : nil))
+        saveSent()
         activity[peer.peerId, default: 0] += 1
     }
 
