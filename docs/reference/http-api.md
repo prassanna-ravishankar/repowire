@@ -218,8 +218,11 @@ links never reach it. Typing into a pane is not part of this.
   once; the next gets 429 `too_many_viewers`.
 
 Every view proves pane ownership as kill and restart do, and captures the
-proven pane. A stream proves it again every 10 s, and at once if the pane's
-root process changes. A refused view answers `{error, hint}`:
+proven pane. A screen is shown only if the pane's root process, read just
+before and just after the screen, is the one the proof checked; otherwise the
+view proves the pane again, and a snapshot that still cannot be bound answers
+409 `pane_changed`. A stream also proves the pane again every 10 s. A refused
+view answers `{error, hint}`:
 - 404: `peer_not_found`, `missing_pane`;
 - 409: `ambiguous_peer`, `cross_host`, and the proof's codes (`pane_not_live`,
   `pane_metadata_mismatch`, `missing_pane_metadata`, `pane_metadata_stale`,

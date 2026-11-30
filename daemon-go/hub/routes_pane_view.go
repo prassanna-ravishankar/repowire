@@ -75,6 +75,10 @@ func (h *Hub) provePane(name string, circle *string) (*proto.Peer, service.Destr
 		return p, service.DestructiveProof{}, &paneViewError{http.StatusConflict, "cross_host", "This peer runs on " + p.Machine + "; its pane can only be viewed there."}
 	}
 	proof := h.spawn.svc.DestructivePaneProof(h.spawn.proc, p)
+	if proof.OK && proof.PanePID == "" {
+		// Proven, but tmux showed no root process to bind the view to.
+		proof.OK, proof.ErrCode, proof.Hint = false, "pane_not_live", ""
+	}
 	if !proof.OK {
 		hint := paneViewHints[proof.ErrCode]
 		if hint == "" {
@@ -89,7 +93,29 @@ func (h *Hub) provePane(name string, circle *string) (*proto.Peer, service.Destr
 	return p, proof, nil
 }
 
+// beforePaneCapture runs between proving a pane and capturing it; tests use
+// it to change the pane in between.
+var beforePaneCapture = func() {}
+
+// captureProven captures the proven pane, and returns its screen only if the
+// pane's root process is still the one the proof checked, before and after
+// the screen was read: anything else may be another occupant's screen.
+func captureProven(proof service.DestructiveProof) (service.PaneCapture, error) {
+	beforePaneCapture()
+	snap, err := service.CapturePane(proof.PaneID)
+	if err != nil {
+		return snap, err
+	}
+	if snap.PanePID() != proof.PanePID {
+		return service.PaneCapture{}, fmt.Errorf("%w: proven %s, now %s", service.ErrPaneChanged, proof.PanePID, snap.PanePID())
+	}
+	return snap, nil
+}
+
 func capturePaneError(err error) *paneViewError {
+	if errors.Is(err, service.ErrPaneChanged) {
+		return &paneViewError{http.StatusConflict, "pane_changed", "The pane changed while it was being read; try again."}
+	}
 	if errors.Is(err, service.ErrPaneTooLarge) {
 		return &paneViewError{http.StatusRequestEntityTooLarge, "too_large", fmt.Sprintf("The pane is larger than a view carries (%dx%d cells, %d KiB).", service.PaneMaxCols, service.PaneMaxRows, service.PaneMaxBytes>>10)}
 	}
@@ -126,16 +152,27 @@ func (h *Hub) tracePaneViewed(ctx context.Context, r *http.Request, p *proto.Pee
 }
 
 func (h *Hub) handlePaneSnapshot(w http.ResponseWriter, r *http.Request) {
-	p, proof, failed := h.provePane(r.PathValue("name"), queryCircle(r))
+	name, circle := r.PathValue("name"), queryCircle(r)
+	p, proof, failed := h.provePane(name, circle)
+	var capture service.PaneCapture
 	if failed == nil {
-		capture, err := service.CapturePane(proof.PaneID)
-		if err != nil {
-			failed = capturePaneError(err)
-		} else {
-			h.tracePaneViewed(r.Context(), r, p, "snapshot", proof.PaneID, nil)
-			writeJSON(w, http.StatusOK, capture)
-			return
+		var err error
+		capture, err = captureProven(proof)
+		if errors.Is(err, service.ErrPaneChanged) {
+			// Prove what runs there now, once, and show it only if it is
+			// still this peer's.
+			if p, proof, failed = h.provePane(name, circle); failed == nil {
+				capture, err = captureProven(proof)
+			}
 		}
+		if failed == nil && err != nil {
+			failed = capturePaneError(err)
+		}
+	}
+	if failed == nil {
+		h.tracePaneViewed(r.Context(), r, p, "snapshot", proof.PaneID, nil)
+		writeJSON(w, http.StatusOK, capture)
+		return
 	}
 	h.tracePaneViewed(r.Context(), r, p, "snapshot", proof.PaneID, failed)
 	writeJSON(w, failed.Status, failed)
@@ -178,47 +215,51 @@ func (h *Hub) handlePaneStream(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 	var last [32]byte
-	var panePID string
 	proven := time.Now()
 	ctx := r.Context()
-	capture := time.NewTicker(paneStreamInterval)
-	defer capture.Stop()
+	// Captures start at least paneStreamInterval apart, counted from the
+	// previous capture's start: a slow capture delays the next, it never
+	// shortens the gap after it.
+	next := time.NewTimer(0)
+	defer next.Stop()
 	heartbeat := time.NewTicker(paneStreamHeartbeat)
 	defer heartbeat.Stop()
-	for first := true; ; first = false {
-		if !first {
-			select {
-			case <-ctx.Done():
-				return
-			case <-heartbeat.C:
-				if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
-					return
-				}
-				flusher.Flush()
-				continue
-			case <-capture.C:
-			}
-		}
-		snap, err := service.CapturePane(proof.PaneID)
-		if err != nil {
-			send(capturePaneError(err))
+	for {
+		select {
+		case <-ctx.Done():
 			return
+		case <-heartbeat.C:
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+			continue
+		case <-next.C:
 		}
-		// Ownership is re-proved on a schedule, and at once if the pane's
-		// root process changed: the pane may now run something else.
-		if (panePID != "" && snap.PanePID() != panePID) || time.Since(proven) >= paneStreamReprove {
-			_, next, failed := h.provePane(name, circle)
+		started := time.Now()
+		next.Reset(paneStreamInterval)
+		// Ownership is proved again on a schedule, and at once when the pane's
+		// root process is not the one proved: it may run something else now.
+		snap, err := captureProven(proof)
+		if errors.Is(err, service.ErrPaneChanged) || time.Since(proven) >= paneStreamReprove {
+			_, again, failed := h.provePane(name, circle)
 			if failed != nil {
 				send(failed)
 				return
 			}
-			if next.PaneID != proof.PaneID {
-				proof = next
-				continue // capture the newly proven pane on the next tick
+			proof, proven = again, time.Now()
+			if err != nil {
+				next.Reset(max(0, paneStreamInterval-time.Since(started)))
+				continue // capture what the new proof covers, on time
 			}
-			proven = time.Now()
+			if snap.PanePID() != proof.PanePID || snap.PaneID != proof.PaneID {
+				continue // captured before this proof; the next capture is under it
+			}
 		}
-		panePID = snap.PanePID()
+		if err != nil {
+			send(capturePaneError(err))
+			return
+		}
 		sum := sha256.Sum256([]byte(fmt.Sprintf("%d %d\n%s", snap.Cols, snap.Rows, snap.Text)))
 		if sum == last {
 			continue

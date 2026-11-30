@@ -74,3 +74,26 @@ func TestCapturePaneRefusesAnOversizedPane(t *testing.T) {
 		t.Fatalf("a 600-column pane: %v", err)
 	}
 }
+
+// TestCapturePaneRefusesAScreenFromANewOccupant (#665): a pane respawned
+// between reading its root process and reading its screen is not reported,
+// since the screen may belong to what runs there now.
+func TestCapturePaneRefusesAScreenFromANewOccupant(t *testing.T) {
+	srv := tmuxtest.New(t)
+	if _, err := srv.Run("new-session", "-d", "-s", "swap", "-x", "40", "-y", "5", "printf 'owner\\n'; sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	pane, _ := srv.Run("display-message", "-p", "-t", "swap", "#{pane_id}")
+	saved := beforePaneScreen
+	t.Cleanup(func() { beforePaneScreen = saved })
+	beforePaneScreen = func() {
+		beforePaneScreen = saved
+		if _, err := srv.Run("respawn-pane", "-k", "-t", pane, "printf 'intruder\\n'; sleep 60"); err != nil {
+			t.Error(err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if capture, err := CapturePane(pane); !errors.Is(err, ErrPaneChanged) {
+		t.Fatalf("a respawn mid-capture: %q, %v", capture.Text, err)
+	}
+}

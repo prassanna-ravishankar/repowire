@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -51,10 +53,17 @@ func (p *paneTracer) last(t *testing.T) paneTraceRow {
 // root process (unless agentPID is overridden).
 func paneViewRig(t *testing.T, pane string, agentPID *int) (*httptest.Server, *proto.Peer, *paneTracer) {
 	t.Helper()
+	return paneViewRigAt(t, pane, startOccupant(t), agentPID)
+}
+
+// paneViewRigAt is paneViewRig for a pane whose root process is occupant (a
+// real sandbox pane's pane_pid, so the proof binds to what tmux shows).
+func paneViewRigAt(t *testing.T, pane string, occupant int, agentPID *int) (*httptest.Server, *proto.Peer, *paneTracer) {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
 	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
-	path, occupant := t.TempDir(), startOccupant(t)
+	path := t.TempDir()
 	if agentPID == nil {
 		agentPID = &occupant
 	}
@@ -90,25 +99,28 @@ func getPane(t *testing.T, url string) (int, map[string]any) {
 	return resp.StatusCode, body
 }
 
-// sandboxPane opens a pane in this test's own tmux server showing text.
-func sandboxPane(t *testing.T, script string) string {
+// sandboxPane opens a pane in this test's own tmux server running script and
+// returns it with its root process.
+func sandboxPane(t *testing.T, script string) (*tmuxtest.Server, string, int) {
 	t.Helper()
 	srv := tmuxtest.New(t)
 	if _, err := srv.Run("new-session", "-d", "-s", "view", "-x", "40", "-y", "6", script); err != nil {
 		t.Fatal(err)
 	}
-	pane, err := srv.Run("display-message", "-p", "-t", "view", "#{pane_id}")
+	out, err := srv.Run("display-message", "-p", "-t", "view", "#{pane_id} #{pane_pid}")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pane
+	fields := strings.Fields(out)
+	pid, _ := strconv.Atoi(fields[1])
+	return srv, fields[0], pid
 }
 
 // TestPaneSnapshotShowsTheProvenPane: a proven pane is captured and the view
 // is traced; the trace names the mode and what the daemon knows of the caller.
 func TestPaneSnapshotShowsTheProvenPane(t *testing.T) {
-	pane := sandboxPane(t, `printf '\033[33mhello pane\033[0m\n'; sleep 60`)
-	srv, p, tracer := paneViewRig(t, pane, nil)
+	_, pane, root := sandboxPane(t, `printf '\033[33mhello pane\033[0m\n'; sleep 60`)
+	srv, p, tracer := paneViewRigAt(t, pane, root, nil)
 	var status int
 	var body map[string]any
 	for deadline := time.Now().Add(5 * time.Second); ; {
@@ -164,8 +176,8 @@ func TestPaneSnapshotReportsATmuxFailure(t *testing.T) {
 // TestPaneStreamSendsChangesOnly: the stream sends the screen at once, then
 // only when it changes, and is traced once per connection.
 func TestPaneStreamSendsChangesOnly(t *testing.T) {
-	pane := sandboxPane(t, `printf 'first\n'; sleep 1.2; printf 'second\n'; sleep 60`)
-	srv, p, tracer := paneViewRig(t, pane, nil)
+	_, pane, root := sandboxPane(t, `printf 'first\n'; sleep 1.2; printf 'second\n'; sleep 60`)
+	srv, p, tracer := paneViewRigAt(t, pane, root, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/peers/"+string(p.PeerID)+"/pane/stream", nil)
@@ -214,5 +226,93 @@ func TestPaneStreamsAreCapped(t *testing.T) {
 	defer paneStreams.Add(-paneStreamsMax)
 	if status, body := getPane(t, srv.URL+"/peers/"+string(p.PeerID)+"/pane/stream"); status != http.StatusTooManyRequests || body["error"] != "too_many_viewers" {
 		t.Fatalf("over the cap = %d %v", status, body)
+	}
+}
+
+// respawnBeforeCapture replaces the pane's occupant once, between the proof
+// and the first capture.
+func respawnBeforeCapture(t *testing.T, srv *tmuxtest.Server, pane string) {
+	t.Helper()
+	saved := beforePaneCapture
+	t.Cleanup(func() { beforePaneCapture = saved })
+	beforePaneCapture = func() {
+		beforePaneCapture = saved
+		if _, err := srv.Run("respawn-pane", "-k", "-t", pane, "printf 'intruder\\n'; sleep 60"); err != nil {
+			t.Error(err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// TestPaneSnapshotNeverShowsANewOccupant: a pane respawned after its proof is
+// not shown; what runs there now is proved again and refused.
+func TestPaneSnapshotNeverShowsANewOccupant(t *testing.T) {
+	tsrv, pane, root := sandboxPane(t, `printf 'owner\n'; sleep 60`)
+	srv, p, _ := paneViewRigAt(t, pane, root, nil)
+	time.Sleep(200 * time.Millisecond)
+	respawnBeforeCapture(t, tsrv, pane)
+	status, body := getPane(t, srv.URL+"/peers/"+string(p.PeerID)+"/pane")
+	if status == http.StatusOK || strings.Contains(fmt.Sprint(body), "intruder") {
+		t.Fatalf("after a respawn = %d %v", status, body)
+	}
+}
+
+// TestPaneStreamNeverShowsANewOccupant: nor does a stream's first frame.
+func TestPaneStreamNeverShowsANewOccupant(t *testing.T) {
+	tsrv, pane, root := sandboxPane(t, `printf 'owner\n'; sleep 60`)
+	srv, p, _ := paneViewRigAt(t, pane, root, nil)
+	time.Sleep(200 * time.Millisecond)
+	respawnBeforeCapture(t, tsrv, pane)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/peers/"+string(p.PeerID)+"/pane/stream", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body) // the stream ends on the refusal, or at the deadline
+	if strings.Contains(string(body), "intruder") {
+		t.Fatalf("the stream showed the new occupant: %q", body)
+	}
+	if !strings.Contains(string(body), `"error"`) {
+		t.Fatalf("the stream did not end with a refusal: %q", body)
+	}
+}
+
+// TestPaneStreamCapturesAtMostEveryInterval: a slow capture does not shorten
+// the gap before the next one.
+func TestPaneStreamCapturesAtMostEveryInterval(t *testing.T) {
+	_, pane, root := sandboxPane(t, `i=0; while true; do i=$((i+1)); printf "tick $i\n"; sleep 0.1; done`)
+	srv, p, _ := paneViewRigAt(t, pane, root, nil)
+	var mu sync.Mutex
+	var starts []time.Time
+	saved := beforePaneCapture
+	t.Cleanup(func() { beforePaneCapture = saved })
+	beforePaneCapture = func() {
+		mu.Lock()
+		starts = append(starts, time.Now())
+		first := len(starts) == 1
+		mu.Unlock()
+		if first {
+			time.Sleep(600 * time.Millisecond) // a slow first capture
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2200*time.Millisecond)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/peers/"+string(p.PeerID)+"/pane/stream", nil)
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(starts) < 3 {
+		t.Fatalf("only %d captures", len(starts))
+	}
+	for i := 1; i < len(starts); i++ {
+		if gap := starts[i].Sub(starts[i-1]); gap < paneStreamInterval-20*time.Millisecond {
+			t.Fatalf("captures %d and %d started %s apart", i-1, i, gap)
+		}
 	}
 }
