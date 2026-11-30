@@ -301,7 +301,7 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, PendingDeliveriesResponse{Deliveries: []PendingDelivery{}, DroppedNotAddressable: dropped, Reason: "peer_not_addressable"})
 		return
 	}
-	drained, err := h.session.store.DrainDeliveries(r.Context(), string(resolved), maxResults, time.Time{})
+	drained, err := h.drainReadable(r.Context(), resolved, maxResults)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -315,23 +315,7 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 	}
 	out := PendingDeliveriesResponse{Deliveries: make([]PendingDelivery, 0, len(drained))}
 	for _, d := range drained {
-		attachments := d.Attachments
-		if attachments == nil {
-			attachments = []map[string]any{}
-		}
-		out.Deliveries = append(out.Deliveries, PendingDelivery{
-			DeliveryID:    d.DeliveryID,
-			Kind:          string(d.Kind),
-			FromPeer:      d.FromPeerName,
-			FromRole:      h.queuedSenderRole(d.FromPeerID),
-			ToPeer:        d.ToPeerName,
-			CorrelationID: d.CorrelationID,
-			Text:          d.Text,
-			Attachments:   attachments,
-			CreatedAt:     d.CreatedAt,
-			ExpiresAt:     d.ExpiresAt,
-			MessageID:     queuedMessageID(d),
-		})
+		out.Deliveries = append(out.Deliveries, h.pendingDelivery(d))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -340,4 +324,57 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 func queuedMessageID(d state.QueuedDelivery) string {
 	id, _ := d.Metadata["message_id"].(string)
 	return id
+}
+
+// pendingDelivery is one drained row as /deliveries/pending returns it.
+func (h *Hub) pendingDelivery(d state.QueuedDelivery) PendingDelivery {
+	attachments := d.Attachments
+	if attachments == nil {
+		attachments = []map[string]any{}
+	}
+	return PendingDelivery{
+		DeliveryID:    d.DeliveryID,
+		Kind:          string(d.Kind),
+		FromPeer:      d.FromPeerName,
+		FromRole:      h.queuedSenderRole(d.FromPeerID),
+		ToPeer:        d.ToPeerName,
+		CorrelationID: d.CorrelationID,
+		Text:          d.Text,
+		Attachments:   attachments,
+		CreatedAt:     d.CreatedAt,
+		ExpiresAt:     d.ExpiresAt,
+		MessageID:     queuedMessageID(d),
+	}
+}
+
+// readableDrainer drains only rows a reader can take, parking the rest in the
+// same transaction; *state.Store is one.
+type readableDrainer interface {
+	DrainReadable(ctx context.Context, peerID string, maxResults int, now time.Time,
+		unreadable func(state.QueuedDelivery) (int, bool)) (drained, parked []state.QueuedDelivery, err error)
+}
+
+// drainReadable drains a peer's queue for the Stop hook. A row too large for
+// the hook to read is parked, not handed out: one would make the whole
+// response unreadable, losing every row drained with it (rfcs/text-limits.md
+// rule 3). The check and the delete are one transaction, so no row leaves
+// the queue unchecked.
+func (h *Hub) drainReadable(ctx context.Context, id proto.PeerID, maxResults int) ([]state.QueuedDelivery, error) {
+	store, ok := h.session.store.(readableDrainer)
+	if !ok {
+		return h.session.store.DrainDeliveries(ctx, string(id), maxResults, time.Time{})
+	}
+	causes := map[string]error{}
+	drained, parked, err := store.DrainReadable(ctx, string(id), maxResults, time.Time{}, func(d state.QueuedDelivery) (int, bool) {
+		_, err := proto.EncodeFrame(h.pendingDelivery(d))
+		if err == nil {
+			return 0, false
+		}
+		causes[d.DeliveryID] = err
+		return frameSize(err), true
+	})
+	for _, d := range parked {
+		journalParked(ctx, h.reg, id, d, causes[d.DeliveryID])
+	}
+	return drained, err
 }

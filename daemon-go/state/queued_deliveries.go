@@ -185,6 +185,62 @@ func (s *Store) DrainDeliveries(
 	return out, nil
 }
 
+// DrainReadable is DrainDeliveries for a reader that cannot take every row:
+// in one transaction it walks the peer's unexpired, unparked rows in order,
+// parks each one unreadable reports (with the size it gives), and drains up
+// to maxResults of the rest. A row is never handed out unchecked, and if
+// parking fails nothing is drained. It returns the drained rows and the rows
+// this call parked.
+func (s *Store) DrainReadable(
+	ctx context.Context,
+	peerID string,
+	maxResults int,
+	now time.Time,
+	unreadable func(QueuedDelivery) (size int, bad bool),
+) (drained, parked []QueuedDelivery, err error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if maxResults <= 0 {
+		return nil, nil, nil
+	}
+	cutoff := formatISO(now.UTC())
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("begin drain tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := deleteExpiredTx(ctx, tx, cutoff); err != nil {
+		return nil, nil, err
+	}
+	// Every eligible row, so parked ones never shrink the batch; the
+	// per-peer cap bounds how many there are.
+	rows, err := selectForPeerTx(ctx, tx, peerID, cutoff, -1)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, d := range rows {
+		if len(drained) == maxResults {
+			break
+		}
+		if size, bad := unreadable(d); bad {
+			if _, err := parkTx(ctx, tx, d.DeliveryID, size); err != nil {
+				return nil, nil, err
+			}
+			parked = append(parked, d)
+			continue
+		}
+		if _, err := removeQueuedTx(ctx, tx, QueueDequeued, "", "delivery_id = ?", d.DeliveryID); err != nil {
+			return nil, nil, fmt.Errorf("drain delivery %s: %w", d.DeliveryID, err)
+		}
+		drained = append(drained, d)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, fmt.Errorf("commit drain: %w", err)
+	}
+	return drained, parked, nil
+}
+
 // ListDeliveries returns unexpired deliveries for one peer without deleting
 // them (it still evicts expired rows as a side effect, matching Python).
 func (s *Store) ListDeliveries(
@@ -233,6 +289,40 @@ func (s *Store) DeleteDelivery(ctx context.Context, deliveryID string) (bool, er
 	}
 	return n > 0, nil
 }
+
+// ParkDelivery marks a queued delivery that no peer could read (its frame is
+// over the read limit) as parked, with its encoded size, so replays skip it
+// and it is journaled once (rfcs/text-limits.md rule 3). The row is kept
+// until its TTL, but listing and draining no longer return it. It reports whether this call parked it: false when it was
+// already parked or is gone.
+func (s *Store) ParkDelivery(ctx context.Context, deliveryID string, size int) (bool, error) {
+	return parkTx(ctx, s.db, deliveryID, size)
+}
+
+func parkTx(ctx context.Context, db interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}, deliveryID string, size int) (bool, error) {
+	res, err := db.ExecContext(ctx, `UPDATE queued_deliveries
+		SET metadata_json = json_set(`+validMetadata+`, '$.parked', json('true'), '$.parked_bytes', ?)
+		WHERE delivery_id = ? AND `+notParked, size, deliveryID)
+	if err != nil {
+		return false, fmt.Errorf("park delivery %s: %w", deliveryID, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// validMetadata is a row's metadata as a JSON object. An empty, malformed or
+// non-object legacy value (null, an array, a string) reads as {}, as
+// scanDelivery reads it: one bad row never fails the queries over its peer's
+// queue, and json_set on it always takes (it leaves a non-object unchanged).
+// The nested CASE keeps json_type from seeing malformed JSON.
+const validMetadata = `CASE WHEN json_valid(metadata_json) THEN
+	CASE WHEN json_type(metadata_json) = 'object' THEN metadata_json ELSE '{}' END
+	ELSE '{}' END`
+
+// notParked selects rows ParkDelivery has not parked.
+const notParked = `COALESCE(json_extract(` + validMetadata + `, '$.parked'), 0) = 0`
 
 func deleteExpiredTx(ctx context.Context, tx *sql.Tx, cutoffISO string) error {
 	if _, err := removeQueuedTx(ctx, tx, QueueExpired, "", "expires_at <= ?", cutoffISO); err != nil {
@@ -349,6 +439,7 @@ func selectForPeerTx(ctx context.Context, tx *sql.Tx, peerID, cutoffISO string, 
 			attachments_json, metadata_json, created_at, expires_at
 		FROM queued_deliveries
 		WHERE peer_id = ? AND expires_at > ?
+		  AND `+notParked+`
 		ORDER BY created_at ASC, delivery_id ASC
 		LIMIT ?
 	`, peerID, cutoffISO, limit)

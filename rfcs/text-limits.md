@@ -138,6 +138,33 @@ A frame over `proto.FrameReadLimit`:
 A parked job or schedule fails visibly with the same reason. No such row
 exists on the author's daemon: the largest queued delivery is 1,766 bytes.
 
+**Where the guard sits** (implemented in revision 3's rule 3 PR):
+
+- **Live sends.** `Notify` and `DeliverAsk` check the frame's size before
+  recording, queueing for an offline peer, or deferring for a busy one. The
+  daemon's WebSocket transport also encodes every frame once
+  (`proto.EncodeFrame`) before it reaches a socket. Together they cover every
+  live notify and ask, a schedule's fire and a job's dispatch, whatever the
+  recipient's state. An oversized frame is a `*proto.FrameTooLargeError`, not a
+  transport failure. The peer is not marked offline, and a notify is not
+  queued for a retry that cannot succeed:
+  - a schedule's fire is logged and reported to its sender, as any failed send;
+  - a job's attempt fails with reason `frame_too_large`.
+- **Replay on connect.** The replay encodes each row the same way and parks
+  one it cannot send. `metadata.parked` is set by a conditional update, so
+  the `delivery_parked` event is journaled once even across restarts. The
+  rows after it are still delivered.
+- **The Stop hook's drain.** `/deliveries/pending` checks each row it would
+  hand out, and parks any too large for the hook to read. Otherwise one such
+  row would make the whole response unreadable, and lose every row drained
+  with it. The check, the park and the delete are one transaction
+  (`DrainReadable`) over every eligible row, so no row leaves unchecked, and
+  a failed park drains nothing.
+- **Legacy metadata.** A row with empty or malformed `metadata_json` reads as
+  `{}`, so one bad row never fails a peer's queue.
+- **Parked rows** are left out of listing and draining, and leave the queue
+  at their TTL.
+
 ## Lists: deferred to #676, with the failures that remain
 
 Rule 1 makes each message small, but a list can still carry many of them.

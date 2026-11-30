@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -194,10 +193,17 @@ func (t *WebSocketTransport) send(ctx context.Context, id proto.PeerID, v any) (
 	return info, write(ctx, info, v)
 }
 
+// write sends one frame. A frame too large for any client to read is
+// refused before the socket, as a *proto.FrameTooLargeError: the peer is
+// fine, so callers must neither mark it unreachable nor queue the frame.
 func write(ctx context.Context, info *ConnectionInfo, v any) error {
+	raw, err := proto.EncodeFrame(v)
+	if err != nil {
+		return err
+	}
 	writeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	if err := wsjson.Write(writeCtx, info.WS, v); err != nil {
+	if err := info.WS.Write(writeCtx, websocket.MessageText, raw); err != nil {
 		return fmt.Errorf("%w: %v", ErrTransportUnavailable, err)
 	}
 	return nil

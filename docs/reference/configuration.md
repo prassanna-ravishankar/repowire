@@ -187,7 +187,7 @@ Repowire keeps a small SQLite-backed delivery queue for peers that miss a live W
 - `delivery_queue_ttl_seconds`: how long a queued delivery remains drainable. Default: `86400` (24 h). Set `0` to disable queued delivery.
 - `delivery_queue_max_per_peer`: maximum queued rows retained per peer. Default: `100`. Oldest rows are evicted when the cap is exceeded. Set `0` to disable queued delivery.
 
-Queued notifications may also replay on a successful WebSocket reconnect for the same peer. Other draining is delete-on-read through the Stop hook or `repowire peer deliveries`, so the same queued paste is not replayed indefinitely. Ask reminders are separate: open asks continue to appear through `/asks/pending` until closed.
+Queued notifications may also replay on a successful WebSocket reconnect for the same peer. Other draining is delete-on-read through the Stop hook or `repowire peer deliveries`, so the same queued paste is not replayed indefinitely. Ask reminders are separate: open asks continue to appear through `/asks/pending` until closed. A queued row whose frame no peer could read (over 16 MiB once encoded, possible only for rows stored before the 64,000-byte message limit) is parked instead of sent. It stays until its TTL, is never replayed or drained, and is journaled once as `delivery_parked`. The rows after it still go. A live send, schedule fire or job dispatch of such a frame fails visibly instead: a job's attempt fails with `frame_too_large`.
 
 ## `daemon.orchestrator_recall`
 
