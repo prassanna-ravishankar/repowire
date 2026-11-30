@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func claudeLine(t *testing.T, entry map[string]any) string {
@@ -136,5 +137,43 @@ func TestClaudeHistoryCacheRereadsAnInPlaceRewrite(t *testing.T) {
 	}
 	if got, want := cache.turns(path), parseClaudeHistory(path); !reflect.DeepEqual(got, want) {
 		t.Fatalf("after an edit near the end: last %q, want %q", got[len(got)-1].Text, want[len(want)-1].Text)
+	}
+}
+
+// TestClaudeHistoryCacheBoundsAMissedRewrite: a rewrite the cheap checks
+// cannot see (the middle of a file, at the same size) is caught by the
+// changed modification time; and any parse is redone once it is
+// claudeHistoryReparse old.
+func TestClaudeHistoryCacheBoundsAMissedRewrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s1.jsonl")
+	cache := &claudeHistoryCache{files: map[string]*claudeHistoryFile{}}
+	var long string
+	for i := range 200 {
+		long += userLine(t, fmt.Sprintf("line %03d", i))
+	}
+	appendFile(t, path, long)
+	cache.turns(path)
+	past := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(path, past, past)
+	cache.turns(path) // records the old mtime
+
+	if err := os.WriteFile(path, []byte(strings.Replace(long, "line 100", "line xyz", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cache.turns(path), parseClaudeHistory(path); !reflect.DeepEqual(got, want) {
+		t.Fatal("a same-size middle rewrite was not parsed again")
+	}
+
+	// A growing middle rewrite: only the age bound catches it.
+	appendFile(t, path, "")
+	cache.mu.Lock()
+	cache.files[path].parsed = time.Now().Add(-claudeHistoryReparse)
+	cache.mu.Unlock()
+	grown := strings.Replace(long, "line 050", "line abc", 1) + userLine(t, "more")
+	if err := os.WriteFile(path, []byte(grown), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cache.turns(path), parseClaudeHistory(path); !reflect.DeepEqual(got, want) {
+		t.Fatal("a parse older than claudeHistoryReparse was resumed")
 	}
 }

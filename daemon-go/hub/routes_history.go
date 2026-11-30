@@ -344,6 +344,15 @@ const claudeHistoryFiles = 16
 // claudeHistoryCache parses each Claude Code transcript once and then only
 // what was appended (#666): a long session's file reaches tens of MB, and
 // every transcript or timeline request used to parse all of it.
+//
+// Transcripts are append-only. A file rewritten anyway is parsed again from
+// the start when it was replaced, shrank, changed at the same size, or no
+// longer matches the parsed bytes' start and end (parsedPrint). A rewrite that
+// grows the file and changes only its middle is not detected that way, so a
+// parse is also redone once it is claudeHistoryReparse old: any rewrite shows
+// within that time.
+const claudeHistoryReparse = 10 * time.Minute
+
 type claudeHistoryCache struct {
 	mu    sync.Mutex
 	files map[string]*claudeHistoryFile
@@ -354,6 +363,7 @@ type claudeHistoryFile struct {
 	offset int64 // bytes parsed: always the end of a complete line
 	print  []byte
 	parser *claudeHistoryParser
+	parsed time.Time // when the parse started from byte 0
 	used   time.Time
 }
 
@@ -393,13 +403,17 @@ func (c *claudeHistoryCache) turns(path string) []historyTurn {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := time.Now()
 	f := c.files[path]
-	if f == nil || !os.SameFile(f.info, info) || info.Size() < f.offset || !bytes.Equal(parsedPrint(path, f.offset), f.print) {
-		f = &claudeHistoryFile{parser: newClaudeHistoryParser(path)}
+	if f == nil || !os.SameFile(f.info, info) || info.Size() < f.offset ||
+		(info.Size() == f.info.Size() && !info.ModTime().Equal(f.info.ModTime())) ||
+		now.Sub(f.parsed) >= claudeHistoryReparse ||
+		!bytes.Equal(parsedPrint(path, f.offset), f.print) {
+		f = &claudeHistoryFile{parser: newClaudeHistoryParser(path), parsed: now}
 		c.files[path] = f
 		c.evict(path)
 	}
-	f.info, f.used = info, time.Now()
+	f.info, f.used = info, now
 	if info.Size() > f.offset {
 		f.offset += feedClaudeLines(path, f.offset, f.parser)
 		f.print = parsedPrint(path, f.offset)
