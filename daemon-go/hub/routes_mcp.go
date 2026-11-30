@@ -77,6 +77,8 @@ func (h *Hub) WithMCP(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) 
 	}, &mcp.StreamableHTTPOptions{
 		Stateless:    true,
 		JSONResponse: true,
+		// The same body limit as the HTTP control routes (rfcs/text-limits.md).
+		MaxRequestBodyBytes: maxJSONBody,
 	})
 
 	h.mcp = &mcpDeps{cfg: cfg, handler: handler}
@@ -387,6 +389,9 @@ func (h *Hub) mcpPeerTSV(peers []*proto.Peer) string {
 // return is auto-packed into an isError CallToolResult by the AddTool wrapper
 // (see toolForErr in the SDK) — no manual CallToolResult.SetError needed here.
 func (h *Hub) mcpNotifyPeer(ctx context.Context, delivery *service.PeerDelivery, args mcpNotifyPeerArgs, fromPeer string) (*mcp.CallToolResult, error) {
+	if err := service.CheckMessage(args.Message); err != nil {
+		return nil, err
+	}
 	if args.PeerName == "" || args.Message == "" {
 		return nil, fmt.Errorf("peer_name and message are required")
 	}
@@ -459,6 +464,9 @@ func (h *Hub) mcpSendCircle(caller, requested string) *string {
 // mcpBroadcast dispatches to service.PeerDelivery.Broadcast, then to peers
 // in the caller's shared circle on the owner's other machines.
 func (h *Hub) mcpBroadcast(ctx context.Context, delivery *service.PeerDelivery, args mcpBroadcastArgs, fromPeer string) (*mcp.CallToolResult, error) {
+	if err := service.CheckMessage(args.Message); err != nil {
+		return nil, err
+	}
 	if args.Message == "" {
 		return nil, fmt.Errorf("message is required")
 	}

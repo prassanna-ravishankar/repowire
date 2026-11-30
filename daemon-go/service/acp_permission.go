@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/google/uuid"
@@ -58,6 +59,13 @@ func NewACPPermissionHandler(asks *AskTracker, emit func(string, map[string]any)
 				"tool_call": params.ToolCall, "request_id": cid,
 			},
 			"default_answer": map[string]any{"outcome": "timed_out", "message": "permission request timed out"},
+		}
+		// What a person reads (the prompt and the option titles) is held to the
+		// message limit; the tool call itself is runtime metadata. A request
+		// too long to show is cancelled, visibly, rather than registered.
+		if err := CheckMessage(prompt, options); err != nil {
+			log.Printf("acp: permission request %s cancelled: %v", cid, err)
+			return cancelled
 		}
 		_, err := asks.Register(context.Background(), RegisterAskParams{
 			FromPeerID: peerID, FromPeerName: proto.DisplayName(peerID),

@@ -92,6 +92,25 @@ GET /jobs?view=summary&limit=100&cursor=<next_cursor>
 
 The design is in `rfcs/bounded-lists.md`.
 
+## Message text limit
+
+A message is at most **64,000 bytes** of UTF-8 text, everything its sender wrote taken together. That is the same limit relay MCP applies. It covers:
+
+- the text of a notify, an ask (with its structured question) and a broadcast;
+- an ack, an answer, and a decline's or cancel's reason;
+- a delegation's note, each `ask_many` text and an inbox reply;
+- a schedule's text, a job's prompt (inline, from `prompt_file`, or its title) and a spawn's opening message.
+
+A longer message is refused before anything is recorded or sent:
+
+```http
+HTTP/1.1 413 Request Entity Too Large
+
+{"detail": "message text is 90000 bytes; the limit is 64000. Split it, or attach the rest as a file.", "limit": 64000, "size": 90000}
+```
+
+A JSON request body over 1 MiB, on any control route and on `/mcp`, is also a 413. Chat events (`/events/chat`) are not messages and are not refused for length. The design is in `rfcs/text-limits.md`.
+
 ## Auth
 
 When `daemon.auth_token` is configured, clients send:

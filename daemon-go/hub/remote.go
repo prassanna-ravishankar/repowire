@@ -208,6 +208,11 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 		if !decodeJSON(w, r, &req) {
 			return
 		}
+		// Refused before anything is stored; the sending daemon turns the 413
+		// into send_failed with this detail for its caller.
+		if writeTextTooLong(w, service.CheckMessage(req.Text)) {
+			return
+		}
 		ctx, fromMachine, now := r.Context(), relay.RemoteMachine(r.Context()), time.Now()
 		created, ok := remoteIDTime(idPrefix(kind), req.ID)
 		switch {

@@ -241,6 +241,9 @@ func (h *Hub) reassignAsk(ctx context.Context, a wireActor, cid, to, reason stri
 // cancellation as the ask's outcome on its reply path; the holder is told to
 // stop.
 func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (WireActionResult, error) {
+	if err := service.CheckMessage(reason); err != nil {
+		return WireActionResult{}, err
+	}
 	reason, err := actionText("reason", reason, true)
 	if err != nil {
 		return WireActionResult{}, err

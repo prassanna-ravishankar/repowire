@@ -72,6 +72,8 @@ for anonymous direct-HTTP callers unless explicitly enabled with
 `daemon.mcp_http.allow_dangerous_tools`. Calls through the local stdio shim carry
 a registered peer identity and use the normal peer authorization path.
 
+A message tool (`notify_peer`, `ask`, `ack`, `answer`, `decline`, `delegate`, `broadcast`, `ask_many`, the `schedule_*` tools, `job_create`, `spawn_peer`) refuses text over 64,000 bytes. All of the message's text counts together. The refusal is a tool error that names the size and the limit, so split the text or attach the rest as a file. See [Message text limit](http-api.md#message-text-limit).
+
 ## Routing
 
 ### `ask`

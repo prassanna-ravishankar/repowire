@@ -83,6 +83,9 @@ func (h *Hub) handleScheduleCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) createSchedule(ctx context.Context, req scheduleCreateRequest) (*state.Schedule, error) {
+	if err := service.CheckMessage(req.Text); err != nil {
+		return nil, err
+	}
 	if h == nil || h.scheduleStore == nil || h.scheduleWaker == nil {
 		return nil, routeErr(http.StatusServiceUnavailable, "schedules not configured")
 	}

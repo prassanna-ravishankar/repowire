@@ -264,9 +264,31 @@ func (p *DaemonPeer) SendFrom(ctx context.Context, target, message, mode string,
 		return nil, err
 	}
 	if resp.StatusCode >= 300 {
-		return result, fmt.Errorf("daemon returned %s: %s", resp.Status, textField(result, "detail"))
+		return result, &DaemonError{Status: resp.StatusCode, StatusText: resp.Status, Detail: textField(result, "detail")}
 	}
 	return result, nil
+}
+
+// DaemonError is the daemon refusing a send, with its HTTP status and detail.
+type DaemonError struct {
+	Status     int
+	StatusText string
+	Detail     string
+}
+
+func (e *DaemonError) Error() string {
+	return fmt.Sprintf("daemon returned %s: %s", e.StatusText, e.Detail)
+}
+
+// TooLong reports the daemon's detail when it refused a message for its
+// length (413, rfcs/text-limits.md). Sending it again cannot help; the human
+// has to split it or attach the rest.
+func TooLong(err error) (string, bool) {
+	var de *DaemonError
+	if errors.As(err, &de) && de.Status == http.StatusRequestEntityTooLarge {
+		return de.Detail, true
+	}
+	return "", false
 }
 
 func (p *DaemonPeer) UploadAttachment(ctx context.Context, filename, contentType string, content []byte) (map[string]any, error) {
