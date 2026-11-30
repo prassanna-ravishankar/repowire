@@ -32,12 +32,12 @@ nonisolated enum Theme {
         /// The agent's side of a conversation: a warm grey, as Messages uses grey.
         static let agentBubble = dynamic(light: 0xEFEDE8, dark: 0x2C2C2E)
         static let border = dynamic(light: 0xE8E5DF, dark: 0x2C2C2E)
-        /// Monogram fills, one per agent by its id: muted hues that carry white
-        /// initials in both themes. The orchestrator takes the bubble blue.
+        /// Monogram fills, one per agent by its id: muted hues dark enough that
+        /// white initials pass contrast (7:1 or better) in both themes. The orchestrator takes the bubble blue.
         static let monograms: [Color] = [
-            dynamic(light: 0x5B6B7F, dark: 0x5B6B7F), dynamic(light: 0x7A5C8F, dark: 0x7A5C8F),
-            dynamic(light: 0x3F7A6B, dark: 0x3F7A6B), dynamic(light: 0x8F6A3F, dark: 0x8F6A3F),
-            dynamic(light: 0x8F4F5C, dark: 0x8F4F5C), dynamic(light: 0x4F6A8F, dark: 0x4F6A8F),
+            dynamic(light: 0x46546A, dark: 0x46546A), dynamic(light: 0x62467A, dark: 0x62467A),
+            dynamic(light: 0x2C5F52, dark: 0x2C5F52), dynamic(light: 0x6E4F27, dark: 0x6E4F27),
+            dynamic(light: 0x723A46, dark: 0x723A46), dynamic(light: 0x34507A, dark: 0x34507A),
         ]
         static let success = dynamic(light: 0x1A7349, dark: 0x4EB37E)
         static let warning = dynamic(light: 0x925810, dark: 0xE0B14A)

@@ -57,7 +57,9 @@ struct Badge: View {
             .foregroundStyle(tint == Theme.Palette.muted ? Theme.Palette.foreground : tint)
             .padding(.horizontal, Theme.Space.s)
             .padding(.vertical, Theme.Space.xxs)
-            .background(Capsule().fill(tint.opacity(0.16)))
+            // A neutral badge needs the stronger fill to read as one; a coloured
+            // one keeps its fill light so its coloured text passes contrast.
+            .background(Capsule().fill(tint.opacity(tint == Theme.Palette.muted ? 0.16 : 0.1)))
             .lineLimit(1)
             .fixedSize()
     }
