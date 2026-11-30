@@ -1,29 +1,28 @@
-# Text limits: refuse long messages, keep long chat turns whole
+# Text limits: refuse long messages, bound what chat posts carry
 
-Status: design (issue #671), revision 2. No code yet. Revision 1's review
-found that a single check in delivery runs too late (after a record or a
-claim, or never), that a cap on rendered envelopes rejects valid input, that
-its list arithmetic was wrong, and that it had no policy for rows stored
-before the limit. Revision 2 answers each of those.
+Status: design (issue #671), revision 3. No code yet.
+
+Revisions 1 and 2 tried to bound everything at once: messages, chat turns,
+every list, and rows already stored. Each review found that the parts
+depended on each other in ways the text did not cover. Revision 3 bounds
+what can enter, so the size of every frame built from it is bounded too. Lists
+get their own design (#676), with the failures that remain until then named
+below.
 
 ## Problem
 
-Nothing limits the text entering the daemon on its own routes. `/notify`,
-`/ask`, `/ack`, `/answer`, `/broadcast`, `/asks/{cid}/delegate`, `ask_many`,
-inbox replies, schedules, jobs, spawns, `/remote/*` and the chat event routes
-decode a body of any size. `/mcp` takes up to 4 MiB, the SDK default. Only the
-relay MCP surface has a limit: 1 MiB per body and 64,000 bytes per message
-(`relayserver/mcp.go`).
+Nothing limits the text entering the daemon on its own routes. They decode a
+body of any size, `/mcp` up to its SDK default of 4 MiB. Only relay MCP caps
+it: 1 MiB per body and 64,000 bytes per message (`relayserver/mcp.go`).
 
-One long text causes two failures:
+A long text then fails in two places:
 
-- **Delivery.** A frame over a receiver's read limit used to close that
-  receiver's socket (#673). Since #674 every daemon client reads frames up to
-  16 MiB.
-- **Lists.** A list that carries full text carries the long text too: pending
-  asks, the inbox, events. Over the relay, a response body past about 12 MiB
-  (16 MiB frames, base64) becomes a 502 (#661). Paging alone does not prevent
-  this.
+- **Delivery.** Since #674, daemon clients read frames up to 16 MiB.
+  A larger frame closes the receiver's socket. A queued delivery is kept
+  after a failed write and replayed on every reconnect, so one such row
+  breaks every reconnect.
+- **Lists.** Over the relay, a list response past about 12 MiB becomes a
+  502 (#661).
 
 Measured on the author's daemon, 2026-11-30:
 
@@ -31,74 +30,64 @@ Measured on the author's daemon, 2026-11-30:
 |---|---|---|---|
 | Peer messages | 937 | 6,092 B | 964 B |
 | Inbox items | 868 | 3,943 B | 213 B |
-| Chat turn events (payload) | 2,290 | 63,361 B | 2,108 B |
+| Chat turn events | 2,290 | 63,361 B | 2,108 B |
 | Job requests | 1,625 | 2,809 B | 1,711 B |
 | Schedules | 8 | 575 B | |
 | Queued deliveries | | 1,766 B | |
 
 ## Decision
 
-Three rules, one per concern.
+### 1. A message is at most 64,000 bytes of text, all its fields together
 
-### 1. Messages: each field someone writes is at most 64,000 bytes
+A message is what a peer or the human sends to someone. The limit counts
+every text field the sender wrote, together, in UTF-8 bytes:
 
-**What the limit applies to.** The limit applies to the text a peer or the
-human writes, field by field. It does not apply to the envelope the daemon
-renders around that text.
-
-- An ack is the ack text, not its reply frame.
-- A delegation is its note, not the forwarded ask plus note plus header.
-- A job is its prompt (inline, or `prompt_file` after it is read, or the title
-  when there is no body), not the job contract built around it.
-
-Rendered envelopes grow by a bounded amount, at most a few fields plus fixed
-headers: a delegation is under 200 KB, and every envelope is far under the
-16 MiB receivers read (#674). So nothing is refused at dispatch for its
-envelope.
-
-**The fields:**
-
-- the text of a notify, an ask and a broadcast
-- an ask's structured question: its prompt, option titles and default answer
-- an ack's text and an answer's `text` and `message`
-- a decline's or cancel's reason, which becomes a reply
+- a notify, an ask or a broadcast, including an ask's structured question
+  (prompt, option titles, default answer)
+- an ack, or an answer's `text` and `message`
+- a decline's or cancel's reason
 - a delegation's note
-- each of `ask_many`'s texts
+- each child of `ask_many`
 - an inbox reply
 - a schedule's text
-- a job's resolved prompt and its title
+- a job's resolved prompt (inline, from `prompt_file`, or its title) and its
+  title
 - a spawn's opening message
 
-Each is limited to **64,000 bytes** of UTF-8, counted in bytes, so a
-multi-byte character at the boundary counts in full.
-
-**Where it is checked.** One validator, `service.CheckText(field, text)`, is
-called at each place a message is accepted, before anything is recorded,
-claimed or sent:
-
-- `answerDirect`, before `AnswerClaimed`
-- pull acks, before they resolve
-- `ask_many`, for every child before the parent is created
-- schedule create and update, before the row is written
-- job create and update, after `prompt_file` is resolved and before an
-  executor is acquired
-- `remoteCreate`, before the inbound row is persisted. It answers 413, which
-  the sending daemon turns into a `send_failed` for its caller.
-
-HTTP and MCP share these helpers. There are several call sites and one rule.
-
-**The refusal:** HTTP **413** with
-`{"detail": "<field> is N bytes; the limit is 64000. Split it, or attach the rest as a file.", "field": "...", "limit": 64000, "size": N}`.
+A message over the limit is refused with HTTP **413**:
+`{"detail": "message text is N bytes; the limit is 64000. Split it, or attach the rest as a file.", "limit": 64000, "size": N}`.
 MCP tools return the same detail as a tool error.
 
-**The body:** these routes read their body through `http.MaxBytesReader` at
-1 MiB and answer an `*http.MaxBytesError` with 413. Today any decode error,
-including an oversized body, is a 400.
+**What the frames can then be.** A frame the daemon builds carries at most
+two messages' text: a delegation carries the ask and its note, and every
+other frame carries one. Two messages are at most 128,000 bytes of text.
+JSON encoding can turn each byte into 6 (`<` becomes the six characters
+`<`), so the text in a frame is at most 768,000 bytes. With its envelope,
+the frame stays far under the 16 MiB receivers read. Nothing is refused at
+dispatch.
+
+**Where it is checked.** One function, `service.CheckMessage(fields...)`, is
+called before anything is recorded, claimed or sent:
+
+- `answerDirect`, before `AnswerClaimed`
+- a pull ack, before it resolves
+- `ask_many`, for every child before the parent exists
+- schedule create and update, before the row is written
+- job create and update, after `prompt_file` is read and before an executor
+  is acquired
+- `remoteCreate`, before the inbound row is persisted. The sending daemon
+  turns the 413 into `send_failed`, with the detail, for its caller.
+- the notify, ask, broadcast, delegate and inbox reply paths
+
+HTTP and MCP call the same helpers.
+
+**The body:** the message routes read their body through
+`http.MaxBytesReader` at 1 MiB, and `/mcp` sets `MaxRequestBodyBytes` to
+1 MiB. An oversized body is a 413, never the 400 a decode error gives today.
 
 **Why 64,000:** it is the limit relay MCP already enforces for the phone and
 connected apps, so every path shares one number. It is also ten times the
-largest message sent so far. It is a product limit on messages; it does not
-make lists safe by itself (rule 3 does).
+largest message sent so far.
 
 **What each sender does with a 413** (audited 2026-11-30):
 
@@ -113,87 +102,82 @@ make lists safe by itself (rule 3 does).
 | Relay MCP | Already refuses at 64,000; unchanged |
 | Cross-machine | The target's 413 closes the ask as `send_failed`, and the caller gets the detail |
 
-**Rows stored before the limit.** These keep working; the limit applies only
-where text is accepted. A queued delivery replays as stored (receivers read
-16 MiB). A schedule fires, and an existing job dispatches, without a re-check.
-Nothing old is clipped or deleted. At startup the daemon logs one line per
-stored row over the limit: queued deliveries, schedules, open jobs and
-pending pull replies. None exists on the author's daemon (largest: 1,766,
-575 and 2,809 bytes). A row larger than 16 MiB cannot be delivered and stays
-queued. The startup line names it, so an operator can remove it.
+### 2. A chat post is at most 1 MiB, bounded by its sender
 
-### 2. Chat turns: never refused, sent within 1 MiB
+The Stop hook, the streaming poster and the Codex bridge post transcript
+turns to `/events/chat` and `/events/chat_delta`. The daemon cannot refuse
+these well. `daemonPost` drops a non-2xx without a log. Job completion also
+advances on them (`JobCompletion.OnChatTurn`, which reads the posted text for
+the job's markers).
 
-A chat turn is a session's transcript turn. The Stop hook, the streaming
-poster and the Codex bridge post it to `/events/chat` and `/events/chat_delta`.
-A refusal there is silent, because `daemonPost` drops non-2xx without a log.
-It would also stall jobs, because job completion advances on these events
-(`JobCompletion.OnChatTurn`, which reads the posted text directly).
+- **The sender bounds the whole serialized post to 1 MiB.** Tool calls are
+  already short: each one's input is cut to 80 bytes in the hooks and 120 in
+  the Codex bridge. The sender keeps the head of the text and as many tool
+  calls as fit, and marks what it cut: `text_truncated`, `text_bytes`, and
+  `tool_calls_omitted`. The transcript file keeps the full turn.
+- **Job markers survive the cut.** A job's turn is its prompt (at most 64,000
+  bytes by rule 1) plus the job contract, far under 1 MiB, so it is never
+  cut. Job completion therefore always sees its markers.
+- **The daemon** reads chat bodies up to 16 MiB, which bounds memory, and never
+  refuses a turn for text length.
+- **`daemonPost`** logs every non-2xx.
 
-- **The sender bounds what it posts.** The hook and the Codex bridge send at
-  most 1 MiB of turn text, cut on a UTF-8 boundary, with `text_truncated: true`
-  and `text_bytes: N` when they cut. Job completion therefore always
-  advances. Its `final_message` already keeps 65,536 bytes. The transcript
-  file keeps the full turn.
-- **The daemon** reads these bodies up to 16 MiB, which bounds memory, and
-  never refuses a turn for text length.
-- **`daemonPost`** gains one log line for any non-2xx, so a failure is visible.
+### 3. A queued delivery too big to deliver is parked, not replayed forever
 
-### 3. Lists: a byte budget per response
+Rows stored before rule 1 keep working. Nothing old is clipped or deleted,
+and rule 1 applies only where text is accepted. One guard covers the rows
+that cannot be delivered. Before writing a queued delivery on connect, and
+before firing a schedule or dispatching a job, the daemon encodes the frame.
+A frame over `proto.FrameReadLimit`:
 
-A per-field limit bounds one item, not a list. JSON escaping alone can
-multiply text by six (`<` becomes `<`), and a list mixes item kinds. So
-every list route that carries text stops adding items at **8 MiB of encoded
-JSON**, which stays under the relay's roughly 12 MiB response body after
-base64. The routes are `/events`, `/inbox`, `/messages`, `/asks/pending` and
-`/jobs`.
+- is not sent;
+- is kept, marked `parked`;
+- is logged and journaled once (`delivery_parked`, with its id and size);
+- does not stop later deliveries, which proceed.
 
-- **A paged route** (`/jobs`, `/inbox`, `/messages`; `rfcs/bounded-lists.md`)
-  ends the page at the last item that fits and sets `next_cursor` from it. A
-  client pages on as usual.
-- **An unpaged route** (`/events`, `/asks/pending`) returns the newest items
-  that fit and adds `"omitted": N`. Clients show that some items were left out.
-- **One item over the budget** alone is replaced by a stub (id, kind,
-  `text_bytes`, `omitted_text: true`) so that the list still moves on. That
-  item is read by id: `/inbox/{id}`, `/messages/{id}`, `/jobs/{id}/status`, or
-  the transcript for a chat turn.
+A parked job or schedule fails visibly with the same reason. No such row
+exists on the author's daemon: the largest queued delivery is 1,766 bytes.
 
-The budget is measured on the encoded response as it is built, item by item.
-It is not estimated from text lengths.
+## Lists: deferred to #676, with the failures that remain
 
-**Chat excerpts in the dashboard.** `GET /events` serves chat text as
-stored, up to the budget. Any excerpt made from a turn is a copy in the
-response only; the stored event and the SSE stream are unchanged. The
-dashboard's timeline merge prefers full transcript history over an event
-with the same `session_id` and `turn_id` whenever the event is marked
-`text_truncated` (`PeerView.tsx`, `replacedHistoryKeys`). The iOS app's
-`MeshEvent` gains the optional `text_truncated` and `text_bytes`.
+Rule 1 makes each message small, but a list can still carry many of them.
+JSON escaping of up to six times, item kinds mixed in one response, and
+rows from before the limit can each push one response past what the relay
+carries. A per-response byte budget is its own design (#676). It has to
+respect these consumers:
 
-## Not in this design
+- `/asks/pending` feeds the Stop hook's reminder, the only path that brings
+  back an unacked ask. It needs every pending ask: compact entries, not
+  omissions.
+- `/events` is a bare JSON array, read by the dashboard's bootstrap, its gap
+  recovery and the iOS app. Adding metadata needs a wire change in all three.
+- A stub for an oversized item must keep that consumer's schema: an ask's
+  `correlation_id` and peers, or an event's type, peer, session and turn.
+- The lists in scope also include `/schedules`, `/asks/history` and
+  `/deliveries/pending`.
 
-- **Attachments** already exist, capped at 10 MiB. A refused message's detail
-  points at them.
-- **The request direction over the relay** is #663.
+**What can still fail until #676:** a list response over the relay becomes a
+502 when it carries roughly a hundred maximal messages of worst-case text.
+That is a list of many 64,000-byte messages full of `<`, or a mix with
+older, larger rows. Locally, over HTTP without the relay, nothing fails. On
+today's data (largest item 6,092 bytes) no list comes near.
 
 ## Tests
 
-- **Validator:** 64,000 bytes is accepted and 64,001 refused, with a
-  multi-byte character at the boundary. Every listed field is checked at its
-  acceptance site before any record, claim or send. Tests cover an answer
-  that is refused leaving no `AnswerClaimed`, `ask_many` creating no parent,
-  and `/remote/*` returning 413 with nothing persisted and the sender closing
-  `send_failed`.
-- **Envelopes:** an ack at the limit and a delegation of a full-length ask
-  plus a full-length note both deliver. A job whose prompt is at the limit
-  dispatches.
-- **Old rows:** a queued delivery, schedule and job stored over the limit
-  still replay, fire and dispatch, and the startup log names them.
-- **Chat:** a 2 MiB turn is posted cut to 1 MiB with the marks, and job
-  completion still runs. A non-2xx is logged by `daemonPost`.
-- **Lists:**
-  - The budget holds with worst-case escaping (64,000 `<` per item) and with
-    mixed event kinds.
-  - A paged route's `next_cursor` continues after the last item that fit.
-  - `/events` reports `omitted`, and a single oversized item becomes a stub.
-- **Dashboard:** with history loaded, after a reconnect backfill, and with
-  deltas and the final turn, the full transcript wins over a truncated event.
+- **Rule 1:** a message whose fields sum to 64,000 bytes is accepted, and one
+  at 64,001 (including a multi-byte character at the boundary) is refused.
+  - Each acceptance site refuses before any record, claim or send: no
+    `AnswerClaimed`, no `ask_many` parent, no schedule or job row, nothing
+    persisted on `/remote/*`.
+  - Many individually small question options that together exceed the
+    limit are refused over HTTP and over MCP.
+  - A 1 MiB-plus body gives 413 on HTTP and on `/mcp`.
+  - A delegation of a full-length ask with a full-length note delivers.
+- **Rule 2:** posts with a 2 MiB assistant turn, a 2 MiB user turn, and
+  20,000 tool calls are each cut to 1 MiB with the marks. A job prompt turn is
+  never cut, and job completion arms and completes. `daemonPost` logs a
+  non-2xx.
+- **Rule 3:** a queued delivery whose encoded frame exceeds 16 MiB (a 3 MiB text
+  of `<`) is parked and journaled once. The rows queued after it are
+  delivered on the same reconnect, and the next reconnect does not try it
+  again. An old schedule and job in the same state fail visibly.
