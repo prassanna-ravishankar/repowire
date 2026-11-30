@@ -155,6 +155,11 @@ The design is in `rfcs/transcript-provenance.md`.
 **How a turn is classified.** From the runtime's own fields, never from what the
 text says. For Claude Code these are `origin.kind`, `isMeta` and
 `isCompactSummary`; for Codex, whether the item carries the daemon's envelope.
+Every transport delivers the same envelope: the hooks (Claude Code's inbox,
+`origin.kind: peer`), the codex bridge, ACP prompts (which Claude Code also
+marks `peer`) and the experimental channel (`origin.kind: channel`, inside the
+runtime's `<channel>` element). An ask over ACP carries no `ack(…)` line, since
+the prompt's reply answers it, and verifies without it.
 
 **`verified: true`** means the envelope's message id names a stored message, and
 the envelope carries exactly that message's wire body:
@@ -165,10 +170,6 @@ the envelope carries exactly that message's wire body:
 Otherwise the sender is the envelope's own claim, and clients should show it as
 unverified. That covers older history without ids, an expired record, or an
 edited body.
-
-**Not covered yet:** ACP-routed sessions and the experimental channel transport
-deliver text without the daemon's envelope. Their delivered turns therefore read
-as `terminal` or `unknown`.
 
 **Field present means a current daemon.** On a current daemon every user turn
 carries `provenance`, so a missing field means an older one. The human's

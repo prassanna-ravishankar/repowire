@@ -325,3 +325,49 @@ func TestJobCompletionNotifyGetsNoRecall(t *testing.T) {
 		t.Fatalf("frame = %#v, shown = %v", frame, r.shown)
 	}
 }
+
+// TestACPPromptIsTheInboundEnvelope (#692): an ACP session receives the same
+// envelope as the hooks and the codex bridge render, so the agent sees who
+// wrote the message and its transcript turn can be verified. Its attachments
+// are listed, and an ask carries no ack hint, since the reply answers it.
+func TestACPPromptIsTheInboundEnvelope(t *testing.T) {
+	manager := NewACPManager()
+	defer manager.Close()
+	spec := ACPPeerSpec{
+		PeerID: "repow-default-oooo", Command: os.Args[0], Args: []string{"-test.run=^TestACPHelperProcess$"},
+		CWD: t.TempDir(), Env: map[string]string{"REPOWIRE_ACP_TEST_HELPER": "1"},
+	}
+	agent := peerWith("repow-default-aaaa", "mobile", "default", proto.StatusOnline)
+	orch := peerWith("repow-default-oooo", "orchestrator", "default", proto.StatusOnline)
+	f := &fakeTransport{}
+	d := NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{agent, orch}}, newRouterWithFake(f), acpEchoTransport{f, manager, spec}, nil, nil)
+	done := make(chan string, 1)
+	_, err := d.DeliverAsk(context.Background(), DeliverAskParams{
+		FromPeer: "mobile", ToPeer: "orchestrator", Text: "is <it> green?", CorrelationID: "ask-env",
+		Attachments: []map[string]any{{"id": "att-1", "filename": "ci.log"}},
+		OnACPComplete: func(_ context.Context, _ string, reply, _ *string) {
+			if reply != nil {
+				done <- *reply
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case reply := <-done:
+		in, ok := proto.ParseInbound(proto.StripRecall(strings.TrimPrefix(reply, "[echo] ")))
+		if !ok {
+			t.Fatalf("the ACP prompt is not an envelope: %q", reply)
+		}
+		want := "is <it> green?" + proto.FormatAttachments([]map[string]any{{"id": "att-1", "filename": "ci.log"}})
+		if in.Human || in.From != "mobile" || in.To != "orchestrator" || in.Type != "ask" || in.CorrelationID != "ask-env" || in.Body != want {
+			t.Fatalf("envelope = %+v", in)
+		}
+		if strings.Contains(reply, "ack(") {
+			t.Fatalf("an ACP ask carries an ack hint: %q", reply)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ACP prompt timed out")
+	}
+}

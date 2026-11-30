@@ -27,3 +27,6 @@ site/
 /issues.jsonl
 .dolt/
 *.db
+
+# bun/npm installs (cli/assets/channel, web)
+node_modules/

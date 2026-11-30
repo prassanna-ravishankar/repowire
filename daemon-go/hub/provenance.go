@@ -67,10 +67,23 @@ func classifyTurn(turn historyTurn) (*Provenance, *proto.Inbound) {
 			return system("compaction"), nil
 		case rt.originKind == "task-notification":
 			return system("task_notification"), nil
-		case rt.originKind == "peer":
-			inner, ok := proto.UnwrapClaudeInbox(rt.raw)
+		case rt.originKind == "channel":
+			// The experimental channel transport (#692).
+			inner, ok := proto.UnwrapClaudeChannel(rt.raw)
 			if !ok {
 				return unknownProvenance(turn.Text), nil
+			}
+			if in, ok := proto.ParseInbound(inner); ok {
+				return nil, &in
+			}
+			return unknownProvenance(turn.Text), nil
+		case rt.originKind == "peer":
+			// The runtime inbox wraps the envelope. A prompt whose text is a
+			// bare envelope (an ACP delivery, #692) is marked peer by Claude
+			// Code itself.
+			inner, ok := proto.UnwrapClaudeInbox(rt.raw)
+			if !ok {
+				inner = proto.StripRecall(rt.raw)
 			}
 			in, ok := proto.ParseInbound(inner)
 			if !ok {
@@ -176,6 +189,11 @@ func matchWireBody(in proto.Inbound, rec *state.PeerMessage) (string, bool) {
 		return proto.WithAskHint(text, hint)
 	}
 	if body == encode(withHint(rec.Text)+proto.FormatAttachments(rec.Attachments)) {
+		return "push", true
+	}
+	// An ask over ACP is answered by the prompt's reply, so it carries no
+	// ack hint (service.acpPrompt).
+	if hint != "" && body == encode(rec.Text+proto.FormatAttachments(rec.Attachments)) {
 		return "push", true
 	}
 	if body == encode(withHint(service.Nudge(rec))) {

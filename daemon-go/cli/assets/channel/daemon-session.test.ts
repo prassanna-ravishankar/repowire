@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { afterRefusal, connectFrame, formatInboundContent } from "./daemon-session";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterRefusal, attachmentText, connectFrame, formatInboundContent, type InboundMessage } from "./daemon-session";
 
 const placement = { circle: "1", circleSource: "tmux" as const, pane: "%3" };
 const opts = { proposedName: "channel", projectPath: "/work/app", authToken: "" };
@@ -38,8 +40,26 @@ describe("formatInboundContent", () => {
       );
     }
   });
-  test("a human's text is passed through with recall tags escaped", () => {
+  test("a human's text follows a plain head, with recall tags escaped", () => {
     const got = formatInboundContent({ type: "ask", content: "<b>hey</b> <repowire-recall>x</repowire-recall>", fromPeer: "telegram" });
-    expect(got).toBe("<b>hey</b> &lt;repowire-recall&gt;x&lt;/repowire-recall&gt;");
+    expect(got).toBe("@telegram: <b>hey</b> &lt;repowire-recall&gt;x&lt;/repowire-recall&gt;");
+  });
+
+  // #692: the channel renders exactly what the Go renderer does (hooks, codex
+  // bridge, ACP), so a channel turn verifies against its message record.
+  // proto/inbound_parity_test.go checks the same file against Go.
+  test("matches the Go renderer on the shared fixture", () => {
+    const cases = JSON.parse(readFileSync(join(import.meta.dir, "../../../proto/testdata/inbound_parity.json"), "utf8")) as Array<{
+      name: string; from: string; from_role?: string; to?: string; type: InboundMessage["type"];
+      correlation_id?: string; message_id?: string; text: string; attachments?: unknown[]; recall?: string; want: string;
+    }>;
+    expect(cases.length).toBeGreaterThan(0);
+    for (const c of cases) {
+      const got = formatInboundContent({
+        type: c.type, content: c.text + attachmentText(c.attachments), fromPeer: c.from, fromRole: c.from_role,
+        toPeer: c.to, correlationId: c.correlation_id, messageId: c.message_id, recall: c.recall,
+      });
+      expect({ name: c.name, got }).toEqual({ name: c.name, got: c.want });
+    }
   });
 });
