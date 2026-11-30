@@ -110,6 +110,12 @@ export function JobsView({
   // complete list, which is then filtered here, as before.
   const pagedRef = useRef<boolean | null>(null);
   const filterRef = useRef<JobFilter>(filter);
+  // Every first-page fetch starts a new list generation; a response, first
+  // page or older, writes only while its generation is current. So a tab
+  // switch, a refresh or an action invalidates whatever is still in flight.
+  const genRef = useRef(0);
+  // The group the loaded list belongs to, which Load older continues.
+  const listGroupRef = useRef<JobFilter>("all");
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [paged, setPaged] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -126,23 +132,41 @@ export function JobsView({
     return (await res.json()) as JobsPage;
   }, [apiBase]);
 
+  // A different daemon may page differently.
+  useEffect(() => {
+    pagedRef.current = null;
+  }, [apiBase]);
+
   const fetchJobs = useCallback(async () => {
+    const gen = ++genRef.current;
     setLoading(true);
+    setLoadingMore(false);
     setError(null);
     try {
-      const group = filterRef.current;
-      let data = await fetchPage(group, null);
+      let group: JobFilter = "all";
+      let data: JobsPage;
       if (pagedRef.current === null) {
+        // The capability check: the plain paged list, no new filters.
+        data = await fetchPage("all", null);
+        if (gen !== genRef.current) return;
         pagedRef.current = "next_cursor" in data;
         setPaged(pagedRef.current);
-        if (pagedRef.current && group !== "all") data = await fetchPage(group, null);
+        if (pagedRef.current && filterRef.current !== "all") {
+          group = filterRef.current;
+          data = await fetchPage(group, null);
+        }
+      } else {
+        if (pagedRef.current) group = filterRef.current;
+        data = await fetchPage(group, null);
       }
+      if (gen !== genRef.current) return;
+      listGroupRef.current = group;
       setJobs({ work: data.work || [], recurring: data.recurring || [] });
       setNextCursor(pagedRef.current ? data.next_cursor ?? null : null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load jobs");
+      if (gen === genRef.current) setError(err instanceof Error ? err.message : "Failed to load jobs");
     } finally {
-      setLoading(false);
+      if (gen === genRef.current) setLoading(false);
     }
   }, [fetchPage]);
 
@@ -158,18 +182,21 @@ export function JobsView({
 
   const loadOlder = useCallback(async () => {
     if (!nextCursor) return;
+    const gen = genRef.current;
+    const group = listGroupRef.current;
     setLoadingMore(true);
     try {
-      const data = await fetchPage(filterRef.current, nextCursor);
+      const data = await fetchPage(group, nextCursor);
+      if (gen !== genRef.current) return;
       setJobs((prev) => {
         const seen = new Set(prev.work.map(jobKey));
         return { work: [...prev.work, ...(data.work || []).filter((w) => !seen.has(jobKey(w)))], recurring: prev.recurring };
       });
       setNextCursor(data.next_cursor ?? null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load older jobs");
+      if (gen === genRef.current) setError(err instanceof Error ? err.message : "Failed to load older jobs");
     } finally {
-      setLoadingMore(false);
+      if (gen === genRef.current) setLoadingMore(false);
     }
   }, [fetchPage, nextCursor]);
 

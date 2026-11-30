@@ -422,7 +422,7 @@ thread, schedule, or session. Creating a one-shot job persists an execution
 spec but does not dispatch it until the daemon runner reaches `due_at` or you
 call `repowire jobs run JOB_ID`.
 
-`jobs list` prints the complete list unless it is asked for a page. `--limit` or `--cursor` prints one page, newest first, with `next_cursor`. `--all` follows `next_cursor` and prints one merged list. `--group` picks a list view (`all`, `attention`, `active`, `recurring`, `closed`); see [Jobs list views](http-api.md#pages).
+`jobs list` prints the complete list unless it is asked for a page. `--limit` or `--cursor` prints one page, newest first, with `next_cursor`. `--all` follows `next_cursor` and prints one merged list. `--group` picks a list view (`all`, `attention`, `active`, `recurring`, `closed`); see [Jobs list views](http-api.md#pages). An older daemon that does not page answers with its complete list, which `--all` and `--limit` accept and `--group` refuses (it was never applied). A response the CLI cannot read whole (over 16 MiB, or not JSON) is an error, never an empty result.
 
 Pass `--cron` instead of `--due-at` to create a recurring durable job template.
 `--due-at` accepts the same one-shot time forms as `repowire schedule`

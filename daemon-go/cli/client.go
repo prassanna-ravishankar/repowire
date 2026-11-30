@@ -115,7 +115,10 @@ func (c *client) request(method, path string, body any) (map[string]any, error) 
 		return nil, fmt.Errorf("daemon unavailable at %s: %w", c.base, err)
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if err != nil {
+		return nil, fmt.Errorf("read daemon response: %w", err)
+	}
 	var result map[string]any
 	_ = json.Unmarshal(raw, &result)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -125,10 +128,31 @@ func (c *client) request(method, path string, body any) (map[string]any, error) 
 		}
 		return nil, fmt.Errorf("%s", detail)
 	}
-	if result == nil {
-		result = map[string]any{}
+	return decodeResponse(raw)
+}
+
+// maxResponse is the largest daemon response the CLI reads.
+const maxResponse = 16 << 20
+
+// decodeResponse turns a successful response body into the result map. A
+// body cut off at maxResponse or not JSON is an error, never an empty
+// result; a JSON value that is not an object (a list) comes back under
+// "items".
+func decodeResponse(raw []byte) (map[string]any, error) {
+	if len(raw) > maxResponse {
+		return nil, fmt.Errorf("daemon response is larger than %d MiB; ask for less (for jobs: --view summary or --limit)", maxResponse>>20)
 	}
-	return result, nil
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return map[string]any{}, nil
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, fmt.Errorf("daemon response is not JSON: %w", err)
+	}
+	if m, ok := value.(map[string]any); ok {
+		return m, nil
+	}
+	return map[string]any{"items": value}, nil
 }
 
 func printJSON(value any) { raw, _ := json.MarshalIndent(value, "", "  "); fmt.Println(string(raw)) }

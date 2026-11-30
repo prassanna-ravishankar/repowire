@@ -383,4 +383,62 @@ describe("JobsView", () => {
     expect(screen.queryByRole("button", { name: /load older jobs/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/\d\+$/)).not.toBeInTheDocument();
   });
+
+  it("ignores a tab's first page that arrives after a later tab's", async () => {
+    const held: Record<string, (r: Response) => void> = {};
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      const q = new URL(url).searchParams;
+      if (!url.includes("/jobs?")) return Promise.resolve(jsonResponse({ status: FAILED_JOB }));
+      const group = q.get("group");
+      if (!group) return Promise.resolve(jsonResponse({ work: [COMPLETED_JOB], recurring: [], next_cursor: null }));
+      return new Promise<Response>((resolve) => { held[group] = resolve; });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<JobsView apiBase="http://daemon.test" refreshSignal={0} />);
+    expect((await screen.findAllByText("Ship release")).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: /^active$/i }));
+    await waitFor(() => expect(held.active).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: /^attention$/i }));
+    await waitFor(() => expect(held.attention).toBeDefined());
+
+    await act(async () => held.attention(jsonResponse({ work: [FAILED_JOB], recurring: [], next_cursor: null })));
+    await act(async () => held.active(jsonResponse({ work: [QUEUED_JOB], recurring: [], next_cursor: "from-active" })));
+
+    expect((await screen.findAllByText("Fix CI")).length).toBeGreaterThan(0);
+    expect(screen.queryByText("Audit docs")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /load older jobs/i })).not.toBeInTheDocument();
+  });
+
+  it("drops a load-older page that a refresh made stale, and continues from the fresh cursor", async () => {
+    const older = { ...COMPLETED_JOB, job_id: "work-older", title: "Old release" };
+    let heldOlder: ((r: Response) => void) | undefined;
+    let firstPages = 0;
+    const calls: string[] = [];
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      const q = new URL(url).searchParams;
+      if (!url.includes("/jobs?")) return Promise.resolve(jsonResponse({ status: QUEUED_JOB }));
+      if (q.get("cursor") === "c1") return new Promise<Response>((resolve) => { heldOlder = resolve; });
+      if (q.get("cursor") === "fresh") return Promise.resolve(jsonResponse({ work: [older], recurring: [], next_cursor: null }));
+      firstPages += 1;
+      return Promise.resolve(jsonResponse({ work: [QUEUED_JOB], recurring: [], next_cursor: firstPages === 1 ? "c1" : "fresh" }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<JobsView apiBase="http://daemon.test" refreshSignal={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: /load older jobs/i }));
+    await waitFor(() => expect(heldOlder).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: /refresh jobs/i }));
+    await waitFor(() => expect(firstPages).toBe(2));
+    await act(async () => heldOlder!(jsonResponse({ work: [older], recurring: [], next_cursor: null })));
+
+    expect(screen.queryByText("Old release")).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /load older jobs/i }));
+    expect(await screen.findByText("Old release")).toBeInTheDocument();
+    expect(calls).toContain("http://daemon.test/jobs?view=summary&limit=100&cursor=fresh");
+  });
 });
+
