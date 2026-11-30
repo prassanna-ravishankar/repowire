@@ -234,6 +234,22 @@ func (s *Store) DeleteDelivery(ctx context.Context, deliveryID string) (bool, er
 	return n > 0, nil
 }
 
+// ParkDelivery marks a queued delivery that no peer could read (its frame is
+// over the read limit) as parked, with its encoded size, so replays skip it
+// and it is journaled once (rfcs/text-limits.md rule 3). The row is kept
+// until its TTL, but listing and draining no longer return it. It reports whether this call parked it: false when it was
+// already parked or is gone.
+func (s *Store) ParkDelivery(ctx context.Context, deliveryID string, size int) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE queued_deliveries
+		SET metadata_json = json_set(COALESCE(NULLIF(metadata_json, ''), '{}'), '$.parked', json('true'), '$.parked_bytes', ?)
+		WHERE delivery_id = ? AND COALESCE(json_extract(NULLIF(metadata_json, ''), '$.parked'), 0) = 0`, size, deliveryID)
+	if err != nil {
+		return false, fmt.Errorf("park delivery %s: %w", deliveryID, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 func deleteExpiredTx(ctx context.Context, tx *sql.Tx, cutoffISO string) error {
 	if _, err := removeQueuedTx(ctx, tx, QueueExpired, "", "expires_at <= ?", cutoffISO); err != nil {
 		return fmt.Errorf("delete expired deliveries: %w", err)
@@ -349,6 +365,7 @@ func selectForPeerTx(ctx context.Context, tx *sql.Tx, peerID, cutoffISO string, 
 			attachments_json, metadata_json, created_at, expires_at
 		FROM queued_deliveries
 		WHERE peer_id = ? AND expires_at > ?
+		  AND COALESCE(json_extract(NULLIF(metadata_json, ''), '$.parked'), 0) = 0
 		ORDER BY created_at ASC, delivery_id ASC
 		LIMIT ?
 	`, peerID, cutoffISO, limit)

@@ -301,6 +301,7 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, PendingDeliveriesResponse{Deliveries: []PendingDelivery{}, DroppedNotAddressable: dropped, Reason: "peer_not_addressable"})
 		return
 	}
+	h.parkUnreadable(r.Context(), resolved, maxResults)
 	drained, err := h.session.store.DrainDeliveries(r.Context(), string(resolved), maxResults, time.Time{})
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -315,23 +316,7 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 	}
 	out := PendingDeliveriesResponse{Deliveries: make([]PendingDelivery, 0, len(drained))}
 	for _, d := range drained {
-		attachments := d.Attachments
-		if attachments == nil {
-			attachments = []map[string]any{}
-		}
-		out.Deliveries = append(out.Deliveries, PendingDelivery{
-			DeliveryID:    d.DeliveryID,
-			Kind:          string(d.Kind),
-			FromPeer:      d.FromPeerName,
-			FromRole:      h.queuedSenderRole(d.FromPeerID),
-			ToPeer:        d.ToPeerName,
-			CorrelationID: d.CorrelationID,
-			Text:          d.Text,
-			Attachments:   attachments,
-			CreatedAt:     d.CreatedAt,
-			ExpiresAt:     d.ExpiresAt,
-			MessageID:     queuedMessageID(d),
-		})
+		out.Deliveries = append(out.Deliveries, h.pendingDelivery(d))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -340,4 +325,51 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 func queuedMessageID(d state.QueuedDelivery) string {
 	id, _ := d.Metadata["message_id"].(string)
 	return id
+}
+
+// pendingDelivery is one drained row as /deliveries/pending returns it.
+func (h *Hub) pendingDelivery(d state.QueuedDelivery) PendingDelivery {
+	attachments := d.Attachments
+	if attachments == nil {
+		attachments = []map[string]any{}
+	}
+	return PendingDelivery{
+		DeliveryID:    d.DeliveryID,
+		Kind:          string(d.Kind),
+		FromPeer:      d.FromPeerName,
+		FromRole:      h.queuedSenderRole(d.FromPeerID),
+		ToPeer:        d.ToPeerName,
+		CorrelationID: d.CorrelationID,
+		Text:          d.Text,
+		Attachments:   attachments,
+		CreatedAt:     d.CreatedAt,
+		ExpiresAt:     d.ExpiresAt,
+		MessageID:     queuedMessageID(d),
+	}
+}
+
+// queuedParker parks queued rows no peer could read; *state.Store is one.
+type queuedParker interface {
+	ListDeliveries(ctx context.Context, peerID string, maxResults int, now time.Time) ([]state.QueuedDelivery, error)
+	ParkDelivery(ctx context.Context, deliveryID string, size int) (bool, error)
+}
+
+// parkUnreadable parks the rows a drain would hand out that are too large for
+// the hook to read, before the drain deletes them: one such row would make
+// the whole response unreadable, losing every row drained with it
+// (rfcs/text-limits.md rule 3). Parked rows are never drained.
+func (h *Hub) parkUnreadable(ctx context.Context, id proto.PeerID, maxResults int) {
+	store, ok := h.session.store.(queuedParker)
+	if !ok {
+		return
+	}
+	rows, err := store.ListDeliveries(ctx, string(id), maxResults, time.Time{})
+	if err != nil {
+		return
+	}
+	for _, d := range rows {
+		if _, err := proto.EncodeFrame(h.pendingDelivery(d)); err != nil {
+			parkQueued(ctx, store, h.reg, id, d, err)
+		}
+	}
 }
