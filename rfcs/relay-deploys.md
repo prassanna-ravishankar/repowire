@@ -63,6 +63,22 @@ zero-downtime is in "Not now" below, with what it would take.
 - **Pull requests:** the image still builds on every pull request that touches
   those paths, so breakage shows up before merge.
 
+**The hosted dashboard is still refreshed.** `web/**` and the other batched
+paths ship in the relay image, so they need a refresh path, or the dashboard at
+relay.repowire.io goes stale.
+
+A **daily scheduled run** (`schedule`, 04:00 UTC) handles it:
+- It reads the commit the live relay runs (the deployed image tag, which is the
+  commit sha).
+- It compares that commit with `main` over everything the image is built from:
+  `daemon-go/**`, `web/**`, `Dockerfile` and the chart.
+- It deploys only when that diff is non-empty and CI on `main` is green.
+- A day with no image change deploys nothing.
+
+Release tags deploy too. So a merged dashboard change is live within a day at
+most, in one batched deploy rather than one per merge, or sooner on a manual
+dispatch.
+
 ### 2. Make a deploy short
 
 **The relay hands daemons off on shutdown.** On SIGTERM, before the HTTP
