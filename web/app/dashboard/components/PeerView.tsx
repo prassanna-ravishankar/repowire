@@ -259,12 +259,14 @@ export function PeerView({
     }
     return ids;
   }, [events, peer.peer_id]);
-  // The peer's newest open ask: the composer answers it ("Replying to"), as the app does.
-  const replyTo = useMemo(
+  // The peer's open asks a typed answer can close, newest first: the composer
+  // answers the newest ("Replying to"), as the app does. A choice question
+  // (approvals included) needs an option, so it is answered by its chips.
+  const replyAsks = useMemo(
     () =>
       inboxItems
-        .filter((item) => item.from_peer_id === peer.peer_id && isOpenAsk(item))
-        .reduce<InboxItem | undefined>((newest, item) => (!newest || byTime({ timestamp: item.created_at }, { timestamp: newest.created_at }) > 0 ? item : newest), undefined),
+        .filter((item) => item.from_peer_id === peer.peer_id && isOpenAsk(item) && item.question?.kind !== "choice")
+        .sort((a, b) => byTime({ timestamp: b.created_at }, { timestamp: a.created_at })),
     [inboxItems, peer.peer_id],
   );
   const liveThread = useMemo(() => {
@@ -679,7 +681,7 @@ export function PeerView({
             repowireSessionId={activeRepowireSessionId}
             onSent={onSent}
           />
-          <ComposeBar peer={peer} apiBase={apiBase} events={events} onSent={onSent} replyTo={replyTo} onInboxReply={onInboxReply} />
+          <ComposeBar peer={peer} apiBase={apiBase} events={events} onSent={onSent} replyAsks={replyAsks} onInboxReply={onInboxReply} />
         </>
       ) : activeTab === "history" ? (
         <HistoryPane peer={peer} apiBase={apiBase} />
@@ -1448,15 +1450,15 @@ function ComposeBar({
   apiBase,
   events,
   onSent,
-  replyTo,
+  replyAsks = [],
   onInboxReply,
 }: {
   peer: Peer;
   apiBase: string;
   events: Event[];
   onSent?: () => void;
-  /** The peer's newest open ask: while shown, sending answers it. */
-  replyTo?: InboxItem;
+  /** The peer's open asks a typed answer can close, newest first. */
+  replyAsks?: InboxItem[];
   onInboxReply?: InboxReplyFn;
 }) {
   // Draft text / file live in a per-peer external store, not local state, so
@@ -1474,8 +1476,18 @@ function ComposeBar({
   const [error, setError] = useState<string | null>(null);
   const [pendingAsks, setPendingAsks] = useState<PendingAsk[]>([]);
   // "Replying to": dismissed per ask, so a newer ask shows the chip again.
-  const [dismissedReply, setDismissedReply] = useState<string | null>(null);
-  const replying = replyTo && onInboxReply && replyTo.id !== dismissedReply ? replyTo : null;
+  const [dismissedReplies, setDismissedReplies] = useState<string[]>([]);
+  // The reply target is fixed when a draft starts ("none" if no chip showed):
+  // an ask arriving mid-draft must not take an answer written for another,
+  // nor turn a new message into a reply. A pinned ask that closes meanwhile
+  // drops the chip, and the draft goes out as a new message.
+  const [replyPin, setReplyPin] = useState<string | null>(null);
+  if (!isDirty && replyPin !== null) setReplyPin(null);
+  const liveReply = onInboxReply ? replyAsks.find((item) => !dismissedReplies.includes(item.id)) ?? null : null;
+  const replying =
+    isDirty && replyPin !== null
+      ? replyPin === "none" ? null : replyAsks.find((item) => item.id === replyPin && !dismissedReplies.includes(item.id)) ?? null
+      : liveReply;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // History navigation cursor: null = not navigating; otherwise an index into
@@ -1601,7 +1613,7 @@ function ComposeBar({
         const sentTo = peer.peer_id;
         const result = await onInboxReply(replying.id, { text: text.trim() });
         if (result.error) {
-          setError(result.error);
+          if (composerPeer.current === sentTo) setError(result.error);
           return;
         }
         pushHistory(sentTo, text);
@@ -1885,7 +1897,7 @@ function ComposeBar({
           <span className="min-w-0 flex-1 truncate text-on-surface-variant">{replying.text.replace(/\s+/g, " ").trim()}</span>
           <button
             type="button"
-            onClick={() => setDismissedReply(replying.id)}
+            onClick={() => setDismissedReplies((ids) => [...ids, replying.id])}
             aria-label="Stop replying; send a new message instead"
             title="Send a new message instead"
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-outline hover:bg-surface-container-high hover:text-on-surface"
@@ -1942,6 +1954,7 @@ function ComposeBar({
               }
             }
             if (notifyStatus) setNotifyStatus(null); // transient: clear on next edit
+            if (!isDirty) setReplyPin(liveReply?.id ?? "none"); // a draft starts: fix its reply target
             setText(event.target.value);
           }}
           onKeyDown={onKeyDown}
