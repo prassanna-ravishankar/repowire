@@ -67,12 +67,14 @@ func parkedEvents(h *Hub) int {
 }
 
 // connectAndCollect connects as the peer and returns the delivery ids
-// replayed to it.
-func connectAndCollect(t *testing.T, h *Hub, id proto.PeerID) []string {
+// replayed to it: it reads until want notifies arrive (encoding an oversized
+// row first can take a while under -race on a slow runner), or, when want is
+// 0, until a quiet second passes.
+func connectAndCollect(t *testing.T, h *Hub, id proto.PeerID, want int) []string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(h.HandleWS))
 	defer srv.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	c, _, err := websocket.Dial(ctx, "ws"+srv.URL[len("http"):], nil)
 	if err != nil {
@@ -85,18 +87,22 @@ func connectAndCollect(t *testing.T, h *Hub, id proto.PeerID) []string {
 		t.Fatal(err)
 	}
 	var got []string
-	for {
-		readCtx, cancelRead := context.WithTimeout(ctx, 400*time.Millisecond)
+	for want == 0 || len(got) < want {
+		readCtx := ctx
+		if want == 0 {
+			var cancelQuiet context.CancelFunc
+			readCtx, cancelQuiet = context.WithTimeout(ctx, time.Second)
+			defer cancelQuiet()
+		}
 		var frame map[string]any
-		err := wsjson.Read(readCtx, c, &frame)
-		cancelRead()
-		if err != nil {
+		if err := wsjson.Read(readCtx, c, &frame); err != nil {
 			return got
 		}
 		if frame["type"] == string(proto.FrameNotify) {
 			got = append(got, frame["delivery_id"].(string))
 		}
 	}
+	return got
 }
 
 // TestReplayParksAFrameNoPeerCouldRead: the rows before and after it are
@@ -105,7 +111,7 @@ func connectAndCollect(t *testing.T, h *Hub, id proto.PeerID) []string {
 func TestReplayParksAFrameNoPeerCouldRead(t *testing.T) {
 	h, store, id, _ := parkRig(t)
 	ctx := context.Background()
-	if got := connectAndCollect(t, h, id); strings.Join(got, ",") != "d-1,d-3" {
+	if got := connectAndCollect(t, h, id, 2); strings.Join(got, ",") != "d-1,d-3" {
 		t.Fatalf("replayed %v, want d-1,d-3", got)
 	}
 	if kept, err := store.DeliveryQueued(ctx, "d-huge", time.Now()); err != nil || !kept {
@@ -114,7 +120,7 @@ func TestReplayParksAFrameNoPeerCouldRead(t *testing.T) {
 	if n := parkedEvents(h); n != 1 {
 		t.Fatalf("delivery_parked events = %d, want 1", n)
 	}
-	if got := connectAndCollect(t, h, id); len(got) != 0 {
+	if got := connectAndCollect(t, h, id, 0); len(got) != 0 {
 		t.Fatalf("second reconnect replayed %v", got)
 	}
 	if n := parkedEvents(h); n != 1 {
