@@ -107,6 +107,11 @@ final class AccessibilityAuditTests: XCTestCase {
             // System list rows (a job, Settings' notification button) report one
             // line of text as clipped on iOS 26.5 although the screenshot tour
             // shows it whole; a wrapped line taller than one line still counts.
+            // A list row's preview stops at two lines by design, as Mail's do;
+            // VoiceOver reads it whole and the row opens it in full.
+            if issue.auditType == .textClipped, ["peers", "inbox"].contains(screen), frame.height < 44 {
+                return "a row preview cut at two lines by design"
+            }
             if issue.auditType == .textClipped, ["jobs", "settings"].contains(screen), frame.height < 24 {
                 return "single-line system list text, whole in the screenshot tour"
             }
