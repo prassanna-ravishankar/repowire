@@ -339,8 +339,9 @@ func (o *fileOwnership) ValidateForPeer(p *proto.Peer) OwnershipValidation {
 }
 
 // validateDirect ports validate_spawn_ownership: the peer's pane_id must have a
-// durable record on this machine for this peer, matching backend/path/circle/role
-// AND backed by live tmux evidence.
+// durable record on this machine for this peer, matching backend/path/circle
+// (and role, for a record not bound to the peer's id) AND backed by live tmux
+// evidence.
 func (o *fileOwnership) validateDirect(p *proto.Peer) OwnershipValidation {
 	paneID := ""
 	if p.PaneID != nil {
@@ -367,7 +368,7 @@ func (o *fileOwnership) validateDirect(p *proto.Peer) OwnershipValidation {
 	}
 	if !o.recordMatchesIdentity(rec, p) {
 		return OwnershipValidation{Record: &rec, Error: "ownership_identity_mismatch",
-			Hint: "Ownership proof no longer matches the peer backend/path/circle/role."}
+			Hint: "Ownership proof no longer matches the peer backend/path/circle (or role, for a record not bound to this peer)."}
 	}
 	ev := o.probe(paneID)
 	if ev == nil || recordPredatesServer(rec, ev) {
@@ -492,12 +493,16 @@ func (o *fileOwnership) PruneDead() int {
 	return len(dead)
 }
 
-// recordMatchesIdentity ports _record_matches_peer_identity: backend, circle,
-// role, and normalized path must all match.
+// recordMatchesIdentity ports _record_matches_peer_identity: backend, circle
+// and normalized path must match. Role must match too, unless the record is
+// bound to this peer's id: role changes after spawn (claim-role makes an agent
+// the orchestrator), and the peer id already says whose pane it is, so a
+// record bound to the peer stays its proof across a role change.
 func (o *fileOwnership) recordMatchesIdentity(rec OwnershipRecord, p *proto.Peer) bool {
+	boundToPeer := rec.PeerID != nil && *rec.PeerID == string(p.PeerID)
 	return rec.Backend == string(p.Backend) &&
 		rec.Circle == p.Circle &&
-		rec.Role == string(p.Role) &&
+		(boundToPeer || rec.Role == string(p.Role)) &&
 		NormPath(rec.Path) == NormPath(p.Path)
 }
 
