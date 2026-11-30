@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -25,7 +27,9 @@ type historyTurn struct {
 	SessionID  string              `json:"session_id"`
 	TurnID     string              `json:"turn_id"`
 	ToolCalls  []map[string]string `json:"tool_calls"`
+	Provenance *Provenance         `json:"provenance,omitempty"` // user turns only
 	LineOffset int                 `json:"-"`
+	runtime    turnRuntime         // how the runtime recorded a user turn
 }
 type historyResult struct {
 	Turns                    []historyTurn
@@ -287,7 +291,8 @@ func parseClaudeHistory(path string) []historyTurn {
 				}
 			}
 			flush()
-			text := proto.StripRecall(contentText(content))
+			raw := contentText(content)
+			text := proto.StripRecall(raw)
 			if text == "" {
 				continue
 			}
@@ -296,7 +301,12 @@ func parseClaudeHistory(path string) []historyTurn {
 				session = sessionFallback
 			}
 			timestamp, _ := entry["timestamp"].(string)
-			turns = append(turns, historyTurn{Role: "user", Text: text, Timestamp: timestamp, SessionID: session, TurnID: fmt.Sprintf("history:%s:%d", session, offset), ToolCalls: []map[string]string{}, LineOffset: offset})
+			origin, _ := entry["origin"].(map[string]any)
+			originKind, _ := origin["kind"].(string)
+			isMeta, _ := entry["isMeta"].(bool)
+			compact, _ := entry["isCompactSummary"].(bool)
+			turns = append(turns, historyTurn{Role: "user", Text: text, Timestamp: timestamp, SessionID: session, TurnID: fmt.Sprintf("history:%s:%d", session, offset), ToolCalls: []map[string]string{}, LineOffset: offset,
+				runtime: turnRuntime{backend: "claude-code", raw: raw, originKind: originKind, isMeta: isMeta, compact: compact}})
 			continue
 		}
 		session, _ := entry["sessionId"].(string)
@@ -389,7 +399,8 @@ func parseCodexHistory(path string) []historyTurn {
 		if role != "user" && role != "assistant" {
 			continue
 		}
-		text := contentText(payload["content"])
+		raw := contentText(payload["content"])
+		text := raw
 		if role == "user" {
 			text = proto.StripRecall(text)
 		}
@@ -398,7 +409,12 @@ func parseCodexHistory(path string) []historyTurn {
 		}
 		timestamp, _ := entry["timestamp"].(string)
 		if role == "user" {
-			pending = &historyTurn{Role: "user", Text: text, Timestamp: timestamp, SessionID: session, TurnID: fmt.Sprintf("history:%s:%d", session, offset), ToolCalls: []map[string]string{}, LineOffset: offset}
+			// A steer can add several user items to one turn: keep each.
+			if pending != nil {
+				out = append(out, *pending)
+			}
+			pending = &historyTurn{Role: "user", Text: text, Timestamp: timestamp, SessionID: session, TurnID: fmt.Sprintf("history:%s:%d", session, offset), ToolCalls: []map[string]string{}, LineOffset: offset,
+				runtime: turnRuntime{backend: "codex", raw: raw}}
 			continue
 		}
 		id := turnID
@@ -426,6 +442,7 @@ func (h *Hub) handlePeerTranscript(w http.ResponseWriter, r *http.Request) {
 	history := loadHistory(peer, binding, sessionID)
 	limit := queryInt(r, "limit", 50, 1, 500)
 	turns, next := pageHistory(history.Turns, limit, r.URL.Query().Get("before"))
+	h.attachProvenance(r.Context(), turns)
 	writeJSON(w, http.StatusOK, map[string]any{"turns": turns, "next_before": next, "history_status": history.Status, "history_backend": history.Backend, "history_message": history.Message, "history_source": historySource(binding), "repowire_session_id": bindingField(binding, func(b *state.SessionBinding) any { return b.RepowireSessionID }), "binding_status": bindingField(binding, func(b *state.SessionBinding) any { return b.Status }), "runtime_session_id": firstHistorySession(binding, sessionID)})
 }
 func pageHistory(turns []historyTurn, limit int, before string) ([]historyTurn, any) {
@@ -452,23 +469,52 @@ func pageHistory(turns []historyTurn, limit int, before string) ([]historyTurn, 
 }
 
 type timelineItem struct {
-	ID        string              `json:"id"`
-	Kind      string              `json:"kind"`
-	Source    string              `json:"source"`
-	Timestamp string              `json:"timestamp"`
-	SessionID string              `json:"session_id"`
-	TurnID    string              `json:"turn_id"`
-	Role      string              `json:"role"`
-	Text      string              `json:"text"`
-	ToolCalls []map[string]string `json:"tool_calls"`
-	PeerID    any                 `json:"peer_id"`
-	Peer      any                 `json:"peer"`
-	EventIDs  []string            `json:"event_ids"`
+	ID         string              `json:"id"`
+	Kind       string              `json:"kind"`
+	Source     string              `json:"source"`
+	Timestamp  string              `json:"timestamp"`
+	SessionID  string              `json:"session_id"`
+	TurnID     string              `json:"turn_id"`
+	Role       string              `json:"role"`
+	Text       string              `json:"text"`
+	ToolCalls  []map[string]string `json:"tool_calls"`
+	PeerID     any                 `json:"peer_id"`
+	Peer       any                 `json:"peer"`
+	EventIDs   []string            `json:"event_ids"`
+	Provenance *Provenance         `json:"provenance,omitempty"` // user items only
+	turn       *historyTurn        // the history entry behind a history item
+}
+
+// withProvenance sets provenance on the user items among items: computed from
+// the history entry behind each history item, in one record query. Realtime
+// user items already carry theirs.
+func (h *Hub) withProvenance(ctx context.Context, items []timelineItem) {
+	var turns []historyTurn
+	var at []int
+	for i := range items {
+		if items[i].Role == "user" && items[i].turn != nil {
+			turns = append(turns, *items[i].turn)
+			at = append(at, i)
+		}
+	}
+	h.attachProvenance(ctx, turns)
+	for k, i := range at {
+		items[i].Provenance = turns[k].Provenance
+	}
 }
 
 func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string) []timelineItem {
 	items := []timelineItem{}
 	final := map[string]bool{}
+	// A user turn is read from history, which carries the runtime's fields
+	// and the full text. Its live event's ids do not match history's, so each
+	// live user event claims at most one history user turn: same session,
+	// same text (whitespace collapsed, as the live path does), within
+	// liveMatchWindow of it. A claimed event is dropped for its history copy;
+	// any other stays, as unknown. This is a heuristic, not runtime item
+	// identity: with a missing counterpart event or a delayed post it can pair
+	// the wrong occurrence. Stable user item ids would make it exact.
+	claim := newHistoryClaims(history.Turns)
 	for _, event := range h.reg.GetEvents() {
 		typ, _ := event["type"].(string)
 		if typ != "chat_turn" {
@@ -488,18 +534,31 @@ func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string
 		if turnID == "" {
 			continue
 		}
+		role, _ := event["role"].(string)
+		if role == "user" {
+			text, _ := event["text"].(string)
+			at, _ := event["timestamp"].(string)
+			if claim(sid, text, at) {
+				continue
+			}
+		}
 		key := sid + ":" + turnID
 		final[key] = true
-		items = append(items, timelineEvent(event, sid, turnID))
+		item := timelineEvent(event, sid, turnID)
+		if role == "user" {
+			item.Provenance = unknownProvenance(item.Text)
+		}
+		items = append(items, item)
 	}
-	for _, turn := range history.Turns {
+	for i := range history.Turns {
+		turn := &history.Turns[i]
 		if sessionID != "" && turn.SessionID != sessionID {
 			continue
 		}
 		if final[turn.SessionID+":"+turn.TurnID] {
 			continue
 		}
-		items = append(items, timelineItem{ID: "history:" + turn.SessionID + ":" + turn.TurnID, Kind: "turn", Source: "history", Timestamp: turn.Timestamp, SessionID: turn.SessionID, TurnID: turn.TurnID, Role: turn.Role, Text: turn.Text, ToolCalls: turn.ToolCalls, EventIDs: []string{}})
+		items = append(items, timelineItem{ID: "history:" + turn.SessionID + ":" + turn.TurnID, Kind: "turn", Source: "history", Timestamp: turn.Timestamp, SessionID: turn.SessionID, TurnID: turn.TurnID, Role: turn.Role, Text: turn.Text, ToolCalls: turn.ToolCalls, EventIDs: []string{}, turn: turn})
 	}
 	items = append(items, h.deltaGroups(peer, sessionID, final)...)
 	sort.Slice(items, func(i, j int) bool {
@@ -588,6 +647,7 @@ func (h *Hub) handlePeerTimeline(w http.ResponseWriter, r *http.Request) {
 	if len(items) > limit {
 		items = items[len(items)-limit:]
 	}
+	h.withProvenance(r.Context(), items)
 	writeJSON(w, http.StatusOK, map[string]any{"peer_id": peer.PeerID, "peer_name": peer.DisplayName, "session_id": nilIfEmpty(sid), "history_status": history.Status, "history_backend": history.Backend, "history_message": history.Message, "history_source": historySource(binding), "repowire_session_id": bindingField(binding, func(b *state.SessionBinding) any { return b.RepowireSessionID }), "binding_status": bindingField(binding, func(b *state.SessionBinding) any { return b.Status }), "runtime_session_id": firstHistorySession(binding, sid), "items": items})
 }
 func (h *Hub) handleSearchPeerTimeline(w http.ResponseWriter, r *http.Request) {
@@ -627,7 +687,16 @@ func (h *Hub) handleSearchPeerTimeline(w http.ResponseWriter, r *http.Request) {
 		if end < len(items[i].Text) {
 			snippet += "..."
 		}
-		results = append(results, map[string]any{"cursor": items[i].SessionID + ":" + items[i].TurnID, "target_id": "turn-" + items[i].SessionID + "-" + items[i].TurnID, "item": items[i], "match": map[string]any{"start": index, "end": index + len(query), "snippet": snippet}})
+		results = append(results, map[string]any{"cursor": items[i].SessionID + ":" + items[i].TurnID, "target_id": "turn-" + items[i].SessionID + "-" + items[i].TurnID, "item": i, "match": map[string]any{"start": index, "end": index + len(query), "snippet": snippet}})
+	}
+	// Provenance only for the items returned.
+	found := make([]timelineItem, len(results))
+	for k, result := range results {
+		found[k] = items[result["item"].(int)]
+	}
+	h.withProvenance(r.Context(), found)
+	for k := range results {
+		results[k]["item"] = found[k]
 	}
 	degraded := history.Status != "available"
 	message := ""
@@ -666,4 +735,57 @@ func firstHistorySession(binding *state.SessionBinding, fallback string) any {
 		return *binding.RuntimeSessionID
 	}
 	return nilIfEmpty(fallback)
+}
+
+// collapseSpace is text with each run of whitespace made one space, trimmed.
+func collapseSpace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
+// liveMatchWindow bounds how far apart a live user event and its history
+// entry can be. The only live user events the timeline carries are the codex
+// bridge's, posted as each user item completes.
+const liveMatchWindow = 5 * time.Minute
+
+// newHistoryClaims returns a function that pairs a live user event with one
+// unclaimed history user turn (same session, same collapsed text, nearest in
+// time within liveMatchWindow), reporting whether it found one.
+func newHistoryClaims(turns []historyTurn) func(session, text, at string) bool {
+	type candidate struct {
+		at      time.Time
+		claimed bool
+	}
+	byKey := map[string][]*candidate{}
+	for _, turn := range turns {
+		if turn.Role != "user" {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, turn.Timestamp)
+		if err != nil {
+			continue
+		}
+		key := turn.SessionID + "\x00" + collapseSpace(turn.Text)
+		byKey[key] = append(byKey[key], &candidate{at: at})
+	}
+	return func(session, text, at string) bool {
+		when, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			return false
+		}
+		var best *candidate
+		for _, c := range byKey[session+"\x00"+collapseSpace(text)] {
+			gap := when.Sub(c.at).Abs()
+			if c.claimed || gap > liveMatchWindow {
+				continue
+			}
+			if best == nil || gap < when.Sub(best.at).Abs() {
+				best = c
+			}
+		}
+		if best == nil {
+			return false
+		}
+		best.claimed = true
+		return true
+	}
 }

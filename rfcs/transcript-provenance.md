@@ -167,6 +167,10 @@ Each user item keeps `text` and gains one nested object:
   - So an absent `provenance` always means an older daemon, which is the only
     case where the app may fall back to its own parser.
 - **Live `chat_turn` events** are unchanged; a refresh reads `/transcript`.
+- **Not covered by the first implementation:** ACP prompts and the experimental
+  channel transport deliver without the envelope. Their turns are `terminal` or
+  `unknown` until they render through `proto.FormatInbound`, which is a
+  follow-up issue.
 
 ## Tests
 
