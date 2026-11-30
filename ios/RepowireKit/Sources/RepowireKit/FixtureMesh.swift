@@ -14,7 +14,12 @@ public actor FixtureMesh: MeshService {
 
     public init(now: Date = .now) {
         let stamp = { (minutesAgo: Double) in FixtureMesh.iso(now.addingTimeInterval(-minutesAgo * 60)) }
+        var orchestrator = FixtureMesh.peer(
+            "p-orch", "orchestrator", .busy, "repowire", "Coordinating the iOS redesign and the relay fix rollout", backend: "claude-code",
+            model: "opus", turn: "working")
+        orchestrator.role = "orchestrator"
         peerList = [
+            orchestrator,
             FixtureMesh.peer(
                 "p-backend", "backend", .busy, "repowire", "Migrating the session store to SQLite", backend: "claude-code", model: "opus",
                 turn: "working"),
@@ -55,12 +60,37 @@ public actor FixtureMesh: MeshService {
                 createdAt: stamp(42)),
             InboxItem(
                 id: "inb-2", kind: "ask", from: "docs", text: "Which relay host should the push guide use in examples?",
-                createdAt: stamp(9), correlationId: "ask-docs-1"),
+                createdAt: stamp(9), correlationId: "ask-docs-1", answerable: true, fromPeerId: "p-docs"),
             InboxItem(
                 id: "inb-3", kind: "ask", from: "backend", text: "Run `go test -race ./...` and delete the stale state.db fixtures?",
-                createdAt: stamp(2), correlationId: "ask-backend-1"),
+                createdAt: stamp(2), correlationId: "ask-backend-1", answerable: true, fromPeerId: "p-backend"),
+            InboxItem(
+                id: "inb-4", kind: "answer", from: "orchestrator",
+                text: "Slice 2 is the conversation view; the iOS agent is building it now. Build 4 follows when it lands.",
+                createdAt: stamp(1), correlationId: "ask-dash-1", fromPeerId: "p-orch"),
         ]
         transcripts = [
+            "orchestrator": [
+                FixtureMesh.turn(
+                    "orchestrator", 1, "user", "@telegram → @orchestrator: Can you get the iPhone app onto TestFlight today?", stamp(70)),
+                FixtureMesh.turn(
+                    "orchestrator", 2, "assistant",
+                    "On it. Signing goes to the iOS agent; I'll keep you posted here and on Telegram.", stamp(69),
+                    tools: [.init(name: "ask", input: "ios")]),
+                FixtureMesh.turn(
+                    "orchestrator", 3, "user",
+                    "Another Claude session sent a message:\n@human → @orchestrator: [repowire recall]\n- memory/feedback_versioning.md: patch for fixes, minor for features\n- memory/feedback_wait_for_ci_before_merge.md: never merge before CI is green\n[/repowire recall]",
+                    stamp(40)),
+                FixtureMesh.turn(
+                    "orchestrator", 4, "user",
+                    "Another Claude session sent a message:\n<peer-message from=\"@ios\" to=\"@orchestrator\" type=\"notify\" message-id=\"msg-7\">\nBuild 3 is processed and live for internal testing.\n</peer-message>",
+                    stamp(25)),
+                FixtureMesh.turn(
+                    "orchestrator", 5, "assistant",
+                    "Build 3 is live for internal testing. Told Prass; the relay fix ships with the next daemon switch.",
+                    stamp(24), tools: [.init(name: "notify_peer", input: "telegram")]),
+                FixtureMesh.turn("orchestrator", 6, "user", "@dashboard → @orchestrator: What's left before the redesign ships?", stamp(3)),
+            ],
             "backend": [
                 FixtureMesh.turn(
                     "backend", 1, "user", "Move session bindings off the JSON file and into the SQLite store. Keep the legacy import.",
@@ -112,8 +142,9 @@ public actor FixtureMesh: MeshService {
         }
     }
 
-    public func transcript(peer: String, limit: Int) async throws -> TranscriptPage {
-        TranscriptPage(turns: Array((transcripts[peer] ?? []).suffix(limit)), nextBefore: nil, repowireSessionId: nil)
+    public func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage {
+        let name = peerList.first { $0.peerId == peerId }?.name ?? peerId
+        return TranscriptPage(turns: Array((transcripts[name] ?? []).suffix(limit)), nextBefore: nil, repowireSessionId: nil)
     }
 
     public func send(_ text: String, to peerId: String, mode: SendMode) async throws -> String? {
@@ -122,13 +153,30 @@ public actor FixtureMesh: MeshService {
         }
         let cid = mode == .ask ? "ask-\(nextID())" : nil
         var turns = transcripts[peer.name] ?? []
-        turns.append(FixtureMesh.turn(peer.name, turns.count + 1, "user", text, FixtureMesh.iso(.now)))
+        // The daemon's envelope for a human sender (formatInboundMessage).
+        turns.append(
+            FixtureMesh.turn(peer.name, turns.count + 1, "user", "@\(RelayAPI.senderName) → @\(peer.name): \(text)", FixtureMesh.iso(.now)))
         transcripts[peer.name] = turns
         append(
             MeshEvent(
                 id: nextID(), type: mode == .ask ? "query" : "notification", timestamp: FixtureMesh.iso(.now), from: RelayAPI.senderName,
                 to: peer.name, text: text, correlationId: cid))
+        if let cid, peer.status != .offline {
+            Task { await self.answerLater(cid, from: peer) }
+        }
         return cid
+    }
+
+    /// An online peer acks a fixture ask with a reply a moment later, the way a
+    /// real agent's `ack(cid, message)` lands in the human's inbox.
+    private func answerLater(_ cid: String, from peer: Peer) async {
+        try? await Task.sleep(for: .milliseconds(1200))
+        inboxItems.append(
+            InboxItem(
+                id: nextID(), kind: "answer", from: peer.name, text: "Got it. Looking now; I'll report back here.",
+                createdAt: FixtureMesh.iso(.now), correlationId: cid, fromPeerId: peer.peerId))
+        append(MeshEvent(id: nextID(), type: "ack", timestamp: FixtureMesh.iso(.now), from: peer.name, correlationId: cid))
+        append(MeshEvent(id: nextID(), type: "inbox_item", timestamp: FixtureMesh.iso(.now)))
     }
 
     public func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws {

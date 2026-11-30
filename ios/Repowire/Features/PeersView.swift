@@ -1,9 +1,11 @@
 import RepowireKit
 import SwiftUI
 
-/// Addressable peers grouped by circle; busy first, then online, then offline.
+/// Agents grouped by circle (the project context), busy first, then online,
+/// then offline. The orchestrator is pinned above them.
 struct PeersView: View {
     @Environment(AppModel.self) private var model
+    @Binding var path: NavigationPath
     @State private var query = ""
     /// Collapsed circle names, remembered across launches.
     @AppStorage("peers.collapsedCircles") private var collapsedStorage = ""
@@ -19,7 +21,7 @@ struct PeersView: View {
     }
 
     private var circles: [(name: String, peers: [Peer])] {
-        let matches = model.listedPeers.filter { peer in
+        let matches = model.listedPeers.filter { !$0.isOrchestrator }.filter { peer in
             query.isEmpty
                 || [peer.label, peer.description ?? "", peer.circle ?? ""].contains { $0.localizedCaseInsensitiveContains(query) }
         }
@@ -29,15 +31,26 @@ struct PeersView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
+                if query.isEmpty, !model.orchestratorCandidates.isEmpty {
+                    Section {
+                        ForEach(model.orchestratorCandidates) { peer in
+                            NavigationLink(value: ConversationLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
+                                .listRowBackground(Theme.Palette.surface)
+                                .accessibilityIdentifier("peer.\(peer.name)")
+                        }
+                    } header: {
+                        SectionTitle(text: "Orchestrator", count: nil)
+                    }
+                }
                 ForEach(circles, id: \.name) { circle in
                     // Searching shows every match, so collapse only applies to browsing.
                     let isCollapsed = query.isEmpty && collapsed.contains(circle.name)
                     Section {
                         if !isCollapsed {
                             ForEach(circle.peers) { peer in
-                                NavigationLink(value: peer) { PeerRow(peer: peer) }
+                                NavigationLink(value: ConversationLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
                                     .listRowBackground(Theme.Palette.surface)
                                     .accessibilityIdentifier("peer.\(peer.name)")
                             }
@@ -52,7 +65,7 @@ struct PeersView: View {
             .overlay {
                 if model.listedPeers.isEmpty {
                     ContentUnavailableView {
-                        Label("No peers online", systemImage: "point.3.connected.trianglepath.dotted")
+                        Label("No agents online", systemImage: "point.3.connected.trianglepath.dotted")
                     } description: {
                         Text("Start an agent session on a machine running `repowire up` and it appears here.")
                     }
@@ -60,10 +73,10 @@ struct PeersView: View {
                     ContentUnavailableView.search(text: query)
                 }
             }
-            .searchable(text: $query, prompt: "Peers, circles, tasks")
+            .searchable(text: $query, prompt: "Agents, circles, tasks")
             .refreshable { await model.refresh() }
-            .navigationTitle("Peers")
-            .navigationDestination(for: Peer.self) { PeerDetailView(peer: $0) }
+            .navigationTitle("Agents")
+            .navigationDestination(for: ConversationLink.self) { ConversationView(peerId: $0.peerId) }
         }
     }
 }
@@ -112,25 +125,25 @@ struct PeerRow: View {
                 .padding(.top, Theme.Space.xxs)
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 HeaderRow {
-                    Text("@\(peer.label)")
-                        .font(Theme.Typeface.mono(.body, weight: .semibold))
+                    Text(peer.label)
+                        .font(.body.weight(.semibold))
                         .foregroundStyle(peer.status == .offline ? Theme.Palette.muted : Theme.Palette.foreground)
                 } trailing: {
                     if let backend = peer.backend {
                         Badge(text: backend)
                     }
                 }
-                Text(peer.description ?? (peer.isWorking ? "Working" : peer.status.label))
+                Text(peer.description ?? peer.activityLabel)
                     .font(.subheadline)
                     .foregroundStyle(Theme.Palette.muted)
                     .lineLimit(2)
                 if peer.turnState == "awaiting_input" {
-                    Badge(text: "Waiting on you", tint: Theme.Palette.accent)
+                    Badge(text: "Waiting for input", tint: Theme.Palette.accent)
                 }
             }
         }
         .padding(.vertical, Theme.Space.xs)
         .accessibilityElement(children: .combine)
-        .accessibilityValue(peer.isWorking ? "Working" : peer.status.label)
+        .accessibilityValue(peer.activityLabel)
     }
 }

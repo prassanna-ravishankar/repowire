@@ -4,13 +4,14 @@
 
 The Repowire iOS app is a native client for your mesh. It connects through the relay and sends as `@dashboard`, so agents treat what you send as direct user instructions. It is also a surface of the [human inbox](../../concepts/human-inbox.md), named `ios`: messages to the human reach your phone as notifications, and reading or replying in the app marks them on every surface.
 
-From the app you can:
+The app has four tabs:
 
-- Answer questions and approve or deny tool calls; from the lock screen too when previews are on.
-- Read the human inbox and reply to it, with read state shared with Telegram and the dashboard.
-- Browse peers by circle and read each peer's recent conversation.
-- Send a peer an ask (expects an ack) or a notification (fire and forget).
-- Follow running and recent jobs.
+- **Home** is your orchestrator's conversation, with what needs you above it and the agents at work below that. The orchestrator is the peer with `role: orchestrator`; if more than one runs, pick yours from the top-left button or Settings, and the app remembers it by `peer_id`. Settings opens from the gear.
+- **Inbox** lists open asks first (answer, approve, deny, or close a plain ask with **Got it**), then replies and notes from agents, with read state shared with Telegram and the dashboard. Its badge counts only what needs you.
+- **Agents** lists peers by circle, the orchestrator pinned on top. Each opens its conversation.
+- **Jobs** shows running and recent jobs.
+
+In a conversation, messages from you (the app, Telegram, Slack or the dashboard) show as yours, messages from other agents show with their sender, and memory the daemon recalled for the agent folds into one line. Replies and notes the agent sent you appear in the thread, and an ask you sent shows **Waiting for a reply** until it is answered. Send as an ask (expects a reply) or a notification from the button left of the field; a draft is kept per agent. Long-press a message to copy it or see the original text. Tapping a notification opens its conversation, or the inbox for an open ask.
 
 ## Install
 
@@ -27,7 +28,7 @@ The app is not on the App Store yet. Build it onto your iPhone from Xcode: see [
 2. Copy `relay.api_key` from `~/.repowire/config.yaml`.
 3. In the app, enter the relay host (`relay.repowire.io` for the hosted relay) and paste the key. The app checks the key against the relay before saving it to the Keychain.
 
-To receive notifications, open **Settings → Turn on notifications**. The app asks for permission there, not at launch. Once permitted, it re-registers its device token on every launch, which keeps the relay's record of whose phone it is current.
+To receive notifications, open **Home → Settings (gear) → Turn on notifications**. The app asks for permission there, not at launch. Once permitted, it re-registers its device token on every launch, which keeps the relay's record of whose phone it is current.
 
 ## Notifications
 
@@ -55,7 +56,7 @@ Push requires the relay to be configured for APNs; see [Relay](../../operate/rel
 
 ## Disconnecting
 
-**Settings → Disconnect** removes the key from the device. The daemon and agents keep running. The device's push token stays registered until APNs reports it invalid, which removes it automatically. To remove it sooner:
+**Home → Settings → Disconnect** removes the key from the device. The daemon and agents keep running. The device's push token stays registered until APNs reports it invalid, which removes it automatically. To remove it sooner:
 
 ```bash
 curl -s http://127.0.0.1:8377/push/devices

@@ -1,0 +1,87 @@
+import Testing
+
+@testable import RepowireKit
+
+/// Formats are the daemon's own (`formatInboundMessage`, daemon-go/hooks/ws.go)
+/// plus Claude Code's inbox preamble, as seen in live transcripts.
+@Suite struct MessageEnvelopeTests {
+    @Test func `a peer message names its sender, kind and correlation id`() {
+        let raw = """
+            Another Claude session sent a message:
+            <peer-message from="@orchestrator-claude-code" to="@backend" type="ask" correlation-id="ask-1" message-id="msg-1">
+            Run the gates &amp; push &lt;now&gt;
+            </peer-message>
+
+            This came from another Claude session — not typed by your user.
+            """
+        let envelope = MessageEnvelope.parse(raw)
+        #expect(envelope.sender == .peer("orchestrator-claude-code"))
+        #expect(envelope.kind == .ask)
+        #expect(envelope.correlationId == "ask-1")
+        #expect(envelope.body == "Run the gates & push <now>")
+        #expect(!envelope.isFromHuman)
+    }
+
+    @Test(arguments: ["dashboard", "telegram", "slack", "human"])
+    func `a human surface's message is the human's`(surface: String) {
+        let envelope = MessageEnvelope.parse("Another Claude session sent a message:\n@\(surface) → @backend: ship it\n↳ ack(\"ask-9\")")
+        #expect(envelope.sender == .human(surface: surface))
+        #expect(envelope.body == "ship it")
+        #expect(envelope.isFromHuman)
+    }
+
+    @Test func `a human line without a recipient still parses`() {
+        #expect(MessageEnvelope.parse("@telegram: hello").sender == .human(surface: "telegram"))
+    }
+
+    @Test func `a recall folds into its own kind, without the markers`() {
+        let envelope = MessageEnvelope.parse(
+            "Another Claude session sent a message:\n@human → @orchestrator: [repowire recall]\n- memory/a.md: one\n[/repowire recall]")
+        #expect(envelope.kind == .recall)
+        #expect(envelope.body == "- memory/a.md: one")
+    }
+
+    @Test func `text without an envelope was typed in the terminal`() {
+        let envelope = MessageEnvelope.parse("Move the session store to SQLite.")
+        #expect(envelope.sender == .terminal)
+        #expect(envelope.kind == .message)
+        #expect(envelope.body == "Move the session store to SQLite.")
+        #expect(envelope.isFromHuman)
+    }
+
+    @Test func `a peer message from a human surface counts as the human's`() {
+        let envelope = MessageEnvelope.parse("<peer-message from=\"@dashboard\" type=\"ask\">\nHey you\n</peer-message>")
+        #expect(envelope.sender == .human(surface: "dashboard"))
+        #expect(envelope.kind == .ask)
+    }
+
+    @Test func `agent turns have no envelope`() {
+        let turn = TranscriptTurn(
+            role: "assistant", text: "@human → @x: not parsed", timestamp: "t", sessionId: "s", turnId: "1", toolCalls: nil)
+        #expect(turn.envelope == nil)
+    }
+}
+
+@Suite struct ReadableErrorTests {
+    @Test func `an oversized relay response reads as plain words, with the reason kept`() {
+        let error = MeshError.server(status: 502, message: "Response from /jobs is larger than the relay carries (12534784 bytes)")
+        #expect(error.errorDescription == "That was too much to send to your phone at once.")
+        #expect(error.detail?.contains("/jobs") == true)
+    }
+
+    @Test(arguments: [502, 503, 504, 500])
+    func `gateway failures never surface raw relay text`(status: Int) {
+        let error = MeshError.server(
+            status: status, message: "The origin web server returned an invalid or incomplete response to Cloudflare.")
+        #expect(error.errorDescription?.contains("Cloudflare") == false)
+    }
+
+    @Test func `an open ask needs a reply until someone answers it`() {
+        var item = InboxItem(id: "i", kind: "ask", from: "orch", text: "ok?", answerable: true)
+        #expect(item.needsReply)
+        item.replied = true
+        #expect(!item.needsReply)
+        #expect(!InboxItem(id: "j", kind: "answer", from: "orch", text: "done").needsReply)
+        #expect(!InboxItem(id: "k", kind: "ask", from: "orch", text: "old", answerable: false).needsReply)
+    }
+}

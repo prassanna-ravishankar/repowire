@@ -99,6 +99,10 @@ Tokens live in `ios/Repowire/Design/Theme.swift` and mirror [Design system](desi
 
 `AccessibilityAuditTests` run Apple's accessibility audit on every screen in light and dark: contrast, hit regions, element descriptions, and clipped text. Exemptions are explicit in the test and each states its reason: text under translucent bars, disabled controls, the system search field, hostnames read as written, and Dynamic Type sizing, which the large-text screenshot variant checks instead.
 
+### Rendering screens without a simulator
+
+Debug builds take `-fixtures -tourScreen <screen> -tourOut <name>` (`home`, `inbox`, `peers`, `peer` with `-tourPeer <name>`, `jobs`, `settings`, `onboarding`; add `-onboarding` for the last, `-tourAnchor top` to open a conversation at its start). The app opens that screen, draws its own window, writes it to stdout as `TOUR <name> <base64 png>` and quits (`Repowire/App/DesignTour.swift`). On an Apple silicon Mac the app runs as "Designed for iPad", so a design review needs no simulator: build for `platform=macOS,variant=Designed for iPad` with a development profile that includes the Mac, wrap the product as `Repowire.app/Wrapper/Repowire.app` with a `WrappedBundle` link, register it with `lsregister`, then `open -g -n -W --stdout <file> Repowire.app --args …` and decode the line. Stdout rather than a file, because the app's sandbox container is not readable from outside without a privacy prompt.
+
 ### Taste
 
 Taste is reviewed against the contact sheet, not asserted in code. Score each screen 0 to 2 on every criterion. A screen passes at 14 of 16 with no zeros. Record scores and fixes in the PR.

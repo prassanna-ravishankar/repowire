@@ -24,16 +24,42 @@ final class FlowTests: XCTestCase {
         key.tap()
         key.typeText(XCUIKeyboardKey.delete.rawValue.repeated(12) + "rw_test_demo")
         connect.tap()
-        app.navigationBars["Inbox"].waitToAppear()
+        app.element("home.needsYou").waitToAppear()
+    }
+
+    func testHomeIsTheOrchestratorsConversation() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+
+        // Found by role: the orchestrator's thread, with what needs you above it.
+        app.element("peer.header").waitToAppear()
+        XCTAssertTrue(app.staticTexts["You, from Telegram"].exists, "A Telegram message reads as the human's own")
+        app.buttons["home.needsYou"].tap()
+        app.element("question.ask-backend-1").waitToAppear()
+    }
+
+    func testAnAskWaitsForItsReply() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+
+        let field = app.textFields["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("Status of the relay fix?")
+        app.buttons["composer.send"].tap()
+        app.staticTexts["Status of the relay fix?"].waitToAppear()
+        // The fixture orchestrator acks with a reply a moment later.
+        app.staticTexts["Got it. Looking now; I'll report back here."].waitToAppear()
+        XCTAssertFalse(app.element("conversation.waiting").exists, "The reply closes the wait")
     }
 
     func testApprovingAToolCallClearsIt() {
         let app = XCUIApplication.fixtures()
         app.launch()
+        app.tab("Inbox")
 
         let card = app.element("question.ask-backend-1").waitToAppear()
-        // Two open questions plus the unread infra notice.
-        XCTAssertEqual(app.tabBars.buttons["Inbox"].value as? String, "3 items")
+        // The badge counts only what needs you: the two open questions.
+        XCTAssertEqual(app.tabBars.buttons["Inbox"].value as? String, "2 items")
         card.buttons["question.allow"].tap()
         card.waitToDisappear()
         XCTAssertTrue(app.element("question.ask-docs-1").exists, "Only the answered question closes")
@@ -43,18 +69,20 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
 
+        app.tab("Inbox")
         app.element("question.ask-backend-1").waitToAppear()
         let row = app.element("inbox.item.inb-1")
-        XCTAssertTrue(row.exists, "The infra notice lists under Messages")
-        XCTAssertEqual(app.tabBars.buttons["Inbox"].value as? String, "3 items")
+        XCTAssertTrue(row.label.contains("Unread"), "The infra notice lists under Messages, unread")
         row.tap()
+        app.textFields["composer.text"].waitToAppear()
         app.navigationBars.element.buttons.firstMatch.tap()
-        XCTAssertEqual(app.tabBars.buttons["Inbox"].value as? String, "2 items", "Reading the message clears it from the badge")
+        XCTAssertFalse(app.element("inbox.item.inb-1").waitToAppear().label.contains("Unread"), "Opening it marks it read")
     }
 
     func testDenyingAToolCallClearsIt() {
         let app = XCUIApplication.fixtures()
         app.launch()
+        app.tab("Inbox")
 
         let card = app.element("question.ask-backend-1").waitToAppear()
         card.buttons["question.deny"].tap()
@@ -64,6 +92,7 @@ final class FlowTests: XCTestCase {
     func testChoosingAnOptionAnswersTheQuestion() {
         let app = XCUIApplication.fixtures()
         app.launch()
+        app.tab("Inbox")
 
         let card = app.element("question.ask-docs-1").waitToAppear()
         card.buttons["question.option.hosted"].tap()
@@ -73,7 +102,7 @@ final class FlowTests: XCTestCase {
     func testMessagingAPeerShowsInItsConversation() {
         let app = XCUIApplication.fixtures()
         app.launch()
-        app.tab("Peers")
+        app.tab("Agents")
         app.buttons["peer.web"].waitToAppear().tap()
 
         let field = app.textFields["composer.text"].waitToAppear()
@@ -82,13 +111,13 @@ final class FlowTests: XCTestCase {
         field.typeText("Ship the empty states")
         app.buttons["composer.send"].tap()
         app.staticTexts["Ship the empty states"].waitToAppear()
-        XCTAssertEqual(field.value as? String, "Message @web", "Composer clears after a successful send")
+        XCTAssertEqual(field.value as? String, "Ask web", "Composer clears after a successful send")
     }
 
     func testOfflinePeerCannotBeMessaged() {
         let app = XCUIApplication.fixtures()
         app.launch()
-        app.tab("Peers")
+        app.tab("Agents")
         app.swipeUp()
         app.buttons["peer.reviewer"].waitToAppear().tap()
         XCTAssertFalse(app.buttons["composer.send"].waitToAppear().isEnabled)
@@ -97,7 +126,7 @@ final class FlowTests: XCTestCase {
     func testCollapsingACircleHidesItsPeers() {
         let app = XCUIApplication.fixtures()
         app.launch()
-        app.tab("Peers")
+        app.tab("Agents")
         let backend = app.buttons["peer.backend"].waitToAppear()
         let circle = app.buttons["circle.repowire"]
         XCTAssertEqual(circle.value as? String, "Expanded")
@@ -122,7 +151,7 @@ final class FlowTests: XCTestCase {
     func testDisconnectReturnsToOnboarding() {
         let app = XCUIApplication.fixtures()
         app.launch()
-        app.tab("Settings")
+        app.buttons["home.settings"].waitToAppear().tap()
         app.buttons["settings.disconnect"].waitToAppear().tap()
         app.sheets.buttons["Disconnect"].firstMatch.waitToAppear().tap()
         app.buttons["onboarding.connect"].waitToAppear()

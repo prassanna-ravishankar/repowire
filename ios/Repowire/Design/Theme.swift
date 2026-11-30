@@ -49,6 +49,8 @@ nonisolated enum Theme {
     enum Radius {
         static let control: CGFloat = 10
         static let card: CGFloat = 14
+        /// Conversation bubbles: rounder than cards, so messages read as speech.
+        static let bubble: CGFloat = 20
     }
 
     enum Stroke {

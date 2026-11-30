@@ -10,7 +10,8 @@ public protocol MeshService: Sendable {
     func events(since: String?) async throws -> [MeshEvent]
     /// Live events. Ends when the connection drops; callers reconnect.
     func eventStream() -> AsyncThrowingStream<MeshEvent, Error>
-    func transcript(peer: String, limit: Int) async throws -> TranscriptPage
+    /// A page of a peer's conversation, newest last; `before` is a page's `nextBefore`.
+    func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage
     func send(_ text: String, to peerId: String, mode: SendMode) async throws -> String?
     func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws
     /// The human's inbox, newest first.
@@ -32,12 +33,31 @@ public enum MeshError: LocalizedError, Equatable {
     case server(status: Int, message: String)
     case invalidURL
 
+    /// One plain sentence a person can act on. The relay's own text, when there
+    /// is any, stays in `detail`.
     public var errorDescription: String? {
         switch self {
-        case .unauthorized: "The relay key was not accepted."
-        case .noDaemon: "No daemon is connected to the relay for this key."
-        case .server(let status, let message): message.isEmpty ? "Request failed (\(status))." : message
-        case .invalidURL: "The relay URL is not valid."
+        case .unauthorized: "The relay didn't accept this key. Check it in Settings."
+        case .noDaemon: "Your computer isn't connected to the relay. Is the Repowire daemon running?"
+        case .invalidURL: "That relay address isn't valid."
+        case .server(let status, let message):
+            switch status {
+            case 502 where message.contains("larger than the relay carries"): "That was too much to send to your phone at once."
+            case 502, 503: "Your computer didn't answer through the relay. Try again in a moment."
+            case 504: "Your computer took too long to answer."
+            case 404: "That isn't there any more."
+            case 409: "More than one agent has that name."
+            case 500..<600: "Something went wrong on your computer's side."
+            default: message.isEmpty ? "The request failed." : message
+            }
+        }
+    }
+
+    /// The raw reason behind the sentence, for a "Details" disclosure.
+    public var detail: String? {
+        switch self {
+        case .server(let status, let message): message.isEmpty ? "HTTP \(status)" : "HTTP \(status): \(message)"
+        default: nil
         }
     }
 }

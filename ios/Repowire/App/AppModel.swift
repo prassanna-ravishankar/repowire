@@ -19,6 +19,39 @@ final class AppModel {
         case failed(String)
     }
 
+    /// Where the app should go next, set by notification taps and in-app links.
+    enum Route: Equatable {
+        case inbox
+        case conversation(peerId: String)
+    }
+
+    /// Something the human is answering: an inbox ask and, when the daemon or the
+    /// event log carries it, the structured question behind it.
+    struct NeedsYou: Identifiable, Hashable {
+        var correlationId: String
+        var itemId: String?
+        var from: String
+        var fromPeerId: String?
+        var text: String
+        var question: AskQuestion?
+        var askedAt: Date?
+
+        var id: String { correlationId }
+        var isApproval: Bool { question?.isApproval == true }
+        var options: [QuestionOption] { question?.options ?? [] }
+    }
+
+    /// An ask sent from this phone, kept until its reply arrives so the thread
+    /// can say it is waiting. Persisted, so a relaunch does not forget.
+    struct SentAsk: Codable, Hashable, Identifiable {
+        var correlationId: String
+        var peerId: String
+        var text: String
+        var sentAt: Date
+
+        var id: String { correlationId }
+    }
+
     private(set) var phase: Phase = .onboarding
     private(set) var connection: Connection = .connecting
     private(set) var peers: [Peer] = []
@@ -26,7 +59,16 @@ final class AppModel {
     private(set) var jobs: [Job] = []
     private(set) var inboxItems: [InboxItem] = []
     private(set) var answering: Set<String> = []
+    private(set) var sentAsks: [SentAsk] = []
+    /// When the screens last matched the daemon. Failures keep the old data and this date.
+    private(set) var lastUpdated: Date?
+    /// Bumps when a peer's conversation may have changed; threads reload on it.
+    private(set) var activity: [String: Int] = [:]
+    var route: Route?
     var lastError: String?
+    var chosenOrchestratorId: String? {
+        didSet { UserDefaults.standard.set(chosenOrchestratorId, forKey: Keys.orchestrator) }
+    }
 
     private var service: (any MeshService)?
     private var streamTask: Task<Void, Never>?
@@ -36,11 +78,22 @@ final class AppModel {
     private let log = Logger(subsystem: "io.repowire.app", category: "mesh")
     private static let eventWindow = 500
 
+    private enum Keys {
+        static let orchestrator = "orchestrator.peerId"
+        static let sentAsks = "sentAsks"
+    }
+
     /// `fixtures` serves `FixtureMesh` instead of a relay (previews, UI tests,
     /// design screenshots); `onboarding` starts at the connect screen.
     init(store: CredentialStore = CredentialStore(), fixtures: Bool = false, onboarding: Bool = false) {
         self.store = store
         self.fixtures = fixtures
+        chosenOrchestratorId = UserDefaults.standard.string(forKey: Keys.orchestrator)
+        if let data = UserDefaults.standard.data(forKey: Keys.sentAsks),
+            let saved = try? JSONDecoder().decode([SentAsk].self, from: data)
+        {
+            sentAsks = saved
+        }
         if onboarding { return }
         #if DEBUG
             // `-relayURL <url> -relayKey <key>`: live end-to-end runs without the Keychain.
@@ -59,24 +112,71 @@ final class AppModel {
 
     // MARK: Derived state
 
-    var pendingQuestions: [PendingQuestion] {
-        PendingQuestion.derive(from: events).reversed()
+    /// Every peer with `role: orchestrator`; usually one.
+    var orchestratorCandidates: [Peer] { peers.filter(\.isOrchestrator).sorted(by: Self.rosterOrder) }
+
+    /// The human's main contact: the one they picked, else the only or the most
+    /// available orchestrator. Found by role and kept by peer_id, never by name.
+    var orchestrator: Peer? {
+        let candidates = orchestratorCandidates
+        if let id = chosenOrchestratorId, let chosen = candidates.first(where: { $0.peerId == id }) { return chosen }
+        return candidates.first
     }
 
-    /// Inbox items that are not open questions (those render as question cards).
-    var inbox: [InboxItem] {
-        let open = Set(pendingQuestions.map(\.correlationId))
-        return inboxItems.filter { item in item.correlationId.map { !open.contains($0) } ?? true }
+    /// More than one orchestrator and no pick that still exists: ask, don't guess.
+    var orchestratorNeedsChoice: Bool {
+        orchestratorCandidates.count > 1 && !orchestratorCandidates.contains { $0.peerId == chosenOrchestratorId }
     }
 
-    var unreadCount: Int { inbox.filter { !$0.read }.count }
-
-    var listedPeers: [Peer] {
-        peers.filter(\.isListed).sorted { ($0.status.rank, $0.label) < ($1.status.rank, $1.label) }
+    /// Open asks, newest first, from the daemon's inbox (durable), plus any open
+    /// question in the event log the inbox does not hold (older daemons).
+    var needsYou: [NeedsYou] {
+        let questions = Dictionary(
+            PendingQuestion.derive(from: events).map { ($0.correlationId, $0) }, uniquingKeysWith: { _, last in last })
+        let known = Set(inboxItems.compactMap(\.correlationId))
+        let fromInbox = inboxItems.filter(\.needsReply).compactMap { item -> NeedsYou? in
+            guard let cid = item.correlationId else { return nil }
+            return NeedsYou(
+                correlationId: cid, itemId: item.id, from: item.from, fromPeerId: item.fromPeerId, text: item.text,
+                question: item.question ?? questions[cid]?.question, askedAt: item.date)
+        }
+        let fromEvents = questions.values.filter { !known.contains($0.correlationId) }.map {
+            NeedsYou(correlationId: $0.correlationId, from: $0.from, text: $0.text, question: $0.question, askedAt: $0.askedAt)
+        }
+        return (fromInbox + fromEvents).sorted { ($0.askedAt ?? .distantPast) > ($1.askedAt ?? .distantPast) }
     }
 
-    func peer(named name: String) -> Peer? {
-        peers.first { $0.name == name || $0.label == name }
+    /// Everything in the inbox that is not an open ask: replies, notes, closed asks.
+    var messages: [InboxItem] { inboxItems.filter { !$0.needsReply } }
+
+    var unreadCount: Int { messages.filter { !$0.read }.count }
+
+    var listedPeers: [Peer] { peers.filter(\.isListed).sorted(by: Self.rosterOrder) }
+
+    var workingPeers: [Peer] { listedPeers.filter { $0.isWorking && !$0.isOrchestrator } }
+
+    func peer(id: String) -> Peer? { peers.first { $0.peerId == id } }
+
+    /// Falls back to a name only for items that predate `from_peer_id`.
+    func peer(for item: InboxItem) -> Peer? {
+        item.fromPeerId.flatMap(peer(id:)) ?? peers.first { $0.name == item.from || $0.label == item.from }
+    }
+
+    /// Replies and notes a peer sent the human, oldest first, for its thread.
+    func messages(from peer: Peer) -> [InboxItem] {
+        inboxItems.filter { ($0.kind == "answer" || $0.kind == "notify") && $0.fromPeerId == peer.peerId }
+            .sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
+    }
+
+    /// Asks this phone sent the peer that have no reply yet.
+    func waiting(on peer: Peer) -> [SentAsk] {
+        let answered = Set(inboxItems.filter { $0.kind == "answer" }.compactMap(\.correlationId))
+            .union(events.filter { $0.type == "ack" }.compactMap(\.correlationId))
+        return sentAsks.filter { $0.peerId == peer.peerId && !answered.contains($0.correlationId) }
+    }
+
+    private static func rosterOrder(_ lhs: Peer, _ rhs: Peer) -> Bool {
+        (lhs.status.rank, lhs.label) < (rhs.status.rank, rhs.label)
     }
 
     // MARK: Connection
@@ -104,6 +204,7 @@ final class AppModel {
         events = []
         jobs = []
         inboxItems = []
+        lastUpdated = nil
         phase = .onboarding
     }
 
@@ -147,23 +248,28 @@ final class AppModel {
         }
     }
 
+    /// Reloads everything. A part that fails keeps what it had, so a failure
+    /// never looks like "nothing here"; `lastError` says what went wrong.
     func refresh() async {
         guard let service else { return }
-        do {
-            async let peers = service.peers()
-            async let events = service.events(since: nil)
-            async let jobs = service.jobs()
-            async let inbox = service.inbox()
-            self.peers = try await peers
-            self.events = Array(try await events.suffix(Self.eventWindow))
-            self.jobs = (try? await jobs) ?? []
-            // A daemon without a human peer answers 503; the app still works.
-            self.inboxItems = (try? await inbox) ?? []
+        async let peers = service.peers()
+        async let events = service.events(since: nil)
+        async let jobs = service.jobs()
+        async let inbox = service.inbox()
+        var failure: Error?
+        do { self.peers = try await peers } catch { failure = error }
+        do { self.events = Array(try await events.suffix(Self.eventWindow)) } catch { failure = failure ?? error }
+        do { self.jobs = try await jobs } catch { failure = failure ?? error }
+        // A daemon without a human peer answers 503 here; the rest still works.
+        do { self.inboxItems = try await inbox } catch { log.error("inbox: \(error.localizedDescription, privacy: .public)") }
+        if let failure {
+            lastError = failure.localizedDescription
+            if case MeshError.unauthorized = failure { connection = .failed(failure.localizedDescription) }
+        } else {
             lastError = nil
-        } catch {
-            lastError = error.localizedDescription
-            if case MeshError.unauthorized = error { connection = .failed(error.localizedDescription) }
+            lastUpdated = .now
         }
+        bumpAll()
     }
 
     private func merge(_ incoming: [MeshEvent]) {
@@ -172,14 +278,27 @@ final class AppModel {
         guard !fresh.isEmpty else { return }
         events.append(contentsOf: fresh)
         if events.count > Self.eventWindow { events.removeFirst(events.count - Self.eventWindow) }
+        lastUpdated = .now
+        for event in fresh {
+            for id in [event.peerId, event.fromPeerId, event.toPeerId].compactMap(\.self) { activity[id, default: 0] += 1 }
+        }
         if fresh.contains(where: \.isLifecycle) { Task { await reloadPeers() } }
         if fresh.contains(where: { $0.type == "job_state_changed" }) { Task { await reloadJobs() } }
         // Inbox events carry no text; the items are read from /inbox.
-        if fresh.contains(where: { $0.type.hasPrefix("inbox_") }) { Task { await reloadInbox() } }
+        if fresh.contains(where: { $0.type.hasPrefix("inbox_") || $0.type == "ack" }) { Task { await reloadInbox() } }
+    }
+
+    private func bumpAll() {
+        for peer in peers { activity[peer.peerId, default: 0] += 1 }
     }
 
     func reloadInbox() async {
-        if let items = try? await service?.inbox() { inboxItems = items }
+        guard let items = try? await service?.inbox() else { return }
+        let before = Set(inboxItems.map(\.id))
+        inboxItems = items
+        for item in items where !before.contains(item.id) {
+            if let id = item.fromPeerId { activity[id, default: 0] += 1 }
+        }
     }
 
     private func reloadPeers() async {
@@ -192,30 +311,41 @@ final class AppModel {
 
     // MARK: Actions
 
-    func answer(_ question: PendingQuestion, optionId: String? = nil, outcome: String? = nil, text: String? = nil) async {
+    func answer(_ item: NeedsYou, optionId: String? = nil, outcome: String? = nil, text: String? = nil) async {
         guard let service else { return }
-        answering.insert(question.correlationId)
-        defer { answering.remove(question.correlationId) }
+        answering.insert(item.correlationId)
+        defer { answering.remove(item.correlationId) }
         do {
-            try await service.answer(correlationId: question.correlationId, optionId: optionId, outcome: outcome, text: text)
-            // Optimistically close it; the ack event from the stream confirms.
-            merge([
-                MeshEvent(
-                    id: "local-ack-\(question.correlationId)", type: "ack", timestamp: ISO8601DateFormatter().string(from: .now),
-                    correlationId: question.correlationId)
-            ])
+            if let itemId = item.itemId, item.question == nil, let text {
+                // A plain ask: the inbox reply acks it and marks it replied everywhere.
+                try await service.reply(itemId: itemId, text: text, optionId: nil)
+            } else {
+                try await service.answer(correlationId: item.correlationId, optionId: optionId, outcome: outcome, text: text)
+            }
+            close(item.correlationId)
         } catch {
             lastError = error.localizedDescription
         }
     }
 
+    /// Optimistically closes an ask; the ack event and the inbox reload confirm.
+    private func close(_ correlationId: String) {
+        for index in inboxItems.indices where inboxItems[index].correlationId == correlationId && inboxItems[index].kind == "ask" {
+            inboxItems[index].replied = true
+            inboxItems[index].read = true
+        }
+        merge([
+            MeshEvent(
+                id: "local-ack-\(correlationId)", type: "ack", timestamp: ISO8601DateFormatter().string(from: .now),
+                correlationId: correlationId)
+        ])
+    }
+
     /// Answers by correlation id, for notification actions that arrive before
-    /// the event log has loaded.
+    /// the inbox has loaded.
     func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async {
-        let question =
-            pendingQuestions.first { $0.correlationId == correlationId }
-            ?? PendingQuestion(correlationId: correlationId, from: "", text: "", question: AskQuestion(kind: "choice"))
-        await answer(question, optionId: optionId, outcome: outcome, text: text)
+        let item = needsYou.first { $0.correlationId == correlationId } ?? NeedsYou(correlationId: correlationId, from: "", text: "")
+        await answer(item, optionId: optionId, outcome: outcome, text: text)
     }
 
     func markRead(_ item: InboxItem) async {
@@ -240,19 +370,34 @@ final class AppModel {
         }
     }
 
-    func markRead(itemId: String) async {
-        guard let service else { return }
-        try? await service.markRead(itemId: itemId)
-        await reloadInbox()
+    /// A notification was opened: mark it read and go to the conversation it belongs to.
+    func open(itemId: String) async {
+        if !inboxItems.contains(where: { $0.id == itemId }) { await reloadInbox() }
+        guard let item = inboxItems.first(where: { $0.id == itemId }) else {
+            route = .inbox
+            return
+        }
+        await markRead(item)
+        route = item.needsReply ? .inbox : peer(for: item).map { .conversation(peerId: $0.peerId) } ?? .inbox
     }
 
+    /// Sends as the human. An ask is remembered until its reply arrives.
     func send(_ text: String, to peer: Peer, mode: SendMode) async throws {
         guard let service else { return }
-        _ = try await service.send(text, to: peer.peerId, mode: mode)
+        let cid = try await service.send(text, to: peer.peerId, mode: mode)
+        if let cid, mode == .ask {
+            sentAsks.append(SentAsk(correlationId: cid, peerId: peer.peerId, text: text, sentAt: .now))
+            // Keep the last 50 and nothing older than a week.
+            sentAsks = Array(sentAsks.filter { $0.sentAt > .now.addingTimeInterval(-7 * 86_400) }.suffix(50))
+            UserDefaults.standard.set(try? JSONEncoder().encode(sentAsks), forKey: Keys.sentAsks)
+        }
+        activity[peer.peerId, default: 0] += 1
     }
 
-    func transcript(for peer: Peer) async throws -> [TranscriptTurn] {
-        try await service?.transcript(peer: peer.name, limit: 50).turns ?? []
+    /// A page of a peer's conversation by peer_id; `before` pages back.
+    func transcript(for peer: Peer, before: String? = nil) async throws -> TranscriptPage {
+        guard let service else { return TranscriptPage(turns: [], nextBefore: nil, repowireSessionId: nil) }
+        return try await service.transcript(peerId: peer.peerId, limit: 50, before: before)
     }
 
     /// Answers the relay's possession challenge for this device's token.

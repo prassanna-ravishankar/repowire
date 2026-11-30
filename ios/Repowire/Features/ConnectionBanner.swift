@@ -1,6 +1,8 @@
+import RepowireKit
 import SwiftUI
 
-/// Visible only when the live stream is not live. Fail loud, but calmly.
+/// One status line over every tab, shown only when the app is not live or the
+/// last refresh failed. The data underneath stays, marked with its age.
 struct ConnectionBanner: View {
     @Environment(AppModel.self) private var model
 
@@ -8,14 +10,26 @@ struct ConnectionBanner: View {
         if let text {
             HStack(spacing: Theme.Space.s) {
                 Image(systemName: icon)
-                Text(text)
-                    .lineLimit(2)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    Text(text).lineLimit(2)
+                    if let updated = model.lastUpdated {
+                        Text("Showing what loaded \(updated.formatted(.relative(presentation: .named)))")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.Palette.muted)
+                    }
+                }
                 Spacer(minLength: 0)
+                Button("Retry") { Task { await model.refresh() } }
+                    .font(.footnote.weight(.semibold))
             }
             .font(.footnote.weight(.medium))
             .foregroundStyle(tint)
-            .padding(Theme.Space.m)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(tint.opacity(0.1)))
+            .padding(.horizontal, Theme.Space.l)
+            .padding(.vertical, Theme.Space.s)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bar)
+            .accessibilityElement(children: .combine)
             .accessibilityIdentifier("connection.banner")
         }
     }
@@ -23,7 +37,7 @@ struct ConnectionBanner: View {
     private var text: String? {
         switch model.connection {
         case .live: model.lastError
-        case .connecting: "Connecting to the relay"
+        case .connecting: model.lastUpdated == nil ? "Connecting to the relay" : nil
         case .reconnecting(let seconds): "Connection lost. Retrying in \(seconds)s."
         case .failed(let message): message
         }

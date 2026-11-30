@@ -104,7 +104,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                     // question, and marks the item replied everywhere.
                     await model.reply(itemId: itemId, text: reply)
                 case (UNNotificationDefaultActionIdentifier, _, let itemId?):
-                    await model.markRead(itemId: itemId)
+                    // Opening a notification goes to its conversation (or the
+                    // inbox, for an open ask) and marks it read everywhere.
+                    await model.open(itemId: itemId)
                 default:
                     break
                 }

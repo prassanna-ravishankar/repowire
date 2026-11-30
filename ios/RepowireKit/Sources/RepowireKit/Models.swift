@@ -28,6 +28,9 @@ public struct Peer: Codable, Identifiable, Hashable, Sendable {
         return displayName
     }
 
+    /// The mesh's coordinating agent (`role: orchestrator`), the human's main contact.
+    public var isOrchestrator: Bool { role == "orchestrator" }
+
     /// Mirrors the dashboard's default roster rule: peers someone can send work to.
     public var isListed: Bool {
         addressable != false && initiator != "system" && role != "human" && role != "service"
@@ -134,12 +137,16 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
     public var createdAt: String
     public var read: Bool
     public var replied: Bool
+    /// The daemon's own word on whether the item's ask is still open.
+    public var answerable: Bool?
     public var question: AskQuestion?
 
     public init(
         id: String, kind: String, from: String, text: String, createdAt: String = "", correlationId: String? = nil,
-        question: AskQuestion? = nil, read: Bool = false, replied: Bool = false
+        question: AskQuestion? = nil, read: Bool = false, replied: Bool = false, answerable: Bool? = nil, fromPeerId: String? = nil
     ) {
+        self.answerable = answerable
+        self.fromPeerId = fromPeerId
         self.id = id
         self.kind = kind
         self.from = from
@@ -152,6 +159,10 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
     }
 
     public var date: Date? { MeshEvent.parseDate(createdAt) }
+
+    /// An ask still waiting on the human: the daemon calls it answerable and
+    /// nobody has replied on any surface.
+    public var needsReply: Bool { kind == "ask" && answerable != false && !replied }
 }
 
 /// An open question for the human, derived from the event log.
@@ -205,12 +216,19 @@ public struct TranscriptTurn: Codable, Hashable, Sendable, Identifiable {
     public var toolCalls: [ToolCall]?
 
     public var id: String { "\(sessionId):\(turnId)" }
+    public var date: Date? { MeshEvent.parseDate(timestamp) }
 }
 
 public struct TranscriptPage: Codable, Sendable {
     public var turns: [TranscriptTurn]
     public var nextBefore: String?
     public var repowireSessionId: String?
+
+    public init(turns: [TranscriptTurn], nextBefore: String?, repowireSessionId: String?) {
+        self.turns = turns
+        self.nextBefore = nextBefore
+        self.repowireSessionId = repowireSessionId
+    }
 }
 
 public struct Job: Codable, Hashable, Sendable, Identifiable {

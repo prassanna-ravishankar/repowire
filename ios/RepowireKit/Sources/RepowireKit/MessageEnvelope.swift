@@ -1,0 +1,135 @@
+import Foundation
+
+/// Who wrote a user-role transcript turn, recovered from the envelope the
+/// daemon wraps around a delivered message (`formatInboundMessage` in
+/// `daemon-go/hooks/ws.go`) and the preamble Claude Code adds around it.
+///
+/// A turn with no envelope was typed into the agent's own terminal.
+public struct MessageEnvelope: Hashable, Sendable {
+    public enum Sender: Hashable, Sendable {
+        /// The human, from a surface (`dashboard`, `telegram`, `slack`, `human`).
+        case human(surface: String)
+        /// Another agent, by display name.
+        case peer(String)
+        /// Typed directly into the agent's terminal.
+        case terminal
+    }
+
+    public enum Kind: String, Hashable, Sendable {
+        case ask, notify, broadcast, message
+        /// A memory recall the daemon injected, not a message anyone wrote.
+        case recall
+    }
+
+    public var sender: Sender
+    public var kind: Kind
+    public var body: String
+    public var correlationId: String?
+
+    public var isFromHuman: Bool {
+        switch sender {
+        case .human, .terminal: true
+        case .peer: false
+        }
+    }
+
+    /// Surfaces whose messages are the human's own (`isHumanSender` in the daemon).
+    static let humanSurfaces: Set<String> = ["dashboard", "telegram", "slack", "human"]
+
+    public init(sender: Sender, kind: Kind, body: String, correlationId: String? = nil) {
+        self.sender = sender
+        self.kind = kind
+        self.body = body
+        self.correlationId = correlationId
+    }
+
+    /// Parses one user-role turn. Never fails: text it does not recognise is a
+    /// terminal message, shown as written.
+    public static func parse(_ raw: String) -> MessageEnvelope {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preamble = "Another Claude session sent a message:"
+        if text.hasPrefix(preamble) {
+            text = String(text.dropFirst(preamble.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let peer = parsePeerMessage(text) { return peer }
+        if let human = parseHumanLine(text) { return human }
+        if isRecall(text) { return MessageEnvelope(sender: .human(surface: "human"), kind: .recall, body: recallBody(text)) }
+        return MessageEnvelope(sender: .terminal, kind: .message, body: text)
+    }
+
+    // MARK: Peer messages
+
+    private static var peerMessage: Regex<(Substring, attrs: Substring, body: Substring)> {
+        /<peer-message(?<attrs>[^>]*)>\n?(?<body>[\s\S]*?)\n?<\/peer-message>/
+    }
+
+    private static func parsePeerMessage(_ text: String) -> MessageEnvelope? {
+        guard let match = text.firstMatch(of: peerMessage) else { return nil }
+        let attrs = attributes(String(match.attrs))
+        let from = (attrs["from"] ?? "").trimmingPrefix("@")
+        let kind = Kind(rawValue: attrs["type"] ?? "") ?? .message
+        let body = unescape(String(match.body)).trimmingCharacters(in: .whitespacesAndNewlines)
+        let sender: Sender = humanSurfaces.contains(from.lowercased()) ? .human(surface: from.lowercased()) : .peer(String(from))
+        if isRecall(body) { return MessageEnvelope(sender: sender, kind: .recall, body: recallBody(body)) }
+        return MessageEnvelope(sender: sender, kind: kind, body: body, correlationId: attrs["correlation-id"])
+    }
+
+    private static var attribute: Regex<(Substring, key: Substring, value: Substring)> { /(?<key>[a-z-]+)="(?<value>[^"]*)"/ }
+
+    private static func attributes(_ text: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for match in text.matches(of: attribute) { out[String(match.key)] = unescape(String(match.value)) }
+        return out
+    }
+
+    // MARK: Human messages
+
+    /// `@from → @to: text`, the daemon's format for a human sender; `→ @to` is optional.
+    private static var humanLine: Regex<(Substring, from: Substring, body: Substring)> {
+        /^@(?<from>[A-Za-z0-9._-]+)(?: → @[A-Za-z0-9._-]+)?: (?<body>[\s\S]*)$/
+    }
+
+    private static func parseHumanLine(_ text: String) -> MessageEnvelope? {
+        guard let match = text.firstMatch(of: humanLine) else { return nil }
+        let from = String(match.from).lowercased()
+        let body = stripTrailer(String(match.body))
+        if isRecall(body) { return MessageEnvelope(sender: .human(surface: from), kind: .recall, body: recallBody(body)) }
+        return MessageEnvelope(sender: .human(surface: from), kind: .message, body: body)
+    }
+
+    /// Claude Code follows an inbox message with reply hints (`↳ ack(...)`) and a
+    /// note about where it came from; neither is part of the message.
+    private static func stripTrailer(_ body: String) -> String {
+        var lines = body.components(separatedBy: "\n")
+        if let cut = lines.firstIndex(where: { $0.hasPrefix("↳ ") || $0.hasPrefix("This came from another Claude session") }) {
+            lines = Array(lines[..<cut])
+        }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: Recall
+
+    private static func isRecall(_ text: String) -> Bool { text.hasPrefix("[repowire recall]") }
+
+    private static func recallBody(_ text: String) -> String {
+        text.replacingOccurrences(of: "[repowire recall]", with: "")
+            .components(separatedBy: "[/repowire recall]").first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private static func unescape(_ text: String) -> String {
+        text.replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&#34;", with: "\"")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&amp;", with: "&")
+    }
+}
+
+extension TranscriptTurn {
+    /// The envelope of a user-role turn; nil for the agent's own turns.
+    public var envelope: MessageEnvelope? {
+        role == "user" ? MessageEnvelope.parse(text) : nil
+    }
+}

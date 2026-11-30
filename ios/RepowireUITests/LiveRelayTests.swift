@@ -22,7 +22,7 @@ final class LiveRelayTests: XCTestCase {
     func testQuestionRoundTripsThroughTheRelay() async throws {
         let app = launchLive()
         print("live-e2e: launched")
-        app.tab("Peers")
+        app.tab("Agents")
         let peer = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'peer.'")).firstMatch
         XCTAssertTrue(peer.waitForExistence(timeout: 10), "The daemon's peer should list through the relay")
         print("live-e2e: peer listed")

@@ -25,10 +25,14 @@ final class AccessibilityAuditTests: XCTestCase {
 
         let app = XCUIApplication.fixtures(appearance: appearance)
         app.launch()
+        app.element("peer.header").waitToAppear()
+        try audit(app, "home")
+
+        app.tab("Inbox")
         app.element("question.ask-backend-1").waitToAppear()
         try audit(app, "inbox")
 
-        app.tab("Peers")
+        app.tab("Agents")
         app.buttons["peer.backend"].waitToAppear()
         try audit(app, "peers")
 
@@ -40,7 +44,8 @@ final class AccessibilityAuditTests: XCTestCase {
         app.staticTexts["Nightly dependency audit"].waitToAppear()
         try audit(app, "jobs")
 
-        app.tab("Settings")
+        app.tab("Home")
+        app.buttons["home.settings"].waitToAppear().tap()
         app.buttons["settings.disconnect"].waitToAppear()
         try audit(app, "settings")
     }

@@ -1,3 +1,4 @@
+import RepowireKit
 import SwiftUI
 
 @main
@@ -24,7 +25,12 @@ struct RepowireApp: App {
                 .environment(model)
                 .tint(Theme.Palette.accent)
                 .preferredColorScheme(scheme)
-                .onAppear { delegate.model = model }
+                .onAppear {
+                    delegate.model = model
+                    #if DEBUG
+                        DesignTour.captureWhenSettled()
+                    #endif
+                }
         }
     }
 }
@@ -49,28 +55,84 @@ struct RootView: View {
 
 struct MainView: View {
     @Environment(AppModel.self) private var model
-    @State private var tab: Tab = .inbox
+    @State private var tab: Tab = MainView.initialTab
+    @State private var agentsPath = NavigationPath()
 
-    enum Tab: Hashable { case inbox, peers, jobs, settings }
+    enum Tab: Hashable { case home, inbox, agents, jobs }
 
     var body: some View {
         TabView(selection: $tab) {
+            SwiftUI.Tab("Home", systemImage: "house", value: .home) {
+                HomeView(tab: $tab)
+            }
+
             SwiftUI.Tab("Inbox", systemImage: "tray", value: .inbox) {
                 InboxView()
             }
-            .badge(model.pendingQuestions.count + model.unreadCount)
+            // Only what needs the human; unread replies show in the list.
+            .badge(model.needsYou.count)
 
-            SwiftUI.Tab("Peers", systemImage: "point.3.connected.trianglepath.dotted", value: .peers) {
-                PeersView()
+            SwiftUI.Tab("Agents", systemImage: "point.3.connected.trianglepath.dotted", value: .agents) {
+                PeersView(path: $agentsPath)
             }
 
             SwiftUI.Tab("Jobs", systemImage: "checklist", value: .jobs) {
                 JobsView()
             }
-
-            SwiftUI.Tab("Settings", systemImage: "gearshape", value: .settings) {
-                SettingsView()
+        }
+        .minimizingTabBarOnScroll()
+        .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
+        .onChange(of: model.route) { _, route in follow(route) }
+        .onAppear { follow(model.route) }
+        #if DEBUG
+            .task {
+                guard DesignTour.screen == .peer else { return }
+                try? await Task.sleep(for: .milliseconds(600))
+                if let peer = model.peers.first(where: { $0.name == DesignTour.peerName }) {
+                    agentsPath.append(ConversationLink(peerId: peer.peerId))
+                }
             }
+        #endif
+    }
+
+    /// Notification taps and in-app links land here.
+    private func follow(_ route: AppModel.Route?) {
+        guard let route else { return }
+        switch route {
+        case .inbox:
+            tab = .inbox
+        case .conversation(let peerId) where peerId == model.orchestrator?.peerId:
+            tab = .home
+        case .conversation(let peerId):
+            tab = .agents
+            agentsPath = NavigationPath([ConversationLink(peerId: peerId)])
+        }
+        model.route = nil
+    }
+
+    private static var initialTab: Tab {
+        #if DEBUG
+            switch DesignTour.screen {
+            case .inbox: return .inbox
+            case .peers, .peer: return .agents
+            case .jobs: return .jobs
+            default: return .home
+            }
+        #else
+            return .home
+        #endif
+    }
+}
+
+extension View {
+    /// iOS 26 shrinks the tab bar while a conversation scrolls, giving the
+    /// composer room without hiding the way to the inbox.
+    @ViewBuilder
+    fileprivate func minimizingTabBarOnScroll() -> some View {
+        if #available(iOS 26.0, *) {
+            tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            self
         }
     }
 }

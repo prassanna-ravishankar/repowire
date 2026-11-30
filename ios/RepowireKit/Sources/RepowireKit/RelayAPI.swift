@@ -109,8 +109,11 @@ public struct RelayAPI: MeshService {
         }
     }
 
-    public func transcript(peer: String, limit: Int) async throws -> TranscriptPage {
-        let data = try await data(for: request("peers/\(peer)/transcript", query: [URLQueryItem(name: "limit", value: String(limit))]))
+    /// By peer_id: display names collide, ids do not.
+    public func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage {
+        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        if let before { query.append(URLQueryItem(name: "before", value: before)) }
+        let data = try await data(for: request("peers/\(peerId)/transcript", query: query))
         return try Self.decoder.decode(TranscriptPage.self, from: data)
     }
 

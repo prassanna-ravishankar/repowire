@@ -1,40 +1,44 @@
 import RepowireKit
 import SwiftUI
 
-/// An open question from an agent. Approvals put Allow and Deny side by side;
-/// choices list their options; free-text questions take a reply.
+/// An open ask from an agent. Approvals show the exact command and put Deny and
+/// the first option side by side; further options keep their exact wording in a
+/// menu. Choices list their options; plain asks take a reply.
 struct QuestionCard: View {
     @Environment(AppModel.self) private var model
-    let question: PendingQuestion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let item: AppModel.NeedsYou
+    var compact = false
     @State private var reply = ""
 
-    private var busy: Bool { model.answering.contains(question.correlationId) }
-    private var options: [QuestionOption] { question.question.options ?? [] }
+    private var busy: Bool { model.answering.contains(item.correlationId) }
 
     var body: some View {
         Card {
             HeaderRow {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                    Text("@\(question.from)")
-                        .font(Theme.Typeface.mono(.subheadline, weight: .semibold))
+                    Text(item.from)
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Theme.Palette.foreground)
                     Badge(
-                        text: question.question.isApproval ? "Approval" : "Question",
-                        tint: question.question.isApproval ? Theme.Palette.warning : Theme.Palette.accent)
+                        text: item.isApproval ? "Approval" : "Question",
+                        tint: item.isApproval ? Theme.Palette.warning : Theme.Palette.accent)
                 }
             } trailing: {
-                Timestamp(date: question.askedAt)
+                Timestamp(date: item.askedAt)
             }
 
-            Text(markdown: question.text)
-                .font(.body)
+            Text(markdown: item.text)
+                .font(compact ? .subheadline : .body)
                 .foregroundStyle(Theme.Palette.foreground)
+                .lineLimit(compact ? 3 : nil)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if question.question.isApproval, let prompt = question.question.prompt, prompt != question.text {
+            if item.isApproval, let prompt = item.question?.prompt, prompt != item.text {
                 Text(prompt)
                     .font(Theme.Typeface.mono(.footnote))
                     .foregroundStyle(Theme.Palette.muted)
+                    .lineLimit(compact ? 2 : nil)
                     .padding(Theme.Space.m)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Theme.Palette.sunken))
@@ -47,40 +51,57 @@ struct QuestionCard: View {
                 .overlay { if busy { ProgressView() } }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("question.\(question.correlationId)")
+        .accessibilityIdentifier("question.\(item.correlationId)")
     }
 
     @ViewBuilder private var actions: some View {
-        if question.question.isApproval {
-            VStack(spacing: Theme.Space.s) {
-                HStack(spacing: Theme.Space.s) {
-                    Button("Deny") { answer(outcome: "denied") }
-                        .buttonStyle(.rwDestructive)
-                        .accessibilityIdentifier("question.deny")
-                    Button(options.first?.title ?? "Allow") { answer(optionId: options.first?.id) }
-                        .buttonStyle(.rwPrimary)
-                        .accessibilityIdentifier("question.allow")
-                }
-                ForEach(options.dropFirst()) { option in
-                    Button(option.title) { answer(optionId: option.id) }
-                        .buttonStyle(.rwSecondary)
-                }
+        if item.isApproval {
+            let first = item.options.first
+            let rest = Array(item.options.dropFirst())
+            let layout =
+                typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: Theme.Space.s)) : AnyLayout(HStackLayout(spacing: Theme.Space.s))
+            layout {
+                Button("Deny") { answer(outcome: "denied") }
+                    .buttonStyle(.rwDestructive)
+                    .accessibilityIdentifier("question.deny")
+                Button(first?.title ?? "Allow once") { answer(optionId: first?.id) }
+                    .buttonStyle(.rwPrimary)
+                    .accessibilityIdentifier("question.allow")
             }
-        } else if !options.isEmpty {
+            if !rest.isEmpty {
+                Menu {
+                    ForEach(rest) { option in
+                        Button(option.title) { answer(optionId: option.id) }
+                    }
+                } label: {
+                    Label("More options", systemImage: "ellipsis.circle")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
+                }
+                .accessibilityIdentifier("question.more")
+            }
+        } else if !item.options.isEmpty {
             VStack(spacing: Theme.Space.s) {
-                ForEach(options) { option in
+                ForEach(item.options) { option in
                     Button(option.title) { answer(optionId: option.id) }
                         .buttonStyle(.rwSecondary)
                         .accessibilityIdentifier("question.option.\(option.id)")
                 }
             }
         } else {
-            HStack(spacing: Theme.Space.s) {
-                TextField("Reply", text: $reply, axis: .vertical)
+            // Many asks are updates that only need closing: one tap acks them.
+            Button("Got it") { answer(text: "Got it.") }
+                .buttonStyle(.rwSecondary)
+                .accessibilityHint("Replies \"Got it\" and closes the question")
+                .accessibilityIdentifier("question.ack")
+            HStack(alignment: .bottom, spacing: Theme.Space.s) {
+                TextField("Or reply to \(item.from)", text: $reply, axis: .vertical)
                     .lineLimit(1...4)
                     .padding(.horizontal, Theme.Space.m)
                     .frame(minHeight: Theme.Size.tapTarget)
                     .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Theme.Palette.sunken))
+                    .accessibilityIdentifier("question.reply")
                 Button("Send") { answer(text: reply) }
                     .buttonStyle(RWButtonStyle(kind: .primary))
                     .fixedSize()
@@ -91,6 +112,6 @@ struct QuestionCard: View {
 
     private func answer(optionId: String? = nil, outcome: String? = nil, text: String? = nil) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        Task { await model.answer(question, optionId: optionId, outcome: outcome, text: text) }
+        Task { await model.answer(item, optionId: optionId, outcome: outcome, text: text) }
     }
 }
