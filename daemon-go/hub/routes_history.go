@@ -511,8 +511,9 @@ func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string
 	// live user event claims at most one history user turn: same session,
 	// same text (whitespace collapsed, as the live path does), within
 	// liveMatchWindow of it. A claimed event is dropped for its history copy;
-	// any other stays, as unknown, so a repeated prompt or a turn history has
-	// not caught up with is never hidden.
+	// any other stays, as unknown. This is a heuristic, not runtime item
+	// identity: with a missing counterpart event or a delayed post it can pair
+	// the wrong occurrence. Stable user item ids would make it exact.
 	claim := newHistoryClaims(history.Turns)
 	for _, event := range h.reg.GetEvents() {
 		typ, _ := event["type"].(string)
