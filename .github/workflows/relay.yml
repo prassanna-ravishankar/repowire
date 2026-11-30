@@ -40,6 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       id-token: write
     env:
       CANDIDATE: ${{ github.sha }}
@@ -47,16 +48,6 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: daemon-go/go.mod
-          cache-dependency-path: daemon-go/go.sum
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
       - id: auth
         uses: google-github-actions/auth@v2
         with:
@@ -88,7 +79,11 @@ jobs:
             exit 1
           fi
           if [ "$live" = "$CANDIDATE" ]; then
-            if [ "$FORCE" = "true" ]; then echo "deploy=true" >> "$GITHUB_OUTPUT"; else echo "deploy=false" >> "$GITHUB_OUTPUT"; echo "already live"; fi
+            if [ "$FORCE" = "true" ]; then
+              echo "deploy=true" >> "$GITHUB_OUTPUT"; echo "restart=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "deploy=false" >> "$GITHUB_OUTPUT"; echo "already live"
+            fi
             exit 0
           fi
           if ! git merge-base --is-ancestor "$live" "$CANDIDATE"; then
@@ -101,13 +96,22 @@ jobs:
           fi
           echo "deploy=true" >> "$GITHUB_OUTPUT"
 
-      - name: Verify Go
+      # Deploy only a commit whose full CI run on main succeeded. A tag or the
+      # daily run deploys a commit already on main, so that run exists.
+      - name: Require green CI for the candidate
         if: steps.decide.outputs.deploy == 'true'
-        run: cd daemon-go && go vet ./... && go test -race ./...
-
-      - name: Verify dashboard
-        if: steps.decide.outputs.deploy == 'true'
-        run: cd web && npm ci && npm test -- --run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 1 60); do
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$CANDIDATE&event=push" --jq '[.workflow_runs[] | {status, conclusion}]')"
+            if echo "$runs" | jq -e 'any(.conclusion == "success")' >/dev/null; then echo "CI passed for $CANDIDATE"; exit 0; fi
+            if echo "$runs" | jq -e 'length > 0 and all(.status == "completed")' >/dev/null; then
+              echo "::error::CI did not pass for $CANDIDATE"; exit 1
+            fi
+            sleep 30
+          done
+          echo "::error::CI for $CANDIDATE did not finish within 30 minutes"; exit 1
 
       - name: Configure Docker for GCR
         if: steps.decide.outputs.deploy == 'true'
@@ -138,4 +142,9 @@ jobs:
             --set-string oauth.gclbForwardingIP="$relay_gateway_ip" \
             --set image.tag=${{ github.sha }} \
             --set image.repository=gcr.io/${{ secrets.GCP_PROJECT_ID }}/repowire-relay
+          # Helm leaves the pod alone when the commit is unchanged, so a forced
+          # redeploy of the live commit restarts it explicitly.
+          if [ "${{ steps.decide.outputs.restart }}" = "true" ]; then
+            kubectl rollout restart deployment/repowire-relay -n repowire
+          fi
           kubectl rollout status deployment/repowire-relay -n repowire --timeout=120s

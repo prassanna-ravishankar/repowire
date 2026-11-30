@@ -490,13 +490,17 @@ type reconnectPolicy struct {
 }
 
 // next returns the wait before the next dial after a connection attempt that
-// ended with err (connected reports whether it had been live). After a 1012
-// the first redial is immediate (jitter only), and every failure inside the
-// restart window, of any kind, retries after a second; outside it the usual
-// doubling backoff applies, reset by a live connection.
+// ended with err (connected reports whether it had been live). A 1012 opens
+// a restart window unless one is already open (a later 1012, say from the
+// draining pod, does not extend it). After a 1012 the redial is immediate
+// (jitter only), and every failure inside the window, of any kind, retries
+// after a second; outside it the usual doubling backoff applies, reset by a
+// live connection.
 func (p *reconnectPolicy) next(err error, connected bool, now time.Time, jitter func() time.Duration) time.Duration {
 	if websocket.CloseStatus(err) == websocket.StatusServiceRestart {
-		p.restartUntil = now.Add(restartWindow)
+		if !now.Before(p.restartUntil) {
+			p.restartUntil = now.Add(restartWindow)
+		}
 		p.backoff = initialBackoff
 		return jitter()
 	}

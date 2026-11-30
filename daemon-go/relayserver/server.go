@@ -305,11 +305,12 @@ func (s *Server) failPendingLocked(c *daemonConn) {
 }
 
 // addPending registers a request on conn. A conn that is no longer current
-// (replaced or gone between lookup and here) fails the request at once.
+// (replaced or gone between lookup and here), or a relay that is draining,
+// fails the request at once.
 func (s *Server) addPending(id string, conn *daemonConn) chan map[string]any {
 	ch := make(chan map[string]any, 16)
 	s.mu.Lock()
-	if s.connections[connKey(conn.userID, conn.daemonID)] != conn {
+	if s.draining || s.connections[connKey(conn.userID, conn.daemonID)] != conn {
 		ch <- map[string]any{"type": "daemon_disconnected"}
 	} else {
 		s.pending[id] = &pendingRequest{conn: conn, ch: ch}
@@ -420,9 +421,14 @@ const (
 // the relay draining (no new daemons, /health 503), fails the work waiting on
 // each connection, and closes every daemon socket with 1012 (service restart)
 // concurrently. It returns when all closes are done or budget has passed.
-// The 1012 frame is written first, so a daemon learns of the restart at once;
-// only the wait for its reply can take long (the library caps it at 5s), and
-// budget bounds that. No network call runs under s.mu.
+//
+// The close goes first and the connection retires only after it: retiring
+// cancels a frame write in flight, and the library answers a cancelled write
+// by closing the socket hard, which a busy daemon would see as a bare EOF.
+// A close waits for that write to finish, then for the daemon's reply; the
+// library bounds each wait at 5s and budget bounds the whole drain. No new
+// work reaches a draining connection (addPending). No network call runs
+// under s.mu.
 func (s *Server) Drain(budget time.Duration) {
 	s.mu.Lock()
 	s.draining = true
@@ -437,8 +443,8 @@ func (s *Server) Drain(budget time.Duration) {
 		wg.Add(1)
 		go func(c *daemonConn) {
 			defer wg.Done()
-			c.retire()
 			_ = c.ws.Close(websocket.StatusServiceRestart, restartCloseMsg)
+			c.retire()
 		}(c)
 	}
 	done := make(chan struct{})
@@ -1041,6 +1047,7 @@ func (s *Server) EnableShareStore(path string) error {
 
 func ListenAndServe(ctx context.Context, addr, webOut string) error {
 	relay := New(webOut)
+	defer relay.Close()
 	// Shares live with the relay's other durable state: an explicit state file,
 	// else the OAuth database the hosted relay already keeps on its volume.
 	statePath := os.Getenv("REPOWIRE_RELAY_STATE_DB")
@@ -1060,12 +1067,10 @@ func ListenAndServe(ctx context.Context, addr, webOut string) error {
 		}
 		limit := relay.oauth.registrationLimit
 		if err := limit.configureProxy(os.Getenv("REPOWIRE_RELAY_OAUTH_PROXY_MODE"), os.Getenv("REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP")); err != nil {
-			_ = relay.Close()
 			return err
 		}
 		log.Printf("relay OAuth: registration proxy mode=%s", limit.proxyMode)
 	}
-	defer relay.Close()
 	// Requests run under base, which is cancelled only after the daemons have
 	// been handed off: each daemon socket's handler reads under its request
 	// context and closes the socket hard when it ends, which would turn the

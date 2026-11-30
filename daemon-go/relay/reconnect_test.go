@@ -35,6 +35,13 @@ func TestReconnectPolicyAfterARestart(t *testing.T) {
 	if d := p.next(errors.New("EOF"), true, now.Add(10*time.Second), noJitter); d != time.Second {
 		t.Fatalf("after a short reconnect inside the window: %s, want 1s", d)
 	}
+	// Nor does a second 1012 inside it: the window still ends 60s after the first.
+	if d := p.next(restartErr(), true, now.Add(20*time.Second), noJitter); d != 0 {
+		t.Fatalf("redial after a second 1012 waits %s, want at once", d)
+	}
+	if !p.restartUntil.Equal(now.Add(restartWindow)) {
+		t.Fatalf("a second 1012 moved the window to %s", p.restartUntil.Sub(now))
+	}
 	// After the window the usual doubling backoff resumes.
 	late := now.Add(restartWindow + time.Second)
 	var got []time.Duration
@@ -43,6 +50,10 @@ func TestReconnectPolicyAfterARestart(t *testing.T) {
 	}
 	if got[0] != initialBackoff || got[1] != 2*initialBackoff || got[2] != 4*initialBackoff {
 		t.Fatalf("backoff after the window = %v", got)
+	}
+	// A 1012 after the window has ended opens a new one.
+	if p.next(restartErr(), true, late.Add(10*time.Second), noJitter); !p.restartUntil.Equal(late.Add(10*time.Second + restartWindow)) {
+		t.Fatal("a 1012 after the window did not open a new one")
 	}
 }
 

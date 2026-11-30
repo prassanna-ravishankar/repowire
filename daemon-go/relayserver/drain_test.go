@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,5 +102,63 @@ func TestDrainDoesNotWaitOnASilentDaemon(t *testing.T) {
 	relay.Drain(time.Second)
 	if took := time.Since(start); took > 1500*time.Millisecond {
 		t.Fatalf("drain waited %s on a silent daemon", took)
+	}
+}
+
+// TestDrainDuringABusyWriteStillSends1012: a daemon whose tunnel is mid-frame
+// when the drain starts receives that frame whole, then close status 1012,
+// not a bare EOF from a cancelled write.
+func TestDrainDuringABusyWriteStillSends1012(t *testing.T) {
+	relay := New("")
+	server := httptest.NewServer(relay.Handler())
+	t.Cleanup(server.Close)
+	key := "rw_test-drain-busy-key"
+	conn := connectDaemon(t, server.URL, key)
+	conn.SetReadLimit(daemonFrameLimit)
+	daemon := waitDaemonConn(t, relay, key)
+
+	// A frame larger than the socket buffers, so the write blocks until the
+	// daemon reads.
+	big := map[string]any{"type": "http_request", "body": strings.Repeat("x", 12<<20)}
+	wrote := make(chan error, 1)
+	go func() { wrote <- daemon.write(context.Background(), big) }()
+	time.Sleep(200 * time.Millisecond)
+	drained := make(chan struct{})
+	go func() { relay.Drain(drainBudget); close(drained) }()
+	time.Sleep(200 * time.Millisecond) // the drain is now waiting on the write
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var frame map[string]any
+	if err := wsjson.Read(ctx, conn, &frame); err != nil {
+		t.Fatalf("the frame in flight was cut: %v", err)
+	}
+	if err := wsjson.Read(ctx, conn, &frame); websocket.CloseStatus(err) != websocket.StatusServiceRestart {
+		t.Fatalf("after the busy frame the daemon read %v, want close status 1012", err)
+	}
+	if err := <-wrote; err != nil {
+		t.Fatalf("the busy write failed: %v", err)
+	}
+	<-drained
+}
+
+// TestNoNewWorkReachesADrainingDaemon: a tunneled request that starts after
+// the drain began fails at once instead of waiting on a closing socket.
+func TestNoNewWorkReachesADrainingDaemon(t *testing.T) {
+	relay := New("")
+	daemon := &daemonConn{userID: "u", daemonID: "d"}
+	if _, ok := relay.registerConn(daemon); !ok {
+		t.Fatal("register")
+	}
+	relay.mu.Lock()
+	relay.draining = true
+	relay.mu.Unlock()
+	select {
+	case msg := <-relay.addPending("req-late", daemon):
+		if msg["type"] != "daemon_disconnected" {
+			t.Fatalf("got %v", msg)
+		}
+	default:
+		t.Fatal("new work was queued on a draining daemon")
 	}
 }
