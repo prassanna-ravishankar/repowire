@@ -250,6 +250,11 @@ const (
 	// CapInboxSurface. The surface answers with a delivery_ack whose
 	// status is "pushed" or "failed".
 	FrameInboxItem FrameType = "inbox_item"
+	// FrameInboxResolved tells a CapInboxSurface surface that an item it
+	// rendered was closed by its sender (#732): {item_id, resolution, by,
+	// reason, refs}. refs are the surface's own message refs for the item, so
+	// it can mark them; no receipt is expected.
+	FrameInboxResolved FrameType = "inbox_resolved"
 	// FrameSurfaceHold tells a CapInboxHold surface that items wait for it:
 	// {held, release_at (RFC 3339 UTC)}. The surface sends FrameSurfaceRelease
 	// at release_at, or at once when that is already past.

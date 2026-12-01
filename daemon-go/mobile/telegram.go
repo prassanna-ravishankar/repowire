@@ -133,6 +133,9 @@ func (b *Telegram) onDaemon(ctx context.Context, message map[string]any) error {
 	if textField(message, "type") == "inbox_item" {
 		return b.enqueueInboxItem(ctx, message)
 	}
+	if textField(message, "type") == "inbox_resolved" {
+		return b.onInboxResolved(ctx, message)
+	}
 	typ, from, text := textField(message, "type"), textField(message, "from_peer"), textField(message, "text")
 	prefix := map[string]string{"notify": "", "query": "❓ ", "ask": "❓ ", "broadcast": "📢 "}[typ]
 	if _, supported := map[string]bool{"notify": true, "query": true, "ask": true, "broadcast": true}[typ]; !supported {

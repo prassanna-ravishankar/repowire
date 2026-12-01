@@ -147,6 +147,10 @@ type mcpDeclineArgs struct {
 	CorrelationID string `json:"correlation_id"`
 	Reason        string `json:"reason"`
 }
+type mcpWithdrawArgs struct {
+	ID     string `json:"id" jsonschema:"An ask's correlation_id, or a notice's delivery id or inbox item id, that you sent"`
+	Reason string `json:"reason,omitempty"`
+}
 type mcpAnswerArgs struct {
 	CorrelationID string  `json:"correlation_id"`
 	OptionID      *string `json:"option_id,omitempty"`
@@ -286,7 +290,7 @@ type mcpShareArgs struct {
 }
 
 func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
-	addMCPToolRaw(srv, "ask", "Open a tracked thread only when another peer's context or ownership materially helps and explicit closure is needed; peers may be occupied.", func(ctx context.Context, caller string, raw json.RawMessage, a mcpAskArgs) (string, error) {
+	addMCPToolRaw(srv, "ask", "Open a tracked thread only when another peer's context or ownership materially helps and explicit closure is needed; peers may be occupied. If you no longer need the answer, withdraw it.", func(ctx context.Context, caller string, raw json.RawMessage, a mcpAskArgs) (string, error) {
 		omitted, err := mcpTargetOmitted(raw, a.PeerName)
 		if err != nil {
 			return "", err
@@ -349,6 +353,20 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		}
 		err := h.declineDirect(ctx, DeclineRequest{CorrelationID: a.CorrelationID, Reason: a.Reason, FromPeer: &caller})
 		return "declined #" + a.CorrelationID, err
+	})
+	addMCPTool(srv, "withdraw", "Close something you sent once it no longer needs an answer: your own open ask (its correlation_id), or your own notice to the human (the delivery id notify_peer returned, or its inbox item id). The human's item drops out of what needs them and stays in history as withdrawn by you. Withdraw stale asks and notices rather than leaving them open.", func(ctx context.Context, caller string, a mcpWithdrawArgs) (string, error) {
+		if err := required("id", a.ID); err != nil {
+			return "", err
+		}
+		p, err := h.mcpCallerPeer(caller, "withdraw")
+		if err != nil {
+			return "", err
+		}
+		result, err := h.withdraw(ctx, p, a.ID, a.Reason)
+		if err != nil {
+			return "", err
+		}
+		return jsonResult(result), nil
 	})
 	addMCPTool(srv, "answer", "Answer a structured question.", func(ctx context.Context, caller string, a mcpAnswerArgs) (string, error) {
 		if err := required("correlation_id", a.CorrelationID); err != nil {

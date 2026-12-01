@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -261,8 +262,12 @@ func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (W
 		// it into both a reply and a cancellation.
 		return WireActionResult{}, resolveClaimErr(cid, service.ErrResultWaiting)
 	}
-	if err := h.authorize(ctx, a, cid, nil); err != nil {
-		return WireActionResult{}, err
+	// The asker may always withdraw its own ask (#732); anyone else needs the
+	// operator's or an orchestrator's standing.
+	if a.peer == nil || a.peer.PeerID != claimed.FromPeerID {
+		if err := h.authorize(ctx, a, cid, nil); err != nil {
+			return WireActionResult{}, err
+		}
 	}
 	holder, holderName := claimed.ToPeerID, claimed.ToPeerName
 	framed := fmt.Sprintf("[ask #%s cancelled by %s] %s", cid, a.label(), reason)
@@ -272,8 +277,17 @@ func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (W
 
 	result := WireActionResult{CorrelationID: cid, Action: "cancel", Notified: map[string]string{}}
 	result.DroppedQueued = h.dropQueuedCopies(ctx, cid, holder, "cancelled")
-	result.Notified["@"+string(holderName)] = h.actionNotice(ctx, a, holder, fmt.Sprintf(
-		"[ask #%s from @%s cancelled by %s: %s] Stop work on it; a reply will be refused.", cid, claimed.FromPeerName, a.label(), reason))
+	if human, _ := h.humanPeer(); human != "" && holder == human {
+		// The human's own item says it was withdrawn on every surface; a
+		// separate "stop work" notice would only be one more unread item.
+		if err := h.inbox.WithdrawAsk(ctx, cid, a.by(), a.label(), reason); err != nil {
+			log.Printf("withdraw %s: inbox: %v", cid, err)
+		}
+		result.Notified["@"+string(holderName)] = "inbox_withdrawn"
+	} else {
+		result.Notified["@"+string(holderName)] = h.actionNotice(ctx, a, holder, fmt.Sprintf(
+			"[ask #%s from @%s cancelled by %s: %s] Stop work on it; a reply will be refused.", cid, claimed.FromPeerName, a.label(), reason))
+	}
 	h.ask.reg.AddEvent(ctx, "ask_cancelled", map[string]any{
 		"correlation_id": cid, "actor": a.by(), "holder": string(holderName), "holder_peer_id": string(holder),
 		"asker": string(claimed.FromPeerName), "asker_peer_id": string(claimed.FromPeerID), "reason": reason,

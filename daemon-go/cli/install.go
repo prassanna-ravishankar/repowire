@@ -540,7 +540,7 @@ func installCodex() error {
 	content = replaceTomlSection(content, "mcp_servers.repowire.env", []string{"REPOWIRE_BACKEND = \"codex\""})
 	// Closing, handing on and reading one's own asks and messages are the
 	// mesh's housekeeping; an approval prompt on each would stall a peer.
-	for _, tool := range []string{"ack", "answer", "decline", "delegate", "list_messages", "read_message"} {
+	for _, tool := range []string{"ack", "answer", "decline", "delegate", "list_messages", "read_message", "withdraw"} {
 		content = replaceTomlSection(content, "mcp_servers.repowire.tools."+tool, []string{"approval_mode = \"approve\""})
 	}
 	for event, spec := range specs {
