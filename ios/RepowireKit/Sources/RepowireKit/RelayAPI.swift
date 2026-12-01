@@ -256,6 +256,27 @@ public struct RelayAPI: MeshService {
         _ = try await data(for: request("answer", method: "POST", body: body))
     }
 
+    public func conversation(
+        peer: String, zoom: Zoom, types: [ActivityType], cursor: ConversationCursor, limit: Int
+    ) async throws -> ConversationPage {
+        var query = [
+            URLQueryItem(name: "peer", value: peer), URLQueryItem(name: "zoom", value: zoom.rawValue),
+            URLQueryItem(name: "limit", value: String(limit)),
+        ]
+        if zoom == .all, !types.isEmpty { query.append(URLQueryItem(name: "types", value: types.map(\.rawValue).joined(separator: ","))) }
+        switch cursor {
+        case .newest: break
+        case .before(let older): query.append(URLQueryItem(name: "before", value: older))
+        case .around(let id): query.append(URLQueryItem(name: "around", value: id))
+        }
+        let data = try await data(for: request("conversation", query: query))
+        return try Self.decoder.decode(ConversationPageWire.self, from: data).page
+    }
+
+    public func conversations() async throws -> [ConversationSummary] {
+        try Self.decoder.decode(ConversationsWire.self, from: try await data(for: request("conversations"))).conversations.elements
+    }
+
     /// The newest page of the inbox, plus every ask still waiting on the human
     /// however old (`needs_reply=1`, daemon #722): an open ask past the page
     /// would otherwise drop out of Needs you. A daemon that predates the

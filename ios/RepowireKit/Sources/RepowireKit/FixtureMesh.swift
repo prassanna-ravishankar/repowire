@@ -235,8 +235,17 @@ public actor FixtureMesh: MeshService {
         let cid = mode == .ask ? "ask-\(nextID())" : nil
         var turns = transcripts[peer.name] ?? []
         // The daemon's envelope for a human sender (formatInboundMessage).
-        turns.append(
-            FixtureMesh.turn(peer.name, turns.count + 1, "user", "@\(RelayAPI.senderName) → @\(peer.name): \(text)", FixtureMesh.iso(.now)))
+        var turn = FixtureMesh.turn(
+            peer.name, turns.count + 1, "user", "@\(RelayAPI.senderName) → @\(peer.name): \(text)", FixtureMesh.iso(.now))
+        // The daemon's record of who wrote it and what it replies to (#691, #717).
+        if let inReplyTo {
+            let json: [String: Any] = [
+                "sender": ["kind": "human", "name": RelayAPI.senderName], "verified": true, "message_kind": mode.rawValue,
+                "in_reply_to": inReplyTo, "body": text,
+            ]
+            turn.provenance = try? RelayAPI.decoder.decode(Provenance.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        turns.append(turn)
         transcripts[peer.name] = turns
         append(
             MeshEvent(
@@ -265,6 +274,60 @@ public actor FixtureMesh: MeshService {
     }
 
     public func inbox() async throws -> [InboxItem] { inboxItems.reversed() }
+
+    /// The contract's shapes (gateway 2a), projected from the fixture inbox:
+    /// each item lives in its sender's conversation.
+    public func conversation(
+        peer: String, zoom: Zoom, types: [ActivityType], cursor: ConversationCursor, limit: Int
+    ) async throws -> ConversationPage {
+        let human = Party(peerId: "p-human", name: "human", role: "human")
+        let items = inboxItems.compactMap { item -> ConversationItem? in
+            guard let peerId = item.fromPeerId, peer == ConversationSummary.everyAgent || peer == peerId else { return nil }
+            let state: String? =
+                switch item.askState {
+                case .open: "open"
+                case .answered: "answered"
+                case .withdrawn: "withdrawn"
+                case .closed: "closed"
+                case nil: nil
+                }
+            return ConversationItem(
+                id: item.id, source: "inbox", kind: item.kind == "ask" ? .ask : .message, peer: peerId, peerName: item.from,
+                from: Party(peerId: peerId, name: item.from, role: "agent"), to: human, excerpt: item.text, createdAt: item.createdAt,
+                unread: !item.read, state: state, correlationId: item.correlationId, threadId: item.correlationId,
+                questionKind: item.question.map { $0.kind },
+                options: item.question?.options.map { $0.map { ItemOption(id: $0.id, title: $0.title) } },
+                answer: item.replyText.map { ItemAnswer(text: $0) })
+        }
+        .sorted { $0.createdAt < $1.createdAt }
+        return ConversationPage(peer: peer, zoom: zoom, items: Array(items.suffix(limit)), older: nil, openAsks: openAsks())
+    }
+
+    public func conversations() async throws -> [ConversationSummary] {
+        let asks = openAsks()
+        let unread = inboxItems.filter { !$0.read }
+        var rows = [
+            ConversationSummary(
+                peer: ConversationSummary.everyAgent, displayName: "Every agent", unreadCount: unread.count, openAsksCount: asks.count)
+        ]
+        for peer in peerList where peer.status != .offline {
+            rows.append(
+                ConversationSummary(
+                    peer: peer.peerId, displayName: peer.name, role: peer.role, online: true,
+                    unreadCount: unread.filter { $0.fromPeerId == peer.peerId }.count,
+                    openAsksCount: asks.filter { $0.peer == peer.peerId }.count))
+        }
+        return rows
+    }
+
+    private func openAsks() -> [OpenAsk] {
+        inboxItems.filter(\.needsReply).compactMap { item in
+            guard let peerId = item.fromPeerId else { return nil }
+            return OpenAsk(
+                id: item.id, peer: peerId, peerName: item.from, correlationId: item.correlationId, excerpt: item.text,
+                createdAt: item.createdAt, questionKind: item.question?.kind)
+        }
+    }
 
     public func markRead(itemId: String) async throws {
         guard let index = inboxItems.firstIndex(where: { $0.id == itemId }) else { return }

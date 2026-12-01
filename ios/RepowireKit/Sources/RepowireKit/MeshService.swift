@@ -44,6 +44,11 @@ public protocol MeshService: Sendable {
     func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws
     /// The human's inbox, newest first.
     func inbox() async throws -> [InboxItem]
+    /// A page of one conversation (a peer id, or `*` for every agent) at a zoom.
+    func conversation(peer: String, zoom: Zoom, types: [ActivityType], cursor: ConversationCursor, limit: Int) async throws
+        -> ConversationPage
+    /// The Talking to picker: Every agent first, then each conversation with its counts.
+    func conversations() async throws -> [ConversationSummary]
     /// Marks an item read on every surface.
     func markRead(itemId: String) async throws
     /// Replies to an item: acks or answers its open ask, or asks its sender back.
