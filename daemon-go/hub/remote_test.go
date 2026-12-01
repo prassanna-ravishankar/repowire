@@ -643,3 +643,23 @@ func TestRemotePullReplyIsRecordedForTheAskerOnItsMachine(t *testing.T) {
 	}
 	asker.quiet(t, 300*time.Millisecond)
 }
+
+// A cross-machine wait that timed out leaves the ask in its own delivery: the
+// reply that settles later is pushed to the asker, not kept for a waiter that
+// is gone (#719). Nothing about the wait is stored on the row.
+func TestRemoteReplyAfterAWaitTimedOutIsPushed(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	asker := alpha.agent(t, "asker", "proj", nil)
+	bob := beta.agent(t, "bob", "proj", nil)
+	_, sent := alpha.post(t, "/ask", map[string]any{"from_peer": string(asker.id), "to_peer": bob.name + "@beta", "text": "q"})
+	cid := sent["correlation_id"].(string)
+	bob.next(t, "q")
+	if code, waited := alpha.post(t, "/asks/"+cid+"/wait", map[string]any{"peer_id": string(asker.id), "timeout_seconds": 0.2}); code != 200 || waited["status"] != "pending" {
+		t.Fatalf("wait = %d %+v", code, waited)
+	}
+	if row, err := alpha.store.GetOutbound(context.Background(), cid); err != nil || row.ReplyDelivery != "push" {
+		t.Fatalf("row after the wait = %+v %v", row, err)
+	}
+	beta.post(t, "/ack", map[string]any{"correlation_id": cid, "message": "later answer", "from_peer": string(bob.id)})
+	asker.next(t, "later answer")
+}

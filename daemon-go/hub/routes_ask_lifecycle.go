@@ -1040,12 +1040,8 @@ func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, f
 		// The asker's waiter left between the claim and the close, so the
 		// ask went back to push: nobody will collect the reply, push it.
 		if closed && resolved.ReplyDelivery != "pull" {
-			res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{
-				FromPeer: sender, ToPeer: string(ask.FromPeerID), Text: framed,
-				BypassCircle: true, Attachments: attachments,
-				CorrelationID: ask.CorrelationID, ThreadText: threadText,
-			})
-			h.recordAskClosed(ctx, ask, closeReason, message, err == nil && res.Delivered(), len(attachments) > 0)
+			delivered := h.ask.delivery.PushClosedReply(ctx, ask, sender, framed, threadText, attachments)
+			h.recordAskClosed(ctx, ask, closeReason, message, delivered, len(attachments) > 0)
 			return nil
 		}
 		h.recordPulledReply(ctx, ask, sender, threadText, attachments)
@@ -1077,29 +1073,10 @@ func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, f
 	return nil
 }
 
-// recordPulledReply stores a pull-mode ask's reply as a reply message to the
-// asker (#690), as a pushed reply is stored by its delivery. Nothing is pushed:
-// the waiter returns the reply, and an asker that stopped waiting reads it in
-// full with read_message or list_messages, where it stays unread until then.
+// recordPulledReply stores a pull-mode ask's reply for the asker
+// (service.PeerDelivery.RecordReply).
 func (h *Hub) recordPulledReply(ctx context.Context, ask *service.Ask, sender, text string, attachments []map[string]any) {
-	// A remote asker's reply is recorded by its own machine, when the
-	// result settles there (deliverOutbound): no local peer reads it here.
-	if h.messages == nil || ask == nil || ask.FromPeerID == "" || proto.IsRemotePeerID(ask.FromPeerID) {
-		return
-	}
-	// A sender that is not a peer (the operator) is named, with no id, as
-	// a pushed notice names it.
-	fromID, fromName := "", sender
-	if sender == string(ask.ToPeerID) {
-		fromID, fromName = sender, string(ask.ToPeerName)
-	} else if p, ok := h.ask.reg.GetPeer(proto.PeerID(sender)); ok && p != nil {
-		fromID, fromName = string(p.PeerID), string(p.DisplayName)
-	}
-	h.messages.Record(ctx, state.PeerMessage{
-		Kind: state.MessageReply, PeerID: string(ask.FromPeerID), PeerName: string(ask.FromPeerName),
-		FromPeerID: fromID, FromName: fromName, CorrelationID: ask.CorrelationID,
-		TraceID: ask.CorrelationID, Text: text, Attachments: attachments,
-	})
+	h.ask.delivery.RecordReply(ctx, ask, sender, text, attachments)
 }
 
 // ----------------------------------------------------------------------------

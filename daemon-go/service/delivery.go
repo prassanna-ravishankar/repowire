@@ -835,14 +835,19 @@ func (d *PeerDelivery) completeRuntimeAsk(ctx context.Context, cid string, reply
 	if isError {
 		reason = "send_failed"
 	}
-	// A pull asker (relay MCP, jobs) retrieves the reply from the ask itself,
-	// exactly as an ack would leave it; it has no socket to push to.
+	framed := ask.ReplyFrame("ack") + " " + body
+	// A pull asker (relay MCP, jobs, a waiter) retrieves the reply from the
+	// ask itself, exactly as an ack would leave it; it has no socket to push
+	// to. A waiter that left before the close handed the ask back to push.
 	if ask.ReplyDelivery == "pull" {
 		closed, ok := d.asks.Resolve(ctx, cid, reason, &body, nil)
-		d.reportClosed(ctx, closed, ok, reason, body, !isError)
+		delivered := !isError
+		if ok && closed.ReplyDelivery != "pull" {
+			delivered = d.PushClosedReply(ctx, closed, string(closed.ToPeerID), framed, body, nil) && !isError
+		}
+		d.reportClosed(ctx, closed, ok, reason, body, delivered)
 		return
 	}
-	framed := ask.ReplyFrame("ack") + " " + body
 	result, err := d.Notify(ctx, NotifyParams{FromPeer: string(ask.ToPeerID), ToPeer: string(ask.FromPeerID), Text: framed, BypassCircle: true, CorrelationID: cid, ThreadText: body})
 	delivered := err == nil && result.Delivered()
 	if !delivered && !isError && !(err == nil && result.Queued()) {
@@ -858,6 +863,49 @@ func (d *PeerDelivery) completeRuntimeAsk(ctx context.Context, cid string, reply
 	}
 	closed, ok := d.asks.Close(ctx, cid, reason)
 	d.reportClosed(ctx, closed, ok, reason, body, delivered)
+}
+
+// RecordReply stores an ask's reply as an unread reply message to the asker
+// (#690), as a pushed reply is stored by its delivery, without pushing it: a
+// pull asker's waiter returns the reply, and an asker that stopped waiting
+// reads it with read_message or list_messages. text is the reply body.
+func (d *PeerDelivery) RecordReply(ctx context.Context, ask *Ask, sender, text string, attachments []map[string]any) {
+	// A remote asker's reply is recorded by its own machine, when the
+	// result settles there: no local peer reads it here.
+	if d.messages == nil || ask == nil || ask.FromPeerID == "" || proto.IsRemotePeerID(ask.FromPeerID) {
+		return
+	}
+	// A sender that is not a peer (the operator) is named, with no id, as
+	// a pushed notice names it.
+	fromID, fromName := "", sender
+	if sender == string(ask.ToPeerID) {
+		fromID, fromName = sender, string(ask.ToPeerName)
+	} else if p, ok := d.reg.GetPeer(proto.PeerID(sender)); ok && p != nil {
+		fromID, fromName = string(p.PeerID), string(p.DisplayName)
+	}
+	d.messages.Record(ctx, state.PeerMessage{
+		Kind: state.MessageReply, PeerID: string(ask.FromPeerID), PeerName: string(ask.FromPeerName),
+		FromPeerID: fromID, FromName: fromName, CorrelationID: ask.CorrelationID,
+		TraceID: ask.CorrelationID, Text: text, Attachments: attachments,
+	})
+}
+
+// PushClosedReply sends the reply to an ask that is already closed, for an
+// asker whose waiter left before the close (#719). The ask cannot be reopened
+// for a retry, so a send that fails is kept as RecordReply keeps a pulled
+// reply: durable and unread, never lost. Reports whether it was delivered.
+func (d *PeerDelivery) PushClosedReply(ctx context.Context, ask *Ask, sender, framed, body string, attachments []map[string]any) bool {
+	res, err := d.Notify(ctx, NotifyParams{
+		FromPeer: sender, ToPeer: string(ask.FromPeerID), Text: framed,
+		BypassCircle: true, Attachments: attachments,
+		CorrelationID: ask.CorrelationID, ThreadText: body,
+	})
+	if err != nil {
+		log.Printf("delivery: reply to ask %s could not be pushed (%v); kept as an unread message", ask.CorrelationID, err)
+		d.RecordReply(ctx, ask, sender, body, attachments)
+		return false
+	}
+	return res.Delivered()
 }
 
 // reportClosed hands a close this delivery made to the installed recorder.
