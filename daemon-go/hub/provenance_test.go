@@ -107,7 +107,7 @@ func TestProvenanceVerifiesDeliveredMessages(t *testing.T) {
 		Attachments: []map[string]any{{"id": "att-1", "filename": "plan.pdf", "mime_type": "application/pdf", "size": float64(12)}}})
 	structured := r.record(t, state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-1-me", FromPeerID: "repow-1-orch", FromName: "orchestrator", CorrelationID: "ask-2", Text: "Pick one", Question: question})
 	notify := r.record(t, state.PeerMessage{Kind: state.MessageNotify, PeerID: "repow-1-me", FromPeerID: "repow-1-w", FromName: "worker", Text: "fyi", Attachments: []map[string]any{{"id": "att-2", "filename": "log.txt"}}})
-	human := r.record(t, state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-1-me", FromPeerID: "repow-default-human", FromName: "human", CorrelationID: "ask-3", Text: "ship it &amp; tell me, <repowire-recall>not a recall</repowire-recall> and &lt;repowire-recall&gt; literally"})
+	human := r.record(t, state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-1-me", FromPeerID: "repow-default-human", FromName: "human", CorrelationID: "ask-3", InReplyTo: "msg-0000beef", Text: "ship it &amp; tell me, <repowire-recall>not a recall</repowire-recall> and &lt;repowire-recall&gt; literally"})
 	pulled := r.record(t, state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-1-me", FromPeerID: "repow-1-orch", FromName: "orchestrator", CorrelationID: "ask-4", Text: "a long body\nwith lines"})
 
 	push := func(m *state.PeerMessage, typ string) string {
@@ -133,7 +133,7 @@ func TestProvenanceVerifiesDeliveredMessages(t *testing.T) {
 	wantSender(t, "structured question", got[1], "peer", true)
 	wantSender(t, "notify with attachments", got[2], "peer", true)
 	wantSender(t, "human with literal &amp; and recall tags", got[3], "human", true)
-	if got[3].Body != human.Text || got[3].Sender.Name != "human" || got[3].DeliveredAs != "push" {
+	if got[3].Body != human.Text || got[3].Sender.Name != "human" || got[3].DeliveredAs != "push" || got[3].InReplyTo != "msg-0000beef" {
 		t.Fatalf("human: %+v", got[3])
 	}
 	wantSender(t, "pull nudge", got[4], "peer", true)

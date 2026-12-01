@@ -249,7 +249,7 @@ func TestInboxThreadsRepliesOnlyOnTheHumansOwnAsks(t *testing.T) {
 	f := newInboxFixture(t, config.HumanConfig{})
 	ctx := context.Background()
 	mine, _ := f.asks.Register(ctx, RegisterAskParams{FromPeerID: f.human.PeerID, FromPeerName: f.human.DisplayName, ToPeerID: f.alpha.PeerID, ToPeerName: f.alpha.DisplayName, Text: "status?"})
-	f.inbox.RecordOutbound(ctx, mine, f.alpha, "status?", "telegram", "100")
+	f.inbox.RecordOutbound(ctx, mine, f.alpha, "status?", "telegram", "100", "")
 	foreign, _ := f.asks.Register(ctx, RegisterAskParams{FromPeerID: f.beta.PeerID, ToPeerID: f.alpha.PeerID, Text: "unrelated"})
 
 	threaded, err := f.delivery.Notify(ctx, NotifyParams{FromPeer: "alpha", ToPeer: "prass", Text: "[ack #" + mine + " from @alpha] green", CorrelationID: mine, ThreadText: "green"})

@@ -7,7 +7,7 @@ import RepowireKit
 let args = CommandLine.arguments
 guard args.count >= 4, let relay = URL(string: args[1]) else {
     print(
-        "usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|images|ask|notify|roundtrip|nudge|resync|stream|since|provenance|order|messages|paging|pane|share]"
+        "usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|images|ask|notify|roundtrip|nudge|resync|stream|since|provenance|order|messages|paging|pane|share|reply]"
     )
     exit(2)
 }
@@ -376,6 +376,21 @@ await check("pane") {
     } catch let error as PaneUnavailable {
         return "unavailable as \(error.code): \(error.hint)"
     }
+}
+
+await check("reply") {
+    // As the reply sheet sends it: the quoted opening and in_reply_to naming
+    // the original; the daemon's record keeps the link (schema 22).
+    let list = try await api.messages(to: target, limit: 10)
+    guard let original = list.first else { throw Failure("no message to reply to for \(target)") }
+    let text = "> [e2e] reply check\n\n[e2e] reply to \(original.messageId), ignore \(stamp)"
+    _ = try await api.send(text, to: target, mode: .notify, attachments: [], inReplyTo: original.messageId)
+    for _ in 0..<10 {
+        let mine = try await api.messages(to: target, limit: 10).first { ($0.preview ?? "").contains("reply check") || $0.inReplyTo != nil }
+        if let mine, mine.inReplyTo == original.messageId { return "a reply's record links \(original.messageId.prefix(8))…" }
+        try await Task.sleep(for: .seconds(1))
+    }
+    throw Failure("the reply's record carries no in_reply_to (a daemon before schema 22?)")
 }
 
 await check("share") {

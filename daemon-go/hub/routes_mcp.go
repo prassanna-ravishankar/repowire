@@ -240,6 +240,7 @@ type mcpNotifyPeerArgs struct {
 	Attachments []map[string]any `json:"attachments,omitempty"`
 	// CorrelationID threads a progress update under the human's ask (#477).
 	CorrelationID string `json:"correlation_id,omitempty" jsonschema:"An open ask between you and the human that this message reports progress on: the human sees it in that ask's thread. It does not answer or close the ask; ack does that. Only for a message to the human."`
+	InReplyTo     string `json:"in_reply_to,omitempty" jsonschema:"The message this replies to, by id (a message_id such as msg-..., or an ask's correlation_id). Shown as a reply link."`
 }
 
 type mcpBroadcastArgs struct {
@@ -395,6 +396,9 @@ func (h *Hub) mcpNotifyPeer(ctx context.Context, delivery *service.PeerDelivery,
 	if args.PeerName == "" || args.Message == "" {
 		return nil, fmt.Errorf("peer_name and message are required")
 	}
+	if err := service.CheckInReplyTo(args.InReplyTo); err != nil {
+		return nil, err
+	}
 	if delivery == nil {
 		return nil, fmt.Errorf("notify_peer is not wired (no delivery service configured)")
 	}
@@ -411,6 +415,7 @@ func (h *Hub) mcpNotifyPeer(ctx context.Context, delivery *service.PeerDelivery,
 		Circle:      h.mcpSendCircle(fromPeer, args.Circle),
 		Attachments: args.Attachments,
 		ThreadID:    args.CorrelationID,
+		InReplyTo:   args.InReplyTo,
 	}
 	var result service.NotifyResult
 	var deliveryID string

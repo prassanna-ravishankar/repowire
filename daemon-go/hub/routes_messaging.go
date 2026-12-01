@@ -98,6 +98,8 @@ type notifyRequest struct {
 	// CorrelationID is an ask of the human's this notify reports progress
 	// on: the inbox threads it there (service.NotifyParams.ThreadID).
 	CorrelationID string `json:"correlation_id"`
+	// InReplyTo is what this message replies to (see AskRequest.InReplyTo).
+	InReplyTo string `json:"in_reply_to"`
 }
 
 type notifyResponse struct {
@@ -152,6 +154,10 @@ func (mr *MessagingRoutes) handleNotify(w http.ResponseWriter, r *http.Request) 
 	if writeTextTooLong(w, service.CheckMessage(req.Text)) {
 		return
 	}
+	if err := service.CheckInReplyTo(req.InReplyTo); err != nil {
+		writeJSONError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
 
 	ctx := r.Context()
 	// Maintenance piggy-backs on the request; never a timer.
@@ -186,6 +192,7 @@ func (mr *MessagingRoutes) handleNotify(w http.ResponseWriter, r *http.Request) 
 		Circle:       req.Circle,
 		Attachments:  req.Attachments,
 		ThreadID:     req.CorrelationID,
+		InReplyTo:    req.InReplyTo,
 	})
 	if err != nil {
 		mr.writeNotifyError(w, ctx, req, deliveryID, err)

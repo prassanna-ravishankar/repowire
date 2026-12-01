@@ -106,6 +106,7 @@ type InboxStoreParams struct {
 	Text        string
 	Attachments []map[string]any
 	Question    map[string]any
+	InReplyTo   string
 }
 
 // Inbox owns the human peer's items and their surface pushes.
@@ -243,6 +244,7 @@ func (i *Inbox) Store(ctx context.Context, params InboxStoreParams) (InboxReceip
 		Text:          params.Text,
 		Attachments:   params.Attachments,
 		Question:      params.Question,
+		InReplyTo:     params.InReplyTo,
 	}
 	if item.TraceID == "" {
 		item.TraceID = item.ID
@@ -301,7 +303,7 @@ func (i *Inbox) Store(ctx context.Context, params InboxStoreParams) (InboxReceip
 // RecordOutbound stores what the human sent (an ask typed on a surface) so the
 // recipient's reply can thread against it. ref is the surface's own message
 // id, when the surface has one.
-func (i *Inbox) RecordOutbound(ctx context.Context, cid string, to *proto.Peer, text, surface, ref string) {
+func (i *Inbox) RecordOutbound(ctx context.Context, cid string, to *proto.Peer, text, surface, ref, inReplyTo string) {
 	human, humanName := i.Human()
 	if human == "" || to == nil {
 		return
@@ -310,7 +312,7 @@ func (i *Inbox) RecordOutbound(ctx context.Context, cid string, to *proto.Peer, 
 		Direction: state.InboxOut, Kind: InboxAsk, TraceID: cid, TraceKind: "ask",
 		FromPeerID: string(human), FromName: string(humanName),
 		ToPeerID: string(to.PeerID), ToName: string(to.DisplayName),
-		CorrelationID: cid, Text: text,
+		CorrelationID: cid, Text: text, InReplyTo: inReplyTo,
 	}
 	if err := i.store.InsertInboxItem(ctx, item); err != nil {
 		log.Printf("inbox: record outbound %s: %v", cid, err)
