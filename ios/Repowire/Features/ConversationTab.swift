@@ -147,6 +147,12 @@ struct ConversationTab: View {
             }
             replies.linked = linked
         }
+        // At All, the journal's own events (an agent online, a turn) are items:
+        // any new one refreshes the page.
+        .onChange(of: model.events.last?.id) {
+            guard feed.zoom == .all else { return }
+            Task { await feed.load(model, around: feed.anchor) }
+        }
         // New items, answers and reads arrive as inbox and conversation events.
         .onChange(of: model.conversations) { Task { await feed.load(model, around: feed.anchor) } }
         // An Inbox tap or a notification: this item's home conversation, centred.

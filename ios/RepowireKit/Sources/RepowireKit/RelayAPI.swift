@@ -279,7 +279,10 @@ public struct RelayAPI: MeshService {
     }
 
     /// The front door (gateway step 2): `to` is the viewed peer, or nil in the
-    /// every agent view (the orchestrator). Reuse `idempotencyKey` on a retry.
+    /// every agent view (the orchestrator). A reply passes nil with
+    /// `inReplyTo`, so it goes to the item's agent (an explicit `to` wins over
+    /// it). The response's `peer` is the conversation the message sits in.
+    /// Reuse `idempotencyKey` on a retry.
     public func postConversation(
         text: String, to peerId: String?, inReplyTo: String?, idempotencyKey: String, attachments: [AttachmentRef]
     ) async throws -> ConversationSent {
