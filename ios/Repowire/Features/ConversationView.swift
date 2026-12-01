@@ -373,10 +373,16 @@ struct ConversationView<Top: View>: View {
         // Your answers to its asks, from any surface, in the daemon's record;
         // this phone's own record covers an older daemon and the moment before.
         let answeredHere = Set(model.sent(to: peer).compactMap(\.answers))
+        // A reply that answered the ask (the daemon takes a reply to a message
+        // linked to an open ask as its answer, #734) already shows as your
+        // message: its words are not drawn a second time.
+        let yourWords = Set(
+            model.sent(to: peer).map { normalized($0.text) } + fromDaemon.compactMap { $0.text.map(normalized) })
         let answers = model.inboxItems
             .filter { $0.fromPeerId == peer.peerId && $0.kind == "ask" && $0.replyText != nil }
             .compactMap { item -> Entry? in
-                guard let cid = item.correlationId, !answeredHere.contains(cid), !carried.contains(cid), let text = item.replyText
+                guard let cid = item.correlationId, !answeredHere.contains(cid), !carried.contains(cid), let text = item.replyText,
+                    !yourWords.contains(normalized(text))
                 else { return nil }
                 return .sent(
                     AppModel.SentAsk(

@@ -256,9 +256,18 @@ public struct RelayAPI: MeshService {
         _ = try await data(for: request("answer", method: "POST", body: body))
     }
 
+    /// The newest page of the inbox, plus every ask still waiting on the human
+    /// however old (`needs_reply=1`, daemon #722): an open ask past the page
+    /// would otherwise drop out of Needs you. A daemon that predates the
+    /// filter ignores it; only open asks are kept from its answer either way.
     public func inbox() async throws -> [InboxItem] {
-        let data = try await data(for: request("inbox", query: [URLQueryItem(name: "limit", value: "100")]))
-        return try Self.decoder.decode(InboxPage.self, from: data).items.elements
+        async let page = data(for: request("inbox", query: [URLQueryItem(name: "limit", value: "100")]))
+        async let open = data(for: request("inbox", query: [URLQueryItem(name: "needs_reply", value: "1")]))
+        var items = try Self.decoder.decode(InboxPage.self, from: try await page).items.elements
+        let older = (try? Self.decoder.decode(InboxPage.self, from: try await open).items.elements) ?? []
+        let known = Set(items.map(\.id))
+        items += older.filter { $0.needsReply && !known.contains($0.id) }
+        return items
     }
 
     public func markRead(itemId: String) async throws {
