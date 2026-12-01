@@ -664,3 +664,19 @@ func TestTelegramMarksAWithdrawnItem(t *testing.T) {
 		t.Fatalf("note = %+v", note)
 	}
 }
+
+// A daemon close names no one: "Expired: why", no "by".
+func TestTelegramMarksAnExpiredItemWithoutABy(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	bot, _ := newSurfaceBot(t, api.URL, "http://127.0.0.1:1")
+	frame := map[string]any{"type": "inbox_resolved", "item_id": "inb-1", "resolution": "expired", "by": "", "reason": "no answer before it expired", "refs": []any{"501"}}
+	if err := bot.onInboxResolved(context.Background(), frame); err != nil {
+		t.Fatal(err)
+	}
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	note := api.calls[len(api.calls)-1]
+	if text := note.payload["text"].(string); !strings.Contains(text, "Expired: no answer before it expired") || strings.Contains(text, " by ") {
+		t.Fatalf("note = %q", text)
+	}
+}

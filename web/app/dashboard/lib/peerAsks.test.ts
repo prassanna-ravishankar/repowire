@@ -82,5 +82,8 @@ describe("resolutionLabel (#732)", () => {
     expect(resolutionLabel({ ...withdrawn, resolved_by: "operator" })).toBe("Withdrawn by the operator");
     expect(resolutionLabel({ ...withdrawn, resolved_by: "repow-1-orch" })).toBe("Withdrawn by an orchestrator");
     expect(resolutionLabel(item({ resolution: "resolved", resolved_by: "p1" }))).toBe("Resolved by @alice");
+    expect(resolutionLabel(item({ kind: "ask", resolution: "expired", resolved_by: "daemon" }))).toBe("Expired");
+    expect(resolutionLabel(item({ kind: "ask", resolution: "lost", resolved_by: "daemon" }))).toBe("Lost");
+    expect(resolutionLabel(item({ kind: "ask", resolution: "closed", resolved_by: "daemon" }))).toBe("Closed");
   });
 });

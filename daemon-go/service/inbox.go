@@ -405,7 +405,14 @@ func (i *Inbox) OpenAsks(ctx context.Context) ([]state.InboxItem, error) {
 const (
 	ResolutionWithdrawn = "withdrawn" // an ask its sender, the operator or an orchestrator cancelled
 	ResolutionResolved  = "resolved"  // a notice its sender closed
+	// An ask that closed without the human (#733).
+	ResolutionExpired = "expired" // its lifetime ran out
+	ResolutionClosed  = "closed"  // closed some other way (send failure, its holder retired, ...)
+	ResolutionLost    = "lost"    // the daemon no longer holds it (closed while down, or before #718)
 )
+
+// daemonResolver is who closed an item when no one did: the daemon.
+const daemonResolver = "daemon"
 
 // Resolve records that item was closed by someone other than the human (#732)
 // and tells every surface at once: the item leaves needs-reply and unread
@@ -413,6 +420,12 @@ const (
 // "operator"), byName how surfaces name them. False when the item was already
 // resolved or answered.
 func (i *Inbox) Resolve(ctx context.Context, item *state.InboxItem, resolution, by, byName, reason string) (bool, error) {
+	return i.resolve(ctx, item, resolution, by, byName, reason, true)
+}
+
+// resolve is Resolve; announce false records it without telling surfaces
+// (a startup sweep over old items must not post under each of them).
+func (i *Inbox) resolve(ctx context.Context, item *state.InboxItem, resolution, by, byName, reason string, announce bool) (bool, error) {
 	changed, err := i.store.ResolveInboxItem(ctx, item.ID, resolution, by, reason)
 	if err != nil || !changed {
 		return changed, err
@@ -420,9 +433,77 @@ func (i *Inbox) Resolve(ctx context.Context, item *state.InboxItem, resolution, 
 	detail := map[string]any{"item_id": item.ID, "resolution": resolution, "resolved_by": by, "read": true, "answerable": false}
 	i.trace(ctx, item, "inbox_resolved", "", detail)
 	i.reg.AddEvent(ctx, "inbox_updated", detail)
-	id := item.ID
-	i.spawn(func() { i.announceResolved(id, resolution, byName, reason) })
+	if announce {
+		id := item.ID
+		i.spawn(func() { i.announceResolved(id, resolution, byName, reason) })
+	}
 	return true, nil
+}
+
+// closeResolution is how the human's item reads once the ask behind it
+// closed without them, and why, in words; "" when the close is recorded
+// elsewhere: the human's own answer (as the reply) or a cancel (WithdrawAsk,
+// with its actor). held reports whether the human still held the ask.
+func closeResolution(ask *Ask, reason string, held bool) (resolution, why string) {
+	if !held {
+		// They handed it on, and it closed with its new holder.
+		switch reason {
+		case "cancelled":
+			return "", ""
+		case "evicted", "expired":
+			return ResolutionExpired, "handed on, and it expired with its new holder"
+		}
+		return ResolutionClosed, "handed on, and settled by its new holder"
+	}
+	switch reason {
+	case "ack", "ack_with_msg", "declined", "cancelled":
+		return "", ""
+	case "answered":
+		// A blocking question's timer commits its default answer: the human
+		// did not answer, it timed out.
+		if answeredByDefault(ask) {
+			return ResolutionExpired, "no answer before it timed out"
+		}
+		return "", ""
+	case "evicted", "expired":
+		return ResolutionExpired, "no answer before it expired, or its asker left the mesh"
+	case "reply_to":
+		return ResolutionClosed, "superseded by a follow-up"
+	case "send_failed", "not_delivered":
+		return ResolutionClosed, "could not be delivered"
+	}
+	return ResolutionClosed, reason
+}
+
+// SweepLost marks lost every unanswered ask item whose ask the tracker no
+// longer holds: it closed while the daemon was down, or before open asks
+// survived a restart (#718). Run once at startup, after asks are restored
+// and rehydrated. Surfaces are not told: these are old items.
+func (i *Inbox) SweepLost(ctx context.Context) (int, error) {
+	items, err := i.store.AllUnrepliedInboxAsks(ctx)
+	if err != nil {
+		return 0, err
+	}
+	lost := 0
+	for idx := range items {
+		item := &items[idx]
+		if item.Resolution != "" || item.CorrelationID == "" {
+			continue
+		}
+		if i.asks != nil {
+			if _, ok := i.asks.Get(item.CorrelationID); ok {
+				continue
+			}
+		}
+		changed, err := i.resolve(ctx, item, ResolutionLost, daemonResolver, "", "no longer open when the daemon started", false)
+		if err != nil {
+			return lost, err
+		}
+		if changed {
+			lost++
+		}
+	}
+	return lost, nil
 }
 
 // WithdrawAsk resolves the human's unanswered items for ask cid as withdrawn
@@ -513,7 +594,7 @@ func (i *Inbox) Answerable(item *state.InboxItem) bool {
 // event left, so the last update for an item tells the truth.
 func (i *Inbox) AskSettled(ev AskSettled) {
 	human, _ := i.Human()
-	if human == "" || ev.Ask == nil || (ev.Ask.ToPeerID != human && ev.MovedFrom != human) {
+	if human == "" || ev.Ask == nil || (ev.Ask.ToPeerID != human && ev.MovedFrom != human && !(ev.Ask.Closed && ev.Ask.HeldBefore(human))) {
 		return
 	}
 	i.settleMu.Lock()
@@ -581,11 +662,21 @@ func (i *Inbox) drainSettles() {
 			continue
 		}
 		answerable := !ev.Ask.Closed && ev.Ask.ToPeerID == human
+		resolution, why := "", ""
+		if ev.Ask.Closed {
+			resolution, why = closeResolution(ev.Ask, ev.Reason, ev.Ask.ToPeerID == human)
+		}
 		for idx := range items {
 			item := &items[idx]
 			detail := map[string]any{"item_id": item.ID, "answerable": answerable, "reason": ev.Reason, "holder": string(ev.Ask.ToPeerName)}
 			i.trace(ctx, item, "inbox_settled", "", detail)
 			i.reg.AddEvent(ctx, "inbox_updated", detail)
+			// It closed without the human answering: say how (#733).
+			if resolution != "" {
+				if _, err := i.Resolve(ctx, item, resolution, daemonResolver, "", why); err != nil {
+					log.Printf("inbox: settle %s as %s: %v", item.ID, resolution, err)
+				}
+			}
 		}
 	}
 }
@@ -1056,4 +1147,20 @@ func RegisterHumanPeer(ctx context.Context, reg *peer.Registry, name, machine st
 	}
 	reg.SetHumanPeer(id)
 	return id, assigned, nil
+}
+
+// answeredByDefault reports whether a question's recorded answer is its
+// default_answer, which only its timer commits (a timed-out question, or a
+// tool permission denied by default).
+func answeredByDefault(ask *Ask) bool {
+	if ask == nil || ask.Answer == nil {
+		return false
+	}
+	if ask.Answer.Outcome == "timed_out" {
+		return true
+	}
+	def, _ := ask.Question["default_answer"].(map[string]any)
+	outcome, _ := def["outcome"].(string)
+	message, _ := def["message"].(string)
+	return outcome != "" && outcome == ask.Answer.Outcome && ask.Answer.Message != nil && *ask.Answer.Message == message
 }

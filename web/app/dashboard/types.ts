@@ -317,8 +317,12 @@ export interface InboxItem {
   /** What the human answered with: their words, or the chosen option's title. */
   reply_text?: string;
   reply_option_id?: string;
-  /** Set when someone other than the human closed it (#732): "withdrawn" (an ask) or "resolved" (a notice). */
-  resolution?: "withdrawn" | "resolved";
+  /**
+   * Set when it closed without the human: "withdrawn" (an ask its sender or an
+   * operator cancelled) or "resolved" (a notice its sender closed), #732; or,
+   * closed by the daemon (resolved_by "daemon"), "expired", "closed" or "lost", #733.
+   */
+  resolution?: "withdrawn" | "resolved" | "expired" | "closed" | "lost";
   resolved_at?: string;
   /** Who closed it: a peer id, or "operator". */
   resolved_by?: string;
