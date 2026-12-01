@@ -46,7 +46,7 @@ Send a fire-and-forget nudge:
 /fyi logs are uploaded
 ```
 
-Reply to an agent's message with Telegram's **Reply**: on an ask it acks the ask with your text; on anything else it opens a new ask to that agent. A reply to any part of a long, split message works. Plain text typed straight under an open ask (nothing else in the chat between them) answers that ask too. Anything else you type goes to the current conversation as a new message; use `@name message` to send something new even right under an ask. An agent's answer to your ask arrives as a Telegram reply under your original message.
+Reply to an agent's message with Telegram's **Reply**: on an ask it acks the ask with your text; on anything else it opens a new ask to that agent. A reply to any part of a long, split message works. Plain text typed straight under an open ask (nothing else in the chat between them) answers that ask too, whichever agent sent it; a choice question still needs its buttons. Anything else you type goes to the current conversation as a new message, including text under a progress note; use `@name message` to send something new even right under an ask. An ask that arrives just as you send counts as the message above yours. An agent's answer to your ask arrives as a Telegram reply under your original message.
 
 Messages carry buttons only where a bot would offer a choice: a choice question shows its options (plus **✕ Deny** for a tool permission), and an acknowledge question shows **✓ Ack**. A plain message or a free-text ask has no buttons; Reply, or plain text right under it, is the answer.
 

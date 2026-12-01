@@ -46,8 +46,9 @@ type InboxReplyRequest struct {
 	Ref        string  `json:"ref,omitempty"`
 	Text       string  `json:"text"`
 	OptionID   *string `json:"option_id,omitempty"`
-	// AnswerOnly makes the reply act only when the item it names holds an
-	// ask the human can answer now; anything else is a 404 and nothing is
+	// AnswerOnly makes the reply act only when the item rendered as exactly
+	// that ref holds an ask the human can answer now with this reply (text
+	// alone does not answer a choice); anything else is a 404 and nothing is
 	// sent. A surface sets it for plain text typed right under an ask.
 	AnswerOnly bool `json:"answer_only,omitempty"`
 }
@@ -191,7 +192,13 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusUnprocessableEntity, "surface and surface_ref are required without an item id")
 			return
 		}
-		found, err := h.inbox.BySurfaceRef(ctx, req.Surface, req.SurfaceRef)
+		lookup := h.inbox.BySurfaceRef
+		if req.AnswerOnly {
+			// Only the item rendered as that very ref: a progress note under
+			// an ask must not stand in for the ask.
+			lookup = h.inbox.RenderedAs
+		}
+		found, err := lookup(ctx, req.Surface, req.SurfaceRef)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -202,8 +209,8 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 		}
 		item = found
 	}
-	if req.AnswerOnly && !h.inbox.Answerable(item) {
-		writeJSONError(w, http.StatusNotFound, "item "+item.ID+" holds no ask the human can answer")
+	if req.AnswerOnly && !(h.inbox.Answerable(item) && (req.OptionID != nil || h.inbox.TextAnswerable(item))) {
+		writeJSONError(w, http.StatusNotFound, "item "+item.ID+" holds no ask this reply can answer")
 		return
 	}
 	result, err := h.replyToInboxItem(ctx, item, req)

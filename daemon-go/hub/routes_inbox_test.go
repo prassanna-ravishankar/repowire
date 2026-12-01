@@ -960,6 +960,32 @@ func TestHumanInboxAnswerOnlyActsOnlyOnAnOpenAsk(t *testing.T) {
 	if resp := answer("702", "again"); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("answer_only on a closed ask = %d, want 404", resp.StatusCode)
 	}
+
+	// A choice needs one of its options: text alone is refused.
+	choice := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "allow?",
+		"question": map[string]any{"kind": "choice", "options": []any{map[string]any{"id": "yes", "title": "Yes"}}}}))
+	waitRef("703")
+	if resp := answer("703", "what's the status?"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("answer_only text on a choice = %d, want 404", resp.StatusCode)
+	}
+	if ask, _ := s.asks.Get(choice["correlation_id"].(string)); ask.Closed {
+		t.Fatal("text closed a choice question")
+	}
+
+	// A progress note threaded under an open ask is not the ask: only the
+	// item rendered as that very ref counts.
+	open := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "ship it?"}))
+	openCID := open["correlation_id"].(string)
+	waitRef("704")
+	_ = decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "CI is running", "correlation_id": openCID}))
+	waitRef("705")
+	if resp := answer("705", "new request"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("answer_only under a progress note = %d, want 404", resp.StatusCode)
+	}
+	if ask, _ := s.asks.Get(openCID); ask.Closed {
+		t.Fatal("text under a progress note closed the ask above it")
+	}
+
 	items, err := s.store.ListInbox(context.Background(), state.InboxFilter{})
 	if err != nil {
 		t.Fatal(err)

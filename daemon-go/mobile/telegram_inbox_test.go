@@ -601,6 +601,24 @@ func TestTelegramPlainTextWithNoAskAboveIsANewMessage(t *testing.T) {
 	}
 }
 
+// A plain answer the daemon refuses for any reason (a choice question needs
+// an option) never loses the message: it goes to the target.
+func TestTelegramRefusedPlainAnswerStillSendsTheMessage(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	daemon, requests := fakeInboxDaemon(t, http.StatusUnprocessableEntity)
+	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
+	bot.setTarget("repow-1-orch")
+	if err := bot.onUpdate(context.Background(), plainUpdate(501, "what's the status?")); err != nil {
+		t.Fatal(err)
+	}
+	if req := nextAction(requests); req.path != "/inbox/reply" {
+		t.Fatalf("first request = %+v", req)
+	}
+	if ask := nextAction(requests); ask.path != "/ask" || ask.payload["text"] != "what's the status?" {
+		t.Fatalf("fallback = %+v", ask)
+	}
+}
+
 // Addressed text, commands and a swipe-reply that matched nothing never try
 // the message above.
 func TestTelegramPlainAnswerSkipsAddressedText(t *testing.T) {

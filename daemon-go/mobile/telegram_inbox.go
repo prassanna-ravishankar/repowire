@@ -337,7 +337,9 @@ func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, mess
 	if err != nil {
 		return true, err
 	}
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusServiceUnavailable {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusServiceUnavailable || answerOnly && resp.StatusCode >= 300 {
+		// A guessed answer that did not land must not lose the message: it
+		// goes on as ordinary text.
 		return false, nil
 	}
 	if resp.StatusCode >= 300 {

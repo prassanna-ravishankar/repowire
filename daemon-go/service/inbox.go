@@ -359,6 +359,27 @@ func (i *Inbox) BySurfaceRef(ctx context.Context, surface, ref string) (*state.I
 	return item, nil
 }
 
+// RenderedAs finds the item a surface rendered as ref, exactly: unlike
+// BySurfaceRef it never follows a thread to another item.
+func (i *Inbox) RenderedAs(ctx context.Context, surface, ref string) (*state.InboxItem, error) {
+	return i.store.InboxItemBySurfaceRef(ctx, surface, ref)
+}
+
+// TextAnswerable reports whether text alone can answer item: an ask the
+// human can answer now whose question, if any, is not a choice (a choice
+// needs one of its options).
+func (i *Inbox) TextAnswerable(item *state.InboxItem) bool {
+	if !i.Answerable(item) {
+		return false
+	}
+	ask, ok := i.asks.Get(item.CorrelationID)
+	if !ok {
+		return false
+	}
+	kind, _ := ask.Question["kind"].(string)
+	return kind != "choice"
+}
+
 // MarkRead marks the item read for every surface; repeat calls are no-ops.
 func (i *Inbox) MarkRead(ctx context.Context, item *state.InboxItem, surface string) error {
 	changed, err := i.store.MarkInboxRead(ctx, item.ID, surface)
