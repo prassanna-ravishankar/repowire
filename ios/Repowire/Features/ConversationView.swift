@@ -66,24 +66,24 @@ struct ConversationView<Top: View>: View {
     private func content(_ peer: Peer) -> some View {
         let rows = Row.build(from: timeline(peer))
         return thread(peer, rows: rows)
-            .animation(Theme.Motion.quick, value: atBottom)
+            // The jump chip floats centred over the thread's bottom edge, as in
+            // ChatGPT. On the thread inside the bar's inset, it sits just above
+            // the composer and leaves the inset alone: in the bar it grew the
+            // inset it was measured by, and held itself up or flickered (build
+            // 16, CI). Hung off the composer it landed on send (build 15).
+            .overlay(alignment: .bottom) {
+                if showJump { jumpButton.padding(.bottom, Theme.Space.xs) }
+            }
+            .animation(Theme.Motion.quick, value: showJump)
+            .animation(Theme.Motion.quick, value: unseen > 0)
             .topBar(top)
             .safeAreaBar(edge: .bottom) {
-                // The jump button floats centred above the composer, as in
-                // ChatGPT, inside the bar so it owns its touches: an overlay on
-                // the thread sat under the bar, and one hung off the composer
-                // landed on the send button on a phone (build 15 screenshot).
-                VStack(spacing: 0) {
-                    if showJump { jumpButton }
-                    Composer(
-                        peer: peer, focused: $replies.composing, attachments: $attachments, replyTo: replyTarget(peer),
-                        dismissReply: { replies.dismissedReply = replyTarget(peer)?.correlationId }
-                    ) {
-                        withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
-                    }
+                Composer(
+                    peer: peer, focused: $replies.composing, attachments: $attachments, replyTo: replyTarget(peer),
+                    dismissReply: { replies.dismissedReply = replyTarget(peer)?.correlationId }
+                ) {
+                    withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
                 }
-                .animation(Theme.Motion.quick, value: showJump)
-                .animation(Theme.Motion.quick, value: unseen > 0)
             }
             .navigationTitle(model.name(peer))
             .navigationBarTitleDisplayMode(.inline)
@@ -262,12 +262,7 @@ struct ConversationView<Top: View>: View {
         // the newest message (CI probe: offset -59, container 509, insets
         // 179/184, content 630).
         .onScrollGeometryChange(for: Bool.self) { geometry in
-            // Measured against the composer alone: the chip sits in the same
-            // bar, so while it shows the inset carries its height too. Left in,
-            // showing the chip moved the bottom it was measured from, and the
-            // chip could hold itself up or flicker.
-            let chip = showJump ? Theme.Size.tapTarget : 0
-            let visibleBottom = geometry.visibleRect.maxY - (geometry.contentInsets.bottom - chip)
+            let visibleBottom = geometry.visibleRect.maxY - geometry.contentInsets.bottom
             return visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget
         } action: { _, isAtBottom in
             atBottom = isAtBottom
@@ -480,8 +475,8 @@ struct ConversationView<Top: View>: View {
                             .transition(.opacity)
                     }
                 }
-                // A full tap target around the smaller chip; with the composer's
-                // own padding this leaves 12 pt between chip and pill.
+                // A full tap target around the smaller chip; with the padding
+                // under it this leaves about 12 pt between chip and composer.
                 .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
                 .contentShape(.circle)
         }

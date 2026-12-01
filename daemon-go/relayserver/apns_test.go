@@ -519,8 +519,11 @@ func TestInboxSurfacePushRoundTripsThroughTheRelay(t *testing.T) {
 
 	bindToken(t, relayServer, key, liveToken, deadToken)
 	surface := push.NewSurface(store, client, true)
-	if !surface.Live() {
-		t.Fatal("surface with a registered device and a connected relay should be live")
+	// The relay sees the daemon before the client marks itself connected.
+	for deadline := time.Now().Add(5 * time.Second); !surface.Live(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("surface with a registered device and a connected relay should be live")
+		}
 	}
 	item := &state.InboxItem{ID: "inb-1", Kind: "ask", FromName: "backend", CorrelationID: "ask-1", Text: "ship it?"}
 	if err := surface.Push(ctx, item); err != nil {
