@@ -34,7 +34,7 @@ struct ConversationView<Top: View>: View {
         /// The scroll geometry as numbers, read by the jump test only
         /// (`-scrollProbe`): elsewhere it would redraw the thread every frame.
         @State private var scrollProbe = ""
-        private static let probesScroll = ProcessInfo.processInfo.arguments.contains("-scrollProbe")
+        private static var probesScroll: Bool { ProcessInfo.processInfo.arguments.contains("-scrollProbe") }
     #endif
     /// You scrolled up yourself: stop following new messages until you return.
     @State private var reading = false
