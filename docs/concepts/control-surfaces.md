@@ -6,7 +6,9 @@ Control surfaces are peers that represent humans or human-facing clients. The da
 
 There is one human. The dashboard, the app, Telegram and Slack are doors to it, not peers: a message sent through any of them is the human's, and agents see it as `@human` whichever surface it came from. Repowire frames it as a direct user instruction at delivery time. `dashboard`, `telegram` and `slack` still work as addresses and resolve to the human, and the Telegram and Slack bridges are left out of peer listings.
 
-Everything sent to the human is one inbox item, shown on every surface, and reading it on one surface reads it everywhere. Only the push is routed: an answer to the human's ask, or a reply in a thread the human started, is pushed only to the surface that message came from (the dashboard serves both the web and the app). When that surface is not live, it is pushed to every surface as usual, so an answer is never stranded. Everything else is pushed per `human.surfaces`.
+Everything sent to the human is one inbox item, shown on every surface, and reading it on one surface reads it everywhere. Only the push is routed: an answer to the human's ask, or a reply in a thread the human started, is pushed only to the surface that message came from (the dashboard serves both the web and the app). When that surface is not live, it is pushed to every surface as usual, so an answer is never stranded. Everything else is pushed per `human.surfaces`. A surface that reconnects catches up on the unread items it missed, so it can still receive a narrowed answer that was never read elsewhere.
+
+The aliases are addresses only: they resolve when a message is sent to or from them, never for a lifecycle or identity change. `repowire peer unregister slack` with no Slack bridge registered is a 404, not the human.
 
 Human surfaces have the `human` role. That role bypasses circle filtering so the human can see and address the mesh without being trapped in one project circle.
 

@@ -33,7 +33,7 @@ func (r *Registry) CheckAccess(ctx context.Context, fromPeer, toPeer string, byp
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	target, terr := r.resolvePeerLocked(toPeer, circle)
+	target, terr := r.resolveAddressLocked(toPeer, circle)
 	if terr != nil {
 		return nil, nil, terr // ambiguous target → fail loud (409)
 	}
@@ -45,9 +45,9 @@ func (r *Registry) CheckAccess(ctx context.Context, fromPeer, toPeer string, byp
 	// (matching _resolve_from_peer_unlocked), then unscoped. An ambiguous-name
 	// error on the sender side is swallowed: an unresolved sender proceeds.
 	targetCircle := target.Circle
-	fromObj, ferr := r.resolvePeerLocked(fromPeer, &targetCircle)
+	fromObj, ferr := r.resolveAddressLocked(fromPeer, &targetCircle)
 	if ferr != nil || fromObj == nil {
-		fromObj, _ = r.resolvePeerLocked(fromPeer, nil)
+		fromObj, _ = r.resolveAddressLocked(fromPeer, nil)
 	}
 
 	target, fromObj = r.inboxAliasLocked(target), r.inboxAliasLocked(fromObj)
@@ -103,12 +103,13 @@ func checkCircleAccess(from, to *proto.Peer, bypass bool) error {
 	return nil
 }
 
-// GetPeerByName resolves a display_name (or peer_id) within an optional circle
-// scope to the single canonical peer. Ambiguity is a fail-loud error (→ 409),
-// matching the askRoutesRegistry seam and peer_registry.get_peer's
-// _lookup_peer_unlocked. (nil,nil) means no such peer (→ 404).
+// GetPeerByName resolves an address (a display_name or peer_id, or one of
+// the human's surface aliases) within an optional circle scope to the single
+// canonical peer: the send paths' lookup (ResolveAddress). Ambiguity is a
+// fail-loud error (→ 409). (nil,nil) means no such peer (→ 404). Lifecycle
+// routes use ResolvePeer, which does not alias.
 func (r *Registry) GetPeerByName(name string, circle *string) (*proto.Peer, error) {
-	return r.ResolvePeer(name, circle)
+	return r.ResolveAddress(name, circle)
 }
 
 // ResolvePeerStrict resolves an addressing string (peer_id OR display_name),

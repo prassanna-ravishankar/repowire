@@ -276,16 +276,16 @@ func (i *Inbox) Store(ctx context.Context, params InboxStoreParams) (InboxReceip
 		}
 	}
 	i.liveMu.Unlock()
-	i.trace(ctx, item, "inbox_stored", "", map[string]any{"item_id": item.ID, "kind": item.Kind})
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, target.name)
+	}
+	i.trace(ctx, item, "inbox_stored", "", map[string]any{"item_id": item.ID, "kind": item.Kind, "surfaces": names})
 	i.reg.AddEvent(ctx, "inbox_item", map[string]any{
 		"item_id": item.ID, "kind": item.Kind, "from": item.FromName,
 		"from_peer_id": item.FromPeerID, "correlation_id": item.CorrelationID,
 	})
 
-	names := make([]string, 0, len(targets))
-	for _, target := range targets {
-		names = append(names, target.name)
-	}
 	snapshot := *item
 	now := i.now()
 	for _, target := range targets {

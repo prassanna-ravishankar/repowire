@@ -69,7 +69,7 @@ func (r *Registry) resolvePeerLocked(identifier string, circle *string) (*proto.
 		}
 	}
 	if len(matches) == 0 {
-		return r.humanAliasLocked(identifier), nil
+		return nil, nil
 	}
 	if circle != nil {
 		filtered := matches[:0:0]
@@ -241,6 +241,25 @@ func (r *Registry) MappingFor(identifier string, circle *string) (m *proto.Sessi
 		found = &copy
 	}
 	return found, false
+}
+
+// ResolveAddress resolves an address a message is sent to or from: a peer,
+// or the human through one of its surface aliases (humanAliasLocked).
+// Lifecycle and identity changes resolve with ResolvePeer, which never
+// aliases, so "slack" can never retire or rename the human.
+func (r *Registry) ResolveAddress(identifier string, circle *string) (*proto.Peer, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	p, err := r.resolveAddressLocked(identifier, circle)
+	return clonePeer(p), err
+}
+
+func (r *Registry) resolveAddressLocked(identifier string, circle *string) (*proto.Peer, error) {
+	p, err := r.resolvePeerLocked(identifier, circle)
+	if p == nil && err == nil {
+		p = r.humanAliasLocked(identifier)
+	}
+	return p, err
 }
 
 // humanAliasLocked resolves a surface's name ("dashboard", "telegram",

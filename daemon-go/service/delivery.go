@@ -1287,24 +1287,22 @@ func (d *PeerDelivery) markTransportUnreachable(ctx context.Context, target *pro
 }
 
 // humanSurface names the surface a message from the human came through: the
-// one the sender named (an ask's origin), else the alias it was sent as
-// ("dashboard", "telegram"). Empty for any other sender, and when the human
-// is addressed by its own name. Stored as given; readers map the names.
+// one the sender named (an ask's origin), else the surface alias it was sent
+// as (HumanSurfaceAlias, the rule the ask route's inbox item uses too).
+// Empty for any other sender, and when the human sent as itself. Stored as
+// given; readers map the names.
 func (d *PeerDelivery) humanSurface(from *proto.Peer, raw, named string) string {
 	if d.inbox == nil || from == nil {
 		return ""
 	}
-	human, name := d.inbox.Human()
+	human, _ := d.inbox.Human()
 	if human == "" || from.PeerID != human {
 		return ""
 	}
 	if named != "" {
 		return named
 	}
-	if raw != "" && raw != string(human) && raw != string(name) {
-		return raw
-	}
-	return ""
+	return HumanSurfaceAlias(raw)
 }
 
 // HumanSurfaceAlias is the surface a sender address names when it is one of

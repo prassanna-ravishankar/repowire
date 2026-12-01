@@ -468,7 +468,8 @@ function formatInboundPeerMessage(from: string, to: string, type: string, text: 
   to = to.replace(/^@/, "");
   // from_role "human" is set by the daemon for its human peer, whatever it is named.
   const human = fromRole === "human" || ["dashboard", "telegram", "slack", "human"].includes(from.toLowerCase());
-  if (human) return "@" + from + " → @" + to + ": " + text;
+  // The human is @human whichever surface it wrote from (proto.FormatInbound).
+  if (human) return "@human" + (to ? " → @" + to : "") + (messageId ? " [" + messageId + "]" : "") + ": " + text;
   const escape = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
   const correlation = correlationId ? ' correlation-id="' + escape(correlationId) + '"' : "";
   const message = messageId ? ' message-id="' + escape(messageId) + '"' : "";

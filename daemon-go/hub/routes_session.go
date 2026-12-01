@@ -34,9 +34,10 @@ import (
 type sessionRegistry interface {
 	// GetPeerByPane resolves a tmux-pane-keyed transport to its peer.
 	GetPeerByPane(pane string) (*proto.Peer, bool)
-	// GetPeerByName resolves a display_name within an optional circle scope; err
-	// is the ambiguous-name (ValueError) rejection.
-	GetPeerByName(name string, circle *string) (*proto.Peer, error)
+	// ResolvePeer resolves a peer id or display_name within an optional
+	// circle scope, never through the human's surface aliases (these routes
+	// change a peer's state); err is the ambiguous-name rejection.
+	ResolvePeer(name string, circle *string) (*proto.Peer, error)
 	// UpdateStatus / UpdateTurnState mutate by canonical peer_id (the wire status
 	// frame path through the FSM). Resolve the identifier first.
 	UpdateStatus(ctx context.Context, id proto.PeerID, status proto.PeerStatus) error
@@ -154,7 +155,7 @@ func (h *Hub) handleSessionUpdate(w http.ResponseWriter, r *http.Request) {
 		identifier = *req.PeerName
 		// Resolve to peer_id for the status/turn_state by-id mutators. An
 		// ambiguous name is a fail-loud 409; an unknown one a 404.
-		p, err := h.session.reg.GetPeerByName(identifier, nil)
+		p, err := h.session.reg.ResolvePeer(identifier, nil)
 		if err != nil {
 			writeJSONError(w, http.StatusConflict, err.Error())
 			return
@@ -278,7 +279,7 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 		}
 		resolved = p.PeerID
 	} else {
-		p, err := h.session.reg.GetPeerByName(peerID, nil)
+		p, err := h.session.reg.ResolvePeer(peerID, nil)
 		if err != nil {
 			writeJSONError(w, http.StatusConflict, err.Error())
 			return
@@ -292,7 +293,7 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 
 	// A drain is inbound delivery: a non-addressable peer gets nothing, and
 	// whatever was queued for it is dropped rather than left to strand.
-	if target, terr := h.session.reg.GetPeerByName(string(resolved), nil); terr == nil && target != nil && proto.RequireAddressable(nil, target) != nil {
+	if target, terr := h.session.reg.ResolvePeer(string(resolved), nil); terr == nil && target != nil && proto.RequireAddressable(nil, target) != nil {
 		dropped, derr := h.session.store.DeleteDeliveriesForPeer(r.Context(), string(resolved))
 		if derr != nil {
 			writeJSONError(w, http.StatusInternalServerError, derr.Error())
@@ -309,7 +310,7 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 	// The verdict can flip between the pre-check and the drain; the rows are
 	// already gone from the store, so a late denial reports them as dropped
 	// rather than handing them to a peer that cannot take input.
-	if target, terr := h.session.reg.GetPeerByName(string(resolved), nil); terr == nil && target != nil && proto.RequireAddressable(nil, target) != nil {
+	if target, terr := h.session.reg.ResolvePeer(string(resolved), nil); terr == nil && target != nil && proto.RequireAddressable(nil, target) != nil {
 		writeJSON(w, http.StatusOK, PendingDeliveriesResponse{Deliveries: []PendingDelivery{}, DroppedNotAddressable: len(drained), Reason: "peer_not_addressable"})
 		return
 	}
