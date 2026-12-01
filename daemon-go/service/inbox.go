@@ -425,19 +425,25 @@ func (i *Inbox) Resolve(ctx context.Context, item *state.InboxItem, resolution, 
 	return true, nil
 }
 
-// WithdrawAsk resolves the human's unanswered items for ask cid as withdrawn:
-// the ask was cancelled, so nothing is left to answer.
-func (i *Inbox) WithdrawAsk(ctx context.Context, cid, by, byName, reason string) error {
+// WithdrawAsk resolves the human's unanswered items for ask cid as withdrawn
+// (the ask was cancelled, so nothing is left to answer) and reports how many
+// it changed.
+func (i *Inbox) WithdrawAsk(ctx context.Context, cid, by, byName, reason string) (int, error) {
 	items, err := i.store.UnrepliedInboxAsks(ctx, cid)
 	if err != nil {
-		return err
+		return 0, err
 	}
+	changed := 0
 	for idx := range items {
-		if _, err := i.Resolve(ctx, &items[idx], ResolutionWithdrawn, by, byName, reason); err != nil {
-			return err
+		ok, err := i.Resolve(ctx, &items[idx], ResolutionWithdrawn, by, byName, reason)
+		if err != nil {
+			return changed, err
+		}
+		if ok {
+			changed++
 		}
 	}
-	return nil
+	return changed, nil
 }
 
 // ItemByDelivery finds the item a notify to the human was stored as, by its

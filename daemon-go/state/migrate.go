@@ -264,6 +264,8 @@ var migrationStatements = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_inbox_items_unread ON inbox_items(read_at, created_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_inbox_items_cid ON inbox_items(correlation_id)`,
+	// A notice is found by its delivery id when its sender closes it (#732).
+	`CREATE INDEX IF NOT EXISTS idx_inbox_items_trace ON inbox_items(trace_id)`,
 	`CREATE TABLE IF NOT EXISTS inbox_pushes (
 		item_id TEXT NOT NULL,
 		surface TEXT NOT NULL,

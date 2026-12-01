@@ -292,7 +292,7 @@ func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (W
 	// surface, whoever holds it now (it may have moved away from them).
 	inboxErr := error(nil)
 	if human, _ := h.humanPeer(); human != "" {
-		inboxErr = h.inbox.WithdrawAsk(ctx, cid, a.by(), a.label(), reason)
+		_, inboxErr = h.inbox.WithdrawAsk(ctx, cid, a.by(), a.label(), reason)
 	}
 	if human, _ := h.humanPeer(); human != "" && holder == human {
 		// The item itself says it was withdrawn; a separate "stop work"

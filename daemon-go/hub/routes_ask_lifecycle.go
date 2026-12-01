@@ -838,7 +838,7 @@ func (h *Hub) ackDirect(ctx context.Context, req AckRequest) (AckResponse, error
 	// The sender closing what it sent (#732, withdraw.go): its own ask, or its
 	// own notice to the human. The holder's ack is unchanged.
 	if caller := h.senderPeer(req.FromPeer); caller != nil {
-		closed, handled, err := h.closeOwn(ctx, caller, req.CorrelationID, req.Message)
+		closed, handled, err := h.closeOwn(ctx, caller, req.CorrelationID, req.Message, req.Attachments)
 		if err != nil {
 			return AckResponse{}, err
 		}

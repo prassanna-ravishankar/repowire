@@ -46,12 +46,15 @@ func (h *Hub) senderPeer(from *string) *proto.Peer {
 // closeOwn handles an ack by the sender of id: its own open ask (not one it
 // also holds) or its own notice to the human, by delivery id or inbox item
 // id. handled is false when id is neither, so the ordinary ack runs.
-func (h *Hub) closeOwn(ctx context.Context, caller *proto.Peer, id string, message *string) (closed string, handled bool, err error) {
+func (h *Hub) closeOwn(ctx context.Context, caller *proto.Peer, id string, message *string, attachments []map[string]any) (closed string, handled bool, err error) {
 	id = strings.TrimSpace(id)
 	// The ack's message is the reason, checked only once the ack is known to
 	// be a sender's close: a holder's reply keeps its own limits.
 	reason := ""
 	withReason := func() error {
+		if len(attachments) > 0 {
+			return routeErr(http.StatusUnprocessableEntity, "closing what you sent takes a reason, not attachments")
+		}
 		if message != nil {
 			var err error
 			reason, err = actionText("reason", *message, false)
@@ -70,12 +73,15 @@ func (h *Hub) closeOwn(ctx context.Context, caller *proto.Peer, id string, messa
 			return "", true, err
 		}
 		if ask.Closed {
-			// Already closed (answered, expired, cancelled): only the human's
-			// unanswered item is left to settle.
-			if h.inbox != nil && human != "" {
-				if err := h.inbox.WithdrawAsk(ctx, id, string(caller.PeerID), "@"+string(caller.DisplayName), reason); err != nil {
-					return "", true, err
-				}
+			// Already closed (answered, expired, cancelled): only an unanswered
+			// item of the human's is left to settle. With none, nothing is
+			// withdrawn, and the ordinary ack answers as it always has.
+			if h.inbox == nil || human == "" {
+				return "", false, nil
+			}
+			n, err := h.inbox.WithdrawAsk(ctx, id, string(caller.PeerID), "@"+string(caller.DisplayName), reason)
+			if err != nil || n == 0 {
+				return "", err != nil, err
 			}
 			return service.ResolutionWithdrawn, true, nil
 		}
@@ -111,7 +117,7 @@ func (h *Hub) closeOwn(ctx context.Context, caller *proto.Peer, id string, messa
 	if item.Kind == service.InboxAsk {
 		if item.CorrelationID != "" && item.CorrelationID != id {
 			if _, tracked := h.ask.asks.Get(item.CorrelationID); tracked {
-				return h.closeOwn(ctx, caller, item.CorrelationID, message)
+				return h.closeOwn(ctx, caller, item.CorrelationID, message, attachments)
 			}
 		}
 		resolution = service.ResolutionWithdrawn // an ask the tracker no longer holds

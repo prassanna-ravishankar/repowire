@@ -181,3 +181,35 @@ func TestOnlyTheSenderClosesItsOwn(t *testing.T) {
 		t.Fatalf("a refused ack resolved the notice: %+v", item)
 	}
 }
+
+// An asker acking an ask that was already answered withdraws nothing: a bare
+// ack is the old idempotent ok (no "closed"), one with a message is a 410.
+// Attachments on a sender's close are refused.
+func TestAskerAckOfAnAnsweredAskWithdrawsNothing(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	cid := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": "q"}))["correlation_id"].(string)
+	beta.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
+	if got := decodeBody(t, ackAs(t, s, string(beta.id), cid, "42")); got["ok"] != true {
+		t.Fatalf("beta's answer = %+v", got)
+	}
+
+	got := decodeBody(t, ackAs(t, s, string(alpha.id), cid, ""))
+	if got["ok"] != true || got["closed"] != nil {
+		t.Fatalf("asker's bare ack of an answered ask = %+v, want plain ok", got)
+	}
+	if resp := ackAs(t, s, string(alpha.id), cid, "thanks"); resp.StatusCode != http.StatusGone {
+		t.Fatalf("asker's ack with a message of an answered ask = %d, want 410", resp.StatusCode)
+	}
+
+	open := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "q2"}))["correlation_id"].(string)
+	resp := postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": open, "from_peer": string(alpha.id),
+		"attachments": []map[string]any{{"path": "/tmp/x"}}})
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("close with attachments = %d, want 422", resp.StatusCode)
+	}
+	if ask, _ := s.asks.Get(open); ask.Closed {
+		t.Fatal("a refused close closed the ask")
+	}
+}
