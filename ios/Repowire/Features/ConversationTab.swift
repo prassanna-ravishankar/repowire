@@ -192,14 +192,16 @@ struct ConversationTab: View {
                         .presentationCompactAdaptation(.popover)
                     }
                 Spacer(minLength: Theme.Space.xs)
-                Button("Agent info", systemImage: "info") { showInfo = true }
-                    .labelStyle(.iconOnly)
-                    .fontWeight(.light)
-                    .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                    .opacity(feed.isEveryAgent ? 0 : 1)
-                    .disabled(feed.isEveryAgent)
-                    .accessibilityIdentifier("conversation.info")
+                // About one agent; every agent has nothing to show, and its
+                // title needs the room.
+                if !feed.isEveryAgent {
+                    Button("Agent info", systemImage: "info") { showInfo = true }
+                        .labelStyle(.iconOnly)
+                        .fontWeight(.light)
+                        .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .accessibilityIdentifier("conversation.info")
+                }
             }
             Picker("Zoom", selection: $feed.zoom) {
                 Text("Direct").tag(Zoom.direct)
