@@ -2189,3 +2189,28 @@ describe("PeerView Reply on a message and reply hints (#717)", () => {
     await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
   });
 });
+
+describe("PeerView reply that answers an open ask (#734)", () => {
+  it("shows the ask closed, adds no pending card, and sends no hint", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/transcript")) {
+        return new Response(
+          JSON.stringify({ turns: [{ role: "assistant", text: "Need a go?", timestamp: "2025-01-01T00:00:02Z", session_id: "s1", turn_id: "t1", tool_calls: [] }], next_before: null }),
+          { status: 200 },
+        );
+      }
+      if (url === "/ask") return new Response(JSON.stringify({ correlation_id: "ask-open", answered: "acked" }), { status: 200 });
+      return new Promise<Response>(() => {});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<PeerView peer={{ ...PEER, metadata: { hook_session_id: "s1" } }} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Reply to alice: Need a go/ }));
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "go" } });
+    fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
+    await waitFor(() => expect(screen.getByText("replied, ask closed")).toBeInTheDocument());
+    const call = fetchMock.mock.calls.find(([url]) => url === "/ask") as unknown as [string, RequestInit];
+    expect(JSON.parse(call[1].body as string).text).toBe("go");
+    expect(screen.queryByText(/#ASK-OPEN/i)).not.toBeInTheDocument();
+  });
+});

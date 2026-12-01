@@ -46,10 +46,13 @@ type InboxReplyRequest struct {
 	Ref        string  `json:"ref,omitempty"`
 	Text       string  `json:"text"`
 	OptionID   *string `json:"option_id,omitempty"`
+	// Attachments ride the answer or the new ask.
+	Attachments []map[string]any `json:"attachments,omitempty"`
 	// AnswerOnly makes the reply act only when the item rendered as exactly
 	// that ref holds an ask the human can answer now with this reply (text
-	// alone does not answer a choice); anything else is a 404 and nothing is
-	// sent. A surface sets it for plain text typed right under an ask.
+	// alone does not answer a choice), or is its asker's note pointing at
+	// such an ask (#734); anything else is a 404 and nothing is sent. A
+	// surface sets it for plain text typed right under a message.
 	AnswerOnly bool `json:"answer_only,omitempty"`
 }
 
@@ -214,8 +217,8 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 		}
 		lookup := h.inbox.BySurfaceRef
 		if req.AnswerOnly {
-			// Only the item rendered as that very ref: a progress note under
-			// an ask must not stand in for the ask.
+			// Only the item rendered as that very ref; whether it points at an
+			// open ask is decided below, by the one rule (askAnsweredBy).
 			lookup = h.inbox.RenderedAs
 		}
 		found, err := lookup(ctx, req.Surface, req.SurfaceRef)
@@ -228,6 +231,13 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		item = found
+	}
+	if req.AnswerOnly && req.OptionID == nil && !h.inbox.TextAnswerable(item) {
+		// The message right above may be the asker's note about its open
+		// ask: the plain text answers that ask (#734).
+		if target := h.askAnsweredBy(ctx, item.ID); target != nil {
+			item = target
+		}
 	}
 	if req.AnswerOnly && !(h.inbox.Answerable(item) && (req.OptionID != nil || h.inbox.TextAnswerable(item))) {
 		writeJSONError(w, http.StatusNotFound, "item "+item.ID+" holds no ask this reply can answer")
@@ -268,7 +278,7 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 			// above only words the common case.
 			from := string(human)
 			if ask.Question != nil {
-				answer := AnswerRequest{CorrelationID: item.CorrelationID, OptionID: req.OptionID, FromPeer: &from}
+				answer := AnswerRequest{CorrelationID: item.CorrelationID, OptionID: req.OptionID, FromPeer: &from, Attachments: req.Attachments}
 				if req.Text != "" {
 					answer.Text = &req.Text
 				} else if req.OptionID == nil {
@@ -279,7 +289,7 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 				}
 				result["action"] = "answered"
 			} else {
-				ack := AckRequest{CorrelationID: item.CorrelationID, FromPeer: &from}
+				ack := AckRequest{CorrelationID: item.CorrelationID, FromPeer: &from, Attachments: req.Attachments}
 				if req.Text != "" {
 					ack.Message = &req.Text
 				}
@@ -311,7 +321,7 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 	}
 	human, _ := h.inbox.Human()
 	opened, err := h.openAsk(ctx, AskRequest{
-		FromPeer: string(human), ToPeer: to, Text: req.Text,
+		FromPeer: string(human), ToPeer: to, Text: req.Text, Attachments: req.Attachments,
 		Origin: &AskOrigin{Surface: surface, Ref: req.Ref},
 		// The human answered this item: the new ask links back to it.
 		InReplyTo: item.ID,
@@ -320,6 +330,10 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 		return nil, err
 	}
 	result["action"] = "asked"
+	if opened.Answered != "" {
+		// The reply answered the open ask this item points at (#734).
+		result["action"] = opened.Answered
+	}
 	result["correlation_id"] = opened.CorrelationID
 	h.markInboxReplied(ctx, item, state.InboxReply{Surface: surface, Text: req.Text})
 	return result, nil

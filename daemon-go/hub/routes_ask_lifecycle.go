@@ -509,9 +509,13 @@ func targetKey(keys map[string]json.RawMessage, field string) (present, null boo
 
 // AskResponse mirrors asks.py AskResponse. Routing is set only for targetless asks.
 type AskResponse struct {
-	CorrelationID string      `json:"correlation_id"`
-	Error         *string     `json:"error,omitempty"`
-	Routing       *AskRouting `json:"routing,omitempty"`
+	CorrelationID string `json:"correlation_id"`
+	// Answered is set when the human's ask was a reply that answered their
+	// open ask instead (#734): "acked" or "answered", and CorrelationID is
+	// that ask's.
+	Answered string      `json:"answered,omitempty"`
+	Error    *string     `json:"error,omitempty"`
+	Routing  *AskRouting `json:"routing,omitempty"`
 	// Inbox is set when the recipient is the human peer.
 	Inbox *InboxReceipt `json:"inbox,omitempty"`
 	// MessageID names the agent recipient's message record.
@@ -606,6 +610,30 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		case errors.Is(err, service.ErrAskNotFound), errors.Is(err, service.ErrAlreadyAnswered), errors.Is(err, service.ErrResultWaiting):
 		default:
 			return AskResponse{}, resolveClaimErr(*req.ReplyTo, err)
+		}
+	}
+	// The human replying to their open ask, or to its asker's message about
+	// it, answers that ask (#734, reply_answers.go).
+	if req.InReplyTo != "" && req.Text != "" && req.Question == nil && req.ReplyTo == nil && h.fromHuman(req.FromPeer) {
+		if item := h.askAnsweredBy(ctx, req.InReplyTo); item != nil && h.addressesAsker(req, item) {
+			surface, ref := "", ""
+			if req.Origin != nil {
+				surface, ref = req.Origin.Surface, req.Origin.Ref
+			}
+			if surface == "" && req.FromPeer != "" && h.inbox.OwnerOf(req.FromPeer) != req.FromPeer {
+				surface = req.FromPeer // a surface speaking for the human (dashboard)
+			}
+			result, err := h.replyToInboxItem(ctx, item, InboxReplyRequest{Surface: surface, Ref: ref, Text: req.Text, Attachments: req.Attachments})
+			if err != nil {
+				return AskResponse{}, err
+			}
+			action, _ := result["action"].(string)
+			cid, _ := result["correlation_id"].(string)
+			if action == "asked" {
+				// The ask closed meanwhile: the reply went out as a new ask.
+				return AskResponse{CorrelationID: cid}, nil
+			}
+			return AskResponse{CorrelationID: cid, Answered: action}, nil
 		}
 	}
 	res, err := h.resolveAsk(ctx, req)
