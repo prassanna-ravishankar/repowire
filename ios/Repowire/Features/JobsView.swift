@@ -15,8 +15,9 @@ struct JobsView: View {
     private var active: [Job] { (model.jobGroups[.active] ?? []).sorted(by: Self.newestFirst) }
     private var finished: [Job] { (model.jobGroups[.closed] ?? []).sorted(by: Self.newestFirst) }
 
+    /// Pushed from the Agents tab, inside its navigation stack.
     var body: some View {
-        NavigationStack {
+        Group {
             List {
                 if !active.isEmpty {
                     Section {

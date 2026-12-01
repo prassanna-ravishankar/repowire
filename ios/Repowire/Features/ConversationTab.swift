@@ -396,7 +396,8 @@ struct TalkingToPicker: View {
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityIdentifier("picker.\(row.isEveryAgent ? "all" : model.name(id: row.peer, fallback: row.displayName))")
+                    // Keyed by the agent's own name, not how it is shown.
+                    .accessibilityIdentifier("picker.\(row.isEveryAgent ? "all" : model.peer(id: row.peer)?.name ?? row.displayName)")
                     Divider()
                 }
                 HStack(spacing: Theme.Space.l) {

@@ -271,7 +271,18 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.openOrchestrator()
+        // Pushed from Agents the thread has the whole screen: make it longer
+        // than one, as a real conversation is.
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        for n in 1...3 {
+            field.typeText("Note \(n): " + String(repeating: "the relay guide needs a section on push tokens. ", count: 6))
+            app.buttons["composer.send"].tap()
+        }
+        app.swipeDown()
         Thread.sleep(forTimeInterval: 2)
+        app.buttons["conversation.jump"].waitToAppear().tap()
+        app.buttons["conversation.jump"].waitToDisappear(15)
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the newest message there is nothing to jump to")
         app.swipeDown()
         app.swipeDown()
