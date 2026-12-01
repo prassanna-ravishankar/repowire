@@ -11,7 +11,15 @@ guard args.count >= 4, let relay = URL(string: args[1]) else {
     )
     exit(2)
 }
-let api = RelayAPI(baseURL: relay, key: args[2])
+// Straight at a daemon instead of the relay (a rehearsal daemon on localhost):
+// E2E_BEARER carries its auth token, sent as the daemon expects it.
+let session: URLSession = {
+    guard let token = ProcessInfo.processInfo.environment["E2E_BEARER"] else { return .shared }
+    let configuration = URLSessionConfiguration.default
+    configuration.httpAdditionalHeaders = ["Authorization": "Bearer \(token)"]
+    return URLSession(configuration: configuration)
+}()
+let api = RelayAPI(baseURL: relay, key: args[2], session: session)
 let target = args[3]
 let wanted = Set(args.dropFirst(4))
 var failures = 0
@@ -53,7 +61,7 @@ func ackAsTarget(_ cid: String, message: String) async throws {
     request.setValue("rw_token=\(args[2])", forHTTPHeaderField: "Cookie")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.httpBody = try JSONSerialization.data(withJSONObject: ["correlation_id": cid, "from_peer": target, "message": message])
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await session.data(for: request)
     guard (response as? HTTPURLResponse)?.statusCode == 200 else {
         throw Failure("ack answered \((response as? HTTPURLResponse)?.statusCode ?? 0): \(String(decoding: data, as: UTF8.self))")
     }

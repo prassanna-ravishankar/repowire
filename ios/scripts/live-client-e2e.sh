@@ -16,6 +16,12 @@ shift
 config=~/.repowire/config.yaml
 key=$(awk '/^relay:/{r=1} r&&/api_key:/{print $2; exit}' "$config")
 url=$(awk '/^relay:/{r=1} r&&/url:/{print $2; exit}' "$config" | sed 's#^wss://#https://#; s#^ws://#http://#')
+# A rehearsal daemon instead of the relay: E2E_URL=http://127.0.0.1:<port> and
+# E2E_BEARER_FILE=<its daemon.auth_token file>.
+if [ -n "${E2E_URL:-}" ]; then
+  url=$E2E_URL
+  export E2E_BEARER=$(cat "${E2E_BEARER_FILE:?E2E_BEARER_FILE names the daemon token file}")
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
