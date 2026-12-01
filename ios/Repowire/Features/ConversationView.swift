@@ -325,7 +325,20 @@ struct ConversationView<Top: View>: View {
             return true
         }
         let daemonAsks = Set(fromDaemon.compactMap(\.correlationId))
+        // An answer the agent's own thread already shows (its user turn for
+        // the ack, as the web reads it): not drawn twice.
+        let carried = Set(
+            turns.flatMap { turn -> [String] in
+                var ids = turn.provenance?.correlationId.map { [$0] } ?? []
+                for marker in ["[ack #", "[declined #"] {
+                    for part in turn.text.components(separatedBy: marker).dropFirst() {
+                        if let id = part.split(whereSeparator: { $0 == " " || $0 == "]" }).first { ids.append(String(id)) }
+                    }
+                }
+                return ids
+            })
         let fromPhone = model.sent(to: peer)
+            .filter { $0.answers.map { !carried.contains($0) } ?? true }
             // Answers never reach the transcript, so no text there stands for them.
             .filter { $0.answers != nil || (!daemonAsks.contains($0.correlationId) && !shown.contains(normalized($0.text))) }
             .map { Entry.sent($0) }
@@ -335,7 +348,8 @@ struct ConversationView<Top: View>: View {
         let answers = model.inboxItems
             .filter { $0.fromPeerId == peer.peerId && $0.kind == "ask" && $0.replyText != nil }
             .compactMap { item -> Entry? in
-                guard let cid = item.correlationId, !answeredHere.contains(cid), let text = item.replyText else { return nil }
+                guard let cid = item.correlationId, !answeredHere.contains(cid), !carried.contains(cid), let text = item.replyText
+                else { return nil }
                 return .sent(
                     AppModel.SentAsk(
                         correlationId: "answer-\(cid)", peerId: peer.peerId, text: text,
