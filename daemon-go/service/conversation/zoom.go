@@ -55,15 +55,32 @@ func MessageItem(m *state.PeerMessage, look Lookup) Item {
 	}
 }
 
-// TraceItem is a trace stage as an activity item.
+// HumanCopy reports whether a peer message is from or to the human: its
+// inbox item is the record, so Chatter and All leave the copy out (the same
+// way EventTypes leaves out the journal's mirrors).
+func HumanCopy(m *state.PeerMessage, look Lookup) bool {
+	human := look.Human()
+	return human != "" && (m.FromPeerID == human || m.PeerID == human)
+}
+
+// TraceItem is a trace stage as an activity item. Its conversation is the
+// agent it involves: the recipient, or the sender when the recipient is the
+// human (empty when neither is known; the caller places it by its anchor).
 func TraceItem(t Trace, look Lookup) Item {
 	typ := "delivery"
 	if askFlow[t.Stage] {
 		typ = "ask_flow"
 	}
+	peer := t.PeerID
+	if human := look.Human(); peer == "" || peer == human {
+		peer = t.FromPeerID
+		if peer == human {
+			peer = ""
+		}
+	}
 	it := Item{
 		ID: "tr-" + t.ID, Source: "event", Kind: "activity", Type: typ,
-		Peer: t.PeerID, PeerName: name(t.PeerID, look),
+		Peer: peer, PeerName: name(peer, look),
 		From: party(t.FromPeerID, t.FromPeerID, look), To: party(t.PeerID, t.PeerID, look),
 		Excerpt: strings.TrimSpace(t.Kind + " " + t.Stage), CreatedAt: t.TS, State: t.Status,
 		ThreadID: t.TraceID,
@@ -176,6 +193,9 @@ func Chatter(direct []Item, l Linked, msgs []state.PeerMessage, traces []Trace, 
 	}
 	out := append([]Item{}, direct...)
 	for i := range msgs {
+		if HumanCopy(&msgs[i], look) {
+			continue
+		}
 		if anchor, ok := l.Anchor[msgs[i].ID]; ok {
 			out = append(out, place(MessageItem(&msgs[i], look), anchor))
 		}
@@ -200,17 +220,41 @@ func SortOldestFirst(items []Item) {
 }
 
 // AnchorAll sets direct_anchor on every non-Direct item of an All page (in
-// order, oldest first) to the nearest earlier Direct item, unless it has
-// one; before is the anchor in force before the page's first item.
-func AnchorAll(items []Item, before string) {
-	current := before
+// order, oldest first): the Direct item it is linked to, as at Chatter, else
+// the nearest earlier one. msgs are the page's peer messages, for the links.
+// An item with no conversation of its own takes its anchor's.
+func AnchorAll(items []Item, msgs []state.PeerMessage) {
+	var direct []Item
+	byID := map[string]Item{}
+	for _, it := range items {
+		if it.Source == "inbox" {
+			direct = append(direct, it)
+			byID[it.ID] = it
+		}
+	}
+	l := LinkSeed(direct)
+	for hop := 0; hop < 3 && l.Link(msgs); hop++ {
+	}
+	current := ""
 	for i := range items {
-		if items[i].Source == "inbox" {
-			current = items[i].ID
+		it := &items[i]
+		if it.Source == "inbox" {
+			current = it.ID
 			continue
 		}
-		if items[i].DirectAnchor == "" {
-			items[i].DirectAnchor = current
+		if it.DirectAnchor == "" {
+			it.DirectAnchor = l.Anchor[it.ID]
+		}
+		if it.DirectAnchor == "" && it.Source == "event" && it.ThreadID != "" {
+			it.DirectAnchor = l.Refs[it.ThreadID]
+		}
+		if it.DirectAnchor == "" {
+			it.DirectAnchor = current
+		}
+		if it.Peer == "" {
+			if d, ok := byID[it.DirectAnchor]; ok {
+				it.Peer, it.PeerName = d.Peer, d.PeerName
+			}
 		}
 	}
 }

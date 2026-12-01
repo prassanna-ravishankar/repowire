@@ -404,6 +404,7 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 	want := func(t string) bool { return len(types) == 0 || types[t] }
 	n := limit + 1
 	var all []conversation.Item
+	var pageMsgs []state.PeerMessage
 	if want("message") {
 		var rows []state.InboxIndexRow
 		for _, r := range ix.of(peer) {
@@ -424,6 +425,10 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 			return nil, nil, err
 		}
 		for i := range msgs {
+			if conversation.HumanCopy(&msgs[i], look) {
+				continue
+			}
+			pageMsgs = append(pageMsgs, msgs[i])
 			all = append(all, conversation.MessageItem(&msgs[i], look))
 		}
 	}
@@ -468,7 +473,7 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 			}
 		}
 	}
-	conversation.AnchorAll(all, "")
+	conversation.AnchorAll(all, pageMsgs)
 	if around != "" && (len(all) == 0 || all[len(all)-1].ID != around) {
 		return nil, nil, routeErr(http.StatusNotFound, "item "+around+" is not in this conversation at all")
 	}

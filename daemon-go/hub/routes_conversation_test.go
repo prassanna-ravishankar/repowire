@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -149,6 +150,30 @@ func TestConversationChatterAndAll(t *testing.T) {
 	}
 	if !sawAsk || !sawReply || !sawClose {
 		t.Fatalf("chatter missed the sub-ask (%v), its reply (%v) or its close (%v): %+v", sawAsk, sawReply, sawClose, chatter["items"])
+	}
+
+	// The human's own messages are inbox items only: no msg- copy at Chatter
+	// or All, and no item of every agent's All names the human or nobody.
+	humanID, _ := s.h.humanPeer()
+	for _, q := range []string{"peer=" + string(alpha.id) + "&zoom=chatter", "peer=" + string(alpha.id) + "&zoom=all", "peer=*&zoom=all"} {
+		seen := map[string]string{}
+		for _, raw := range anyList(s.conversation(t, q)["items"]) {
+			it := raw.(map[string]any)
+			from := it["from"].(map[string]any)["peer_id"]
+			to, _ := it["to"].(map[string]any)["peer_id"]
+			if it["source"] == "message" && (from == string(humanID) || to == string(humanID)) {
+				t.Fatalf("%s: a copy of the human's message: %+v", q, it)
+			}
+			if key := fmt.Sprint(it["kind"], it["excerpt"]); it["kind"] != "activity" {
+				if prev := seen[key]; prev != "" {
+					t.Fatalf("%s: %s duplicates %s", q, it["id"], prev)
+				}
+				seen[key] = it["id"].(string)
+			}
+			if it["peer"] == "" || it["peer"] == string(humanID) {
+				t.Fatalf("%s: item with no conversation: %+v", q, it)
+			}
+		}
 	}
 
 	all := s.conversation(t, "peer="+string(alpha.id)+"&zoom=all")

@@ -115,7 +115,7 @@ func TestLinksAndAnchors(t *testing.T) {
 		t.Fatalf("chatter = %+v", items)
 	}
 	page := []Item{{ID: "e0", Source: "event", CreatedAt: "0"}, {ID: "i1", Source: "inbox", CreatedAt: "1"}, {ID: "e2", Source: "event", CreatedAt: "2"}}
-	AnchorAll(page, "")
+	AnchorAll(page, nil)
 	if page[0].DirectAnchor != "" || page[2].DirectAnchor != "i1" {
 		t.Fatalf("anchors = %+v", page)
 	}
