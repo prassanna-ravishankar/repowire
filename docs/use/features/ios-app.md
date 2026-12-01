@@ -60,6 +60,10 @@ Broadcasts reach the phone only with `human.broadcast: true` and `human.surfaces
 
 Push requires the relay to be configured for APNs; see [Relay](../../operate/relay.md#push-notifications). If it is not, each push records `surface_failed` and the app still works in the foreground.
 
+## Crash reports
+
+If the app crashes, iOS hands its MetricKit crash report to the app on the next launch. Once connected, the app sends it to the orchestrator as a notification beginning `[crash report]`, with the build, the exception and the signal, and Apple's JSON attached (saved under `~/.repowire/attachments/`). Symbolicate the call stack with that build's dSYM. A report that cannot be sent stays on the phone until the next connect. No third-party SDK is involved.
+
 ## Disconnecting
 
 **Home → Settings → Disconnect** removes the key from the device. The daemon and agents keep running. The device's push token stays registered until APNs reports it invalid, which removes it automatically. To remove it sooner:

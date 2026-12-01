@@ -49,6 +49,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.setNotificationCategories(PushCategory.all)
+        // Last launch's crash, if any, goes to the orchestrator once connected.
+        CrashReports.shared.arrived = { [weak self] in Task { await self?.model?.sendCrashReports() } }
+        CrashReports.shared.start()
         // Re-register on every launch once permitted: Apple may rotate the
         // token, and the relay binds a token to the key that last registered it.
         Task {

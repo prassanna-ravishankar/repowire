@@ -389,6 +389,28 @@ final class AppModel {
         streamTask?.cancel()
         streamTask = Task { await run(service) }
         if let pushToken { Task { await register(token: pushToken) } }
+        Task { await sendCrashReports() }
+    }
+
+    /// Hands MetricKit crash reports to the orchestrator: each file goes up as
+    /// an attachment on a notify, and leaves the phone once the daemon has it.
+    /// Not shown in the thread; a failed send waits for the next connect.
+    func sendCrashReports() async {
+        guard !fixtures, let service, let orchestrator else { return }
+        for url in CrashReports.pending() {
+            guard let data = try? Data(contentsOf: url) else { continue }
+            do {
+                let ref = try await service.upload(data, filename: url.lastPathComponent, contentType: "application/json")
+                let text =
+                    "[crash report] Repowire crashed on the phone: \(CrashReports.summary(of: data)). "
+                    + "MetricKit JSON (symbolicate with the build's dSYM).\n[Attachment: \(ref.path ?? url.lastPathComponent)]"
+                _ = try await service.send(text, to: orchestrator.peerId, mode: .notify, attachments: [ref], inReplyTo: nil)
+                try? FileManager.default.removeItem(at: url)
+            } catch {
+                log.error("crash report not sent: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+        }
     }
 
     /// Initial load, then the live stream. On a drop it backs off and recovers
