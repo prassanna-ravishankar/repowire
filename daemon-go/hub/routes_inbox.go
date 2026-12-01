@@ -46,6 +46,10 @@ type InboxReplyRequest struct {
 	Ref        string  `json:"ref,omitempty"`
 	Text       string  `json:"text"`
 	OptionID   *string `json:"option_id,omitempty"`
+	// AnswerOnly makes the reply act only when the item it names holds an
+	// ask the human can answer now; anything else is a 404 and nothing is
+	// sent. A surface sets it for plain text typed right under an ask.
+	AnswerOnly bool `json:"answer_only,omitempty"`
 }
 
 type inboxReadRequest struct {
@@ -197,6 +201,10 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		item = found
+	}
+	if req.AnswerOnly && !h.inbox.Answerable(item) {
+		writeJSONError(w, http.StatusNotFound, "item "+item.ID+" holds no ask the human can answer")
+		return
 	}
 	result, err := h.replyToInboxItem(ctx, item, req)
 	if err != nil {

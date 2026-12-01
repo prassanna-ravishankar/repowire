@@ -554,3 +554,68 @@ func TestTelegramTapAfterRestartLearnsTheHorizon(t *testing.T) {
 		t.Fatalf("readShown=%v seeds=%d: the tap must read 101, learning the horizon once", readShown, seeds)
 	}
 }
+
+func plainUpdate(messageID int64, text string) map[string]any {
+	return map[string]any{"update_id": float64(1), "message": map[string]any{
+		"message_id": float64(messageID), "text": text, "chat": map[string]any{"id": float64(42)},
+	}}
+}
+
+// Plain text right under an ask answers it: the bridge names the message
+// before the human's own and asks the daemon to act only on an open ask.
+func TestTelegramPlainTextAnswersTheAskRightAboveIt(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	daemon, requests := fakeInboxDaemon(t, http.StatusOK)
+	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
+	bot.setTarget("repow-1-orch")
+	if err := bot.onUpdate(context.Background(), plainUpdate(501, "go")); err != nil {
+		t.Fatal(err)
+	}
+	req := nextAction(requests)
+	if req.path != "/inbox/reply" || req.payload["surface_ref"] != "500" || req.payload["ref"] != "501" ||
+		req.payload["answer_only"] != true || req.payload["text"] != "go" {
+		t.Fatalf("plain answer = %+v", req)
+	}
+	for len(requests) > 0 {
+		if extra := <-requests; extra.path == "/ask" {
+			t.Fatalf("an answered ask must not also send an ask: %+v", extra)
+		}
+	}
+}
+
+// When the message above is not an open ask, plain text goes to the current
+// target as before.
+func TestTelegramPlainTextWithNoAskAboveIsANewMessage(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	daemon, requests := fakeInboxDaemon(t, http.StatusNotFound)
+	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
+	bot.setTarget("repow-1-orch")
+	if err := bot.onUpdate(context.Background(), plainUpdate(501, "new topic")); err != nil {
+		t.Fatal(err)
+	}
+	if req := nextAction(requests); req.path != "/inbox/reply" || req.payload["answer_only"] != true {
+		t.Fatalf("first request = %+v", req)
+	}
+	if ask := nextAction(requests); ask.path != "/ask" || ask.payload["to_peer"] != "repow-1-orch" || ask.payload["text"] != "new topic" {
+		t.Fatalf("fallback = %+v", ask)
+	}
+}
+
+// Addressed text, commands and a swipe-reply that matched nothing never try
+// the message above.
+func TestTelegramPlainAnswerSkipsAddressedText(t *testing.T) {
+	for _, update := range []map[string]any{plainUpdate(501, "@beta hi"), plainUpdate(501, "notify @beta hi"), plainUpdate(501, "/peers"), replyUpdate(9)} {
+		api := newFakeTelegramAPI(t, nil)
+		daemon, requests := fakeInboxDaemon(t, http.StatusNotFound)
+		bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
+		bot.setTarget("repow-1-orch")
+		if err := bot.onUpdate(context.Background(), update); err != nil {
+			t.Fatal(err)
+		}
+		for len(requests) > 0 {
+			if req := <-requests; req.payload["answer_only"] != nil {
+				t.Fatalf("%v tried a plain answer: %+v", update["message"], req)
+			}
+		}
+	}
+}
