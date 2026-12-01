@@ -71,7 +71,7 @@ final class AppModel {
         /// The message this one replies to (Reply on a message's menu).
         var inReplyTo: String? = nil
 
-        var id: String { localId ?? correlationId }
+        nonisolated var id: String { localId ?? correlationId }
         var isOpenAsk: Bool { delivery == nil && notify != true && closed != true }
     }
 

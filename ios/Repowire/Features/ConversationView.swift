@@ -590,11 +590,16 @@ enum Entry: Identifiable {
     /// An open question for you, at the time it was asked.
     case question(AppModel.NeedsYou)
 
-    var id: String {
+    /// Nonisolated, with no isolated function values inside: SwiftUI's lazy
+    /// stack reads row ids while rendering off the main thread, and a
+    /// main-actor function passed to `map` here trapped there (build 18's
+    /// crash, `_dispatch_assert_queue_fail` under `Entry.id`).
+    nonisolated var id: String {
         switch self {
         case .turn(let turn): "t:\(turn.id)"
         // An ask keeps its id when answered, so a link to it still finds it.
-        case .message(let item): item.kind == "ask" ? item.correlationId.map(Self.questionId) ?? "m:\(item.id)" : "m:\(item.id)"
+        case .message(let item):
+            if item.kind == "ask", let cid = item.correlationId { Self.questionId(cid) } else { "m:\(item.id)" }
         case .sent(let sent): "p:\(sent.id)"
         case .received(let message): "d:\(message.id)"
         case .question(let item): Self.questionId(item.correlationId)
@@ -611,7 +616,7 @@ enum Entry: Identifiable {
         }
     }
 
-    static func questionId(_ correlationId: String) -> String { "q:\(correlationId)" }
+    nonisolated static func questionId(_ correlationId: String) -> String { "q:\(correlationId)" }
 
     /// Whether this entry is the message a sent ask carried, so its status
     /// (Delivered, Working, Not answered yet) sits under it.
@@ -639,7 +644,7 @@ enum Row: Identifiable {
     case entry(Entry)
     case agentRun(id: String, turns: [TranscriptTurn], started: Date?)
 
-    var id: String {
+    nonisolated var id: String {
         switch self {
         case .separator(let id, _): id
         case .entry(let entry): entry.id
