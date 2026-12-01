@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { AlertCircle, Bell, Check, Clock, Copy, CornerUpLeft, Paperclip, Play, RefreshCw, RotateCcw, RotateCw, Search, Send, Trash2, X } from "lucide-react";
+import { AlertCircle, Bell, Check, Clock, Copy, CornerUpLeft, Paperclip, Reply, Play, RefreshCw, RotateCcw, RotateCw, Search, Send, Trash2, X } from "lucide-react";
 import { cn, shortPath, statusDot } from "../lib/utils";
 import { registerSnapshotProvider, useFrozenThread, useIsPeerProtected } from "../lib/protection";
 import { clearDraft, setDraftFile, setDraftText, useDraftFile, useDraftText } from "../lib/drafts";
@@ -13,6 +13,7 @@ import {
   saveTemplate,
 } from "../lib/templates";
 import { askTargetKey, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
+import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReplyRef, timelineKey, type ReplyLink, type ReplyTarget } from "../lib/replyLinks";
 import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
 import { peerLabel } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
@@ -39,6 +40,8 @@ export interface Provenance {
   message_kind?: string;
   message_id?: string;
   correlation_id?: string;
+  /** What the message replies to (#717): an inbox item, an ask or a turn id. */
+  in_reply_to?: string;
   delivered_as?: "push" | "nudge";
   body: string;
   attachments?: AttachmentRef[];
@@ -337,10 +340,29 @@ export function PeerView({
   }, [apiBase, peer.name, searchLoading, searchQuery]);
 
   // A reply's hint: back to the question it answers, ringed, as the banner does.
-  const jumpToAsk = useCallback((correlationId: string) => {
-    setHighlightTarget(askTargetKey(correlationId));
+  const jumpTo = useCallback((key: string) => {
+    setHighlightTarget(key);
     setJumpNonce((n) => n + 1);
   }, []);
+  const jumpToAsk = useCallback((correlationId: string) => jumpTo(askTargetKey(correlationId)), [jumpTo]);
+
+  // A Reply picked on a message, per peer: the composer answers it until it
+  // is sent or dismissed.
+  const [replyPicks, setReplyPicks] = useState<Record<string, ReplyTarget>>({});
+  const pickReply = useCallback((target: ReplyTarget) => setReplyPicks((picks) => ({ ...picks, [peer.peer_id]: target })), [peer.peer_id]);
+  const clearReplyPick = useCallback((peerId: string) => {
+    setReplyPicks((picks) => {
+      if (!(peerId in picks)) return picks;
+      const next = { ...picks };
+      delete next[peerId];
+      return next;
+    });
+  }, []);
+  // A message's hint row: what its in_reply_to names, when the thread shows it.
+  const replyLink = useCallback(
+    (ref?: string) => resolveReplyRef(ref, inboxItems, pinnedSearchTurn ? [...timelineTurns, pinnedSearchTurn] : timelineTurns),
+    [inboxItems, pinnedSearchTurn, timelineTurns],
+  );
 
   const jumpToSearchResult = useCallback((result: TimelineSearchResult) => {
     const targetKey = timelineKey(result.item.session_id, result.item.turn_id);
@@ -704,18 +726,19 @@ export function PeerView({
                     )}
                   >
                     {event.type === "inbox_entry" ? (
-                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} />
+                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} onPickReply={onInboxReply ? pickReply : undefined} />
                     ) : event.type === "inbox_reply" ? (
                       <HumanReplyItem item={event.item} onJump={jumpToAsk} />
                     ) : event.type === "chat_turn_delta_group" ? (
                       <StreamingTurnItem group={event} peer={peer} />
                     ) : event.type === "history_turn" ? (
-                      <HistoryTurn turn={event} peer={peer} apiBase={apiBase} />
+                      <HistoryTurn turn={event} peer={peer} apiBase={apiBase} replyLink={replyLink(event.provenance?.in_reply_to)} onJump={jumpTo} onPickReply={pickReply} />
                     ) : (
                       <ThreadItem
                         event={event as Event}
                         peer={peer}
                         apiBase={apiBase}
+                        onPickReply={pickReply}
                       />
                     )}
                   </div>
@@ -731,7 +754,16 @@ export function PeerView({
             repowireSessionId={activeRepowireSessionId}
             onSent={onSent}
           />
-          <ComposeBar peer={peer} apiBase={apiBase} events={events} onSent={onSent} replyAsks={replyAsks} onInboxReply={onInboxReply} />
+          <ComposeBar
+            peer={peer}
+            apiBase={apiBase}
+            events={events}
+            onSent={onSent}
+            replyAsks={replyAsks}
+            onInboxReply={onInboxReply}
+            replyPick={replyPicks[peer.peer_id] ?? null}
+            onClearReplyPick={clearReplyPick}
+          />
         </>
       ) : activeTab === "history" ? (
         <HistoryPane peer={peer} apiBase={apiBase} />
@@ -835,6 +867,49 @@ function excerpt(text: string, max = 60): string {
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
+/** Reply on one message: the composer then answers that message. */
+function ReplyButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`Reply to ${label}`}
+      title="Reply to this message"
+      className="flex items-center gap-1 rounded px-1 normal-case tracking-normal text-outline hover:bg-surface-container-high hover:text-on-surface focus:opacity-100 md:opacity-0 md:group-hover:opacity-100"
+    >
+      <Reply className="h-3 w-3" aria-hidden="true" />
+      <span>Reply</span>
+    </button>
+  );
+}
+
+/**
+ * A reply's hint row: the first words of what it answers, which jump back to
+ * it. When the thread does not show the original, it only says it is a reply.
+ */
+function ReplyHint({ link, onJump }: { link: ReplyLink | null; onJump: (key: string) => void }) {
+  if (!link) {
+    return (
+      <div className="mb-1.5 flex items-center gap-1.5 border-l-2 border-outline/50 pl-2 text-[11px] leading-5 text-outline" data-testid="reply-hint">
+        <CornerUpLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span>reply to an earlier message</span>
+      </div>
+    );
+  }
+  return (
+    <button
+      type="button"
+      data-testid="reply-hint"
+      onClick={() => onJump(link.key)}
+      className="mb-1.5 flex w-full items-center gap-1.5 border-l-2 border-outline/50 pl-2 text-left text-[11px] leading-5 text-outline hover:text-on-surface"
+      aria-label={`Show the message this replies to: ${excerpt(link.text)}`}
+    >
+      <CornerUpLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+      <span className="truncate">{excerpt(link.text)}</span>
+    </button>
+  );
+}
+
 /**
  * The human's answer to an ask, on their side of the thread at the time they
  * answered, under a hint naming the question; the hint jumps back to it.
@@ -874,11 +949,13 @@ function InboxThreadItem({
   peer,
   apiBase,
   onReply,
+  onPickReply,
 }: {
   item: InboxItem;
   peer: Peer;
   apiBase: string;
   onReply?: InboxReplyFn;
+  onPickReply?: (target: ReplyTarget) => void;
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -915,12 +992,16 @@ function InboxThreadItem({
     });
 
   return (
-    <div className="mb-4 flex flex-col items-start" data-inbox-item={item.id}>
+    <div className="group mb-4 flex flex-col items-start" data-inbox-item={item.id}>
       <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
         <span className={cn("font-semibold", tag.tone)}>{tag.text}</span>
         <span>
           {peerLabel(peer)} · {formatTime(item.created_at)}
         </span>
+        {/* An open choice (an approval included) is answered by its chips; text can't answer it. */}
+        {onPickReply && !(open && item.question?.kind === "choice") && (
+          <ReplyButton label={`${peerLabel(peer)}: ${excerpt(item.text)}`} onClick={() => onPickReply(replyTargetFromInbox(item))} />
+        )}
       </div>
       <div
         className={cn(
@@ -1001,17 +1082,28 @@ function ThreadItem({
   event,
   peer,
   apiBase,
+  onPickReply,
 }: {
   event: Event;
   peer: Peer;
   apiBase: string;
+  onPickReply?: (target: ReplyTarget) => void;
 }) {
   if (event.type === "chat_turn") {
     const isUser = event.role === "user";
+    const turnId = event.turn_id;
     return (
-      <div className={cn("mb-4 flex flex-col", isUser ? "items-end" : "items-start")}>
-        <div className="mb-1 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
-          {isUser ? "@user" : peerLabel(peer)} · {formatTime(event.timestamp)}
+      <div className={cn("group mb-4 flex flex-col", isUser ? "items-end" : "items-start")}>
+        <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
+          <span>
+            {isUser ? "@user" : peerLabel(peer)} · {formatTime(event.timestamp)}
+          </span>
+          {!isUser && turnId && onPickReply && (
+            <ReplyButton
+              label={`${peerLabel(peer)}: ${excerpt(event.text ?? "")}`}
+              onClick={() => onPickReply(replyTargetFromTurn({ turn_id: turnId, text: event.text ?? "", timestamp: event.timestamp }))}
+            />
+          )}
         </div>
         <div
           className={cn(
@@ -1200,7 +1292,22 @@ function HistoryPane({ peer, apiBase }: { peer: Peer; apiBase: string }) {
   );
 }
 
-function HistoryTurn({ turn, peer, apiBase }: { turn: TranscriptTurn; peer: Peer; apiBase: string }) {
+function HistoryTurn({
+  turn,
+  peer,
+  apiBase,
+  replyLink,
+  onJump,
+  onPickReply,
+}: {
+  turn: TranscriptTurn;
+  peer: Peer;
+  apiBase: string;
+  /** What the turn's in_reply_to names in the thread, if it has one. */
+  replyLink?: ReplyLink | null;
+  onJump?: (key: string) => void;
+  onPickReply?: (target: ReplyTarget) => void;
+}) {
   const isUser = turn.role === "user";
   const view = isUser ? userTurnView(turn) : null;
   const when = turn.timestamp ? formatTime(turn.timestamp) : "—";
@@ -1214,11 +1321,17 @@ function HistoryTurn({ turn, peer, apiBase }: { turn: TranscriptTurn; peer: Peer
     );
   }
   const inbound = view?.tone === "peer" || view?.tone === "unknown";
+  const repliesTo = isUser ? turn.provenance?.in_reply_to : undefined;
   return (
-    <div className={cn("mb-4 flex flex-col", isUser && !inbound ? "items-end" : "items-start")}>
-      <div className="mb-1 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
-        {view ? view.label : peerLabel(peer)}
-        {view?.unverified ? <span className="text-error"> · unverified</span> : null} · {when}
+    <div className={cn("group mb-4 flex flex-col", isUser && !inbound ? "items-end" : "items-start")}>
+      <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
+        <span>
+          {view ? view.label : peerLabel(peer)}
+          {view?.unverified ? <span className="text-error"> · unverified</span> : null} · {when}
+        </span>
+        {!isUser && turn.turn_id && onPickReply && (
+          <ReplyButton label={`${peerLabel(peer)}: ${excerpt(turn.text)}`} onClick={() => onPickReply(replyTargetFromTurn(turn))} />
+        )}
       </div>
       <div
         className={cn(
@@ -1232,6 +1345,7 @@ function HistoryTurn({ turn, peer, apiBase }: { turn: TranscriptTurn; peer: Peer
       >
         {view ? (
           <>
+            {repliesTo && onJump ? <ReplyHint link={replyLink ?? null} onJump={onJump} /> : null}
             {view.body ? <p className="whitespace-pre-wrap break-words">{view.body}</p> : null}
             <AttachmentChips attachments={view.attachments} apiBase={apiBase} />
           </>
@@ -1537,6 +1651,8 @@ function ComposeBar({
   onSent,
   replyAsks = [],
   onInboxReply,
+  replyPick = null,
+  onClearReplyPick,
 }: {
   peer: Peer;
   apiBase: string;
@@ -1545,6 +1661,9 @@ function ComposeBar({
   /** The peer's open asks a typed answer can close, newest first. */
   replyAsks?: InboxItem[];
   onInboxReply?: InboxReplyFn;
+  /** A message picked with Reply: it wins over the newest open ask. */
+  replyPick?: ReplyTarget | null;
+  onClearReplyPick?: (peerId: string) => void;
 }) {
   // Draft text / file live in a per-peer external store, not local state, so
   // they survive peer switches without leaking across peers via shared
@@ -1591,16 +1710,22 @@ function ComposeBar({
     ? replyAsks.filter((item) => !dismissedAt || byTime({ timestamp: item.created_at }, { timestamp: dismissedAt }) > 0)
     : [];
   const liveReply = candidates[0] ?? null;
-  const replying =
+  const askReplying =
     isDirty && replyPin !== undefined
       ? replyPin === "none" ? null : candidates.find((item) => item.id === replyPin) ?? null
       : liveReply;
+  const replying: ReplyTarget | null = replyPick ?? (askReplying ? replyTargetFromInbox(askReplying) : null);
   function pinReply() {
     const pin = liveReply?.id ?? "none";
     setReplyPins((pins) => ({ ...pins, [peer.peer_id]: pin }));
   }
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // Reply on a message puts the cursor where the answer goes.
+  const pickedId = replyPick?.id;
+  useEffect(() => {
+    if (pickedId) textareaRef.current?.focus();
+  }, [pickedId]);
   // History navigation cursor: null = not navigating; otherwise an index into
   // getHistory(peer_id) (0 = oldest). Reset whenever the composer is edited or
   // sent so a fresh ArrowUp starts from the newest entry.
@@ -1715,7 +1840,7 @@ function ComposeBar({
     setIsPending(true);
 
     try {
-      if (replying && onInboxReply) {
+      if (replying?.via === "inbox" && onInboxReply) {
         // An inbox reply carries text only; it closes the ask on every surface.
         if (file) {
           setError("A reply can't carry a file: dismiss Replying to, or remove the file");
@@ -1729,8 +1854,9 @@ function ComposeBar({
         }
         pushHistory(sentTo, text);
         clearDraft(sentTo);
+        onClearReplyPick?.(sentTo);
         if (composerPeer.current === sentTo) {
-          setNotifyStatus({ ok: true, text: "replied, ask closed" });
+          setNotifyStatus({ ok: true, text: result.action === "asked" ? "replied" : "replied, ask closed" });
           historyIdx.current = null;
           setHistoryTick((t) => t + 1);
         }
@@ -1741,8 +1867,14 @@ function ComposeBar({
       let attachments: AttachmentRef[] = [];
       const hint = "\n(from @dashboard - reply naturally, dashboard sees your response automatically)";
 
+      // A reply to a turn is an ordinary send that names what it answers.
+      const inReplyTo = replying?.via === "turn" ? replying.id : undefined;
       if (schedule.when !== "now") {
         const sentTo = peer.peer_id;
+        if (inReplyTo) {
+          setError("A reply can't be scheduled: send it now, or dismiss Replying to");
+          return;
+        }
         // A scheduled send goes through /schedules, which carries text only.
         if (file) {
           setError("Attachments can't be scheduled: send now, or remove the file");
@@ -1804,6 +1936,7 @@ function ComposeBar({
             text: msg,
             attachments,
             bypass_circle: true,
+            in_reply_to: inReplyTo,
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -1816,6 +1949,7 @@ function ComposeBar({
           historyIdx.current = null;
           setHistoryTick((t) => t + 1);
           clearDraft(peer.peer_id);
+          onClearReplyPick?.(peer.peer_id);
           onSent?.();
         }
         return;
@@ -1830,6 +1964,7 @@ function ComposeBar({
           text: msg + hint,
           attachments,
           bypass_circle: true,
+          in_reply_to: inReplyTo,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1852,6 +1987,7 @@ function ComposeBar({
         historyIdx.current = null;
         setHistoryTick((t) => t + 1);
         clearDraft(peer.peer_id);
+        onClearReplyPick?.(peer.peer_id);
         onSent?.();
       }
     } catch (e) {
@@ -1923,7 +2059,7 @@ function ComposeBar({
   return (
     <div className="sticky bottom-0 z-10 border-t border-border-faint bg-surface-dim p-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] md:static md:p-4">
       <div className="mb-2 flex items-center gap-2">
-        {!replying && (
+        {replying?.via !== "inbox" && (
         <div className="inline-flex overflow-hidden rounded border border-border-faint" role="group" aria-label="composer mode">
           {(["ask", "notify"] as const).map((m) => (
             <button
@@ -2009,6 +2145,10 @@ function ComposeBar({
           <button
             type="button"
             onClick={() => {
+              if (replyPick) {
+                onClearReplyPick?.(peer.peer_id);
+                return;
+              }
               const through = replyAsks[0]?.created_at ?? replying.created_at;
               setDismissedThrough((d) => ({ ...d, [peer.peer_id]: through }));
             }}
@@ -2071,7 +2211,11 @@ function ComposeBar({
             setText(event.target.value);
           }}
           onKeyDown={onKeyDown}
-          placeholder={replying ? `reply to ${peerLabel(peer)}; this closes their ask` : `${mode} ${peerLabel(peer)} something...`}
+          placeholder={
+            replying
+              ? replying.closesAsk ? `reply to ${peerLabel(peer)}; this closes their ask` : `reply to ${peerLabel(peer)}`
+              : `${mode} ${peerLabel(peer)} something...`
+          }
           rows={1}
           className={cn(
             "max-h-32 min-h-10 flex-1 resize-none rounded border bg-surface-container-lowest px-3 py-2.5 font-mono text-base text-on-surface outline-none placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary md:text-sm",
@@ -2780,14 +2924,9 @@ function ForkBackendControl({
   );
 }
 
-function timelineKey(sessionId?: string, turnId?: string): string | null {
-  if (!turnId) return null;
-  return `${sessionId || "legacy"}:${turnId}`;
-}
-
 function entryTargetKey(entry: ThreadItemEntry): string | null {
   if (entry.type === "inbox_entry") {
-    return entry.item.kind === "ask" && entry.item.correlation_id ? askTargetKey(entry.item.correlation_id) : null;
+    return inboxTargetKey(entry.item);
   }
   if (entry.type === "history_turn" || entry.type === "chat_turn_delta_group") {
     return timelineKey(entry.session_id, entry.turn_id);
