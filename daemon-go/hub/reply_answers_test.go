@@ -1,0 +1,111 @@
+package hub
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/repowire/repowire/daemon-go/proto"
+)
+
+// A human reply whose in_reply_to names the asker's note about its open ask,
+// or the ask itself, answers that ask on every path (#734): the human's own
+// /ask (the app's and dashboard's Reply), the inbox reply route (a Telegram
+// swipe-reply), and Telegram's plain text right under the note.
+func TestHumanReplyToAnAskersNoteAnswersTheAsk(t *testing.T) {
+	s := newInboxStack(t)
+	var refs atomic.Int64
+	refs.Store(800)
+	s.connect(t, map[string]any{"display_name": "telegram", "circle": "default", "backend": "claude-code",
+		"role": "service", "path": "/telegram", "capabilities": []string{proto.CapInboxSurface}},
+		func(map[string]any, int) map[string]any {
+			ref := strconv.FormatInt(refs.Add(1), 10)
+			return map[string]any{"status": "pushed", "surface_ref": ref, "surface_refs": []string{ref}}
+		})
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	ask := func(text string) string {
+		return decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": text}))["correlation_id"].(string)
+	}
+	note := func(cid string) map[string]any {
+		return decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "answer it now", "in_reply_to": cid}))
+	}
+	closed := func(cid string) bool {
+		got, _ := s.asks.Get(cid)
+		return got.Closed
+	}
+
+	// 1. The human's /ask in reply to the note.
+	a1 := ask("ship it?")
+	n1 := note(a1)
+	got := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": "prass", "to_peer": string(alpha.id), "text": "yes", "in_reply_to": n1["inbox_item_id"]}))
+	if got["answered"] != "acked" || got["correlation_id"] != a1 || !closed(a1) {
+		t.Fatalf("reply to the note = %+v", got)
+	}
+	if item := s.itemFor(t, a1); item.ReplyText != "yes" {
+		t.Fatalf("answer not recorded: %+v", item)
+	}
+
+	// 2. The human's /ask in reply to the ask itself, by correlation id.
+	a2 := ask("rename it?")
+	got = decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": "prass", "to_peer": string(alpha.id), "text": "no", "in_reply_to": a2}))
+	if got["answered"] != "acked" || !closed(a2) {
+		t.Fatalf("reply to the ask = %+v", got)
+	}
+
+	// 3. The inbox reply route on the note (a swipe-reply).
+	a3 := ask("merge it?")
+	n3 := note(a3)
+	got = decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+n3["inbox_item_id"].(string)+"/reply", map[string]any{"surface": "telegram", "text": "go"}))
+	if got["action"] != "acked" || got["correlation_id"] != a3 || !closed(a3) {
+		t.Fatalf("inbox reply on the note = %+v", got)
+	}
+
+	// 4. Telegram's plain text right under the note (answer_only).
+	a4 := ask("deploy it?")
+	note(a4)
+	var noteRef string
+	deadline := time.Now().Add(2 * time.Second)
+	for noteRef == "" && time.Now().Before(deadline) {
+		for r := refs.Load(); r > 800; r-- {
+			if found, _ := s.store.InboxItemBySurfaceRef(context.Background(), "telegram", strconv.FormatInt(r, 10)); found != nil && found.Kind == "notify" && found.InReplyTo == a4 {
+				noteRef = strconv.FormatInt(r, 10)
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if noteRef == "" {
+		t.Fatal("the note was never pushed")
+	}
+	got = decodeBody(t, postJSON(t, s.srv.URL+"/inbox/reply", map[string]any{"surface": "telegram", "surface_ref": noteRef, "ref": "999", "text": "Answered", "answer_only": true}))
+	if got["action"] != "acked" || got["correlation_id"] != a4 || !closed(a4) {
+		t.Fatalf("plain text under the note = %+v", got)
+	}
+}
+
+// A note that points at nothing open, or at another peer's ask, does not
+// redirect: the reply is a new ask to its target, as before.
+func TestReplyToANoteThatNamesNoOpenAskOfItsSenderIsANewAsk(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	alphaAsk := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "q"}))["correlation_id"].(string)
+	betaNote := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(beta.id), "to_peer": "prass", "text": "about alpha's", "in_reply_to": alphaAsk}))
+	plain := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "fyi"}))
+
+	for _, ref := range []any{betaNote["inbox_item_id"], plain["inbox_item_id"]} {
+		got := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": "prass", "to_peer": string(beta.id), "text": "ok", "in_reply_to": ref}))
+		if got["answered"] != nil || got["correlation_id"] == alphaAsk {
+			t.Fatalf("reply to %v answered an ask: %+v", ref, got)
+		}
+	}
+	if ask, _ := s.asks.Get(alphaAsk); ask.Closed {
+		t.Fatal("another peer's note answered alpha's ask")
+	}
+	if resp := postJSON(t, s.srv.URL+"/inbox/reply", map[string]any{"surface": "telegram", "surface_ref": "1", "text": "x", "answer_only": true}); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("answer_only on nothing = %d", resp.StatusCode)
+	}
+}

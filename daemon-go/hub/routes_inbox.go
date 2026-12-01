@@ -229,6 +229,13 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 		}
 		item = found
 	}
+	if req.AnswerOnly && req.OptionID == nil && !h.inbox.TextAnswerable(item) {
+		// The message right above may be the asker's note about its open
+		// ask: the plain text answers that ask (#734).
+		if target := h.askAnsweredBy(ctx, item.ID); target != nil {
+			item = target
+		}
+	}
 	if req.AnswerOnly && !(h.inbox.Answerable(item) && (req.OptionID != nil || h.inbox.TextAnswerable(item))) {
 		writeJSONError(w, http.StatusNotFound, "item "+item.ID+" holds no ask this reply can answer")
 		return
@@ -320,6 +327,10 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 		return nil, err
 	}
 	result["action"] = "asked"
+	if opened.Answered != "" {
+		// The reply answered the open ask this item points at (#734).
+		result["action"] = opened.Answered
+	}
 	result["correlation_id"] = opened.CorrelationID
 	h.markInboxReplied(ctx, item, state.InboxReply{Surface: surface, Text: req.Text})
 	return result, nil

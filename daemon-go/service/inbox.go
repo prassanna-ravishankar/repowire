@@ -446,6 +446,11 @@ func (i *Inbox) WithdrawAsk(ctx context.Context, cid, by, byName, reason string)
 	return changed, nil
 }
 
+// AskItems is the human's unanswered items for ask cid.
+func (i *Inbox) AskItems(ctx context.Context, cid string) ([]state.InboxItem, error) {
+	return i.store.UnrepliedInboxAsks(ctx, cid)
+}
+
 // ItemByDelivery finds the item a notify to the human was stored as, by its
 // delivery id. (nil, nil) when there is none.
 func (i *Inbox) ItemByDelivery(ctx context.Context, deliveryID string) (*state.InboxItem, error) {
