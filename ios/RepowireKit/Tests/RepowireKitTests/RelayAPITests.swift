@@ -249,6 +249,18 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         }
     }
 
+    @Test func `the front door posts with a key and the ios surface`() async throws {
+        let api = StubProtocol.api("conv-post.test") { _ in
+            (200, json(#"{"ok":true,"id":"inb-1","peer":"p1","answered":"acked","correlation_id":"ask-1","duplicate":false}"#))
+        }
+        let sent = try await api.postConversation(text: "yes", to: nil, inReplyTo: "inb-1", idempotencyKey: "k1", attachments: [])
+        #expect(sent.answered == "acked" && sent.correlationId == "ask-1" && sent.duplicate == false)
+        let request = try #require(StubProtocol.requests("conv-post.test").first)
+        let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        #expect(request.httpMethod == "POST" && request.url?.path() == "/conversation")
+        #expect(body["idempotency_key"] as? String == "k1" && body["surface"] as? String == "ios" && body["to"] == nil)
+    }
+
     @Test func `a reply that answered an ask says so`() async throws {
         let api = StubProtocol.api("answered.test") { _ in (200, json(#"{"correlation_id":"ask-7","answered":"acked"}"#)) }
         let sent = try await api.send("yes", to: "p1", mode: .ask, attachments: [], inReplyTo: "msg-1")

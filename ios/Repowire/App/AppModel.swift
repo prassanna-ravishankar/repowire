@@ -517,7 +517,8 @@ final class AppModel {
         // An ack closes an ask; a peer starting or ending a turn moves it along.
         if fresh.contains(where: { $0.type == "ack" || $0.isLifecycle }) { Task { await reconcileSentAsks() } }
         // Inbox events carry no text; the items are read from /inbox.
-        if fresh.contains(where: { $0.type.hasPrefix("inbox_") || $0.type == "ack" || $0.type.hasPrefix("conversation_") }) {
+        let projection: Set<String> = ["ack", "conversation_item", "activity_item"]
+        if fresh.contains(where: { $0.type.hasPrefix("inbox_") || projection.contains($0.type) }) {
             Task {
                 await reloadInbox()
                 await reloadConversations()

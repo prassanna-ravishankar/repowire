@@ -278,6 +278,19 @@ public struct RelayAPI: MeshService {
         try Self.decoder.decode(ConversationsWire.self, from: try await projection(request("conversations"))).conversations.elements
     }
 
+    /// The front door (gateway step 2): `to` is the viewed peer, or nil in the
+    /// every agent view (the orchestrator). Reuse `idempotencyKey` on a retry.
+    public func postConversation(
+        text: String, to peerId: String?, inReplyTo: String?, idempotencyKey: String, attachments: [AttachmentRef]
+    ) async throws -> ConversationSent {
+        var body: [String: Any] = ["text": text, "idempotency_key": idempotencyKey, "surface": Self.inboxSurface]
+        if let peerId { body["to"] = peerId }
+        if let inReplyTo { body["in_reply_to"] = inReplyTo }
+        if !attachments.isEmpty { body["attachments"] = attachments.map(\.payload) }
+        let data = try await projection(request("conversation", method: "POST", body: body))
+        return try Self.decoder.decode(ConversationSent.self, from: data)
+    }
+
     /// A projection route's body. A daemon from before the projection has no
     /// such route: its router answers a plain-text 404, which says "update",
     /// where a JSON 404 is about the peer or the item asked for.

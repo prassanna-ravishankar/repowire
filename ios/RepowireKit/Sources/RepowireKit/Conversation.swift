@@ -265,3 +265,15 @@ public struct ConversationUnsupported: LocalizedError, Hashable, Sendable {
     public init() {}
     public var errorDescription: String? { "Needs a laptop update" }
 }
+
+/// What `POST /conversation` (gateway step 2) did with a message: answered an
+/// open ask, or sent a notify; a repeat of the same key sends nothing again.
+public struct ConversationSent: Codable, Hashable, Sendable {
+    /// The ask's item when it answered one, else your new inb- item.
+    public var id: String?
+    public var peer: String?
+    /// `acked` or `answered` when the message answered an open ask.
+    public var answered: String?
+    public var correlationId: String?
+    public var duplicate: Bool?
+}
