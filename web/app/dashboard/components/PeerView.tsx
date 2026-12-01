@@ -351,9 +351,9 @@ export function PeerView({
   const [replyPicks, setReplyPicks] = useState<Record<string, ReplyTarget>>({});
   const pickReply = useCallback((target: ReplyTarget) => setReplyPicks((picks) => ({ ...picks, [peer.peer_id]: target })), [peer.peer_id]);
   // A send clears the pick it answered; a newer pick made meanwhile stays.
-  const clearReplyPick = useCallback((peerId: string, id?: string) => {
+  const clearReplyPick = useCallback((peerId: string, id: string) => {
     setReplyPicks((picks) => {
-      if (!(peerId in picks) || (id !== undefined && picks[peerId].id !== id)) return picks;
+      if (picks[peerId]?.id !== id) return picks;
       const next = { ...picks };
       delete next[peerId];
       return next;
@@ -537,18 +537,16 @@ export function PeerView({
   const thread = protectedNow && frozenFromStore ? frozenFromStore : liveThread;
   // A message's hint row: what its in_reply_to names, only when this thread
   // shows it (a jump needs something to land on).
-  const replyLink = useCallback(
-    (ref?: string) => {
-      const items: InboxItem[] = [];
-      const turns: ReplyableTurn[] = [];
-      for (const entry of thread) {
-        if (entry.type === "inbox_entry") items.push(entry.item);
-        else if (entry.type === "history_turn" || entry.type === "chat_turn") turns.push(entry as ReplyableTurn);
-      }
-      return resolveReplyRef(ref, items, turns);
-    },
-    [thread],
-  );
+  const shown = useMemo(() => {
+    const items: InboxItem[] = [];
+    const turns: ReplyableTurn[] = [];
+    for (const entry of thread) {
+      if (entry.type === "inbox_entry") items.push(entry.item);
+      else if (entry.type === "history_turn" || entry.type === "chat_turn") turns.push(entry as ReplyableTurn);
+    }
+    return { items, turns };
+  }, [thread]);
+  const replyLink = useCallback((ref?: string) => (ref ? resolveReplyRef(ref, shown.items, shown.turns) : null), [shown]);
 
   // New messages pull the view down to the bottom, except after a jump (inbox
   // banner or search): that parks the view on its target and holds it there
@@ -1681,7 +1679,7 @@ function ComposeBar({
   onInboxReply?: InboxReplyFn;
   /** A message picked with Reply: it wins over the newest open ask. */
   replyPick?: ReplyTarget | null;
-  onClearReplyPick?: (peerId: string, id?: string) => void;
+  onClearReplyPick?: (peerId: string, id: string) => void;
 }) {
   // Draft text / file live in a per-peer external store, not local state, so
   // they survive peer switches without leaking across peers via shared
@@ -1876,7 +1874,7 @@ function ComposeBar({
         }
         pushHistory(sentTo, text);
         clearDraft(sentTo);
-        onClearReplyPick?.(sentTo, sentPick);
+        if (sentPick) onClearReplyPick?.(sentTo, sentPick);
         if (composerPeer.current === sentTo) {
           setNotifyStatus({ ok: true, text: result.action === "asked" ? "replied" : "replied, ask closed" });
           historyIdx.current = null;
@@ -1971,7 +1969,7 @@ function ComposeBar({
           historyIdx.current = null;
           setHistoryTick((t) => t + 1);
           clearDraft(peer.peer_id);
-          onClearReplyPick?.(peer.peer_id, sentPick);
+          if (sentPick) onClearReplyPick?.(peer.peer_id, sentPick);
           onSent?.();
         }
         return;
@@ -2009,7 +2007,7 @@ function ComposeBar({
         historyIdx.current = null;
         setHistoryTick((t) => t + 1);
         clearDraft(peer.peer_id);
-        onClearReplyPick?.(peer.peer_id, sentPick);
+        if (sentPick) onClearReplyPick?.(peer.peer_id, sentPick);
         onSent?.();
       }
     } catch (e) {
@@ -2168,7 +2166,7 @@ function ComposeBar({
             type="button"
             onClick={() => {
               if (replyPick) {
-                onClearReplyPick?.(peer.peer_id);
+                onClearReplyPick?.(peer.peer_id, replyPick.id);
                 return;
               }
               const through = replyAsks[0]?.created_at ?? replying.created_at;
