@@ -54,6 +54,11 @@ type InboxItem struct {
 	ReadSurface   string
 	RepliedAt     string
 	ReplySurface  string
+	// ReplyText is what the human answered an ask with: their words, or the
+	// chosen option's title. ReplyOptionID is that option's id. Both are
+	// empty for a reply that carried no text (a bare acknowledgement).
+	ReplyText     string
+	ReplyOptionID string
 	Pushes        []InboxPush
 }
 
@@ -104,7 +109,7 @@ type InboxFilter struct {
 
 const inboxColumns = `id, direction, kind, trace_id, trace_kind, from_peer_id, from_name,
 	to_peer_id, to_name, correlation_id, priority, text, attachments_json, question_json,
-	created_at, read_at, read_surface, replied_at, reply_surface`
+	created_at, read_at, read_surface, replied_at, reply_surface, reply_text, reply_option_id`
 
 // NewInboxItemID mints an inbox item id ("inb-" + 8 hex).
 func NewInboxItemID() string {
@@ -141,7 +146,7 @@ func (s *Store) InsertInboxItem(ctx context.Context, item *InboxItem) error {
 		questionJSON = string(b)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO inbox_items(`+inboxColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL)`,
 		item.ID, item.Direction, item.Kind, item.TraceID, item.TraceKind,
 		nullString(item.FromPeerID), item.FromName, nullString(item.ToPeerID), item.ToName,
 		nullString(item.CorrelationID), item.Priority, item.Text, string(attachmentsJSON), questionJSON,
@@ -441,13 +446,22 @@ func (s *Store) MarkInboxRead(ctx context.Context, id, surface string) (changed 
 	return n > 0, nil
 }
 
-// MarkInboxReplied sets replied_at once (and read_at if still unread);
-// changed is false when it was already replied.
-func (s *Store) MarkInboxReplied(ctx context.Context, id, surface string) (changed bool, err error) {
+// InboxReply is what the human answered an item with: where, their words (or
+// the chosen option's title) and the option's id. Text and OptionID may be
+// empty.
+type InboxReply struct {
+	Surface, Text, OptionID string
+}
+
+// MarkInboxReplied sets replied_at once (and read_at if still unread), with
+// the reply; changed is false when it was already replied.
+func (s *Store) MarkInboxReplied(ctx context.Context, id string, reply InboxReply) (changed bool, err error) {
 	now := time.Now().UTC().Format(tsLayout)
 	res, err := s.db.ExecContext(ctx, `UPDATE inbox_items SET replied_at = ?, reply_surface = ?,
+		reply_text = ?, reply_option_id = ?,
 		read_at = COALESCE(read_at, ?), read_surface = COALESCE(read_surface, ?)
-		WHERE id = ? AND replied_at IS NULL`, now, surface, now, surface, id)
+		WHERE id = ? AND replied_at IS NULL`, now, reply.Surface, nullString(reply.Text), nullString(reply.OptionID),
+		now, reply.Surface, id)
 	if err != nil {
 		return false, fmt.Errorf("mark inbox replied: %w", err)
 	}
@@ -489,16 +503,17 @@ type rowScanner interface {
 
 func scanInboxItem(row rowScanner) (*InboxItem, error) {
 	var item InboxItem
-	var fromID, toID, cid, question, readAt, readSurface, repliedAt, replySurface sql.NullString
+	var fromID, toID, cid, question, readAt, readSurface, repliedAt, replySurface, replyText, replyOption sql.NullString
 	var attachments string
 	if err := row.Scan(&item.ID, &item.Direction, &item.Kind, &item.TraceID, &item.TraceKind,
 		&fromID, &item.FromName, &toID, &item.ToName, &cid, &item.Priority, &item.Text,
-		&attachments, &question, &item.CreatedAt, &readAt, &readSurface, &repliedAt, &replySurface); err != nil {
+		&attachments, &question, &item.CreatedAt, &readAt, &readSurface, &repliedAt, &replySurface, &replyText, &replyOption); err != nil {
 		return nil, err
 	}
 	item.FromPeerID, item.ToPeerID, item.CorrelationID = fromID.String, toID.String, cid.String
 	item.ReadAt, item.ReadSurface = readAt.String, readSurface.String
 	item.RepliedAt, item.ReplySurface = repliedAt.String, replySurface.String
+	item.ReplyText, item.ReplyOptionID = replyText.String, replyOption.String
 	if err := json.Unmarshal([]byte(attachments), &item.Attachments); err != nil {
 		return nil, fmt.Errorf("decode inbox attachments: %w", err)
 	}
@@ -523,8 +538,8 @@ var inboxRetention = tableRetention{
 		}
 		if c.content != "" {
 			content = append(content, sweepRule{name: "inbox_items.strip", table: "inbox_items",
-				where: "created_at < ? AND (text != '' OR attachments_json != '[]' OR question_json IS NOT NULL)",
-				set:   "text = '', attachments_json = '[]', question_json = NULL", args: []any{c.content}})
+				where: "created_at < ? AND (text != '' OR attachments_json != '[]' OR question_json IS NOT NULL OR reply_text IS NOT NULL)",
+				set:   "text = '', attachments_json = '[]', question_json = NULL, reply_text = NULL", args: []any{c.content}})
 		}
 		return records, content
 	},

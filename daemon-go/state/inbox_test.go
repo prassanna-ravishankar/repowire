@@ -50,12 +50,21 @@ func TestInboxItemRoundTripAndReadState(t *testing.T) {
 	if unread, _ := store.ListInbox(ctx, InboxFilter{UnreadOnly: true}); len(unread) != 0 {
 		t.Fatalf("read item still unread: %+v", unread)
 	}
-	if changed, _ := store.MarkInboxReplied(ctx, item.ID, "dashboard"); !changed {
+	if changed, _ := store.MarkInboxReplied(ctx, item.ID, InboxReply{Surface: "dashboard", Text: "Yes, deploy", OptionID: "yes"}); !changed {
 		t.Fatal("reply not recorded")
 	}
 	got, _ = store.InboxItem(ctx, item.ID)
 	if got.ReadSurface != "telegram" || got.ReplySurface != "dashboard" || got.RepliedAt == "" {
 		t.Fatalf("read/replied surfaces wrong: %+v", got)
+	}
+	if got.ReplyText != "Yes, deploy" || got.ReplyOptionID != "yes" {
+		t.Fatalf("reply text/option not stored: %+v", got)
+	}
+	if changed, _ := store.MarkInboxReplied(ctx, item.ID, InboxReply{Surface: "cli", Text: "later"}); changed {
+		t.Fatal("second reply must be a no-op")
+	}
+	if got, _ = store.InboxItem(ctx, item.ID); got.ReplyText != "Yes, deploy" {
+		t.Fatalf("first reply text overwritten: %q", got.ReplyText)
 	}
 }
 

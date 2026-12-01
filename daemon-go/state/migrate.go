@@ -253,7 +253,9 @@ var migrationStatements = []string{
 		read_at TEXT,
 		read_surface TEXT,
 		replied_at TEXT,
-		reply_surface TEXT
+		reply_surface TEXT,
+		reply_text TEXT,
+		reply_option_id TEXT
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_inbox_items_unread ON inbox_items(read_at, created_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_inbox_items_cid ON inbox_items(correlation_id)`,
@@ -379,6 +381,7 @@ var migrationLedger = []struct {
 	{18, "agent peer messages addressable by id, per-peer delivery mode"},
 	{19, "per-peer wire visibility"},
 	{20, "schedules address peers by peer_id"},
+	{21, "inbox items keep the human's reply text and chosen option"},
 }
 
 // migrate applies the idempotent schema and stamps user_version. Safe to run on
@@ -414,6 +417,9 @@ func migrate(db *sql.DB) error {
 	if err := backfillSchedulePeerIDs(tx); err != nil {
 		return err
 	}
+	if err := ensureInboxReplyColumns(tx); err != nil {
+		return err
+	}
 
 	for _, m := range migrationLedger {
 		if _, err := tx.Exec(
@@ -447,6 +453,26 @@ func backfillSchedulePeerIDs(tx *sql.Tx) error {
 		WHERE %[1]s_id IS NULL`, end)
 		if _, err := tx.Exec(q); err != nil {
 			return fmt.Errorf("backfill schedule %s ids: %w", end, err)
+		}
+	}
+	return nil
+}
+
+// ensureInboxReplyColumns (migration 21) adds inbox_items.reply_text and
+// reply_option_id to databases created before them. Items answered earlier
+// keep NULL: their reply text was never stored.
+func ensureInboxReplyColumns(tx *sql.Tx) error {
+	for _, col := range []string{"reply_text", "reply_option_id"} {
+		var count int
+		if err := tx.QueryRow(
+			`SELECT COUNT(*) FROM pragma_table_info('inbox_items') WHERE name = ?`, col,
+		).Scan(&count); err != nil {
+			return fmt.Errorf("check inbox %s column: %w", col, err)
+		}
+		if count == 0 {
+			if _, err := tx.Exec(`ALTER TABLE inbox_items ADD COLUMN ` + col + ` TEXT`); err != nil {
+				return fmt.Errorf("add inbox %s column: %w", col, err)
+			}
 		}
 	}
 	return nil

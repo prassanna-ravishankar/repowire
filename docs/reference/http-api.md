@@ -256,7 +256,7 @@ Messages to the human peer (its name, `telegram`, or `slack`) are stored in the 
 | Route | Purpose |
 | --- | --- |
 | `GET /inbox?unread=1&limit=N` | Inbound items, newest first, with per-surface `pushes` (`surface`, `status`, `surface_ref`). With `limit` or `cursor` (and no `surface`), it is a page with `next_cursor`, as described in [Pages](#pages). Returns `{human, human_peer_id, items, surfaces}` (`surfaces`: each surface's presence, with `quiet`, `quiet_until` and `held` under quiet hours). A push `status` is `pushed`, `failed`, `held` (waiting for the surface's quiet hours to end), `releasing` or `skipped` (released after the human had handled it). `surface=S` keeps items successfully pushed to S, listed in S's delivery order (newest rendered first, by numeric ref) rather than creation order; with it, `through_ref=N` keeps those whose first message on S has a numeric ref at or below N (Telegram message ids, which grow with every message in a chat). A surface's list is not paged: it has no `next_cursor`, and `cursor` with `surface` or `through_ref` is a 400. |
-| `GET /inbox/{id}` | One item. |
+| `GET /inbox/{id}` | One item. An item the human answered carries `replied_at`, `reply_surface` (`api` when the answer came through `/answer` or `/ack` directly), `reply_text` (their words, or the chosen option's title) and, for an option answer, `reply_option_id`. Items answered before schema 21 have no `reply_text`. |
 | `POST /inbox/{id}/read` | `{surface}`. Marks the item read for every surface (idempotent). |
 | `POST /inbox/{id}/reply` | `{surface, text, option_id?, ref?}`. On an open ask: acks it with `text` (or answers a structured question). Otherwise opens a new ask from the human to the item's sender. Returns `{action: acked\|answered\|asked\|read, correlation_id}`. An empty `text` on a non-ask only marks it read. |
 | `POST /inbox/reply` | Same, finding the item by `{surface, surface_ref}` (for example a Telegram reply-to). 404 when no item was rendered as that ref. |
@@ -278,6 +278,7 @@ runtime answers on the daemon's side (a runtime failure closes the ask as
 `send_failed` with the error as its reply). Callers without a registered peer may list
 their outstanding asks with `GET /asks/pending?peer_id=<sender>&direction=outbound`.
 The wait endpoint still requires the original sender identity.
+The reply is also recorded as a `reply` message to the asker, unread and never pushed, so an asker that stopped waiting reads it in full with `GET /messages/{id}` (or `read_message`); it carries the ask's `correlation_id`.
 `GET /health` advertises `capabilities.ask_pull_delivery` when ask handling is wired.
 
 ## Targetless asks and routing
