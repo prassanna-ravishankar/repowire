@@ -223,11 +223,13 @@ struct ConversationView<Top: View>: View {
         // the newest message (CI probe: offset -59, container 509, insets
         // 179/184, content 630).
         .onScrollGeometryChange(for: Bool.self) { geometry in
-            let visibleBottom = geometry.visibleRect.maxY - geometry.contentInsets.bottom
-            // Shown, the chip adds its own height to the inset: keep a second
-            // tap target of reach while it shows, so it never holds itself up.
-            let reach = Theme.Size.tapTarget * (showJump ? 2 : 1)
-            return visibleBottom >= geometry.contentSize.height - reach
+            // Measured against the composer alone: the chip sits in the same
+            // bar, so while it shows the inset carries its height too. Left in,
+            // showing the chip moved the bottom it was measured from, and the
+            // chip could hold itself up or flicker.
+            let chip = showJump ? Theme.Size.tapTarget : 0
+            let visibleBottom = geometry.visibleRect.maxY - (geometry.contentInsets.bottom - chip)
+            return visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget
         } action: { _, isAtBottom in
             atBottom = isAtBottom
             if isAtBottom {

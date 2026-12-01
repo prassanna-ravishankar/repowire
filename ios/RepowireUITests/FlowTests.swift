@@ -202,8 +202,9 @@ final class FlowTests: XCTestCase {
         app.swipeDown()
         app.swipeDown()
         Thread.sleep(forTimeInterval: 1)
-        print("scroll probe scrolled up: \(app.element("debug.scroll").label)")
-        app.buttons["conversation.jump"].waitToAppear().tap()
+        let up = app.element("debug.scroll").label
+        XCTAssertTrue(app.buttons["conversation.jump"].waitForExistence(timeout: 5), "Scrolled up, the chip shows (\(up))")
+        app.buttons["conversation.jump"].tap()
         // The scroll animates; a slow CI simulator can take several seconds.
         app.buttons["conversation.jump"].waitToDisappear(15)
         // No dismissed state: scrolling up again brings it back.
