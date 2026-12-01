@@ -269,6 +269,10 @@ The dashboard is a surface without a socket of its own. `GET /events/stream?surf
 
 `GET /events/stream?since=<event id>` resumes a stream. Its first batch is only the events after that one, as with `GET /events?since`. An id the daemon no longer holds returns the whole window, so nothing is skipped; drop events already seen by `id`. Through the hosted relay a stream is closed after an hour at most, and a client reopens it with `since` set to the last event it received.
 
+## Reply links
+
+`POST /ask` and `POST /notify` (and the MCP `ask` and `notify_peer` tools) accept an optional `in_reply_to`: the id of the message this one answers, such as a `message_id` (`msg-...`), an inbox item id (`inb-...`), an ask's `correlation_id` or a turn id. The daemon stores it as given and never resolves it; it is at most 128 bytes with no whitespace (else **422**), and it closes nothing (`reply_to` on an ask is what closes a prior thread). It is returned as `in_reply_to` on `GET /messages` and `GET /messages/{id}`, on inbox items, and in a user turn's provenance in the transcript. A human's reply to an inbox item that opens a new ask links back to that item on its own. Cross-machine sends do not carry it.
+
 ## Pull-delivery asks
 
 `POST /ask` accepts optional `reply_delivery: "pull"` (default `"push"`). Pull

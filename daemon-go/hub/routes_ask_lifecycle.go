@@ -432,6 +432,10 @@ type AskRequest struct {
 	// Origin names the surface (and its message id) an ask from the human
 	// was typed on, so the reply can thread there.
 	Origin *AskOrigin `json:"origin,omitempty"`
+	// InReplyTo is what this ask replies to: a message, inbox item, ask or
+	// turn id. Stored and returned with the message, never resolved. Unlike
+	// ReplyTo it closes nothing.
+	InReplyTo string `json:"in_reply_to,omitempty"`
 }
 
 // AskOrigin is where the human typed an ask.
@@ -558,6 +562,9 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	if err := service.CheckMessage(req.Text, req.Question); err != nil {
 		return AskResponse{}, err
 	}
+	if err := service.CheckInReplyTo(req.InReplyTo); err != nil {
+		return AskResponse{}, routeErr(http.StatusUnprocessableEntity, err.Error())
+	}
 	if err := h.askOperationReady(); err != nil {
 		return AskResponse{}, err
 	}
@@ -643,7 +650,7 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		if req.Origin != nil {
 			surface, ref = req.Origin.Surface, req.Origin.Ref
 		}
-		h.inbox.RecordOutbound(ctx, cid, target, req.Text, surface, ref)
+		h.inbox.RecordOutbound(ctx, cid, target, req.Text, surface, ref, req.InReplyTo)
 	}
 	tracked, _ := h.ask.asks.Get(cid)
 	created := map[string]any{"to_peer": req.ToPeer, "from_peer": req.FromPeer, "text": clipTraceText(req.Text)}
@@ -668,6 +675,7 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		Circle:        req.Circle,
 		Attachments:   req.Attachments,
 		Question:      req.Question,
+		InReplyTo:     req.InReplyTo,
 	})
 	if err != nil {
 		if di, ok := service.AsDeliveryInjection(err); ok {

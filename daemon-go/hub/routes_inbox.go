@@ -278,6 +278,8 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 	opened, err := h.openAsk(ctx, AskRequest{
 		FromPeer: string(human), ToPeer: to, Text: req.Text,
 		Origin: &AskOrigin{Surface: surface, Ref: req.Ref},
+		// The human answered this item: the new ask links back to it.
+		InReplyTo: item.ID,
 	})
 	if err != nil {
 		return nil, err
@@ -341,6 +343,7 @@ func inboxItemJSON(item *state.InboxItem) map[string]any {
 		"correlation_id": item.CorrelationID, "read_at": item.ReadAt, "read_surface": item.ReadSurface,
 		"replied_at": item.RepliedAt, "reply_surface": item.ReplySurface,
 		"reply_text": item.ReplyText, "reply_option_id": item.ReplyOptionID,
+		"in_reply_to": item.InReplyTo,
 	}
 	for k, v := range optional {
 		if v != "" {

@@ -255,7 +255,8 @@ var migrationStatements = []string{
 		replied_at TEXT,
 		reply_surface TEXT,
 		reply_text TEXT,
-		reply_option_id TEXT
+		reply_option_id TEXT,
+		in_reply_to TEXT
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_inbox_items_unread ON inbox_items(read_at, created_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_inbox_items_cid ON inbox_items(correlation_id)`,
@@ -337,7 +338,8 @@ var migrationStatements = []string{
 		attachments_json TEXT NOT NULL DEFAULT '[]',
 		question_json TEXT,
 		created_at TEXT NOT NULL,
-		read_at TEXT
+		read_at TEXT,
+		in_reply_to TEXT
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_peer_messages_peer ON peer_messages(peer_id, created_at)`,
 	`CREATE TABLE IF NOT EXISTS peer_message_delivery (
@@ -382,6 +384,7 @@ var migrationLedger = []struct {
 	{19, "per-peer wire visibility"},
 	{20, "schedules address peers by peer_id"},
 	{21, "inbox items keep the human's reply text and chosen option"},
+	{22, "messages and inbox items record what they reply to"},
 }
 
 // migrate applies the idempotent schema and stamps user_version. Safe to run on
@@ -418,6 +421,9 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	if err := ensureInboxReplyColumns(tx); err != nil {
+		return err
+	}
+	if err := ensureInReplyToColumns(tx); err != nil {
 		return err
 	}
 
@@ -472,6 +478,25 @@ func ensureInboxReplyColumns(tx *sql.Tx) error {
 		if count == 0 {
 			if _, err := tx.Exec(`ALTER TABLE inbox_items ADD COLUMN ` + col + ` TEXT`); err != nil {
 				return fmt.Errorf("add inbox %s column: %w", col, err)
+			}
+		}
+	}
+	return nil
+}
+
+// ensureInReplyToColumns (migration 22) adds in_reply_to to peer_messages and
+// inbox_items on databases created before it.
+func ensureInReplyToColumns(tx *sql.Tx) error {
+	for _, table := range []string{"peer_messages", "inbox_items"} {
+		var count int
+		if err := tx.QueryRow(
+			`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = 'in_reply_to'`, table,
+		).Scan(&count); err != nil {
+			return fmt.Errorf("check %s in_reply_to column: %w", table, err)
+		}
+		if count == 0 {
+			if _, err := tx.Exec(`ALTER TABLE ` + table + ` ADD COLUMN in_reply_to TEXT`); err != nil {
+				return fmt.Errorf("add %s in_reply_to column: %w", table, err)
 			}
 		}
 	}

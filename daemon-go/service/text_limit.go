@@ -65,3 +65,21 @@ func textBytes(v any) int {
 	}
 	return 0
 }
+
+// InReplyToLimit bounds an in_reply_to reference: an id, never text.
+const InReplyToLimit = 128
+
+// CheckInReplyTo refuses an in_reply_to that cannot be an id: longer than
+// InReplyToLimit bytes, or holding whitespace or control characters. The
+// daemon stores the reference as given and never resolves it.
+func CheckInReplyTo(ref string) error {
+	if len(ref) > InReplyToLimit {
+		return fmt.Errorf("in_reply_to is %d bytes; it names a message by id, at most %d", len(ref), InReplyToLimit)
+	}
+	for _, r := range ref {
+		if r <= ' ' || r == 0x7f {
+			return fmt.Errorf("in_reply_to names a message by id and cannot hold spaces or control characters")
+		}
+	}
+	return nil
+}
