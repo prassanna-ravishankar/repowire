@@ -73,7 +73,7 @@ await check("image") {
     let ref = try await api.upload(jpeg, filename: "e2e-\(stamp).jpg", contentType: "image/jpeg")
     guard let path = ref.path else { throw Failure("upload returned no path: \(ref)") }
     let text = "[e2e] image via the app's client, ignore\n[Attachment: \(path)]"
-    guard let cid = try await api.send(text, to: target, mode: .ask, attachments: [ref]) else {
+    guard let cid = try await api.send(text, to: target, mode: .ask, attachments: [ref]).correlationId else {
         throw Failure("ask returned no correlation id")
     }
     let trace = try await waitForStage(cid, ["delivered", "thread_input_accepted", "acked", "closed"], seconds: 20)
@@ -92,7 +92,9 @@ await check("images") {
     let lines = refs.compactMap(\.path).map { "[Attachment: \($0)]" }
     guard lines.count == 3 else { throw Failure("an upload returned no path") }
     let text = (["[e2e] three photos \(stamp)"] + lines).joined(separator: "\n")
-    guard let cid = try await api.send(text, to: target, mode: .ask, attachments: refs) else { throw Failure("no correlation id") }
+    guard let cid = try await api.send(text, to: target, mode: .ask, attachments: refs).correlationId else {
+        throw Failure("no correlation id")
+    }
     let trace = try await waitForStage(cid, ["delivered", "thread_input_accepted", "inbox_stored", "routed"], seconds: 20)
     let record = try await api.messages(to: target, limit: 10).first { $0.correlationId == cid }
     var body = ""
@@ -109,7 +111,8 @@ await check("notify") {
 }
 
 await check("ask") {
-    guard let cid = try await api.send("[e2e] ask via the app's client; please ack", to: target, mode: .ask, attachments: []) else {
+    guard let cid = try await api.send("[e2e] ask via the app's client; please ack", to: target, mode: .ask, attachments: []).correlationId
+    else {
         throw Failure("no correlation id")
     }
     let trace = try await waitForStage(
@@ -121,7 +124,9 @@ await check("roundtrip") {
     // The app's whole loop: its ask, the recipient's ack, the daemon's record
     // that clears "Waiting for a reply", and the message in the recipient's thread.
     let text = "[e2e] round trip \(stamp)"
-    guard let cid = try await api.send(text, to: target, mode: .ask, attachments: []) else { throw Failure("no correlation id") }
+    guard let cid = try await api.send(text, to: target, mode: .ask, attachments: []).correlationId else {
+        throw Failure("no correlation id")
+    }
     _ = try await waitForStage(cid, ["delivered", "thread_input_accepted", "routed"], seconds: 20)
     // An echo peer acks by itself; E2E_SELF_ACK=1 acks on the target's behalf
     // when the target is the operator's own session.
@@ -147,7 +152,10 @@ await check("roundtrip") {
 await check("nudge") {
     // What the app shows under an open ask, and its Nudge. The text has no
     // "[e2e]" mark, so an echo peer leaves it open; the peer is thrown away after.
-    guard let cid = try await api.send("e2e hold: nudge check \(stamp), no reply needed", to: target, mode: .ask, attachments: []) else {
+    guard
+        let cid = try await api.send("e2e hold: nudge check \(stamp), no reply needed", to: target, mode: .ask, attachments: [])
+            .correlationId
+    else {
         throw Failure("no correlation id")
     }
     _ = try await waitForStage(cid, ["delivered", "thread_input_accepted", "inbox_stored", "routed"], seconds: 20)

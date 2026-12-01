@@ -716,19 +716,29 @@ final class AppModel {
                 // The daemon's convention: the agent reads the path.
                 if let path = ref.path { text = text.isEmpty ? "[Attachment: \(path)]" : "\(text)\n[Attachment: \(path)]" }
             }
-            let cid = try await Blip.ride {
+            let result = try await Blip.ride {
                 try await service.send(text, to: peer.peerId, mode: pending.mode, attachments: refs, inReplyTo: pending.inReplyTo)
             }
             outbox[localId] = nil
+            // A reply to one of its open asks answered that ask (daemon #734):
+            // it is your answer, linked to the question, not a new ask to wait on.
+            let answered = result.answered != nil ? result.correlationId : nil
             update(localId) {
                 $0.delivery = nil
                 $0.text = text
-                if let cid { $0.correlationId = cid }
+                if let answered {
+                    $0.closed = true
+                    $0.answers = answered
+                    $0.question = inboxItems.first { $0.correlationId == answered }?.text
+                } else if let cid = result.correlationId {
+                    $0.correlationId = cid
+                }
             }
+            if let answered { close(answered) }
             sent += 1
             // One look once the daemon has had a moment to hand it over; after
             // that, the peer's own status events move it along.
-            if pending.mode == .ask {
+            if pending.mode == .ask, answered == nil {
                 try? await Task.sleep(for: .seconds(2))
                 await reconcileSentAsks()
             }

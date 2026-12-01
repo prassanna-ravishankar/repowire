@@ -104,8 +104,8 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
 
     @Test func `posts ask as the dashboard surface and returns the correlation id`() async throws {
         let api = StubProtocol.api("send.test") { _ in (200, json(#"{"correlation_id":"ask-9"}"#)) }
-        let cid = try await api.send("ship it", to: "p1", mode: .ask, attachments: [])
-        #expect(cid == "ask-9")
+        let sent = try await api.send("ship it", to: "p1", mode: .ask, attachments: [])
+        #expect(sent == SendResult(correlationId: "ask-9"))
         let request = try #require(StubProtocol.requests("send.test").first)
         let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
         #expect(request.httpMethod == "POST")
@@ -213,10 +213,33 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         try await api.markRead(itemId: "inb-1")
         try await api.reply(itemId: "inb-1", text: "yes", optionId: nil)
         let requests = StubProtocol.requests("inbox.test")
-        #expect(requests.map { $0.url?.path() } == ["/inbox", "/inbox/inb-1/read", "/inbox/inb-1/reply"])
-        let reply = try #require(try JSONSerialization.jsonObject(with: requests[2].httpBody ?? Data()) as? [String: Any])
+        // The newest page and every open ask, concurrently, then read and reply.
+        #expect(requests.map { $0.url?.path() } == ["/inbox", "/inbox", "/inbox/inb-1/read", "/inbox/inb-1/reply"])
+        #expect(Set(requests.prefix(2).compactMap { $0.url?.query() }) == ["limit=100", "needs_reply=1"])
+        let reply = try #require(try JSONSerialization.jsonObject(with: requests[3].httpBody ?? Data()) as? [String: Any])
         #expect(reply["surface"] as? String == "ios")
         #expect(reply["text"] as? String == "yes")
+    }
+
+    @Test func `keeps an open ask older than the newest page`() async throws {
+        let api = StubProtocol.api("inbox-open.test") { request in
+            let item = { (id: String, replied: Bool) in
+                #"{"id":"\#(id)","kind":"ask","from":"ci","text":"q","created_at":"","read":true,"replied":\#(replied),"correlation_id":"c-\#(id)"}"#
+            }
+            if request.url?.query() == "needs_reply=1" {
+                return (200, json(#"{"items":[\#(item("old", false)),\#(item("closed", true))]}"#))
+            }
+            return (200, json(#"{"items":[\#(item("new", false))]}"#))
+        }
+        // The old open ask joins the page; a closed one from a daemon that
+        // ignores the filter does not.
+        #expect(try await api.inbox().map(\.id) == ["new", "old"])
+    }
+
+    @Test func `a reply that answered an ask says so`() async throws {
+        let api = StubProtocol.api("answered.test") { _ in (200, json(#"{"correlation_id":"ask-7","answered":"acked"}"#)) }
+        let sent = try await api.send("yes", to: "p1", mode: .ask, attachments: [], inReplyTo: "msg-1")
+        #expect(sent == SendResult(correlationId: "ask-7", answered: "acked"))
     }
 
     @Test(arguments: [("data: {\"id\":\"1\"}", "{\"id\":\"1\"}"), (": keepalive", nil), ("data:", nil)] as [(String, String?)])

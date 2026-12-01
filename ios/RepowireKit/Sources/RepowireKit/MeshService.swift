@@ -16,7 +16,8 @@ public protocol MeshService: Sendable {
     /// A page of a peer's conversation, newest last; `before` is a page's `nextBefore`.
     func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage
     /// Sends as the human; `attachments` come from `upload`.
-    func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef], inReplyTo: String?) async throws -> String?
+    func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef], inReplyTo: String?) async throws
+        -> SendResult
     /// Messages the peer received, newest first, without bodies. Empty from a
     /// daemon or relay that does not expose `/messages`.
     func messages(to peerId: String, limit: Int) async throws -> [PeerMessage]
@@ -99,7 +100,21 @@ public enum MeshError: LocalizedError, Equatable {
 
 extension MeshService {
     /// A message that answers nothing in particular.
-    public func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> String? {
+    public func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> SendResult {
         try await send(text, to: peerId, mode: mode, attachments: attachments, inReplyTo: nil)
+    }
+}
+
+/// What the daemon said about a send: the ask it opened, or, for a reply to
+/// one of the human's open asks (daemon #734), the ask it answered instead.
+public struct SendResult: Sendable, Equatable {
+    public var correlationId: String?
+    /// "acked" or "answered" when the send answered an open ask rather than
+    /// opening a new one; nil otherwise and from older daemons.
+    public var answered: String?
+
+    public init(correlationId: String?, answered: String? = nil) {
+        self.correlationId = correlationId
+        self.answered = answered
     }
 }

@@ -228,7 +228,7 @@ public actor FixtureMesh: MeshService {
 
     public func send(
         _ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef], inReplyTo: String?
-    ) async throws -> String? {
+    ) async throws -> SendResult {
         guard let peer = peerList.first(where: { $0.peerId == peerId }) else {
             throw MeshError.server(status: 404, message: "Unknown peer")
         }
@@ -245,7 +245,7 @@ public actor FixtureMesh: MeshService {
         if let cid, peer.status != .offline {
             Task { await self.answerLater(cid, from: peer) }
         }
-        return cid
+        return SendResult(correlationId: cid)
     }
 
     /// An online peer acks a fixture ask with a reply a moment later, the way a

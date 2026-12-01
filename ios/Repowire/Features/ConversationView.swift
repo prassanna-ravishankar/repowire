@@ -135,6 +135,19 @@ struct ConversationView<Top: View>: View {
                 }
                 if let row = byId ?? byText { bringIntoView(id: row.id) }
             }
+            // The map a linked reply reads its message from.
+            .onChange(of: rows.map(\.id), initial: true) {
+                var linked: [String: String] = [:]
+                for row in rows {
+                    if case .agentRun(_, let turns, _) = row {
+                        for turn in turns { linked[turn.id] = turn.text }
+                        continue
+                    }
+                    guard let text = rowTexts(row).first(where: { !$0.isEmpty }) else { continue }
+                    for id in rowIds(row) where linked[id] == nil { linked[id] = QuotedReply.split(text).body }
+                }
+                replies.linked = linked
+            }
             // A reply's link row: back to the question it answers.
             .onChange(of: replies.jumpTo) { _, cid in
                 guard let cid else { return }
@@ -1007,13 +1020,18 @@ struct Bubble: View {
 
     private var mine: Bool { style == .mine }
 
+    @Environment(ThreadReplies.self) private var replies: ThreadReplies?
+
     var body: some View {
         let reply = QuotedReply.split(text)
+        // A reply carries just its words and links by id; an older one quoted.
+        // Only a linked bubble reads the thread's map.
+        let quoted = reply.quote ?? inReplyTo.flatMap { replies?.linked[$0] }
         let parts = Attachments.split(reply.body)
         HStack {
             if mine { Spacer(minLength: Theme.Space.xxl) }
             VStack(alignment: mine ? .trailing : .leading, spacing: Theme.Space.xs) {
-                if let quote = reply.quote { ReplyHint(quoted: quote, replyId: inReplyTo, mine: mine) }
+                if let quoted { ReplyHint(quoted: quoted, replyId: inReplyTo, mine: mine) }
                 if let tag {
                     Label(tag.text, systemImage: tag.symbol)
                         .font(.caption.weight(.semibold))

@@ -6,6 +6,9 @@ import SwiftUI
 /// long-press menu can reach it without closures there (Apple's
 /// swiftui-specialist: a closure in an @Entry invalidates on every update).
 @Observable final class ThreadReplies {
+    /// What each row of the thread says, by every id the daemon gives it, so a
+    /// reply linked by id (in_reply_to) can show the start of its message.
+    var linked: [String: String] = [:]
     /// Select text, or a message's original, in a sheet.
     var sheetText: ReadText?
     /// The message the reply sheet is open on (Reply on its menu).

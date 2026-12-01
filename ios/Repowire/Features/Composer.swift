@@ -289,8 +289,12 @@ struct Composer: View {
         if replying, let replyTo {
             Task { await model.answer(replyTo, text: message) }
         } else {
-            model.send(
-                quote.map { Self.quoting($0, message) } ?? message, to: peer, mode: mode, attachments: attachments, inReplyTo: quoteId)
+            // A reply linked by id (in_reply_to) carries just your words: the
+            // daemon records them as the answer when it answers an ask (#734),
+            // so a quoted prefix would land in the answer. The quote is only
+            // spelled out when there is no id to link by.
+            let words = quoteId == nil ? quote.map { Self.quoting($0, message) } ?? message : message
+            model.send(words, to: peer, mode: mode, attachments: attachments, inReplyTo: quoteId)
         }
         text = ""
         attachments = []
