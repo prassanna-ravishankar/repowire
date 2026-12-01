@@ -187,9 +187,9 @@ function InboxDetail({
         </div>
         <AttachmentChips attachments={item.attachments} apiBase={apiBase} />
         {resolutionLabel(item) && (
-          <p data-testid="inbox-resolution" className="mt-3 border-l-2 border-outline/50 pl-2 font-mono text-[11px] leading-5 text-outline">
+          <p role="status" data-testid="inbox-resolution" className="mt-3 border-l-2 border-outline/50 pl-2 font-mono text-[11px] leading-5 text-outline">
             {resolutionLabel(item)}
-            {item.resolution_reason ? `: ${item.resolution_reason}` : ""}. Nothing to answer.
+            {item.resolution_reason ? `: ${item.resolution_reason}` : ""}.
           </p>
         )}
       </section>

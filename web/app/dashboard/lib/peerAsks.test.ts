@@ -80,6 +80,7 @@ describe("resolutionLabel (#732)", () => {
     expect(resolutionLabel(withdrawn)).toBe("Withdrawn by @alice");
     expect(isOpenAsk(withdrawn)).toBe(false);
     expect(resolutionLabel({ ...withdrawn, resolved_by: "operator" })).toBe("Withdrawn by the operator");
+    expect(resolutionLabel({ ...withdrawn, resolved_by: "repow-1-orch" })).toBe("Withdrawn by an orchestrator");
     expect(resolutionLabel(item({ resolution: "resolved", resolved_by: "p1" }))).toBe("Resolved by @alice");
   });
 });

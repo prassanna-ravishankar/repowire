@@ -106,7 +106,7 @@ describe("InboxView", () => {
     stubFetch([withdrawn]);
     render(<Harness />);
     fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
-    expect(await screen.findByTestId("inbox-resolution")).toHaveTextContent("Withdrawn by the operator: stale. Nothing to answer.");
+    expect(await screen.findByTestId("inbox-resolution")).toHaveTextContent("Withdrawn by the operator: stale.");
     expect(screen.getByText("Withdrawn by the operator")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
   });
