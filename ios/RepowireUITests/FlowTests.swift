@@ -202,7 +202,8 @@ final class FlowTests: XCTestCase {
         app.keyboards.firstMatch.waitToAppear()
         field.typeText("Tomorrow")
         app.buttons["composer.send"].firstMatch.tap()
-        app.bubble("Tomorrow").waitToAppear()
+        // A slow CI simulator can take several seconds to send and redraw.
+        app.bubble("Tomorrow").waitToAppear(10)
         app.buttons["Close"].firstMatch.tap()
         // Back in the thread, the reply carries a hint row to the message.
         app.element("conversation.replyHint").waitToAppear()
