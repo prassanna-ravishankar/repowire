@@ -73,50 +73,40 @@ struct MainView: View {
     @Environment(AppModel.self) private var model
     @State private var tab: Tab = MainView.initialTab
     @State private var agentsPath = NavigationPath()
+    @State private var inboxFilter: InboxView.Filter = .all
 
-    nonisolated enum Tab: Hashable { case home, inbox, agents, jobs }
+    /// Inbox | Conversation | Agents (Prass's v2 design): what came to you,
+    /// the conversation you are in, and the agents themselves.
+    nonisolated enum Tab: Hashable { case inbox, conversation, agents }
 
     var body: some View {
         TabView(selection: $tab) {
-            SwiftUI.Tab(value: .home) {
-                HomeView(tab: $tab)
-            } label: {
-                // Icons only, as ChatGPT's tab bar: the selection pill says where you are.
-                Label("Home", systemImage: "house").labelStyle(.iconOnly)
+            SwiftUI.Tab("Inbox", systemImage: "tray", value: .inbox) {
+                InboxView(filter: $inboxFilter)
             }
-
-            SwiftUI.Tab(value: .inbox) {
-                InboxView()
-            } label: {
-                // Icons only, as ChatGPT's tab bar: the selection pill says where you are.
-                Label("Inbox", systemImage: "tray").labelStyle(.iconOnly)
-            }
-            // Only what needs the human; unread replies show in the list.
+            // What needs you, across every conversation.
             .badge(model.needsYou.count)
 
-            SwiftUI.Tab(value: .agents) {
-                PeersView(path: $agentsPath)
-            } label: {
-                // Icons only, as ChatGPT's tab bar: the selection pill says where you are.
-                Label("Agents", systemImage: "point.3.connected.trianglepath.dotted").labelStyle(.iconOnly)
+            SwiftUI.Tab("Conversation", systemImage: "bubble.left.and.bubble.right", value: .conversation) {
+                ConversationTab(tab: $tab, inboxFilter: $inboxFilter)
             }
 
-            SwiftUI.Tab(value: .jobs) {
-                JobsView()
-            } label: {
-                // Icons only, as ChatGPT's tab bar: the selection pill says where you are.
-                Label("Jobs", systemImage: "checklist").labelStyle(.iconOnly)
+            SwiftUI.Tab("Agents", systemImage: "point.3.connected.trianglepath.dotted", value: .agents) {
+                PeersView(path: $agentsPath)
             }
         }
         .minimizingTabBarOnScroll()
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
         .onChange(of: model.route) { _, route in follow(route) }
         .onAppear { follow(model.route) }
+        // An item shown in its conversation (an Inbox tap) brings that tab up.
+        .onChange(of: model.focusRequest) { _, request in if request != nil { tab = .conversation } }
         #if DEBUG
             .task {
                 guard DesignTour.screen == .peer || DesignTour.screen == .terminal else { return }
                 try? await Task.sleep(for: .milliseconds(600))
                 if let peer = model.peers.first(where: { $0.name == DesignTour.peerName }) {
+                    tab = .agents
                     agentsPath.append(ConversationLink(peerId: peer.peerId))
                 }
             }
@@ -128,12 +118,11 @@ struct MainView: View {
         guard let route else { return }
         switch route {
         case .inbox:
+            inboxFilter = .needsYou
             tab = .inbox
-        case .conversation(let peerId) where peerId == model.orchestrator?.peerId:
-            tab = .home
         case .conversation(let peerId):
-            tab = .agents
-            agentsPath = NavigationPath([ConversationLink(peerId: peerId)])
+            model.focusRequest = .init(peer: peerId, itemId: nil)
+            tab = .conversation
         }
         model.route = nil
     }
@@ -142,12 +131,12 @@ struct MainView: View {
         #if DEBUG
             switch DesignTour.screen {
             case .inbox: return .inbox
-            case .peers, .peer, .terminal: return .agents
-            case .jobs: return .jobs
-            default: return .home
+            case .peers, .peer, .terminal, .jobs: return .agents
+            default: return .conversation
             }
         #else
-            return .home
+            // The app opens on the conversation with every agent (Prass, v2).
+            return .conversation
         #endif
     }
 }

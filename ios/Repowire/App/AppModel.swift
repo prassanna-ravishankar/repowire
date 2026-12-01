@@ -490,6 +490,7 @@ final class AppModel {
         do { try await jobs } catch { failure = failure ?? error }
         // A daemon without a human peer answers 503 here; the rest still works.
         do { self.inboxItems = try await inbox } catch { log.error("inbox: \(error.localizedDescription, privacy: .public)") }
+        await reloadConversations()
         if let failure {
             lastError = failure.localizedDescription
             if case MeshError.unauthorized = failure { connection = .failed(failure.localizedDescription) }
@@ -516,11 +517,42 @@ final class AppModel {
         // An ack closes an ask; a peer starting or ending a turn moves it along.
         if fresh.contains(where: { $0.type == "ack" || $0.isLifecycle }) { Task { await reconcileSentAsks() } }
         // Inbox events carry no text; the items are read from /inbox.
-        if fresh.contains(where: { $0.type.hasPrefix("inbox_") || $0.type == "ack" }) { Task { await reloadInbox() } }
+        if fresh.contains(where: { $0.type.hasPrefix("inbox_") || $0.type == "ack" || $0.type.hasPrefix("conversation_") }) {
+            Task {
+                await reloadInbox()
+                await reloadConversations()
+            }
+        }
     }
 
     private func bumpAll() {
         for peer in peers { activity[peer.peerId, default: 0] += 1 }
+    }
+
+    /// Show an item in its one home conversation (an Inbox tap, a notification):
+    /// the Conversation tab switches to its peer and centres it.
+    nonisolated struct FocusRequest: Equatable {
+        /// Nil: the item's home is whatever conversation the daemon puts it in.
+        var peer: String?
+        var itemId: String?
+    }
+
+    var focusRequest: FocusRequest?
+
+    /// The Talking to picker's rows (Every agent first), from the daemon.
+    private(set) var conversations: [ConversationSummary] = []
+
+    func reloadConversations() async {
+        guard let rows = try? await service?.conversations() else { return }
+        conversations = rows
+    }
+
+    /// A page of a conversation at a zoom, straight from the daemon's projection.
+    func conversationPage(peer: String, zoom: Zoom, types: [ActivityType] = [], cursor: ConversationCursor) async throws
+        -> ConversationPage
+    {
+        guard let service else { throw MeshError.server(status: 0, message: "Not connected") }
+        return try await service.conversation(peer: peer, zoom: zoom, types: types, cursor: cursor, limit: 50)
     }
 
     func reloadInbox() async {

@@ -8,11 +8,36 @@ struct InboxView: View {
     @State private var path = NavigationPath()
     /// The long-press menu's sheet and replies; a reply opens the conversation.
     @State private var replies = ThreadReplies()
+    @State private var showSettings = false
+    /// What the list shows; the header's pill opens it on Needs you.
+    @Binding var filter: Filter
+
+    nonisolated enum Filter: Hashable, CaseIterable { case all, needsYou, unread }
+
+    private var showsQuestions: Bool { filter != .unread }
+    private var shownMessages: [InboxItem] {
+        switch filter {
+        case .all: Array(model.messages.prefix(100))
+        case .needsYou: []
+        case .unread: model.messages.filter { !$0.read }
+        }
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                if !model.needsYou.isEmpty {
+                Section {
+                    Picker("Show", selection: $filter) {
+                        Text("All").tag(Filter.all)
+                        Text("Needs you").tag(Filter.needsYou)
+                        Text("Unread").tag(Filter.unread)
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                    .accessibilityIdentifier("inbox.filter")
+                }
+                if showsQuestions && !model.needsYou.isEmpty {
                     Section {
                         ForEach(model.needsYou) { item in
                             QuestionCard(item: item)
@@ -24,9 +49,9 @@ struct InboxView: View {
                         SectionTitle(text: "Needs you", count: model.needsYou.count)
                     }
                 }
-                if !model.messages.isEmpty {
+                if !shownMessages.isEmpty {
                     Section {
-                        ForEach(model.messages.prefix(100)) { item in
+                        ForEach(shownMessages) { item in
                             MessageRow(item: item)
                                 .listRowBackground(Theme.Palette.surface)
                                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
@@ -62,6 +87,11 @@ struct InboxView: View {
             // Links in messages keep the accent; only the chrome is monochrome.
             .tint(Theme.Palette.accent)
             .navigationTitle("Inbox")
+            .toolbar {
+                Button("Settings", systemImage: "gearshape") { showSettings = true }
+                    .accessibilityIdentifier("inbox.settings")
+            }
+            .sheet(isPresented: $showSettings) { SettingsView() }
             .environment(replies)
             .sheet(item: $replies.sheetText) { ReadTextSheet(item: $0) }
             .sheet(isPresented: $replies.sharing) {
@@ -172,11 +202,18 @@ struct MessageRow: View {
         .accessibilityElement(children: .combine)
 
         // The identifier goes on what you tap: a List cell takes its link's.
-        if let peer = model.peer(for: item) {
-            // Opening the conversation marks it read (ConversationView); a tap
-            // gesture on the link itself can swallow the link's own tap.
-            NavigationLink(value: ConversationLink(peerId: peer.peerId)) { content }
-                .accessibilityIdentifier("inbox.item.\(item.id)")
+        if model.peer(for: item) != nil {
+            // The item in its one home conversation, centred; reading it there
+            // marks it read on every surface.
+            Button {
+                // Its home is its thread root's conversation, which the daemon knows.
+                model.focusRequest = .init(peer: nil, itemId: item.id)
+                Task { await model.markRead(item) }
+            } label: {
+                content.contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("inbox.item.\(item.id)")
         } else {
             content
                 .contentShape(Rectangle())

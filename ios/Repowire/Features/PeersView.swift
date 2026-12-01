@@ -37,6 +37,8 @@ struct PeersView: View {
             .sorted { $0.name < $1.name }
     }
 
+    @State private var showSettings = false
+
     var body: some View {
         NavigationStack(path: $path) {
             List {
@@ -78,7 +80,19 @@ struct PeersView: View {
             .searchable(text: $query, prompt: "Agents, circles, tasks")
             .refreshable { await model.refresh() }
             .navigationTitle("Agents")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(value: AgentsDestination.jobs) { Label("Jobs", systemImage: "checklist") }
+                        .accessibilityIdentifier("agents.jobs")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Settings", systemImage: "gearshape") { showSettings = true }
+                        .accessibilityIdentifier("agents.settings")
+                }
+            }
+            .sheet(isPresented: $showSettings) { SettingsView() }
             .navigationDestination(for: ConversationLink.self) { ConversationView(peerId: $0.peerId) }
+            .navigationDestination(for: AgentsDestination.self) { _ in JobsView() }
         }
     }
 }
@@ -175,3 +189,6 @@ struct PeerRow: View {
         }
     }
 }
+
+/// Where the Agents tab leads besides an agent: the scheduled and tracked jobs.
+nonisolated enum AgentsDestination: Hashable { case jobs }

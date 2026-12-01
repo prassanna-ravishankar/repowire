@@ -1265,7 +1265,7 @@ struct FlowTools: View {
 // MARK: Sheets
 
 /// Who the agent is and where it runs: tapping a contact's name in Messages.
-private struct AgentInfo: View {
+struct AgentInfo: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let peer: Peer
