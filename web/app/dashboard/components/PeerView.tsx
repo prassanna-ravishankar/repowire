@@ -225,6 +225,9 @@ export function PeerView({
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineError, setTimelineError] = useState<string | null>(null);
   const [timelineInitialized, setTimelineInitialized] = useState(false);
+  // The session whose first page has landed (or failed): a jump waits for it,
+  // so turns arriving above its target don't push the target out of view.
+  const [timelineLoadedFor, setTimelineLoadedFor] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<TimelineSearchResult[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -394,6 +397,7 @@ export function PeerView({
       } finally {
         setTimelineLoading(false);
         setTimelineInitialized(true);
+        if (sessionId) setTimelineLoadedFor(sessionId);
       }
     },
     [apiBase, peer.name, peer.peer_id],
@@ -442,6 +446,7 @@ export function PeerView({
     setTimelineNextBefore(null);
     setTimelineError(null);
     setTimelineInitialized(false);
+    setTimelineLoadedFor(null);
     setActiveRepowireSessionId(null);
     void fetchTimelinePage(null, activeSessionId);
   }, [activeSessionId, fetchTimelinePage]);
@@ -486,8 +491,29 @@ export function PeerView({
   }, [peer.peer_id]);
   const thread = protectedNow && frozenFromStore ? frozenFromStore : liveThread;
 
+  // New messages pull the view down to the bottom, except after a jump (inbox
+  // banner or search): that parks the view on its target and holds it there
+  // until the reader scrolls back down to the newest message.
+  const holdJumpRef = useRef(false);
+  const bottomSeenRef = useRef<boolean | null>(null);
   useEffect(() => {
-    if (protectedNow) return;
+    const el = bottomRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    bottomSeenRef.current = null;
+    const obs = new IntersectionObserver((entries) => {
+      const visible = entries[entries.length - 1]?.isIntersecting ?? false;
+      if (visible && bottomSeenRef.current === false) holdJumpRef.current = false;
+      bottomSeenRef.current = visible;
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [activeTab]);
+  useEffect(() => {
+    holdJumpRef.current = false;
+  }, [peer.peer_id]);
+
+  useEffect(() => {
+    if (protectedNow || holdJumpRef.current) return;
     bottomRef.current?.scrollIntoView({ block: "end" });
   }, [thread.length, protectedNow]);
 
@@ -501,16 +527,19 @@ export function PeerView({
     setJumpNonce((n) => n + 1);
   }, [focusAsk]);
 
+  const threadSettled = activeSessionId ? timelineLoadedFor === activeSessionId : !timelineLoading;
   useEffect(() => {
-    if (!highlightTarget || scrolledJumpRef.current === jumpNonce) return;
+    if (!highlightTarget || scrolledJumpRef.current === jumpNonce || !threadSettled) return;
     const timeout = window.setTimeout(() => {
       const el = timelineItemRefs.current.get(highlightTarget);
       if (!el) return;
       el.scrollIntoView({ block: "center" });
       scrolledJumpRef.current = jumpNonce;
+      holdJumpRef.current = true;
+      bottomSeenRef.current = null; // only a scroll after the jump can release it
     }, 0);
     return () => window.clearTimeout(timeout);
-  }, [highlightTarget, jumpNonce, thread]);
+  }, [highlightTarget, jumpNonce, thread, threadSettled]);
 
   // Reset to chat when switching peers so the tab choice doesn't leak across selections.
   useEffect(() => {

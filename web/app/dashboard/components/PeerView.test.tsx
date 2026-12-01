@@ -38,6 +38,19 @@ function chatTurn(id: string, text: string, ts: string, peerId = PEER.peer_id): 
 
 const scrollSpy = vi.fn();
 
+// The transcript answers (empty) and everything else stays pending: a jump
+// scrolls only once the thread has loaded.
+function stubTranscript(turns: unknown[] = []) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: RequestInfo | URL) =>
+      String(input).includes("/transcript")
+        ? Promise.resolve(new Response(JSON.stringify({ turns, next_before: null }), { status: 200 }))
+        : new Promise<Response>(() => {}),
+    ),
+  );
+}
+
 beforeEach(() => {
   Element.prototype.scrollIntoView = scrollSpy;
   scrollSpy.mockClear();
@@ -537,7 +550,7 @@ describe("PeerView session protection", () => {
     await waitFor(() => {
       expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("session_id=session-b"))).toBe(true);
     });
-    expect(scrollSpy).toHaveBeenCalledWith({ block: "center" });
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
   });
 
   it("shows search degradation when only event-ring data is searchable", async () => {
@@ -1620,6 +1633,7 @@ describe("PeerView asks to the human (#706, app parity)", () => {
   });
 
   it("scrolls to and rings the ask the banner jumped to", async () => {
+    stubTranscript();
     const ask = inboxItem("1", { text: "the question" });
     render(
       <PeerView
@@ -1670,7 +1684,72 @@ describe("PeerView asks to the human: closed and answered (#706 review)", () => 
     expect(reply).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for the transcript before scrolling a jump, so turns loading above the ask don't push it away", async () => {
+    let release: (r: Response) => void = () => {};
+    const page = new Promise<Response>((resolve) => (release = resolve));
+    const turn = (id: string, ts: string) => ({ role: "assistant", text: `turn ${id}`, timestamp: ts, session_id: "s1", turn_id: id, tool_calls: [] });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (!url.includes("/transcript")) return new Promise<Response>(() => {});
+        if (url.includes("session_id=s1")) return page;
+        return Promise.resolve(new Response(JSON.stringify({ turns: [turn("t9", "2025-01-01T00:00:09Z")], next_before: null }), { status: 200 }));
+      }),
+    );
+    const props = { peer: PEER, apiBase: "", onClose: () => {}, onSent: () => {}, inboxItems: [base], onInboxReply: vi.fn() };
+    render(<PeerView {...props} events={[]} focusAsk={{ correlationId: "ask-1", seq: 1 }} />);
+    expect(screen.getByTestId("timeline-ask:ask-1")).toBeInTheDocument();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining("session_id=s1"), expect.anything());
+    expect(scrollSpy).not.toHaveBeenCalledWith({ block: "center" });
+
+    await act(async () => {
+      release(new Response(JSON.stringify({ turns: [turn("t0", "2025-01-01T00:00:00Z")], next_before: null }), { status: 200 }));
+    });
+    expect(await screen.findByText("turn t0")).toBeInTheDocument();
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
+  });
+
+  it("waits again for the transcript when the jump returns to a peer opened earlier", async () => {
+    const turn = (id: string, ts: string) => ({ role: "assistant", text: `turn ${id}`, timestamp: ts, session_id: "s1", turn_id: id, tool_calls: [] });
+    let pending = false;
+    let release: (r: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (!url.includes("/peers/alice/transcript")) return new Promise<Response>(() => {});
+        const body = () => new Response(JSON.stringify({ turns: [turn("t0", "2025-01-01T00:00:00Z")], next_before: null }), { status: 200 });
+        if (pending && url.includes("session_id=s1")) return new Promise<Response>((resolve) => (release = resolve));
+        return Promise.resolve(body());
+      }),
+    );
+    const props = { apiBase: "", onClose: () => {}, onSent: () => {}, inboxItems: [base], onInboxReply: vi.fn() };
+    const withSession = { ...PEER, metadata: { hook_session_id: "s1" } };
+    const { rerender } = render(<PeerView {...props} peer={withSession} events={[]} />);
+    expect(await screen.findByText("turn t0")).toBeInTheDocument();
+    rerender(<PeerView {...props} peer={OTHER} events={[]} />);
+
+    pending = true;
+    const jump = { correlationId: "ask-1", seq: 1 };
+    rerender(<PeerView {...props} peer={withSession} events={[]} focusAsk={jump} />);
+    scrollSpy.mockClear();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(scrollSpy).not.toHaveBeenCalledWith({ block: "center" });
+
+    await act(async () => {
+      release(new Response(JSON.stringify({ turns: [turn("t0", "2025-01-01T00:00:00Z")], next_before: null }), { status: 200 }));
+    });
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
+  });
+
   it("scrolls to a jumped-to ask once, not again on every new event", async () => {
+    stubTranscript();
     const props = { peer: PEER, apiBase: "", onClose: () => {}, onSent: () => {}, inboxItems: [base], onInboxReply: vi.fn() };
     const jump = { correlationId: "ask-1", seq: 1 }; // the page keeps the jump in state: one object per jump
     const { rerender } = render(<PeerView {...props} events={[]} focusAsk={jump} />);
@@ -1684,6 +1763,64 @@ describe("PeerView asks to the human: closed and answered (#706 review)", () => 
     // A repeat jump to the same ask, with nothing else changed, scrolls again.
     rerender(<PeerView {...props} events={later} focusAsk={{ correlationId: "ask-1", seq: 2 }} />);
     await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
+  });
+  it("holds a jumped-to ask in view as new messages land, until the reader scrolls to the bottom", async () => {
+    stubTranscript();
+    let report: (visible: boolean) => void = () => {};
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
+          report = (visible) => act(() => cb([{ isIntersecting: visible }]));
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const props = { peer: PEER, apiBase: "", onClose: () => {}, onSent: () => {}, inboxItems: [base], onInboxReply: vi.fn() };
+    const jump = { correlationId: "ask-1", seq: 1 };
+    const { rerender } = render(<PeerView {...props} events={[]} focusAsk={jump} />);
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
+    report(true); // the observer's first report: the ask sits near the bottom
+    scrollSpy.mockClear();
+
+    const one = [chatTurn("e8", "next", "2025-01-01T00:00:08Z")];
+    rerender(<PeerView {...props} events={one} focusAsk={jump} />);
+    expect(scrollSpy).not.toHaveBeenCalled();
+
+    // The new message pushes the bottom out of view; the reader scrolls back down.
+    report(false);
+    report(true);
+    const two = [...one, chatTurn("e9", "later", "2025-01-01T00:00:09Z")];
+    rerender(<PeerView {...props} events={two} focusAsk={jump} />);
+    expect(scrollSpy).toHaveBeenCalledWith({ block: "end" });
+  });
+  it("keeps the hold when the jump itself brings the bottom into view", async () => {
+    stubTranscript();
+    let report: (visible: boolean) => void = () => {};
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
+          report = (visible) => act(() => cb([{ isIntersecting: visible }]));
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const props = { peer: PEER, apiBase: "", onClose: () => {}, onSent: () => {}, inboxItems: [base], onInboxReply: vi.fn() };
+    const jump = { correlationId: "ask-1", seq: 1 };
+    const { rerender } = render(<PeerView {...props} events={[]} />);
+    report(true);
+    report(false); // the reader scrolled up before jumping
+    rerender(<PeerView {...props} events={[]} focusAsk={jump} />);
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
+    report(true); // the jump's own scroll lands near the bottom
+    scrollSpy.mockClear();
+
+    const one = [chatTurn("e8", "next", "2025-01-01T00:00:08Z")];
+    rerender(<PeerView {...props} events={one} focusAsk={jump} />);
+    expect(scrollSpy).not.toHaveBeenCalled();
   });
 });
 
