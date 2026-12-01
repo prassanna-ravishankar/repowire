@@ -12,6 +12,7 @@ import SwiftUI
     var types: Set<ActivityType> = []
     private(set) var items: [ConversationItem] = []
     private(set) var older: String?
+    private(set) var newer: String?
     private(set) var loading = false
     private(set) var error: MeshError?
     /// The item to keep in view across a zoom change or a jump.
@@ -56,9 +57,23 @@ import SwiftUI
         self.older = page.older
     }
 
+    /// The page after this one, after a jump landed mid-thread.
+    @MainActor
+    func loadNewer(_ model: AppModel) async {
+        guard let newer, !loading else { return }
+        loading = true
+        defer { loading = false }
+        guard let page = try? await model.conversationPage(peer: peer, zoom: zoom, types: Array(types), cursor: .after(newer))
+        else { return }
+        let known = Set(items.map(\.id))
+        items += page.items.filter { !known.contains($0.id) }
+        self.newer = page.newer
+    }
+
     private func apply(_ page: ConversationPage) {
         items = page.items
         older = page.older
+        newer = page.newer
         error = nil
     }
 
@@ -211,6 +226,12 @@ struct ConversationTab: View {
             .padding(.horizontal, Theme.Space.l)
             .padding(.vertical, Theme.Space.s)
             .scrollTargetLayout()
+            // Reaching the end of a page that is not the newest pages on.
+            if feed.newer != nil {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .onAppear { Task { await feed.loadNewer(model) } }
+            }
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)

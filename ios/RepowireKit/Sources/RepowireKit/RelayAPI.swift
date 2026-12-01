@@ -267,6 +267,7 @@ public struct RelayAPI: MeshService {
         switch cursor {
         case .newest: break
         case .before(let older): query.append(URLQueryItem(name: "before", value: older))
+        case .after(let newer): query.append(URLQueryItem(name: "after", value: newer))
         case .around(let id): query.append(URLQueryItem(name: "around", value: id))
         }
         let data = try await data(for: request("conversation", query: query))

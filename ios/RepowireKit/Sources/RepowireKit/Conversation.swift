@@ -189,14 +189,18 @@ public struct ConversationPage: Sendable {
     public var zoom: Zoom
     public var items: [ConversationItem]
     public var older: String?
+    /// The cursor for the page after it (`after=`; direct and chatter only),
+    /// or nil at the newest. A short page can still have one: page on until nil.
+    public var newer: String?
     /// Every open ask to the human, all peers, whatever page was asked for.
     public var openAsks: [OpenAsk]
 
-    public init(peer: String, zoom: Zoom, items: [ConversationItem], older: String?, openAsks: [OpenAsk]) {
+    public init(peer: String, zoom: Zoom, items: [ConversationItem], older: String?, newer: String? = nil, openAsks: [OpenAsk]) {
         self.peer = peer
         self.zoom = zoom
         self.items = items
         self.older = older
+        self.newer = newer
         self.openAsks = openAsks
     }
 }
@@ -233,6 +237,7 @@ public struct ConversationSummary: Codable, Hashable, Sendable, Identifiable {
 public enum ConversationCursor: Sendable, Equatable {
     case newest
     case before(String)
+    case after(String)
     case around(String)
 }
 
@@ -242,10 +247,11 @@ struct ConversationPageWire: Decodable {
     var zoom: Zoom
     var items: Lossy<ConversationItem>
     var older: String?
+    var newer: String?
     var openAsks: Lossy<OpenAsk>?
 
     var page: ConversationPage {
-        ConversationPage(peer: peer, zoom: zoom, items: items.elements, older: older, openAsks: openAsks?.elements ?? [])
+        ConversationPage(peer: peer, zoom: zoom, items: items.elements, older: older, newer: newer, openAsks: openAsks?.elements ?? [])
     }
 }
 
