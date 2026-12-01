@@ -1713,6 +1713,41 @@ describe("PeerView asks to the human: closed and answered (#706 review)", () => 
     await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
   });
 
+  it("waits again for the transcript when the jump returns to a peer opened earlier", async () => {
+    const turn = (id: string, ts: string) => ({ role: "assistant", text: `turn ${id}`, timestamp: ts, session_id: "s1", turn_id: id, tool_calls: [] });
+    let pending = false;
+    let release: (r: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (!url.includes("/peers/alice/transcript")) return new Promise<Response>(() => {});
+        const body = () => new Response(JSON.stringify({ turns: [turn("t0", "2025-01-01T00:00:00Z")], next_before: null }), { status: 200 });
+        if (pending && url.includes("session_id=s1")) return new Promise<Response>((resolve) => (release = resolve));
+        return Promise.resolve(body());
+      }),
+    );
+    const props = { apiBase: "", onClose: () => {}, onSent: () => {}, inboxItems: [base], onInboxReply: vi.fn() };
+    const withSession = { ...PEER, metadata: { hook_session_id: "s1" } };
+    const { rerender } = render(<PeerView {...props} peer={withSession} events={[]} />);
+    expect(await screen.findByText("turn t0")).toBeInTheDocument();
+    rerender(<PeerView {...props} peer={OTHER} events={[]} />);
+
+    pending = true;
+    const jump = { correlationId: "ask-1", seq: 1 };
+    rerender(<PeerView {...props} peer={withSession} events={[]} focusAsk={jump} />);
+    scrollSpy.mockClear();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(scrollSpy).not.toHaveBeenCalledWith({ block: "center" });
+
+    await act(async () => {
+      release(new Response(JSON.stringify({ turns: [turn("t0", "2025-01-01T00:00:00Z")], next_before: null }), { status: 200 }));
+    });
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
+  });
+
   it("scrolls to a jumped-to ask once, not again on every new event", async () => {
     stubTranscript();
     const props = { peer: PEER, apiBase: "", onClose: () => {}, onSent: () => {}, inboxItems: [base], onInboxReply: vi.fn() };

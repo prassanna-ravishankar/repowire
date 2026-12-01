@@ -446,6 +446,7 @@ export function PeerView({
     setTimelineNextBefore(null);
     setTimelineError(null);
     setTimelineInitialized(false);
+    setTimelineLoadedFor(null);
     setActiveRepowireSessionId(null);
     void fetchTimelinePage(null, activeSessionId);
   }, [activeSessionId, fetchTimelinePage]);
