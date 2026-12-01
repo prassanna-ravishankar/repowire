@@ -226,7 +226,8 @@ struct ConversationView<Top: View>: View {
                 scrollProbe = probe
             }
             .overlay(alignment: .topLeading) {
-                Text(" ").frame(width: 1, height: 1).accessibilityLabel(scrollProbe).accessibilityIdentifier("debug.scroll")
+                Text(" ").frame(width: Theme.Stroke.hairline, height: Theme.Stroke.hairline).accessibilityLabel(scrollProbe)
+                .accessibilityIdentifier("debug.scroll")
             }
         #endif
         // Only your own scroll stops the follow; content settling after load
