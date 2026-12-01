@@ -256,7 +256,11 @@ var migrationStatements = []string{
 		reply_surface TEXT,
 		reply_text TEXT,
 		reply_option_id TEXT,
-		in_reply_to TEXT
+		in_reply_to TEXT,
+		resolved_at TEXT,
+		resolution TEXT,
+		resolved_by TEXT,
+		resolution_reason TEXT
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_inbox_items_unread ON inbox_items(read_at, created_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_inbox_items_cid ON inbox_items(correlation_id)`,
@@ -393,7 +397,7 @@ var migrationLedger = []struct {
 	{20, "schedules address peers by peer_id"},
 	{21, "inbox items keep the human's reply text and chosen option"},
 	{22, "messages and inbox items record what they reply to"},
-	{23, "open asks survive a daemon restart; messages record the human's surface"},
+	{23, "open asks survive a daemon restart; messages record the human's surface; inbox items record a sender's withdrawal"},
 }
 
 // migrate applies the idempotent schema and stamps user_version. Safe to run on
@@ -436,6 +440,9 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	if err := ensurePeerMessageSurfaceColumn(tx); err != nil {
+		return err
+	}
+	if err := ensureInboxResolutionColumns(tx); err != nil {
 		return err
 	}
 
@@ -594,6 +601,24 @@ func ensurePeerMessageSurfaceColumn(tx *sql.Tx) error {
 	if count == 0 {
 		if _, err := tx.Exec(`ALTER TABLE peer_messages ADD COLUMN surface TEXT`); err != nil {
 			return fmt.Errorf("add peer_messages surface column: %w", err)
+		}
+	}
+	return nil
+}
+
+// ensureInboxResolutionColumns (migration 23) adds what closes an inbox item
+// other than the human (#732): when, how (withdrawn | resolved), by whom and
+// why. Older rows keep NULL.
+func ensureInboxResolutionColumns(tx *sql.Tx) error {
+	for _, col := range []string{"resolved_at", "resolution", "resolved_by", "resolution_reason"} {
+		var count int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('inbox_items') WHERE name = ?`, col).Scan(&count); err != nil {
+			return fmt.Errorf("check inbox %s column: %w", col, err)
+		}
+		if count == 0 {
+			if _, err := tx.Exec(`ALTER TABLE inbox_items ADD COLUMN ` + col + ` TEXT`); err != nil {
+				return fmt.Errorf("add inbox %s column: %w", col, err)
+			}
 		}
 	}
 	return nil
