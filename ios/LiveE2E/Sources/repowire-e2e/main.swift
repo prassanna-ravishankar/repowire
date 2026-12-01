@@ -261,7 +261,9 @@ await check("since") {
     }
     try await Task.sleep(for: .seconds(3))
     stream.cancel()
-    guard replayed < window.count / 2 else {
+    // From the 5th-newest, 4 events follow it (more if some arrive meanwhile);
+    // a daemon that ignores ?since replays the whole window.
+    guard replayed < window.count else {
         throw Failure("resuming from the 5th-newest event replayed \(replayed) of \(window.count): ?since is not live on this daemon")
     }
     return "resuming from the 5th-newest event replayed \(replayed) (the full window is \(window.count))"
