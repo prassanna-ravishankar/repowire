@@ -203,14 +203,16 @@ struct ConversationView<Top: View>: View {
         // Hard at the bottom too: with the soft edge, text read through the
         // composer pill and around the minimized tab bar (build 15 screenshot).
         .scrollEdgeEffectStyle(.hard, for: [.top, .bottom])
-        // At the newest message when the scroll offset is within reach of the
-        // end of the content less the bottom bar's inset (a marker's
-        // visibility proved unreliable on a phone under the glass). The reach
-        // is two tap targets: the jump chip sits in that bar, so showing it
-        // grows the inset by one, and with a single target's reach that alone
-        // kept the chip up at the bottom (build 16).
+        // At the newest message when the bottom of what shows above the bar
+        // reaches the end of the content (a marker's visibility proved
+        // unreliable on a phone under the glass). containerSize already
+        // leaves out the insets, so it is the visible rect less the bottom
+        // inset: subtracting the inset from containerSize again read false at
+        // the newest message (CI probe: offset -59, container 509, insets
+        // 179/184, content 630). The reach is two tap targets: the jump chip
+        // sits in that bar, so showing it grows the inset by one.
         .onScrollGeometryChange(for: Bool.self) { geometry in
-            let visibleBottom = geometry.contentOffset.y + geometry.containerSize.height - geometry.contentInsets.bottom
+            let visibleBottom = geometry.visibleRect.maxY - geometry.contentInsets.bottom
             return visibleBottom >= geometry.contentSize.height - 2 * Theme.Size.tapTarget
         } action: { _, isAtBottom in
             atBottom = isAtBottom

@@ -120,6 +120,9 @@ struct Composer: View {
                 }
                 .padding(.leading, Theme.Space.m)
                 .transition(.opacity)
+                // A container of its own, so the id names the row and the
+                // dismiss button keeps its own.
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("composer.reply")
             }
             // One pill, as ChatGPT draws it: + on the left, what you write, send on the right.
