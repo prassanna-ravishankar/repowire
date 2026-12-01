@@ -437,32 +437,102 @@ func postJSON(_ path: String, _ body: [String: Any]) async throws -> [String: An
     return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
 }
 
+/// A throwaway agent on a rehearsal daemon, registered and online over its
+/// socket so the human's messages to it are accepted.
+struct OnlineAgent {
+    let peerId: String
+    let socket: URLSessionWebSocketTask
+    let reader: Task<Void, Never>
+
+    func close() {
+        reader.cancel()
+        socket.cancel(with: .normalClosure, reason: nil)
+    }
+}
+
+func connectAgent(role: String, token: String) async throws -> OnlineAgent {
+    let name = "e2e-\(role)-\(Int(Date.now.timeIntervalSince1970 * 10) % 1_000_000)"
+    let registered = try await postJSON(
+        "peers", ["name": name, "path": "/tmp/\(name)", "backend": "claude-code", "role": role, "circle": "default"])
+    guard let peerId = registered["peer_id"] as? String else { throw Failure("no peer_id from POST /peers: \(registered)") }
+    // The daemon names it (name plus backend); the socket must claim that name.
+    let displayName = registered["display_name"] as? String ?? name
+    var components = URLComponents(url: relay.appending(path: "ws"), resolvingAgainstBaseURL: false)
+    components?.scheme = relay.scheme == "https" ? "wss" : "ws"
+    guard let wsURL = components?.url else { throw Failure("no ws url") }
+    let socket = session.webSocketTask(with: wsURL)
+    socket.resume()
+    let connect: [String: Any] = [
+        "type": "connect", "display_name": displayName, "circle": "default", "backend": "claude-code", "path": "/tmp/\(name)",
+        "role": role, "auth_token": token, "peer_id": peerId,
+    ]
+    try await socket.send(.string(String(decoding: try JSONSerialization.data(withJSONObject: connect), as: UTF8.self)))
+    let reader = Task { while !Task.isCancelled { _ = try? await socket.receive() } }
+    try await Task.sleep(for: .seconds(1))
+    return OnlineAgent(peerId: peerId, socket: socket, reader: reader)
+}
+
+/// The front door (gateway step 2), rehearsal daemons only: the 409 with no
+/// orchestrator, a send and its retry, a send from every agent, and a reply
+/// from every agent that answers an ask.
+if wanted.contains("frontdoor") {
+    await check("frontdoor") {
+        guard let token = ProcessInfo.processInfo.environment["E2E_BEARER"] else { throw Failure("rehearsal only: set E2E_URL") }
+        let key = { UUID().uuidString }
+        // With no orchestrator, every agent's view has no one to talk to.
+        do {
+            _ = try await api.postConversation(text: "[e2e-door] hello", to: nil, inReplyTo: nil, idempotencyKey: key(), attachments: [])
+            throw Failure("a send in * with no orchestrator was accepted")
+        } catch let error as MeshError {
+            guard String(describing: error).contains("409") || error.localizedDescription.contains("orchestrator") else { throw error }
+        }
+        let agent = try await connectAgent(role: "agent", token: token)
+        let orchestrator = try await connectAgent(role: "orchestrator", token: token)
+        defer {
+            agent.close()
+            orchestrator.close()
+        }
+        // A send to the agent in view, then its retry with the same key.
+        let k1 = key()
+        let first = try await api.postConversation(
+            text: "[e2e-door] to the agent \(stamp)", to: agent.peerId, inReplyTo: nil, idempotencyKey: k1, attachments: [])
+        let again = try await api.postConversation(
+            text: "[e2e-door] to the agent \(stamp)", to: agent.peerId, inReplyTo: nil, idempotencyKey: k1, attachments: [])
+        guard first.peer == agent.peerId, first.id?.hasPrefix("inb-") == true else { throw Failure("send landed as \(first)") }
+        guard again.duplicate == true, again.id == first.id else { throw Failure("the retry was not a duplicate: \(again)") }
+        // Every agent's view talks to the orchestrator.
+        let toFront = try await api.postConversation(
+            text: "[e2e-door] from every agent \(stamp)", to: nil, inReplyTo: nil, idempotencyKey: key(), attachments: [])
+        guard toFront.peer == orchestrator.peerId else { throw Failure("a send from * went to \(toFront.peer ?? "nil")") }
+        // The agent asks; a reply from every agent's view answers it.
+        let asked = try await postJSON("ask", ["from_peer": agent.peerId, "to_peer": "human", "text": "[e2e-door] which host?"])
+        guard let askCid = asked["correlation_id"] as? String else { throw Failure("agent ask: no correlation id") }
+        try await Task.sleep(for: .seconds(1))
+        let page = try await api.conversation(peer: agent.peerId, zoom: .direct, types: [], cursor: .newest, limit: 50)
+        guard let askItem = page.items.first(where: { $0.correlationId == askCid }) else { throw Failure("the ask is not in the thread") }
+        let reply = try await api.postConversation(
+            text: "repowire.io", to: nil, inReplyTo: askItem.id, idempotencyKey: key(), attachments: [])
+        guard reply.answered != nil, reply.correlationId == askCid else { throw Failure("the reply did not answer the ask: \(reply)") }
+        let after = try await api.conversation(peer: agent.peerId, zoom: .direct, types: [], cursor: .newest, limit: 50)
+        let answered = after.items.first { $0.correlationId == askCid }
+        guard answered?.state == "answered", answered?.answer?.text == "repowire.io" else {
+            throw Failure("after the reply the ask reads \(answered?.state ?? "missing")")
+        }
+        let mine = after.items.first { $0.id == first.id }
+        guard mine?.isFromHuman == true, mine?.surface == "app" else {
+            throw Failure("your send reads as \(mine?.from.name ?? "missing"), surface \(mine?.surface ?? "nil")")
+        }
+        return
+            "409 with no orchestrator; send to the agent as \(first.id ?? "?") (surface app), retry a duplicate; * reached the orchestrator; a reply from * answered the ask (\(reply.answered ?? ""))"
+    }
+}
+
 if wanted.contains("conversation") {
     await check("conversation") {
         guard let token = ProcessInfo.processInfo.environment["E2E_BEARER"] else { throw Failure("rehearsal only: set E2E_URL") }
-        let name = "e2e-conv-\(Int(Date.now.timeIntervalSince1970) % 100_000)"
-        let registered = try await postJSON(
-            "peers", ["name": name, "path": "/tmp/\(name)", "backend": "claude-code", "role": "agent", "circle": "default"])
-        guard let agent = registered["peer_id"] as? String else { throw Failure("no peer_id from POST /peers: \(registered)") }
-        // The daemon names it (name plus backend); the socket must claim that name.
-        let displayName = registered["display_name"] as? String ?? name
-        // Online over its socket, so the human's messages are accepted.
-        var components = URLComponents(url: relay.appending(path: "ws"), resolvingAgainstBaseURL: false)
-        components?.scheme = relay.scheme == "https" ? "wss" : "ws"
-        guard let wsURL = components?.url else { throw Failure("no ws url") }
-        let socket = session.webSocketTask(with: wsURL)
-        socket.resume()
-        let connect: [String: Any] = [
-            "type": "connect", "display_name": displayName, "circle": "default", "backend": "claude-code", "path": "/tmp/\(name)",
-            "role": "agent", "auth_token": token, "peer_id": agent,
-        ]
-        try await socket.send(.string(String(decoding: try JSONSerialization.data(withJSONObject: connect), as: UTF8.self)))
-        let reader = Task { while !Task.isCancelled { _ = try? await socket.receive() } }
-        defer {
-            reader.cancel()
-            socket.cancel(with: .normalClosure, reason: nil)
-        }
-        try await Task.sleep(for: .seconds(1))
+        let online = try await connectAgent(role: "agent", token: token)
+        let agent = online.peerId
+        defer { online.close() }
 
         // The agent asks the human; the human notifies, asks, and answers by reply.
         let asked = try await postJSON("ask", ["from_peer": agent, "to_peer": "human", "text": "[e2e-conv] which relay host?"])
