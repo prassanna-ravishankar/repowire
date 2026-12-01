@@ -16,6 +16,13 @@ extension XCUIApplication {
 
     /// Taps a tab. After scrolling, iOS 26 minimizes the tab bar to the current
     /// tab only; scrolling back up brings the others back.
+    /// The orchestrator's own thread (the transcript view), from the Agents tab.
+    func openOrchestrator() {
+        tab("Agents")
+        reveal(buttons["peer.orchestrator"]).tap()
+        buttons["conversation.info"].waitToAppear()
+    }
+
     func tab(_ name: String) {
         let button = tabBars.buttons[name]
         if !button.waitForExistence(timeout: 1) { swipeDown() }

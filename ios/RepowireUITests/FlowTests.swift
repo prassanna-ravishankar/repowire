@@ -24,23 +24,44 @@ final class FlowTests: XCTestCase {
         key.tap()
         key.typeText(XCUIKeyboardKey.delete.rawValue.repeated(12) + "rw_test_demo")
         connect.tap()
-        app.element("home.needsYou").waitToAppear()
+        app.element("conversation.needPill").waitToAppear()
     }
 
-    func testHomeIsTheOrchestratorsConversation() {
+    func testTheAppOpensOnEveryAgent() {
         let app = XCUIApplication.fixtures()
         app.launch()
 
-        // Found by role: the orchestrator's thread, with what needs you above it.
-        app.buttons["conversation.info"].waitToAppear()
-        XCTAssertTrue(app.bubble("From Telegram").exists, "A Telegram message reads as the human's own")
-        app.buttons["home.needsYou"].tap()
+        // The conversation with every agent, read Direct, the default (v2 design).
+        let talking = app.buttons["conversation.talkingTo"].waitToAppear()
+        XCTAssertTrue(talking.label.contains("Every agent"), "Every agent is the default: \(talking.label)")
+        XCTAssertTrue(app.segmentedControls["conversation.zoom"].buttons["Direct"].isSelected, "Direct is the default zoom")
+        // The picker lists every agent first, then each agent.
+        talking.tap()
+        app.buttons["picker.all"].waitToAppear()
+        app.buttons["picker.docs"].waitToAppear().tap()
+        XCTAssertTrue(app.buttons["conversation.talkingTo"].waitToAppear().label.contains("docs"))
+        // The pill counts what needs you everywhere and opens the Inbox on it.
+        app.buttons["conversation.needPill"].tap()
         app.element("question.ask-backend-1").waitToAppear()
+        XCTAssertTrue(app.segmentedControls["inbox.filter"].buttons["Needs you"].isSelected)
+    }
+
+    func testZoomStepsBetweenDirectChatterAndAll() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        let zoom = app.segmentedControls["conversation.zoom"].waitToAppear()
+        zoom.buttons["All"].tap()
+        // All filters by type; the composer steps aside, as All is for reading.
+        app.buttons["Asks"].waitToAppear()
+        XCTAssertFalse(app.textViews["composer.text"].exists)
+        zoom.buttons["Direct"].tap()
+        app.textViews["composer.text"].waitToAppear()
     }
 
     func testAnAskWaitsForItsReply() {
         let app = XCUIApplication.fixtures()
         app.launch()
+        app.openOrchestrator()
 
         let field = app.textViews["composer.text"].waitToAppear()
         field.tap()
@@ -120,9 +141,10 @@ final class FlowTests: XCTestCase {
         // Below the two open questions, so below the fold on a phone.
         let row = app.reveal(app.element("inbox.item.inb-1"), in: app.collectionViews.firstMatch, swipes: 2)
         XCTAssertTrue(row.label.contains("Unread"), "The infra notice lists under Messages, unread")
+        // A tap shows it in its one home conversation, and reads it there.
         row.tap()
-        app.textViews["composer.text"].waitToAppear()
-        app.navigationBars.element.buttons.firstMatch.tap()
+        app.buttons["conversation.talkingTo"].waitToAppear()
+        app.tab("Inbox")
         XCTAssertFalse(app.element("inbox.item.inb-1").waitToAppear().label.contains("Unread"), "Opening it marks it read")
     }
 
@@ -191,7 +213,8 @@ final class FlowTests: XCTestCase {
     func testJobsAreGroupedByState() {
         let app = XCUIApplication.fixtures()
         app.launch()
-        app.tab("Jobs")
+        app.tab("Agents")
+        app.buttons["agents.jobs"].waitToAppear().tap()
         app.staticTexts["Nightly dependency audit"].waitToAppear().tap()
         app.navigationBars["Nightly dependency audit"].waitToAppear()
         app.navigationBars.buttons.firstMatch.tap()
@@ -201,7 +224,7 @@ final class FlowTests: XCTestCase {
     func testReplyOpensASheetOnTheMessage() {
         let app = XCUIApplication.fixtures()
         app.launch()
-        app.buttons["conversation.info"].waitToAppear()
+        app.openOrchestrator()
         // The newest of your messages, on screen at the bottom; your bubbles
         // sit on the trailing side of their row.
         app.bubble("What's left before the redesign ships").waitToAppear()
@@ -224,6 +247,7 @@ final class FlowTests: XCTestCase {
     func testALongMessageStaysAboveTheKeyboard() {
         let app = XCUIApplication.fixtures()
         app.launch()
+        app.openOrchestrator()
         let field = app.textViews["composer.text"].waitToAppear()
         field.tap()
         // Past the field's six lines it scrolls inside, the newest line in view.
@@ -246,7 +270,7 @@ final class FlowTests: XCTestCase {
     func testAJumpButtonReturnsToTheNewestMessage() {
         let app = XCUIApplication.fixtures()
         app.launch()
-        app.buttons["conversation.info"].waitToAppear()
+        app.openOrchestrator()
         Thread.sleep(forTimeInterval: 2)
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the newest message there is nothing to jump to")
         app.swipeDown()
@@ -264,7 +288,8 @@ final class FlowTests: XCTestCase {
     func testDisconnectReturnsToOnboarding() {
         let app = XCUIApplication.fixtures()
         app.launch()
-        app.buttons["home.settings"].waitToAppear().tap()
+        app.tab("Agents")
+        app.buttons["agents.settings"].waitToAppear().tap()
         app.buttons["settings.disconnect"].waitToAppear().tap()
         app.sheets.buttons["Disconnect"].firstMatch.waitToAppear().tap()
         app.buttons["onboarding.connect"].waitToAppear()

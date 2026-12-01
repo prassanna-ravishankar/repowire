@@ -25,7 +25,7 @@ final class AccessibilityAuditTests: XCTestCase {
 
         let app = XCUIApplication.fixtures(appearance: appearance)
         app.launch()
-        app.buttons["conversation.info"].waitToAppear()
+        app.buttons["conversation.talkingTo"].waitToAppear()
         try audit(app, "home")
 
         app.tab("Inbox")
@@ -42,12 +42,12 @@ final class AccessibilityAuditTests: XCTestCase {
         // A pushed conversation hides the tab bar: put the keyboard away and go back.
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        app.tab("Jobs")
+        app.buttons["agents.jobs"].waitToAppear().tap()
         app.staticTexts["Nightly dependency audit"].waitToAppear()
         try audit(app, "jobs")
 
-        app.tab("Home")
-        app.buttons["home.settings"].waitToAppear().tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["agents.settings"].waitToAppear().tap()
         app.buttons["settings.disconnect"].waitToAppear()
         try audit(app, "settings")
     }
@@ -61,7 +61,7 @@ final class AccessibilityAuditTests: XCTestCase {
         // scroll edge effect), so that band is chrome too.
         // Home's "needs you" pill floats on glass under the bar, so it is chrome too.
         // Only what is on this screen: other tabs stay alive off screen.
-        let pill = app.buttons["home.needsYou"]
+        let pill = app.buttons["conversation.needPill"]
         var top = app.frame.minY
         if nav.exists { top = nav.frame.maxY + Self.scrollEdgeEffect }
         if pill.exists && pill.isHittable { top = max(top, pill.frame.maxY + Self.scrollEdgeEffect) }

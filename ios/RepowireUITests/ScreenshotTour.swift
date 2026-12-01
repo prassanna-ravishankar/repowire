@@ -21,7 +21,7 @@ final class ScreenshotTour: XCTestCase {
 
             let app = XCUIApplication.fixtures(appearance: variant.appearance, textSize: variant.textSize)
             app.launch()
-            app.buttons["conversation.info"].waitToAppear()
+            app.buttons["conversation.talkingTo"].waitToAppear()
             capture(app, variant.name, "2-home")
 
             app.tab("Inbox")
@@ -40,12 +40,12 @@ final class ScreenshotTour: XCTestCase {
             // Back puts the keyboard away. (Swiping the thread first minimizes the
             // tab bar, which then shows only the current tab.)
             app.navigationBars.buttons.element(boundBy: 0).tap()
-            app.tab("Jobs")
+            app.buttons["agents.jobs"].waitToAppear().tap()
             app.staticTexts["Nightly dependency audit"].waitToAppear()
             capture(app, variant.name, "7-jobs")
 
-            app.tab("Home")
-            app.buttons["home.settings"].waitToAppear().tap()
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            app.buttons["agents.settings"].waitToAppear().tap()
             // Below the fold at large text sizes.
             app.reveal(app.buttons["settings.disconnect"], in: app)
             capture(app, variant.name, "8-settings")
