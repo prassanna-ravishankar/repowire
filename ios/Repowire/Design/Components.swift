@@ -59,7 +59,7 @@ struct Badge: View {
             .padding(.vertical, Theme.Space.xxs)
             // A neutral badge needs the stronger fill to read as one; a coloured
             // one keeps its fill light so its coloured text passes contrast.
-            .background(Capsule().fill(tint.opacity(tint == Theme.Palette.muted ? 0.16 : 0.1)))
+            .background(tint.opacity(tint == Theme.Palette.muted ? 0.16 : 0.1), in: .capsule)
             .lineLimit(1)
             .fixedSize()
     }
@@ -97,10 +97,11 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: Theme.Space.m) { content }
             .padding(Theme.Space.l)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(Theme.Palette.surface))
-            .overlay(
+            .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+            .overlay {
                 RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).strokeBorder(
-                    Theme.Palette.border, lineWidth: Theme.Stroke.hairline))
+                    Theme.Palette.border, lineWidth: Theme.Stroke.hairline)
+            }
     }
 }
 
@@ -127,7 +128,7 @@ struct RWButtonStyle: ButtonStyle {
                 .padding(.horizontal, Theme.Space.l)
                 .foregroundStyle(foreground)
                 .background(background, in: .capsule)
-                .overlay(Capsule().strokeBorder(border, lineWidth: Theme.Stroke.hairline))
+                .overlay { Capsule().strokeBorder(border, lineWidth: Theme.Stroke.hairline) }
                 .opacity(configuration.isPressed ? 0.75 : 1)
                 .scaleEffect(configuration.isPressed ? 0.97 : 1)
                 .animation(Theme.Motion.quick, value: configuration.isPressed)
@@ -235,7 +236,7 @@ struct AvatarBadge: View {
             .foregroundStyle(Theme.Palette.onBubble)
             .frame(width: Theme.Size.avatarBadge, height: Theme.Size.avatarBadge)
             .background(tint, in: .circle)
-            .background(Circle().fill(Theme.Palette.surface).padding(-2))
+            .background { Circle().fill(Theme.Palette.surface).padding(-2) }
     }
 }
 

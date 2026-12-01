@@ -25,7 +25,7 @@ struct AskBubble: View {
                     .font(Theme.Typeface.mono(.footnote))
                     .foregroundStyle(Theme.Palette.muted)
                     .padding(Theme.Space.m)
-                    .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Theme.Palette.sunken))
+                    .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
                     .textSelection(.enabled)
             }
             ViewThatFits(in: .horizontal) {
@@ -100,7 +100,7 @@ private struct ChipLabel: View {
             .padding(.horizontal, Theme.Space.m)
             .padding(.vertical, Theme.Space.s)
             // Outlined, as Lyft, Expedia and UNIQLO draw quick replies under a message.
-            .overlay(Capsule().strokeBorder(tint.opacity(0.5), lineWidth: Theme.Stroke.hairline))
+            .overlay { Capsule().strokeBorder(tint.opacity(0.5), lineWidth: Theme.Stroke.hairline) }
             .frame(minHeight: Theme.Size.tapTarget)
             .contentShape(.rect)
     }

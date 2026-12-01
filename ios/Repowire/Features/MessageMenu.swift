@@ -1,17 +1,34 @@
 import RepowireKit
 import SwiftUI
 
-/// What a long press on a message can do beyond copying, handed down by the
-/// conversation that owns the composer and the sheets.
-struct MessageActions {
-    /// Open the text in a sheet: selectable, or the original as received.
-    var read: (ReadText) -> Void = { _ in }
-    /// Answer in the composer: an open ask by its id, anything else as a quote.
-    var reply: (_ text: String, _ ask: AppModel.NeedsYou?) -> Void = { _, _ in }
-}
+/// How a conversation answers: the open ask the composer replies to, a
+/// quoted message, and the text sheet. One model in the environment, so a
+/// long-press menu can reach it without closures there (Apple's
+/// swiftui-specialist: a closure in an @Entry invalidates on every update).
+@Observable final class ThreadReplies {
+    /// Select text, or a message's original, in a sheet.
+    var sheetText: ReadText?
+    /// A message quoted at the top of your next one.
+    var quote: String?
+    /// An ask chosen from its menu, over the newest open one.
+    var chosenReply: String?
+    /// An ask you chose not to answer from the composer.
+    var dismissedReply: String?
+    var composing = false
 
-extension EnvironmentValues {
-    @Entry var messageActions = MessageActions()
+    func read(_ text: ReadText) { sheetText = text }
+
+    /// An open ask becomes what the composer answers; anything else is quoted.
+    func reply(_ text: String, ask: AppModel.NeedsYou?) {
+        if let ask {
+            chosenReply = ask.correlationId
+            dismissedReply = nil
+            quote = nil
+        } else {
+            quote = text
+        }
+        composing = true
+    }
 }
 
 /// Text shown in a sheet: "Select text" in the body font, "Original" in mono.
@@ -26,7 +43,7 @@ struct ReadText: Identifiable {
 /// lifts while the thread blurs, with Copy, Select text, Reply and Share
 /// under it, and an open ask's answers.
 struct MessageMenu: View {
-    @Environment(\.messageActions) private var actions
+    @Environment(ThreadReplies.self) private var replies: ThreadReplies?
     @Environment(AppModel.self) private var model
     let text: String
     let date: Date?
@@ -45,14 +62,14 @@ struct MessageMenu: View {
         }
         Section {
             Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
-            Button("Select text", systemImage: "selection.pin.in.out") { actions.read(ReadText(title: "Select text", text: text)) }
+            Button("Select text", systemImage: "selection.pin.in.out") { replies?.read(ReadText(title: "Select text", text: text)) }
             if ask?.isApproval != true {
-                Button("Reply", systemImage: "arrowshape.turn.up.left") { actions.reply(text, ask) }
+                Button("Reply", systemImage: "arrowshape.turn.up.left") { replies?.reply(text, ask: ask) }
             }
             ShareLink(item: text) { Label("Share", systemImage: "square.and.arrow.up") }
             if let original {
                 Button("View original", systemImage: "text.alignleft") {
-                    actions.read(ReadText(title: "Original", text: original, mono: true))
+                    replies?.read(ReadText(title: "Original", text: original, mono: true))
                 }
             }
         }

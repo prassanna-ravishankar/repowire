@@ -47,20 +47,20 @@ nonisolated enum Theme {
         static let onAccentMuted = onAccent.opacity(0.9)
 
         private static func dynamic(light: UInt32, dark: UInt32) -> Color {
-            Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
+            Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
         }
     }
 
     /// A terminal is dark in both themes, as one is on the computer: ANSI
     /// colours are chosen against a dark background.
     enum Terminal {
-        static let background = Color(UIColor(hex: 0x0E0F12))
-        static let foreground = Color(UIColor(hex: 0xD7DAE0))
+        static let background = Color(uiColor: UIColor(hex: 0x0E0F12))
+        static let foreground = Color(uiColor: UIColor(hex: 0xD7DAE0))
         /// The 16 named colours (normal, then bright).
         static let named: [Color] = [
             0x1C1E24, 0xE06C6C, 0x7FBF7F, 0xE0B14A, 0x6E9BF5, 0xC28AE0, 0x5FBFBF, 0xC8CCD4,
             0x5A606B, 0xF08A8A, 0x9FDF9F, 0xF0CB6A, 0x93B5FF, 0xD7A6F0, 0x7FDADA, 0xF3F4F6,
-        ].map { Color(UIColor(hex: $0)) }
+        ].map { Color(uiColor: UIColor(hex: $0)) }
         static let fontSize: CGFloat = 11
         static let fontRange: ClosedRange<CGFloat> = 6...22
 

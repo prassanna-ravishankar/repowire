@@ -22,8 +22,6 @@ struct ConversationView<Top: View>: View {
     @State private var loading = true
     @State private var loadingOlder = false
     @State private var loadError: MeshError?
-    /// Select text, or a message's original, in a sheet.
-    @State private var sheetText: ReadText?
     @State private var showInfo = false
     @State private var showTerminal = false
     /// What goes with the next message: owned here so a drop on the thread
@@ -37,15 +35,10 @@ struct ConversationView<Top: View>: View {
     /// New entries that arrived while scrolled up, shown on the jump button.
     @State private var unseen = 0
     @State private var olderFailed = false
-    @State private var composing = false
+    /// The composer's reply target, a quote, and the text sheet.
+    @State private var replies = ThreadReplies()
     /// The row briefly outlined after the banner brought it into view.
     @State private var highlighted: String?
-    /// An ask you chose not to answer from the composer.
-    @State private var dismissedReply: String?
-    /// An ask you chose to answer from its menu, over the newest one.
-    @State private var chosenReply: String?
-    /// A message quoted at the top of your next one (Reply on its menu).
-    @State private var quote: String?
 
     private var peer: Peer? { model.peer(id: peerId) }
     /// Purely where you are: shown whenever you are up from the newest
@@ -64,8 +57,8 @@ struct ConversationView<Top: View>: View {
                 }
             }
         }
-        .toolbar(isHome ? .automatic : .hidden, for: .tabBar)
-        .sheet(item: $sheetText) { ReadTextSheet(item: $0) }
+        .toolbarVisibility(isHome ? .automatic : .hidden, for: .tabBar)
+        .sheet(item: $replies.sheetText) { ReadTextSheet(item: $0) }
     }
 
     private func content(_ peer: Peer) -> some View {
@@ -81,12 +74,17 @@ struct ConversationView<Top: View>: View {
                 VStack(spacing: 0) {
                     if showJump { jumpButton }
                     Composer(
-                        peer: peer, focused: $composing, attachments: $attachments, replyTo: replyTarget(peer), quote: quote,
+                        peer: peer, focused: $replies.composing, attachments: $attachments, replyTo: replyTarget(peer),
+                        quote: replies.quote,
                         dismissReply: {
-                            if quote != nil { quote = nil } else { dismissedReply = replyTarget(peer)?.correlationId }
+                            if replies.quote != nil {
+                                replies.quote = nil
+                            } else {
+                                replies.dismissedReply = replyTarget(peer)?.correlationId
+                            }
                         }
                     ) {
-                        quote = nil
+                        replies.quote = nil
                         withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
                     }
                 }
@@ -135,26 +133,9 @@ struct ConversationView<Top: View>: View {
     /// The newest open ask from this agent that takes a written answer
     /// (approvals take their chips), unless you dismissed it.
     private func replyTarget(_ peer: Peer) -> AppModel.NeedsYou? {
-        guard quote == nil else { return nil }
-        let open = model.needsYou.filter { $0.fromPeerId == peer.peerId && !$0.isApproval && $0.correlationId != dismissedReply }
-        return open.first { $0.correlationId == chosenReply } ?? open.first
-    }
-
-    /// Reply from a message's menu: an open ask becomes what the composer
-    /// answers; anything else is quoted at the top of your next message.
-    private var messageActions: MessageActions {
-        MessageActions(
-            read: { sheetText = $0 },
-            reply: { text, ask in
-                if let ask {
-                    chosenReply = ask.correlationId
-                    dismissedReply = nil
-                    quote = nil
-                } else {
-                    quote = text
-                }
-                composing = true
-            })
+        guard replies.quote == nil else { return nil }
+        let open = model.needsYou.filter { $0.fromPeerId == peer.peerId && !$0.isApproval && $0.correlationId != replies.dismissedReply }
+        return open.first { $0.correlationId == replies.chosenReply } ?? open.first
     }
 
     /// The messages themselves, scrolling, with what drives the scroll.
@@ -188,8 +169,11 @@ struct ConversationView<Top: View>: View {
                 // shows Delivered; at the end if that message is not shown.
                 let anchor = ask.flatMap { ask in rows.last { row in if case .entry(let e) = row { e.carries(ask) } else { false } }?.id }
                 ForEach(rows) { row in
-                    rowView(row, peer: peer)
-                    if let ask, row.id == anchor { AskStatusLine(ask: ask, status: model.status(of: ask, on: peer), peer: peer) }
+                    // One view per row (Apple's swiftui-specialist, foreach).
+                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                        rowView(row, peer: peer)
+                        if let ask, row.id == anchor { AskStatusLine(ask: ask, status: model.status(of: ask, on: peer), peer: peer) }
+                    }
                 }
                 if let ask, anchor == nil {
                     AskStatusLine(ask: ask, status: model.status(of: ask, on: peer), peer: peer)
@@ -200,7 +184,7 @@ struct ConversationView<Top: View>: View {
             .scrollTargetLayout()
         }
         .scrollPosition($position)
-        .environment(\.messageActions, messageActions)
+        .environment(replies)
         // Links in messages keep the accent; only the chrome is monochrome.
         .tint(Theme.Palette.accent)
         // Open at the newest message and stay pinned there as messages arrive,
@@ -246,7 +230,7 @@ struct ConversationView<Top: View>: View {
         .onChange(of: rows.count) { old, new in
             if reading && !atBottom && new > old { unseen += new - old }
         }
-        .simultaneousGesture(TapGesture().onEnded { composing = false })
+        .simultaneousGesture(TapGesture().onEnded { replies.composing = false })
         .background(Theme.Palette.page)
         // Photos and files dragged onto the thread join the next message.
         .attachmentDrop(into: $attachments)

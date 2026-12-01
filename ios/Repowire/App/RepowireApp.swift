@@ -155,12 +155,7 @@ struct MainView: View {
 extension View {
     /// iOS 26 shrinks the tab bar while a conversation scrolls, giving the
     /// composer room without hiding the way to the inbox.
-    @ViewBuilder
     fileprivate func minimizingTabBarOnScroll() -> some View {
-        if #available(iOS 26.0, *) {
-            tabBarMinimizeBehavior(.onScrollDown)
-        } else {
-            self
-        }
+        tabBarMinimizeBehavior(.onScrollDown)
     }
 }

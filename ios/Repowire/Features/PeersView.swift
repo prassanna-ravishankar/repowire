@@ -157,14 +157,14 @@ struct PeerRow: View {
             ThinkingOrb(tint: Theme.Palette.onBubble)
                 .frame(width: Theme.Size.avatarBadge, height: Theme.Size.avatarBadge)
                 .background(Theme.Palette.accentFill, in: .circle)
-                .background(Circle().fill(Theme.Palette.surface).padding(-2))
+                .background { Circle().fill(Theme.Palette.surface).padding(-2) }
         } else if peer.turnState == "awaiting_input" {
             AvatarBadge(symbol: "hand.raised.fill", tint: Theme.Palette.accentFill)
         } else if peer.status != .offline {
             Circle()
                 .fill(Theme.Palette.success)
                 .frame(width: Theme.Size.statusDot + 2, height: Theme.Size.statusDot + 2)
-                .background(Circle().fill(Theme.Palette.surface).padding(-2))
+                .background { Circle().fill(Theme.Palette.surface).padding(-2) }
         }
     }
 }

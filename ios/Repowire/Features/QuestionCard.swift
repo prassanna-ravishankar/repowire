@@ -49,7 +49,7 @@ struct QuestionCard: View {
                     .foregroundStyle(Theme.Palette.muted)
                     .padding(Theme.Space.m)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Theme.Palette.sunken))
+                    .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
                     .textSelection(.enabled)
             }
 
@@ -110,7 +110,7 @@ struct QuestionCard: View {
                     .lineLimit(1...4)
                     .padding(.horizontal, Theme.Space.m)
                     .frame(minHeight: Theme.Size.tapTarget)
-                    .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Theme.Palette.sunken))
+                    .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
                     .accessibilityIdentifier("question.reply")
                 Button("Send") { answer(text: reply) }
                     .buttonStyle(RWButtonStyle(kind: .primary))
