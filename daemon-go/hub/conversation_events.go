@@ -6,20 +6,25 @@ package hub
 //	conversation_item {item_id, peer, kind, state, thread_id?, op: added|updated}
 //	  one of the human's items was added, answered, read or resolved.
 //	activity_item {item_id, item_type, peer, thread_id?}
-//	  a peer-to-peer message (thread_id: what it links to, for Chatter) or a
-//	  journal event shown at All (peer, system, turn).
+//	  a peer-to-peer message (thread_id: what it links to, for Chatter).
+//
+// Journal events shown at All (peer_online, chat_turn, ...) already stream as
+// themselves; a client at All refreshes on those. Both signals are live-only
+// (Registry.Publish): derived from durable records, they are not journaled.
 //
 // The event's own id and type are the stream's; the item's are item_id and
 // item_type.
 //
-// They come from the records' owners (the inbox, the messages service, the
-// registry's journal) through hooks that only enqueue. One worker, started
+// They come from the records' owners (the inbox, through its registry events
+// and its outbound hook, and the messages service) through hooks that only
+// enqueue. One worker, started
 // when there is work and gone when there is none, announces them in order:
 // placing an item reads the inbox index, which must not run on the sender's
 // path or under the registry lock.
 
 import (
 	"context"
+	"fmt"
 	"sync"
 
 	"github.com/repowire/repowire/daemon-go/peer"
@@ -36,6 +41,10 @@ type convAnnouncer struct {
 	// hooked is the messages service already observed (WithMessages may
 	// come before or after the routes are built).
 	hooked *service.Messages
+	// last is each item's last announced state, so one change reported
+	// twice (two inbox_updated for one answer) is announced once. Touched
+	// only by the worker.
+	last map[string]string
 }
 
 func (a *convAnnouncer) enqueue(f func(context.Context)) {
@@ -73,26 +82,16 @@ func (h *Hub) wireConversationEvents() {
 	a := &convAnnouncer{h: h}
 	h.convEvents = a
 	h.reg.ObserveEvents(func(e peer.Event) {
-		switch e.Type {
-		case "inbox_item", "inbox_updated":
-			id, _ := e.Payload["item_id"].(string)
-			op := "updated"
-			if e.Type == "inbox_item" {
-				op = "added"
-			}
-			if id != "" {
-				a.enqueue(func(ctx context.Context) { h.announceItem(ctx, id, op) })
-			}
-		default:
-			if role, _ := e.Payload["role"].(string); e.Type == "chat_turn" && role != "assistant" {
-				return // All shows the agent's turns, as GET /conversation does
-			}
-			if typ, ok := conversation.EventTypes[e.Type]; ok {
-				id, peerID := e.EventID, string(e.PeerID)
-				a.enqueue(func(ctx context.Context) {
-					h.ask.reg.AddEvent(ctx, "activity_item", map[string]any{"item_id": "ev-" + id, "item_type": typ, "peer": peerID, "peer_id": peerID})
-				})
-			}
+		if e.Type != "inbox_item" && e.Type != "inbox_updated" {
+			return
+		}
+		id, _ := e.Payload["item_id"].(string)
+		op := "updated"
+		if e.Type == "inbox_item" {
+			op = "added"
+		}
+		if id != "" {
+			a.enqueue(func(ctx context.Context) { h.announceItem(ctx, id, op) })
 		}
 	})
 	h.inbox.OnOutbound(func(id string) {
@@ -139,7 +138,17 @@ func (h *Hub) announceItem(ctx context.Context, id, op string) {
 	if it.ThreadID != "" {
 		payload["thread_id"] = it.ThreadID
 	}
-	h.ask.reg.AddEvent(ctx, "conversation_item", payload)
+	sig := it.Peer + "|" + it.Kind + "|" + it.State + "|" + it.ThreadID + "|" + fmt.Sprint(it.Unread)
+	if a := h.convEvents; a != nil {
+		if a.last == nil {
+			a.last = map[string]string{}
+		}
+		if a.last[it.ID] == sig && op == "updated" {
+			return
+		}
+		a.last[it.ID] = sig
+	}
+	h.reg.Publish("conversation_item", payload)
 }
 
 // announceMessage emits activity_item for a peer-to-peer message. The
@@ -150,12 +159,16 @@ func (h *Hub) announceMessage(ctx context.Context, m state.PeerMessage) {
 	if conversation.HumanCopy(&m, look) {
 		return
 	}
+	// A send that failed discards its message after recording it.
+	if still, err := h.store.PeerMessage(ctx, m.ID); err != nil || still == nil {
+		return
+	}
 	it := conversation.MessageItem(&m, look)
 	payload := map[string]any{"item_id": it.ID, "item_type": it.Type, "peer": it.Peer, "peer_id": it.Peer, "peer_name": it.PeerName}
 	if thread := firstNonEmptyString(m.CorrelationID, m.InReplyTo); thread != "" {
 		payload["thread_id"] = thread
 	}
-	h.ask.reg.AddEvent(ctx, "activity_item", payload)
+	h.reg.Publish("activity_item", payload)
 }
 
 func firstNonEmptyString(values ...string) string {

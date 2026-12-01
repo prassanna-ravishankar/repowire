@@ -118,8 +118,16 @@ func (h *Hub) handleConversationPost(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	entry, mine := h.sent.claim(req.IdempotencyKey)
-	if !mine {
+	if req.To == conversation.AllPeers {
+		req.To = "" // the Every agent view names no peer
+	}
+	var entry *sentKey
+	for {
+		var mine bool
+		entry, mine = h.sent.claim(req.IdempotencyKey)
+		if mine {
+			break
+		}
 		select {
 		case <-entry.done:
 		case <-r.Context().Done():
@@ -131,20 +139,32 @@ func (h *Hub) handleConversationPost(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, result)
 			return
 		}
-		// The first attempt failed and freed the key: this one sends.
-		entry, mine = h.sent.claim(req.IdempotencyKey)
-		if !mine {
-			writeJSONError(w, http.StatusConflict, "this idempotency_key is being sent; retry shortly")
-			return
-		}
+		// That attempt failed and freed the key: claim it again.
 	}
 	rec := &statusRecorder{ResponseWriter: w}
-	result, err := h.conversationPost(r.Context(), rec, req)
-	if err == nil && rec.status != 0 {
-		// The notify path wrote its own error response.
-		err = routeErr(rec.status, "send failed")
-	}
-	h.sent.finish(req.IdempotencyKey, entry, result, err)
+	var (
+		result ConversationPostResponse
+		err    error
+	)
+	func() {
+		// The key is released whatever happens, a panic included, so a
+		// retry never waits on a send that is gone.
+		finished := false
+		defer func() {
+			if !finished {
+				h.sent.finish(req.IdempotencyKey, entry, ConversationPostResponse{}, routeErr(http.StatusInternalServerError, "send failed"))
+			}
+		}()
+		// The send outlives the request: a phone that drops mid-send retries
+		// with the key and must find this send's result.
+		result, err = h.conversationPost(context.WithoutCancel(r.Context()), rec, req)
+		if err == nil && rec.status != 0 {
+			// The notify path wrote its own error response.
+			err = routeErr(rec.status, "send failed")
+		}
+		h.sent.finish(req.IdempotencyKey, entry, result, err)
+		finished = true
+	}()
 	switch {
 	case rec.status != 0:
 	case err != nil:
@@ -234,17 +254,28 @@ func (h *Hub) sentItem(ctx context.Context, traceID string) (id, peer string) {
 	return "", ""
 }
 
-// conversationTarget is who a message goes to: the conversation of the item
-// it replies to (that item's peer wins), else the peer named, else the
-// orchestrator (the Every agent view).
+// conversationTarget is who a message goes to: the peer named, else the
+// conversation of the item it replies to, else the orchestrator (the Every
+// agent view). A peer named explicitly wins, as on POST /ask: a reply
+// addressed to someone else is a message to them.
 func (h *Hub) conversationTarget(ctx context.Context, ix convIndex, req ConversationPostRequest) (string, error) {
+	if req.To != "" {
+		if _, _, err := h.remoteAddress(ctx, req.To); err == nil {
+			return "", routeErr(http.StatusUnprocessableEntity, "a peer on another machine is not a conversation here; use POST /notify")
+		}
+		to := req.To
+		if p := h.senderPeer(&to); p != nil {
+			if human, _ := h.humanPeer(); p.PeerID == human {
+				return "", routeErr(http.StatusUnprocessableEntity, "the human cannot message themselves; name an agent")
+			}
+			return string(p.PeerID), nil
+		}
+		return req.To, nil // unknown: the send says 404
+	}
 	if req.InReplyTo != "" {
 		if peer := h.replyPeer(ctx, ix, req.InReplyTo); peer != "" {
 			return peer, nil
 		}
-	}
-	if req.To != "" && req.To != conversation.AllPeers {
-		return req.To, nil
 	}
 	var live, known []*proto.Peer
 	for _, p := range h.ask.reg.GetAllPeers() {
