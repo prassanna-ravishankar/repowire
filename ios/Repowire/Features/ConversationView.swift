@@ -2,7 +2,7 @@ import RepowireKit
 import SwiftUI
 
 /// Hashable navigation value for a conversation: a peer_id, never a name.
-struct ConversationLink: Hashable {
+nonisolated struct ConversationLink: Hashable {
     let peerId: String
 }
 
@@ -582,7 +582,11 @@ extension ConversationView where Top == EmptyView {
 
 /// A transcript turn, a reply or note the peer sent the human, or a message
 /// this phone sent that the transcript does not hold.
-enum Entry: Identifiable {
+// Identity types are nonisolated: SwiftUI's lazy stack reads ids while
+// rendering off the main thread, and a main-actor function inside an id
+// trapped there (build 18's crash, `_dispatch_assert_queue_fail` under
+// `Entry.id`). See docs/contributing/ios-app.md.
+nonisolated enum Entry: Identifiable {
     case turn(TranscriptTurn)
     case message(InboxItem)
     case sent(AppModel.SentAsk)
@@ -590,11 +594,7 @@ enum Entry: Identifiable {
     /// An open question for you, at the time it was asked.
     case question(AppModel.NeedsYou)
 
-    /// Nonisolated, with no isolated function values inside: SwiftUI's lazy
-    /// stack reads row ids while rendering off the main thread, and a
-    /// main-actor function passed to `map` here trapped there (build 18's
-    /// crash, `_dispatch_assert_queue_fail` under `Entry.id`).
-    nonisolated var id: String {
+    var id: String {
         switch self {
         case .turn(let turn): "t:\(turn.id)"
         // An ask keeps its id when answered, so a link to it still finds it.
@@ -616,7 +616,7 @@ enum Entry: Identifiable {
         }
     }
 
-    nonisolated static func questionId(_ correlationId: String) -> String { "q:\(correlationId)" }
+    static func questionId(_ correlationId: String) -> String { "q:\(correlationId)" }
 
     /// Whether this entry is the message a sent ask carried, so its status
     /// (Delivered, Working, Not answered yet) sits under it.
@@ -639,12 +639,12 @@ enum Entry: Identifiable {
 /// ChatGPT's "Worked for 59s"). Time shows only where the conversation paused,
 /// as Messages does. Memory recalls are the agent's context, not conversation,
 /// and are left out.
-enum Row: Identifiable {
+nonisolated enum Row: Identifiable {
     case separator(id: String, date: Date)
     case entry(Entry)
     case agentRun(id: String, turns: [TranscriptTurn], started: Date?)
 
-    nonisolated var id: String {
+    var id: String {
         switch self {
         case .separator(let id, _): id
         case .entry(let entry): entry.id

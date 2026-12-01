@@ -74,7 +74,7 @@ struct MainView: View {
     @State private var tab: Tab = MainView.initialTab
     @State private var agentsPath = NavigationPath()
 
-    enum Tab: Hashable { case home, inbox, agents, jobs }
+    nonisolated enum Tab: Hashable { case home, inbox, agents, jobs }
 
     var body: some View {
         TabView(selection: $tab) {

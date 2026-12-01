@@ -24,6 +24,16 @@ RULES = [
      "sentence case: only the first word is capitalized"),
 ]
 
+# Identity types are nonisolated: SwiftUI reads ids, hashes and equality off
+# the main thread (the lazy stack's async render), and main-actor code inside
+# them traps there (build 18's crash under Entry.id). Checked across the app.
+IDENTITY = re.compile(r"^\s*(?:(?:private|fileprivate|public|internal)\s+)?(?:struct|enum)\s+\w+[^{]*\b(Identifiable|Hashable|Equatable)\b")
+
+def lint_identity(path: pathlib.Path):
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if IDENTITY.search(line) and "nonisolated" not in line:
+            yield f"{path}:{number}: [isolated-identity] declare identity types nonisolated\n    {line.strip()}"
+
 def lint(path: pathlib.Path):
     for number, line in enumerate(path.read_text().splitlines(), 1):
         if line.lstrip().startswith("//"):
@@ -36,6 +46,8 @@ def main(argv):
     roots = [pathlib.Path(p) for p in argv] or [pathlib.Path("Repowire/Features")]
     files = sorted(f for root in roots for f in ([root] if root.is_file() else root.rglob("*.swift")))
     findings = [finding for f in files for finding in lint(f)]
+    app = sorted(pathlib.Path("Repowire").rglob("*.swift")) if not argv else files
+    findings += [finding for f in app for finding in lint_identity(f)]
     print("\n".join(findings) if findings else f"design-lint: {len(files)} files clean")
     return 1 if findings else 0
 

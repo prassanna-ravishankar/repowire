@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// A file picked for the next message, held on the phone until it is sent.
-struct PendingAttachment: Equatable, Identifiable {
+nonisolated struct PendingAttachment: Equatable, Identifiable {
     var id = UUID()
     var data: Data
     var filename: String

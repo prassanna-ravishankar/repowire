@@ -7,12 +7,12 @@ import RepowireKit
 /// human's inbox, and derives what the screens show the way the web dashboard does.
 @Observable
 final class AppModel {
-    enum Phase: Equatable {
+    nonisolated enum Phase: Equatable {
         case onboarding
         case connected(host: String)
     }
 
-    enum Connection: Equatable {
+    nonisolated enum Connection: Equatable {
         case connecting
         case live
         case reconnecting
@@ -20,14 +20,14 @@ final class AppModel {
     }
 
     /// Where the app should go next, set by notification taps and in-app links.
-    enum Route: Equatable {
+    nonisolated enum Route: Equatable {
         case inbox
         case conversation(peerId: String)
     }
 
     /// Something the human is answering: an inbox ask and, when the daemon or the
     /// event log carries it, the structured question behind it.
-    struct NeedsYou: Identifiable, Hashable {
+    nonisolated struct NeedsYou: Identifiable, Hashable {
         var correlationId: String
         var itemId: String?
         var from: String
@@ -47,7 +47,7 @@ final class AppModel {
     /// once and keeps showing it: a message that reaches a busy agent mid-turn
     /// never becomes a turn in its transcript. `closed` marks an ask the daemon
     /// has closed; only open asks show "Waiting for a reply".
-    struct SentAsk: Codable, Hashable, Identifiable {
+    nonisolated struct SentAsk: Codable, Hashable, Identifiable {
         /// Where a message from this phone is before the daemon has it.
         enum Delivery: String, Codable { case sending, failed }
 
@@ -71,7 +71,7 @@ final class AppModel {
         /// The message this one replies to (Reply on a message's menu).
         var inReplyTo: String? = nil
 
-        nonisolated var id: String { localId ?? correlationId }
+        var id: String { localId ?? correlationId }
         var isOpenAsk: Bool { delivery == nil && notify != true && closed != true }
     }
 
@@ -274,7 +274,7 @@ final class AppModel {
     /// What the human sees under an open ask. Each state is what the daemon
     /// reports, never a guess: the breathing dot means the agent's turn is
     /// running with the ask delivered, and nothing else.
-    enum AskStatus: Equatable {
+    nonisolated enum AskStatus: Equatable {
         /// Accepted by the relay; not yet confirmed in the agent's session.
         case sent
         /// In the agent's session or queue, and the agent has not started on it.

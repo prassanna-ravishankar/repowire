@@ -53,7 +53,7 @@ import SwiftUI
 
 /// A message replied to: its text (quoted at the top of the reply, for agents
 /// and surfaces that read text) and its id (the daemon's in_reply_to).
-struct ReplyTarget: Identifiable, Hashable {
+nonisolated struct ReplyTarget: Identifiable, Hashable {
     var text: String
     var messageId: String?
     var date: Date?
@@ -61,7 +61,7 @@ struct ReplyTarget: Identifiable, Hashable {
 }
 
 /// Text shown in a sheet: "Select text" in the body font, "Original" in mono.
-struct ReadText: Identifiable {
+nonisolated struct ReadText: Identifiable {
     var title: String
     var text: String
     var mono = false
@@ -116,7 +116,7 @@ struct MessageMenu: View {
 }
 
 /// One way to answer an open ask in a tap: the chips under it and its menu.
-struct AskAnswer: Identifiable {
+nonisolated struct AskAnswer: Identifiable {
     var title: String
     var optionId: String?
     var outcome: String?

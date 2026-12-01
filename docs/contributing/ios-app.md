@@ -83,6 +83,8 @@ ios/scripts/live-relay-e2e.sh
 
 `swift format lint --strict` (the formatter in the Swift toolchain, configured by `ios/.swift-format`) enforces layout and safety rules: no force unwraps, no `try!`, no implicitly unwrapped optionals, ordered imports, early `guard` exits. Run `swift format format -i -r <paths>` to apply the layout. A deliberate exception is marked inline with `// swift-format-ignore: <Rule>` and a reason. Builds in `check.sh` also treat compiler warnings as errors.
 
+The app's code runs on the main actor by default. Types that SwiftUI uses for identity (`Identifiable`, `Hashable`, `Equatable`) are declared `nonisolated`: SwiftUI reads ids, hashes and equality while rendering off the main thread, and main-actor code inside them traps there (build 18 crashed in `Entry.id`). `design-lint.py` enforces it (`isolated-identity`).
+
 `scripts/design-lint.py` fails when feature code bypasses the design system:
 
 | Rule | Catches |
@@ -92,6 +94,7 @@ ios/scripts/live-relay-e2e.sh
 | `raw-font` | `.font(.system(size:))`, custom fonts |
 | `raw-motion` | animations that are not `Theme.Motion` |
 | `emoji`, `exclamation`, `title-case` | copy that breaks the Repowire voice |
+| `isolated-identity` | an `Identifiable`, `Hashable` or `Equatable` type not declared `nonisolated` (whole app) |
 
 Tokens live in `ios/Repowire/Design/Theme.swift` and mirror [Design system](design-system.md): warm-paper neutrals, one cobalt accent, a 4pt grid, 10pt control and 14pt card radii, monospaced type for technical chrome (peer names, ids, timestamps, eyebrows). Add a token instead of a literal.
 
