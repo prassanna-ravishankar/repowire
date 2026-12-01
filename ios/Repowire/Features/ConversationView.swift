@@ -209,11 +209,13 @@ struct ConversationView<Top: View>: View {
         // leaves out the insets, so it is the visible rect less the bottom
         // inset: subtracting the inset from containerSize again read false at
         // the newest message (CI probe: offset -59, container 509, insets
-        // 179/184, content 630). The reach is two tap targets: the jump chip
-        // sits in that bar, so showing it grows the inset by one.
+        // 179/184, content 630).
         .onScrollGeometryChange(for: Bool.self) { geometry in
             let visibleBottom = geometry.visibleRect.maxY - geometry.contentInsets.bottom
-            return visibleBottom >= geometry.contentSize.height - 2 * Theme.Size.tapTarget
+            // Shown, the chip adds its own height to the inset: keep a second
+            // tap target of reach while it shows, so it never holds itself up.
+            let reach = Theme.Size.tapTarget * (showJump ? 2 : 1)
+            return visibleBottom >= geometry.contentSize.height - reach
         } action: { _, isAtBottom in
             atBottom = isAtBottom
             if isAtBottom {
