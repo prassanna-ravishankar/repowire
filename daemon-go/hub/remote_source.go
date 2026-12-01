@@ -250,7 +250,7 @@ func (h *Hub) deliverOutbound(ctx context.Context, row state.RemoteOutbound) {
 		if row.ReplyDelivery == "pull" && row.Reply != nil && h.messages != nil {
 			h.messages.Record(ctx, state.PeerMessage{
 				Kind: state.MessageReply, PeerID: row.From.PeerID, PeerName: row.From.DisplayName,
-				FromPeerID: row.ToPeerID, FromName: row.ToName, CorrelationID: row.ID,
+				FromPeerID: string(proto.RemotePeerID(row.Machine, row.ToPeerID)), FromName: row.ToName, CorrelationID: row.ID,
 				TraceID: row.ID, Text: framed,
 			})
 		}

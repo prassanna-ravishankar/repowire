@@ -635,7 +635,7 @@ func TestRemotePullReplyIsRecordedForTheAskerOnItsMachine(t *testing.T) {
 		return nil
 	}
 	eventually(t, func() bool { return replyFor(alpha.store, string(asker.id)) != nil })
-	if got := replyFor(alpha.store, string(asker.id)); !strings.HasSuffix(got.Text, "END") || got.ReadAt != "" {
+	if got := replyFor(alpha.store, string(asker.id)); !strings.HasSuffix(got.Text, "END") || got.ReadAt != "" || got.FromPeerID != string(proto.RemotePeerID("beta", string(bob.id))) {
 		t.Fatalf("asker's reply %+v", got)
 	}
 	if got := replyFor(beta.store, string(proto.RemotePeerID("alpha", string(asker.id)))); got != nil {
