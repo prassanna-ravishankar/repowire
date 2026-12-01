@@ -339,7 +339,8 @@ var migrationStatements = []string{
 		question_json TEXT,
 		created_at TEXT NOT NULL,
 		read_at TEXT,
-		in_reply_to TEXT
+		in_reply_to TEXT,
+		surface TEXT
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_peer_messages_peer ON peer_messages(peer_id, created_at)`,
 	`CREATE TABLE IF NOT EXISTS peer_message_delivery (
@@ -392,7 +393,7 @@ var migrationLedger = []struct {
 	{20, "schedules address peers by peer_id"},
 	{21, "inbox items keep the human's reply text and chosen option"},
 	{22, "messages and inbox items record what they reply to"},
-	{23, "open asks survive a daemon restart"},
+	{23, "open asks survive a daemon restart; messages record the human's surface"},
 }
 
 // migrate applies the idempotent schema and stamps user_version. Safe to run on
@@ -432,6 +433,9 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	if err := ensureInReplyToColumns(tx); err != nil {
+		return err
+	}
+	if err := ensurePeerMessageSurfaceColumn(tx); err != nil {
 		return err
 	}
 
@@ -579,3 +583,18 @@ func ensureDescriptionSetAtColumn(tx *sql.Tx) error {
 }
 
 var migrationRetention = tableRetention{tables: []string{"schema_migrations"}, exempt: "schema bookkeeping"}
+
+// ensurePeerMessageSurfaceColumn (migration 23) adds peer_messages.surface:
+// the surface the human sent a message from. Older rows keep NULL.
+func ensurePeerMessageSurfaceColumn(tx *sql.Tx) error {
+	var count int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('peer_messages') WHERE name = 'surface'`).Scan(&count); err != nil {
+		return fmt.Errorf("check peer_messages surface column: %w", err)
+	}
+	if count == 0 {
+		if _, err := tx.Exec(`ALTER TABLE peer_messages ADD COLUMN surface TEXT`); err != nil {
+			return fmt.Errorf("add peer_messages surface column: %w", err)
+		}
+	}
+	return nil
+}

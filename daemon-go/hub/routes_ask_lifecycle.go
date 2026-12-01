@@ -444,6 +444,14 @@ type AskOrigin struct {
 	Ref     string `json:"ref,omitempty"`
 }
 
+// surface is the origin's surface; "" without an origin.
+func (o *AskOrigin) surface() string {
+	if o == nil {
+		return ""
+	}
+	return o.Surface
+}
+
 // MarshalJSON leaves to_peer out of a targetless ask, so the request
 // round-trips.
 func (a AskRequest) MarshalJSON() ([]byte, error) {
@@ -677,6 +685,7 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		Attachments:   req.Attachments,
 		Question:      req.Question,
 		InReplyTo:     req.InReplyTo,
+		Surface:       req.Origin.surface(),
 	})
 	if err != nil {
 		if di, ok := service.AsDeliveryInjection(err); ok {

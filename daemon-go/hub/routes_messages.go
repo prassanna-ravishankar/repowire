@@ -42,22 +42,24 @@ func (h *Hub) registerMessageRoutes(mux *http.ServeMux) {
 // MessageView is one message on the wire. Text is set only when the message
 // itself was asked for; a listing carries the preview.
 type MessageView struct {
-	MessageID     string           `json:"message_id"`
-	Kind          string           `json:"kind"`
-	From          string           `json:"from"`
-	FromPeerID    string           `json:"from_peer_id,omitempty"`
-	FromRole      string           `json:"from_role,omitempty"` // "human" when the human sent it
-	To            string           `json:"to"`
-	ToPeerID      string           `json:"to_peer_id"`
-	CorrelationID string           `json:"correlation_id,omitempty"`
-	InReplyTo     string           `json:"in_reply_to,omitempty"`
-	Preview       string           `json:"preview"`
-	Chars         int              `json:"chars"`
-	Text          *string          `json:"text,omitempty"`
-	Attachments   []map[string]any `json:"attachments,omitempty"`
-	Question      map[string]any   `json:"question,omitempty"`
-	CreatedAt     string           `json:"created_at"`
-	ReadAt        *string          `json:"read_at"`
+	MessageID     string `json:"message_id"`
+	Kind          string `json:"kind"`
+	From          string `json:"from"`
+	FromPeerID    string `json:"from_peer_id,omitempty"`
+	FromRole      string `json:"from_role,omitempty"` // "human" when the human sent it
+	To            string `json:"to"`
+	ToPeerID      string `json:"to_peer_id"`
+	CorrelationID string `json:"correlation_id,omitempty"`
+	InReplyTo     string `json:"in_reply_to,omitempty"`
+	// Surface is where the human sent it from, as recorded (schema 23).
+	Surface     string           `json:"surface,omitempty"`
+	Preview     string           `json:"preview"`
+	Chars       int              `json:"chars"`
+	Text        *string          `json:"text,omitempty"`
+	Attachments []map[string]any `json:"attachments,omitempty"`
+	Question    map[string]any   `json:"question,omitempty"`
+	CreatedAt   string           `json:"created_at"`
+	ReadAt      *string          `json:"read_at"`
 }
 
 // MessageListResponse is one peer's messages and its delivery mode.
@@ -82,7 +84,7 @@ func (h *Hub) messageView(msg *state.PeerMessage, withBody bool) MessageView {
 	}
 	view := MessageView{
 		MessageID: msg.ID, Kind: msg.Kind, From: msg.FromName, FromPeerID: msg.FromPeerID,
-		To: msg.PeerName, ToPeerID: msg.PeerID, CorrelationID: msg.CorrelationID, InReplyTo: msg.InReplyTo,
+		To: msg.PeerName, ToPeerID: msg.PeerID, CorrelationID: msg.CorrelationID, InReplyTo: msg.InReplyTo, Surface: msg.Surface,
 		Preview: service.MessagePreview(text), Chars: utf8.RuneCountInString(text),
 		CreatedAt: msg.CreatedAt, ReadAt: strPtr(msg.ReadAt),
 	}

@@ -1043,3 +1043,64 @@ func TestInboxNeedsReplyListsEveryOpenAsk(t *testing.T) {
 		}
 	}
 }
+
+// A message from the human records the surface it came from: the one the
+// sender named (an ask's origin), else the alias it was sent as. Agents and
+// the human addressed by name record none.
+func TestHumanMessagesRecordTheirSurface(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	ctx := context.Background()
+	surfaceOf := func(id string) string {
+		msg, err := s.store.PeerMessage(ctx, id)
+		if err != nil || msg == nil {
+			t.Fatalf("message %s: %+v %v", id, msg, err)
+		}
+		return msg.Surface
+	}
+
+	fromAgent := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": "hi"}))
+	if got := surfaceOf(fromAgent["message_id"].(string)); got != "" {
+		t.Fatalf("an agent's message has surface %q", got)
+	}
+	byName := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": "prass", "to_peer": string(beta.id), "text": "hi"}))
+	if got := surfaceOf(byName["message_id"].(string)); got != "" {
+		t.Fatalf("the human by name has surface %q", got)
+	}
+	// A surface's bridge peer is an alias of the human.
+	s.connect(t, map[string]any{"display_name": "telegram", "circle": "default", "backend": "claude-code",
+		"role": "service", "path": "/telegram", "capabilities": []string{proto.CapInboxSurface}}, nil)
+	asTelegram := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": "telegram", "to_peer": string(beta.id), "text": "hi"}))
+	if got := surfaceOf(asTelegram["message_id"].(string)); got != "telegram" {
+		t.Fatalf("a notify sent through the telegram bridge has surface %q", got)
+	}
+	if view := s.h.messageView(mustMessage(t, s.store, asTelegram["message_id"].(string)), true); view.Surface != "telegram" {
+		t.Fatalf("message view %+v", view)
+	}
+
+	toHuman := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "done"}))
+	back := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+toHuman["inbox_item_id"].(string)+"/reply", map[string]any{"surface": "ios", "text": "why?"}))
+	got, _ := s.store.ListPeerMessages(ctx, state.PeerMessageFilter{PeerID: string(alpha.id)})
+	for i := range got {
+		if got[i].CorrelationID == back["correlation_id"] {
+			if got[i].Surface != "ios" {
+				t.Fatalf("the human's ask from the app has surface %q", got[i].Surface)
+			}
+			return
+		}
+	}
+	t.Fatal("the human's ask was not recorded")
+}
+
+func mustMessage(t *testing.T, store *state.Store, id string) *state.PeerMessage {
+	t.Helper()
+	msg, err := store.PeerMessage(context.Background(), id)
+	if err != nil || msg == nil {
+		t.Fatalf("message %s: %+v %v", id, msg, err)
+	}
+	return msg
+}

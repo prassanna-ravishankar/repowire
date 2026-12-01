@@ -273,6 +273,8 @@ The dashboard is a surface without a socket of its own. `GET /events/stream?surf
 
 `POST /ask` and `POST /notify` (and the MCP `ask` and `notify_peer` tools) accept an optional `in_reply_to`: the id of the message this one answers, such as a `message_id` (`msg-...`), an inbox item id (`inb-...`), an ask's `correlation_id` or a turn id. The daemon stores it as given and never resolves it; it is at most 128 bytes with no whitespace (else **422**), and it closes nothing (`reply_to` on an ask is what closes a prior thread). It is returned as `in_reply_to` on `GET /messages` and `GET /messages/{id}`, on inbox items, and in a user turn's provenance in the transcript. A human's reply to an inbox item that opens a new ask links back to that item on its own. Cross-machine sends do not carry it.
 
+A message from the human also records where it was sent from, as `surface` on `GET /messages` and `GET /messages/{id}` (schema 23): the ask's `origin.surface` when one is given (an inbox reply passes its own), otherwise the surface bridge it came through (`telegram`, `slack`). Names are stored as sent, so `ios` and `dashboard` may appear. It is empty for agents, for the human addressed by name, and for messages from before schema 23.
+
 ## Pull-delivery asks
 
 `POST /ask` accepts optional `reply_delivery: "pull"` (default `"push"`). Pull
