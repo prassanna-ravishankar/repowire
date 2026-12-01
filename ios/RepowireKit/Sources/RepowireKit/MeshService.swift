@@ -16,7 +16,7 @@ public protocol MeshService: Sendable {
     /// A page of a peer's conversation, newest last; `before` is a page's `nextBefore`.
     func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage
     /// Sends as the human; `attachments` come from `upload`.
-    func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> String?
+    func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef], inReplyTo: String?) async throws -> String?
     /// Messages the peer received, newest first, without bodies. Empty from a
     /// daemon or relay that does not expose `/messages`.
     func messages(to peerId: String, limit: Int) async throws -> [PeerMessage]
@@ -94,5 +94,12 @@ public enum MeshError: LocalizedError, Equatable {
         case .server(let status, let message): message.isEmpty ? "HTTP \(status)" : "HTTP \(status): \(message)"
         default: nil
         }
+    }
+}
+
+extension MeshService {
+    /// A message that answers nothing in particular.
+    public func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> String? {
+        try await send(text, to: peerId, mode: mode, attachments: attachments, inReplyTo: nil)
     }
 }

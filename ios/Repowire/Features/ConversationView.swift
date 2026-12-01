@@ -60,6 +60,7 @@ struct ConversationView<Top: View>: View {
         .toolbarVisibility(isHome ? .automatic : .hidden, for: .tabBar)
         .sheet(item: $replies.sheetText) { ReadTextSheet(item: $0) }
         .sheet(isPresented: $replies.sharing) { if let peer { ShareConversationSheet(peer: peer) } }
+        .sheet(item: $replies.replyTarget) { target in if let peer { ReplySheet(peer: peer, target: target) } }
     }
 
     private func content(_ peer: Peer) -> some View {
@@ -76,16 +77,8 @@ struct ConversationView<Top: View>: View {
                     if showJump { jumpButton }
                     Composer(
                         peer: peer, focused: $replies.composing, attachments: $attachments, replyTo: replyTarget(peer),
-                        quote: replies.quote,
-                        dismissReply: {
-                            if replies.quote != nil {
-                                replies.quote = nil
-                            } else {
-                                replies.dismissedReply = replyTarget(peer)?.correlationId
-                            }
-                        }
+                        dismissReply: { replies.dismissedReply = replyTarget(peer)?.correlationId }
                     ) {
-                        replies.quote = nil
                         withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
                     }
                 }
@@ -110,14 +103,15 @@ struct ConversationView<Top: View>: View {
                 bringIntoView(cid)
             }
             // A quoted reply's hint: the newest earlier message the quote opens.
-            .onChange(of: replies.jumpToQuote) { _, quote in
-                guard let quote else { return }
-                replies.jumpToQuote = nil
-                if let row = rows.last(where: { row in
-                    rowTexts(row).contains { QuotedReply.split($0).quote == nil && QuotedReply.matches($0, quote: quote) }
-                }) {
-                    bringIntoView(id: row.id)
+            .onChange(of: replies.jumpToReply) { _, link in
+                guard let link else { return }
+                replies.jumpToReply = nil
+                // By the daemon's link when there is one, else by the quote's text.
+                let byId = link.messageId.flatMap { id in rows.last { rowIds($0).contains(id) } }
+                let byText = rows.last { row in
+                    rowTexts(row).contains { QuotedReply.split($0).quote == nil && QuotedReply.matches($0, quote: link.text) }
                 }
+                if let row = byId ?? byText { bringIntoView(id: row.id) }
             }
             // A reply's link row: back to the question it answers.
             .onChange(of: replies.jumpTo) { _, cid in
@@ -133,10 +127,13 @@ struct ConversationView<Top: View>: View {
             .task {
                 guard let handoff = model.replyHandoff, handoff.peerId == peerId else { return }
                 model.replyHandoff = nil
-                replies.quote = handoff.quote
-                replies.chosenReply = handoff.chosenReply
                 replies.dismissedReply = nil
-                replies.composing = true
+                if let target = handoff.target {
+                    replies.replyTarget = target
+                } else {
+                    replies.chosenReply = handoff.chosenReply
+                    replies.composing = true
+                }
             }
             .task(id: model.activity[peer.peerId]) {
                 await load(peer)
@@ -152,6 +149,19 @@ struct ConversationView<Top: View>: View {
     /// Scrolls an ask into view, open or answered (one id for both), and
     /// outlines it for a moment.
     private func bringIntoView(_ cid: String) { bringIntoView(id: Entry.questionId(cid)) }
+
+    /// The daemon's ids for what a row shows, for finding a linked message.
+    private func rowIds(_ row: Row) -> [String] {
+        switch row {
+        case .separator: []
+        case .agentRun(_, let turns, _): turns.map(\.id)
+        case .entry(.turn(let turn)): [turn.id, turn.envelope?.messageId, turn.provenance?.messageId].compactMap(\.self)
+        case .entry(.message(let item)): [item.id, item.correlationId].compactMap(\.self)
+        case .entry(.sent(let sent)): [sent.correlationId]
+        case .entry(.received(let message)): [message.messageId, message.correlationId].compactMap(\.self)
+        case .entry(.question(let item)): [item.correlationId, item.itemId].compactMap(\.self)
+        }
+    }
 
     /// The texts a row shows, for finding a quoted message.
     private func rowTexts(_ row: Row) -> [String] {
@@ -179,7 +189,6 @@ struct ConversationView<Top: View>: View {
     /// The newest open ask from this agent that takes a written answer
     /// (approvals take their chips), unless you dismissed it.
     private func replyTarget(_ peer: Peer) -> AppModel.NeedsYou? {
-        guard replies.quote == nil else { return nil }
         let open = model.needsYou.filter { $0.fromPeerId == peer.peerId && !$0.isApproval && $0.correlationId != replies.dismissedReply }
         return open.first { $0.correlationId == replies.chosenReply } ?? open.first
     }
@@ -680,7 +689,7 @@ private struct AgentRun: View {
                     .padding(.trailing, Theme.Space.xxl)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
-                    .contextMenu { MessageMenu(text: last.text, date: last.date) }
+                    .contextMenu { MessageMenu(text: last.text, date: last.date, messageId: last.id) }
             }
         }
         .accessibilityElement(children: .contain)
@@ -741,17 +750,24 @@ private struct EntryView: View {
                     EmptyView()
                 case .peer(let name):
                     PeerMessageRow(name: envelope.verified ? name : "\(name), unverified", envelope: envelope, text: body)
-                        .contextMenu { MessageMenu(text: body, date: turn.date, original: turn.text) }
+                        .contextMenu {
+                            MessageMenu(text: body, date: turn.date, original: turn.text, messageId: envelope.messageId ?? turn.id)
+                        }
                 case .unknown:
                     PeerMessageRow(name: "Unknown sender", envelope: envelope, text: body)
-                        .contextMenu { MessageMenu(text: body, date: turn.date, original: turn.text) }
+                        .contextMenu {
+                            MessageMenu(text: body, date: turn.date, original: turn.text, messageId: envelope.messageId ?? turn.id)
+                        }
                 default:
                     Bubble(
                         text: body, style: .mine, sender: "You", caption: caption(envelope), date: turn.date,
-                        menu: MessageMenu(text: body, date: turn.date, original: turn.text))
+                        menu: MessageMenu(text: body, date: turn.date, original: turn.text, messageId: envelope.messageId ?? turn.id),
+                        inReplyTo: turn.provenance?.inReplyTo)
                 }
             } else {
-                Bubble(text: turn.text, style: .agent, sender: model.name(peer), date: turn.date, tools: turn.toolCalls ?? [])
+                Bubble(
+                    text: turn.text, style: .agent, sender: model.name(peer), date: turn.date, tools: turn.toolCalls ?? [],
+                    messageId: turn.id)
             }
         case .question(let item):
             // What this agent needs from you, in its own thread (Happy, Claude),
@@ -760,13 +776,18 @@ private struct EntryView: View {
         case .received(let message):
             Bubble(
                 text: message.text ?? "", style: .mine, sender: "You", caption: message.kind == "notify" ? "Notified" : nil,
-                date: message.date, menu: MessageMenu(text: message.text ?? "", date: message.date, original: message.body)
+                date: message.date,
+                menu: MessageMenu(text: message.text ?? "", date: message.date, original: message.body, messageId: message.messageId),
+                inReplyTo: message.inReplyTo
             )
         case .sent(let sent):
             VStack(alignment: .trailing, spacing: Theme.Space.xs) {
                 if let cid = sent.answers, let question = sent.question { ReplyHint(quoted: question, askId: cid) }
-                Bubble(text: sent.text, style: .mine, sender: "You", caption: caption(sent), date: sent.sentAt)
-                    .opacity(sent.delivery == .sending ? 0.7 : 1)
+                Bubble(
+                    text: sent.text, style: .mine, sender: "You", caption: caption(sent), date: sent.sentAt, inReplyTo: sent.inReplyTo,
+                    messageId: sent.localId == nil || sent.delivery == nil ? sent.correlationId : nil
+                )
+                .opacity(sent.delivery == .sending ? 0.7 : 1)
                 if sent.delivery == .failed {
                     Button("Not sent. Try again", systemImage: "exclamationmark.circle") { model.retry(sent) }
                         .font(.caption.weight(.semibold))
@@ -781,7 +802,8 @@ private struct EntryView: View {
             Bubble(
                 text: item.text, style: answered ? .agent : .toYou, sender: model.name(peer),
                 caption: item.kind == "answer" ? "Reply to you" : "Note to you",
-                tag: answered ? .init(text: "Answered", symbol: "checkmark", tint: Theme.Palette.muted) : nil, date: item.date
+                tag: answered ? .init(text: "Answered", symbol: "checkmark", tint: Theme.Palette.muted) : nil, date: item.date,
+                inReplyTo: item.inReplyTo, messageId: item.id
             )
         }
     }
@@ -821,13 +843,19 @@ private struct ReplyHint: View {
     @Environment(ThreadReplies.self) private var replies: ThreadReplies?
     /// What it answers or quotes, shown as its first words.
     let quoted: String
-    /// The ask it answers; without one, the original is found by its text.
+    /// The ask it answers; without one, the original is found by its id
+    /// (in_reply_to), else by its text.
     var askId: String?
+    var replyId: String?
     var mine = true
 
     var body: some View {
         Button {
-            if let askId { replies?.jumpTo = askId } else { replies?.jumpToQuote = quoted }
+            if let askId {
+                replies?.jumpTo = askId
+            } else {
+                replies?.jumpToReply = ReplyTarget(text: quoted, messageId: replyId)
+            }
         } label: {
             Label("\u{201C}\(quoted.replacingOccurrences(of: "\n", with: " "))\u{201D}", systemImage: "arrowshape.turn.up.left")
                 .font(.caption)
@@ -863,6 +891,10 @@ struct Bubble: View {
     var tools: [TranscriptTurn.ToolCall] = []
     /// The long-press menu; Copy, Select text, Reply and Share by default.
     var menu: MessageMenu?
+    /// The message this one replies to (in_reply_to), for its hint row.
+    var inReplyTo: String?
+    /// This message's own id, for a reply to it to link to.
+    var messageId: String?
 
     private var mine: Bool { style == .mine }
 
@@ -872,7 +904,7 @@ struct Bubble: View {
         HStack {
             if mine { Spacer(minLength: Theme.Space.xxl) }
             VStack(alignment: mine ? .trailing : .leading, spacing: Theme.Space.xs) {
-                if let quote = reply.quote { ReplyHint(quoted: quote, mine: mine) }
+                if let quote = reply.quote { ReplyHint(quoted: quote, replyId: inReplyTo, mine: mine) }
                 if let tag {
                     Label(tag.text, systemImage: tag.symbol)
                         .font(.caption.weight(.semibold))
@@ -901,7 +933,7 @@ struct Bubble: View {
                 // Only the bubble lifts on a long press, its own shape, while
                 // the thread blurs behind it (ChatGPT, Messages).
                 .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
-                .contextMenu { menu ?? MessageMenu(text: text, date: date) }
+                .contextMenu { menu ?? MessageMenu(text: text, date: date, messageId: messageId) }
                 if mine, let caption {
                     Text(caption).font(.caption2).foregroundStyle(Theme.Palette.muted)
                 }

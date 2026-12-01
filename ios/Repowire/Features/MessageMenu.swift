@@ -1,15 +1,17 @@
 import RepowireKit
 import SwiftUI
 
-/// How a conversation answers: the open ask the composer replies to, a
-/// quoted message, and the text sheet. One model in the environment, so a
+/// How a conversation answers: the open ask the composer replies to, the
+/// message a reply sheet is open on, and the text sheet. One model in the environment, so a
 /// long-press menu can reach it without closures there (Apple's
 /// swiftui-specialist: a closure in an @Entry invalidates on every update).
 @Observable final class ThreadReplies {
     /// Select text, or a message's original, in a sheet.
     var sheetText: ReadText?
-    /// A message quoted at the top of your next one.
-    var quote: String?
+    /// The message the reply sheet is open on (Reply on its menu).
+    var replyTarget: ReplyTarget?
+    /// Bumped on every Reply, so the Inbox can hand it to the conversation.
+    var replyRequests = 0
     /// An ask chosen from its menu, over the newest open one.
     var chosenReply: String?
     /// An ask you chose not to answer from the composer.
@@ -19,9 +21,9 @@ import SwiftUI
     var sharing = false
     /// An ask to bring into view and highlight (a reply's link row).
     var jumpTo: String?
-    /// A quoted message to find by its text and bring into view, until
-    /// messages carry a real link (in_reply_to).
-    var jumpToQuote: String?
+    /// The message a reply's hint row points at: by its id when the daemon
+    /// links it (in_reply_to), else by the quote's text.
+    var jumpToReply: ReplyTarget?
     /// The agent the reply goes to, when the menu knows it (the Inbox, which
     /// opens that conversation to write it).
     var peerId: String?
@@ -34,18 +36,28 @@ import SwiftUI
         sharing = true
     }
 
-    /// An open ask becomes what the composer answers; anything else is quoted.
-    func reply(_ text: String, ask: AppModel.NeedsYou?, peerId: String? = nil) {
+    /// An open ask becomes what the composer answers; any other message
+    /// opens the reply sheet on it (ChatGPT's reply).
+    func reply(_ text: String, ask: AppModel.NeedsYou?, peerId: String? = nil, messageId: String? = nil, date: Date? = nil) {
         self.peerId = ask?.fromPeerId ?? peerId
         if let ask {
             chosenReply = ask.correlationId
             dismissedReply = nil
-            quote = nil
+            composing = true
         } else {
-            quote = text
+            replyTarget = ReplyTarget(text: text, messageId: messageId, date: date)
         }
-        composing = true
+        replyRequests += 1
     }
+}
+
+/// A message replied to: its text (quoted at the top of the reply, for agents
+/// and surfaces that read text) and its id (the daemon's in_reply_to).
+struct ReplyTarget: Identifiable, Hashable {
+    var text: String
+    var messageId: String?
+    var date: Date?
+    var id: String { messageId ?? text }
 }
 
 /// Text shown in a sheet: "Select text" in the body font, "Original" in mono.
@@ -68,6 +80,8 @@ struct MessageMenu: View {
     var ask: AppModel.NeedsYou?
     /// Whose message it is, where the thread doesn't say (the Inbox).
     var peerId: String?
+    /// Its id, for a reply to link to (a message, inbox item or turn id).
+    var messageId: String?
 
     var body: some View {
         if let ask {
@@ -83,7 +97,9 @@ struct MessageMenu: View {
             Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
             Button("Select text", systemImage: "selection.pin.in.out") { replies?.read(ReadText(title: "Select text", text: text)) }
             if ask?.isApproval != true {
-                Button("Reply", systemImage: "arrowshape.turn.up.left") { replies?.reply(text, ask: ask, peerId: peerId) }
+                Button("Reply", systemImage: "arrowshape.turn.up.left") {
+                    replies?.reply(text, ask: ask, peerId: peerId, messageId: messageId, date: date)
+                }
             }
             // Repowire's own link to the conversation, as `repowire share`
             // makes it; the text alone goes through the share sheet.
@@ -227,5 +243,63 @@ struct ShareConversationSheet: View {
                 self.link = nil
             }
         }
+    }
+}
+
+/// ChatGPT's reply: only the message you reply to and a composer, the keyboard
+/// up; after you send, your reply under it. Closing returns to the thread,
+/// where the reply carries a hint row back to the message.
+struct ReplySheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let peer: Peer
+    let target: ReplyTarget
+    @State private var focused = true
+    @State private var attachments: [PendingAttachment] = []
+    @State private var opened = Date.now
+
+    /// What you sent from this sheet.
+    private var sent: [AppModel.SentAsk] {
+        model.sent(to: peer).filter { $0.sentAt >= opened && $0.inReplyTo == target.messageId && $0.answers == nil }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.Space.m) {
+                    if let date = target.date {
+                        Text(date, format: .dateTime.weekday().day().month().hour().minute())
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(Theme.Palette.muted)
+                            .frame(maxWidth: .infinity)
+                    }
+                    Text(markdown: target.text)
+                        .font(.body)
+                        .foregroundStyle(Theme.Palette.foreground)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, Theme.Space.m)
+                        .padding(.vertical, Theme.Space.s + Theme.Space.xxs)
+                        .background(Theme.Palette.agentBubble, in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
+                        .accessibilityIdentifier("reply.original")
+                    ForEach(sent) { reply in
+                        Bubble(text: QuotedReply.split(reply.text).body, style: .mine, sender: "You", date: reply.sentAt)
+                    }
+                }
+                .padding(Theme.Space.l)
+            }
+            .defaultScrollAnchor(.bottom)
+            .safeAreaBar(edge: .bottom) {
+                Composer(
+                    peer: peer, focused: $focused, attachments: $attachments, quote: target.text, quoteId: target.messageId
+                ) {}
+            }
+            .background(Theme.Palette.page)
+            .navigationTitle("Reply")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
+            }
+        }
+        .accessibilityIdentifier("reply.sheet")
     }
 }

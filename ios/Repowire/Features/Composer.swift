@@ -76,8 +76,10 @@ struct Composer: View {
     @Binding var attachments: [PendingAttachment]
     /// The agent's newest open ask: what you type answers it, until dismissed.
     var replyTo: AppModel.NeedsYou?
-    /// A message quoted at the top of what you send (Reply on its menu).
+    /// A message quoted at the top of what you send (the reply sheet), and
+    /// its id for the daemon's in_reply_to.
     var quote: String?
+    var quoteId: String?
     var dismissReply: () -> Void = {}
     let didSend: () -> Void
     @State private var text = ""
@@ -110,7 +112,7 @@ struct Composer: View {
                         .foregroundStyle(Theme.Palette.accent)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    Button(quote == nil ? "Send a new message instead" : "Remove the quote", systemImage: "xmark", action: dismissReply)
+                    Button("Send a new message instead", systemImage: "xmark", action: dismissReply)
                         .labelStyle(.iconOnly)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Theme.Palette.muted)
@@ -222,7 +224,8 @@ struct Composer: View {
 
     /// The slim chip above the field: the ask it answers, or the quote.
     private var replyLine: String? {
-        if let quote { return "Replying to \"\(quote.replacingOccurrences(of: "\n", with: " "))\"" }
+        // The reply sheet shows the quoted message itself: no chip for it.
+        if quote != nil { return nil }
         guard let replyTo else { return nil }
         return "Replying to \(model.name(id: replyTo.fromPeerId, fallback: replyTo.from))"
     }
@@ -237,6 +240,7 @@ struct Composer: View {
     private var placeholder: String {
         if peer.status == .offline { return "\(model.name(peer)) is offline" }
         if replying { return "Reply to \(model.name(peer))" }
+        if quote != nil { return "Reply" }
         return mode == .ask ? "Message \(model.name(peer))" : "Notify \(model.name(peer)), no reply needed"
     }
 
@@ -285,7 +289,8 @@ struct Composer: View {
         if replying, let replyTo {
             Task { await model.answer(replyTo, text: message) }
         } else {
-            model.send(quote.map { Self.quoting($0, message) } ?? message, to: peer, mode: mode, attachments: attachments)
+            model.send(
+                quote.map { Self.quoting($0, message) } ?? message, to: peer, mode: mode, attachments: attachments, inReplyTo: quoteId)
         }
         text = ""
         attachments = []

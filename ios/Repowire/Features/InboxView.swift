@@ -39,7 +39,7 @@ struct InboxView: View {
                                     if !item.read {
                                         Button("Mark read", systemImage: "envelope.open") { Task { await model.markRead(item) } }
                                     }
-                                    MessageMenu(text: item.text, date: item.date, peerId: model.peer(for: item)?.peerId)
+                                    MessageMenu(text: item.text, date: item.date, peerId: model.peer(for: item)?.peerId, messageId: item.id)
                                 }
                         }
                     } header: {
@@ -68,14 +68,13 @@ struct InboxView: View {
                 if let peer = replies.peerId.flatMap(model.peer(id:)) { ShareConversationSheet(peer: peer) }
             }
             // Reply from a long press: write it in that agent's conversation.
-            .onChange(of: replies.composing) { _, composing in
-                guard composing else { return }
+            .onChange(of: replies.replyRequests) {
                 // An agent no longer on the mesh has no conversation to open.
                 guard let peerId = replies.peerId else {
                     replies = ThreadReplies()
                     return
                 }
-                model.replyHandoff = .init(peerId: peerId, quote: replies.quote, chosenReply: replies.chosenReply)
+                model.replyHandoff = .init(peerId: peerId, target: replies.replyTarget, chosenReply: replies.chosenReply)
                 replies = ThreadReplies()
                 path.append(ConversationLink(peerId: peerId))
             }

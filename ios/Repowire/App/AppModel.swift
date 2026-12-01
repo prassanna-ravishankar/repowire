@@ -68,6 +68,8 @@ final class AppModel {
         /// so the thread would not show it otherwise.
         var answers: String? = nil
         var question: String? = nil
+        /// The message this one replies to (Reply on a message's menu).
+        var inReplyTo: String? = nil
 
         var id: String { localId ?? correlationId }
         var isOpenAsk: Bool { delivery == nil && notify != true && closed != true }
@@ -91,7 +93,7 @@ final class AppModel {
     /// A reply begun in the Inbox, for that agent's conversation to take up.
     struct ReplyHandoff {
         var peerId: String
-        var quote: String?
+        var target: ReplyTarget?
         var chosenReply: String?
     }
     var replyHandoff: ReplyHandoff?
@@ -647,21 +649,21 @@ final class AppModel {
     }
 
     /// What a send needs to be tried again, kept while the app runs.
-    private var outbox: [String: (text: String, mode: SendMode, attachments: [PendingAttachment])] = [:]
+    private var outbox: [String: (text: String, mode: SendMode, attachments: [PendingAttachment], inReplyTo: String?)] = [:]
 
     /// Sends as the human. The message shows in the thread at once and is
     /// delivered in the background, riding through a relay blip; if it still
     /// cannot get through it says so, with a retry. An ask is remembered
     /// until its reply arrives.
-    func send(_ text: String, to peer: Peer, mode: SendMode, attachments: [PendingAttachment] = []) {
+    func send(_ text: String, to peer: Peer, mode: SendMode, attachments: [PendingAttachment] = [], inReplyTo: String? = nil) {
         let localId = UUID().uuidString
         let shown = ([text] + attachments.map { "[Attachment: \($0.filename)]" }).filter { !$0.isEmpty }.joined(separator: "\n")
         sentAsks.append(
             SentAsk(
                 correlationId: "local-\(localId)", peerId: peer.peerId, text: shown, sentAt: .now,
-                notify: mode == .notify ? true : nil, localId: localId, delivery: .sending))
+                notify: mode == .notify ? true : nil, localId: localId, delivery: .sending, inReplyTo: inReplyTo))
         saveSent()
-        outbox[localId] = (text, mode, attachments)
+        outbox[localId] = (text, mode, attachments, inReplyTo)
         activity[peer.peerId, default: 0] += 1
         Task { await deliver(localId, to: peer) }
     }
@@ -669,7 +671,7 @@ final class AppModel {
     /// Tries a message that did not get through again.
     func retry(_ sent: SentAsk) {
         guard let localId = sent.localId, let peer = peer(id: sent.peerId) else { return }
-        if outbox[localId] == nil { outbox[localId] = (sent.text, sent.notify == true ? .notify : .ask, []) }
+        if outbox[localId] == nil { outbox[localId] = (sent.text, sent.notify == true ? .notify : .ask, [], sent.inReplyTo) }
         update(localId) { $0.delivery = .sending }
         Task { await deliver(localId, to: peer) }
     }
@@ -689,7 +691,9 @@ final class AppModel {
                 // The daemon's convention: the agent reads the path.
                 if let path = ref.path { text = text.isEmpty ? "[Attachment: \(path)]" : "\(text)\n[Attachment: \(path)]" }
             }
-            let cid = try await Blip.ride { try await service.send(text, to: peer.peerId, mode: pending.mode, attachments: refs) }
+            let cid = try await Blip.ride {
+                try await service.send(text, to: peer.peerId, mode: pending.mode, attachments: refs, inReplyTo: pending.inReplyTo)
+            }
             outbox[localId] = nil
             update(localId) {
                 $0.delivery = nil

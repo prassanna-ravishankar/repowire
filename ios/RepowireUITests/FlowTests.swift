@@ -163,21 +163,26 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Flaky test triage"].waitToAppear().exists)
     }
 
-    func testLongPressRepliesWithAQuote() {
+    func testReplyOpensASheetOnTheMessage() {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.buttons["conversation.info"].waitToAppear()
-        // The message lifts with its menu: Copy, Select text, Reply, Share.
         // The newest of your messages, on screen at the bottom; your bubbles
         // sit on the trailing side of their row.
         app.bubble("What's left before the redesign ships").waitToAppear()
             .coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).press(forDuration: 1)
         app.buttons["Select text"].waitToAppear()
         app.buttons["Reply"].tap()
-        app.element("composer.reply").waitToAppear()
-        app.buttons["composer.reply.dismiss"].tap()
-        // Back to the orchestrator's open ask, or to no chip at all.
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Replying to \"'")).firstMatch.exists)
+        // Only that message and a composer, the keyboard up; your reply lands under it.
+        app.element("reply.original").waitToAppear()
+        let field = app.textViews["composer.text"].firstMatch
+        app.keyboards.firstMatch.waitToAppear()
+        field.typeText("Tomorrow")
+        app.buttons["composer.send"].firstMatch.tap()
+        app.bubble("Tomorrow").waitToAppear()
+        app.buttons["Close"].firstMatch.tap()
+        // Back in the thread, the reply carries a hint row to the message.
+        app.element("conversation.replyHint").waitToAppear()
     }
 
     func testALongMessageStaysAboveTheKeyboard() {
@@ -199,7 +204,7 @@ final class FlowTests: XCTestCase {
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'inbox.item.'")).firstMatch
         app.reveal(row).press(forDuration: 1)
         app.buttons["Reply"].waitToAppear().tap()
-        app.element("composer.reply").waitToAppear()
+        app.element("reply.original").waitToAppear()
     }
 
     func testAJumpButtonReturnsToTheNewestMessage() {

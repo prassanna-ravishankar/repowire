@@ -43,6 +43,10 @@ struct MessageField: UIViewRepresentable {
         view.accessibilityLabel = placeholder
         view.attach = attach
         if !focused, view.isFirstResponder { view.resignFirstResponder() }
+        // Asked to write (the reply sheet, Reply on an ask): bring the keyboard
+        // up, now or once the field is on screen.
+        view.wantsFocus = focused
+        if focused, !view.isFirstResponder, view.window != nil { DispatchQueue.main.async { view.becomeFirstResponder() } }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: PastingTextView, context: Context) -> CGSize? {
@@ -77,6 +81,12 @@ struct MessageField: UIViewRepresentable {
 final class PastingTextView: UITextView, UITextDropDelegate {
     var attach: ((Data, String, UTType) -> Void)?
     let placeholderLabel = UILabel()
+    var wantsFocus = false
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if wantsFocus, window != nil, !isFirstResponder { DispatchQueue.main.async { self.becomeFirstResponder() } }
+    }
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)

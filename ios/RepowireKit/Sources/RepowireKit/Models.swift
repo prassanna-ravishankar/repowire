@@ -171,6 +171,8 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
     /// chosen option's title (daemon schema 21; nil from older daemons).
     public var replyText: String?
     public var repliedAt: String?
+    /// The message this item replies to (daemon schema 22).
+    public var inReplyTo: String?
 
     public init(
         id: String, kind: String, from: String, text: String, createdAt: String = "", correlationId: String? = nil,
@@ -351,6 +353,8 @@ public struct PeerMessage: Decodable, Hashable, Sendable, Identifiable {
     public var preview: String?
     public var createdAt: String?
     public var body: String?
+    /// The message this one replies to: an id the daemon stores, never resolves.
+    public var inReplyTo: String?
 
     public var id: String { messageId }
     /// Sent by the human, from any surface (the app, Telegram, Slack, the dashboard).
@@ -476,6 +480,8 @@ public struct Provenance: Codable, Hashable, Sendable {
     public var messageKind: String?
     public var messageId: String?
     public var correlationId: String?
+    /// The message this turn replies to, when its sender linked one.
+    public var inReplyTo: String?
     /// `push`, or `nudge` when `body` is only the pull pointer.
     public var deliveredAs: String?
     public var body: String?
