@@ -204,19 +204,13 @@ final class FlowTests: XCTestCase {
 
     func testAJumpButtonReturnsToTheNewestMessage() {
         let app = XCUIApplication.fixtures()
-        app.launchArguments.append("-scrollProbe")
         app.launch()
         app.buttons["conversation.info"].waitToAppear()
         Thread.sleep(forTimeInterval: 2)
-        let probe = app.element("debug.scroll").label
-        print("scroll probe at rest: \(probe)")
-        XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the newest message there is nothing to jump to (\(probe))")
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the newest message there is nothing to jump to")
         app.swipeDown()
         app.swipeDown()
-        Thread.sleep(forTimeInterval: 1)
-        let up = app.element("debug.scroll").label
-        XCTAssertTrue(app.buttons["conversation.jump"].waitForExistence(timeout: 5), "Scrolled up, the chip shows (\(up))")
-        app.buttons["conversation.jump"].tap()
+        app.buttons["conversation.jump"].waitToAppear().tap()
         // The scroll animates; a slow CI simulator can take several seconds.
         app.buttons["conversation.jump"].waitToDisappear(15)
         // No dismissed state: scrolling up again brings it back.
