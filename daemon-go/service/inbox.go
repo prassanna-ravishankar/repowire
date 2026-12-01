@@ -57,7 +57,7 @@ type InboxStore interface {
 	InboxItemBySurfaceRef(ctx context.Context, surface, ref string) (*state.InboxItem, error)
 	InboxThreadRef(ctx context.Context, cid, surface string) (string, error)
 	MarkInboxRead(ctx context.Context, id, surface string) (bool, error)
-	MarkInboxReplied(ctx context.Context, id, surface string) (bool, error)
+	MarkInboxReplied(ctx context.Context, id string, reply state.InboxReply) (bool, error)
 	RecordTrace(ctx context.Context, traceID, kind, stage, status, deliveryID, peerID, fromPeerID string, detail map[string]any) error
 	UnrepliedInboxAsks(ctx context.Context, cid string) ([]state.InboxItem, error)
 	HeldInboxItems(ctx context.Context, surface string) ([]state.InboxItem, error)
@@ -466,14 +466,31 @@ func (i *Inbox) drainSettles() {
 	}
 }
 
-// MarkReplied records that the human answered the item from surface.
-func (i *Inbox) MarkReplied(ctx context.Context, item *state.InboxItem, surface string) error {
-	changed, err := i.store.MarkInboxReplied(ctx, item.ID, surface)
+// MarkReplied records that the human answered the item, and with what. The
+// reply text is stored on the item for clients to read; the event only says
+// that a reply arrived.
+func (i *Inbox) MarkReplied(ctx context.Context, item *state.InboxItem, reply state.InboxReply) error {
+	changed, err := i.store.MarkInboxReplied(ctx, item.ID, reply)
 	if err != nil || !changed {
 		return err
 	}
-	i.trace(ctx, item, "inbox_replied", "", map[string]any{"item_id": item.ID, "surface": surface})
-	i.reg.AddEvent(ctx, "inbox_updated", map[string]any{"item_id": item.ID, "read": true, "replied": true, "surface": surface})
+	i.trace(ctx, item, "inbox_replied", "", map[string]any{"item_id": item.ID, "surface": reply.Surface})
+	i.reg.AddEvent(ctx, "inbox_updated", map[string]any{"item_id": item.ID, "read": true, "replied": true, "surface": reply.Surface})
+	return nil
+}
+
+// MarkAskReplied records the human's reply on every unreplied inbox item for
+// ask cid: the human answered it, from whichever surface or API.
+func (i *Inbox) MarkAskReplied(ctx context.Context, cid string, reply state.InboxReply) error {
+	items, err := i.store.UnrepliedInboxAsks(ctx, cid)
+	if err != nil {
+		return err
+	}
+	for idx := range items {
+		if err := i.MarkReplied(ctx, &items[idx], reply); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

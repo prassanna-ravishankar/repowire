@@ -212,6 +212,7 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 		return nil, err
 	}
 	surface := surfaceOr(req.Surface)
+	ctx = withInboxSurface(ctx, surface)
 	result := map[string]any{"ok": true, "item_id": item.ID}
 
 	if item.Direction == state.InboxIn && item.Kind == "ask" && item.CorrelationID != "" {
@@ -253,7 +254,7 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 				result["action"] = "acked"
 			}
 			result["correlation_id"] = item.CorrelationID
-			h.markInboxReplied(ctx, item, surface)
+			// Closing the ask recorded the reply on this item (recordHumanReply).
 			return result, nil
 		}
 	}
@@ -283,15 +284,15 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 	}
 	result["action"] = "asked"
 	result["correlation_id"] = opened.CorrelationID
-	h.markInboxReplied(ctx, item, surface)
+	h.markInboxReplied(ctx, item, state.InboxReply{Surface: surface, Text: req.Text})
 	return result, nil
 }
 
 // markInboxReplied records replied state after the reply itself went out. The
 // reply already reached its recipient, so a failed bookkeeping write is logged
 // rather than reported as a failed reply (which would invite a resend).
-func (h *Hub) markInboxReplied(ctx context.Context, item *state.InboxItem, surface string) {
-	if err := h.inbox.MarkReplied(ctx, item, surface); err != nil {
+func (h *Hub) markInboxReplied(ctx context.Context, item *state.InboxItem, reply state.InboxReply) {
+	if err := h.inbox.MarkReplied(ctx, item, reply); err != nil {
 		log.Printf("inbox: mark %s replied: %v", item.ID, err)
 	}
 }
@@ -339,6 +340,7 @@ func inboxItemJSON(item *state.InboxItem) map[string]any {
 	optional := map[string]string{
 		"correlation_id": item.CorrelationID, "read_at": item.ReadAt, "read_surface": item.ReadSurface,
 		"replied_at": item.RepliedAt, "reply_surface": item.ReplySurface,
+		"reply_text": item.ReplyText, "reply_option_id": item.ReplyOptionID,
 	}
 	for k, v := range optional {
 		if v != "" {
