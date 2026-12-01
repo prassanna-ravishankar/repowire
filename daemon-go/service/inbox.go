@@ -440,17 +440,36 @@ func (i *Inbox) resolve(ctx context.Context, item *state.InboxItem, resolution, 
 	return true, nil
 }
 
-// closeResolution is how an ask the human held reads once it closed without
-// them, by its close reason; "" when the close is recorded elsewhere (the
-// human's own answer, or a cancel, which WithdrawAsk records with its actor).
-func closeResolution(reason string) string {
-	switch reason {
-	case "ack", "ack_with_msg", "answered", "declined", "reply_to", "cancelled":
-		return ""
-	case "evicted", "expired":
-		return ResolutionExpired
+// closeResolution is how the human's item reads once the ask behind it
+// closed without them, and why, in words; "" when the close is recorded
+// elsewhere: the human's own answer (as the reply) or a cancel (WithdrawAsk,
+// with its actor). held reports whether the human still held the ask.
+func closeResolution(ask *Ask, reason string, held bool) (resolution, why string) {
+	if !held {
+		// They handed it on and its new holder settled it.
+		if reason == "cancelled" {
+			return "", ""
+		}
+		return ResolutionClosed, "handed on, and settled by its new holder"
 	}
-	return ResolutionClosed
+	switch reason {
+	case "ack", "ack_with_msg", "declined", "cancelled":
+		return "", ""
+	case "answered":
+		// A blocking question's timer commits its default answer: the human
+		// did not answer, it timed out.
+		if ask.Answer != nil && ask.Answer.Outcome == "timed_out" {
+			return ResolutionExpired, "no answer before it timed out"
+		}
+		return "", ""
+	case "evicted", "expired":
+		return ResolutionExpired, "no answer before it expired, or its asker left the mesh"
+	case "reply_to":
+		return ResolutionClosed, "superseded by a follow-up"
+	case "send_failed", "not_delivered":
+		return ResolutionClosed, "could not be delivered"
+	}
+	return ResolutionClosed, reason
 }
 
 // SweepLost marks lost every unanswered ask item whose ask the tracker no
@@ -473,7 +492,7 @@ func (i *Inbox) SweepLost(ctx context.Context) (int, error) {
 				continue
 			}
 		}
-		changed, err := i.resolve(ctx, item, ResolutionLost, daemonResolver, "", "the ask did not survive a daemon restart", false)
+		changed, err := i.resolve(ctx, item, ResolutionLost, daemonResolver, "", "no longer open when the daemon started", false)
 		if err != nil {
 			return lost, err
 		}
@@ -572,7 +591,7 @@ func (i *Inbox) Answerable(item *state.InboxItem) bool {
 // event left, so the last update for an item tells the truth.
 func (i *Inbox) AskSettled(ev AskSettled) {
 	human, _ := i.Human()
-	if human == "" || ev.Ask == nil || (ev.Ask.ToPeerID != human && ev.MovedFrom != human) {
+	if human == "" || ev.Ask == nil || (ev.Ask.ToPeerID != human && ev.MovedFrom != human && !(ev.Ask.Closed && ev.Ask.HeldBefore(human))) {
 		return
 	}
 	i.settleMu.Lock()
@@ -640,9 +659,9 @@ func (i *Inbox) drainSettles() {
 			continue
 		}
 		answerable := !ev.Ask.Closed && ev.Ask.ToPeerID == human
-		resolution := ""
-		if ev.Ask.Closed && ev.Ask.ToPeerID == human {
-			resolution = closeResolution(ev.Reason)
+		resolution, why := "", ""
+		if ev.Ask.Closed {
+			resolution, why = closeResolution(ev.Ask, ev.Reason, ev.Ask.ToPeerID == human)
 		}
 		for idx := range items {
 			item := &items[idx]
@@ -651,7 +670,7 @@ func (i *Inbox) drainSettles() {
 			i.reg.AddEvent(ctx, "inbox_updated", detail)
 			// It closed without the human answering: say how (#733).
 			if resolution != "" {
-				if _, err := i.Resolve(ctx, item, resolution, daemonResolver, "", ev.Reason); err != nil {
+				if _, err := i.Resolve(ctx, item, resolution, daemonResolver, "", why); err != nil {
 					log.Printf("inbox: settle %s as %s: %v", item.ID, resolution, err)
 				}
 			}

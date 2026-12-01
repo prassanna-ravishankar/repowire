@@ -432,11 +432,12 @@ func (s *Store) UnrepliedInboxAsks(ctx context.Context, cid string) ([]InboxItem
 	return s.unrepliedInboxAsks(ctx, ` AND correlation_id = ?`, cid)
 }
 
-// AllUnrepliedInboxAsks returns every ask item the human has not replied to,
+// AllUnrepliedInboxAsks returns every ask item the human has neither replied
+// to nor seen resolved,
 // newest first, whatever its read state. Whether each can still be answered
 // is the tracker's call (service.Inbox.OpenAsks).
 func (s *Store) AllUnrepliedInboxAsks(ctx context.Context) ([]InboxItem, error) {
-	return s.unrepliedInboxAsks(ctx, ``)
+	return s.unrepliedInboxAsks(ctx, ` AND resolved_at IS NULL`)
 }
 
 func (s *Store) unrepliedInboxAsks(ctx context.Context, where string, args ...any) ([]InboxItem, error) {
@@ -581,9 +582,9 @@ var inboxRetention = tableRetention{
 func (s *Store) ResolveInboxItem(ctx context.Context, id, resolution, by, reason string) (changed bool, err error) {
 	now := time.Now().UTC().Format(tsLayout)
 	res, err := s.db.ExecContext(ctx, `UPDATE inbox_items SET resolved_at = ?, resolution = ?, resolved_by = ?, resolution_reason = ?,
-		read_surface = CASE WHEN read_at IS NULL THEN 'sender' ELSE read_surface END, read_at = COALESCE(read_at, ?)
+		read_surface = CASE WHEN read_at IS NULL THEN ? ELSE read_surface END, read_at = COALESCE(read_at, ?)
 		WHERE id = ? AND resolved_at IS NULL AND replied_at IS NULL`,
-		now, resolution, nullString(by), nullString(reason), now, id)
+		now, resolution, nullString(by), nullString(reason), readSurfaceFor(by), now, id)
 	if err != nil {
 		return false, fmt.Errorf("resolve inbox item %s: %w", id, err)
 	}
@@ -622,4 +623,13 @@ func (s *Store) InboxRefs(ctx context.Context, id, surface string) ([]string, er
 		out = append(out, ref)
 	}
 	return out, rows.Err()
+}
+
+// readSurfaceFor is what a resolution records as the item's read surface when
+// the human had not read it: the daemon for its own closes, else the sender.
+func readSurfaceFor(by string) string {
+	if by == "daemon" {
+		return "daemon"
+	}
+	return "sender"
 }

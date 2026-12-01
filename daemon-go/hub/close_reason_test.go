@@ -47,7 +47,7 @@ func TestAnAskClosedWithoutTheHumanSaysHow(t *testing.T) {
 
 	failed := ask()
 	s.asks.Close(ctx, failed, "send_failed")
-	if item := s.waitResolution(t, failed); item.Resolution != "closed" || item.ResolutionReason != "send_failed" {
+	if item := s.waitResolution(t, failed); item.Resolution != "closed" || item.ResolutionReason != "could not be delivered" || item.ReadSurface != "daemon" {
 		t.Fatalf("closed item = %+v", item)
 	}
 
@@ -56,7 +56,7 @@ func TestAnAskClosedWithoutTheHumanSaysHow(t *testing.T) {
 	if got := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+item.ID+"/reply", map[string]any{"surface": "telegram", "text": "yes"})); got["action"] != "acked" {
 		t.Fatalf("answer = %+v", got)
 	}
-	time.Sleep(100 * time.Millisecond) // the settle drainer runs after the close
+	s.waitStage(t, answered, "inbox_settled") // the drainer has run for this close
 	if item := s.itemFor(t, answered); item.Resolution != "" || item.ReplyText != "yes" {
 		t.Fatalf("answered item = %+v", item)
 	}

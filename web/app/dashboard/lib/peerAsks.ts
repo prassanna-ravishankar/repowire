@@ -27,7 +27,9 @@ export function isOpenAsk(item: InboxItem): boolean {
  */
 export function resolutionLabel(item: InboxItem): string | null {
   if (!item.resolution) return null;
-  const verb = item.resolution === "withdrawn" ? "Withdrawn" : "Resolved";
+  const verb = { withdrawn: "Withdrawn", resolved: "Resolved", expired: "Expired", closed: "Closed", lost: "Lost" }[item.resolution] ?? "Closed";
+  // The daemon's own closes name no one.
+  if (item.resolved_by === "daemon") return verb;
   const by =
     item.resolved_by === "operator"
       ? "the operator"
