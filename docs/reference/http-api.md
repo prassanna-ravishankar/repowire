@@ -270,6 +270,26 @@ The dashboard is a surface without a socket of its own. `GET /events/stream?surf
 
 `GET /events/stream?since=<event id>` resumes a stream. Its first batch is only the events after that one, as with `GET /events?since`. An id the daemon no longer holds returns the whole window, so nothing is skipped; drop events already seen by `id`. Through the hosted relay a stream is closed after an hour at most, and a client reopens it with `since` set to the last event it received.
 
+## Conversations
+
+The human's view of the mesh, one conversation per peer (#740, being built). An item belongs to exactly one conversation: its thread root's other party. So an answer to the human's ask stays where the ask was asked, even when a delegate answered it.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /conversation?peer=&zoom=&before=&around=&limit=` | One conversation's page. `peer` is a peer id or name, or `*` for every agent. `zoom=direct` (the default) lists the human's own messages and the asks, answers and notices addressed to them; `chatter` and `all` return 501 until they are built. `items` are oldest first within the page. `older` is the cursor for the page before (pass it as `before`). `around=<item id>` centres a page on that item, and is a 404 when the item is not in this conversation. `limit` is 1 to 200 (default 50). Every response also carries `open_asks`, every ask waiting on the human, unpaged (the set `GET /inbox?needs_reply=1` returns). |
+| `GET /conversations` | The picker. The first row is `peer: "*"` ("Every agent") with totals. Then come the peers the human has items with, newest first, and the orchestrator is always listed. Each row has `display_name`, `role`, `online`, `last_item_at`, `unread_count` and `open_asks_count`. |
+
+An item is `{id, source, kind, type, peer, peer_name, from, to, excerpt, created_at, unread}`, plus these when they apply:
+- `state`;
+- `correlation_id` and `thread_id`;
+- `in_reply_to`;
+- `question_kind`, and `options` for a choice;
+- `answer: {text, option_id, surface, at}`, the human's answer folded under an ask;
+- `resolution: {state, by, by_name, reason, at}`;
+- `surface`.
+
+`from` and `to` are `{peer_id, name, role}`, and the human is always `{name: "human", role: "human"}`. Surface names are mapped when read: `ios` reads `app`, `dashboard` reads `web`. Bodies are not included; fetch them with `GET /inbox/{id}`.
+
 ## Reply links
 
 `POST /ask` and `POST /notify` (and the MCP `ask` and `notify_peer` tools) accept an optional `in_reply_to`: the id of the message this one answers, such as a `message_id` (`msg-...`), an inbox item id (`inb-...`), an ask's `correlation_id` or a turn id. For an agent's message the daemon stores it as given and never resolves it (the human's replies are the exception below); it is at most 128 bytes with no whitespace (else **422**), and it closes nothing (`reply_to` on an ask is what closes a prior thread). It is returned as `in_reply_to` on `GET /messages` and `GET /messages/{id}`, on inbox items, and in a user turn's provenance in the transcript. A human's reply to an inbox item that opens a new ask links back to that item on its own. Cross-machine sends do not carry it. One exception (#734): when the human sends `POST /ask` with `in_reply_to` naming an open ask they hold, or a note from that ask's asker that points at it, and `to_peer` is omitted or names that asker, the message answers that ask instead of opening one. The response is then `{correlation_id: <that ask>, answered: "acked"|"answered"}`.

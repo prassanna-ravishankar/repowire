@@ -1,0 +1,341 @@
+// Package conversation projects the daemon's records into the human's
+// conversations (chat-activity-gateway, epic #740). It is a pure function from
+// records to items: the hub loads the records and supplies a Lookup for what
+// only live state knows (names, open asks); nothing here touches storage.
+//
+// A conversation is (human, peer). Every item belongs to exactly one: its
+// thread root's other party. The v1 wire shapes are section 2a of the design.
+package conversation
+
+import (
+	"strings"
+	"unicode/utf8"
+
+	"github.com/repowire/repowire/daemon-go/state"
+)
+
+// Zoom levels: the three positions of the slider, Direct | Chatter | All.
+const (
+	ZoomDirect  = "direct"
+	ZoomChatter = "chatter"
+	ZoomAll     = "all"
+)
+
+// AllPeers is the peer value for the Every agent view.
+const AllPeers = "*"
+
+// ExcerptLen bounds an item's excerpt, in runes; bodies are pulled by id.
+const ExcerptLen = 200
+
+// Party is one end of an item.
+type Party struct {
+	PeerID string `json:"peer_id,omitempty"`
+	Name   string `json:"name"`
+	Role   string `json:"role,omitempty"`
+}
+
+// Answer is the human's answer to an ask, folded under it.
+type Answer struct {
+	Text     string  `json:"text"`
+	OptionID *string `json:"option_id"`
+	Surface  string  `json:"surface,omitempty"`
+	At       string  `json:"at,omitempty"`
+}
+
+// Resolution is how an item closed without the human (#732, #733).
+type Resolution struct {
+	State  string `json:"state"`
+	By     string `json:"by,omitempty"`
+	ByName string `json:"by_name,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	At     string `json:"at,omitempty"`
+}
+
+// Option is one choice of a choice ask.
+type Option struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+// Item is one entry of a conversation (design section 2a).
+type Item struct {
+	ID            string      `json:"id"`
+	Source        string      `json:"source"`
+	Kind          string      `json:"kind"`
+	Type          string      `json:"type"`
+	Peer          string      `json:"peer"`
+	PeerName      string      `json:"peer_name"`
+	From          Party       `json:"from"`
+	To            Party       `json:"to"`
+	Excerpt       string      `json:"excerpt"`
+	CreatedAt     string      `json:"created_at"`
+	Unread        bool        `json:"unread"`
+	State         string      `json:"state,omitempty"`
+	CorrelationID string      `json:"correlation_id,omitempty"`
+	ThreadID      string      `json:"thread_id,omitempty"`
+	InReplyTo     string      `json:"in_reply_to,omitempty"`
+	QuestionKind  string      `json:"question_kind,omitempty"`
+	Options       []Option    `json:"options,omitempty"`
+	Answer        *Answer     `json:"answer,omitempty"`
+	Resolution    *Resolution `json:"resolution,omitempty"`
+	Surface       string      `json:"surface,omitempty"`
+	DirectAnchor  string      `json:"direct_anchor,omitempty"`
+}
+
+// OpenAsk is one entry of open_asks: an ask waiting on the human.
+type OpenAsk struct {
+	ID            string `json:"id"`
+	Peer          string `json:"peer"`
+	PeerName      string `json:"peer_name"`
+	CorrelationID string `json:"correlation_id"`
+	Excerpt       string `json:"excerpt"`
+	CreatedAt     string `json:"created_at"`
+	QuestionKind  string `json:"question_kind,omitempty"`
+}
+
+// Lookup is what only live state knows.
+type Lookup interface {
+	// Human is the human peer's id.
+	Human() string
+	// Peer names a peer id: its display name and role. ok is false for an
+	// id the daemon does not know (a retired peer); the record's own name
+	// is used then.
+	Peer(id string) (name, role string, ok bool)
+	// OpenAsk reports whether the human can still answer the ask item.
+	OpenAsk(item *state.InboxItem) bool
+}
+
+// surfaceNames maps stored surface names to the names clients show: the app
+// and the web, whatever a layer once called them.
+var surfaceNames = map[string]string{"ios": "app", "dashboard": "web", "api": ""}
+
+// Surface is a stored surface name as clients see it.
+func Surface(name string) string {
+	if mapped, ok := surfaceNames[name]; ok {
+		return mapped
+	}
+	return name
+}
+
+// Excerpt is text's first ExcerptLen runes on one line.
+func Excerpt(text string) string {
+	flat := strings.Join(strings.Fields(text), " ")
+	if utf8.RuneCountInString(flat) <= ExcerptLen {
+		return flat
+	}
+	runes := []rune(flat)
+	return string(runes[:ExcerptLen-1]) + "…"
+}
+
+// Direct projects the human's inbox items into Direct items, in the order
+// given. Each item's conversation is its thread root's other party: an
+// answer to the human's ask belongs where that ask was asked, even when a
+// delegate answered it; a message replying to an item belongs where that
+// item does. items must hold the records those roots are found in (the
+// human's outbound asks for the answers among them); one that cannot be
+// placed falls back to its own other party.
+func Direct(items []state.InboxItem, look Lookup) []Item {
+	byID := make(map[string]*state.InboxItem, len(items))
+	outByCID := map[string]*state.InboxItem{}
+	for i := range items {
+		it := &items[i]
+		byID[it.ID] = it
+		if it.Direction == state.InboxOut && it.CorrelationID != "" {
+			outByCID[it.CorrelationID] = it
+		}
+	}
+	out := make([]Item, 0, len(items))
+	for i := range items {
+		out = append(out, project(&items[i], rootPeer(&items[i], byID, outByCID), look))
+	}
+	return out
+}
+
+// RootPeer is the conversation an inbox item belongs to, found among items.
+func RootPeer(item *state.InboxItem, items []state.InboxItem) string {
+	byID := make(map[string]*state.InboxItem, len(items))
+	outByCID := map[string]*state.InboxItem{}
+	for i := range items {
+		byID[items[i].ID] = &items[i]
+		if items[i].Direction == state.InboxOut && items[i].CorrelationID != "" {
+			outByCID[items[i].CorrelationID] = &items[i]
+		}
+	}
+	return rootPeer(item, byID, outByCID)
+}
+
+// rootPeer follows an item up its thread, at most three hops: an answer to
+// the human's ask goes to that ask, a reply to an item goes to that item.
+func rootPeer(item *state.InboxItem, byID, outByCID map[string]*state.InboxItem) string {
+	cur := item
+	for hop := 0; hop < 3; hop++ {
+		if cur.Direction == state.InboxIn && cur.Kind == "answer" && cur.CorrelationID != "" {
+			if ask, ok := outByCID[cur.CorrelationID]; ok && ask != cur {
+				cur = ask
+				continue
+			}
+		}
+		if parent, ok := byID[cur.InReplyTo]; ok && parent != cur {
+			cur = parent
+			continue
+		}
+		break
+	}
+	return otherParty(cur)
+}
+
+func otherParty(item *state.InboxItem) string {
+	if item.Direction == state.InboxOut {
+		return item.ToPeerID
+	}
+	return item.FromPeerID
+}
+
+func project(item *state.InboxItem, peer string, look Lookup) Item {
+	human := Party{PeerID: look.Human(), Name: "human", Role: "human"}
+	out := Item{
+		ID: item.ID, Source: "inbox", Type: "message",
+		Peer: peer, PeerName: peerName(peer, item, look),
+		Excerpt: Excerpt(item.Text), CreatedAt: item.CreatedAt,
+		CorrelationID: item.CorrelationID, InReplyTo: item.InReplyTo,
+	}
+	if item.Direction == state.InboxOut {
+		out.Kind = "message"
+		out.From = human
+		out.To = party(item.ToPeerID, item.ToName, look)
+		for _, push := range item.Pushes {
+			if push.Surface != "" {
+				out.Surface = Surface(push.Surface)
+				break
+			}
+		}
+		out.ThreadID = item.CorrelationID
+		return out
+	}
+	out.From = party(item.FromPeerID, item.FromName, look)
+	out.To = human
+	out.Unread = item.ReadAt == ""
+	switch item.Kind {
+	case "ask":
+		out.Kind = "ask"
+		out.ThreadID = item.CorrelationID
+		out.State = askState(item, look)
+		if item.RepliedAt != "" {
+			var option *string
+			if item.ReplyOptionID != "" {
+				o := item.ReplyOptionID
+				option = &o
+			}
+			out.Answer = &Answer{Text: item.ReplyText, OptionID: option, Surface: Surface(item.ReplySurface), At: item.RepliedAt}
+		}
+		out.QuestionKind, out.Options = question(item.Question)
+	case "broadcast":
+		out.Kind = "notice"
+	default: // notify, and an agent's answer to the human's ask
+		out.Kind = "message"
+		if item.CorrelationID != "" {
+			out.ThreadID = item.CorrelationID
+		}
+		if item.Resolution == "resolved" {
+			out.State = "resolved"
+		}
+	}
+	if item.Resolution != "" {
+		out.Resolution = &Resolution{
+			State: item.Resolution, By: item.ResolvedBy, ByName: resolverName(item, look),
+			Reason: item.ResolutionReason, At: item.ResolvedAt,
+		}
+	}
+	return out
+}
+
+// askState is an ask's state: open while the human can answer it, answered
+// once they did, else how it closed without them.
+func askState(item *state.InboxItem, look Lookup) string {
+	switch {
+	case item.RepliedAt != "":
+		return "answered"
+	case item.Resolution != "":
+		return item.Resolution
+	case look.OpenAsk(item):
+		return "open"
+	}
+	return "closed"
+}
+
+func question(q map[string]any) (string, []Option) {
+	if q == nil {
+		return "text", nil
+	}
+	kind, _ := q["kind"].(string)
+	if kind == "" {
+		kind = "text"
+	}
+	var options []Option
+	raw, _ := q["options"].([]any)
+	for _, r := range raw {
+		o, _ := r.(map[string]any)
+		id, _ := o["id"].(string)
+		if id == "" {
+			continue
+		}
+		title, _ := o["title"].(string)
+		if title == "" {
+			title = id
+		}
+		options = append(options, Option{ID: id, Title: title})
+	}
+	return kind, options
+}
+
+func party(id, recorded string, look Lookup) Party {
+	if name, role, ok := look.Peer(id); ok {
+		return Party{PeerID: id, Name: name, Role: role}
+	}
+	return Party{PeerID: id, Name: recorded}
+}
+
+func peerName(peer string, item *state.InboxItem, look Lookup) string {
+	if name, _, ok := look.Peer(peer); ok {
+		return name
+	}
+	switch peer {
+	case item.FromPeerID:
+		return item.FromName
+	case item.ToPeerID:
+		return item.ToName
+	}
+	return peer
+}
+
+func resolverName(item *state.InboxItem, look Lookup) string {
+	switch item.ResolvedBy {
+	case "", "daemon":
+		return ""
+	case "operator":
+		return "operator"
+	case item.FromPeerID:
+		if name, _, ok := look.Peer(item.FromPeerID); ok {
+			return name
+		}
+		return item.FromName
+	}
+	if name, _, ok := look.Peer(item.ResolvedBy); ok {
+		return name
+	}
+	return ""
+}
+
+// OpenAsks projects the human's open asks (Inbox.OpenAsks) for open_asks.
+func OpenAsks(items []state.InboxItem, look Lookup) []OpenAsk {
+	out := make([]OpenAsk, 0, len(items))
+	for i := range items {
+		it := &items[i]
+		kind, _ := question(it.Question)
+		out = append(out, OpenAsk{
+			ID: it.ID, Peer: it.FromPeerID, PeerName: peerName(it.FromPeerID, it, look),
+			CorrelationID: it.CorrelationID, Excerpt: Excerpt(it.Text), CreatedAt: it.CreatedAt, QuestionKind: kind,
+		})
+	}
+	return out
+}
