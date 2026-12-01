@@ -278,7 +278,7 @@ runtime answers on the daemon's side (a runtime failure closes the ask as
 `send_failed` with the error as its reply). Callers without a registered peer may list
 their outstanding asks with `GET /asks/pending?peer_id=<sender>&direction=outbound`.
 The wait endpoint still requires the original sender identity.
-The reply is also recorded as a `reply` message to the asker, unread and never pushed, so an asker that stopped waiting reads it in full with `GET /messages/{id}` (or `read_message`); it carries the ask's `correlation_id`.
+The reply is also recorded as a `reply` message to the asker, unread and never pushed, so an asker that stopped waiting reads it in full with `GET /messages/{id}` (or `read_message`); it carries the ask's `correlation_id`. For a cross-machine ask it is recorded on the asker's machine when the result settles there.
 `GET /health` advertises `capabilities.ask_pull_delivery` when ask handling is wired.
 
 ## Targetless asks and routing

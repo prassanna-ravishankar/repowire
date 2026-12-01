@@ -232,13 +232,6 @@ func (h *Hub) settleOutboundPush(ctx context.Context, row state.RemoteOutbound, 
 // them repeats the reply (at least once, keyed by correlation id).
 func (h *Hub) deliverOutbound(ctx context.Context, row state.RemoteOutbound) {
 	reason := row.CloseReason
-	// Nothing to push: a bare ack, or a pull asker that reads the reply
-	// itself (wait_on_ack answers from the row until retention).
-	if row.ReplyDelivery == "pull" || (reason == "ack" && row.Reply == nil) {
-		_, _ = h.ask.asks.Resolve(ctx, row.ID, reason, row.Reply, nil)
-		_ = h.store.MarkOutboundDelivered(ctx, row.ID)
-		return
-	}
 	body := derefOr(row.Reply, "")
 	var framed string
 	switch reason {
@@ -248,6 +241,22 @@ func (h *Hub) deliverOutbound(ctx context.Context, row state.RemoteOutbound) {
 		framed = fmt.Sprintf("[declined #%s from @%s] %s", row.ID, row.ToName, body)
 	default:
 		framed = fmt.Sprintf("[closed #%s @%s: %s] %s", row.ID, row.ToName, reason, body)
+	}
+	// Nothing to push: a bare ack, or a pull asker that reads the reply
+	// itself (wait_on_ack answers from the row until retention). A pull
+	// reply is also recorded for the asker on this, its own, machine (#690),
+	// so an asker that stopped waiting reads it with read_message.
+	if row.ReplyDelivery == "pull" || (reason == "ack" && row.Reply == nil) {
+		if row.ReplyDelivery == "pull" && row.Reply != nil && h.messages != nil {
+			h.messages.Record(ctx, state.PeerMessage{
+				Kind: state.MessageReply, PeerID: row.From.PeerID, PeerName: row.From.DisplayName,
+				FromPeerID: row.ToPeerID, FromName: row.ToName, CorrelationID: row.ID,
+				TraceID: row.ID, Text: framed,
+			})
+		}
+		_, _ = h.ask.asks.Resolve(ctx, row.ID, reason, row.Reply, nil)
+		_ = h.store.MarkOutboundDelivered(ctx, row.ID)
+		return
 	}
 	res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{
 		FromPeer: row.ToName, ToPeer: row.From.PeerID, Text: framed, BypassCircle: true,

@@ -152,6 +152,13 @@ func (h *Hub) recordHumanReply(ctx context.Context, ask *service.Ask, reason, re
 		return
 	}
 	r := state.InboxReply{Surface: inboxSurfaceFrom(ctx), Text: reply}
+	if reason == "declined" {
+		// Said as the thread says it, so a decline never reads as an answer.
+		r.Text = "Declined"
+		if reply != "" {
+			r.Text += ": " + reply
+		}
+	}
 	if reason == "answered" && ask.Answer != nil && ask.Answer.OptionID != nil {
 		r.OptionID = *ask.Answer.OptionID
 	}
@@ -1054,7 +1061,9 @@ func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, f
 // the waiter returns the reply, and an asker that stopped waiting reads it in
 // full with read_message or list_messages, where it stays unread until then.
 func (h *Hub) recordPulledReply(ctx context.Context, ask *service.Ask, sender, framed string, attachments []map[string]any) {
-	if h.messages == nil || ask == nil || ask.FromPeerID == "" {
+	// A remote asker's reply is recorded by its own machine, when the
+	// result settles there (deliverOutbound): no local peer reads it here.
+	if h.messages == nil || ask == nil || ask.FromPeerID == "" || proto.IsRemotePeerID(ask.FromPeerID) {
 		return
 	}
 	// A sender that is not a peer (the operator) is named, with no id, as
