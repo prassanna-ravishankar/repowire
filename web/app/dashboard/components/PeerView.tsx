@@ -225,6 +225,9 @@ export function PeerView({
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineError, setTimelineError] = useState<string | null>(null);
   const [timelineInitialized, setTimelineInitialized] = useState(false);
+  // The session whose first page has landed (or failed): a jump waits for it,
+  // so turns arriving above its target don't push the target out of view.
+  const [timelineLoadedFor, setTimelineLoadedFor] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<TimelineSearchResult[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -394,6 +397,7 @@ export function PeerView({
       } finally {
         setTimelineLoading(false);
         setTimelineInitialized(true);
+        if (sessionId) setTimelineLoadedFor(sessionId);
       }
     },
     [apiBase, peer.name, peer.peer_id],
@@ -522,8 +526,9 @@ export function PeerView({
     setJumpNonce((n) => n + 1);
   }, [focusAsk]);
 
+  const threadSettled = activeSessionId ? timelineLoadedFor === activeSessionId : !timelineLoading;
   useEffect(() => {
-    if (!highlightTarget || scrolledJumpRef.current === jumpNonce) return;
+    if (!highlightTarget || scrolledJumpRef.current === jumpNonce || !threadSettled) return;
     const timeout = window.setTimeout(() => {
       const el = timelineItemRefs.current.get(highlightTarget);
       if (!el) return;
@@ -533,7 +538,7 @@ export function PeerView({
       bottomSeenRef.current = null; // only a scroll after the jump can release it
     }, 0);
     return () => window.clearTimeout(timeout);
-  }, [highlightTarget, jumpNonce, thread]);
+  }, [highlightTarget, jumpNonce, thread, threadSettled]);
 
   // Reset to chat when switching peers so the tab choice doesn't leak across selections.
   useEffect(() => {
