@@ -43,6 +43,9 @@ struct ConversationView<Top: View>: View {
     @State private var dismissedReply: String?
 
     private var peer: Peer? { model.peer(id: peerId) }
+    /// Purely where you are: shown whenever you are up from the newest
+    /// message, hidden there, every time (Prass, build 16).
+    private var showJump: Bool { !atBottom && !loading }
 
     var body: some View {
         Group {
@@ -71,7 +74,7 @@ struct ConversationView<Top: View>: View {
                 // the thread sat under the bar, and one hung off the composer
                 // landed on the send button on a phone (build 15 screenshot).
                 VStack(spacing: 0) {
-                    if reading && !atBottom { jumpButton }
+                    if showJump { jumpButton }
                     Composer(
                         peer: peer, focused: $composing, attachments: $attachments, replyTo: replyTarget(peer),
                         dismissReply: { dismissedReply = replyTarget(peer)?.correlationId }
@@ -79,7 +82,7 @@ struct ConversationView<Top: View>: View {
                         withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
                     }
                 }
-                .animation(Theme.Motion.quick, value: reading && !atBottom)
+                .animation(Theme.Motion.quick, value: showJump)
                 .animation(Theme.Motion.quick, value: unseen > 0)
             }
             .navigationTitle(model.name(peer))
@@ -182,12 +185,15 @@ struct ConversationView<Top: View>: View {
         // Hard at the bottom too: with the soft edge, text read through the
         // composer pill and around the minimized tab bar (build 15 screenshot).
         .scrollEdgeEffectStyle(.hard, for: [.top, .bottom])
-        // At the newest message when the scroll offset reaches the end of the
-        // content less the composer's inset (a marker's visibility proved
-        // unreliable on a phone under the glass).
+        // At the newest message when the scroll offset is within reach of the
+        // end of the content less the bottom bar's inset (a marker's
+        // visibility proved unreliable on a phone under the glass). The reach
+        // is two tap targets: the jump chip sits in that bar, so showing it
+        // grows the inset by one, and with a single target's reach that alone
+        // kept the chip up at the bottom (build 16).
         .onScrollGeometryChange(for: Bool.self) { geometry in
             let visibleBottom = geometry.contentOffset.y + geometry.containerSize.height - geometry.contentInsets.bottom
-            return visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget
+            return visibleBottom >= geometry.contentSize.height - 2 * Theme.Size.tapTarget
         } action: { _, isAtBottom in
             atBottom = isAtBottom
             if isAtBottom {
@@ -195,9 +201,17 @@ struct ConversationView<Top: View>: View {
                 reading = false
             }
         }
-        // Only your own scroll stops the follow; content settling after load does not.
+        // Only your own scroll stops the follow; content settling after load
+        // does not. A touch that ends at the bottom follows again: before,
+        // the flag stayed set, a streaming reply grew past the edge and the
+        // chip came up while you sat at the bottom.
         .onScrollPhaseChange { _, phase in
-            if phase == .interacting { reading = true }
+            if phase == .interacting {
+                reading = true
+            } else if phase == .idle, atBottom {
+                reading = false
+                unseen = 0
+            }
         }
         .onChange(of: rows.count) { old, new in
             if reading && !atBottom && new > old { unseen += new - old }
@@ -342,10 +356,11 @@ struct ConversationView<Top: View>: View {
     private var jumpButton: some View {
         Button {
             // The scroll view's edge, which respects the composer's inset.
-            withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
-            atBottom = true
+            // Only scrolls: arriving at the bottom hides the chip, and scrolling
+            // up again brings it back.
             reading = false
             unseen = 0
+            withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
         } label: {
             Image(systemName: "arrow.down")
                 .font(.subheadline.weight(.semibold))
