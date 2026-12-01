@@ -384,7 +384,7 @@ struct ConversationView<Top: View>: View {
     }
 
     /// Back to the newest message, as ChatGPT and Messages do it: a small
-    /// round glass chip with a down arrow, centred above the composer (Oura, Otter, ChatGPT). A dot
+    /// round glass chip with a chevron, centred above the composer (Oura, Otter, ChatGPT). A dot
     /// marks messages that arrived while you read; VoiceOver hears the count.
     private var jumpButton: some View {
         Button {
@@ -395,7 +395,7 @@ struct ConversationView<Top: View>: View {
             unseen = 0
             withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
         } label: {
-            Image(systemName: "arrow.down")
+            Image(systemName: "chevron.down")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.primary)
                 .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
@@ -602,13 +602,16 @@ private struct AgentRun: View {
                     .transition(.opacity)
                 }
             }
-            // The agent's words as plain text across the thread, no bubble,
-            // beside your blue ones (ChatGPT, Gemini: Prass's references).
+            // The agent's words in a grey bubble beside your blue ones, as in
+            // Prass's reference (ChatGPT's agent chat, true black behind).
             if let last, !last.text.isEmpty {
                 Text(markdown: last.text)
                     .font(.body)
                     .foregroundStyle(Theme.Palette.foreground)
-                    .padding(.vertical, Theme.Space.xs)
+                    .padding(.horizontal, Theme.Space.m)
+                    .padding(.vertical, Theme.Space.s + Theme.Space.xxs)
+                    .background(Theme.Palette.agentBubble, in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
+                    .padding(.trailing, Theme.Space.xxl)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
                     .contextMenu { MessageMenu(text: last.text, date: last.date) }
@@ -794,9 +797,9 @@ struct Bubble: View {
                     }
                     if !tools.isEmpty { FlowTools(tools: tools) }
                 }
-                .padding(.horizontal, mine ? Theme.Space.m : 0)
-                .padding(.vertical, mine ? Theme.Space.s + Theme.Space.xxs : Theme.Space.xs)
-                .background(mine ? Theme.Palette.bubble : .clear, in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
+                .padding(.horizontal, Theme.Space.m)
+                .padding(.vertical, Theme.Space.s + Theme.Space.xxs)
+                .background(fill, in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
                 // Only the bubble lifts on a long press, its own shape, while
                 // the thread blurs behind it (ChatGPT, Messages).
                 .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
@@ -805,13 +808,19 @@ struct Bubble: View {
                     Text(caption).font(.caption2).foregroundStyle(Theme.Palette.muted)
                 }
             }
-            // The agent's words run the full width as plain text (ChatGPT,
-            // Gemini); only yours sit in a bubble.
-            if !mine { Spacer(minLength: 0) }
+            if !mine { Spacer(minLength: Theme.Space.xxl) }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\((tag?.text ?? caption).map { "\(sender), \($0)" } ?? sender): \(text)")
         .accessibilityValue(date.map { $0.formatted(.relative(presentation: .named)) } ?? "")
+    }
+
+    private var fill: Color {
+        switch style {
+        case .mine: Theme.Palette.bubble
+        case .agent: Theme.Palette.agentBubble
+        case .toYou: Theme.Palette.accentSoft
+        }
     }
 }
 
