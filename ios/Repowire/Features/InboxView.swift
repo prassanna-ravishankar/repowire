@@ -5,15 +5,19 @@ import SwiftUI
 struct InboxView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var path = NavigationPath()
+    /// The long-press menu's sheet and replies; a reply opens the conversation.
+    @State private var replies = ThreadReplies()
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if !model.needsYou.isEmpty {
                     Section {
                         ForEach(model.needsYou) { item in
                             QuestionCard(item: item)
                                 .listRowBackground(Theme.Palette.surface)
+                                .contextMenu { MessageMenu(text: item.text, date: item.askedAt, ask: item) }
                                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .trailing)))
                         }
                     } header: {
@@ -35,7 +39,7 @@ struct InboxView: View {
                                     if !item.read {
                                         Button("Mark read", systemImage: "envelope.open") { Task { await model.markRead(item) } }
                                     }
-                                    Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = item.text }
+                                    MessageMenu(text: item.text, date: item.date, peerId: model.peer(for: item)?.peerId)
                                 }
                         }
                     } header: {
@@ -58,6 +62,20 @@ struct InboxView: View {
             // Links in messages keep the accent; only the chrome is monochrome.
             .tint(Theme.Palette.accent)
             .navigationTitle("Inbox")
+            .environment(replies)
+            .sheet(item: $replies.sheetText) { ReadTextSheet(item: $0) }
+            // Reply from a long press: write it in that agent's conversation.
+            .onChange(of: replies.composing) { _, composing in
+                guard composing else { return }
+                // An agent no longer on the mesh has no conversation to open.
+                guard let peerId = replies.peerId else {
+                    replies = ThreadReplies()
+                    return
+                }
+                model.replyHandoff = .init(peerId: peerId, quote: replies.quote, chosenReply: replies.chosenReply)
+                replies = ThreadReplies()
+                path.append(ConversationLink(peerId: peerId))
+            }
             .navigationDestination(for: ConversationLink.self) { ConversationView(peerId: $0.peerId) }
         }
     }

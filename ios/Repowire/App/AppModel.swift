@@ -82,6 +82,13 @@ final class AppModel {
     private var jobsGeneration = 0
     private(set) var inboxItems: [InboxItem] = []
     private(set) var answering: Set<String> = []
+    /// A reply begun in the Inbox, for that agent's conversation to take up.
+    struct ReplyHandoff {
+        var peerId: String
+        var quote: String?
+        var chosenReply: String?
+    }
+    var replyHandoff: ReplyHandoff?
     private(set) var sentAsks: [SentAsk] = []
     /// The human's messages each peer received, from the daemon's record: what
     /// Prass sent from any surface, including messages that reached the agent

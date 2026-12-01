@@ -168,6 +168,17 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Replying to \"'")).firstMatch.exists)
     }
 
+    func testReplyFromTheInboxOpensTheConversation() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Inbox")
+        // An agent's message in the Inbox: Reply opens its thread, quoting it.
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'inbox.item.'")).firstMatch
+        app.reveal(row).press(forDuration: 1)
+        app.buttons["Reply"].waitToAppear().tap()
+        app.element("composer.reply").waitToAppear()
+    }
+
     func testAJumpButtonReturnsToTheNewestMessage() {
         let app = XCUIApplication.fixtures()
         app.launchArguments.append("-scrollProbe")

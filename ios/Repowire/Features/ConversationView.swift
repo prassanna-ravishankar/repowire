@@ -125,6 +125,15 @@ struct ConversationView<Top: View>: View {
             // load, not older pages above. None under Reduce Motion.
             .animation(reduceMotion || loading ? nil : Theme.Motion.standard, value: rows.last?.id)
             .sensoryFeedback(.success, trigger: model.needsYou.filter { $0.fromPeerId == peer.peerId }.count) { old, new in new < old }
+            // A reply begun from the Inbox's long-press menu continues here.
+            .task {
+                guard let handoff = model.replyHandoff, handoff.peerId == peerId else { return }
+                model.replyHandoff = nil
+                replies.quote = handoff.quote
+                replies.chosenReply = handoff.chosenReply
+                replies.dismissedReply = nil
+                replies.composing = true
+            }
             .task(id: model.activity[peer.peerId]) {
                 await load(peer)
                 await model.markRead(from: peer)

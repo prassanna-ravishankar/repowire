@@ -15,11 +15,15 @@ import SwiftUI
     /// An ask you chose not to answer from the composer.
     var dismissedReply: String?
     var composing = false
+    /// The agent the reply goes to, when the menu knows it (the Inbox, which
+    /// opens that conversation to write it).
+    var peerId: String?
 
     func read(_ text: ReadText) { sheetText = text }
 
     /// An open ask becomes what the composer answers; anything else is quoted.
-    func reply(_ text: String, ask: AppModel.NeedsYou?) {
+    func reply(_ text: String, ask: AppModel.NeedsYou?, peerId: String? = nil) {
+        self.peerId = ask?.fromPeerId ?? peerId
         if let ask {
             chosenReply = ask.correlationId
             dismissedReply = nil
@@ -49,6 +53,8 @@ struct MessageMenu: View {
     let date: Date?
     var original: String?
     var ask: AppModel.NeedsYou?
+    /// Whose message it is, where the thread doesn't say (the Inbox).
+    var peerId: String?
 
     var body: some View {
         if let ask {
@@ -64,7 +70,7 @@ struct MessageMenu: View {
             Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
             Button("Select text", systemImage: "selection.pin.in.out") { replies?.read(ReadText(title: "Select text", text: text)) }
             if ask?.isApproval != true {
-                Button("Reply", systemImage: "arrowshape.turn.up.left") { replies?.reply(text, ask: ask) }
+                Button("Reply", systemImage: "arrowshape.turn.up.left") { replies?.reply(text, ask: ask, peerId: peerId) }
             }
             ShareLink(item: text) { Label("Share", systemImage: "square.and.arrow.up") }
             if let original {
