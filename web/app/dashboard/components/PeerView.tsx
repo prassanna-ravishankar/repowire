@@ -13,7 +13,7 @@ import {
   saveTemplate,
 } from "../lib/templates";
 import { askTargetKey, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
-import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReplyRef, timelineKey, type ReplyLink, type ReplyTarget } from "../lib/replyLinks";
+import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReplyRef, timelineKey, type ReplyableTurn, type ReplyLink, type ReplyTarget } from "../lib/replyLinks";
 import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
 import { peerLabel } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
@@ -350,19 +350,23 @@ export function PeerView({
   // is sent or dismissed.
   const [replyPicks, setReplyPicks] = useState<Record<string, ReplyTarget>>({});
   const pickReply = useCallback((target: ReplyTarget) => setReplyPicks((picks) => ({ ...picks, [peer.peer_id]: target })), [peer.peer_id]);
-  const clearReplyPick = useCallback((peerId: string) => {
+  // A send clears the pick it answered; a newer pick made meanwhile stays.
+  const clearReplyPick = useCallback((peerId: string, id?: string) => {
     setReplyPicks((picks) => {
-      if (!(peerId in picks)) return picks;
+      if (!(peerId in picks) || (id !== undefined && picks[peerId].id !== id)) return picks;
       const next = { ...picks };
       delete next[peerId];
       return next;
     });
   }, []);
-  // A message's hint row: what its in_reply_to names, when the thread shows it.
-  const replyLink = useCallback(
-    (ref?: string) => resolveReplyRef(ref, inboxItems, pinnedSearchTurn ? [...timelineTurns, pinnedSearchTurn] : timelineTurns),
-    [inboxItems, pinnedSearchTurn, timelineTurns],
-  );
+  // The pick as the inbox stands now: an ask answered elsewhere no longer
+  // closes, and an item that is gone drops the pick.
+  const replyPick = useMemo(() => {
+    const pick = replyPicks[peer.peer_id];
+    if (!pick || pick.via !== "inbox") return pick ?? null;
+    const item = inboxItems.find((it) => it.id === pick.id);
+    return item ? replyTargetFromInbox(item) : null;
+  }, [inboxItems, peer.peer_id, replyPicks]);
 
   const jumpToSearchResult = useCallback((result: TimelineSearchResult) => {
     const targetKey = timelineKey(result.item.session_id, result.item.turn_id);
@@ -531,6 +535,20 @@ export function PeerView({
     return registerSnapshotProvider<ThreadItemEntry>(peer.peer_id, () => liveThreadRef.current);
   }, [peer.peer_id]);
   const thread = protectedNow && frozenFromStore ? frozenFromStore : liveThread;
+  // A message's hint row: what its in_reply_to names, only when this thread
+  // shows it (a jump needs something to land on).
+  const replyLink = useCallback(
+    (ref?: string) => {
+      const items: InboxItem[] = [];
+      const turns: ReplyableTurn[] = [];
+      for (const entry of thread) {
+        if (entry.type === "inbox_entry") items.push(entry.item);
+        else if (entry.type === "history_turn" || entry.type === "chat_turn") turns.push(entry as ReplyableTurn);
+      }
+      return resolveReplyRef(ref, items, turns);
+    },
+    [thread],
+  );
 
   // New messages pull the view down to the bottom, except after a jump (inbox
   // banner or search): that parks the view on its target and holds it there
@@ -761,7 +779,7 @@ export function PeerView({
             onSent={onSent}
             replyAsks={replyAsks}
             onInboxReply={onInboxReply}
-            replyPick={replyPicks[peer.peer_id] ?? null}
+            replyPick={replyPick}
             onClearReplyPick={clearReplyPick}
           />
         </>
@@ -875,7 +893,7 @@ function ReplyButton({ label, onClick }: { label: string; onClick: () => void })
       onClick={onClick}
       aria-label={`Reply to ${label}`}
       title="Reply to this message"
-      className="flex items-center gap-1 rounded px-1 normal-case tracking-normal text-outline hover:bg-surface-container-high hover:text-on-surface focus:opacity-100 md:opacity-0 md:group-hover:opacity-100"
+      className="flex items-center gap-1 rounded px-1 normal-case tracking-normal text-outline hover:bg-surface-container-high hover:text-on-surface focus-visible:opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100"
     >
       <Reply className="h-3 w-3" aria-hidden="true" />
       <span>Reply</span>
@@ -1663,7 +1681,7 @@ function ComposeBar({
   onInboxReply?: InboxReplyFn;
   /** A message picked with Reply: it wins over the newest open ask. */
   replyPick?: ReplyTarget | null;
-  onClearReplyPick?: (peerId: string) => void;
+  onClearReplyPick?: (peerId: string, id?: string) => void;
 }) {
   // Draft text / file live in a per-peer external store, not local state, so
   // they survive peer switches without leaking across peers via shared
@@ -1743,6 +1761,9 @@ function ComposeBar({
   // mode on a peer switch, for the same reason: a sticky "later" would
   // silently schedule what the user meant to send now.
   const [schedule, setSchedule] = useState<ScheduleChoice>({ when: "now", at: "", cron: CRON_PRESETS[0].cron });
+  // Replying hides the schedule controls and a reply goes now, so a "later"
+  // chosen before cannot linger out of sight.
+  if (replying && schedule.when !== "now") setSchedule({ ...schedule, when: "now" });
   const [scheduleRefresh, setScheduleRefresh] = useState(0);
   const composerPeer = useRef(peer.peer_id); // the peer this composer shows now
   useEffect(() => {
@@ -1838,6 +1859,7 @@ function ComposeBar({
     if ((!text.trim() && !file) || isPending) return;
     setError(null);
     setIsPending(true);
+    const sentPick = replyPick?.id;
 
     try {
       if (replying?.via === "inbox" && onInboxReply) {
@@ -1854,7 +1876,7 @@ function ComposeBar({
         }
         pushHistory(sentTo, text);
         clearDraft(sentTo);
-        onClearReplyPick?.(sentTo);
+        onClearReplyPick?.(sentTo, sentPick);
         if (composerPeer.current === sentTo) {
           setNotifyStatus({ ok: true, text: result.action === "asked" ? "replied" : "replied, ask closed" });
           historyIdx.current = null;
@@ -1949,7 +1971,7 @@ function ComposeBar({
           historyIdx.current = null;
           setHistoryTick((t) => t + 1);
           clearDraft(peer.peer_id);
-          onClearReplyPick?.(peer.peer_id);
+          onClearReplyPick?.(peer.peer_id, sentPick);
           onSent?.();
         }
         return;
@@ -1987,7 +2009,7 @@ function ComposeBar({
         historyIdx.current = null;
         setHistoryTick((t) => t + 1);
         clearDraft(peer.peer_id);
-        onClearReplyPick?.(peer.peer_id);
+        onClearReplyPick?.(peer.peer_id, sentPick);
         onSent?.();
       }
     } catch (e) {
@@ -2152,8 +2174,8 @@ function ComposeBar({
               const through = replyAsks[0]?.created_at ?? replying.created_at;
               setDismissedThrough((d) => ({ ...d, [peer.peer_id]: through }));
             }}
-            aria-label="Stop replying; send a new message instead"
-            title="Send a new message instead"
+            aria-label={replyPick ? "Drop this reply target" : "Stop replying; send a new message instead"}
+            title={replyPick ? "Drop this reply target" : "Send a new message instead"}
             className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-outline hover:bg-surface-container-high hover:text-on-surface"
           >
             <X className="h-3.5 w-3.5" />

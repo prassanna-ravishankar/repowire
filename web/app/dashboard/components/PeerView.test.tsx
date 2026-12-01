@@ -2111,8 +2111,27 @@ describe("PeerView Reply on a message and reply hints (#717)", () => {
     expect(screen.getByTestId("replying-to")).toHaveTextContent("Ship it?");
     fireEvent.click(screen.getByRole("button", { name: /Reply to alice: Build is green/ }));
     expect(screen.getByTestId("replying-to")).toHaveTextContent("Build is green on main");
-    fireEvent.click(screen.getByRole("button", { name: /Stop replying/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Drop this reply target" }));
     expect(screen.getByTestId("replying-to")).toHaveTextContent("Ship it?");
+  });
+
+  it("a pick follows the inbox: an ask answered elsewhere no longer closes, and a vanished item drops it", () => {
+    const props = { ...base, peer: PEER, events: [] as Event[], onInboxReply: vi.fn() };
+    const { rerender } = render(<PeerView {...props} inboxItems={[openAsk]} />);
+    fireEvent.click(screen.getByRole("button", { name: /Reply to alice: Ship it/ }));
+    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "reply to alice; this closes their ask");
+    rerender(<PeerView {...props} inboxItems={[{ ...openAsk, replied: true, answerable: false }]} />);
+    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "reply to alice");
+    rerender(<PeerView {...props} inboxItems={[]} />);
+    expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
+  });
+
+  it("a later send time is dropped when a reply takes the composer", () => {
+    render(<PeerView {...base} peer={PEER} events={[]} inboxItems={[note]} onInboxReply={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /later/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Reply to alice: Build is green/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Drop this reply target" }));
+    expect(screen.getByRole("button", { name: /^now$/i })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("Reply on an agent's turn sends an ask naming the turn", async () => {
@@ -2154,10 +2173,16 @@ describe("PeerView Reply on a message and reply hints (#717)", () => {
         role: "user", text: "and this", timestamp: "2025-01-01T00:00:06Z", session_id: "s1", turn_id: "u2", tool_calls: [],
         provenance: { sender: { kind: "human", name: "prass" }, verified: true, body: "and this", in_reply_to: "msg-elsewhere" },
       },
+      {
+        // A broadcast is not in this thread: its hint names nothing to jump to.
+        role: "user", text: "ok", timestamp: "2025-01-01T00:00:07Z", session_id: "s1", turn_id: "u3", tool_calls: [],
+        provenance: { sender: { kind: "human", name: "prass" }, verified: true, body: "ok", in_reply_to: "inb-b" },
+      },
     ]);
-    render(<PeerView {...base} peer={withSession} events={[]} inboxItems={[note]} onInboxReply={vi.fn()} />);
+    const broadcast: InboxItem = { ...note, id: "inb-b", kind: "broadcast", text: "Mesh-wide: freeze merges" };
+    render(<PeerView {...base} peer={withSession} events={[]} inboxItems={[note, broadcast]} onInboxReply={vi.fn()} />);
     const hint = await screen.findByRole("button", { name: /Show the message this replies to: Build is green/ });
-    expect(screen.getByText("reply to an earlier message")).toBeInTheDocument();
+    expect(screen.getAllByText("reply to an earlier message")).toHaveLength(2);
     scrollSpy.mockClear();
     fireEvent.click(hint);
     expect(screen.getByTestId("timeline-inbox:inb-n").className).toContain("ring-2");
