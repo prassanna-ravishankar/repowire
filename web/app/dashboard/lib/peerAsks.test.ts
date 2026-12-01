@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { byTime, framedReplyIds, humanReplyEntries, peerInboxEntries, shownAsInboxEntry } from "./peerAsks";
+import { byTime, framedReplyIds, humanReplyEntries, isOpenAsk, peerInboxEntries, resolutionLabel, shownAsInboxEntry } from "./peerAsks";
 import type { Event, InboxItem } from "../types";
 
 const item = (opts: Partial<InboxItem>): InboxItem => ({
@@ -68,5 +68,19 @@ describe("framedReplyIds", () => {
     const text = 'Another session: <peer-message type="notify">[ack #ask-1 from @prass] Here</peer-message>\n[declined #ask-2 from @bob] not now\n[closed #ask-3 @x: cancelled] y';
     expect(framedReplyIds(text)).toEqual(["ask-1", "ask-2"]);
     expect(framedReplyIds("no frames")).toEqual([]);
+  });
+});
+
+describe("resolutionLabel (#732)", () => {
+  it("names who closed it, and a closed ask is not open", () => {
+    const ask = item({ kind: "ask", correlation_id: "ask-1", answerable: true });
+    expect(resolutionLabel(ask)).toBeNull();
+    expect(isOpenAsk(ask)).toBe(true);
+    const withdrawn = { ...ask, resolution: "withdrawn" as const, resolved_by: "p1" };
+    expect(resolutionLabel(withdrawn)).toBe("Withdrawn by @alice");
+    expect(isOpenAsk(withdrawn)).toBe(false);
+    expect(resolutionLabel({ ...withdrawn, resolved_by: "operator" })).toBe("Withdrawn by the operator");
+    expect(resolutionLabel({ ...withdrawn, resolved_by: "repow-1-orch" })).toBe("Withdrawn by an orchestrator");
+    expect(resolutionLabel(item({ resolution: "resolved", resolved_by: "p1" }))).toBe("Resolved by @alice");
   });
 });
