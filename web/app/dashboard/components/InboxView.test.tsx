@@ -101,6 +101,16 @@ describe("InboxView", () => {
     expect(screen.getByRole("link", { name: "https://example.test/1" })).toBeInTheDocument();
   });
 
+  it("shows an ask its sender withdrew as withdrawn, with the reason and no answer controls", async () => {
+    const withdrawn: InboxItem = { ...CHOICE, read: true, answerable: false, resolution: "withdrawn", resolved_by: "operator", resolution_reason: "stale" };
+    stubFetch([withdrawn]);
+    render(<Harness />);
+    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    expect(await screen.findByTestId("inbox-resolution")).toHaveTextContent("Withdrawn by the operator: stale. Nothing to answer.");
+    expect(screen.getByText("Withdrawn by the operator")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
+  });
+
   it("opening a read item does not mark it again", async () => {
     const calls = stubFetch([OLD_READ]);
     render(<Harness />);

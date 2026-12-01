@@ -12,7 +12,7 @@ import {
   listTemplates,
   saveTemplate,
 } from "../lib/templates";
-import { askTargetKey, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
+import { askTargetKey, resolutionLabel, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
 import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReplyRef, timelineKey, type ReplyableTurn, type ReplyLink, type ReplyTarget } from "../lib/replyLinks";
 import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
 import { peerLabel } from "../types";
@@ -867,6 +867,8 @@ function TimelineSearch({
 
 /** A tag over an agent's message: what it needs from you, or what it was. */
 function inboxTag(item: InboxItem): { text: string; tone: string } {
+  const resolved = resolutionLabel(item);
+  if (resolved) return { text: resolved, tone: "text-outline" };
   if (isOpenAsk(item)) {
     return isApproval(item)
       ? { text: "Needs your approval", tone: "text-warning" }

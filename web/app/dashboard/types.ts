@@ -317,6 +317,12 @@ export interface InboxItem {
   /** What the human answered with: their words, or the chosen option's title. */
   reply_text?: string;
   reply_option_id?: string;
+  /** Set when someone other than the human closed it (#732): "withdrawn" (an ask) or "resolved" (a notice). */
+  resolution?: "withdrawn" | "resolved";
+  resolved_at?: string;
+  /** Who closed it: a peer id, or "operator". */
+  resolved_by?: string;
+  resolution_reason?: string;
   question?: AskQuestion | null;
   attachments?: AttachmentRef[];
 }
