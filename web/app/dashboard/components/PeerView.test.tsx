@@ -1715,6 +1715,32 @@ describe("PeerView asks to the human: closed and answered (#706 review)", () => 
     rerender(<PeerView {...props} events={two} focusAsk={jump} />);
     expect(scrollSpy).toHaveBeenCalledWith({ block: "end" });
   });
+  it("keeps the hold when the jump itself brings the bottom into view", async () => {
+    let report: (visible: boolean) => void = () => {};
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(cb: (entries: { isIntersecting: boolean }[]) => void) {
+          report = (visible) => act(() => cb([{ isIntersecting: visible }]));
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const props = { peer: PEER, apiBase: "", onClose: () => {}, onSent: () => {}, inboxItems: [base], onInboxReply: vi.fn() };
+    const jump = { correlationId: "ask-1", seq: 1 };
+    const { rerender } = render(<PeerView {...props} events={[]} />);
+    report(true);
+    report(false); // the reader scrolled up before jumping
+    rerender(<PeerView {...props} events={[]} focusAsk={jump} />);
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
+    report(true); // the jump's own scroll lands near the bottom
+    scrollSpy.mockClear();
+
+    const one = [chatTurn("e8", "next", "2025-01-01T00:00:08Z")];
+    rerender(<PeerView {...props} events={one} focusAsk={jump} />);
+    expect(scrollSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe("PeerView composer answers the newest open ask (#710, app parity)", () => {

@@ -530,6 +530,7 @@ export function PeerView({
       el.scrollIntoView({ block: "center" });
       scrolledJumpRef.current = jumpNonce;
       holdJumpRef.current = true;
+      bottomSeenRef.current = null; // only a scroll after the jump can release it
     }, 0);
     return () => window.clearTimeout(timeout);
   }, [highlightTarget, jumpNonce, thread]);
