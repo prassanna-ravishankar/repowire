@@ -80,6 +80,9 @@ type Item struct {
 	Resolution    *Resolution `json:"resolution,omitempty"`
 	Surface       string      `json:"surface,omitempty"`
 	DirectAnchor  string      `json:"direct_anchor,omitempty"`
+	// Delivery is the human's own item's delivery (trace) id, shared with
+	// its peer-message copy; it links replies to that copy (Linked.Copies).
+	Delivery string `json:"-"`
 }
 
 // OpenAsk is one entry of open_asks: an ask waiting on the human.
@@ -236,6 +239,7 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 			}
 		}
 		out.ThreadID = item.CorrelationID
+		out.Delivery = item.TraceID
 		return out
 	}
 	out.From = party(item.FromPeerID, item.FromName, look)

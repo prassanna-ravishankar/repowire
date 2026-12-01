@@ -93,6 +93,15 @@ func (s *Store) PeerMessagesAbout(ctx context.Context, peer string, before *Page
 	return s.peerMessagesWhere(ctx, where+` ORDER BY created_at DESC, id DESC LIMIT ?`, append(args, limit)...)
 }
 
+// PeerMessagesByTrace returns the peer messages recorded for deliveries
+// (trace ids): a human item's message copy shares its delivery id.
+func (s *Store) PeerMessagesByTrace(ctx context.Context, traceIDs []string) ([]PeerMessage, error) {
+	if len(traceIDs) == 0 {
+		return nil, nil
+	}
+	return s.peerMessagesWhere(ctx, `trace_id IN (`+placeholders(len(traceIDs))+`)`, anyList(traceIDs)...)
+}
+
 func (s *Store) peerMessagesWhere(ctx context.Context, clause string, args ...any) ([]PeerMessage, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+peerMessageColumns+` FROM peer_messages WHERE `+clause, args...)
 	if err != nil {

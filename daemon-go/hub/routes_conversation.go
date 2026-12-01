@@ -353,6 +353,11 @@ func (h *Hub) chatter(ctx context.Context, page directPage, look conversation.Lo
 		return direct, nil
 	}
 	l := conversation.LinkSeed(direct)
+	copies, err := h.store.PeerMessagesByTrace(ctx, conversation.Deliveries(direct))
+	if err != nil {
+		return nil, err
+	}
+	l.Copies(direct, copies)
 	var msgs []state.PeerMessage
 	seen := map[string]bool{}
 	for hop := 0; hop < 3; hop++ {
@@ -473,7 +478,17 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 			}
 		}
 	}
-	conversation.AnchorAll(all, pageMsgs)
+	var direct []conversation.Item
+	for _, it := range all {
+		if it.Source == "inbox" {
+			direct = append(direct, it)
+		}
+	}
+	copies, err := h.store.PeerMessagesByTrace(ctx, conversation.Deliveries(direct))
+	if err != nil {
+		return nil, nil, err
+	}
+	conversation.AnchorAll(all, pageMsgs, copies)
 	if around != "" && (len(all) == 0 || all[len(all)-1].ID != around) {
 		return nil, nil, routeErr(http.StatusNotFound, "item "+around+" is not in this conversation at all")
 	}

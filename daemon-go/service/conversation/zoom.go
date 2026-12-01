@@ -136,6 +136,33 @@ func LinkSeed(direct []Item) Linked {
 	return l
 }
 
+// Copies links the peer-message copies of the human's own Direct items (a
+// recipient only knows the copy's msg- id) to those items, by delivery id.
+func (l Linked) Copies(direct []Item, copies []state.PeerMessage) {
+	byDelivery := map[string]string{}
+	for _, it := range direct {
+		if it.Delivery != "" {
+			byDelivery[it.Delivery] = it.ID
+		}
+	}
+	for _, m := range copies {
+		if id := byDelivery[m.TraceID]; id != "" && m.TraceID != "" {
+			l.Refs[m.ID] = id
+		}
+	}
+}
+
+// Deliveries is the delivery ids of the human's own Direct items.
+func Deliveries(direct []Item) []string {
+	var out []string
+	for _, it := range direct {
+		if it.Delivery != "" {
+			out = append(out, it.Delivery)
+		}
+	}
+	return out
+}
+
 // Link adds messages that name a linked id or correlation id (one hop) and
 // reports whether any were new; callers repeat it up to three times.
 func (l Linked) Link(msgs []state.PeerMessage) bool {
@@ -221,9 +248,10 @@ func SortOldestFirst(items []Item) {
 
 // AnchorAll sets direct_anchor on every non-Direct item of an All page (in
 // order, oldest first): the Direct item it is linked to, as at Chatter, else
-// the nearest earlier one. msgs are the page's peer messages, for the links.
-// An item with no conversation of its own takes its anchor's.
-func AnchorAll(items []Item, msgs []state.PeerMessage) {
+// the nearest earlier one. msgs are the page's peer messages, for the links,
+// and copies the human items' message copies. An item with no conversation
+// of its own takes its anchor's.
+func AnchorAll(items []Item, msgs, copies []state.PeerMessage) {
 	var direct []Item
 	byID := map[string]Item{}
 	for _, it := range items {
@@ -233,6 +261,7 @@ func AnchorAll(items []Item, msgs []state.PeerMessage) {
 		}
 	}
 	l := LinkSeed(direct)
+	l.Copies(direct, copies)
 	for hop := 0; hop < 3 && l.Link(msgs); hop++ {
 	}
 	current := ""

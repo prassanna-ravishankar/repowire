@@ -291,3 +291,45 @@ func TestConversationHumanNotify(t *testing.T) {
 		t.Fatalf("the human's notify = %+v", it)
 	}
 }
+
+// An agent replies to the human's message by the msg- id it was delivered
+// (the copy's id): Chatter still links the work to the human's item, and All
+// anchors it there.
+func TestConversationChatterFollowsDeliveredID(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+
+	decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": "prass", "to_peer": string(alpha.id), "text": "please look"}))
+	frame := alpha.waitFrame(func(f map[string]any) bool { id, _ := f["message_id"].(string); return id != "" })
+	delivered := frame["message_id"].(string)
+	decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": "unrelated"}))
+	sub := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": "sub-work", "in_reply_to": delivered}))
+	beta.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == sub["correlation_id"] })
+
+	direct := itemIDs(s.conversation(t, "peer="+string(alpha.id)))
+	if len(direct) != 1 {
+		t.Fatalf("direct = %v", direct)
+	}
+	for _, zoom := range []string{"chatter", "all"} {
+		var found bool
+		for _, raw := range anyList(s.conversation(t, "peer="+string(alpha.id)+"&zoom="+zoom)["items"]) {
+			it := raw.(map[string]any)
+			if it["excerpt"] == "sub-work" {
+				found = true
+				if it["direct_anchor"] != direct[0] {
+					t.Fatalf("%s: sub-work anchored to %v, want %s", zoom, it["direct_anchor"], direct[0])
+				}
+			}
+			if zoom == "chatter" && it["excerpt"] == "unrelated" {
+				t.Fatalf("chatter linked an unrelated message: %+v", it)
+			}
+		}
+		if !found {
+			t.Fatalf("%s: no sub-work linked from %s", zoom, delivered)
+		}
+	}
+}
