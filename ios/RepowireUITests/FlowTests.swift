@@ -151,6 +151,21 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Flaky test triage"].waitToAppear().exists)
     }
 
+    func testLongPressRepliesWithAQuote() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.buttons["conversation.info"].waitToAppear()
+        // The message lifts with its menu: Copy, Select text, Reply, Share.
+        // Your bubbles sit on the trailing side of their row.
+        app.bubble("From Telegram").waitToAppear().coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.4)).press(forDuration: 1)
+        app.buttons["Select text"].waitToAppear()
+        app.buttons["Reply"].tap()
+        app.element("composer.reply").waitToAppear()
+        app.buttons["composer.reply.dismiss"].tap()
+        // Back to the orchestrator's open ask, or to no chip at all.
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Replying to \"'")).firstMatch.exists)
+    }
+
     func testAJumpButtonReturnsToTheNewestMessage() {
         let app = XCUIApplication.fixtures()
         app.launch()

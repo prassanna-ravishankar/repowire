@@ -22,7 +22,8 @@ struct ConversationView<Top: View>: View {
     @State private var loading = true
     @State private var loadingOlder = false
     @State private var loadError: MeshError?
-    @State private var original: String?
+    /// Select text, or a message's original, in a sheet.
+    @State private var sheetText: ReadText?
     @State private var showInfo = false
     @State private var showTerminal = false
     /// What goes with the next message: owned here so a drop on the thread
@@ -41,6 +42,10 @@ struct ConversationView<Top: View>: View {
     @State private var highlighted: String?
     /// An ask you chose not to answer from the composer.
     @State private var dismissedReply: String?
+    /// An ask you chose to answer from its menu, over the newest one.
+    @State private var chosenReply: String?
+    /// A message quoted at the top of your next one (Reply on its menu).
+    @State private var quote: String?
 
     private var peer: Peer? { model.peer(id: peerId) }
     /// Purely where you are: shown whenever you are up from the newest
@@ -60,7 +65,7 @@ struct ConversationView<Top: View>: View {
             }
         }
         .toolbar(isHome ? .automatic : .hidden, for: .tabBar)
-        .sheet(item: Binding(get: { original.map(OriginalText.init) }, set: { original = $0?.text })) { OriginalSheet(text: $0.text) }
+        .sheet(item: $sheetText) { ReadTextSheet(item: $0) }
     }
 
     private func content(_ peer: Peer) -> some View {
@@ -76,9 +81,12 @@ struct ConversationView<Top: View>: View {
                 VStack(spacing: 0) {
                     if showJump { jumpButton }
                     Composer(
-                        peer: peer, focused: $composing, attachments: $attachments, replyTo: replyTarget(peer),
-                        dismissReply: { dismissedReply = replyTarget(peer)?.correlationId }
+                        peer: peer, focused: $composing, attachments: $attachments, replyTo: replyTarget(peer), quote: quote,
+                        dismissReply: {
+                            if quote != nil { quote = nil } else { dismissedReply = replyTarget(peer)?.correlationId }
+                        }
                     ) {
+                        quote = nil
                         withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
                     }
                 }
@@ -127,7 +135,26 @@ struct ConversationView<Top: View>: View {
     /// The newest open ask from this agent that takes a written answer
     /// (approvals take their chips), unless you dismissed it.
     private func replyTarget(_ peer: Peer) -> AppModel.NeedsYou? {
-        model.needsYou.first { $0.fromPeerId == peer.peerId && !$0.isApproval && $0.correlationId != dismissedReply }
+        guard quote == nil else { return nil }
+        let open = model.needsYou.filter { $0.fromPeerId == peer.peerId && !$0.isApproval && $0.correlationId != dismissedReply }
+        return open.first { $0.correlationId == chosenReply } ?? open.first
+    }
+
+    /// Reply from a message's menu: an open ask becomes what the composer
+    /// answers; anything else is quoted at the top of your next message.
+    private var messageActions: MessageActions {
+        MessageActions(
+            read: { sheetText = $0 },
+            reply: { text, ask in
+                if let ask {
+                    chosenReply = ask.correlationId
+                    dismissedReply = nil
+                    quote = nil
+                } else {
+                    quote = text
+                }
+                composing = true
+            })
     }
 
     /// The messages themselves, scrolling, with what drives the scroll.
@@ -173,6 +200,7 @@ struct ConversationView<Top: View>: View {
             .scrollTargetLayout()
         }
         .scrollPosition($position)
+        .environment(\.messageActions, messageActions)
         // Links in messages keep the accent; only the chrome is monochrome.
         .tint(Theme.Palette.accent)
         // Open at the newest message and stay pinned there as messages arrive,
@@ -334,7 +362,7 @@ struct ConversationView<Top: View>: View {
         Group {
             switch row {
             case .separator(_, let date): DateSeparator(date: date)
-            case .entry(let entry): EntryView(entry: entry, peer: peer) { original = $0 }
+            case .entry(let entry): EntryView(entry: entry, peer: peer)
             case .agentRun(_, let turns, let started): AgentRun(turns: turns, started: started, peer: peer)
             }
         }
@@ -585,10 +613,8 @@ private struct AgentRun: View {
                     .background(Theme.Palette.agentBubble, in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
                     .padding(.trailing, Theme.Space.xxl)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .contextMenu {
-                        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = last.text }
-                        if let date = last.date { Text(date, format: .dateTime.weekday().day().month().hour().minute()) }
-                    }
+                    .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
+                    .contextMenu { MessageMenu(text: last.text, date: last.date) }
             }
         }
         .accessibilityElement(children: .contain)
@@ -632,18 +658,12 @@ private struct DateSeparator: View {
     }
 }
 
-private struct OriginalText: Identifiable {
-    let text: String
-    var id: String { text }
-}
-
 // MARK: Entries
 
 private struct EntryView: View {
     @Environment(AppModel.self) private var model
     let entry: Entry
     let peer: Peer
-    let showOriginal: (String) -> Void
 
     var body: some View {
         switch entry {
@@ -655,17 +675,17 @@ private struct EntryView: View {
                     EmptyView()
                 case .peer(let name):
                     PeerMessageRow(name: envelope.verified ? name : "\(name), unverified", envelope: envelope, text: body)
-                        .contextMenu { menu(body, date: turn.date, original: turn.text) }
+                        .contextMenu { MessageMenu(text: body, date: turn.date, original: turn.text) }
                 case .unknown:
                     PeerMessageRow(name: "Unknown sender", envelope: envelope, text: body)
-                        .contextMenu { menu(body, date: turn.date, original: turn.text) }
+                        .contextMenu { MessageMenu(text: body, date: turn.date, original: turn.text) }
                 default:
-                    Bubble(text: body, style: .mine, sender: "You", caption: caption(envelope), date: turn.date)
-                        .contextMenu { menu(body, date: turn.date, original: turn.text) }
+                    Bubble(
+                        text: body, style: .mine, sender: "You", caption: caption(envelope), date: turn.date,
+                        menu: MessageMenu(text: body, date: turn.date, original: turn.text))
                 }
             } else {
                 Bubble(text: turn.text, style: .agent, sender: model.name(peer), date: turn.date, tools: turn.toolCalls ?? [])
-                    .contextMenu { menu(turn.text, date: turn.date, original: nil) }
             }
         case .question(let item):
             // What this agent needs from you, in its own thread (Happy, Claude),
@@ -674,14 +694,12 @@ private struct EntryView: View {
         case .received(let message):
             Bubble(
                 text: message.text ?? "", style: .mine, sender: "You", caption: message.kind == "notify" ? "Notified" : nil,
-                date: message.date
+                date: message.date, menu: MessageMenu(text: message.text ?? "", date: message.date, original: message.body)
             )
-            .contextMenu { menu(message.text ?? "", date: message.date, original: message.body) }
         case .sent(let sent):
             VStack(alignment: .trailing, spacing: Theme.Space.xs) {
                 Bubble(text: sent.text, style: .mine, sender: "You", caption: caption(sent), date: sent.sentAt)
                     .opacity(sent.delivery == .sending ? 0.7 : 1)
-                    .contextMenu { menu(sent.text, date: sent.sentAt, original: nil) }
                 if sent.delivery == .failed {
                     Button("Not sent. Try again", systemImage: "exclamationmark.circle") { model.retry(sent) }
                         .font(.caption.weight(.semibold))
@@ -698,7 +716,6 @@ private struct EntryView: View {
                 caption: item.kind == "answer" ? "Reply to you" : "Note to you",
                 tag: answered ? .init(text: "Answered", symbol: "checkmark", tint: Theme.Palette.muted) : nil, date: item.date
             )
-            .contextMenu { menu(item.text, date: item.date, original: nil) }
         }
     }
 
@@ -729,12 +746,6 @@ private struct EntryView: View {
         return model.messageText(id) ?? envelope.body
     }
 
-    @ViewBuilder
-    private func menu(_ text: String, date: Date?, original: String?) -> some View {
-        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
-        if let original { Button("View original", systemImage: "text.alignleft") { showOriginal(original) } }
-        if let date { Text(date, format: .dateTime.weekday().day().month().hour().minute()) }
-    }
 }
 
 struct Bubble: View {
@@ -754,6 +765,8 @@ struct Bubble: View {
     var tag: Tag?
     let date: Date?
     var tools: [TranscriptTurn.ToolCall] = []
+    /// The long-press menu; Copy, Select text, Reply and Share by default.
+    var menu: MessageMenu?
 
     private var mine: Bool { style == .mine }
 
@@ -787,6 +800,10 @@ struct Bubble: View {
                 .padding(.horizontal, Theme.Space.m)
                 .padding(.vertical, Theme.Space.s + Theme.Space.xxs)
                 .background(fill, in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
+                // Only the bubble lifts on a long press, its own shape, while
+                // the thread blurs behind it (ChatGPT, Messages).
+                .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
+                .contextMenu { menu ?? MessageMenu(text: text, date: date) }
                 if mine, let caption {
                     Text(caption).font(.caption2).foregroundStyle(Theme.Palette.muted)
                 }
@@ -841,6 +858,7 @@ private struct PeerMessageRow: View {
         .padding(Theme.Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+        .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 
@@ -1020,30 +1038,6 @@ private struct AgentInfo: View {
                 }
             }
             .navigationTitle(model.name(peer))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
-}
-
-/// The text exactly as the agent received it.
-private struct OriginalSheet: View {
-    let text: String
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                Text(text)
-                    .font(Theme.Typeface.mono(.footnote))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(Theme.Space.l)
-            }
-            .navigationTitle("Original")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }

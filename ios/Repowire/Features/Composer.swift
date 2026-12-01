@@ -76,6 +76,8 @@ struct Composer: View {
     @Binding var attachments: [PendingAttachment]
     /// The agent's newest open ask: what you type answers it, until dismissed.
     var replyTo: AppModel.NeedsYou?
+    /// A message quoted at the top of what you send (Reply on its menu).
+    var quote: String?
     var dismissReply: () -> Void = {}
     let didSend: () -> Void
     @State private var text = ""
@@ -101,17 +103,14 @@ struct Composer: View {
                     .padding(.horizontal, Theme.Space.s)
                     .accessibilityIdentifier("composer.error")
             }
-            if let replyTo {
+            if let replyLine {
                 HStack(spacing: Theme.Space.s) {
-                    Label(
-                        "Replying to \(model.name(id: replyTo.fromPeerId, fallback: replyTo.from))",
-                        systemImage: "arrowshape.turn.up.left.fill"
-                    )
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.Palette.accent)
-                    .lineLimit(1)
+                    Label(replyLine, systemImage: "arrowshape.turn.up.left.fill")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.Palette.accent)
+                        .lineLimit(1)
                     Spacer(minLength: 0)
-                    Button("Send a new message instead", systemImage: "xmark", action: dismissReply)
+                    Button(quote == nil ? "Send a new message instead" : "Remove the quote", systemImage: "xmark", action: dismissReply)
                         .labelStyle(.iconOnly)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Theme.Palette.muted)
@@ -216,7 +215,21 @@ struct Composer: View {
     }
 
     /// A written answer to the open ask; attachments go as a message of their own.
-    private var replying: Bool { replyTo != nil && attachments.isEmpty }
+    private var replying: Bool { replyTo != nil && quote == nil && attachments.isEmpty }
+
+    /// The slim chip above the field: the ask it answers, or the quote.
+    private var replyLine: String? {
+        if let quote { return "Replying to \"\(quote.replacingOccurrences(of: "\n", with: " "))\"" }
+        guard let replyTo else { return nil }
+        return "Replying to \(model.name(id: replyTo.fromPeerId, fallback: replyTo.from))"
+    }
+
+    /// The quote as markdown at the top of the message, cut to a few lines.
+    static func quoting(_ quote: String, _ message: String) -> String {
+        let cut = quote.count > 280 ? quote.prefix(280) + "…" : Substring(quote)
+        let lines = cut.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }
+        return lines.joined(separator: "\n") + "\n\n" + message
+    }
 
     private var placeholder: String {
         if peer.status == .offline { return "\(model.name(peer)) is offline" }
@@ -269,7 +282,7 @@ struct Composer: View {
         if replying, let replyTo {
             Task { await model.answer(replyTo, text: message) }
         } else {
-            model.send(message, to: peer, mode: mode, attachments: attachments)
+            model.send(quote.map { Self.quoting($0, message) } ?? message, to: peer, mode: mode, attachments: attachments)
         }
         text = ""
         attachments = []

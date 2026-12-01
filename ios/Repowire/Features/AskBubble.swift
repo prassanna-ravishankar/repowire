@@ -19,7 +19,7 @@ struct AskBubble: View {
                 tag: item.isApproval
                     ? .init(text: "Needs your approval", symbol: "hand.raised.fill", tint: Theme.Palette.warning)
                     : .init(text: "Needs your reply", symbol: "arrowshape.turn.up.left.fill", tint: Theme.Palette.accent),
-                date: item.askedAt)
+                date: item.askedAt, menu: MessageMenu(text: item.text, date: item.askedAt, ask: item))
             if item.isApproval, let prompt = item.question?.prompt, prompt != item.text {
                 Text(prompt)
                     .font(Theme.Typeface.mono(.footnote))
@@ -41,36 +41,39 @@ struct AskBubble: View {
     }
 
     @ViewBuilder private var chips: some View {
-        if item.isApproval {
-            let first = item.options.first
-            Chip(title: "Deny", tint: Theme.Palette.danger) { answer(outcome: "denied") }
-                .accessibilityIdentifier("question.deny")
-            Chip(title: first?.title ?? "Allow once", tint: Theme.Palette.accent) { answer(optionId: first?.id) }
-                .accessibilityIdentifier("question.allow")
-            let rest = Array(item.options.dropFirst())
-            if !rest.isEmpty {
-                Menu {
-                    ForEach(rest) { option in Button(option.title) { answer(optionId: option.id) } }
-                } label: {
-                    ChipLabel(title: "More", tint: Theme.Palette.foreground)
-                }
-                .accessibilityIdentifier("question.more")
+        let answers = AskAnswer.all(for: item)
+        // An approval shows Deny and its first option; the rest wait under More.
+        let shown = item.isApproval ? Array(answers.prefix(2)) : answers
+        ForEach(shown) { answer in
+            Chip(title: answer.title, tint: tint(answer)) { self.answer(answer) }
+                .accessibilityHint(answer.text == nil ? "" : "Replies \"\(answer.title)\" and closes the question")
+                .accessibilityIdentifier(identifier(answer))
+        }
+        let rest = Array(answers.dropFirst(shown.count))
+        if !rest.isEmpty {
+            Menu {
+                ForEach(rest) { answer in Button(answer.title) { self.answer(answer) } }
+            } label: {
+                ChipLabel(title: "More", tint: Theme.Palette.foreground)
             }
-        } else if !item.options.isEmpty {
-            ForEach(item.options) { option in
-                Chip(title: option.title, tint: Theme.Palette.foreground) { answer(optionId: option.id) }
-                    .accessibilityIdentifier("question.option.\(option.id)")
-            }
-        } else {
-            // Many asks are updates that only need closing: one tap acks them.
-            Chip(title: "Got it", tint: Theme.Palette.foreground) { answer(text: "Got it.") }
-                .accessibilityHint("Replies \"Got it\" and closes the question")
-                .accessibilityIdentifier("question.ack")
+            .accessibilityIdentifier("question.more")
         }
     }
 
-    private func answer(optionId: String? = nil, outcome: String? = nil, text: String? = nil) {
-        Task { await model.answer(item, optionId: optionId, outcome: outcome, text: text) }
+    private func tint(_ answer: AskAnswer) -> Color {
+        if answer.destructive { return Theme.Palette.danger }
+        return item.isApproval ? Theme.Palette.accent : Theme.Palette.foreground
+    }
+
+    private func identifier(_ answer: AskAnswer) -> String {
+        if answer.destructive { return "question.deny" }
+        if item.isApproval { return "question.allow" }
+        if let id = answer.optionId { return "question.option.\(id)" }
+        return "question.ack"
+    }
+
+    private func answer(_ answer: AskAnswer) {
+        Task { await model.answer(item, optionId: answer.optionId, outcome: answer.outcome, text: answer.text) }
     }
 }
 
