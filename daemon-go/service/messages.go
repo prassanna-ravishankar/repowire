@@ -57,6 +57,19 @@ type Messages struct {
 
 	mu    sync.Mutex
 	modes map[proto.PeerID]string // loaded on first use; guarded by mu
+
+	// recorded are told of each recorded message (OnRecord); guarded by
+	// recordedMu, since a hook can be added while messages already flow.
+	recordedMu sync.RWMutex
+	recorded   []func(state.PeerMessage)
+}
+
+// OnRecord calls f with each message once it is recorded; f must hand the
+// message to its own worker.
+func (m *Messages) OnRecord(f func(state.PeerMessage)) {
+	m.recordedMu.Lock()
+	m.recorded = append(m.recorded, f)
+	m.recordedMu.Unlock()
 }
 
 // NewMessages wires the message record over store.
@@ -156,6 +169,12 @@ func (m *Messages) Record(ctx context.Context, msg state.PeerMessage) *state.Pee
 	if err := m.store.InsertPeerMessage(ctx, &msg); err != nil {
 		log.Printf("messages: record %s for %s: %v", msg.Kind, msg.PeerID, err)
 		return nil
+	}
+	m.recordedMu.RLock()
+	hooks := append([]func(state.PeerMessage){}, m.recorded...)
+	m.recordedMu.RUnlock()
+	for _, f := range hooks {
+		f(msg)
 	}
 	return &msg
 }

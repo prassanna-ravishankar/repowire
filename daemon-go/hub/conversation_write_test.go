@@ -1,0 +1,207 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/repowire/repowire/daemon-go/service"
+)
+
+// POST /conversation (#740 step 2): a message to the viewed peer is a notify
+// and the human's item; a retry with the same key sends nothing and returns
+// the first result; a reply to the peer's open ask answers it; with no peer
+// named it goes to the orchestrator. Each change is announced as a
+// conversation_item (the human's items) or activity_item (peer messages).
+func TestConversationPost(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	boss := s.connect(t, map[string]any{"display_name": "boss", "circle": "1", "backend": "claude-code", "role": "orchestrator", "path": "/work/boss"}, nil)
+	stream := s.openStream(t, "")
+	post := func(body map[string]any) map[string]any {
+		t.Helper()
+		return decodeBody(t, postJSON(t, s.srv.URL+"/conversation", body))
+	}
+
+	sent := post(map[string]any{"text": "deploy when green", "to": string(alpha.id), "idempotency_key": "k1", "surface": "ios"})
+	id, _ := sent["id"].(string)
+	if sent["ok"] != true || sent["peer"] != string(alpha.id) || sent["duplicate"] != false || len(id) < 4 || id[:4] != "inb-" {
+		t.Fatalf("send = %+v", sent)
+	}
+	frame := alpha.waitFrame(func(f map[string]any) bool { return f["from_role"] == "human" })
+	if again := post(map[string]any{"text": "deploy when green", "to": string(alpha.id), "idempotency_key": "k1"}); again["duplicate"] != true || again["id"] != id {
+		t.Fatalf("retry = %+v", again)
+	}
+	if n := len(alpha.framesWhere(func(f map[string]any) bool { return f["from_role"] == "human" })); n != 1 {
+		t.Fatalf("a retry delivered again: %d frames (%+v)", n, frame)
+	}
+	if items := anyList(s.conversation(t, "peer="+string(alpha.id))["items"]); len(items) != 1 || items[0].(map[string]any)["surface"] != "app" {
+		t.Fatalf("the human's message = %+v", items)
+	}
+	ev := stream.waitEvent(t, func(e map[string]any) bool { return e["type"] == "conversation_item" && e["item_id"] == id })
+	if ev["peer"] != string(alpha.id) || ev["op"] != "added" || ev["kind"] != "message" {
+		t.Fatalf("conversation_item = %+v", ev)
+	}
+
+	// alpha asks the human; a reply to it (no peer named) answers it.
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "human", "text": "merge?"}))
+	cid := asked["correlation_id"].(string)
+	askItem := s.itemFor(t, cid)
+	answered := post(map[string]any{"text": "yes", "in_reply_to": askItem.ID, "idempotency_key": "k2"})
+	if answered["answered"] != "acked" || answered["correlation_id"] != cid || answered["id"] != askItem.ID || answered["peer"] != string(alpha.id) {
+		t.Fatalf("answer = %+v", answered)
+	}
+	stream.waitEvent(t, func(e map[string]any) bool {
+		return e["type"] == "conversation_item" && e["item_id"] == askItem.ID && e["op"] == "updated" && e["state"] == "answered"
+	})
+
+	// No peer named and nothing replied to: the orchestrator.
+	if toBoss := post(map[string]any{"text": "status?", "idempotency_key": "k3"}); toBoss["peer"] != string(boss.id) {
+		t.Fatalf("Every agent send = %+v", toBoss)
+	}
+
+	// A peer-to-peer message is activity.
+	decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": "fyi"}))
+	stream.waitEvent(t, func(e map[string]any) bool {
+		return e["type"] == "activity_item" && e["item_type"] == "message" && e["peer"] == string(alpha.id)
+	})
+
+	for _, body := range []map[string]any{{"text": "x"}, {"idempotency_key": "k9"}} {
+		if resp := postJSON(t, s.srv.URL+"/conversation", body); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%+v = %d, want 400", body, resp.StatusCode)
+		}
+	}
+}
+
+// framesWhere is the frames received so far that match.
+func (c *wsClient) framesWhere(match func(map[string]any) bool) []map[string]any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []map[string]any
+	for _, f := range c.frames {
+		if match(f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// Who a message goes to, and the review's edges (#744): the Every agent view
+// ("*") names no peer, so a reply there answers the ask; a peer named
+// explicitly wins over the replied-to item's peer; the human cannot message
+// themselves; with no orchestrator the Every agent view is a 409;
+// concurrent sends with one key send once; a failed send frees the key; the
+// signals are live-only and an answer is announced once.
+func TestConversationPostTargets(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	stream := s.openStream(t, "")
+	post := func(body map[string]any) (int, map[string]any) {
+		t.Helper()
+		resp := postJSON(t, s.srv.URL+"/conversation", body)
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	ask := func(text string) (string, string) {
+		t.Helper()
+		cid := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "human", "text": text}))["correlation_id"].(string)
+		return cid, s.itemFor(t, cid).ID
+	}
+
+	cid, item := ask("ship?")
+	if code, got := post(map[string]any{"text": "yes", "to": "*", "in_reply_to": item, "idempotency_key": "a"}); code != 200 || got["answered"] != "acked" || got["correlation_id"] != cid {
+		t.Fatalf("a reply from the Every agent view = %d %+v", code, got)
+	}
+	answered := 0
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		answered = 0
+		for _, e := range stream.snapshot() {
+			if e["type"] == "conversation_item" && e["item_id"] == item && e["state"] == "answered" {
+				answered++
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if answered != 1 {
+		t.Fatalf("the answer was announced %d times", answered)
+	}
+
+	_, item2 := ask("and this?")
+	// It goes to beta, and it sits in alpha's conversation: it replies there.
+	if code, got := post(map[string]any{"text": "over to you", "to": string(beta.id), "in_reply_to": item2, "idempotency_key": "b"}); code != 200 || got["peer"] != string(alpha.id) || got["answered"] != nil {
+		t.Fatalf("a reply addressed to beta = %d %+v", code, got)
+	}
+	beta.waitFrame(func(f map[string]any) bool { return f["from_role"] == "human" })
+
+	for _, to := range []string{"human", "prass"} {
+		if code, _ := post(map[string]any{"text": "me", "to": to, "idempotency_key": "self-" + to}); code != http.StatusUnprocessableEntity {
+			t.Fatalf("to %q = %d, want 422", to, code)
+		}
+	}
+	if code, got := post(map[string]any{"text": "anyone?", "idempotency_key": "c"}); code != http.StatusConflict {
+		t.Fatalf("no orchestrator = %d %+v", code, got)
+	}
+
+	// Eight at once with one key: one send.
+	var wg sync.WaitGroup
+	dup := make(chan bool, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, got := post(map[string]any{"text": "once", "to": string(beta.id), "idempotency_key": "d"})
+			dup <- got["duplicate"] == true
+		}()
+	}
+	wg.Wait()
+	close(dup)
+	duplicates := 0
+	for d := range dup {
+		if d {
+			duplicates++
+		}
+	}
+	if duplicates != 7 {
+		t.Fatalf("%d of 8 were duplicates, want 7", duplicates)
+	}
+
+	// A failed send frees its key.
+	if code, _ := post(map[string]any{"text": "lost", "to": "nobody", "idempotency_key": "e"}); code != http.StatusNotFound {
+		t.Fatalf("to nobody = %d", code)
+	}
+	if code, got := post(map[string]any{"text": "found", "to": string(beta.id), "idempotency_key": "e"}); code != 200 || got["duplicate"] != false {
+		t.Fatalf("retry after a failure = %d %+v", code, got)
+	}
+
+	// Live-only: never in the durable journal.
+	rows, err := s.store.LoadRecentEvents(context.Background(), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if typ := row["type"]; typ == "conversation_item" || typ == "activity_item" {
+			t.Fatalf("a conversation signal was journaled: %+v", row)
+		}
+	}
+}
+
+// snapshot is the events received so far.
+func (c *sseClient) snapshot() []map[string]any {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]map[string]any{}, c.events...)
+}

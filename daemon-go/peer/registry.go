@@ -185,6 +185,10 @@ type Registry struct {
 	// Python EventLog).
 	evlog *eventBuffer
 
+	// observers see every event appended to the live window (ObserveEvents).
+	observersMu sync.Mutex
+	observers   []func(Event)
+
 	// OnOffline is a hook the hub sets so a terminal/transport offline can
 	// cascade query cancellation (the hub owns the QueryTracker). The registry
 	// stays query-agnostic. Called with the registry lock released.
@@ -1975,6 +1979,21 @@ func (r *Registry) appendEvent(ctx context.Context, e Event) {
 	// the route-emitted chat_turn/query/response events. The buffer is the live
 	// read surface; the store is the durable one.
 	r.evlog.appendStructured(e)
+	r.observersMu.Lock()
+	observers := append([]func(Event){}, r.observers...)
+	r.observersMu.Unlock()
+	for _, f := range observers {
+		f(e)
+	}
+}
+
+// ObserveEvents calls f with every event the live window receives. f may run
+// with the registry lock held, so it must not call back into the registry:
+// it hands the event to its own worker.
+func (r *Registry) ObserveEvents(f func(Event)) {
+	r.observersMu.Lock()
+	r.observers = append(r.observers, f)
+	r.observersMu.Unlock()
 }
 
 // journal writes e to the durable journal only, not the live window: for an

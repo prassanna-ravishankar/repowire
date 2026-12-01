@@ -17,7 +17,7 @@ import { PendingQuestions, type PendingQuestion } from "./components/PendingQues
 import { TopBar } from "./components/TopBar";
 import { WireTrace } from "./components/WireTrace";
 import type { Event, OrchestratorStatus, Peer } from "./types";
-import { isInboxEvent, isLifecycleEvent, peerLabel } from "./types";
+import { isConversationEvent, isInboxEvent, isLifecycleEvent, peerLabel } from "./types";
 import { CommandPalette, useCommandShortcut, type Command } from "./components/CommandPalette";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
@@ -141,6 +141,9 @@ function DashboardInner() {
       if (eventIdsRef.current.has(event.id)) return;
       eventIdsRef.current.add(event.id);
       lastSeenIdRef.current = event.id;
+      // Conversation signals (#740) say an item changed; the dashboard's
+      // views do not read them yet, and they must not crowd the feed's window.
+      if (isConversationEvent(event)) return;
       setEvents((prev) => {
         const next = [...prev, event];
         return next.length > 500 ? next.slice(-500) : next;

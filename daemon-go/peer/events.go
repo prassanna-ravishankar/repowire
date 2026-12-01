@@ -141,6 +141,22 @@ func (r *Registry) AddEvent(ctx context.Context, eventType string, data map[stri
 	return id
 }
 
+// Publish puts a live-only signal on the event stream: the in-memory window
+// (so /events/stream and its since cursor carry it) but not the durable
+// journal, and no observer sees it. For events derived from records that are
+// already durable, such as the conversation signals (#740).
+func (r *Registry) Publish(eventType string, data map[string]any) string {
+	e := Event{EventID: uuid.NewString(), Type: eventType, Timestamp: time.Now().UTC(), Payload: data}
+	if value, _ := data["peer_id"].(string); value != "" {
+		e.PeerID = proto.PeerID(value)
+	}
+	if value, _ := data["peer_name"].(string); value != "" {
+		e.PeerName = proto.DisplayName(value)
+	}
+	r.evlog.appendStructured(e)
+	return e.EventID
+}
+
 // HydrateEvents seeds the in-memory dashboard window from SQLite without
 // writing the rows again or waking subscribers during daemon startup.
 func (r *Registry) HydrateEvents(events []map[string]any) {
