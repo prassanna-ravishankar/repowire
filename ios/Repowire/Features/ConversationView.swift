@@ -780,7 +780,7 @@ private struct EntryView: View {
                 if let cid = sent.answers, let question = sent.question { ReplyHint(quoted: question, askId: cid) }
                 Bubble(
                     text: sent.text, style: .mine, sender: "You", caption: caption(sent), date: sent.sentAt, inReplyTo: sent.inReplyTo,
-                    messageId: sent.localId == nil || sent.delivery == nil ? sent.correlationId : nil
+                    messageId: sent.answers == nil && sent.delivery == nil ? sent.correlationId : nil
                 )
                 .opacity(sent.delivery == .sending ? 0.7 : 1)
                 if sent.delivery == .failed {

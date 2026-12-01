@@ -585,7 +585,8 @@ final class AppModel {
         sentAsks.append(
             SentAsk(
                 correlationId: "answer-\(item.correlationId)", peerId: peerId, text: shown, sentAt: .now, closed: true,
-                answers: item.correlationId, question: item.text))
+                // Its own id: two answers to one ask must not share a row id.
+                localId: UUID().uuidString, answers: item.correlationId, question: item.text))
         saveSent()
     }
 
