@@ -44,6 +44,43 @@ type remoteMesh struct {
 	epoch string
 
 	checking sync.Map // outbound ids being read back, single-flight
+
+	// waiters counts the wait_on_ack calls blocked on each outbound ask. A
+	// settlement while any waits is the waiter's to return (pull); once the
+	// last leaves, the ask is back to the delivery it was opened with. It is
+	// memory only, so a wait never outlives the daemon.
+	waitMu  sync.Mutex
+	waiters map[string]int
+}
+
+// wait registers a waiter on outbound ask id; leave ends it (once).
+func (m *remoteMesh) wait(id string) (leave func()) {
+	m.waitMu.Lock()
+	if m.waiters == nil {
+		m.waiters = map[string]int{}
+	}
+	m.waiters[id]++
+	m.waitMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.waitMu.Lock()
+			if m.waiters[id]--; m.waiters[id] <= 0 {
+				delete(m.waiters, id)
+			}
+			m.waitMu.Unlock()
+		})
+	}
+}
+
+// waited reports whether a wait_on_ack call is blocked on outbound ask id.
+func (m *remoteMesh) waited(id string) bool {
+	if m == nil {
+		return false
+	}
+	m.waitMu.Lock()
+	defer m.waitMu.Unlock()
+	return m.waiters[id] > 0
 }
 
 // WithRemote joins this daemon to its owner's other machines. It needs the

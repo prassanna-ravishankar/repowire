@@ -227,6 +227,15 @@ func (h *Hub) settleOutboundPush(ctx context.Context, row state.RemoteOutbound, 
 	}
 }
 
+// threadText is a settled result's reply as the asker's message stores it:
+// the body, with a decline said in words as a local decline is.
+func threadText(reason, body string) string {
+	if reason == "declined" {
+		return "Declined: " + body
+	}
+	return body
+}
+
 // deliverOutbound pushes a settled result to the asker and marks it
 // delivered. The push and the mark are separate writes, so a crash between
 // them repeats the reply (at least once, keyed by correlation id).
@@ -246,12 +255,13 @@ func (h *Hub) deliverOutbound(ctx context.Context, row state.RemoteOutbound) {
 	// itself (wait_on_ack answers from the row until retention). A pull
 	// reply is also recorded for the asker on this, its own, machine (#690),
 	// so an asker that stopped waiting reads it with read_message.
-	if row.ReplyDelivery == "pull" || (reason == "ack" && row.Reply == nil) {
-		if row.ReplyDelivery == "pull" && row.Reply != nil && h.messages != nil {
+	pull := row.ReplyDelivery == "pull" || h.remote.waited(row.ID)
+	if pull || (reason == "ack" && row.Reply == nil) {
+		if pull && row.Reply != nil && h.messages != nil {
 			h.messages.Record(ctx, state.PeerMessage{
 				Kind: state.MessageReply, PeerID: row.From.PeerID, PeerName: row.From.DisplayName,
 				FromPeerID: string(proto.RemotePeerID(row.Machine, row.ToPeerID)), FromName: row.ToName, CorrelationID: row.ID,
-				TraceID: row.ID, Text: framed,
+				TraceID: row.ID, Text: threadText(reason, body),
 			})
 		}
 		_, _ = h.ask.asks.Resolve(ctx, row.ID, reason, row.Reply, nil)
@@ -260,7 +270,7 @@ func (h *Hub) deliverOutbound(ctx context.Context, row state.RemoteOutbound) {
 	}
 	res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{
 		FromPeer: row.ToName, ToPeer: row.From.PeerID, Text: framed, BypassCircle: true,
-		CorrelationID: row.ID, ThreadText: body,
+		CorrelationID: row.ID, ThreadText: threadText(reason, body),
 	})
 	if err != nil || (!res.Delivered() && !res.Queued()) {
 		return // stays undelivered; the asker's next hook request retries
@@ -352,15 +362,23 @@ func (h *Hub) waitRemote(ctx context.Context, row state.RemoteOutbound, caller s
 	if caller != row.From.PeerID && caller != row.From.DisplayName {
 		return AskWaitResponse{}, routeErr(http.StatusForbidden, map[string]any{"error": "not_the_asker", "correlation_id": row.ID, "asker": row.From.DisplayName})
 	}
-	// Waiting flips the ask to pull first, as a local wait does, so a
-	// settlement pushed during the wait is not also pushed to the waiter.
-	if err := h.store.SetOutboundPull(ctx, row.ID); err != nil {
-		return AskWaitResponse{}, routeErr(http.StatusInternalServerError, err.Error())
-	}
+	// While this waits, the ask is in pull, as a local wait is, so a
+	// settlement during the wait is returned here and not also pushed. When
+	// the wait ends unresolved, the ask is back to its own delivery, so a
+	// later settlement is pushed (#719).
+	leave := h.remote.wait(row.ID)
+	defer leave()
 	deadline := time.Now().Add(timeout)
 	for row.State != state.RemoteSettled {
 		remaining := time.Until(deadline)
 		if remaining <= 0 || ctx.Err() != nil {
+			// A settlement that landed while this still counted as
+			// waiting was left for it: return that, not pending.
+			leave()
+			if next, err := h.store.GetOutbound(context.WithoutCancel(ctx), row.ID); err == nil && next.State == state.RemoteSettled {
+				row = next
+				break
+			}
 			return AskWaitResponse{CorrelationID: row.ID, Status: "pending"}, nil
 		}
 		callCtx, cancel := context.WithTimeout(ctx, min(remaining, remoteWaitCap)+5*time.Second)
@@ -379,8 +397,7 @@ func (h *Hub) waitRemote(ctx context.Context, row state.RemoteOutbound, caller s
 		}
 		row = next
 	}
-	// Waiting flips the ask to pull, as a local wait does: no push is owed
-	// afterwards. If this response is lost, the reply is not: wait_on_ack
+	// This wait returns the reply, so no push is owed for it. If this response is lost, the reply is not: wait_on_ack
 	// answers from the durable row again until retention.
 	_ = h.store.MarkOutboundDelivered(ctx, row.ID)
 	_, _ = h.ask.asks.Resolve(ctx, row.ID, row.CloseReason, row.Reply, nil)

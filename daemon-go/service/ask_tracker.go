@@ -140,6 +140,14 @@ type Ask struct {
 	Generation int
 	issued     int // the highest generation this ask has issued
 
+	// registeredDelivery is the delivery the ask was opened with. A waiter
+	// (WaitForResolution with pull) switches ReplyDelivery to pull only while
+	// it waits: when the last one leaves an ask still open, the ask goes back
+	// to this, so a reply that lands later is pushed to the asker, not stored
+	// for a waiter that is gone.
+	registeredDelivery string
+	pullWaiters        int
+
 	// done is closed once, when this ask instance reaches its terminal state,
 	// waking every waiter; they then read what was recorded.
 	done chan struct{}
@@ -306,6 +314,7 @@ func (t *AskTracker) Register(ctx context.Context, p RegisterAskParams) (string,
 		ReplyDelivery:         delivery,
 		CreatedAt:             created,
 		done:                  make(chan struct{}),
+		registeredDelivery:    delivery,
 	}
 	if t.onRegister != nil && !p.SkipHistory {
 		t.onRegister(cid, p.FromPeerID, p.ToPeerID)
@@ -853,8 +862,11 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 }
 
 // WaitForResolution is a bounded wait that records NOTHING on timeout (ask stays
-// open, returns (nil,nil)). Switches the ask to pull delivery when pull=true so a
-// racing ack retains the reply instead of injecting into the blocked asker's pane.
+// open, returns (nil,nil)). With pull=true the ask is in pull delivery while the
+// wait lasts, so a racing ack hands the reply to this waiter instead of
+// injecting it into the blocked asker's pane. When the last waiter leaves an
+// ask still open, it goes back to the delivery it was opened with: nobody is
+// waiting any more, so a later reply must be pushed.
 func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout time.Duration, pull bool) (*Ask, error) {
 	t.mu.Lock()
 	ask, ok := t.asks[cid]
@@ -869,8 +881,25 @@ func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout 
 	}
 	if pull {
 		ask.ReplyDelivery = "pull"
+		ask.pullWaiters++
 	}
 	t.unlock()
+	// leave ends this wait. An ask that closed while the wait was ending was
+	// resolved for this waiter (it was still in pull), so it is returned.
+	leave := func() *Ask {
+		t.mu.Lock()
+		defer t.unlock()
+		if pull {
+			ask.pullWaiters--
+			if ask.pullWaiters == 0 && !ask.Closed {
+				ask.ReplyDelivery = ask.registeredDelivery
+			}
+		}
+		if ask.Closed {
+			return ask.clone()
+		}
+		return nil
+	}
 
 	var timer <-chan time.Time
 	if timeout > 0 {
@@ -881,15 +910,16 @@ func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout 
 	select {
 	case <-ask.done:
 	case <-ctx.Done():
+		if snap := leave(); snap != nil {
+			return snap, nil
+		}
 		return nil, ctx.Err()
 	case <-timer:
-		return nil, nil
+		return leave(), nil
 	}
 	// Resolved: the snapshot of this instance, even if it has since been
 	// evicted from the map.
-	t.mu.Lock()
-	defer t.unlock()
-	return ask.clone(), nil
+	return leave(), nil
 }
 
 // SetPendingReply stashes a completed reply for later redelivery (ACP asker

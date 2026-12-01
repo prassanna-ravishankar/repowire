@@ -262,8 +262,48 @@ func TestWaitForResolutionTimeoutRecordsNothing(t *testing.T) {
 	if ask.Closed {
 		t.Fatal("ask must stay open after WaitForResolution timeout")
 	}
-	if ask.ReplyDelivery != "pull" {
-		t.Fatalf("pull=true must switch delivery to pull, got %q", ask.ReplyDelivery)
+	// Nobody waits any more, so a later reply is pushed.
+	if ask.ReplyDelivery != "push" {
+		t.Fatalf("a timed-out wait must hand the ask back to push, got %q", ask.ReplyDelivery)
+	}
+}
+
+// pull holds while any waiter waits, and an ask opened as pull stays pull.
+func TestWaitForResolutionPullLastsAsLongAsAWaiter(t *testing.T) {
+	tr := NewAskTracker(0)
+	cid := reg(t, tr, defaultAsk("alice", "bob"))
+	long := make(chan struct{})
+	go func() {
+		_, _ = tr.WaitForResolution(context.Background(), cid, 2*time.Second, true)
+		close(long)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		if ask, _ := tr.Get(cid); ask.ReplyDelivery == "pull" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the long waiter never switched the ask to pull")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := tr.WaitForResolution(context.Background(), cid, 10*time.Millisecond, true); err != nil {
+		t.Fatal(err)
+	}
+	if ask, _ := tr.Get(cid); ask.ReplyDelivery != "pull" {
+		t.Fatalf("a short waiter leaving must not end the long waiter's pull, got %q", ask.ReplyDelivery)
+	}
+	tr.Close(context.Background(), cid, "ack")
+	<-long
+
+	p := defaultAsk("alice", "bob")
+	p.ReplyDelivery = "pull"
+	pulled := reg(t, tr, p)
+	if _, err := tr.WaitForResolution(context.Background(), pulled, 10*time.Millisecond, true); err != nil {
+		t.Fatal(err)
+	}
+	if ask, _ := tr.Get(pulled); ask.ReplyDelivery != "pull" {
+		t.Fatalf("an ask opened as pull must stay pull, got %q", ask.ReplyDelivery)
 	}
 }
 
