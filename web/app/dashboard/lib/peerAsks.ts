@@ -38,6 +38,26 @@ export function peerInboxEntries(items: InboxItem[], peerId: string): InboxThrea
     .map((item) => ({ type: "inbox_entry", id: `inbox-${item.id}`, timestamp: item.created_at, item }));
 }
 
+/** The human's answer to one of the peer's asks, placed at the time they answered. */
+export interface InboxReplyEntry {
+  type: "inbox_reply";
+  id: string;
+  timestamp: string;
+  item: InboxItem;
+}
+
+/**
+ * The human's answers to the peer's asks, as their own entries (the app's
+ * rule: your answer sits in the thread as your message, linked to the
+ * question). An answer the transcript already shows as a turn, by the ask's
+ * correlation id, is left to the transcript.
+ */
+export function humanReplyEntries(entries: InboxThreadEntry[], shownCids: Set<string>): InboxReplyEntry[] {
+  return entries
+    .filter(({ item }) => item.kind === "ask" && item.reply_text && item.replied_at && !(item.correlation_id && shownCids.has(item.correlation_id)))
+    .map(({ item }) => ({ type: "inbox_reply", id: `reply-${item.id}`, timestamp: item.replied_at as string, item }));
+}
+
 /**
  * Whether a live mesh event is the same message as one of the inbox entries,
  * so the thread shows it once, as the inbox entry: an ask or a reply by its

@@ -312,7 +312,11 @@ export interface InboxItem {
   answerable?: boolean;
   correlation_id?: string;
   read_surface?: string;
+  replied_at?: string;
   reply_surface?: string;
+  /** What the human answered with: their words, or the chosen option's title. */
+  reply_text?: string;
+  reply_option_id?: string;
   question?: AskQuestion | null;
   attachments?: AttachmentRef[];
 }

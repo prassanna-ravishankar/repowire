@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { byTime, peerInboxEntries, shownAsInboxEntry } from "./peerAsks";
+import { byTime, humanReplyEntries, peerInboxEntries, shownAsInboxEntry } from "./peerAsks";
 import type { Event, InboxItem } from "../types";
 
 const item = (opts: Partial<InboxItem>): InboxItem => ({
@@ -37,5 +37,28 @@ describe("peerAsks", () => {
     const a = { timestamp: "2025-01-01T00:00:00.500Z" };
     const b = { timestamp: "2025-01-01T00:00:01Z" };
     expect([b, a].sort(byTime)).toEqual([a, b]);
+  });
+});
+
+describe("humanReplyEntries", () => {
+  const ask = (id: string, extra: Partial<InboxItem> = {}): InboxItem => ({
+    id, direction: "in", kind: "ask", from: "alpha", from_peer_id: "p1", text: `q ${id}`, created_at: "2025-01-01T00:00:01Z",
+    read: true, replied: true, correlation_id: `ask-${id}`, ...extra,
+  });
+  const entries = (items: InboxItem[]) => peerInboxEntries(items, "p1");
+
+  it("places each answered ask's reply at the time it was answered", () => {
+    const got = humanReplyEntries(entries([ask("1", { reply_text: "Here", replied_at: "2025-01-01T00:00:05Z" })]), new Set());
+    expect(got).toEqual([{ type: "inbox_reply", id: "reply-1", timestamp: "2025-01-01T00:00:05Z", item: expect.objectContaining({ id: "1" }) }]);
+  });
+
+  it("skips replies without text or time, notes, and answers the transcript already shows", () => {
+    const items = [
+      ask("1"),
+      ask("2", { reply_text: "x" }),
+      ask("3", { kind: "notify", reply_text: "x", replied_at: "2025-01-01T00:00:05Z" }),
+      ask("4", { reply_text: "x", replied_at: "2025-01-01T00:00:05Z" }),
+    ];
+    expect(humanReplyEntries(entries(items), new Set(["ask-4"]))).toEqual([]);
   });
 });

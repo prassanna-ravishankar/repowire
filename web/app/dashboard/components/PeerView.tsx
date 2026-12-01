@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { AlertCircle, Bell, Check, Clock, Copy, Paperclip, Play, RefreshCw, RotateCcw, RotateCw, Search, Send, Trash2, X } from "lucide-react";
+import { AlertCircle, Bell, Check, Clock, Copy, CornerUpLeft, Paperclip, Play, RefreshCw, RotateCcw, RotateCw, Search, Send, Trash2, X } from "lucide-react";
 import { cn, shortPath, statusDot } from "../lib/utils";
 import { registerSnapshotProvider, useFrozenThread, useIsPeerProtected } from "../lib/protection";
 import { clearDraft, setDraftFile, setDraftText, useDraftFile, useDraftText } from "../lib/drafts";
@@ -12,7 +12,7 @@ import {
   listTemplates,
   saveTemplate,
 } from "../lib/templates";
-import { askTargetKey, byTime, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxThreadEntry } from "../lib/peerAsks";
+import { askTargetKey, byTime, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
 import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
 import { peerLabel } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
@@ -178,7 +178,7 @@ interface HistoryTimelineTurn extends TranscriptTurn {
   id: string;
 }
 
-type ThreadItemEntry = Event | ChatTurnDeltaGroup | HistoryTimelineTurn | InboxThreadEntry;
+type ThreadItemEntry = Event | ChatTurnDeltaGroup | HistoryTimelineTurn | InboxThreadEntry | InboxReplyEntry;
 
 type InboxReplyFn = (id: string, body: InboxReply) => Promise<{ action?: string; error?: string }>;
 
@@ -288,8 +288,15 @@ export function PeerView({
     const merged = mergeTimeline(turns, scopedEvents, activeSessionId);
     const asks = peerInboxEntries(inboxItems, id);
     if (asks.length === 0) return merged;
+    // An answer the agent's transcript already shows as the human's turn stays there.
+    const answeredInTranscript = new Set(
+      turns
+        .filter((turn) => turn.role === "user" && turn.provenance?.sender.kind === "human" && turn.provenance.correlation_id)
+        .map((turn) => turn.provenance?.correlation_id as string),
+    );
+    const replies = humanReplyEntries(asks, answeredInTranscript);
     // One ordering rule, as in the app: every entry sorts by its own time.
-    return [...merged.filter((entry) => !shownAsInboxEntry(entry as Event, asks)), ...asks].sort(byTime);
+    return [...merged.filter((entry) => !shownAsInboxEntry(entry as Event, asks)), ...asks, ...replies].sort(byTime);
   }, [activeSessionId, events, inboxItems, peer.peer_id, pinnedSearchTurn, timelineTurns]);
 
   const runSearch = useCallback(async () => {
@@ -322,6 +329,12 @@ export function PeerView({
       setSearchLoading(false);
     }
   }, [apiBase, peer.name, searchLoading, searchQuery]);
+
+  // A reply's hint: back to the question it answers, ringed, as the banner does.
+  const jumpToAsk = useCallback((correlationId: string) => {
+    setHighlightTarget(askTargetKey(correlationId));
+    setJumpNonce((n) => n + 1);
+  }, []);
 
   const jumpToSearchResult = useCallback((result: TimelineSearchResult) => {
     const targetKey = timelineKey(result.item.session_id, result.item.turn_id);
@@ -686,6 +699,8 @@ export function PeerView({
                   >
                     {event.type === "inbox_entry" ? (
                       <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} />
+                    ) : event.type === "inbox_reply" ? (
+                      <HumanReplyItem item={event.item} onJump={jumpToAsk} />
                     ) : event.type === "chat_turn_delta_group" ? (
                       <StreamingTurnItem group={event} peer={peer} />
                     ) : event.type === "history_turn" ? (
@@ -813,6 +828,41 @@ function inboxTag(item: InboxItem): { text: string; tone: string } {
  * app's rule). An open ask carries its quick answers as chips under it; a
  * written answer goes through the Inbox. An answered ask stays where it was.
  */
+/** The first words of a message, for a reply's hint row. */
+function excerpt(text: string, max = 60): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+/**
+ * The human's answer to an ask, on their side of the thread at the time they
+ * answered, under a hint naming the question; the hint jumps back to it.
+ */
+function HumanReplyItem({ item, onJump }: { item: InboxItem; onJump: (correlationId: string) => void }) {
+  const via = item.reply_surface && item.reply_surface !== "dashboard" && item.reply_surface !== "api" ? ` via ${item.reply_surface}` : "";
+  return (
+    <div className="mb-4 flex flex-col items-end" data-inbox-reply={item.id}>
+      <div className="mb-1 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
+        you{via} · {formatTime(item.replied_at ?? item.created_at)}
+      </div>
+      <div className="max-w-[82%] min-w-0 rounded border-r-2 border-primary/40 bg-primary/5 p-3 font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere]">
+        {item.correlation_id ? (
+          <button
+            type="button"
+            onClick={() => onJump(item.correlation_id as string)}
+            className="mb-1.5 flex w-full items-center gap-1.5 border-l-2 border-outline/50 pl-2 text-left text-[11px] leading-5 text-outline hover:text-on-surface"
+            aria-label={`Show the question: ${excerpt(item.text)}`}
+          >
+            <CornerUpLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">{excerpt(item.text)}</span>
+          </button>
+        ) : null}
+        <p className="whitespace-pre-wrap break-words">{item.reply_text}</p>
+      </div>
+    </div>
+  );
+}
+
 function InboxThreadItem({
   item,
   peer,
