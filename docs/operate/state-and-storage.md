@@ -18,7 +18,7 @@ Schema version 17 adds [cross-machine circles](../concepts/peers-and-circles.md#
 
 Schema version 19 adds `peer_wire_visibility`: each peer's chosen [wire visibility](../reference/mcp-tools.md#set_wire_visibility), kept like its message delivery mode: exempt from retention, and deleted with the delivery mode when the peer's id is closed for good (a hard retirement). From this version the stages that name a thread's parties (an ask's `created`, `delegated` and `reassigned`, a notify's `resolved_peer`) carry a `provenance` detail: each party's circle, role and visibility at that moment. Retention strips message text from trace details, never provenance.
 
-Schema version 21 adds `push_devices`: the APNs device tokens of [iOS app](../use/features/ios-app.md) installs, which render the human inbox as notifications. A token leaves the table when the app unregisters it or APNs reports it dead, so the table is exempt from retention.
+Schema version 22 adds `push_devices`: the APNs device tokens of [iOS app](../use/features/ios-app.md) installs, which render the human inbox as notifications. A token leaves the table when the app unregisters it or APNs reports it dead, so the table is exempt from retention.
 
 ## Attachments
 

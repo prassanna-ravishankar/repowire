@@ -1985,3 +1985,75 @@ describe("PeerView composer answers the newest open ask (#710, app parity)", () 
     expect(screen.getByTestId("replying-to")).toHaveTextContent("question newest");
   });
 });
+
+describe("PeerView shows the human's answer to an ask as their own message (#715)", () => {
+  const answered: InboxItem = {
+    id: "7",
+    direction: "in",
+    kind: "ask",
+    from: PEER.name,
+    from_peer_id: PEER.peer_id,
+    text: "Laptop update is live. Quick check: send any message",
+    created_at: "2025-01-01T00:00:01Z",
+    read: true,
+    replied: true,
+    answerable: false,
+    correlation_id: "ask-7",
+    replied_at: "2025-01-01T00:00:05Z",
+    reply_surface: "ios",
+    reply_text: "Here",
+  };
+  const props = { peer: PEER, apiBase: "", onClose: () => {}, onSent: () => {}, onInboxReply: vi.fn() };
+
+  it("places the answer after the question, on the human's side, with a hint naming the question", () => {
+    const later = chatTurn("e9", "thanks", "2025-01-01T00:00:09Z");
+    render(<PeerView {...props} events={[later]} inboxItems={[answered]} />);
+    const reply = document.querySelector("[data-inbox-reply='7']") as HTMLElement;
+    expect(reply).not.toBeNull();
+    expect(within(reply).getByText("Here")).toBeInTheDocument();
+    expect(within(reply).getByText(/via ios/)).toBeInTheDocument();
+    expect(within(reply).getByRole("button", { name: /Show the question: Laptop update is live/ })).toBeInTheDocument();
+    const order = [...document.querySelectorAll("[data-inbox-item], [data-inbox-reply]")].map((el) => el.getAttribute("data-inbox-item") ? "ask" : "reply");
+    expect(order).toEqual(["ask", "reply"]);
+    const all = document.body.textContent ?? "";
+    expect(all.indexOf("Here")).toBeLessThan(all.indexOf("thanks"));
+  });
+
+  it("jumps back to the question from the hint", async () => {
+    stubTranscript();
+    render(<PeerView {...props} events={[]} inboxItems={[answered]} />);
+    scrollSpy.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: /Show the question/ }));
+    expect(screen.getByTestId("timeline-ask:ask-7").className).toContain("ring-2");
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
+  });
+
+  it("draws nothing extra without a reply text (an older daemon, or a bare acknowledgement)", () => {
+    render(<PeerView {...props} events={[]} inboxItems={[{ ...answered, reply_text: undefined }]} />);
+    expect(document.querySelector("[data-inbox-reply]")).toBeNull();
+    expect(screen.getByText("Answered")).toBeInTheDocument();
+  });
+
+  it("leaves an answer a live turn already carries to that turn (the agent took it while the thread was open)", () => {
+    const live: Event = {
+      ...chatTurn("e8", '<peer-message from="@prass" type="notify">[ack #ask-7 from @prass] Here</peer-message>', "2025-01-01T00:00:06Z"),
+      role: "user",
+    };
+    render(<PeerView {...props} events={[live]} inboxItems={[answered]} />);
+    expect(document.querySelector("[data-inbox-reply]")).toBeNull();
+    expect(screen.getByText(/\[ack #ask-7 from @prass\] Here/)).toBeInTheDocument();
+  });
+
+  it("leaves an answer the transcript already shows as the human's turn to the transcript", async () => {
+    stubTranscript([
+      {
+        role: "user", text: "[ack #ask-7 from @prass] Here", timestamp: "2025-01-01T00:00:05Z", session_id: "s1", turn_id: "u1", tool_calls: [],
+        provenance: { sender: { kind: "human", name: "prass" }, verified: true, correlation_id: "ask-7", body: "Here" },
+      },
+    ]);
+    const withSession = { ...PEER, metadata: { hook_session_id: "s1" } };
+    render(<PeerView {...props} peer={withSession} events={[]} inboxItems={[answered]} />);
+    await waitFor(() => expect(document.querySelector("[data-inbox-reply]")).toBeNull());
+    expect(screen.getByText("Here")).toBeInTheDocument();
+  });
+});

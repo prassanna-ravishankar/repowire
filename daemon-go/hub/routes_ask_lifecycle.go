@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -39,6 +40,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/routing"
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // askRoutesRegistry is the narrow registry seam the ask-lifecycle routes need.
@@ -132,6 +134,51 @@ func (h *Hub) recordAskClosed(ctx context.Context, ask *service.Ask, reason, rep
 		return
 	}
 	h.traceAskClosed(ctx, ask, reason, reply)
+	h.recordHumanReply(ctx, ask, reason, reply)
+}
+
+// humanReplyReasons are the closes by which the ask's holder answered it.
+var humanReplyReasons = map[string]bool{"ack": true, "ack_with_msg": true, "answered": true, "declined": true}
+
+// recordHumanReply stores the human's answer on their inbox items for ask, so
+// every client can show it beside the question, whichever surface or API the
+// human answered from. The surface comes from the inbox reply that carried
+// it, else "api".
+func (h *Hub) recordHumanReply(ctx context.Context, ask *service.Ask, reason, reply string) {
+	if h.inbox == nil || ask == nil || !humanReplyReasons[reason] {
+		return
+	}
+	if human, _ := h.inbox.Human(); human == "" || ask.ToPeerID != human {
+		return
+	}
+	r := state.InboxReply{Surface: inboxSurfaceFrom(ctx), Text: reply}
+	if reason == "declined" {
+		// Said as the thread says it, so a decline never reads as an answer.
+		r.Text = "Declined"
+		if reply != "" {
+			r.Text += ": " + reply
+		}
+	}
+	if reason == "answered" && ask.Answer != nil && ask.Answer.OptionID != nil {
+		r.OptionID = *ask.Answer.OptionID
+	}
+	if err := h.inbox.MarkAskReplied(ctx, ask.CorrelationID, r); err != nil {
+		log.Printf("inbox: record reply to %s: %v", ask.CorrelationID, err)
+	}
+}
+
+type inboxSurfaceKey struct{}
+
+// withInboxSurface tags ctx with the surface an inbox reply came from.
+func withInboxSurface(ctx context.Context, surface string) context.Context {
+	return context.WithValue(ctx, inboxSurfaceKey{}, surface)
+}
+
+func inboxSurfaceFrom(ctx context.Context) string {
+	if s, _ := ctx.Value(inboxSurfaceKey{}).(string); s != "" {
+		return s
+	}
+	return "api"
 }
 
 // traceSendFailed records the terminal stage of an ask whose delivery failed,
@@ -980,6 +1027,7 @@ func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, f
 				return err
 			}
 		}
+		h.recordPulledReply(ctx, ask, sender, framed, attachments)
 		h.recordAskClosed(ctx, ask, closeReason, message, true, len(attachments) > 0)
 		return nil
 	}
@@ -1006,6 +1054,31 @@ func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, f
 	_, _ = h.ask.asks.Close(ctx, ask.CorrelationID, closeReason)
 	h.recordAskClosed(ctx, ask, closeReason, message, res.Delivered(), len(attachments) > 0)
 	return nil
+}
+
+// recordPulledReply stores a pull-mode ask's reply as a reply message to the
+// asker (#690), as a pushed reply is stored by its delivery. Nothing is pushed:
+// the waiter returns the reply, and an asker that stopped waiting reads it in
+// full with read_message or list_messages, where it stays unread until then.
+func (h *Hub) recordPulledReply(ctx context.Context, ask *service.Ask, sender, framed string, attachments []map[string]any) {
+	// A remote asker's reply is recorded by its own machine, when the
+	// result settles there (deliverOutbound): no local peer reads it here.
+	if h.messages == nil || ask == nil || ask.FromPeerID == "" || proto.IsRemotePeerID(ask.FromPeerID) {
+		return
+	}
+	// A sender that is not a peer (the operator) is named, with no id, as
+	// a pushed notice names it.
+	fromID, fromName := "", sender
+	if sender == string(ask.ToPeerID) {
+		fromID, fromName = sender, string(ask.ToPeerName)
+	} else if p, ok := h.ask.reg.GetPeer(proto.PeerID(sender)); ok && p != nil {
+		fromID, fromName = string(p.PeerID), string(p.DisplayName)
+	}
+	h.messages.Record(ctx, state.PeerMessage{
+		Kind: state.MessageReply, PeerID: string(ask.FromPeerID), PeerName: string(ask.FromPeerName),
+		FromPeerID: fromID, FromName: fromName, CorrelationID: ask.CorrelationID,
+		TraceID: ask.CorrelationID, Text: framed, Attachments: attachments,
+	})
 }
 
 // ----------------------------------------------------------------------------
@@ -1108,6 +1181,7 @@ func (h *Hub) answerDirect(ctx context.Context, req AnswerRequest) (AnswerRespon
 		delivered = true // nothing to push
 	} else if recorded.ReplyDelivery == "pull" {
 		delivered = true // the resolved waiter returns the recorded answer
+		h.recordPulledReply(ctx, recorded, string(recorded.ToPeerID), recorded.ReplyFrame("ack")+" "+body, req.Attachments)
 	} else {
 		framed := recorded.ReplyFrame("ack") + " " + body
 		res, derr := h.ask.delivery.Notify(ctx, service.NotifyParams{

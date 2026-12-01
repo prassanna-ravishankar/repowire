@@ -725,3 +725,65 @@ func TestHumanInboxThreadReplyUnderProgressAnswersTheOpenAsk(t *testing.T) {
 		t.Fatalf("ask still open: %+v", ask)
 	}
 }
+
+// The human's answer is stored on their inbox item, whichever way it came:
+// an inbox reply carries its surface, a direct /answer reads "api" and keeps
+// the chosen option's id beside its title.
+func TestHumanReplyTextIsStoredOnTheInboxItem(t *testing.T) {
+	s := newInboxStack(t)
+	agent := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "merge #12?"}))
+	itemID := asked["inbox"].(map[string]any)["item_id"].(string)
+	if r := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+itemID+"/reply", map[string]any{"surface": "ios", "text": "Here"})); r["action"] != "acked" {
+		t.Fatalf("reply = %+v", r)
+	}
+	item := decodeBody(t, httpGet(t, s.srv.URL+"/inbox/"+itemID))
+	if item["reply_text"] != "Here" || item["reply_surface"] != "ios" || item["replied"] != true || item["reply_option_id"] != nil {
+		t.Fatalf("item after an inbox reply = %+v", item)
+	}
+
+	options := []map[string]any{{"id": "yes", "title": "Yes, deploy"}, {"id": "later", "title": "Later"}}
+	choice := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "deploy?",
+		"question": map[string]any{"kind": "choice", "options": options}}))
+	choiceItem := choice["inbox"].(map[string]any)["item_id"].(string)
+	human := string(s.human)
+	if resp := postJSON(t, s.srv.URL+"/answer", map[string]any{"correlation_id": choice["correlation_id"], "from_peer": human, "option_id": "yes"}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("answer: %d", resp.StatusCode)
+	}
+	item = decodeBody(t, httpGet(t, s.srv.URL+"/inbox/"+choiceItem))
+	if item["reply_text"] != "Yes, deploy" || item["reply_option_id"] != "yes" || item["reply_surface"] != "api" || item["replied"] != true {
+		t.Fatalf("item after a direct answer = %+v", item)
+	}
+}
+
+// #690: a pull-mode ask's reply is recorded as a reply message to the asker,
+// in full, so an asker that stopped waiting can still read it.
+func TestPullAskReplyIsRecordedForTheAsker(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	agent := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "long answer please", "reply_delivery": "pull"}))
+	cid := asked["correlation_id"].(string)
+	itemID := asked["inbox"].(map[string]any)["item_id"].(string)
+	long := strings.Repeat("word ", 300) + "END"
+	if r := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+itemID+"/reply", map[string]any{"surface": "ios", "text": long})); r["action"] != "acked" {
+		t.Fatalf("reply = %+v", r)
+	}
+	got, err := s.store.ListPeerMessages(context.Background(), state.PeerMessageFilter{PeerID: string(agent.id)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply *state.PeerMessage
+	for i := range got {
+		if got[i].Kind == state.MessageReply && got[i].CorrelationID == cid {
+			reply = &got[i]
+		}
+	}
+	if reply == nil || !strings.HasSuffix(reply.Text, "END") || reply.FromPeerID != string(s.human) || reply.ReadAt != "" {
+		t.Fatalf("pull reply message = %+v (all %d)", reply, len(got))
+	}
+}

@@ -609,3 +609,37 @@ func TestRemoteHTTPNotifyAndBroadcast(t *testing.T) {
 	}
 	bob.next(t, "http hands")
 }
+
+// #690 across machines: a pull asker that stopped waiting reads the reply on
+// its own machine; the target machine keeps no copy for a peer it cannot serve.
+func TestRemotePullReplyIsRecordedForTheAskerOnItsMachine(t *testing.T) {
+	_, alpha, beta := twoMachines(t)
+	alpha.h.WithMessages(service.NewMessages(alpha.store))
+	beta.h.WithMessages(service.NewMessages(beta.store))
+	asker := alpha.agent(t, "asker", "proj", nil)
+	bob := beta.agent(t, "bob", "proj", nil)
+	_, sent := alpha.post(t, "/ask", map[string]any{"from_peer": string(asker.id), "to_peer": bob.name + "@beta", "text": "q", "reply_delivery": "pull"})
+	cid := sent["correlation_id"].(string)
+	bob.next(t, "q")
+	long := strings.Repeat("word ", 200) + "END"
+	beta.post(t, "/ack", map[string]any{"correlation_id": cid, "message": long, "from_peer": string(bob.id)})
+
+	ctx := context.Background()
+	replyFor := func(store *state.Store, peerID string) *state.PeerMessage {
+		msgs, _ := store.ListPeerMessages(ctx, state.PeerMessageFilter{PeerID: peerID})
+		for i := range msgs {
+			if msgs[i].Kind == state.MessageReply && msgs[i].CorrelationID == cid {
+				return &msgs[i]
+			}
+		}
+		return nil
+	}
+	eventually(t, func() bool { return replyFor(alpha.store, string(asker.id)) != nil })
+	if got := replyFor(alpha.store, string(asker.id)); !strings.HasSuffix(got.Text, "END") || got.ReadAt != "" || got.FromPeerID != string(proto.RemotePeerID("beta", string(bob.id))) {
+		t.Fatalf("asker's reply %+v", got)
+	}
+	if got := replyFor(beta.store, string(proto.RemotePeerID("alpha", string(asker.id)))); got != nil {
+		t.Fatalf("target kept a copy for the remote asker: %+v", got)
+	}
+	asker.quiet(t, 300*time.Millisecond)
+}
