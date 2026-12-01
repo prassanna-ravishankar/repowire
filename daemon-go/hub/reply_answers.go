@@ -95,6 +95,9 @@ func (h *Hub) addressesAsker(req AskRequest, item *state.InboxItem) bool {
 	if req.ToPeer == "" {
 		return true
 	}
+	if req.ToPeer == item.FromPeerID {
+		return true // the asker by id, even when it has left the registry
+	}
 	to := req.ToPeer
 	if p := h.senderPeer(&to); p != nil {
 		return string(p.PeerID) == item.FromPeerID
