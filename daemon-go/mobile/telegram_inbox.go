@@ -306,6 +306,22 @@ func (b *Telegram) replyInbox(ctx context.Context, id string, payload map[string
 // rendered. handled is false when the message is not an inbox item (or the
 // daemon has no inbox), so the caller treats the text as an ordinary message.
 func (b *Telegram) onReply(ctx context.Context, replyTo int64, text string, messageID int64) (handled bool, err error) {
+	return b.replyOn(ctx, replyTo, text, messageID, false)
+}
+
+// onPlainAnswer answers the ask the human just read: plain text answers an
+// open ask only when that ask is the newest message in the chat, the one right
+// before the human's own (message ids in a private chat count both sides).
+// Anything else between them, a later push or the human's own message, means
+// the text is new, so it goes to the current target as before.
+func (b *Telegram) onPlainAnswer(ctx context.Context, text string, messageID int64) (handled bool, err error) {
+	if messageID <= 1 {
+		return false, nil
+	}
+	return b.replyOn(ctx, messageID-1, text, messageID, true)
+}
+
+func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, messageID int64, answerOnly bool) (handled bool, err error) {
 	if replyTo == 0 {
 		return false, nil
 	}
@@ -313,12 +329,17 @@ func (b *Telegram) onReply(ctx context.Context, replyTo int64, text string, mess
 		"surface": "telegram", "surface_ref": strconv.FormatInt(replyTo, 10),
 		"ref": strconv.FormatInt(messageID, 10), "text": text,
 	}
+	if answerOnly {
+		payload["answer_only"] = true
+	}
 	var result map[string]any
 	resp, err := b.daemon.JSON(ctx, http.MethodPost, "/inbox/reply", payload, &result)
 	if err != nil {
 		return true, err
 	}
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusServiceUnavailable {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusServiceUnavailable || answerOnly && resp.StatusCode >= 300 {
+		// A guessed answer that did not land must not lose the message: it
+		// goes on as ordinary text.
 		return false, nil
 	}
 	if resp.StatusCode >= 300 {

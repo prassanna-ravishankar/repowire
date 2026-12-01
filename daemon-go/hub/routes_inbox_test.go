@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -908,6 +910,89 @@ func TestInReplyToIsStoredAndReturned(t *testing.T) {
 		}
 		if resp := postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": "x", "in_reply_to": bad}); resp.StatusCode != http.StatusUnprocessableEntity {
 			t.Fatalf("ask in_reply_to %q: %d", bad[:8], resp.StatusCode)
+		}
+	}
+}
+
+// answer_only acts only on an ask the human can answer: an open ask is acked,
+// a notify or a closed ask is a 404 and nothing is sent.
+func TestHumanInboxAnswerOnlyActsOnlyOnAnOpenAsk(t *testing.T) {
+	s := newInboxStack(t)
+	var refs atomic.Int64
+	refs.Store(700)
+	s.connect(t, map[string]any{"display_name": "telegram", "circle": "default", "backend": "claude-code",
+		"role": "service", "path": "/telegram", "capabilities": []string{proto.CapInboxSurface}},
+		func(map[string]any, int) map[string]any {
+			ref := strconv.FormatInt(refs.Add(1), 10)
+			return map[string]any{"status": "pushed", "surface_ref": ref, "surface_refs": []string{ref}}
+		})
+	agent := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	waitRef := func(ref string) {
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if found, _ := s.store.InboxItemBySurfaceRef(context.Background(), "telegram", ref); found != nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("nothing receipted as %s", ref)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	answer := func(ref, text string) *http.Response {
+		return postJSON(t, s.srv.URL+"/inbox/reply", map[string]any{
+			"surface": "telegram", "surface_ref": ref, "ref": "900", "text": text, "answer_only": true})
+	}
+
+	_ = decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "fyi"}))
+	waitRef("701")
+	if resp := answer("701", "thanks"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("answer_only on a notify = %d, want 404", resp.StatusCode)
+	}
+
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "build it?"}))
+	cid := asked["correlation_id"].(string)
+	waitRef("702")
+	replied := decodeBody(t, answer("702", "go"))
+	if replied["action"] != "acked" || replied["correlation_id"] != cid {
+		t.Fatalf("answer_only on an open ask = %+v", replied)
+	}
+	if resp := answer("702", "again"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("answer_only on a closed ask = %d, want 404", resp.StatusCode)
+	}
+
+	// A choice needs one of its options: text alone is refused.
+	choice := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "allow?",
+		"question": map[string]any{"kind": "choice", "options": []any{map[string]any{"id": "yes", "title": "Yes"}}}}))
+	waitRef("703")
+	if resp := answer("703", "what's the status?"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("answer_only text on a choice = %d, want 404", resp.StatusCode)
+	}
+	if ask, _ := s.asks.Get(choice["correlation_id"].(string)); ask.Closed {
+		t.Fatal("text closed a choice question")
+	}
+
+	// A progress note threaded under an open ask is not the ask: only the
+	// item rendered as that very ref counts.
+	open := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "ship it?"}))
+	openCID := open["correlation_id"].(string)
+	waitRef("704")
+	_ = decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "CI is running", "correlation_id": openCID}))
+	waitRef("705")
+	if resp := answer("705", "new request"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("answer_only under a progress note = %d, want 404", resp.StatusCode)
+	}
+	if ask, _ := s.asks.Get(openCID); ask.Closed {
+		t.Fatal("text under a progress note closed the ask above it")
+	}
+
+	items, err := s.store.ListInbox(context.Background(), state.InboxFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.Direction == state.InboxOut {
+			t.Fatalf("a refused answer_only sent something: %+v", item)
 		}
 	}
 }
