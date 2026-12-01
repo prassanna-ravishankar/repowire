@@ -37,6 +37,13 @@ func (h *Hub) EventsStreamRoutes(mux *http.ServeMux) {
 
 // handleEventsStream streams dashboard events over SSE.
 //
+// ?since=<event id> resumes a stream: the first batch is only what followed
+// that event, as GET /events?since. A client reopening a stream that a proxy
+// cut (the hosted relay's load balancer ends long responses) then gets the
+// events it missed instead of the whole window again. An id no longer held
+// falls back to the whole window (EventsSince), so nothing is skipped; the
+// client drops what it already has by id.
+//
 // Subscribe-before-flush so an event added concurrently with the initial flush
 // still wakes the loop. The loop selects on: the request context (client gone),
 // the subscribe channel (drain EventsSince(cursor), advance cursor), and a 15s
@@ -72,8 +79,9 @@ func (h *Hub) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 	// so that error is ignored rather than aborting the stream.
 	rc := http.NewResponseController(w)
 
-	var lastEventID string
-	initial := h.reg.GetEvents()
+	since := r.URL.Query().Get("since")
+	lastEventID := since
+	initial := h.reg.EventsSince(since)
 	_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
 	for _, ev := range initial {
 		if !writeSSEEvent(w, ev) {
@@ -88,12 +96,9 @@ func (h *Hub) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wrote(initial)
-	// Drain any wake raised during the initial flush: we have already delivered
-	// everything currently buffered, so collapse a stale signal.
-	select {
-	case <-wake:
-	default:
-	}
+	// A wake raised since subscribing is left pending, never drained: it may
+	// be the only signal for an event added after the batch above was read
+	// (say during its flush). A stale wake costs one empty EventsSince.
 
 	ticker := time.NewTicker(sseHeartbeat)
 	defer ticker.Stop()

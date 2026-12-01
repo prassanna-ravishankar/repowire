@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -81,7 +82,7 @@ type PeerDelivery struct {
 
 	queueTTLSeconds float64
 	queueMax        int
-	recall          config.OrchestratorRecallConfig
+	recall          *orchestratorRecall
 	// inbox, when wired, owns delivery to the human peer: a message to the
 	// human is stored there instead of written to a socket.
 	inbox *Inbox
@@ -141,7 +142,7 @@ func (d *PeerDelivery) MessageMode(ctx context.Context, p *proto.Peer) string {
 }
 
 func (d *PeerDelivery) WithOrchestratorRecall(settings config.OrchestratorRecallConfig) *PeerDelivery {
-	d.recall = settings
+	d.recall = newOrchestratorRecall(settings)
 	return d
 }
 
@@ -260,6 +261,10 @@ type NotifyParams struct {
 	// retry, for callers that promise at most one dispatch (cross-machine
 	// notifies). A busy recipient is still queued, and reported Queued.
 	NoFallbackQueue bool
+	// Scheduled marks a delivery a schedule fired or the daemon generated
+	// (a job completion): it gets no orchestrator recall
+	// (rfcs/orchestrator-recall.md).
+	Scheduled bool
 }
 
 // DeliverAskParams are the inputs to DeliverAsk (the ask is ALREADY registered
@@ -277,11 +282,29 @@ type DeliverAskParams struct {
 	// OnACPComplete is the ACP reply callback; nil → default (notify the asker /
 	// stash on offline). Relevant only when ACPRoute returns a decision.
 	OnACPComplete func(ctx context.Context, cid string, reply, errMsg *string)
+	// Scheduled marks an ask a schedule or job fired: no orchestrator recall.
+	Scheduled bool
 }
 
 // ----------------------------------------------------------------------------
 // Notify
 // ----------------------------------------------------------------------------
+
+// acpPrompt renders a delivery for an ACP session the way the hooks and the
+// codex bridge render theirs (proto.FormatInbound, with attachment lines and
+// the recall block after), so the agent sees who wrote it and its transcript
+// turn can be verified (#692). text is the wire text: an ask over ACP has no
+// ack hint, because the prompt's reply answers it.
+func (d *PeerDelivery) acpPrompt(from *proto.Peer, fromName proto.DisplayName, target *proto.Peer, typ proto.FrameType, correlationID, messageID, text string, attachments []map[string]any, recall string) string {
+	role := ""
+	if from != nil && d.router != nil && d.router.human != nil {
+		if id, _ := d.router.human.Human(); id == from.PeerID {
+			role = string(proto.RoleHuman)
+		}
+	}
+	body := text + proto.FormatAttachments(attachments)
+	return proto.FormatInbound(string(fromName), role, string(target.DisplayName), string(typ), correlationID, messageID, body) + proto.RecallBlock(recall)
+}
 
 // Notify resolves+authorizes the target via reg.CheckAccess, seed-gates a
 // pending_first_turn WS target, records the message for an agent recipient,
@@ -320,7 +343,13 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	if !params.SkipSeedGate {
 		d.gateOnSeedSettled(ctx, target)
 	}
-	params.Text = addOrchestratorRecall(params.Text, string(fromName), peerIDString(fromID), target, d.recall)
+	// Recall is delivery context, not message text: it is never recorded,
+	// it rides the frame beside the body, and its hits count as shown only
+	// once a transport accepts the delivery (rfcs/orchestrator-recall.md).
+	recall := d.recall.For(params.Text, from, params.FromPeer, target, params.Scheduled)
+	if err := frameFits(params.Text, params.Attachments, recall.Text); err != nil {
+		return NotifyResult{}, err
+	}
 	kind := state.MessageNotify
 	if params.CorrelationID != "" {
 		kind = state.MessageReply
@@ -346,7 +375,8 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	toSessionID := d.sessionIDForPeer(ctx, &target.PeerID)
 
 	if decision, ok := d.transport.ACPRoute(target); ok && decision != nil {
-		if err := decision.Prompt(params.Text, func(_ ACPPromptResult, err error) {
+		prompt := d.acpPrompt(from, fromName, target, proto.FrameNotify, "", messageID(msg), params.Text, params.Attachments, recall.Text)
+		if err := decision.Prompt(prompt, func(_ ACPPromptResult, err error) {
 			if err != nil {
 				log.Printf("delivery: ACP notify to %s failed: %v", target.PeerID, err)
 			}
@@ -354,6 +384,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 			return NotifyResult{}, err
 		}
 		d.markPushed(ctx, msg, pull)
+		recall.Shown()
 		return NotifyResult{
 			Status:                "sent",
 			DeliveryState:         "delivered",
@@ -377,7 +408,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 
 	hookDelivery, err := d.router.SendNotification(
 		ctx, SenderOf(from, params.FromPeer), target.PeerID, target.DisplayName,
-		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, messageID(msg),
+		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, messageID(msg), recall.Text,
 	)
 	if err != nil {
 		if !params.NoFallbackQueue && (errors.Is(err, ErrNotConnected) || errors.Is(err, ErrTransportUnavailable)) {
@@ -386,6 +417,11 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		return NotifyResult{}, err
 	}
 	d.markPushed(ctx, msg, pull)
+	// A notify receipt that reports failure is returned, not raised: the
+	// recall was not shown, so it uses up nothing.
+	if !receiptFailed(hookDelivery) {
+		recall.Shown()
+	}
 
 	return NotifyResult{
 		Status:                "sent",
@@ -606,7 +642,10 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 	}
 
 	d.gateOnSeedSettled(ctx, target)
-	params.Text = addOrchestratorRecall(params.Text, string(fromName), stringValuePeer(from), target, d.recall)
+	recall := d.recall.For(params.Text, from, params.FromPeer, target, params.Scheduled)
+	if err := frameFits(params.Text, params.Attachments, recall.Text); err != nil {
+		return AskResult{}, err
+	}
 	msg := d.messages.Record(ctx, state.PeerMessage{
 		Kind: state.MessageAsk, PeerID: string(target.PeerID), PeerName: string(target.DisplayName),
 		FromPeerID: stringValuePeer(from), FromName: string(fromName), CorrelationID: params.CorrelationID,
@@ -638,7 +677,8 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		if callback == nil {
 			callback = d.completeACPAsk
 		}
-		err = decision.Prompt(params.Text, func(result ACPPromptResult, promptErr error) {
+		prompt := d.acpPrompt(from, fromName, target, proto.FrameAsk, params.CorrelationID, messageID(msg), params.Text, params.Attachments, recall.Text)
+		err = decision.Prompt(prompt, func(result ACPPromptResult, promptErr error) {
 			var reply, errText *string
 			if promptErr != nil {
 				text := promptErr.Error()
@@ -661,6 +701,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 			return AskResult{}, err
 		}
 		d.markPushed(ctx, msg, pull)
+		recall.Shown()
 		return AskResult{Transport: "acp", MessageID: messageID(msg)}, nil
 	}
 	// The open AskTracker row is the queue: Stop surfaces it after the active
@@ -671,7 +712,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 
 	hookDelivery, err := d.router.SendAsk(
 		ctx, SenderOf(from, params.FromPeer), target.PeerID, target.DisplayName, proto.DisplayName(params.ToPeer),
-		params.CorrelationID, params.Text, params.ReplyTo, params.Question, params.Attachments, messageID(msg),
+		params.CorrelationID, params.Text, params.ReplyTo, params.Question, params.Attachments, messageID(msg), recall.Text,
 	)
 	if err != nil {
 		// Injection failure at a live pane: do NOT mark unreachable (fail loud,
@@ -686,7 +727,34 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 	}
 
 	d.markPushed(ctx, msg, pull)
+	recall.Shown()
 	return AskResult{Transport: "ws", HookDelivery: hookDelivery, MessageID: messageID(msg)}, nil
+}
+
+// receiptFailed reports a hook receipt whose status says nothing was injected.
+func receiptFailed(receipt map[string]any) bool {
+	status, _ := receipt["status"].(string)
+	return status == "failed" || status == "rejected"
+}
+
+// frameEnvelope is room for a frame's other fields (ids, names, an ask's
+// hint) beside its text, attachments and recall.
+const frameEnvelope = 8 << 10
+
+// frameFits refuses, before any record, queue or deferral, a delivery whose
+// frame no peer could read (rfcs/text-limits.md rule 3). Only rows stored
+// before the message text limit can be this large: an old schedule or job.
+// Checking here, not only at the socket, covers an offline recipient (which
+// would queue it) and a busy one (which would defer it).
+func frameFits(text string, attachments []map[string]any, recall string) error {
+	raw, err := json.Marshal(map[string]any{"text": text, "attachments": attachments, "recall": recall})
+	if err != nil {
+		return err
+	}
+	if size := len(raw) + frameEnvelope; size > proto.FrameReadLimit {
+		return &proto.FrameTooLargeError{Size: size}
+	}
+	return nil
 }
 
 func wsRecipientBusy(peer *proto.Peer) bool {
@@ -822,6 +890,7 @@ func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, t
 		Text:          text,
 		CorrelationID: cid,
 		Circle:        circle,
+		Scheduled:     true,
 	}); err != nil {
 		_, _ = d.asks.Close(ctx, cid, "send_failed")
 		return "", err
@@ -932,7 +1001,8 @@ func (d *PeerDelivery) Broadcast(ctx context.Context, fromPeer, text string, exc
 		if decision, ok := d.transport.ACPRoute(p); ok && decision != nil {
 			excludeIDs[p.PeerID] = struct{}{}
 			msg := record(p.PeerID)
-			if err := decision.Prompt(text, func(_ ACPPromptResult, err error) {
+			prompt := d.acpPrompt(fromObj, sender.Name, p, proto.FrameBroadcast, "", messageID(msg), text, nil, "")
+			if err := decision.Prompt(prompt, func(_ ACPPromptResult, err error) {
 				if err != nil {
 					log.Printf("delivery: ACP broadcast to %s failed: %v", p.PeerID, err)
 				}

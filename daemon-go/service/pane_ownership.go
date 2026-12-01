@@ -161,6 +161,7 @@ type PaneOwnership interface {
 	ValidateBootstrap(paneID string) OwnershipValidation
 	ValidateForPeer(p *proto.Peer) OwnershipValidation
 	BackfillPeerID(p *proto.Peer, v OwnershipValidation)
+	SetRoleForPeer(p *proto.Peer, role proto.PeerRole) int
 	PruneDead() int
 }
 
@@ -339,8 +340,9 @@ func (o *fileOwnership) ValidateForPeer(p *proto.Peer) OwnershipValidation {
 }
 
 // validateDirect ports validate_spawn_ownership: the peer's pane_id must have a
-// durable record on this machine for this peer, matching backend/path/circle/role
-// AND backed by live tmux evidence.
+// durable record on this machine for this peer, matching backend/path/circle
+// (and role, for a record not bound to the peer's id) AND backed by live tmux
+// evidence.
 func (o *fileOwnership) validateDirect(p *proto.Peer) OwnershipValidation {
 	paneID := ""
 	if p.PaneID != nil {
@@ -367,7 +369,7 @@ func (o *fileOwnership) validateDirect(p *proto.Peer) OwnershipValidation {
 	}
 	if !o.recordMatchesIdentity(rec, p) {
 		return OwnershipValidation{Record: &rec, Error: "ownership_identity_mismatch",
-			Hint: "Ownership proof no longer matches the peer backend/path/circle/role."}
+			Hint: "Ownership proof no longer matches the peer backend/path/circle (or role, for a record not bound to this peer)."}
 	}
 	ev := o.probe(paneID)
 	if ev == nil || recordPredatesServer(rec, ev) {
@@ -470,6 +472,47 @@ func (o *fileOwnership) BackfillPeerID(p *proto.Peer, v OwnershipValidation) {
 	o.saveLocked(records)
 }
 
+// SetRoleForPeer keeps the role on p's ownership records in step with the
+// registry after a role change (claim-role, or demotion of a previous holder),
+// so a later re-registration from that pane comes back with the new role.
+// A record at p's pane that names no peer is first bound to p when it proves
+// p in every way but the role being changed (the destructive-proof checks:
+// host, backend/path/circle, live pane, the pane runs p's agent). Returns the
+// number of records changed.
+func (o *fileOwnership) SetRoleForPeer(p *proto.Peer, role proto.PeerRole) int {
+	if p == nil || p.PeerID == "" || !role.Valid() {
+		return 0
+	}
+	if p.PaneID != nil && *p.PaneID != "" {
+		o.mu.Lock()
+		rec, ok := o.loadLocked()[*p.PaneID]
+		o.mu.Unlock()
+		if ok && rec.PeerID == nil {
+			asRecorded := *p
+			asRecorded.Role = proto.PeerRole(rec.Role)
+			if v := o.validateDirect(&asRecorded); v.OK {
+				o.BackfillPeerID(p, v)
+			}
+		}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	records := o.loadLocked()
+	changed := 0
+	for pane, rec := range records {
+		if rec.PeerID == nil || *rec.PeerID != string(p.PeerID) || rec.Role == string(role) {
+			continue
+		}
+		rec.Role = string(role)
+		records[pane] = rec
+		changed++
+	}
+	if changed > 0 {
+		o.saveLocked(records)
+	}
+	return changed
+}
+
 // PruneDead drops records whose pane is no longer live in tmux (lazy-repair
 // hook). Returns the number removed. Mirrors prune_dead_ownership.
 func (o *fileOwnership) PruneDead() int {
@@ -492,12 +535,16 @@ func (o *fileOwnership) PruneDead() int {
 	return len(dead)
 }
 
-// recordMatchesIdentity ports _record_matches_peer_identity: backend, circle,
-// role, and normalized path must all match.
+// recordMatchesIdentity ports _record_matches_peer_identity: backend, circle
+// and normalized path must match. Role must match too, unless the record is
+// bound to this peer's id: role changes after spawn (claim-role makes an agent
+// the orchestrator), and the peer id already says whose pane it is, so a
+// record bound to the peer stays its proof across a role change.
 func (o *fileOwnership) recordMatchesIdentity(rec OwnershipRecord, p *proto.Peer) bool {
+	boundToPeer := rec.PeerID != nil && *rec.PeerID == string(p.PeerID)
 	return rec.Backend == string(p.Backend) &&
 		rec.Circle == p.Circle &&
-		rec.Role == string(p.Role) &&
+		(boundToPeer || rec.Role == string(p.Role)) &&
 		NormPath(rec.Path) == NormPath(p.Path)
 }
 

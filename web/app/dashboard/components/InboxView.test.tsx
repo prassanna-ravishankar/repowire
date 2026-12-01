@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InboxView } from "./InboxView";
 import { useInbox } from "../lib/useInbox";
@@ -159,4 +159,72 @@ describe("InboxView", () => {
     render(<Harness />);
     expect(await screen.findByText("inbox unavailable")).toBeInTheDocument();
   });
+
+  it("reloads every loaded item in one page, so older rows are fresh and the list has no gap", async () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => ({ ...NOTIFY, id: `inb-n${String(i).padStart(3, "0")}`, text: `new ${i}`, created_at: `2026-10-14T10:${String(59 - (i % 60)).padStart(2, "0")}:00Z` }));
+    const older = { ...ASK, id: "inb-old", text: "older ask", created_at: "2026-10-13T00:00:00Z" };
+    const calls: string[] = [];
+    let olderReplied = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      calls.push(url);
+      if (url.includes("cursor=c1")) return jsonResponse({ items: [older], next_cursor: null });
+      if (url === "/inbox?limit=100") return jsonResponse({ items: page1, next_cursor: "c1" });
+      if (url === "/inbox?limit=101") {
+        // Answered from another surface meanwhile, and a newer item arrived past
+        // what fits: the daemon has more again.
+        olderReplied = true;
+        return jsonResponse({ items: [...page1, { ...older, read: true, replied: true, text: "older ask (answered)" }], next_cursor: "c2" });
+      }
+      return jsonResponse({ ok: true });
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    fireEvent.click(await screen.findByRole("button", { name: /load older items/i }));
+    expect(await screen.findByText("older ask")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /load older items/i })).not.toBeInTheDocument();
+
+    rerender(<Harness signal={1} />);
+    expect(await screen.findByText("older ask (answered)")).toBeInTheDocument();
+    expect(olderReplied).toBe(true);
+    expect(calls).toContain("/inbox?limit=101");
+    // The fresh page's cursor, not the old end: what lies past it can be loaded.
+    expect(screen.getByRole("button", { name: /load older items/i })).toBeInTheDocument();
+  });
+
+  it("offers no load older from a daemon that does not page", async () => {
+    stubFetch([ASK, NOTIFY]);
+    render(<Harness />);
+    expect(await screen.findByText("merge #12?")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /load older items/i })).not.toBeInTheDocument();
+  });
+
+  it("does not continue a list with its old cursor while a reload is in flight", async () => {
+    const calls: string[] = [];
+    let holdReload: ((r: Response) => void) | null = null;
+    let reloads = 0;
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      calls.push(url);
+      if (url.includes("cursor=")) return Promise.resolve(jsonResponse({ items: [OLD_READ], next_cursor: null }));
+      if (url.startsWith("/inbox?")) {
+        reloads += 1;
+        if (reloads === 2) return new Promise<Response>((resolve) => { holdReload = resolve; });
+        return Promise.resolve(jsonResponse({ items: [ASK, NOTIFY], next_cursor: "c-old" }));
+      }
+      return Promise.resolve(jsonResponse({ ok: true }));
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    const button = await screen.findByRole("button", { name: /load older items/i });
+    rerender(<Harness signal={1} />);
+    await waitFor(() => expect(holdReload).not.toBeNull());
+    fireEvent.click(button);
+    await act(async () => {
+      holdReload!(jsonResponse({ items: [CHOICE, ASK], next_cursor: "c-new" }));
+    });
+    expect(await screen.findByText("ship it?")).toBeInTheDocument();
+    expect(calls.some((u) => u.includes("cursor=c-old"))).toBe(false);
+    expect(screen.queryByText("old news")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /load older items/i }));
+    expect(await screen.findByText("old news")).toBeInTheDocument();
+    expect(calls).toContain("/inbox?limit=100&cursor=c-new");
+  });
 });
+

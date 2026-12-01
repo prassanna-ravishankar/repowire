@@ -51,7 +51,17 @@ func (f *fakeScheduleStore) CreateSchedule(_ context.Context, from, to state.Sch
 		CreatedAt:  time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	f.byID[s.ScheduleID] = s
-	return s, nil
+	return copySchedule(s), nil
+}
+
+// copySchedule hands out a copy, as the SQLite store does: the scheduler
+// goroutine updates stored rows while a test reads what it was given.
+func copySchedule(s *state.Schedule) *state.Schedule {
+	if s == nil {
+		return nil
+	}
+	c := *s
+	return &c
 }
 
 func (f *fakeScheduleStore) DeleteSchedule(_ context.Context, id string) (*state.Schedule, error) {
@@ -62,13 +72,13 @@ func (f *fakeScheduleStore) DeleteSchedule(_ context.Context, id string) (*state
 		return nil, nil
 	}
 	delete(f.byID, id)
-	return s, nil
+	return copySchedule(s), nil
 }
 
 func (f *fakeScheduleStore) GetSchedule(_ context.Context, id string) (*state.Schedule, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.byID[id], nil
+	return copySchedule(f.byID[id]), nil
 }
 
 func (f *fakeScheduleStore) NextDueSchedule(_ context.Context) (*state.Schedule, error) {
@@ -80,7 +90,7 @@ func (f *fakeScheduleStore) NextDueSchedule(_ context.Context) (*state.Schedule,
 			best = s
 		}
 	}
-	return best, nil
+	return copySchedule(best), nil
 }
 
 func (f *fakeScheduleStore) RescheduleNext(_ context.Context, id string, next time.Time) (bool, error) {
@@ -106,12 +116,16 @@ type fakeSchedDelivery struct {
 	notifies []string // texts
 	asks     []string // texts
 	ends     []string // "from->to" per send
+	unmarked int      // notifies not marked Scheduled
 }
 
 func (d *fakeSchedDelivery) Notify(_ context.Context, p NotifyParams) (NotifyResult, error) {
 	d.mu.Lock()
 	d.notifies = append(d.notifies, p.Text)
 	d.ends = append(d.ends, p.FromPeer+"->"+p.ToPeer)
+	if !p.Scheduled {
+		d.unmarked++
+	}
 	d.mu.Unlock()
 	return NotifyResult{Status: "sent", DeliveryState: "delivered"}, nil
 }
@@ -470,5 +484,18 @@ func TestSchedulerFiresToTheResolvedPeerIDs(t *testing.T) {
 	}
 	if !got["repow-1-alpha->repow-1-foo"] || !got["telegram->repow-1-foo"] {
 		t.Fatalf("sends went %v, want them addressed by peer_id", del.ends)
+	}
+}
+
+// TestScheduledNotifyIsMarkedScheduled: a fired notify says so, so an
+// orchestrator's own heartbeat gets no recall (rfcs/orchestrator-recall.md).
+func TestScheduledNotifyIsMarkedScheduled(t *testing.T) {
+	store := newFakeScheduleStore()
+	del := &fakeSchedDelivery{}
+	slot := time.Date(2026, 11, 30, 8, 7, 0, 0, time.UTC)
+	sched, _ := store.CreateSchedule(context.Background(), state.ScheduleEnd{Name: "orchestrator"}, state.ScheduleEnd{Name: "orchestrator"}, "heartbeat", slot, "notify", nil, nil)
+	NewScheduler(store, del).fire(context.Background(), sched)
+	if len(del.notifies) != 1 || del.unmarked != 0 {
+		t.Fatalf("notifies = %v, unmarked = %d", del.notifies, del.unmarked)
 	}
 }

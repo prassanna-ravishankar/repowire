@@ -72,6 +72,8 @@ for anonymous direct-HTTP callers unless explicitly enabled with
 `daemon.mcp_http.allow_dangerous_tools`. Calls through the local stdio shim carry
 a registered peer identity and use the normal peer authorization path.
 
+A message tool (`notify_peer`, `ask`, `ack`, `answer`, `decline`, `delegate`, `broadcast`, `ask_many`, the `schedule_*` tools, `job_create`, `spawn_peer`) refuses text over 64,000 bytes. All of the message's text counts together. The refusal is a tool error that names the size and the limit, so split the text or attach the rest as a file. See [Message text limit](http-api.md#message-text-limit).
+
 ## Routing
 
 ### `ask`
@@ -275,7 +277,7 @@ ask_many_result(parent_id: str) -> str
 
 Ask the same question to several peers in parallel under one parent (`askm-...`). Each recipient gets a normal child ask it closes with `ack`/`ack(msg)` — `ask_many` is a fan-out, not a vote: no quorum, no retry, no aggregation logic beyond collecting replies. Best-effort per peer (a recipient that fails to resolve or is the caller is recorded as a `failed` child and does not abort the rest; the peer list is deduped and bounded).
 
-`ask_many` returns the `parent_id`; poll `ask_many_result(parent_id)` for the current rollup — per-peer status (`pending` / `acked` / `replied` / `failed`), captured reply bodies, and a `state` of `complete` / `partial` / `pending`. Timeout is lazy: a parent past its `timeout_seconds` deadline with open children reports `partial` / `timed_out` at read time (no background timer). State is in-memory and does not survive a daemon restart.
+`ask_many` returns the `parent_id`; poll `ask_many_result(parent_id)` for the current rollup — per-peer status (`pending` / `acked` / `replied` / `failed`), captured reply bodies, and a `state` of `complete` / `partial` / `pending`. Timeout is lazy: a parent past its `timeout_seconds` deadline with open children reports `partial` / `timed_out` at read time (no background timer). State is in-memory and does not survive a daemon restart. A parent lives as long as its child asks (the ask lifetime, 24 hours by default); after that `ask_many_result` reports it not found.
 
 ```text
 parent = ask_many(["reviewer-a", "reviewer-b"], "ready to merge #42?")
@@ -293,13 +295,13 @@ tag. Messages are kept for `retention.content_days` (7 by default). The human's 
 ### `list_messages`
 
 ```text
-list_messages(unread_only: bool = False, limit: int = 20) -> str
+list_messages(unread_only: bool = False, limit: int = 20, cursor: str | None = None) -> str
 ```
 
 List the messages you received, newest first, as JSON: each with its
 `message_id`, `kind` (`notify`, `ask`, `reply`), sender, `correlation_id`, a
 one-line `preview`, its size in `chars`, and `read_at`. Bodies are not included.
-The result also reports your `delivery` mode.
+The result also reports your `delivery` mode. The result carries `next_cursor`: pass it back as `cursor` for the older messages; it is `null` when there are none. `limit` is at most 500.
 
 ### `read_message`
 
@@ -469,10 +471,10 @@ Create a durable tracked work job through the daemon `/jobs` API. Pass `cron` to
 ### `job_list`
 
 ```text
-job_list(state: str | None = None, owner_peer_id: str | None = None, created_by_peer_id: str | None = None, repowire_session_id: str | None = None, circle: str | None = None) -> str
+job_list(state: str | None = None, owner_peer_id: str | None = None, created_by_peer_id: str | None = None, repowire_session_id: str | None = None, circle: str | None = None, view: str | None = None, limit: int | None = None, cursor: str | None = None, group: str | None = None) -> str
 ```
 
-List durable jobs through `/jobs`. Returns a JSON string shaped like `{"work": [status, ...]}`. Filters mirror the HTTP API.
+List durable jobs through `/jobs`. Returns a JSON string shaped like `{"work": [status, ...], "recurring": [...]}`. Filters mirror the HTTP API. `view="summary"` drops the heavy fields. With `limit` or `cursor`, the result is one page, newest first, with `next_cursor` (`null` on the last page). Pass it back as `cursor` to continue. `group` (`all`, `attention`, `active`, `recurring`, `closed`) selects a list view on a paged request; see [Jobs list views](http-api.md#pages).
 
 ### `job_status` / `job_show`
 
@@ -568,6 +570,8 @@ List PRs awaiting your review (or another peer's). Defaults to the calling peer.
 - `closed-since-review` — PR closed (not merged) since your review.
 - `unknown` — GitHub API unreachable; falls back to cached state.
 
+A merged or closed PR stays listed for 7 days after your last review of it, then leaves the queue.
+
 ## Scheduling
 
 ### `schedule_create`
@@ -639,7 +643,7 @@ asks** — do not share proactively. Requires relay to be configured.
 |---|---|
 | `peer_name` | Display name of the peer to share. Defaults to the calling peer (yourself). |
 | `permissions` | `"ro"` (read-only, default) or `"rw"` (read-write — viewer can inject asks). |
-| `ttl_secs` | Link lifetime in seconds (must be > 0). `None` means no expiry. |
+| `ttl_secs` | Link lifetime in seconds (must be > 0). `None` means 30 days. |
 
 The link is bound to the peer itself (its `peer_id`), not to its name. If the session is renamed while the link is live, the viewer keeps following it, and a peer that later takes the old name never shows up in the stream. An ambiguous `peer_name` is refused. Links made through a relay that predates this are bound to the name.
 

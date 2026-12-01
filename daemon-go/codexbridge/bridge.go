@@ -824,6 +824,7 @@ func (p *threadPeer) connectMesh(ctx context.Context) (*websocket.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
+	conn.SetReadLimit(proto.FrameReadLimit)
 	p.mu.Lock()
 	peerID, displayName, busy := p.peerID, p.displayName, p.busy
 	p.mu.Unlock()
@@ -1188,7 +1189,7 @@ func (p *threadPeer) inject(ctx context.Context, conn *websocket.Conn, frame map
 	callCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	p.publish() // a real request is the retry point for an owed push
-	text = hooks.FormatInboundMessage(firstNonempty(stringValue(frame, "from_peer"), "unknown"), stringValue(frame, "from_role"), stringValue(frame, "to_peer"), kind, cid, stringValue(frame, "message_id"), text)
+	text = hooks.FormatInboundMessage(firstNonempty(stringValue(frame, "from_peer"), "unknown"), stringValue(frame, "from_role"), stringValue(frame, "to_peer"), kind, cid, stringValue(frame, "message_id"), text) + proto.RecallBlock(stringValue(frame, "recall"))
 	input := []any{map[string]any{"type": "text", "text": text}}
 	input = append(input, attachmentInputs(frame["attachments"])...)
 	var err error
@@ -1437,7 +1438,7 @@ func (b *Bridge) postChatItem(params map[string]any) {
 	role, text := "", ""
 	switch stringValue(item, "type") {
 	case "userMessage":
-		role, text = "user", userText(item["content"])
+		role, text = "user", proto.StripRecall(userText(item["content"]))
 	case "agentMessage":
 		phase := stringValue(item, "phase")
 		if phase == "commentary" {
@@ -1474,7 +1475,7 @@ func (b *Bridge) postChatItem(params map[string]any) {
 	p.mu.Unlock()
 	postCtx, cancel := context.WithTimeout(b.ctx, 3*time.Second)
 	defer cancel()
-	if _, err := b.daemonRequest(postCtx, http.MethodPost, "/events/chat", body); err != nil {
+	if _, err := b.daemonRequest(postCtx, http.MethodPost, "/events/chat", proto.BoundChatPost(body, proto.ChatPostLimit)); err != nil {
 		log.Printf("codex bridge: post chat item for %s: %v", p.id, err)
 	}
 }

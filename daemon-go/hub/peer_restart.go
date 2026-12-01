@@ -324,6 +324,11 @@ func newRestartID() string {
 // Request errors (unknown/ambiguous peer, spawn not configured) are errors;
 // everything after resolution is a typed RestartResult.
 func (h *Hub) restartPeer(ctx context.Context, name string, req RestartPeerRequest) (RestartResult, error) {
+	// Before any repair, reservation or kill: an opening message that cannot
+	// be delivered must not cost the peer its runtime.
+	if err := service.CheckMessage(req.Message); err != nil {
+		return RestartResult{}, err
+	}
 	if h.spawn == nil || h.spawn.svc == nil || h.spawn.reg == nil {
 		return RestartResult{}, &service.SpawnError{Status: 503, Detail: "spawn not configured"}
 	}
@@ -864,10 +869,11 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 	var warnings []string
 	if plan.peer.Role == proto.RoleOrchestrator && registered.Role != proto.RoleOrchestrator {
 		if claimer, ok := h.spawn.reg.(roleClaimer); ok {
-			if _, cerr := claimer.ClaimSpecialRole(ctx, string(registered.PeerID), proto.RoleOrchestrator, &registered.Circle, false); cerr != nil {
+			if claim, cerr := claimer.ClaimSpecialRole(ctx, string(registered.PeerID), proto.RoleOrchestrator, &registered.Circle, false); cerr != nil {
 				warnings = append(warnings, "orchestrator role was not re-claimed: "+cerr.Error())
 			} else {
 				registered.Role = proto.RoleOrchestrator
+				h.syncOwnershipRoles(claim)
 			}
 		}
 	}

@@ -187,10 +187,11 @@ func (s *Scheduler) fire(ctx context.Context, sched *state.Schedule) {
 		// cannot happen at all (an unknown or unaddressable target, a circle
 		// refusal) returns an error.
 		_, err = s.delivery.Notify(ctx, NotifyParams{
-			FromPeer: from,
-			ToPeer:   to,
-			Text:     sched.Text,
-			Circle:   sched.Circle,
+			FromPeer:  from,
+			ToPeer:    to,
+			Text:      sched.Text,
+			Circle:    sched.Circle,
+			Scheduled: true,
 		})
 	}
 	if err != nil {

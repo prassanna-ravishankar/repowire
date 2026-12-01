@@ -412,6 +412,9 @@ func (b *Telegram) onText(ctx context.Context, text string, messageIDs ...int64)
 		origin = map[string]any{"surface": "telegram", "ref": strconv.FormatInt(messageIDs[0], 10)}
 	}
 	_, err := b.daemon.SendFrom(ctx, target, message, mode, nil, origin)
+	if detail, ok := TooLong(err); ok {
+		return b.send(ctx, "✗ Too long to send to @"+b.displayTarget(target)+": "+detail, nil)
+	}
 	if err != nil {
 		b.setPending(&telegramPending{message: message, mode: mode, expiresAt: time.Now().Add(time.Minute)})
 		return b.send(ctx, "✗ Couldn't reach @"+b.displayTarget(target)+": "+err.Error()+"\nTap a peer to retry, or type a new message to cancel.", nil)

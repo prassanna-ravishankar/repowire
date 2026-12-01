@@ -60,7 +60,7 @@ func TestClaudeInboxDelivery(t *testing.T) {
 	t.Setenv(claudeMessagingTokenEnv, "session-token")
 	stop, strikes := handleMessage(ctx, client, map[string]any{
 		"type": "ask", "delivery_id": "delivery-1", "from_peer": "reviewer", "to_peer": "owner",
-		"correlation_id": "ask-1", "text": "review this",
+		"correlation_id": "ask-1", "text": "review this", "recall": "- memory/a.md: <x>",
 	}, "", "", proto.CircleBoundarySession, 0)
 	if stop || strikes != 0 {
 		t.Fatalf("native delivery stopped hook: stop=%v strikes=%d", stop, strikes)
@@ -73,7 +73,8 @@ func TestClaudeInboxDelivery(t *testing.T) {
 	message := frames[1]
 	prompt, _ := message["message"].(map[string]any)
 	content, _ := prompt["content"].(string)
-	if message["type"] != "user" || prompt["role"] != "user" || !strings.Contains(content, `correlation-id="ask-1"`) {
+	if message["type"] != "user" || prompt["role"] != "user" || !strings.Contains(content, `correlation-id="ask-1"`) ||
+		!strings.HasSuffix(content, "</peer-message>\n<repowire-recall>\n- memory/a.md: &lt;x&gt;\n</repowire-recall>") {
 		t.Fatalf("Claude inbox message = %#v", message)
 	}
 	var ack map[string]any

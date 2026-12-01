@@ -2,16 +2,22 @@ package hub
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -25,7 +31,9 @@ type historyTurn struct {
 	SessionID  string              `json:"session_id"`
 	TurnID     string              `json:"turn_id"`
 	ToolCalls  []map[string]string `json:"tool_calls"`
+	Provenance *Provenance         `json:"provenance,omitempty"` // user turns only
 	LineOffset int                 `json:"-"`
+	runtime    turnRuntime         // how the runtime recorded a user turn
 }
 type historyResult struct {
 	Turns                    []historyTurn
@@ -103,9 +111,12 @@ func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID stri
 		}
 	}
 	if backend == "claude-code" {
+		// Claude Code writes a session only to <session id>.jsonl, so a known
+		// session reads that one file, not the whole project's history (#666).
 		for _, dir := range service.ClaudeProjectDirs(peer.Path) {
 			if sessionID != "" {
 				paths = append(paths, filepath.Join(dir, sessionID+".jsonl"))
+				continue
 			}
 			found, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
 			paths = append(paths, found...)
@@ -113,10 +124,8 @@ func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID stri
 	} else {
 		home, _ := os.UserHomeDir()
 		found, _ := filepath.Glob(filepath.Join(home, ".codex", "sessions", "*", "*", "*", "rollout-*.jsonl"))
-		for _, path := range found {
-			if codexPathMatches(path, peer.Path) {
-				paths = append(paths, path)
-			}
+		for _, path := range codexRollouts.matching(found, peer.Path, sessionID) {
+			paths = append(paths, path)
 		}
 	}
 	seen := map[string]bool{}
@@ -128,7 +137,7 @@ func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID stri
 		}
 		seen[absolute] = true
 		if backend == "claude-code" {
-			turns = append(turns, parseClaudeHistory(path)...)
+			turns = append(turns, claudeHistories.turns(path)...)
 		} else {
 			turns = append(turns, parseCodexHistory(path)...)
 		}
@@ -187,17 +196,90 @@ func expandHome(path, home string) string {
 	}
 	return path
 }
-func codexPathMatches(path, cwd string) bool {
-	for _, entry := range readJSONLines(path) {
-		if typ, _ := entry["type"].(string); typ != "session_meta" && typ != "turn_context" {
+
+// codexRollout is what selecting a Codex rollout needs from it: the working
+// directories and session ids it records. Reading them means scanning the
+// whole file, so they are kept per file and read again only when the file's
+// size or modification time changes (#666).
+type codexRollout struct {
+	size     int64
+	modified time.Time
+	cwds     []string
+	sessions []string
+}
+
+type codexRolloutCache struct {
+	mu    sync.Mutex
+	files map[string]codexRollout
+}
+
+var codexRollouts = &codexRolloutCache{files: map[string]codexRollout{}}
+
+// matching returns the rollouts recorded in cwd (and, when sessionID is set,
+// for that session). The cache is rebuilt from paths on each call, so it
+// never holds more than the rollouts that exist.
+func (c *codexRolloutCache) matching(paths []string, cwd, sessionID string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	next := make(map[string]codexRollout, len(paths))
+	var out []string
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
 			continue
 		}
-		payload, _ := entry["payload"].(map[string]any)
-		if value, _ := payload["cwd"].(string); samePath(value, cwd) {
-			return true
+		meta, ok := c.files[path]
+		if !ok || meta.size != info.Size() || !meta.modified.Equal(info.ModTime()) {
+			meta = readCodexRollout(path)
+			meta.size, meta.modified = info.Size(), info.ModTime()
+		}
+		next[path] = meta
+		if !slices.ContainsFunc(meta.cwds, func(dir string) bool { return samePath(dir, cwd) }) {
+			continue
+		}
+		if sessionID != "" && len(meta.sessions) > 0 && !slices.Contains(meta.sessions, sessionID) {
+			continue
+		}
+		out = append(out, path)
+	}
+	c.files = next
+	return out
+}
+
+// readCodexRollout scans a rollout for its session_meta and turn_context
+// lines, decoding only those.
+func readCodexRollout(path string) codexRollout {
+	var meta codexRollout
+	file, err := os.Open(path)
+	if err != nil {
+		return meta
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if !bytes.Contains(line, []byte(`"session_meta"`)) && !bytes.Contains(line, []byte(`"turn_context"`)) {
+			continue
+		}
+		var entry struct {
+			Type    string `json:"type"`
+			Payload struct {
+				CWD string `json:"cwd"`
+				ID  string `json:"id"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(line, &entry) != nil || (entry.Type != "session_meta" && entry.Type != "turn_context") {
+			continue
+		}
+		if entry.Payload.CWD != "" && !slices.Contains(meta.cwds, entry.Payload.CWD) {
+			meta.cwds = append(meta.cwds, entry.Payload.CWD)
+		}
+		if entry.Type == "session_meta" && entry.Payload.ID != "" && !slices.Contains(meta.sessions, entry.Payload.ID) {
+			meta.sessions = append(meta.sessions, entry.Payload.ID)
 		}
 	}
-	return false
+	return meta
 }
 func samePath(left, right string) bool {
 	a, e1 := filepath.Abs(left)
@@ -255,87 +337,247 @@ func toolSummary(value any) string {
 	return text
 }
 
-func parseClaudeHistory(path string) []historyTurn {
-	entries := readJSONLines(path)
-	sessionFallback := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	turns := []historyTurn{}
-	var assistant *historyTurn
-	flush := func() {
-		if assistant != nil && assistant.Text != "" {
-			turns = append(turns, *assistant)
-		}
-		assistant = nil
+// claudeHistoryFiles bounds claudeHistoryCache: the transcripts read most
+// recently stay parsed; the rest are parsed again when next asked for.
+const claudeHistoryFiles = 16
+
+// claudeHistoryCache parses each Claude Code transcript once and then only
+// what was appended (#666): a long session's file reaches tens of MB, and
+// every transcript or timeline request used to parse all of it.
+//
+// Transcripts are append-only. A file rewritten anyway is parsed again from
+// the start when it was replaced, shrank, changed at the same size, or no
+// longer matches the parsed bytes' start and end (parsedPrint). A rewrite that
+// grows the file and changes only its middle is not detected that way, so a
+// parse is also redone once it is claudeHistoryReparse old: any rewrite shows
+// within that time.
+const claudeHistoryReparse = 10 * time.Minute
+
+type claudeHistoryCache struct {
+	mu    sync.Mutex
+	files map[string]*claudeHistoryFile
+}
+
+type claudeHistoryFile struct {
+	info   os.FileInfo
+	offset int64 // bytes parsed: always the end of a complete line
+	print  []byte
+	parser *claudeHistoryParser
+	parsed time.Time // when the parse started from byte 0
+	used   time.Time
+}
+
+// parsedPrint is the start of the parsed bytes and their last stretch before
+// offset: a file rewritten in place (same size, or truncated and grown again)
+// no longer matches it, so it is parsed from the start instead of resumed.
+func parsedPrint(path string, offset int64) []byte {
+	const head, tail = 4096, 256
+	file, err := os.Open(path)
+	if err != nil {
+		return nil
 	}
-	for offset, entry := range entries {
-		typ, _ := entry["type"].(string)
-		if typ != "user" && typ != "assistant" {
-			continue
+	defer file.Close()
+	n := min(offset, head)
+	buf := make([]byte, n, n+tail)
+	if _, err := io.ReadFull(file, buf); err != nil {
+		return nil
+	}
+	if offset > head {
+		end := make([]byte, min(offset-head, tail))
+		if _, err := file.ReadAt(end, offset-int64(len(end))); err != nil {
+			return nil
 		}
-		message, _ := entry["message"].(map[string]any)
-		content := message["content"]
-		if typ == "user" {
-			if values, ok := content.([]any); ok && len(values) > 0 {
-				allTools := true
-				for _, raw := range values {
-					item, _ := raw.(map[string]any)
-					if item["type"] != "tool_result" {
-						allTools = false
-					}
+		buf = append(buf, end...)
+	}
+	return buf
+}
+
+var claudeHistories = &claudeHistoryCache{files: map[string]*claudeHistoryFile{}}
+
+// turns returns path's turns, parsing only the bytes appended since the last
+// call. A file that shrank or was replaced is parsed from the start.
+func (c *claudeHistoryCache) turns(path string) []historyTurn {
+	info, err := os.Stat(path)
+	if err != nil {
+		return []historyTurn{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	f := c.files[path]
+	if f == nil || !os.SameFile(f.info, info) || info.Size() < f.offset ||
+		(info.Size() == f.info.Size() && !info.ModTime().Equal(f.info.ModTime())) ||
+		now.Sub(f.parsed) >= claudeHistoryReparse ||
+		!bytes.Equal(parsedPrint(path, f.offset), f.print) {
+		f = &claudeHistoryFile{parser: newClaudeHistoryParser(path), parsed: now}
+		c.files[path] = f
+		c.evict(path)
+	}
+	f.info, f.used = info, now
+	if info.Size() > f.offset {
+		f.offset += feedClaudeLines(path, f.offset, f.parser)
+		f.print = parsedPrint(path, f.offset)
+	}
+	return f.parser.turns()
+}
+
+// evict drops the least recently used transcripts beyond the bound, never
+// keep (the one being read).
+func (c *claudeHistoryCache) evict(keep string) {
+	for len(c.files) > claudeHistoryFiles {
+		oldest := ""
+		for path, f := range c.files {
+			if path != keep && (oldest == "" || f.used.Before(c.files[oldest].used)) {
+				oldest = path
+			}
+		}
+		delete(c.files, oldest)
+	}
+}
+
+// feedClaudeLines feeds the complete lines of path from offset on to p and
+// returns how many bytes they span. A last line without its newline is still
+// being written, so it is left for the next read.
+func feedClaudeLines(path string, offset int64, p *claudeHistoryParser) int64 {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer file.Close()
+	if _, err := file.Seek(offset, io.SeekStart); err != nil {
+		return 0
+	}
+	reader := bufio.NewReaderSize(file, 64*1024)
+	var consumed int64
+	for {
+		line, err := reader.ReadBytes('\n')
+		if err != nil {
+			return consumed // EOF: a partial line (or nothing) is left unread
+		}
+		consumed += int64(len(line))
+		var entry map[string]any
+		if json.Unmarshal(line, &entry) == nil {
+			p.feed(entry)
+		}
+	}
+}
+
+// parseClaudeHistory parses a whole Claude Code transcript.
+func parseClaudeHistory(path string) []historyTurn {
+	p := newClaudeHistoryParser(path)
+	for _, entry := range readJSONLines(path) {
+		p.feed(entry)
+	}
+	return p.turns()
+}
+
+// claudeHistoryParser turns transcript entries into history turns, one entry
+// at a time, so an append-only transcript can be parsed incrementally
+// (claudeHistoryCache). An assistant turn stays pending until the next user
+// turn; turns() includes it.
+type claudeHistoryParser struct {
+	sessionFallback string
+	offset          int // decoded entries fed so far
+	done            []historyTurn
+	assistant       *historyTurn
+}
+
+func newClaudeHistoryParser(path string) *claudeHistoryParser {
+	return &claudeHistoryParser{sessionFallback: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), done: []historyTurn{}}
+}
+
+func (p *claudeHistoryParser) flush() {
+	if p.assistant != nil && p.assistant.Text != "" {
+		p.done = append(p.done, *p.assistant)
+	}
+	p.assistant = nil
+}
+
+// turns returns the parsed turns so far; the slice is the caller's.
+func (p *claudeHistoryParser) turns() []historyTurn {
+	out := make([]historyTurn, len(p.done), len(p.done)+1)
+	copy(out, p.done)
+	if p.assistant != nil && p.assistant.Text != "" {
+		out = append(out, *p.assistant)
+	}
+	return out
+}
+
+func (p *claudeHistoryParser) feed(entry map[string]any) {
+	offset := p.offset
+	p.offset++
+	typ, _ := entry["type"].(string)
+	if typ != "user" && typ != "assistant" {
+		return
+	}
+	message, _ := entry["message"].(map[string]any)
+	content := message["content"]
+	if typ == "user" {
+		if values, ok := content.([]any); ok && len(values) > 0 {
+			allTools := true
+			for _, raw := range values {
+				item, _ := raw.(map[string]any)
+				if item["type"] != "tool_result" {
+					allTools = false
 				}
-				if allTools {
-					continue
-				}
 			}
-			flush()
-			text := contentText(content)
-			if text == "" {
-				continue
+			if allTools {
+				return
 			}
-			session, _ := entry["sessionId"].(string)
-			if session == "" {
-				session = sessionFallback
-			}
-			timestamp, _ := entry["timestamp"].(string)
-			turns = append(turns, historyTurn{Role: "user", Text: text, Timestamp: timestamp, SessionID: session, TurnID: fmt.Sprintf("history:%s:%d", session, offset), ToolCalls: []map[string]string{}, LineOffset: offset})
-			continue
+		}
+		p.flush()
+		raw := contentText(content)
+		text := proto.StripRecall(raw)
+		if text == "" {
+			return
 		}
 		session, _ := entry["sessionId"].(string)
 		if session == "" {
-			session = sessionFallback
+			session = p.sessionFallback
 		}
-		if assistant == nil {
-			id, _ := entry["uuid"].(string)
-			if id == "" {
-				id, _ = entry["id"].(string)
-			}
-			if id == "" {
-				id, _ = message["id"].(string)
-			}
-			if id == "" {
-				id = fmt.Sprintf("history:%s:%d", session, offset)
-			}
-			assistant = &historyTurn{Role: "assistant", SessionID: session, TurnID: id, ToolCalls: []map[string]string{}}
+		timestamp, _ := entry["timestamp"].(string)
+		origin, _ := entry["origin"].(map[string]any)
+		originKind, _ := origin["kind"].(string)
+		isMeta, _ := entry["isMeta"].(bool)
+		compact, _ := entry["isCompactSummary"].(bool)
+		p.done = append(p.done, historyTurn{Role: "user", Text: text, Timestamp: timestamp, SessionID: session, TurnID: fmt.Sprintf("history:%s:%d", session, offset), ToolCalls: []map[string]string{}, LineOffset: offset,
+			runtime: turnRuntime{backend: "claude-code", raw: raw, originKind: originKind, isMeta: isMeta, compact: compact}})
+		return
+	}
+	session, _ := entry["sessionId"].(string)
+	if session == "" {
+		session = p.sessionFallback
+	}
+	if p.assistant == nil {
+		id, _ := entry["uuid"].(string)
+		if id == "" {
+			id, _ = entry["id"].(string)
 		}
-		if values, ok := content.([]any); ok {
-			for _, raw := range values {
-				item, _ := raw.(map[string]any)
-				if item["type"] == "tool_use" {
-					name, _ := item["name"].(string)
-					if name == "" {
-						name = "unknown"
-					}
-					assistant.ToolCalls = append(assistant.ToolCalls, map[string]string{"name": name, "input": toolSummary(item["input"])})
+		if id == "" {
+			id, _ = message["id"].(string)
+		}
+		if id == "" {
+			id = fmt.Sprintf("history:%s:%d", session, offset)
+		}
+		p.assistant = &historyTurn{Role: "assistant", SessionID: session, TurnID: id, ToolCalls: []map[string]string{}}
+	}
+	if values, ok := content.([]any); ok {
+		for _, raw := range values {
+			item, _ := raw.(map[string]any)
+			if item["type"] == "tool_use" {
+				name, _ := item["name"].(string)
+				if name == "" {
+					name = "unknown"
 				}
+				p.assistant.ToolCalls = append(p.assistant.ToolCalls, map[string]string{"name": name, "input": toolSummary(item["input"])})
 			}
-		}
-		if text := contentText(content); text != "" {
-			assistant.Text = text
-			assistant.Timestamp, _ = entry["timestamp"].(string)
-			assistant.LineOffset = offset
 		}
 	}
-	flush()
-	return turns
+	if text := contentText(content); text != "" {
+		p.assistant.Text = text
+		p.assistant.Timestamp, _ = entry["timestamp"].(string)
+		p.assistant.LineOffset = offset
+	}
 }
 func parseCodexHistory(path string) []historyTurn {
 	entries := readJSONLines(path)
@@ -389,13 +631,22 @@ func parseCodexHistory(path string) []historyTurn {
 		if role != "user" && role != "assistant" {
 			continue
 		}
-		text := contentText(payload["content"])
+		raw := contentText(payload["content"])
+		text := raw
+		if role == "user" {
+			text = proto.StripRecall(text)
+		}
 		if text == "" {
 			continue
 		}
 		timestamp, _ := entry["timestamp"].(string)
 		if role == "user" {
-			pending = &historyTurn{Role: "user", Text: text, Timestamp: timestamp, SessionID: session, TurnID: fmt.Sprintf("history:%s:%d", session, offset), ToolCalls: []map[string]string{}, LineOffset: offset}
+			// A steer can add several user items to one turn: keep each.
+			if pending != nil {
+				out = append(out, *pending)
+			}
+			pending = &historyTurn{Role: "user", Text: text, Timestamp: timestamp, SessionID: session, TurnID: fmt.Sprintf("history:%s:%d", session, offset), ToolCalls: []map[string]string{}, LineOffset: offset,
+				runtime: turnRuntime{backend: "codex", raw: raw}}
 			continue
 		}
 		id := turnID
@@ -423,6 +674,7 @@ func (h *Hub) handlePeerTranscript(w http.ResponseWriter, r *http.Request) {
 	history := loadHistory(peer, binding, sessionID)
 	limit := queryInt(r, "limit", 50, 1, 500)
 	turns, next := pageHistory(history.Turns, limit, r.URL.Query().Get("before"))
+	h.attachProvenance(r.Context(), turns)
 	writeJSON(w, http.StatusOK, map[string]any{"turns": turns, "next_before": next, "history_status": history.Status, "history_backend": history.Backend, "history_message": history.Message, "history_source": historySource(binding), "repowire_session_id": bindingField(binding, func(b *state.SessionBinding) any { return b.RepowireSessionID }), "binding_status": bindingField(binding, func(b *state.SessionBinding) any { return b.Status }), "runtime_session_id": firstHistorySession(binding, sessionID)})
 }
 func pageHistory(turns []historyTurn, limit int, before string) ([]historyTurn, any) {
@@ -449,23 +701,52 @@ func pageHistory(turns []historyTurn, limit int, before string) ([]historyTurn, 
 }
 
 type timelineItem struct {
-	ID        string              `json:"id"`
-	Kind      string              `json:"kind"`
-	Source    string              `json:"source"`
-	Timestamp string              `json:"timestamp"`
-	SessionID string              `json:"session_id"`
-	TurnID    string              `json:"turn_id"`
-	Role      string              `json:"role"`
-	Text      string              `json:"text"`
-	ToolCalls []map[string]string `json:"tool_calls"`
-	PeerID    any                 `json:"peer_id"`
-	Peer      any                 `json:"peer"`
-	EventIDs  []string            `json:"event_ids"`
+	ID         string              `json:"id"`
+	Kind       string              `json:"kind"`
+	Source     string              `json:"source"`
+	Timestamp  string              `json:"timestamp"`
+	SessionID  string              `json:"session_id"`
+	TurnID     string              `json:"turn_id"`
+	Role       string              `json:"role"`
+	Text       string              `json:"text"`
+	ToolCalls  []map[string]string `json:"tool_calls"`
+	PeerID     any                 `json:"peer_id"`
+	Peer       any                 `json:"peer"`
+	EventIDs   []string            `json:"event_ids"`
+	Provenance *Provenance         `json:"provenance,omitempty"` // user items only
+	turn       *historyTurn        // the history entry behind a history item
+}
+
+// withProvenance sets provenance on the user items among items: computed from
+// the history entry behind each history item, in one record query. Realtime
+// user items already carry theirs.
+func (h *Hub) withProvenance(ctx context.Context, items []timelineItem) {
+	var turns []historyTurn
+	var at []int
+	for i := range items {
+		if items[i].Role == "user" && items[i].turn != nil {
+			turns = append(turns, *items[i].turn)
+			at = append(at, i)
+		}
+	}
+	h.attachProvenance(ctx, turns)
+	for k, i := range at {
+		items[i].Provenance = turns[k].Provenance
+	}
 }
 
 func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string) []timelineItem {
 	items := []timelineItem{}
 	final := map[string]bool{}
+	// A user turn is read from history, which carries the runtime's fields
+	// and the full text. Its live event's ids do not match history's, so each
+	// live user event claims at most one history user turn: same session,
+	// same text (whitespace collapsed, as the live path does), within
+	// liveMatchWindow of it. A claimed event is dropped for its history copy;
+	// any other stays, as unknown. This is a heuristic, not runtime item
+	// identity: with a missing counterpart event or a delayed post it can pair
+	// the wrong occurrence. Stable user item ids would make it exact.
+	claim := newHistoryClaims(history.Turns)
 	for _, event := range h.reg.GetEvents() {
 		typ, _ := event["type"].(string)
 		if typ != "chat_turn" {
@@ -485,18 +766,31 @@ func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string
 		if turnID == "" {
 			continue
 		}
+		role, _ := event["role"].(string)
+		if role == "user" {
+			text, _ := event["text"].(string)
+			at, _ := event["timestamp"].(string)
+			if claim(sid, text, at) {
+				continue
+			}
+		}
 		key := sid + ":" + turnID
 		final[key] = true
-		items = append(items, timelineEvent(event, sid, turnID))
+		item := timelineEvent(event, sid, turnID)
+		if role == "user" {
+			item.Provenance = unknownProvenance(item.Text)
+		}
+		items = append(items, item)
 	}
-	for _, turn := range history.Turns {
+	for i := range history.Turns {
+		turn := &history.Turns[i]
 		if sessionID != "" && turn.SessionID != sessionID {
 			continue
 		}
 		if final[turn.SessionID+":"+turn.TurnID] {
 			continue
 		}
-		items = append(items, timelineItem{ID: "history:" + turn.SessionID + ":" + turn.TurnID, Kind: "turn", Source: "history", Timestamp: turn.Timestamp, SessionID: turn.SessionID, TurnID: turn.TurnID, Role: turn.Role, Text: turn.Text, ToolCalls: turn.ToolCalls, EventIDs: []string{}})
+		items = append(items, timelineItem{ID: "history:" + turn.SessionID + ":" + turn.TurnID, Kind: "turn", Source: "history", Timestamp: turn.Timestamp, SessionID: turn.SessionID, TurnID: turn.TurnID, Role: turn.Role, Text: turn.Text, ToolCalls: turn.ToolCalls, EventIDs: []string{}, turn: turn})
 	}
 	items = append(items, h.deltaGroups(peer, sessionID, final)...)
 	sort.Slice(items, func(i, j int) bool {
@@ -585,6 +879,7 @@ func (h *Hub) handlePeerTimeline(w http.ResponseWriter, r *http.Request) {
 	if len(items) > limit {
 		items = items[len(items)-limit:]
 	}
+	h.withProvenance(r.Context(), items)
 	writeJSON(w, http.StatusOK, map[string]any{"peer_id": peer.PeerID, "peer_name": peer.DisplayName, "session_id": nilIfEmpty(sid), "history_status": history.Status, "history_backend": history.Backend, "history_message": history.Message, "history_source": historySource(binding), "repowire_session_id": bindingField(binding, func(b *state.SessionBinding) any { return b.RepowireSessionID }), "binding_status": bindingField(binding, func(b *state.SessionBinding) any { return b.Status }), "runtime_session_id": firstHistorySession(binding, sid), "items": items})
 }
 func (h *Hub) handleSearchPeerTimeline(w http.ResponseWriter, r *http.Request) {
@@ -624,7 +919,16 @@ func (h *Hub) handleSearchPeerTimeline(w http.ResponseWriter, r *http.Request) {
 		if end < len(items[i].Text) {
 			snippet += "..."
 		}
-		results = append(results, map[string]any{"cursor": items[i].SessionID + ":" + items[i].TurnID, "target_id": "turn-" + items[i].SessionID + "-" + items[i].TurnID, "item": items[i], "match": map[string]any{"start": index, "end": index + len(query), "snippet": snippet}})
+		results = append(results, map[string]any{"cursor": items[i].SessionID + ":" + items[i].TurnID, "target_id": "turn-" + items[i].SessionID + "-" + items[i].TurnID, "item": i, "match": map[string]any{"start": index, "end": index + len(query), "snippet": snippet}})
+	}
+	// Provenance only for the items returned.
+	found := make([]timelineItem, len(results))
+	for k, result := range results {
+		found[k] = items[result["item"].(int)]
+	}
+	h.withProvenance(r.Context(), found)
+	for k := range results {
+		results[k]["item"] = found[k]
 	}
 	degraded := history.Status != "available"
 	message := ""
@@ -663,4 +967,57 @@ func firstHistorySession(binding *state.SessionBinding, fallback string) any {
 		return *binding.RuntimeSessionID
 	}
 	return nilIfEmpty(fallback)
+}
+
+// collapseSpace is text with each run of whitespace made one space, trimmed.
+func collapseSpace(text string) string {
+	return strings.Join(strings.Fields(text), " ")
+}
+
+// liveMatchWindow bounds how far apart a live user event and its history
+// entry can be. The only live user events the timeline carries are the codex
+// bridge's, posted as each user item completes.
+const liveMatchWindow = 5 * time.Minute
+
+// newHistoryClaims returns a function that pairs a live user event with one
+// unclaimed history user turn (same session, same collapsed text, nearest in
+// time within liveMatchWindow), reporting whether it found one.
+func newHistoryClaims(turns []historyTurn) func(session, text, at string) bool {
+	type candidate struct {
+		at      time.Time
+		claimed bool
+	}
+	byKey := map[string][]*candidate{}
+	for _, turn := range turns {
+		if turn.Role != "user" {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, turn.Timestamp)
+		if err != nil {
+			continue
+		}
+		key := turn.SessionID + "\x00" + collapseSpace(turn.Text)
+		byKey[key] = append(byKey[key], &candidate{at: at})
+	}
+	return func(session, text, at string) bool {
+		when, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			return false
+		}
+		var best *candidate
+		for _, c := range byKey[session+"\x00"+collapseSpace(text)] {
+			gap := when.Sub(c.at).Abs()
+			if c.claimed || gap > liveMatchWindow {
+				continue
+			}
+			if best == nil || gap < when.Sub(best.at).Abs() {
+				best = c
+			}
+		}
+		if best == nil {
+			return false
+		}
+		best.claimed = true
+		return true
+	}
 }

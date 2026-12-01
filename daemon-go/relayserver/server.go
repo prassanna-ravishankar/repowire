@@ -11,7 +11,9 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -67,9 +69,9 @@ func (s *Server) tunnelDeadline(r *http.Request) time.Duration {
 var tunnelRoots = []string{
 	"/ack", "/acp", "/answer", "/ask", "/ask-many", "/asks", "/attachments",
 	"/broadcast", "/circles", "/deliveries", "/events", "/health", "/hooks", "/inbox",
-	"/jobs", "/kill-peer", "/notify", "/panes", "/peer", "/peers", "/push", "/query",
+	"/jobs", "/kill-peer", "/messages", "/notify", "/panes", "/peer", "/peers", "/push", "/query",
 	"/questions", "/reviews", "/schedules", "/session", "/sessions",
-	"/shares", "/spawn", "/traces", "/work", "/ws",
+	"/shares", "/spawn", "/traces", "/wire", "/work", "/ws",
 }
 
 type daemonConn struct {
@@ -100,11 +102,41 @@ func (c *daemonConn) retire() {
 	c.end()
 }
 
+// daemonFrameLimit is the largest frame a daemon's relay client reads
+// (relay/client.go readLimit); a bigger one would make it close the whole
+// tunnel, failing every request in flight (#663). It also bounds what the
+// relay reads from a daemon.
+const daemonFrameLimit = 16 << 20
+
+// errFrameTooLarge is a frame over daemonFrameLimit once encoded; it is
+// refused here and never reaches the socket.
+var errFrameTooLarge = errors.New("frame is larger than a daemon reads")
+
+// A frame write may take frameWriteBase plus its size at frameWriteRate
+// (about 0.5 Mbit/s) before the link counts as stuck and is closed.
+const (
+	frameWriteBase = 30 * time.Second
+	frameWriteRate = 64 << 10
+)
+
 // write serializes frames on the socket. Waiting for the slot honours ctx and
 // the connection's life, so neither a stuck writer nor a replaced socket can
 // hold a caller past its deadline.
+//
+// The write itself never carries ctx (#686): coder/websocket closes the whole
+// socket when a write's context ends, so one phone request cancelled mid-write
+// would drop the daemon's tunnel for every other request. A frame whose
+// caller is gone is dropped before it starts; one on the wire is bounded by
+// its own size-based timeout and by the connection's life.
 func (c *daemonConn) write(ctx context.Context, value any) error {
 	c.init()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	if len(raw) > daemonFrameLimit {
+		return fmt.Errorf("%w: %d bytes", errFrameTooLarge, len(raw))
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	defer context.AfterFunc(c.life, func() { cancel(errConnEnded) })()
@@ -114,7 +146,13 @@ func (c *daemonConn) write(ctx context.Context, value any) error {
 		return context.Cause(ctx)
 	}
 	defer func() { <-c.writeSlot }()
-	if err := wsjson.Write(ctx, c.ws, value); err != nil {
+	if ctx.Err() != nil { // the caller left while waiting for the slot
+		return context.Cause(ctx)
+	}
+	wctx, wcancel := context.WithTimeout(context.Background(), frameWriteBase+time.Duration(len(raw))*time.Second/frameWriteRate)
+	defer wcancel()
+	defer context.AfterFunc(c.life, wcancel)()
+	if err := c.ws.Write(wctx, websocket.MessageText, raw); err != nil {
 		if c.life.Err() != nil {
 			return errConnEnded
 		}
@@ -142,6 +180,10 @@ type Server struct {
 	webOut      string
 	timeout     time.Duration
 	mux         *http.ServeMux
+	// draining is set when the relay is shutting down (Drain): it takes no
+	// new daemons and reports itself not ready. Guarded by mu, the same lock
+	// registerConn takes, so no daemon can register after a drain begins.
+	draining bool
 }
 
 func New(webOut string) *Server {
@@ -167,6 +209,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /dashboard", s.dashboard)
 	s.mux.HandleFunc("GET /health", s.health)
 	s.mux.HandleFunc("GET /events/stream", s.eventsStream)
+	s.mux.HandleFunc("GET /peers/{peer}/pane/stream", s.paneStream)
 	s.mux.HandleFunc("POST /api/v1/register", s.registerToken)
 	s.mux.HandleFunc("GET /api/v1/daemons", s.listDaemons)
 	s.mux.HandleFunc("POST /api/v1/share", s.createShare)
@@ -188,10 +231,16 @@ func (s *Server) routes() {
 
 func connKey(userID, daemonID string) string { return userID + "/" + daemonID }
 
-func (s *Server) registerConn(c *daemonConn) *daemonConn {
+// registerConn makes c the connection for its daemon, returning the one it
+// replaced. It refuses (ok false) while the relay is draining.
+func (s *Server) registerConn(c *daemonConn) (old *daemonConn, ok bool) {
 	key := connKey(c.userID, c.daemonID)
 	s.mu.Lock()
-	old := s.connections[key]
+	if s.draining {
+		s.mu.Unlock()
+		return nil, false
+	}
+	old = s.connections[key]
 	s.connections[key] = c
 	// Work sent to a replaced connection fails now, not at its deadline.
 	if old != nil && old != c {
@@ -203,7 +252,7 @@ func (s *Server) registerConn(c *daemonConn) *daemonConn {
 	}
 	s.users[c.userID][key] = c
 	s.mu.Unlock()
-	return old
+	return old, true
 }
 
 func (s *Server) unregisterConn(c *daemonConn) {
@@ -261,18 +310,19 @@ func (s *Server) failPendingLocked(c *daemonConn) {
 	}
 }
 
-// addPending registers a request on conn. A conn that is no longer current
-// (replaced or gone between lookup and here) fails the request at once.
-func (s *Server) addPending(id string, conn *daemonConn) chan map[string]any {
-	ch := make(chan map[string]any, 16)
+// addPending registers a request on conn and reports whether it was
+// admitted. It is refused when conn is no longer current (replaced or gone
+// between lookup and here) or the relay is draining; the caller must then not
+// send the request at all, so nothing reaches a socket that is going away.
+func (s *Server) addPending(id string, conn *daemonConn) (chan map[string]any, bool) {
 	s.mu.Lock()
-	if s.connections[connKey(conn.userID, conn.daemonID)] != conn {
-		ch <- map[string]any{"type": "daemon_disconnected"}
-	} else {
-		s.pending[id] = &pendingRequest{conn: conn, ch: ch}
+	defer s.mu.Unlock()
+	if s.draining || s.connections[connKey(conn.userID, conn.daemonID)] != conn {
+		return nil, false
 	}
-	s.mu.Unlock()
-	return ch
+	ch := make(chan map[string]any, 16)
+	s.pending[id] = &pendingRequest{conn: conn, ch: ch}
+	return ch, true
 }
 
 func (s *Server) removePending(id string) {
@@ -355,9 +405,66 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
-	count := len(s.connections)
+	count, draining := len(s.connections), s.draining
 	s.mu.Unlock()
+	if draining {
+		// Not ready: the load balancer stops sending work here.
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "draining", "connected_daemons": count})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "connected_daemons": count})
+}
+
+// Shutdown budgets (rfcs/relay-deploys.md): the whole shutdown stays well
+// inside the pod's termination grace.
+const (
+	drainBudget     = 5 * time.Second // closing every daemon socket
+	shutdownBudget  = 3 * time.Second // http.Server.Shutdown after the drain
+	restartCloseMsg = "relay restarting"
+)
+
+// Drain hands every connected daemon off before the relay stops. It marks
+// the relay draining (no new daemons, /health 503), fails the work waiting on
+// each connection, and closes every daemon socket with 1012 (service restart)
+// concurrently. It returns when all closes are done or budget has passed.
+//
+// The close goes first and the connection retires only after it: retiring
+// cancels a frame write in flight, and the library answers a cancelled write
+// by closing the socket hard, which a busy daemon would see as a bare EOF.
+// A close waits for that write to finish, then for the daemon's reply; the
+// library bounds each wait at 5s and budget bounds the whole drain. No new
+// work reaches a draining connection (addPending). No network call runs
+// under s.mu.
+func (s *Server) Drain(budget time.Duration) {
+	s.mu.Lock()
+	s.draining = true
+	conns := make([]*daemonConn, 0, len(s.connections))
+	for _, c := range s.connections {
+		conns = append(conns, c)
+		s.failPendingLocked(c)
+	}
+	s.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, c := range conns {
+		wg.Add(1)
+		go func(c *daemonConn) {
+			defer wg.Done()
+			_ = c.ws.Close(websocket.StatusServiceRestart, restartCloseMsg)
+			c.retire()
+		}(c)
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(budget):
+	}
+}
+
+func (s *Server) isDraining() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.draining
 }
 
 func (s *Server) registerToken(w http.ResponseWriter, r *http.Request) {
@@ -451,7 +558,12 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "No daemon connected")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.tokens.createShare(key.UserID, req.PeerName, strings.TrimSpace(req.PeerID), req.Permissions, ttl))
+	share, err := s.tokens.createShare(key.UserID, req.PeerName, strings.TrimSpace(req.PeerID), req.Permissions, ttl)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Share store unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, share)
 }
 
 func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
@@ -460,7 +572,12 @@ func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Invalid API key")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.tokens.listShares(key.UserID))
+	shares, err := s.tokens.listShares(key.UserID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Share store unavailable")
+		return
+	}
+	writeJSON(w, http.StatusOK, shares)
 }
 
 func (s *Server) revokeShare(w http.ResponseWriter, r *http.Request) {
@@ -470,7 +587,11 @@ func (s *Server) revokeShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("share_id")
-	share, ok := s.tokens.share(id)
+	share, ok, err := s.tokens.share(id)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Share store unavailable")
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "Share token not found")
 		return
@@ -479,12 +600,19 @@ func (s *Server) revokeShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "Not your share token")
 		return
 	}
-	s.tokens.revokeShare(id)
+	if _, err := s.tokens.revokeShare(id); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Share store unavailable")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "share_id": id})
 }
 
 func (s *Server) shareViewer(w http.ResponseWriter, r *http.Request) {
-	share, ok := s.tokens.share(r.PathValue("share_id"))
+	share, ok, err := s.tokens.share(r.PathValue("share_id"))
+	if err != nil {
+		http.Error(w, "Share links are unavailable right now.", http.StatusServiceUnavailable)
+		return
+	}
 	if !ok {
 		http.Error(w, "Share link not found or expired.", http.StatusNotFound)
 		return
@@ -498,7 +626,11 @@ func (s *Server) shareViewer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) shareAsk(w http.ResponseWriter, r *http.Request) {
-	share, ok := s.tokens.share(r.PathValue("share_id"))
+	share, ok, err := s.tokens.share(r.PathValue("share_id"))
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Share store unavailable")
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "Share not found or expired")
 		return
@@ -600,9 +732,18 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) bool {
 
 func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn, path string) {
 	id := randomID("req_", 16)
-	ch := s.addPending(id, conn)
+	ch, admitted := s.addPending(id, conn)
+	if !admitted {
+		writeError(w, http.StatusBadGateway, "Daemon disconnected")
+		return
+	}
 	defer s.removePending(id)
-	body, _ := io.ReadAll(io.LimitReader(r.Body, 16<<20))
+	// One byte past the limit tells a body that was cut from one that fits.
+	body, _ := io.ReadAll(io.LimitReader(r.Body, daemonFrameLimit+1))
+	if len(body) > daemonFrameLimit {
+		writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Request body is larger than the tunnel carries (%d bytes)", daemonFrameLimit))
+		return
+	}
 	headers := map[string]string{}
 	for name, values := range r.Header {
 		lower := strings.ToLower(name)
@@ -620,6 +761,12 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn
 		msg["body"] = base64.StdEncoding.EncodeToString(body)
 	}
 	if err := conn.write(r.Context(), msg); err != nil {
+		if errors.Is(err, errFrameTooLarge) {
+			// Base64 grows a body by a third: about 12 MiB is the most a
+			// tunneled request can carry.
+			writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("Request is larger than the tunnel carries (%d-byte frames once encoded); send less, such as a smaller attachment", daemonFrameLimit))
+			return
+		}
 		writeError(w, http.StatusBadGateway, "Failed to reach daemon")
 		return
 	}
@@ -650,11 +797,39 @@ func (s *Server) eventsStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "No daemon connected")
 		return
 	}
-	s.streamTunnel(w, r, conn, nil, r.URL.RawQuery)
+	s.streamTunnel(w, r, conn, nil, "/events/stream", r.URL.RawQuery)
+}
+
+// paneStream tunnels a peer's read-only pane view (#665) to its owner. It is
+// owner only, like the event stream; a share link has no route to it (a pane
+// can show what the event feed never carries).
+func (s *Server) paneStream(w http.ResponseWriter, r *http.Request) {
+	key, ok := s.cookieKey(r)
+	if !ok {
+		writeError(w, http.StatusUnauthorized, "Unauthorized")
+		return
+	}
+	// One path segment, literally: PathEscape keeps "." and "..", which the
+	// daemon's router would resolve against the path.
+	peer := r.PathValue("peer")
+	if peer == "" || peer == "." || peer == ".." {
+		writeError(w, http.StatusNotFound, "Peer not found")
+		return
+	}
+	conn := s.anyDaemon(key.UserID)
+	if conn == nil {
+		writeError(w, http.StatusBadGateway, "No daemon connected")
+		return
+	}
+	s.streamTunnel(w, r, conn, nil, "/peers/"+url.PathEscape(peer)+"/pane/stream", r.URL.RawQuery)
 }
 
 func (s *Server) shareStream(w http.ResponseWriter, r *http.Request) {
-	share, ok := s.tokens.share(r.PathValue("share_id"))
+	share, ok, err := s.tokens.share(r.PathValue("share_id"))
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Share store unavailable")
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "Share not found or expired")
 		return
@@ -664,22 +839,27 @@ func (s *Server) shareStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Session owner not connected")
 		return
 	}
-	s.streamTunnel(w, r, conn, &share, "")
+	s.streamTunnel(w, r, conn, &share, "/events/stream", "")
 }
 
-// streamTunnel proxies the daemon's event stream. The owner's query passes
-// through (the dashboard opens it with surface=dashboard); a share's never does.
-func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn, share *ShareToken, query string) {
+// streamTunnel proxies a daemon stream at path: the event stream, or an
+// owner's pane view. The owner's query passes through (the dashboard opens
+// the event stream with surface=dashboard); a share's never does.
+func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daemonConn, share *ShareToken, path, query string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
 	id := randomID("stream_", 16)
-	ch := s.addPending(id, conn)
+	ch, admitted := s.addPending(id, conn)
+	if !admitted {
+		writeError(w, http.StatusBadGateway, "Daemon disconnected")
+		return
+	}
 	defer s.removePending(id)
 	ctx := r.Context()
-	if err := conn.write(ctx, map[string]any{"type": "http_stream_request", "request_id": id, "method": "GET", "path": "/events/stream", "headers": map[string]string{}, "query_string": query}); err != nil {
+	if err := conn.write(ctx, map[string]any{"type": "http_stream_request", "request_id": id, "method": "GET", "path": path, "headers": map[string]string{}, "query_string": query}); err != nil {
 		writeError(w, http.StatusBadGateway, "Failed to reach daemon")
 		return
 	}
@@ -699,7 +879,10 @@ func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daem
 		}
 		status := intValue(start["status"], http.StatusOK)
 		copyHeaders(w.Header(), start["headers"])
-		w.Header().Set("Content-Type", "text/event-stream")
+		// A refusal (a pane view's JSON error, say) keeps its own type.
+		if status == http.StatusOK {
+			w.Header().Set("Content-Type", "text/event-stream")
+		}
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(status)
 		flusher.Flush()
@@ -719,7 +902,9 @@ func (s *Server) streamTunnel(w http.ResponseWriter, r *http.Request, conn *daem
 				body, _ := base64.StdEncoding.DecodeString(stringValue(msg["body"]))
 				if share != nil {
 					body = filter.write(body)
-					if _, valid := s.tokens.share(r.PathValue("share_id")); !valid {
+					// Fails closed: a store error ends the stream too, so a
+					// revoked link never keeps streaming.
+					if _, valid, err := s.tokens.share(r.PathValue("share_id")); !valid || err != nil {
 						_, _ = io.WriteString(w, "data: {\"type\":\"share_expired\"}\n\n")
 						flusher.Flush()
 						return
@@ -780,18 +965,28 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid api_key or daemon_id", http.StatusUnauthorized)
 		return
 	}
+	if s.isDraining() {
+		http.Error(w, restartCloseMsg, http.StatusServiceUnavailable)
+		return
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
-	conn.SetReadLimit(16 << 20)
+	conn.SetReadLimit(daemonFrameLimit)
 	daemon := &daemonConn{userID: key.UserID, daemonID: daemonID, connectedAt: time.Now().UTC(), ws: conn}
+	old, registered := s.registerConn(daemon)
+	if !registered {
+		// A drain began after the check above: hand this one off too.
+		_ = conn.Close(websocket.StatusServiceRestart, restartCloseMsg)
+		return
+	}
+	if old != nil {
+		_ = old.ws.Close(websocket.StatusCode(4000), "Replaced by new connection")
+	}
 	ctx := r.Context()
 	work := s.startMachineWorkers(ctx, daemon)
 	pushes := s.startPushWorkers(ctx, daemon)
-	if old := s.registerConn(daemon); old != nil {
-		_ = old.ws.Close(websocket.StatusCode(4000), "Replaced by new connection")
-	}
 	log.Printf("relay server: daemon connected %s/%s", key.UserID, daemonID)
 	defer func() {
 		s.unregisterConn(daemon)
@@ -1059,8 +1254,33 @@ func FindWebOutputDir() string {
 	return ""
 }
 
+// EnableShareStore makes share links durable in the SQLite file at path
+// (rfcs/relay-deploys.md). It must run before serving.
+func (s *Server) EnableShareStore(path string) error {
+	db, err := openShareStore(path)
+	if err != nil {
+		return fmt.Errorf("share store: %w", err)
+	}
+	s.tokens.db = db
+	return nil
+}
+
 func ListenAndServe(ctx context.Context, addr, webOut string) error {
 	relay := New(webOut)
+	defer relay.Close()
+	// Shares live with the relay's other durable state: an explicit state file,
+	// else the OAuth database the hosted relay already keeps on its volume.
+	statePath := os.Getenv("REPOWIRE_RELAY_STATE_DB")
+	if statePath == "" {
+		statePath = os.Getenv("REPOWIRE_RELAY_OAUTH_DB")
+	}
+	if statePath != "" {
+		if err := relay.EnableShareStore(statePath); err != nil {
+			return err
+		}
+	} else {
+		log.Printf("relay: share links are kept in memory and end with this process (set REPOWIRE_RELAY_STATE_DB to keep them)")
+	}
 	apns, err := apnsFromEnv()
 	if err != nil {
 		return err
@@ -1080,18 +1300,25 @@ func ListenAndServe(ctx context.Context, addr, webOut string) error {
 		}
 		limit := relay.oauth.registrationLimit
 		if err := limit.configureProxy(os.Getenv("REPOWIRE_RELAY_OAUTH_PROXY_MODE"), os.Getenv("REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP")); err != nil {
-			_ = relay.Close()
 			return err
 		}
 		log.Printf("relay OAuth: registration proxy mode=%s", limit.proxyMode)
 	}
-	defer relay.Close()
-	server := &http.Server{Addr: addr, Handler: relay.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	// Requests run under base, which is cancelled only after the daemons have
+	// been handed off: each daemon socket's handler reads under its request
+	// context and closes the socket hard when it ends, which would turn the
+	// intended 1012 into a bare EOF.
+	base, cancelBase := context.WithCancel(context.Background())
+	defer cancelBase()
+	server := &http.Server{Addr: addr, Handler: relay.Handler(), ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return base }}
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
 	select {
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		relay.Drain(drainBudget)
+		cancelBase() // ends event streams, so Shutdown is not held open
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownBudget)
 		defer cancel()
 		return server.Shutdown(shutdownCtx)
 	case err := <-done:

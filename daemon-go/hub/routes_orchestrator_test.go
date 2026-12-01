@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 )
 
 // TestClaimRoleEndpoint is the primary handler test: POST /peers/claim-role
@@ -100,5 +101,68 @@ func TestClaimRoleUnknownPeer(t *testing.T) {
 	})
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown peer: want 404, got %d (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+// #707: claim-role writes the role through to the pane's ownership record, so a
+// re-registration from that pane (which takes its role from the record) comes
+// back as orchestrator instead of the role it was spawned with.
+func TestClaimRoleSurvivesPaneReRegistration(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
+	path, pane := t.TempDir(), "%14"
+	evidence := &service.TmuxPaneEvidence{PaneID: pane, TmuxSession: "repowire:orch", CurrentPath: path}
+	ownership := service.NewFileOwnership("test-host", func(id string) *service.TmuxPaneEvidence {
+		if id == pane {
+			return evidence
+		}
+		return nil
+	})
+	spawnRecord := service.OwnershipRecord{
+		PaneID: pane, Path: path, Backend: string(proto.AgentClaudeCode), Circle: "repowire",
+		Role: string(proto.RoleAgent), TmuxSession: evidence.TmuxSession, Machine: "test-host",
+	}
+	ownership.Record(spawnRecord)
+
+	h := newTestHub(t)
+	h.WithSpawn(service.NewSpawnService(nil, ownership, nil, nil), nil, nil, "test-host", proto.CircleBoundarySession)
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	register := func() proto.PeerRole {
+		t.Helper()
+		rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{
+			Name: "orchestrator-claude-code", Path: &path, PaneID: &pane, Backend: proto.AgentClaudeCode,
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("pane registration: want 200, got %d (%s)", rec.Code, rec.Body.String())
+		}
+		var resp RegisterResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		p, ok := h.reg.GetPeer(proto.PeerID(resp.PeerID))
+		if !ok {
+			t.Fatalf("registered peer %s missing", resp.PeerID)
+		}
+		id := resp.PeerID
+		spawnRecord.PeerID = &id
+		return p.Role
+	}
+
+	if role := register(); role != proto.RoleAgent {
+		t.Fatalf("first registration role = %q, want agent", role)
+	}
+	ownership.Record(spawnRecord) // bound to the peer id, as spawn and backfill leave it
+
+	claim := postLifecycleJSON(t, mux, "/peers/claim-role", ClaimRoleRequest{
+		PeerName: *spawnRecord.PeerID, Role: proto.RoleOrchestrator, Circle: strptr("repowire"),
+	})
+	if claim.Code != http.StatusOK {
+		t.Fatalf("claim-role: want 200, got %d (%s)", claim.Code, claim.Body.String())
+	}
+	if v := ownership.ValidateBootstrap(pane); v.Record == nil || v.Record.Role != string(proto.RoleOrchestrator) {
+		t.Fatalf("ownership record after claim = %+v, want role orchestrator", v.Record)
+	}
+	if role := register(); role != proto.RoleOrchestrator {
+		t.Fatalf("re-registration role = %q, want orchestrator", role)
 	}
 }

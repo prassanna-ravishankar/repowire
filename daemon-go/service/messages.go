@@ -42,6 +42,7 @@ const (
 type MessageStore interface {
 	InsertPeerMessage(ctx context.Context, msg *state.PeerMessage) error
 	PeerMessage(ctx context.Context, id string) (*state.PeerMessage, error)
+	PeerMessagesByID(ctx context.Context, ids []string) (map[string]*state.PeerMessage, error)
 	ListPeerMessages(ctx context.Context, filter state.PeerMessageFilter) ([]state.PeerMessage, error)
 	MarkPeerMessageRead(ctx context.Context, id string) (bool, error)
 	DeletePeerMessage(ctx context.Context, id string) error
@@ -162,6 +163,11 @@ func (m *Messages) Record(ctx context.Context, msg state.PeerMessage) *state.Pee
 // Get returns one message ((nil, nil) when unknown).
 func (m *Messages) Get(ctx context.Context, id string) (*state.PeerMessage, error) {
 	return m.store.PeerMessage(ctx, id)
+}
+
+// GetMany returns the messages with these ids, keyed by id.
+func (m *Messages) GetMany(ctx context.Context, ids []string) (map[string]*state.PeerMessage, error) {
+	return m.store.PeerMessagesByID(ctx, ids)
 }
 
 // List returns one recipient's messages, newest first.

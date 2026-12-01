@@ -4,6 +4,61 @@
 
 The relay is the optional hosted or self-hosted bridge for remote dashboard and remote MCP access to a local daemon. Local daemons connect outbound over WSS; the relay tunnels dashboard HTTP/SSE calls and relay MCP requests to the daemon. Between an owner's daemons it carries one thing: cross-machine requests (`machine_request` frames), which it re-issues to the target under its own request id, naming the sending machine. See [circles across machines](../concepts/peers-and-circles.md#circles-across-machines) and [multiple machines](../use/features/relay-access.md#multiple-machines).
 
+### Long responses through the hosted relay
+
+The hosted relay sits behind a Google load balancer, which ends any response
+still open after its backend timeout. The chart sets that to an hour
+(`relay.backendTimeoutSec`, through a `GCPBackendPolicy`); the default would be
+30 seconds, which cut every event stream. A client reopens a closed stream with
+`?since=<last event id>` and receives only what it missed. The daemon tunnel is
+a WebSocket, where the timeout is an idle limit that its pings keep from firing.
+
+### Deploying the hosted relay
+
+A relay deploy restarts the relay, which briefly cuts every daemon's tunnel and
+every phone or dashboard session. The hosted relay (`.github/workflows/relay.yml`)
+therefore deploys on purpose:
+
+- **A push to `main`** deploys at once only when it changes the relay server
+  (`daemon-go/relayserver/**`), the entry file and Go dependencies
+  (`daemon-go/main.go`, `go.mod`, `go.sum`), the `Dockerfile` and
+  `.dockerignore`, the chart, or the workflow.
+- **Everything else in the image** waits for the next deploy. That covers the
+  hosted dashboard (`web/`), the CLI, config and daemon packages. The next deploy
+  is one of:
+  - a release tag (`v*`);
+  - a manual run (`gh workflow run relay.yml`);
+  - the daily run at 04:00 UTC, which deploys only if the image's inputs changed
+    since the commit that is live.
+- **Every deploy:**
+  - builds and deploys one commit;
+  - runs one at a time;
+  - refuses a commit older than the live one;
+  - does nothing for the live commit, unless forced (`force` on a manual run).
+
+Pull requests build the image in CI without deploying.
+
+**A restart is short.** On shutdown the relay stops taking daemons (`/health`
+answers 503), fails the requests waiting on them, and closes each daemon's
+tunnel with status 1012 (service restart). It then exits within about 8
+seconds. A daemon that sees 1012 redials at once, then every second for 60
+seconds, instead of backing off. The new relay is marked ready within seconds
+of starting. The daemon log shows `relay: relay restarting, reconnecting in …`.
+
+**Share links survive a restart.** They are stored in a `relay_shares` table, in
+the file named by `REPOWIRE_RELAY_STATE_DB`, or else in the OAuth database
+(`REPOWIRE_RELAY_OAUTH_DB`). With neither set, they are kept in memory and end
+with the process, and the relay logs that when it starts.
+
+### Tunneled frame size
+
+The relay and the daemon each read frames of at most 16 MiB. A frame carries its body base64-encoded, so about 12 MiB of request or response body fits.
+- A tunneled request larger than that gets **413** from the relay.
+- A cross-machine request that large gets **413** on the sending daemon.
+- A response too large becomes **502** for that request alone.
+
+None of these reach the socket, so the tunnel stays up for every other request. A caller that goes away (a closed app request or stream) never closes the shared link either. Its frames are dropped, and a frame already on the wire is finished.
+
 ### Tunneled request deadlines
 
 A tunneled request waits 30 seconds for the daemon by default, then gets **504**. A caller that long-polls through the relay (`POST /asks/{cid}/wait`, `POST /questions/ask-blocking`, which wait up to 50 and 55 seconds) states its own deadline in seconds with the `X-Repowire-Timeout` header. The relay caps it at 90 seconds and sends it to the daemon as `timeout_ms` in the `http_request` frame, and the daemon's relay client bounds the local request by the same value (also capped at 90), counted from when the frame arrives and ending a little before the relay's (1 second, or a tenth of a short deadline), so the daemon gives up first and nothing runs after the relay has answered 504. A request still queued for a free worker when its deadline passes is dropped unrun. At most half of the daemon's 16 tunnel workers may hold a deadline longer than the default at once; one more long-poll is refused at once with **429**, so long-polls cannot starve ordinary requests. The route's own cap still applies. The relay's MCP `get_reply` sends its wait plus 10 seconds. A relay or daemon from before this change keeps 30 seconds on its side, so both must be updated for longer polls to pass.
@@ -41,7 +96,7 @@ The `relay` block reports the real connection, not just the config flag:
 - `status: down` — relay is enabled but not connected; `last_error`/`last_error_at` carry the cause. Hitting `/health` also lazily relaunches the loop if it had stopped.
 - `status: disabled` — relay is not enabled in config.
 
-`relay_mode` remains the config intent (`relay.enabled`); `relay.status` is the truth. The relay client keeps an application-level keepalive ping so half-open connections are detected and reconnected rather than silently wedging.
+`relay_mode` remains the config intent (`relay.enabled`); `relay.status` is the truth. The relay client pings the relay every 20 seconds and reconnects when a ping goes unanswered, so a half-open connection is detected rather than silently wedging. A frame being written counts as progress. A large tunneled response on a slow uplink can take longer than one ping, and the ping waits behind it. So the client sends no ping while a frame is being written, or while the bytes written so far could still be leaving the socket buffer at 64 KiB/s. At most 8 MiB is counted as still waiting after a write returns, so this lasts about 2 minutes at most. A ping holds the writer, so no frame can get in front of it. A frame still being written after 30 seconds plus its size at 64 KiB/s closes the link, as does an unanswered ping once nothing is draining. A request or stream that ends, such as the app closing a live view, never closes the shared link. Its remaining frames are dropped, and a frame already on the wire is finished. The daemon log records each reconnect's cause (`relay: ping timeout` or `relay: a N-byte frame has been writing for …`), and any frame write that took 5 seconds or more.
 
 ## Push notifications
 

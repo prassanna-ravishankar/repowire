@@ -124,6 +124,11 @@ type OrchestratorRecallConfig struct {
 	MaxHits      int  `yaml:"max_hits"`
 	MaxChars     int  `yaml:"max_chars"`
 	MaxFileChars int  `yaml:"max_file_chars"`
+	// MinScore is the IDF score a hit's matched key words must reach.
+	MinScore int `yaml:"min_score"`
+	// RepeatWindowSeconds keeps an entry from being shown to the same peer
+	// again within this window; 0 allows repeats.
+	RepeatWindowSeconds int `yaml:"repeat_window_seconds"`
 }
 
 type RelayConfig struct {
@@ -219,7 +224,7 @@ func Defaults() Config {
 			PruneMaxAgeHours:   24,
 			PeerReapTTLSeconds: 600, StaleBusyTimeoutSeconds: 1800,
 			DeliveryQueueTTLSeconds: 86400, DeliveryQueueMaxPerPeer: 100,
-			OrchestratorRecall: OrchestratorRecallConfig{Enabled: true, MaxHits: 3, MaxChars: 900, MaxFileChars: 12000},
+			OrchestratorRecall: OrchestratorRecallConfig{Enabled: true, MaxHits: 3, MaxChars: 900, MaxFileChars: 12000, MinScore: 10, RepeatWindowSeconds: 21600},
 			Spawn: SpawnConfig{
 				Commands: map[string]string{},
 			},
@@ -628,6 +633,8 @@ func applyEnv(cfg *Config) {
 	setIntEnv(&cfg.Daemon.OrchestratorRecall.MaxHits, "REPOWIRE_DAEMON__ORCHESTRATOR_RECALL__MAX_HITS")
 	setIntEnv(&cfg.Daemon.OrchestratorRecall.MaxChars, "REPOWIRE_DAEMON__ORCHESTRATOR_RECALL__MAX_CHARS")
 	setIntEnv(&cfg.Daemon.OrchestratorRecall.MaxFileChars, "REPOWIRE_DAEMON__ORCHESTRATOR_RECALL__MAX_FILE_CHARS")
+	setIntEnv(&cfg.Daemon.OrchestratorRecall.MinScore, "REPOWIRE_DAEMON__ORCHESTRATOR_RECALL__MIN_SCORE")
+	setIntEnv(&cfg.Daemon.OrchestratorRecall.RepeatWindowSeconds, "REPOWIRE_DAEMON__ORCHESTRATOR_RECALL__REPEAT_WINDOW_SECONDS")
 	if v := os.Getenv("REPOWIRE_SPAWN_COMMANDS"); v != "" {
 		var commands map[string]string
 		if json.Unmarshal([]byte(v), &commands) == nil {

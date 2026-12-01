@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/peer"
@@ -216,5 +217,82 @@ func TestNameOnlyChatEventsCarryThePeerID(t *testing.T) {
 	}
 	if got, ok := stamped["turn-unknown"]; !ok || got != nil {
 		t.Fatalf("an unknown name was stamped or lost: %v", stamped)
+	}
+}
+
+// TestChatBodiesUpTo16MiBAreRead: the daemon never refuses an ordinary turn
+// for its length (an old sender can post 2 MiB), and bounds memory at 16 MiB.
+func TestChatBodiesUpTo16MiBAreRead(t *testing.T) {
+	_, srv := newEventsRig(t)
+	for _, path := range []string{"/events/chat", "/events/chat_delta"} {
+		resp := postJSON(t, srv.URL+path, map[string]any{"peer": "nobody", "role": "assistant", "text": strings.Repeat("a", 2<<20), "turn_id": "turn-big"})
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s with 2 MiB: status %d", path, resp.StatusCode)
+		}
+		resp = postJSON(t, srv.URL+path, map[string]any{"peer": "nobody", "role": "assistant", "text": strings.Repeat("a", 17<<20), "turn_id": "turn-huge"})
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusRequestEntityTooLarge {
+			t.Fatalf("%s with 17 MiB: status %d, want 413", path, resp.StatusCode)
+		}
+	}
+}
+
+// TestChatPostMarksReachTheEvent: a turn its sender cut says so in the event.
+func TestChatPostMarksReachTheEvent(t *testing.T) {
+	_, srv := newEventsRig(t)
+	for _, post := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/events/chat", map[string]any{"peer": "nobody", "role": "assistant", "text": "head", "turn_id": "turn-cut", "text_truncated": true, "text_bytes": 2097152, "tool_calls_omitted": 7}},
+		{"/events/chat_delta", map[string]any{"peer": "nobody", "role": "assistant", "text": "head", "turn_id": "turn-cut-delta", "text_truncated": true, "text_bytes": 2097152, "tool_calls_omitted": 1}},
+	} {
+		resp := postJSON(t, srv.URL+post.path, post.body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d", post.path, resp.StatusCode)
+		}
+	}
+	found := 0
+	for _, ev := range getEventsT(t, srv.URL+"/events") {
+		data, _ := ev["data"].(map[string]any)
+		if data == nil {
+			data = ev
+		}
+		switch data["turn_id"] {
+		case "turn-cut", "turn-cut-delta":
+			if data["text_truncated"] != true || data["text_bytes"] != float64(2097152) || data["tool_calls_omitted"] == nil {
+				t.Fatalf("event %v lost the marks", data)
+			}
+			found++
+		}
+	}
+	if found != 2 {
+		t.Fatalf("found %d marked events, want 2", found)
+	}
+}
+
+// TestChatBodyIsOneJSONValue: trailing content is refused, and the size limit
+// covers the whole body, not just the first value.
+func TestChatBodyIsOneJSONValue(t *testing.T) {
+	_, srv := newEventsRig(t)
+	post := func(body string) int {
+		resp, err := http.Post(srv.URL+"/events/chat", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	turn := `{"peer":"nobody","role":"assistant","text":"hi","turn_id":"turn-one"}`
+	if got := post(turn + ` {"more":1}`); got != http.StatusUnprocessableEntity {
+		t.Fatalf("trailing value: %d, want 422", got)
+	}
+	if got := post(turn + strings.Repeat(" ", 17<<20)); got != http.StatusRequestEntityTooLarge {
+		t.Fatalf("trailing 17 MiB of whitespace: %d, want 413", got)
+	}
+	if got := post(turn + "\n"); got != http.StatusOK {
+		t.Fatalf("one value and a newline: %d, want 200", got)
 	}
 }

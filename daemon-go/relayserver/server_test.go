@@ -270,9 +270,9 @@ func TestTokenStoreExpiryAndRegistrationIsolation(t *testing.T) {
 	if second := store.register("user"); second.Key == first.Key || second.UserID == first.UserID {
 		t.Fatalf("public registration reused an identity: %q != %q", second.Key, first.Key)
 	}
-	share := store.createShare("user", "worker", "", "ro", time.Nanosecond)
+	share, _ := store.createShare("user", "worker", "", "ro", time.Nanosecond)
 	time.Sleep(time.Millisecond)
-	if _, ok := store.share(share.ShareID); ok {
+	if _, ok, _ := store.share(share.ShareID); ok {
 		t.Fatal("expired share remained valid")
 	}
 }
@@ -281,12 +281,14 @@ func TestTunnelPathCoversDashboardWithoutExposingMCP(t *testing.T) {
 	for _, path := range []string{
 		"/answer", "/circles/default/orchestrator", "/panes/orphans", "/peers/worker/timeline",
 		"/reviews", "/schedules", "/sessions/rw-1/controls/resume", "/spawn/config", "/traces/trace-1", "/work",
+		// The app (#679): the durable message record, and an ask's thread.
+		"/messages", "/messages/msg-1", "/wire/threads", "/wire/threads/ask-1",
 	} {
 		if !isTunnelPath(path) {
 			t.Errorf("dashboard path %q is not tunneled", path)
 		}
 	}
-	for _, path := range []string{"/mcp", "/mcp/tools", "/not-a-daemon-route"} {
+	for _, path := range []string{"/mcp", "/mcp/tools", "/not-a-daemon-route", "/messagesx", "/wirex"} {
 		if isTunnelPath(path) {
 			t.Errorf("path %q must not be tunneled", path)
 		}

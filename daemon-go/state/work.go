@@ -52,6 +52,18 @@ var terminalWorkStates = map[string]struct{}{
 	"unavailable": {},
 }
 
+// OpenWorkStates returns the states that are not terminal, sorted.
+func OpenWorkStates() []string {
+	out := make([]string, 0, len(workStates))
+	for k := range workStates {
+		if !IsTerminalState(k) {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // IsTerminalState reports whether state is a terminal work state.
 func IsTerminalState(state string) bool {
 	_, ok := terminalWorkStates[state]
@@ -136,6 +148,7 @@ type WorkCreate struct {
 // WorkFilter narrows ListWork (mirrors list_all()'s kwargs). nil fields are unset.
 type WorkFilter struct {
 	State             *string
+	States            []string // any of these (a list view's group); with State, both apply
 	OwnerPeerID       *string
 	CreatedByPeerID   *string
 	RepowireSessionID *string
@@ -356,42 +369,49 @@ func (s *Store) GetWork(ctx context.Context, workID string) (*TrackedWork, error
 	return w, nil
 }
 
-// ListWork returns matching rows ordered by updated_at DESC (list_all()).
-func (s *Store) ListWork(ctx context.Context, f WorkFilter) ([]*TrackedWork, error) {
+// workWhere builds the WHERE clause shared by ListWork and ListWorkPage.
+func workWhere(f WorkFilter) ([]string, []any, error) {
 	var clauses []string
 	var params []any
 	if f.State != nil {
 		if _, err := validateWorkState(*f.State); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		clauses = append(clauses, "state = ?")
 		params = append(params, *f.State)
 	}
-	if f.OwnerPeerID != nil {
-		clauses = append(clauses, "owner_peer_id = ?")
-		params = append(params, *f.OwnerPeerID)
+	if f.States != nil {
+		for _, st := range f.States {
+			if _, err := validateWorkState(st); err != nil {
+				return nil, nil, err
+			}
+			params = append(params, st)
+		}
+		if len(f.States) == 0 {
+			clauses = append(clauses, "0")
+		} else {
+			clauses = append(clauses, "state IN ("+placeholders(len(f.States))+")")
+		}
 	}
-	if f.CreatedByPeerID != nil {
-		clauses = append(clauses, "created_by_peer_id = ?")
-		params = append(params, *f.CreatedByPeerID)
+	for _, c := range []struct {
+		col string
+		v   *string
+	}{
+		{"owner_peer_id", f.OwnerPeerID},
+		{"created_by_peer_id", f.CreatedByPeerID},
+		{"repowire_session_id", f.RepowireSessionID},
+		{"correlation_id", f.CorrelationID},
+		{"circle", f.Circle},
+	} {
+		if c.v != nil {
+			clauses = append(clauses, c.col+" = ?")
+			params = append(params, *c.v)
+		}
 	}
-	if f.RepowireSessionID != nil {
-		clauses = append(clauses, "repowire_session_id = ?")
-		params = append(params, *f.RepowireSessionID)
-	}
-	if f.CorrelationID != nil {
-		clauses = append(clauses, "correlation_id = ?")
-		params = append(params, *f.CorrelationID)
-	}
-	if f.Circle != nil {
-		clauses = append(clauses, "circle = ?")
-		params = append(params, *f.Circle)
-	}
-	where := ""
-	if len(clauses) > 0 {
-		where = "WHERE " + strings.Join(clauses, " AND ")
-	}
-	q := `SELECT ` + workColumns + ` FROM tracked_work ` + where + ` ORDER BY updated_at DESC`
+	return clauses, params, nil
+}
+
+func (s *Store) queryWork(ctx context.Context, q string, params []any) ([]*TrackedWork, error) {
 	rows, err := s.db.QueryContext(ctx, q, params...)
 	if err != nil {
 		return nil, fmt.Errorf("list work: %w", err)
@@ -406,6 +426,67 @@ func (s *Store) ListWork(ctx context.Context, f WorkFilter) ([]*TrackedWork, err
 		out = append(out, w)
 	}
 	return out, rows.Err()
+}
+
+func whereSQL(clauses []string) string {
+	if len(clauses) == 0 {
+		return ""
+	}
+	return "WHERE " + strings.Join(clauses, " AND ")
+}
+
+// ListWork returns matching rows ordered by updated_at DESC (list_all()).
+func (s *Store) ListWork(ctx context.Context, f WorkFilter) ([]*TrackedWork, error) {
+	clauses, params, err := workWhere(f)
+	if err != nil {
+		return nil, err
+	}
+	return s.queryWork(ctx, `SELECT `+workColumns+` FROM tracked_work `+whereSQL(clauses)+` ORDER BY updated_at DESC`, params)
+}
+
+// PageCursor is a keyset position in a newest-first list: the sort
+// timestamp, compared as stored, and the row id that breaks ties. The next
+// page holds the rows strictly before it.
+type PageCursor struct {
+	At string
+	ID string
+}
+
+// WorkCursor is the position after which ListWorkPage continues: the last
+// row of the previous page. updated_at is compared as stored (every writer
+// uses nowISO's fixed format); work_id breaks ties.
+type WorkCursor struct {
+	UpdatedAt string
+	WorkID    string
+}
+
+// ListWorkPage returns up to limit matching rows, newest first, after the
+// cursor (nil for the first page), and the cursor for the next page (nil on
+// the last one). It reads limit+1 rows to know whether there is a next page.
+// List views page; internal callers keep ListWork.
+func (s *Store) ListWorkPage(ctx context.Context, f WorkFilter, limit int, after *WorkCursor) ([]*TrackedWork, *WorkCursor, error) {
+	if limit < 1 {
+		return nil, nil, fmt.Errorf("limit must be at least 1; got %d", limit)
+	}
+	clauses, params, err := workWhere(f)
+	if err != nil {
+		return nil, nil, err
+	}
+	if after != nil {
+		clauses = append(clauses, "(updated_at, work_id) < (?, ?)")
+		params = append(params, after.UpdatedAt, after.WorkID)
+	}
+	rows, err := s.queryWork(ctx, `SELECT `+workColumns+` FROM tracked_work `+whereSQL(clauses)+
+		` ORDER BY updated_at DESC, work_id DESC LIMIT ?`, append(params, limit+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(rows) <= limit {
+		return rows, nil, nil
+	}
+	rows = rows[:limit]
+	last := rows[limit-1]
+	return rows, &WorkCursor{UpdatedAt: last.UpdatedAt, WorkID: last.WorkID}, nil
 }
 
 // WorkUpdate carries the optional fields for UpdateWorkState (update_state()'s kwargs).

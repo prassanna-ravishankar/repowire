@@ -12,7 +12,8 @@ import {
   listTemplates,
   saveTemplate,
 } from "../lib/templates";
-import type { AttachmentRef, Event, Peer } from "../types";
+import { askTargetKey, byTime, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxThreadEntry } from "../lib/peerAsks";
+import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
 import { peerLabel } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
 import { PeerDescription } from "./PeerDescription";
@@ -26,6 +27,59 @@ interface TranscriptTurn {
   session_id: string;
   turn_id: string;
   tool_calls: { name: string; input: string }[];
+  /** Who wrote a user turn; absent from an older daemon. */
+  provenance?: Provenance;
+}
+
+/** Who wrote a user turn (docs/reference/http-api.md, "Who wrote a transcript turn"). */
+export interface Provenance {
+  sender: { kind: "peer" | "human" | "terminal" | "system" | "unknown"; name?: string; peer_id?: string; surface?: string };
+  system_kind?: string;
+  verified: boolean;
+  message_kind?: string;
+  message_id?: string;
+  correlation_id?: string;
+  delivered_as?: "push" | "nudge";
+  body: string;
+  attachments?: AttachmentRef[];
+}
+
+/** How a user turn is shown: who it is from, what to show, and how. */
+export interface UserTurnView {
+  label: string;
+  body: string;
+  /** "human" and "terminal" sit on the user's side; "peer" and "unknown" are messages in. */
+  tone: "human" | "terminal" | "peer" | "unknown" | "system";
+  unverified: boolean;
+  attachments: AttachmentRef[];
+}
+
+/**
+ * userTurnView reads a user turn's provenance. Without one (an older daemon)
+ * the turn is shown as it always was. An unverified sender is the message's
+ * own claim and is marked so.
+ */
+export function userTurnView(turn: { text: string; provenance?: Provenance }): UserTurnView {
+  const p = turn.provenance;
+  if (!p) return { label: "@user", body: turn.text, tone: "human", unverified: false, attachments: [] };
+  // The body is used as given, even when empty (an attachment-only message);
+  // only a malformed payload without one falls back to the raw text.
+  const body = p.body ?? turn.text;
+  const attachments = p.attachments ?? [];
+  switch (p.sender.kind) {
+    case "system":
+      return { label: (p.system_kind || "system").replace(/_/g, " "), body, tone: "system", unverified: false, attachments };
+    case "terminal":
+      return { label: "@terminal", body, tone: "terminal", unverified: false, attachments };
+    case "human": {
+      const via = p.sender.surface ? ` via ${p.sender.surface}` : "";
+      return { label: `@${p.sender.name || "human"}${via}`, body, tone: "human", unverified: !p.verified, attachments };
+    }
+    case "peer":
+      return { label: `@${p.sender.name || "peer"}`, body, tone: "peer", unverified: !p.verified, attachments };
+    default:
+      return { label: "unknown sender", body, tone: "unknown", unverified: true, attachments };
+  }
 }
 
 interface PendingAsk {
@@ -124,7 +178,9 @@ interface HistoryTimelineTurn extends TranscriptTurn {
   id: string;
 }
 
-type ThreadItemEntry = Event | ChatTurnDeltaGroup | HistoryTimelineTurn;
+type ThreadItemEntry = Event | ChatTurnDeltaGroup | HistoryTimelineTurn | InboxThreadEntry;
+
+type InboxReplyFn = (id: string, body: InboxReply) => Promise<{ action?: string; error?: string }>;
 
 export function PeerView({
   peer,
@@ -133,6 +189,9 @@ export function PeerView({
   onClose,
   onSent,
   editDescriptionSignal = 0,
+  inboxItems = [],
+  onInboxReply,
+  focusAsk = null,
 }: {
   peer: Peer;
   events: Event[];
@@ -141,6 +200,11 @@ export function PeerView({
   onSent: () => void;
   /** A change opens the description editor (the command palette). */
   editDescriptionSignal?: number;
+  /** The human's inbox: the peer's asks, replies and notes sit in its thread. */
+  inboxItems?: InboxItem[];
+  onInboxReply?: InboxReplyFn;
+  /** The banner's jump: show this ask in the thread (seq repeats a jump). */
+  focusAsk?: { correlationId: string; seq: number } | null;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const [activeTab, setActiveTab] = useState<PeerTab>("chat");
@@ -161,6 +225,9 @@ export function PeerView({
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineError, setTimelineError] = useState<string | null>(null);
   const [timelineInitialized, setTimelineInitialized] = useState(false);
+  // The session whose first page has landed (or failed): a jump waits for it,
+  // so turns arriving above its target don't push the target out of view.
+  const [timelineLoadedFor, setTimelineLoadedFor] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<TimelineSearchResult[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -174,6 +241,11 @@ export function PeerView({
   const timelineItemRefs = useRef(new Map<string, HTMLDivElement>());
   const lastMetadataSessionRef = useRef<string | null>(metadataSession);
   const protectedNow = useIsPeerProtected(peer.peer_id);
+  // Each jump (search result or banner ask) bumps jumpNonce; the highlight
+  // effect scrolls once per jump, as soon as the target is in the thread, so
+  // later events do not pull the view back and a repeat jump scrolls again.
+  const [jumpNonce, setJumpNonce] = useState(0);
+  const scrolledJumpRef = useRef(0);
   useEffect(() => {
     activeSessionRef.current = activeSessionState;
   }, [activeSessionState]);
@@ -190,6 +262,16 @@ export function PeerView({
     }
     return ids;
   }, [events, peer.peer_id]);
+  // The peer's open asks a typed answer can close, newest first: the composer
+  // answers the newest ("Replying to"), as the app does. A choice question
+  // (approvals included) needs an option, so it is answered by its chips.
+  const replyAsks = useMemo(
+    () =>
+      inboxItems
+        .filter((item) => item.from_peer_id === peer.peer_id && isOpenAsk(item) && item.question?.kind !== "choice")
+        .sort((a, b) => byTime({ timestamp: b.created_at }, { timestamp: a.created_at })),
+    [inboxItems, peer.peer_id],
+  );
   const liveThread = useMemo(() => {
     const id = peer.peer_id;
     const scopedEvents = events
@@ -203,8 +285,12 @@ export function PeerView({
       })
       .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
     const turns = pinnedSearchTurn ? [...timelineTurns, pinnedSearchTurn] : timelineTurns;
-    return mergeTimeline(turns, scopedEvents, activeSessionId);
-  }, [activeSessionId, events, peer.peer_id, pinnedSearchTurn, timelineTurns]);
+    const merged = mergeTimeline(turns, scopedEvents, activeSessionId);
+    const asks = peerInboxEntries(inboxItems, id);
+    if (asks.length === 0) return merged;
+    // One ordering rule, as in the app: every entry sorts by its own time.
+    return [...merged.filter((entry) => !shownAsInboxEntry(entry as Event, asks)), ...asks].sort(byTime);
+  }, [activeSessionId, events, inboxItems, peer.peer_id, pinnedSearchTurn, timelineTurns]);
 
   const runSearch = useCallback(async () => {
     const q = searchQuery.trim();
@@ -250,6 +336,7 @@ export function PeerView({
       tool_calls: result.item.tool_calls,
     });
     setHighlightTarget(targetKey);
+    setJumpNonce((n) => n + 1);
     if (activeSessionRef.current.sessionId !== result.item.session_id) {
       setActiveSessionState({ peerId: peer.peer_id, sessionId: result.item.session_id });
     }
@@ -310,6 +397,7 @@ export function PeerView({
       } finally {
         setTimelineLoading(false);
         setTimelineInitialized(true);
+        if (sessionId) setTimelineLoadedFor(sessionId);
       }
     },
     [apiBase, peer.name, peer.peer_id],
@@ -358,6 +446,7 @@ export function PeerView({
     setTimelineNextBefore(null);
     setTimelineError(null);
     setTimelineInitialized(false);
+    setTimelineLoadedFor(null);
     setActiveRepowireSessionId(null);
     void fetchTimelinePage(null, activeSessionId);
   }, [activeSessionId, fetchTimelinePage]);
@@ -402,19 +491,55 @@ export function PeerView({
   }, [peer.peer_id]);
   const thread = protectedNow && frozenFromStore ? frozenFromStore : liveThread;
 
+  // New messages pull the view down to the bottom, except after a jump (inbox
+  // banner or search): that parks the view on its target and holds it there
+  // until the reader scrolls back down to the newest message.
+  const holdJumpRef = useRef(false);
+  const bottomSeenRef = useRef<boolean | null>(null);
   useEffect(() => {
-    if (protectedNow) return;
+    const el = bottomRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    bottomSeenRef.current = null;
+    const obs = new IntersectionObserver((entries) => {
+      const visible = entries[entries.length - 1]?.isIntersecting ?? false;
+      if (visible && bottomSeenRef.current === false) holdJumpRef.current = false;
+      bottomSeenRef.current = visible;
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [activeTab]);
+  useEffect(() => {
+    holdJumpRef.current = false;
+  }, [peer.peer_id]);
+
+  useEffect(() => {
+    if (protectedNow || holdJumpRef.current) return;
     bottomRef.current?.scrollIntoView({ block: "end" });
   }, [thread.length, protectedNow]);
 
+  // The banner's jump: the chat tab, scrolled to the ask and ringed. An effect
+  // declared after the peer-change reset above, which clears the highlight.
   useEffect(() => {
-    if (!highlightTarget) return;
+    if (!focusAsk) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- runs once per jump, after the reset
+    setActiveTab("chat");
+    setHighlightTarget(askTargetKey(focusAsk.correlationId));
+    setJumpNonce((n) => n + 1);
+  }, [focusAsk]);
+
+  const threadSettled = activeSessionId ? timelineLoadedFor === activeSessionId : !timelineLoading;
+  useEffect(() => {
+    if (!highlightTarget || scrolledJumpRef.current === jumpNonce || !threadSettled) return;
     const timeout = window.setTimeout(() => {
       const el = timelineItemRefs.current.get(highlightTarget);
-      el?.scrollIntoView({ block: "center" });
+      if (!el) return;
+      el.scrollIntoView({ block: "center" });
+      scrolledJumpRef.current = jumpNonce;
+      holdJumpRef.current = true;
+      bottomSeenRef.current = null; // only a scroll after the jump can release it
     }, 0);
     return () => window.clearTimeout(timeout);
-  }, [highlightTarget, thread]);
+  }, [highlightTarget, jumpNonce, thread, threadSettled]);
 
   // Reset to chat when switching peers so the tab choice doesn't leak across selections.
   useEffect(() => {
@@ -559,10 +684,12 @@ export function PeerView({
                       isHighlighted && "ring-2 ring-primary/70 ring-offset-2 ring-offset-surface-dim",
                     )}
                   >
-                    {event.type === "chat_turn_delta_group" ? (
+                    {event.type === "inbox_entry" ? (
+                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} />
+                    ) : event.type === "chat_turn_delta_group" ? (
                       <StreamingTurnItem group={event} peer={peer} />
                     ) : event.type === "history_turn" ? (
-                      <HistoryTurn turn={event} peer={peer} />
+                      <HistoryTurn turn={event} peer={peer} apiBase={apiBase} />
                     ) : (
                       <ThreadItem
                         event={event as Event}
@@ -583,7 +710,7 @@ export function PeerView({
             repowireSessionId={activeRepowireSessionId}
             onSent={onSent}
           />
-          <ComposeBar peer={peer} apiBase={apiBase} events={events} onSent={onSent} />
+          <ComposeBar peer={peer} apiBase={apiBase} events={events} onSent={onSent} replyAsks={replyAsks} onInboxReply={onInboxReply} />
         </>
       ) : activeTab === "history" ? (
         <HistoryPane peer={peer} apiBase={apiBase} />
@@ -669,6 +796,151 @@ function TimelineSearch({
   );
 }
 
+/** A tag over an agent's message: what it needs from you, or what it was. */
+function inboxTag(item: InboxItem): { text: string; tone: string } {
+  if (isOpenAsk(item)) {
+    return isApproval(item)
+      ? { text: "Needs your approval", tone: "text-warning" }
+      : { text: "Needs your reply", tone: "text-primary" };
+  }
+  if (item.kind === "ask") return { text: "Answered", tone: "text-outline" };
+  if (item.kind === "answer") return { text: "Reply to you", tone: "text-primary" };
+  return { text: "Note to you", tone: "text-primary" };
+}
+
+/**
+ * What the peer sent the human, in its thread at the time it was sent (the
+ * app's rule). An open ask carries its quick answers as chips under it; a
+ * written answer goes through the Inbox. An answered ask stays where it was.
+ */
+function InboxThreadItem({
+  item,
+  peer,
+  apiBase,
+  onReply,
+}: {
+  item: InboxItem;
+  peer: Peer;
+  apiBase: string;
+  onReply?: InboxReplyFn;
+}) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Answered here: the item may sit in a frozen thread (a draft is unsent) and
+  // not update, so the chips go as soon as an answer lands.
+  const [answered, setAnswered] = useState(false);
+  const open = isOpenAsk(item) && !answered;
+  const tag = answered ? { text: "Answered", tone: "text-outline" } : inboxTag(item);
+  const options = item.question?.options ?? [];
+
+  const run = async (act: () => Promise<{ error?: string }>) => {
+    setPending(true);
+    setError(null);
+    try {
+      const result = await act();
+      if (result.error) setError(result.error);
+      else setAnswered(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Reply failed");
+    } finally {
+      setPending(false);
+    }
+  };
+  const reply = (body: InboxReply) => run(() => onReply ? onReply(item.id, body) : Promise.resolve({}));
+  // Deny has no option to name; it answers the ask with its outcome.
+  const deny = () =>
+    run(async () => {
+      const res = await fetch(`${apiBase}/answer`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ correlation_id: item.correlation_id, outcome: "denied" }),
+      });
+      return res.ok ? {} : { error: `Error ${res.status}` };
+    });
+
+  return (
+    <div className="mb-4 flex flex-col items-start" data-inbox-item={item.id}>
+      <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
+        <span className={cn("font-semibold", tag.tone)}>{tag.text}</span>
+        <span>
+          {peerLabel(peer)} · {formatTime(item.created_at)}
+        </span>
+      </div>
+      <div
+        className={cn(
+          "max-w-[82%] min-w-0 rounded border-l-2 bg-surface-container-high p-3 font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere]",
+          open ? "border-primary" : "border-primary/40",
+        )}
+      >
+        <div className="prose prose-sm max-w-none break-words [&_pre]:overflow-x-auto">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown>
+        </div>
+        <AttachmentChips attachments={item.attachments} apiBase={apiBase} />
+      </div>
+      {open && onReply && (
+        <div role="group" aria-label="Quick answers" className="mt-2 flex max-w-[82%] flex-wrap gap-2">
+          {isApproval(item) && (
+            <QuickAnswer disabled={pending} danger onClick={() => void deny()}>
+              Deny
+            </QuickAnswer>
+          )}
+          {options.map((option) => (
+            <QuickAnswer
+              key={option.id}
+              disabled={pending}
+              title={option.description ?? undefined}
+              onClick={() => void reply({ option_id: option.id })}
+            >
+              {option.title}
+            </QuickAnswer>
+          ))}
+          {options.length === 0 && !isApproval(item) && (
+            // Many asks are updates that only need closing: one tap acks them.
+            <QuickAnswer disabled={pending} title='Replies "Got it." and closes the ask' onClick={() => void reply({ text: "Got it." })}>
+              Got it
+            </QuickAnswer>
+          )}
+        </div>
+      )}
+      {error && (
+        <p role="status" className="mt-1 font-mono text-xs text-error">
+          ✗ {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** A quick answer under an ask: an outlined chip, as quick replies under a message. */
+function QuickAnswer({
+  children,
+  disabled,
+  danger = false,
+  title,
+  onClick,
+}: {
+  children: React.ReactNode;
+  disabled: boolean;
+  danger?: boolean;
+  title?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      title={title}
+      onClick={onClick}
+      className={cn(
+        "rounded-full border px-3 py-1 font-mono text-[11px] font-semibold transition-colors disabled:opacity-50",
+        danger ? "border-danger/50 text-danger hover:bg-danger/10" : "border-outline/50 text-on-surface hover:bg-surface-container-high",
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
 function ThreadItem({
   event,
   peer,
@@ -683,7 +955,7 @@ function ThreadItem({
     return (
       <div className={cn("mb-4 flex flex-col", isUser ? "items-end" : "items-start")}>
         <div className="mb-1 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
-          {isUser ? "@dashboard" : peerLabel(peer)} · {formatTime(event.timestamp)}
+          {isUser ? "@user" : peerLabel(peer)} · {formatTime(event.timestamp)}
         </div>
         <div
           className={cn(
@@ -866,29 +1138,47 @@ function HistoryPane({ peer, apiBase }: { peer: Peer; apiBase: string }) {
         </div>
       )}
       {[...turns].reverse().map((turn, idx) => (
-        <HistoryTurn key={`${turn.session_id}-${turn.timestamp}-${idx}`} turn={turn} peer={peer} />
+        <HistoryTurn key={`${turn.session_id}-${turn.timestamp}-${idx}`} turn={turn} peer={peer} apiBase={apiBase} />
       ))}
     </div>
   );
 }
 
-function HistoryTurn({ turn, peer }: { turn: TranscriptTurn; peer: Peer }) {
+function HistoryTurn({ turn, peer, apiBase }: { turn: TranscriptTurn; peer: Peer; apiBase: string }) {
   const isUser = turn.role === "user";
+  const view = isUser ? userTurnView(turn) : null;
+  const when = turn.timestamp ? formatTime(turn.timestamp) : "—";
+  if (view?.tone === "system") {
+    return (
+      <div className="mb-3 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-outline" data-testid="system-turn">
+        <span className="h-px flex-1 bg-border" />
+        <span>{view.label} · {when}</span>
+        <span className="h-px flex-1 bg-border" />
+      </div>
+    );
+  }
+  const inbound = view?.tone === "peer" || view?.tone === "unknown";
   return (
-    <div className={cn("mb-4 flex flex-col", isUser ? "items-end" : "items-start")}>
+    <div className={cn("mb-4 flex flex-col", isUser && !inbound ? "items-end" : "items-start")}>
       <div className="mb-1 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
-        {isUser ? "@user" : peerLabel(peer)} · {turn.timestamp ? formatTime(turn.timestamp) : "—"}
+        {view ? view.label : peerLabel(peer)}
+        {view?.unverified ? <span className="text-error"> · unverified</span> : null} · {when}
       </div>
       <div
         className={cn(
           "max-w-[82%] min-w-0 rounded p-3 font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere]",
-          isUser
+          isUser && !inbound
             ? "border-r-2 border-primary/40 bg-primary/5"
+            : inbound
+            ? "border-l-2 border-outline/60 bg-surface-container"
             : "border-l-2 border-primary/40 bg-surface-container-high"
         )}
       >
-        {isUser ? (
-          <p className="whitespace-pre-wrap break-words">{turn.text}</p>
+        {view ? (
+          <>
+            {view.body ? <p className="whitespace-pre-wrap break-words">{view.body}</p> : null}
+            <AttachmentChips attachments={view.attachments} apiBase={apiBase} />
+          </>
         ) : (
           <div className="prose prose-sm max-w-none break-words [&_pre]:overflow-x-auto">
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.text}</ReactMarkdown>
@@ -1189,11 +1479,16 @@ function ComposeBar({
   apiBase,
   events,
   onSent,
+  replyAsks = [],
+  onInboxReply,
 }: {
   peer: Peer;
   apiBase: string;
   events: Event[];
   onSent?: () => void;
+  /** The peer's open asks a typed answer can close, newest first. */
+  replyAsks?: InboxItem[];
+  onInboxReply?: InboxReplyFn;
 }) {
   // Draft text / file live in a per-peer external store, not local state, so
   // they survive peer switches without leaking across peers via shared
@@ -1202,13 +1497,52 @@ function ComposeBar({
   // could arrive after onChange but before a dirty-effect ran.
   const text = useDraftText(peer.peer_id);
   const file = useDraftFile(peer.peer_id);
-  const setText = (next: string) => setDraftText(peer.peer_id, next);
-  const setFile = (next: File | null) => setDraftFile(peer.peer_id, next);
   const isDirty = text.trim().length > 0 || file !== null;
+  // Every way a draft starts (typing, a template, history, a file) goes through
+  // these, so the reply target is fixed at that moment (see replyPins).
+  const setText = (next: string) => {
+    if (!isDirty && next.trim()) pinReply();
+    setDraftText(peer.peer_id, next);
+  };
+  const setFile = (next: File | null) => {
+    if (!isDirty && next) pinReply();
+    setDraftFile(peer.peer_id, next);
+  };
 
   const [isPending, setIsPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingAsks, setPendingAsks] = useState<PendingAsk[]>([]);
+  // "Replying to", per peer (drafts are per peer and this composer outlives a
+  // peer switch):
+  // - Dismissing hides the chip for that ask and every older one; only a
+  //   newer ask shows it again.
+  // - The target is fixed when a draft starts ("none" if no chip showed): an
+  //   ask arriving mid-draft must not take an answer written for another, nor
+  //   turn a new message into a reply. A pinned ask that closes meanwhile
+  //   drops the chip, and the draft goes out as a new message.
+  const [dismissedThrough, setDismissedThrough] = useState<Record<string, string>>({});
+  const [replyPins, setReplyPins] = useState<Record<string, string>>({});
+  const replyPin = replyPins[peer.peer_id];
+  if (!isDirty && replyPin !== undefined) {
+    setReplyPins((pins) => {
+      const next = { ...pins };
+      delete next[peer.peer_id];
+      return next;
+    });
+  }
+  const dismissedAt = dismissedThrough[peer.peer_id];
+  const candidates = onInboxReply
+    ? replyAsks.filter((item) => !dismissedAt || byTime({ timestamp: item.created_at }, { timestamp: dismissedAt }) > 0)
+    : [];
+  const liveReply = candidates[0] ?? null;
+  const replying =
+    isDirty && replyPin !== undefined
+      ? replyPin === "none" ? null : candidates.find((item) => item.id === replyPin) ?? null
+      : liveReply;
+  function pinReply() {
+    const pin = liveReply?.id ?? "none";
+    setReplyPins((pins) => ({ ...pins, [peer.peer_id]: pin }));
+  }
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // History navigation cursor: null = not navigating; otherwise an index into
@@ -1325,6 +1659,28 @@ function ComposeBar({
     setIsPending(true);
 
     try {
+      if (replying && onInboxReply) {
+        // An inbox reply carries text only; it closes the ask on every surface.
+        if (file) {
+          setError("A reply can't carry a file: dismiss Replying to, or remove the file");
+          return;
+        }
+        const sentTo = peer.peer_id;
+        const result = await onInboxReply(replying.id, { text: text.trim() });
+        if (result.error) {
+          if (composerPeer.current === sentTo) setError(result.error);
+          return;
+        }
+        pushHistory(sentTo, text);
+        clearDraft(sentTo);
+        if (composerPeer.current === sentTo) {
+          setNotifyStatus({ ok: true, text: "replied, ask closed" });
+          historyIdx.current = null;
+          setHistoryTick((t) => t + 1);
+        }
+        onSent?.();
+        return;
+      }
       let msg = text.trim();
       let attachments: AttachmentRef[] = [];
       const hint = "\n(from @dashboard - reply naturally, dashboard sees your response automatically)";
@@ -1511,6 +1867,7 @@ function ComposeBar({
   return (
     <div className="sticky bottom-0 z-10 border-t border-border-faint bg-surface-dim p-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] md:static md:p-4">
       <div className="mb-2 flex items-center gap-2">
+        {!replying && (
         <div className="inline-flex overflow-hidden rounded border border-border-faint" role="group" aria-label="composer mode">
           {(["ask", "notify"] as const).map((m) => (
             <button
@@ -1530,6 +1887,7 @@ function ComposeBar({
             </button>
           ))}
         </div>
+        )}
         <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-outline">
           &rarr; {peerLabel(peer)}
         </span>
@@ -1588,7 +1946,26 @@ function ComposeBar({
         )}
       </div>
 
-      <ScheduleControls choice={schedule} onChange={setSchedule} mode={mode} peer={peer} />
+      {replying ? (
+        <div data-testid="replying-to" className="mb-2 flex min-w-0 items-center gap-2 rounded-full border border-primary/40 bg-primary/10 py-1 pl-3 pr-1 font-mono text-[11px] text-on-surface">
+          <span className="shrink-0 font-semibold text-primary">Replying to @{peerLabel(peer)}</span>
+          <span className="min-w-0 flex-1 truncate text-on-surface-variant">{replying.text.replace(/\s+/g, " ").trim()}</span>
+          <button
+            type="button"
+            onClick={() => {
+              const through = replyAsks[0]?.created_at ?? replying.created_at;
+              setDismissedThrough((d) => ({ ...d, [peer.peer_id]: through }));
+            }}
+            aria-label="Stop replying; send a new message instead"
+            title="Send a new message instead"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-outline hover:bg-surface-container-high hover:text-on-surface"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : (
+        <ScheduleControls choice={schedule} onChange={setSchedule} mode={mode} peer={peer} />
+      )}
 
       {file && (
         <div className="mb-2 flex items-center gap-2 border border-border-faint bg-surface-container-lowest px-2 py-1.5 font-mono text-xs text-on-surface-variant">
@@ -1638,7 +2015,7 @@ function ComposeBar({
             setText(event.target.value);
           }}
           onKeyDown={onKeyDown}
-          placeholder={`${mode} ${peerLabel(peer)} something...`}
+          placeholder={replying ? `reply to ${peerLabel(peer)}; this closes their ask` : `${mode} ${peerLabel(peer)} something...`}
           rows={1}
           className={cn(
             "max-h-32 min-h-10 flex-1 resize-none rounded border bg-surface-container-lowest px-3 py-2.5 font-mono text-base text-on-surface outline-none placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary md:text-sm",
@@ -2353,6 +2730,9 @@ function timelineKey(sessionId?: string, turnId?: string): string | null {
 }
 
 function entryTargetKey(entry: ThreadItemEntry): string | null {
+  if (entry.type === "inbox_entry") {
+    return entry.item.kind === "ask" && entry.item.correlation_id ? askTargetKey(entry.item.correlation_id) : null;
+  }
   if (entry.type === "history_turn" || entry.type === "chat_turn_delta_group") {
     return timelineKey(entry.session_id, entry.turn_id);
   }

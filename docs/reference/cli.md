@@ -151,7 +151,7 @@ repowire peer deliveries [--peer-id ID | --pane-id PANE | --peer NAME] [--json]
 repowire peer ack CORR_ID [-m MESSAGE] [--from-peer NAME]
 repowire peer decline CORR_ID --reason REASON [--from-peer NAME]
 repowire peer delegate CORR_ID PEER [--note TEXT] [--from-peer NAME]
-repowire peer messages [--peer NAME_OR_ID] [--unread] [--limit N] [--json]
+repowire peer messages [--peer NAME_OR_ID] [--unread] [--limit N] [--cursor C] [--json]
 repowire peer read MESSAGE_ID [--peek] [--json]
 repowire peer delivery push|pull [--peer NAME_OR_ID]
 ```
@@ -160,7 +160,7 @@ repowire peer delivery push|pull [--peer NAME_OR_ID]
 
 Commands that need a sender identity resolve `$TMUX_PANE` to its registered canonical `peer_id`; they fail with a registration hint instead of lazily creating another runtime identity. Outside tmux they use the explicit `repowire-cli` admin identity.
 
-`peer delegate` hands an open ask to another peer; the reply still reaches the original asker (see [delegation](../concepts/message-types.md#delegation)). `peer messages` lists the messages a peer received (default: this pane's peer), `peer read` prints one (marking it read unless `--peek`), and `peer delivery` switches a peer between full messages (`push`) and one-line nudges (`pull`). See [Messages](mcp-tools.md#messages).
+`peer delegate` hands an open ask to another peer; the reply still reaches the original asker (see [delegation](../concepts/message-types.md#delegation)). `peer messages` lists the messages a peer received (default: this pane's peer); with `--limit` or `--cursor`, it and `inbox list` print `older: --cursor C` when there are older ones, `peer read` prints one (marking it read unless `--peek`), and `peer delivery` switches a peer between full messages (`push`) and one-line nudges (`pull`). See [Messages](mcp-tools.md#messages).
 
 `peer deliveries` drains one-shot queued deliveries for a peer. Draining deletes the queued rows to avoid duplicate paste/replay. For queued asks, `peer deliveries` shows the original ask text once, while `peer asks` continues to show the open ask until the agent closes it with `peer ack` or the MCP `ack` tool.
 
@@ -290,7 +290,7 @@ gone fail loudly with a non-zero exit instead of starting fresh.
 
 ```bash
 repowire inbox                       # unread items
-repowire inbox list [--all] [--json] [--limit N]
+repowire inbox list [--all] [--json] [--limit N] [--cursor C]
 repowire inbox show ITEM_ID [--json]
 repowire inbox read ITEM_ID
 repowire inbox reply ITEM_ID TEXT
@@ -382,7 +382,7 @@ installation to open.
 |---|---|
 | `PEER_NAME` | Display name of the peer to share. Required — use `repowire peer list` to see registered peers. |
 | `--rw` | Read-write link; viewer can inject asks. Default is read-only. |
-| `--ttl SECS` | Link lifetime in seconds (> 0). Default: no expiry. |
+| `--ttl SECS` | Link lifetime in seconds (> 0). Default: 30 days. |
 | `--list` | Show all active share links for this daemon. |
 | `--revoke SHARE_ID` | Revoke a share link immediately. |
 
@@ -409,7 +409,7 @@ Create one-shot or recurring scheduled mesh messages. Without `--cron`, `WHEN_OR
 repowire jobs create TITLE [--kind KIND] [--prompt TEXT | --prompt-file PATH] [--assigned-peer PEER] [--path PATH --backend BACKEND] [--profile NAME] [--due-at TIME | --cron EXPR] [--process-scope per-fire|persistent] [--continuity resume|fresh] [--result-surface NAME] [--json]
 repowire jobs run JOB_ID [--json]
 repowire jobs retry JOB_ID [--json]
-repowire jobs list [--state STATE] [--owner PEER_ID] [--created-by PEER_ID] [--session SESSION_ID] [--circle CIRCLE] [--json]
+repowire jobs list [--state STATE | --group GROUP] [--owner PEER_ID] [--created-by PEER_ID] [--session SESSION_ID] [--circle CIRCLE] [--view full|summary] [--limit N] [--cursor CURSOR] [--all] [--json]
 repowire jobs show JOB_ID [--json]
 repowire jobs update JOB_ID --state STATE [--attempt-id ATTEMPT_ID] [--reason REASON] [--phase PHASE] [--note NOTE] [--result-summary TEXT] [--json]
 repowire jobs cancel JOB_ID [--requested-by PEER_ID] [--reason REASON] [--json]
@@ -421,6 +421,8 @@ durable control state in `state.db`; they can exist without a live peer, ask
 thread, schedule, or session. Creating a one-shot job persists an execution
 spec but does not dispatch it until the daemon runner reaches `due_at` or you
 call `repowire jobs run JOB_ID`.
+
+`jobs list` prints the complete list unless it is asked for a page. `--limit` or `--cursor` prints one page, newest first, with `next_cursor`. `--all` follows `next_cursor` and prints one merged list. `--group` picks a list view (`all`, `attention`, `active`, `recurring`, `closed`); see [Jobs list views](http-api.md#pages). An older daemon that does not page answers with its complete list, which `--all` and `--limit` accept and `--group` refuses (it was never applied). A response the CLI cannot read whole (over 16 MiB, or not JSON) is an error, never an empty result.
 
 Pass `--cron` instead of `--due-at` to create a recurring durable job template.
 `--due-at` accepts the same one-shot time forms as `repowire schedule`

@@ -3,9 +3,12 @@ package hub
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -105,4 +108,135 @@ func TestEventsStreamRejectsNonGet(t *testing.T) {
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want 405", resp.StatusCode)
 	}
+}
+
+// openStream opens /events/stream with the given query and returns a scanner
+// over its body.
+func openStream(t *testing.T, srv *httptest.Server, query string) *bufio.Scanner {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/events/stream"+query, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return bufio.NewScanner(resp.Body)
+}
+
+func frameID(t *testing.T, payload string) string {
+	t.Helper()
+	var ev map[string]any
+	if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+		t.Fatalf("frame %q: %v", payload, err)
+	}
+	id, _ := ev["id"].(string)
+	return id
+}
+
+// TestEventsStreamResumesSince: a stream reopened with ?since=<id> replays
+// only what followed that event, not the whole window, then streams live.
+// An id no longer held replays the whole window, so nothing is skipped.
+func TestEventsStreamResumesSince(t *testing.T) {
+	h, srv := newStreamRig(t)
+	for _, text := range []string{"one", "two", "three"} {
+		h.reg.AddEvent(context.Background(), "chat_turn", map[string]any{"peer": "a", "text": text})
+	}
+	buffered := h.reg.GetEvents()
+	ids := make([]string, len(buffered))
+	for i, ev := range buffered {
+		ids[i], _ = ev["id"].(string)
+	}
+
+	t.Run("after the first event", func(t *testing.T) {
+		sc := openStream(t, srv, "?since="+url.QueryEscape(ids[0]))
+		for _, want := range ids[1:] {
+			if got := frameID(t, readDataFrame(t, sc)); got != want {
+				t.Fatalf("replayed %s, want %s", got, want)
+			}
+		}
+	})
+
+	t.Run("from the newest event replays nothing", func(t *testing.T) {
+		sc := openStream(t, srv, "?since="+url.QueryEscape(ids[len(ids)-1]))
+		time.Sleep(100 * time.Millisecond) // the stream is open and has sent its first batch
+		h.reg.AddEvent(context.Background(), "chat_turn", map[string]any{"peer": "a", "text": "live"})
+		live := h.reg.GetEvents()
+		want, _ := live[len(live)-1]["id"].(string)
+		if got := frameID(t, readDataFrame(t, sc)); got != want {
+			t.Fatalf("first frame %s, want only the live event %s", got, want)
+		}
+	})
+
+	t.Run("an unknown id replays the window", func(t *testing.T) {
+		sc := openStream(t, srv, "?since=evicted-long-ago")
+		if got := frameID(t, readDataFrame(t, sc)); got != ids[0] {
+			t.Fatalf("first frame %s, want the window from %s", got, ids[0])
+		}
+	})
+}
+
+// flushHookWriter is a ResponseWriter whose first Flush runs onFirstFlush,
+// so a test can add an event exactly while the initial batch is flushing.
+type flushHookWriter struct {
+	mu           sync.Mutex
+	header       http.Header
+	body         strings.Builder
+	flushes      int
+	onFirstFlush func()
+}
+
+func (w *flushHookWriter) Header() http.Header { return w.header }
+func (w *flushHookWriter) WriteHeader(int)     {}
+func (w *flushHookWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.body.Write(p)
+}
+func (w *flushHookWriter) Flush() {
+	w.mu.Lock()
+	w.flushes++
+	first := w.flushes == 1
+	w.mu.Unlock()
+	if first {
+		w.onFirstFlush()
+	}
+}
+func (w *flushHookWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.body.String()
+}
+
+// TestEventsStreamDeliversAnEventAddedDuringTheFirstFlush: an event added
+// after the first batch was read but while it is flushing raises the only
+// wake for it, so it must still be streamed without waiting for another one.
+func TestEventsStreamDeliversAnEventAddedDuringTheFirstFlush(t *testing.T) {
+	h := newTestHub(t)
+	h.reg.AddEvent(context.Background(), "chat_turn", map[string]any{"peer": "a", "text": "before"})
+	newest, _ := h.reg.GetEvents()[0]["id"].(string)
+	w := &flushHookWriter{header: http.Header{}}
+	w.onFirstFlush = func() {
+		h.reg.AddEvent(context.Background(), "chat_turn", map[string]any{"peer": "a", "text": "during-flush"})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodGet, "/events/stream?since="+url.QueryEscape(newest), nil).WithContext(ctx)
+	done := make(chan struct{})
+	go func() { h.handleEventsStream(w, req); close(done) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(w.String(), "during-flush") {
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatalf("an event added during the first flush was never streamed; body=%q", w.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
 }

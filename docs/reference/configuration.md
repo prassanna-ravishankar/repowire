@@ -18,6 +18,8 @@ daemon:
     max_hits: 3
     max_chars: 900
     max_file_chars: 12000
+    min_score: 10
+    repeat_window_seconds: 21600
   mcp_http:
     enabled: true
     bind: "localhost-only"
@@ -186,23 +188,48 @@ Repowire keeps a small SQLite-backed delivery queue for peers that miss a live W
 - `delivery_queue_ttl_seconds`: how long a queued delivery remains drainable. Default: `86400` (24 h). Set `0` to disable queued delivery.
 - `delivery_queue_max_per_peer`: maximum queued rows retained per peer. Default: `100`. Oldest rows are evicted when the cap is exceeded. Set `0` to disable queued delivery.
 
-Queued notifications may also replay on a successful WebSocket reconnect for the same peer. Other draining is delete-on-read through the Stop hook or `repowire peer deliveries`, so the same queued paste is not replayed indefinitely. Ask reminders are separate: open asks continue to appear through `/asks/pending` until closed.
+Queued notifications may also replay on a successful WebSocket reconnect for the same peer. Other draining is delete-on-read through the Stop hook or `repowire peer deliveries`, so the same queued paste is not replayed indefinitely. Ask reminders are separate: open asks continue to appear through `/asks/pending` until closed. A queued row whose frame no peer could read (over 16 MiB once encoded, possible only for rows stored before the 64,000-byte message limit) is parked instead of sent. It stays until its TTL, is never replayed or drained, and is journaled once as `delivery_parked`. The rows after it still go. A live send, schedule fire or job dispatch of such a frame fails visibly instead: a job's attempt fails with `frame_too_large`.
 
 ## `daemon.orchestrator_recall`
 
-Daemon-side inbound recall triage for peers registered with `role=orchestrator`.
-Before an ask or notification is handed to the transport, the daemon does a
-bounded lexical scan of the orchestrator workspace context (`comms.md`,
-`projects.md`, and `memory/*.md`) using the inbound text plus sender/target
-metadata. When there is a match, the delivered message is prefixed with a small
-`[repowire recall]` block containing the top hits. The hook is keyed only off
-the peer's registered role; it does not depend on persona text or any runtime
-self-attestation.
+Daemon-side recall hints for peers registered with `role=orchestrator`. Before
+an ask or notification is handed to the transport, the daemon matches the
+message text against the orchestrator workspace (`comms.md`, `projects.md`, and
+`memory/*.md`):
 
-- `enabled`: turn recall injection on/off. Default: `true`.
-- `max_hits`: maximum matched files to include. Default: `3`.
-- `max_chars`: maximum injected block size. Default: `900`.
-- `max_file_chars`: maximum characters read from any one source file. Default: `12000`.
+- It matches each memory file's key, meaning its filename plus the `name` and
+  `description` in its frontmatter, and each section heading of `comms.md` and
+  `projects.md`.
+- An entry is a hit only when at least two of its informative key words appear
+  in the message, and their IDF score reaches `min_score`.
+- Hits go to the recipient after the message, in a
+  `<repowire-recall>…</repowire-recall>` block.
+
+The block is delivery context, not message text:
+
+- It is not recorded with the message, and it is not in `read_message` or a pull
+  nudge.
+- It is stripped from user turns in the transcript, the timeline and the
+  dashboard chat.
+
+There is no recall in these cases:
+
+- for a message the orchestrator sent itself;
+- for a delivery fired by a schedule or a job, or a job's completion report;
+- for the daemon's own `repowire:*` senders;
+- for a queued notify replayed later;
+- for an ask surfaced by the Stop hook.
+
+The hook is keyed only off the peer's registered role, not persona text or
+runtime self-attestation. Design and measurements:
+[`rfcs/orchestrator-recall.md`](https://github.com/prassanna-ravishankar/repowire/blob/main/rfcs/orchestrator-recall.md).
+
+- `enabled`: turn recall on or off. Default: `true`.
+- `max_hits`: the most hits per message. Default: `3`.
+- `max_chars`: the largest rendered block. Default: `900`.
+- `max_file_chars`: the most characters read from any one source file. Default: `12000`.
+- `min_score`: the IDF score a hit's matched key words must reach. Default: `10`.
+- `repeat_window_seconds`: an entry shown to a peer is not shown to it again within this window. It counts as shown only when the delivery is accepted, not when it is queued or fails. Default: `21600` (6 hours). `0` allows repeats. The record is kept in memory, so a daemon restart clears it.
 
 ## `daemon.spawn`
 

@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html"
 	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"strconv"
@@ -251,6 +249,7 @@ func RunWS() int {
 			time.Sleep(backoff(failures))
 			continue
 		}
+		conn.SetReadLimit(proto.FrameReadLimit)
 		connect := map[string]any{
 			"type": "connect", "display_name": displayName, "circle": circle,
 			"backend": backend, "path": cwd, "pane_id": paneID, "circle_source": source,
@@ -423,7 +422,7 @@ func handleMessage(ctx context.Context, conn *websocket.Conn, data map[string]an
 		return false, unsafeStrikes
 	}
 	from, to, text := firstNonempty(stringValue(data, "from_peer"), "unknown"), stringValue(data, "to_peer"), stringValue(data, "text")+formatAttachments(data["attachments"])
-	injected := formatInboundMessage(from, stringValue(data, "from_role"), to, typ, stringValue(data, "correlation_id"), stringValue(data, "message_id"), text)
+	injected := formatInboundMessage(from, stringValue(data, "from_role"), to, typ, stringValue(data, "correlation_id"), stringValue(data, "message_id"), text) + proto.RecallBlock(stringValue(data, "recall"))
 	backend := firstNonempty(os.Getenv("REPOWIRE_BACKEND"), "claude-code")
 	detail := "native runtime inbox unavailable"
 	if backend == "claude-code" {
@@ -481,27 +480,7 @@ func injectClaudeInbox(socket, text string) error {
 }
 
 func formatInboundMessage(from, fromRole, to, typ, correlationID, messageID, text string) string {
-	from = strings.TrimPrefix(from, "@")
-	to = strings.TrimPrefix(to, "@")
-	toLabel := ""
-	if to != "" {
-		toLabel = " → @" + to
-	}
-	if isHumanSender(from, fromRole) {
-		return "@" + from + toLabel + ": " + text
-	}
-	attrs := ` from="@` + html.EscapeString(from) + `"`
-	if to != "" {
-		attrs += ` to="@` + html.EscapeString(to) + `"`
-	}
-	attrs += ` type="` + html.EscapeString(typ) + `"`
-	if correlationID != "" {
-		attrs += ` correlation-id="` + html.EscapeString(correlationID) + `"`
-	}
-	if messageID != "" {
-		attrs += ` message-id="` + html.EscapeString(messageID) + `"`
-	}
-	return "<peer-message" + attrs + ">\n" + html.EscapeString(text) + "\n</peer-message>"
+	return proto.FormatInbound(from, fromRole, to, typ, correlationID, messageID, text)
 }
 
 // FormatInboundMessage preserves the human/peer trust boundary for transports
@@ -510,18 +489,6 @@ func formatInboundMessage(from, fromRole, to, typ, correlationID, messageID, tex
 // sent it, whatever that peer is named); messageID is the frame's message_id.
 func FormatInboundMessage(from, fromRole, to, typ, correlationID, messageID, text string) string {
 	return formatInboundMessage(from, fromRole, to, typ, correlationID, messageID, text)
-}
-
-func isHumanSender(from, fromRole string) bool {
-	if fromRole == "human" {
-		return true
-	}
-	switch strings.TrimPrefix(strings.ToLower(from), "@") {
-	case "dashboard", "telegram", "slack", "human":
-		return true
-	default:
-		return false
-	}
 }
 
 func sendDeliveryAck(ctx context.Context, conn *websocket.Conn, data map[string]any, status, detail string) {
@@ -540,33 +507,7 @@ func sendFrameError(ctx context.Context, conn *websocket.Conn, cid, detail strin
 	_ = wsjson.Write(ctx, conn, map[string]any{"type": "error", "correlation_id": cid, "error": detail})
 }
 
-func formatAttachments(value any) string {
-	items, ok := value.([]any)
-	if !ok || len(items) == 0 {
-		return ""
-	}
-	lines := []string{"", "Attachments:"}
-	for _, raw := range items {
-		item, _ := raw.(map[string]any)
-		id, path := stringValue(item, "id"), stringValue(item, "path")
-		label := firstNonempty(stringValue(item, "filename"), path, id, "attachment")
-		target := firstNonempty(path, func() string {
-			if id != "" {
-				return "/attachments/" + url.PathEscape(id)
-			}
-			return ""
-		}())
-		if target != "" {
-			lines = append(lines, "- "+label+": "+target)
-		} else {
-			lines = append(lines, "- "+label)
-		}
-	}
-	if len(lines) == 2 {
-		return ""
-	}
-	return strings.Join(lines, "\n")
-}
+func formatAttachments(value any) string { return proto.FormatAttachments(value) }
 
 // FormatAttachments renders delivery attachment provenance for transports that
 // may additionally pass supported files through their native input API.

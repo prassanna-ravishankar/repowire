@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Paperclip, RefreshCw } from "lucide-react";
 import { cn } from "../lib/utils";
 import type { Peer } from "../types";
@@ -24,6 +24,8 @@ export interface MessageView {
 interface MessageList {
   delivery: string;
   messages: MessageView[];
+  /** The next page's cursor; null at the end, absent from a daemon that does not page. */
+  next_cursor?: string | null;
 }
 
 const PAGE = 50;
@@ -33,14 +35,18 @@ const PAGE = 50;
 // dashboard never changes what the peer itself sees as new.
 export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string }) {
   const [unreadOnly, setUnreadOnly] = useState(false);
-  const [refreshes, setRefreshes] = useState(0);
+  // One number per list request, bumped by a refresh and by the unread
+  // toggle alike, so a key is never reused (All, Unread, All are three lists).
+  const [generation, setGeneration] = useState(0);
+  const keyRef = useRef("");
   // The latest answer, tagged with the request it answers; the previous list
   // stays on screen while a new request is in flight.
   const [result, setResult] = useState<{ key: string; list: MessageList | null; error: string | null } | null>(null);
-  const requestKey = `${unreadOnly}|${refreshes}`;
+  const requestKey = String(generation);
   const loading = result?.key !== requestKey;
 
   useEffect(() => {
+    keyRef.current = requestKey;
     let live = true;
     const params = new URLSearchParams({ peer: peer.peer_id, limit: String(PAGE) });
     if (unreadOnly) params.set("unread", "1");
@@ -62,9 +68,37 @@ export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string })
     };
   }, [apiBase, peer.peer_id, unreadOnly, requestKey]);
 
+  // Older pages loaded for the current request; reset with it.
+  const [older, setOlder] = useState<{ key: string; messages: MessageView[]; cursor: string | null } | null>(null);
+  // Which list a Load older is running for: a new list starts idle.
+  const [loadingOlderKey, setLoadingOlderKey] = useState<string | null>(null);
   const list = result?.list ?? null;
   const error = result?.error ?? null;
-  const messages = list?.messages ?? [];
+  const olderHere = older?.key === result?.key ? older : null;
+  const firstIds = new Set((list?.messages ?? []).map((m) => m.message_id));
+  const messages = [...(list?.messages ?? []), ...(olderHere?.messages ?? []).filter((m) => !firstIds.has(m.message_id))];
+  const nextCursor = olderHere ? olderHere.cursor : (list?.next_cursor ?? null);
+  const loadingOlder = loadingOlderKey !== null && loadingOlderKey === result?.key;
+  const loadOlder = async () => {
+    const key = result?.key;
+    if (!nextCursor || !key) return;
+    setLoadingOlderKey(key);
+    try {
+      const params = new URLSearchParams({ peer: peer.peer_id, limit: String(PAGE), cursor: nextCursor });
+      if (unreadOnly) params.set("unread", "1");
+      const res = await fetch(`${apiBase}/messages?${params}`, { credentials: "include" });
+      if (!res.ok) return;
+      const page = (await res.json()) as MessageList;
+      // Only for the list it continues: a refresh or filter change since makes it stale.
+      if (keyRef.current !== key) return;
+      setOlder((prev) => {
+        const base = prev?.key === key ? prev.messages : [];
+        return { key, messages: [...base, ...page.messages], cursor: page.next_cursor ?? null };
+      });
+    } finally {
+      setLoadingOlderKey((k) => (k === key ? null : k));
+    }
+  };
   return (
     <div className="min-h-0 flex-1 px-4 py-4 md:overflow-y-auto md:px-6">
       <div className="mb-3 flex items-center gap-3 font-mono text-[11px] text-outline">
@@ -74,12 +108,15 @@ export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string })
           </span>
         )}
         <label className="flex cursor-pointer items-center gap-1.5">
-          <input type="checkbox" checked={unreadOnly} onChange={(e) => setUnreadOnly(e.target.checked)} />
+          <input type="checkbox" checked={unreadOnly} onChange={(e) => {
+              setUnreadOnly(e.target.checked);
+              setGeneration((n) => n + 1);
+            }} />
           unread only
         </label>
         <button
           type="button"
-          onClick={() => setRefreshes((n) => n + 1)}
+          onClick={() => setGeneration((n) => n + 1)}
           disabled={loading}
           aria-label="Refresh messages"
           className="ml-auto flex items-center gap-1 hover:text-on-surface disabled:opacity-50"
@@ -105,8 +142,19 @@ export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string })
           <MessageRow key={m.message_id} message={m} peer={peer} apiBase={apiBase} />
         ))}
       </ul>
-      {messages.length === PAGE && (
-        <div className="py-2 font-mono text-[10px] text-outline">showing the newest {PAGE}</div>
+      {nextCursor ? (
+        <button
+          type="button"
+          onClick={() => void loadOlder()}
+          disabled={loadingOlder}
+          className="mt-2 w-full rounded border border-border px-3 py-2 font-mono text-[11px] uppercase tracking-[0.16em] text-outline hover:text-on-surface disabled:opacity-50"
+        >
+          {loadingOlder ? "loading older messages" : "load older messages"}
+        </button>
+      ) : (
+        list && !("next_cursor" in list) && messages.length === PAGE && (
+          <div className="py-2 font-mono text-[10px] text-outline">showing the newest {PAGE}; older messages are not available from this daemon</div>
+        )
       )}
     </div>
   );

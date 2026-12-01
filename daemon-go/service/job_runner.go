@@ -331,7 +331,7 @@ func (r *JobRunner) dispatch(ctx context.Context, work *state.TrackedWork, attem
 			Status:        strPtr("failed"),
 			Phase:         strPtr("delivery"),
 			DeliveryState: strPtr("failed"),
-			Error:         map[string]any{"reason": "ask_delivery_failed", "message": err.Error()},
+			Error:         map[string]any{"reason": askDeliveryFailure(err), "message": err.Error()},
 		})
 	}
 	return r.store.UpdateAttempt(ctx, work.WorkID, attemptID, state.AttemptUpdate{
@@ -469,4 +469,15 @@ func asUnavailable(err error, target **ExecutorAcquisitionUnavailableError) bool
 		return true
 	}
 	return false
+}
+
+// askDeliveryFailure names why a job's ask was not delivered: frame_too_large
+// for a prompt no peer could read (rfcs/text-limits.md rule 3), which no retry
+// fixes, and ask_delivery_failed otherwise.
+func askDeliveryFailure(err error) string {
+	var tooBig *proto.FrameTooLargeError
+	if errors.As(err, &tooBig) {
+		return "frame_too_large"
+	}
+	return "ask_delivery_failed"
 }

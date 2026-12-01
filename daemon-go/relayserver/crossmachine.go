@@ -81,7 +81,12 @@ func (w *machineWork) respond(ctx context.Context, id string, status int, body [
 		delete(w.active, id)
 		w.mu.Unlock()
 	}
-	_ = w.src.write(ctx, map[string]any{"type": "machine_response", "id": id, "status": status, "body": base64.StdEncoding.EncodeToString(body)})
+	err := w.src.write(ctx, map[string]any{"type": "machine_response", "id": id, "status": status, "body": base64.StdEncoding.EncodeToString(body)})
+	if errors.Is(err, errFrameTooLarge) {
+		// The answer would not fit the source's tunnel: say so instead.
+		_ = w.src.write(ctx, map[string]any{"type": "machine_response", "id": id, "status": http.StatusBadGateway,
+			"body": base64.StdEncoding.EncodeToString(errorBody("the machine's answer is larger than the tunnel carries"))})
+	}
 }
 
 func (w *machineWork) run(ctx context.Context, msg map[string]any) {
@@ -113,19 +118,20 @@ func (w *machineWork) forward(ctx context.Context, msg map[string]any) (int, []b
 		return http.StatusBadGateway, errorBody("source disconnected")
 	}
 	id := randomID("mreq_", 16)
-	ch := w.s.addPending(id, target)
+	ch, admitted := w.s.addPending(id, target)
+	if !admitted { // replaced or draining: never reaches a socket going away
+		return http.StatusBadGateway, errorBody("machine disconnected")
+	}
 	defer w.s.removePending(id)
 	out := map[string]any{
 		"type": "remote_request", "request_id": id, "from_machine": w.src.daemonID,
 		"method": stringValue(msg["method"]), "path": route, "body": stringValue(msg["body"]),
 		"deadline": deadline.UnixMilli(),
 	}
-	select {
-	case <-ch: // replaced before the send: never reaches a stale socket
-		return http.StatusBadGateway, errorBody("machine disconnected")
-	default:
-	}
 	if err := target.write(ctx, out); err != nil {
+		if errors.Is(err, errFrameTooLarge) {
+			return http.StatusRequestEntityTooLarge, errorBody("request is larger than the tunnel carries")
+		}
 		if ctx.Err() != nil {
 			return ended()
 		}

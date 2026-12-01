@@ -572,6 +572,21 @@ func runJobs(argv []string) int {
 		addQuery(q, "created_by_peer_id", a.string("created-by", ""))
 		addQuery(q, "repowire_session_id", a.string("session", ""))
 		addQuery(q, "circle", a.string("circle", ""))
+		addQuery(q, "view", a.string("view", ""))
+		addQuery(q, "group", a.string("group", ""))
+		addQuery(q, "limit", a.string("limit", ""))
+		addQuery(q, "cursor", a.string("cursor", ""))
+		if a.bool("all") {
+			return listAllJobs(c, q)
+		}
+		if q.Has("limit") || q.Has("cursor") || q.Has("group") {
+			page, err := jobsPage(c, q)
+			if err != nil {
+				return fatal(err)
+			}
+			printJSON(page)
+			return 0
+		}
 		path = pathQuery("/jobs", q)
 	case "show":
 		if len(a.pos) < 1 {
@@ -619,6 +634,64 @@ func runJobs(argv []string) int {
 	}
 	printJSON(result)
 	return 0
+}
+
+// jobsPage asks for one page of jobs. A daemon that pages always answers with
+// next_cursor; an older one ignores the paging parameters and sends its
+// complete list, which is right for --all and --limit but not for a --group
+// it never applied, so that is an error rather than a wrong list.
+func jobsPage(c *client, q url.Values) (map[string]any, error) {
+	page, err := c.request(http.MethodGet, pathQuery("/jobs", q), nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, paged := page["next_cursor"]; !paged && q.Get("group") != "" {
+		return nil, fmt.Errorf("--group needs a daemon that pages jobs; this one sent its complete list (use --state, or update the daemon)")
+	}
+	return page, nil
+}
+
+// listAllJobs prints every job as one list (jobs list --all).
+func listAllJobs(c *client, q url.Values) int {
+	all, err := walkJobs(c, q)
+	if err != nil {
+		return fatal(err)
+	}
+	printJSON(all)
+	return 0
+}
+
+// walkJobs follows next_cursor to the last page and returns one merged
+// object: every work item, the first page's recurring entries, and
+// next_cursor null. An older daemon answers the first request with its
+// complete list and no next_cursor, which ends the walk.
+func walkJobs(c *client, q url.Values) (map[string]any, error) {
+	if q.Get("limit") == "" {
+		q.Set("limit", "500")
+	}
+	var merged map[string]any
+	var work []any
+	for {
+		page, err := jobsPage(c, q)
+		if err != nil {
+			return nil, err
+		}
+		if merged == nil {
+			merged = page
+		}
+		items, _ := page["work"].([]any)
+		work = append(work, items...)
+		next, _ := page["next_cursor"].(string)
+		if next == "" {
+			break
+		}
+		q.Set("cursor", next)
+	}
+	if work == nil {
+		work = []any{}
+	}
+	merged["work"], merged["next_cursor"] = work, nil
+	return merged, nil
 }
 
 func runSchedule(argv []string) int {

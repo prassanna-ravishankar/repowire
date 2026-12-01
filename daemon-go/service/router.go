@@ -3,9 +3,7 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
-	"strings"
 	"sync"
 	"time"
 
@@ -142,8 +140,9 @@ func NewMessageRouter(transport Transport, reg *peer.Registry) *MessageRouter {
 
 // SendNotification puts a fire-and-forget notify frame on the wire and waits up
 // to deliveryAckTimeout for an optional hook receipt. Wire shape:
-// {type:notify, delivery_id, from_peer, to_peer, text, attachments?}. Returns
-// the hook_delivery map (nil when the hook didn't ack). deliveryID, when "", is
+// {type:notify, delivery_id, from_peer, to_peer, text, attachments?, recall?}.
+// recall is orchestrator delivery context, rendered after the body. Returns the
+// hook_delivery map (nil when the hook didn't ack). deliveryID, when "", is
 // minted as "notif-delivery-<hex8>". messageID, when set, names the recipient's
 // message record (frame field message_id). A missing ack is not an error (older
 // hooks never ack). Mirrors MessageRouter.send_notification.
@@ -157,6 +156,7 @@ func (m *MessageRouter) SendNotification(
 	attachments []map[string]any,
 	deliveryID string,
 	messageID string,
+	recall string,
 ) (hookDelivery map[string]any, err error) {
 	if deliveryID == "" {
 		deliveryID = NewNotifyDeliveryID()
@@ -173,6 +173,9 @@ func (m *MessageRouter) SendNotification(
 	if messageID != "" {
 		frame["message_id"] = messageID
 	}
+	if recall != "" {
+		frame["recall"] = recall
+	}
 	m.stampSender(frame, from)
 	m.logDeliveryTrace("Notify", from.Name, intendedRecipientName, toName, to)
 	return m.transport.SendAndWaitDeliveryAck(ctx, to, frame, deliveryAckTimeout)
@@ -180,8 +183,8 @@ func (m *MessageRouter) SendNotification(
 
 // SendAsk puts a first-class ask frame on the wire and waits for the optional
 // hook receipt. Wire shape: {type:ask, delivery_id, correlation_id, from_peer,
-// to_peer, text(+close-hint), reply_to?, question?, attachments?, message_id?}. A delivery_ack
-// with status in {"failed","rejected"} is raised as a *DeliveryInjectionError
+// to_peer, text(+close-hint), reply_to?, question?, attachments?, message_id?,
+// recall?}. A delivery_ack with status in {"failed","rejected"} is raised as a *DeliveryInjectionError
 // (FAIL LOUD); any other ack is returned as hookDelivery. The daemon does NOT
 // track pickup — open asks resurface via /asks/pending until acked. Mirrors
 // MessageRouter.send_ask.
@@ -197,14 +200,9 @@ func (m *MessageRouter) SendAsk(
 	question map[string]any,
 	attachments []map[string]any,
 	messageID string,
+	recall string,
 ) (hookDelivery map[string]any, err error) {
-	var hint string
-	if question != nil {
-		hint = fmt.Sprintf(`↳ answer("%s", option_id=...) or answer("%s", text="...")`, correlationID, correlationID)
-	} else {
-		hint = fmt.Sprintf(`↳ ack("%s"), ack("%s", "reply"), or decline("%s", "reason")`, correlationID, correlationID, correlationID)
-	}
-	hintedText := strings.TrimRight(text, " \t\r\n") + "\n" + hint
+	hintedText := proto.WithAskHint(text, proto.AskHint(correlationID, question != nil))
 
 	frame := map[string]any{
 		"type":           string(proto.FrameAsk),
@@ -224,6 +222,9 @@ func (m *MessageRouter) SendAsk(
 	}
 	if messageID != "" {
 		frame["message_id"] = messageID
+	}
+	if recall != "" {
+		frame["recall"] = recall
 	}
 	m.stampSender(frame, from)
 	m.logDeliveryTrace("Ask", from.Name, intendedRecipientName, toName, to)

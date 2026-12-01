@@ -2,7 +2,6 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -147,8 +146,10 @@ type broadcastResponse struct {
 
 func (mr *MessagingRoutes) handleNotify(w http.ResponseWriter, r *http.Request) {
 	var req notifyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid JSON body: " + err.Error()})
+	if !readJSONBody(w, r, &req) {
+		return
+	}
+	if writeTextTooLong(w, service.CheckMessage(req.Text)) {
 		return
 	}
 
@@ -319,8 +320,10 @@ func accessErrorBody(errStatus, deliveryState, reason, detail string, req notify
 
 func (mr *MessagingRoutes) handleBroadcast(w http.ResponseWriter, r *http.Request) {
 	var req broadcastRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"detail": "invalid JSON body: " + err.Error()})
+	if !readJSONBody(w, r, &req) {
+		return
+	}
+	if writeTextTooLong(w, service.CheckMessage(req.Text)) {
 		return
 	}
 

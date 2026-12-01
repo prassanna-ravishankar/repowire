@@ -443,8 +443,13 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 		if h.replayGate(ctx, id, "ws_replay") {
 			return
 		}
+		raw, err := proto.EncodeFrame(frame)
+		if err != nil {
+			parkQueued(ctx, h.store, h.reg, id, d, err)
+			continue // the rows after it still go
+		}
 		writeCtx, cancel := context.WithTimeout(ctx, flushWriteTimeout)
-		err := wsjson.Write(writeCtx, conn, frame)
+		err = conn.Write(writeCtx, websocket.MessageText, raw)
 		cancel()
 		if err != nil {
 			log.Printf("ws: flush-on-connect replay to %s stopped after write failure (%s): %v", id, d.DeliveryID, err)
@@ -455,6 +460,50 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 			log.Printf("ws: flush-on-connect delete after replay to %s failed (%s): %v", id, d.DeliveryID, err)
 		}
 	}
+}
+
+// parkQueued parks a queued delivery whose frame cannot be encoded for the
+// wire, normally one over proto.FrameReadLimit from before text limits. It is
+// logged and journaled (delivery_parked) only when this call parks it, so a
+// reconnect never repeats either.
+func parkQueued(ctx context.Context, store interface {
+	ParkDelivery(ctx context.Context, deliveryID string, size int) (bool, error)
+}, events interface {
+	AddEvent(ctx context.Context, typ string, payload map[string]any) string
+}, id proto.PeerID, d state.QueuedDelivery, cause error) {
+	parked, err := store.ParkDelivery(ctx, d.DeliveryID, frameSize(cause))
+	if err != nil {
+		log.Printf("ws: park undeliverable %s for %s failed: %v", d.DeliveryID, id, err)
+		return
+	}
+	if parked {
+		journalParked(ctx, events, id, d, cause)
+	}
+}
+
+// journalParked logs and journals a row this daemon just parked; callers
+// journal only rows their own update parked, so it happens once.
+func journalParked(ctx context.Context, events interface {
+	AddEvent(ctx context.Context, typ string, payload map[string]any) string
+}, id proto.PeerID, d state.QueuedDelivery, cause error) {
+	reason := "unreadable frame"
+	if cause != nil {
+		reason = cause.Error()
+	}
+	log.Printf("ws: parked queued %s for %s: %s", d.DeliveryID, id, reason)
+	events.AddEvent(ctx, "delivery_parked", map[string]any{
+		"delivery_id": d.DeliveryID, "peer_id": string(id), "kind": string(d.Kind),
+		"from_peer_id": d.FromPeerID, "bytes": frameSize(cause), "reason": reason,
+	})
+}
+
+// frameSize is the encoded size a FrameTooLargeError reports, or 0.
+func frameSize(err error) int {
+	var tooBig *proto.FrameTooLargeError
+	if errors.As(err, &tooBig) {
+		return tooBig.Size
+	}
+	return 0
 }
 
 // replayGate is dropQueuedIfNotAddressable unless a test installed an

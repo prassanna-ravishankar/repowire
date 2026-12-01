@@ -16,7 +16,7 @@ The daemon exposes HTTP routes for the dashboard, hooks, CLI helpers, and extern
 - `/query` is a legacy blocking compatibility route. It opens a structured text ask through the ask lifecycle, waits for the recipient's answer/ack, and returns the old `{text, error, status}` response shape for existing clients.
 - `/inbox` routes read and answer the [human inbox](#human-inbox).
 - `/traces/{trace_id}` returns the recorded delivery stages for an ask (`correlation_id`) or notify (`delivery_id`) from the local delivery trace ledger.
-- `/messages` reads agent peers' messages by id: `GET /messages?peer=P` lists P's messages newest first (`?unread=1`, `?limit=N`; previews, no bodies; with P's `delivery` mode), `GET /messages/{id}` returns one with its body and leaves it unread, and `POST /messages/{id}/read` returns it and marks it read. Either read takes `?peer=P` to answer only when P is the recipient. `POST /peers/{id}/message-delivery` (`{"mode": "push" | "pull"}`) sets a peer's delivery mode. `POST /notify`, `POST /ask`, and `POST /asks/{cid}/delegate` responses carry the recipient's `message_id`, and so do the `notify`/`ask` WebSocket frames and `GET /deliveries/pending` rows. The human's messages are `/inbox` instead.
+- `/messages` reads agent peers' messages by id: `GET /messages?peer=P` lists P's messages newest first (`?unread=1`, `?limit=N`; previews, no bodies; with P's `delivery` mode). With `limit` or `cursor` it is a page with `next_cursor`, as described in [Pages](#pages), `GET /messages/{id}` returns one with its body and leaves it unread, and `POST /messages/{id}/read` returns it and marks it read. Either read takes `?peer=P` to answer only when P is the recipient. `POST /peers/{id}/message-delivery` (`{"mode": "push" | "pull"}`) sets a peer's delivery mode. `POST /notify`, `POST /ask`, and `POST /asks/{cid}/delegate` responses carry the recipient's `message_id`, and so do the `notify`/`ask` WebSocket frames and `GET /deliveries/pending` rows. The human's messages are `/inbox` instead.
 - `GET /wire/threads` lists ask and notify threads, newest activity first, as `{threads, cursor}`. Filters: `circle`, `peer`, `kind`, `state`, `stuck_only=true`, `since` (`90m`, `24h`, `7d`), `limit` (default 50, at most 100), `cursor`. `GET /wire/threads/{thread_id}` returns one thread with its `stages`. A thread carries `protected` and `protected_by` (why), and `provenance`: each party as the stage that named it recorded it (`peer_id`, `display_name`, `circle`, `role`, `private`, `unknown`), oldest first. A party with `known: false` is gone from the daemon; its `display_name` is the last one its thread recorded, historical and not an address, since another peer may hold that name now. Both are metadata only (no message text) and sit behind the daemon token like `/traces` (so a local request passes when the token is not required); a bad `cursor` or `since` is 422. See [`wire_query`](mcp-tools.md#wire_query).
 - `POST /wire/threads/{thread_id}/reassign` (`{to, reason}`), `/nudge` (`{note?}`) and `/cancel` (`{reason}`) are the operator's actions on an open ask (`rfcs/wire-actions.md`). They require the daemon token as `Authorization: Bearer`, with no other way in: no tokenless pass and no local-dashboard pass, and a daemon without a token answers 403. A reassign moves the ask to another peer (never back to a former holder), drops the old holder's queued copies, and tells the old holder and the asker. A cancel closes it, delivers the reason to the asker as the ask's outcome, and tells the holder. A nudge reminds the holder, at most once per 10 minutes per ask (429 otherwise). The reason or note is at most 200 characters. Each returns `{correlation_id, action, holder, notified, dropped_queued}`. Orchestrators take the same actions over MCP (`reassign`, `nudge`, `cancel_ask`), bound by the protected-thread and circle rules; the operator is not.
 - `POST /peers/{name}/wire-visibility` (`{mode: "visible" | "private"}`) sets a peer's wire visibility (see [`set_wire_visibility`](mcp-tools.md#set_wire_visibility)). Operator only, with the same token rule as the actions; a peer sets its own over MCP.
@@ -61,6 +61,125 @@ GET /jobs?view=summary
 
 The summary view keeps the same `{ "work": [...], "recurring": [...] }` envelope and preserves ids, state, timestamps, ownership/routing fields, result summaries, and trimmed execution target/delivery metadata. It omits heavier detail fields such as full requests, provenance, runner state, prompt bodies, and progress history. Fetch `GET /jobs/{id}/status` for the selected job or recurring `cal-*` template when full detail is needed.
 
+### Pages
+
+The list is complete unless the request asks for a page. A request with `limit` or `cursor` gets one page, newest first by `updated_at` (ties broken by id), and a `next_cursor`:
+
+```http
+GET /jobs?view=summary&limit=100
+GET /jobs?view=summary&limit=100&group=attention
+GET /jobs?view=summary&limit=100&cursor=<next_cursor>
+```
+
+- `limit`: 1 to 500, clamped; a value that is not a number means 100. With only `cursor`, the page holds 100.
+- `cursor`: the `next_cursor` of the previous page; opaque. A malformed one is a 400.
+- `next_cursor`: on every paged response, `null` on the last page. A daemon that does not page ignores `limit` and returns the complete list without this key, so clients check for the key, not its value.
+- `group` (paged requests only, not together with `state`) selects a list view. The dashboard tabs use these groups:
+
+| `group` | Work states | Recurring entries |
+|---|---|---|
+| `all` (default) | all | all |
+| `attention` | `failed`, `unavailable` | none |
+| `active` | not terminal | not `cancelled` |
+| `recurring` | none | all |
+| `closed` | `completed`, `cancelled`, `expired` | `cancelled` |
+
+- `state` on a paged request filters as it does on the complete list.
+- `recurring` entries are not paged. They come only on a page without `cursor`.
+- A page is a live view: a job updated while a client pages moves to the top and shows up on the next refresh.
+
+`GET /inbox` and `GET /messages` page the same way: `limit` (default 50), `cursor` and `next_cursor`, newest first by `(created_at, id)`. Without `limit` or `cursor` they return the newest 50 as before, with no `next_cursor`.
+
+The design is in `rfcs/bounded-lists.md`.
+
+## Message text limit
+
+A message is at most **64,000 bytes** of UTF-8 text, everything its sender wrote taken together. That is the same limit relay MCP applies. It covers:
+
+- the text of a notify, an ask (with its structured question) and a broadcast;
+- an ack, an answer, and a decline's or cancel's reason;
+- a delegation's note, each `ask_many` text and an inbox reply;
+- a schedule's text, a job's prompt (inline, from `prompt_file`, or its title) and a spawn's opening message.
+
+A longer message is refused before anything is recorded or sent:
+
+```http
+HTTP/1.1 413 Request Entity Too Large
+
+{"detail": "message text is 90000 bytes; the limit is 64000. Split it, or attach the rest as a file.", "limit": 64000, "size": 90000}
+```
+
+A JSON request body over 1 MiB, on any control route and on `/mcp`, is also a 413. Chat events (`/events/chat`, `/events/chat_delta`) are not messages and are not refused for length.
+
+- **The sender bounds each post to 1 MiB of JSON.** The senders are the Stop hook, the streaming poster and the codex bridge. A longer post keeps the head of `text` and as many `tool_calls` as fit, and is marked:
+  - `text_truncated: true` with `text_bytes`, the original length;
+  - `tool_calls_omitted`, the number dropped.
+
+  The `chat_turn` and `chat_turn_delta` events carry the same marks, so a cut turn never looks complete. The transcript file keeps the full turn. A durable job's turn is never long enough to be cut, so job completion always sees its markers.
+- **The daemon reads a chat body as one JSON value of up to 16 MiB.** It answers 413 only above that, and 422 for anything malformed or trailing.
+- **The hooks log any post the daemon does not accept** (`POST /events/chat: daemon answered …`).
+
+The design is in `rfcs/text-limits.md`.
+
+## Who wrote a transcript turn
+
+`GET /peers/{peer}/transcript`, `GET /peers/{peer}/timeline` and timeline search
+(`/timeline/search`) return each user turn with a `provenance` object. The
+daemon reads its own delivery envelopes back, so clients need not parse the text.
+The design is in `rfcs/transcript-provenance.md`.
+
+```json
+"provenance": {
+  "sender": {"kind": "peer", "name": "orchestrator-claude-code", "peer_id": "repow-1-1915fb4c"},
+  "verified": true,
+  "message_kind": "ask", "message_id": "msg-53b7d6a1", "correlation_id": "ask-703aac08",
+  "delivered_as": "push",
+  "body": "Run the gates & push",
+  "attachments": [{"id": "att-1", "filename": "plan.pdf"}]
+}
+```
+
+**`sender.kind`:**
+- `peer`: another agent.
+- `human`: the human, through the mesh; `surface` is set when the record names
+  one.
+- `terminal`: typed into the session itself.
+- `system`, with a `system_kind`:
+  - `compaction`;
+  - `task_notification`;
+  - `meta` (skill bodies, local caveats);
+  - `recall` (an old in-body recall block).
+- `unknown`: anything else, such as a message from another producer in the
+  runtime's inbox, or a live-only timeline row.
+
+**How a turn is classified.** From the runtime's own fields, never from what the
+text says. For Claude Code these are `origin.kind`, `isMeta` and
+`isCompactSummary`; for Codex, whether the item carries the daemon's envelope.
+Every transport delivers the same envelope: the hooks (Claude Code's inbox,
+`origin.kind: peer`), the codex bridge, ACP prompts and the experimental channel (`origin.kind: channel`, inside the
+runtime's `<channel>` element). Claude Code marks a prompt that starts with
+a peer envelope `peer` by reading its text, which is how an ACP delivery
+appears; that label is not authentication. A turn is bound to its sender only
+by the record check below. An ask over ACP carries no `ack(…)` line, since
+the prompt's reply answers it, and verifies without it.
+
+**`verified: true`** means the envelope's message id names a stored message, and
+the envelope carries exactly that message's wire body:
+- the message itself (`delivered_as: push`); or
+- its pull pointer (`delivered_as: nudge`). In that case `body` is the pointer,
+  and the full text is fetched by `message_id`.
+
+Otherwise the sender is the envelope's own claim, and clients should show it as
+unverified. For an ask in the peer form, `body` drops the router's trailing
+`↳ ack(…)` or `↳ answer(…)` line when it names that envelope's own
+`correlation-id`. A human line carries no type or ask id, so its body is shown
+as delivered, hint included, until it verifies. That covers older history without ids, an expired record, or an
+edited body.
+
+**Field present means a current daemon.** On a current daemon every user turn
+carries `provenance`, so a missing field means an older one. The human's
+message line now carries its id as well: `@telegram → @backend [msg-…]: text`.
+
 ## Auth
 
 When `daemon.auth_token` is configured, clients send:
@@ -85,6 +204,44 @@ peer stays registered.
 `POST /peer/unregister` is intentionally non-terminal. Transport and service
 clients use it to drop a registration before reconnecting the same session.
 
+## Viewing a peer's pane
+
+A read-only view of a peer's tmux pane (#665, step 1). Owner auth only: share
+links never reach it. Typing into a pane is not part of this.
+
+- `GET /peers/{name-or-id}/pane` returns `{pane_id, cols, rows, captured_at,
+  text}`. The text is the visible screen, exactly `rows` lines joined by `\n`,
+  with SGR colour (`ESC[…m`) kept and every other control removed. tmux trims
+  trailing blanks within a line.
+- `GET /peers/{name-or-id}/pane/stream` is the same as server-sent events. Each
+  `data:` frame is a snapshot: the first at once, then one whenever the screen
+  changes. The pane is captured only while the stream is open, at most every
+  500 ms, with a `: keepalive` comment every 15 s. A failure arrives as one
+  `{error, hint}` frame, then the stream closes. At most 8 streams are open at
+  once; the next gets 429 `too_many_viewers`.
+
+Every view proves pane ownership as kill and restart do, and captures the
+proven pane. A screen is shown only if the pane's root process, read just
+before and just after the screen, is the one the proof checked; otherwise the
+view proves the pane again, and a snapshot that still cannot be bound answers
+409 `pane_changed`. A stream also proves the pane again every 10 s. A refused
+view answers `{error, hint}`:
+- 404: `peer_not_found`, `missing_pane`;
+- 409: `ambiguous_peer`, `cross_host`, and the proof's codes (`pane_not_live`,
+  `pane_metadata_mismatch`, `missing_pane_metadata`, `pane_metadata_stale`,
+  `agent_not_in_pane`, and the durable-ownership codes);
+- 413: `too_large` (over 500 × 200 cells or 256 KiB);
+- 502: `tmux_failed`.
+
+Each snapshot, and each stream when it opens, writes a `pane_viewed` delivery
+trace row (kind `pane`) with the peer, the pane, the mode and the outcome. Its
+`principal` is what the daemon can prove: `local_dashboard`, or `token` (the
+daemon token, whether the owner's app through the relay or a local agent). It
+does not claim to know who looked.
+
+Through the hosted relay the snapshot is an ordinary tunneled GET. The stream
+needs the relay to tunnel it, which comes with a relay release.
+
 ## Related
 
 - [CLI](cli.md)
@@ -98,7 +255,7 @@ Messages to the human peer (its name, `telegram`, or `slack`) are stored in the 
 
 | Route | Purpose |
 | --- | --- |
-| `GET /inbox?unread=1&limit=N` | Inbound items, newest first, with per-surface `pushes` (`surface`, `status`, `surface_ref`). Returns `{human, human_peer_id, items, surfaces}` (`surfaces`: each surface's presence, with `quiet`, `quiet_until` and `held` under quiet hours). A push `status` is `pushed`, `failed`, `held` (waiting for the surface's quiet hours to end), `releasing` or `skipped` (released after the human had handled it). `surface=S` keeps items successfully pushed to S, listed in S's delivery order (newest rendered first, by numeric ref) rather than creation order; with it, `through_ref=N` keeps those whose first message on S has a numeric ref at or below N (Telegram message ids, which grow with every message in a chat). |
+| `GET /inbox?unread=1&limit=N` | Inbound items, newest first, with per-surface `pushes` (`surface`, `status`, `surface_ref`). With `limit` or `cursor` (and no `surface`), it is a page with `next_cursor`, as described in [Pages](#pages). Returns `{human, human_peer_id, items, surfaces}` (`surfaces`: each surface's presence, with `quiet`, `quiet_until` and `held` under quiet hours). A push `status` is `pushed`, `failed`, `held` (waiting for the surface's quiet hours to end), `releasing` or `skipped` (released after the human had handled it). `surface=S` keeps items successfully pushed to S, listed in S's delivery order (newest rendered first, by numeric ref) rather than creation order; with it, `through_ref=N` keeps those whose first message on S has a numeric ref at or below N (Telegram message ids, which grow with every message in a chat). A surface's list is not paged: it has no `next_cursor`, and `cursor` with `surface` or `through_ref` is a 400. |
 | `GET /inbox/{id}` | One item. |
 | `POST /inbox/{id}/read` | `{surface}`. Marks the item read for every surface (idempotent). |
 | `POST /inbox/{id}/reply` | `{surface, text, option_id?, ref?}`. On an open ask: acks it with `text` (or answers a structured question). Otherwise opens a new ask from the human to the item's sender. Returns `{action: acked\|answered\|asked\|read, correlation_id}`. An empty `text` on a non-ask only marks it read. |
@@ -117,6 +274,8 @@ The [iOS app](../use/features/ios-app.md) is a surface named `ios` that renders 
 Inbox surfaces connect over `/ws` with `capabilities: ["inbox_surface"]`. The daemon pushes `{type: "inbox_item", delivery_id, item, reply_to_ref}`. The surface answers with `{type: "delivery_ack", delivery_id, status: "pushed", surface_ref, surface_refs}` or `{..., status: "failed", error_class}`. `surface_ref` is the first message rendered and anchors later replies on the thread; `surface_refs` lists every message rendered (a long item is split), and a failed push still lists what was sent, so a reply to any of them finds the item. A bridge without the capability gets the item as a plain `notify`/`ask` frame, which proves only the socket write (`verified: false`).
 
 The dashboard is a surface without a socket of its own. `GET /events/stream?surface=dashboard` marks the stream as the dashboard: the dashboard is live while one such stream is open, and a push to it is receipted (`surface_pushed`, `surface: dashboard`) once a stream has flushed the item's `inbox_item` event. The event stream carries `inbox_item` (`item_id`, `kind`, `from`, `from_peer_id`, `correlation_id`) and `inbox_updated` (`item_id`, `read`, `replied`, `surface`), never the text; the dashboard reads the item from `GET /inbox`. Relay share streams never carry inbox events.
+
+`GET /events/stream?since=<event id>` resumes a stream. Its first batch is only the events after that one, as with `GET /events?since`. An id the daemon no longer holds returns the whole window, so nothing is skipped; drop events already seen by `id`. Through the hosted relay a stream is closed after an hour at most, and a client reopens it with `since` set to the last event it received.
 
 ## Pull-delivery asks
 

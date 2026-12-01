@@ -158,8 +158,9 @@ type mcpDelegateArgs struct {
 	Circle        string `json:"circle,omitempty"`
 }
 type mcpListMessagesArgs struct {
-	UnreadOnly bool `json:"unread_only,omitempty" jsonschema:"Only messages not yet read"`
-	Limit      int  `json:"limit,omitempty" jsonschema:"Maximum messages, newest first (default 20)"`
+	UnreadOnly bool   `json:"unread_only,omitempty" jsonschema:"Only messages not yet read"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum messages, newest first (default 20, at most 500)"`
+	Cursor     string `json:"cursor,omitempty" jsonschema:"the next_cursor of the previous page, for older messages"`
 }
 type mcpReadMessageArgs struct {
 	MessageID string `json:"message_id"`
@@ -202,6 +203,10 @@ type mcpJobListArgs struct {
 	CreatedByPeerID   string `json:"created_by_peer_id,omitempty"`
 	RepowireSessionID string `json:"repowire_session_id,omitempty"`
 	Circle            string `json:"circle,omitempty"`
+	View              string `json:"view,omitempty" jsonschema:"full (default) or summary"`
+	Limit             *int   `json:"limit,omitempty" jsonschema:"page size, 1 to 500 (default 100); with limit or cursor the list is one page with next_cursor, newest first"`
+	Cursor            string `json:"cursor,omitempty" jsonschema:"the next_cursor of the previous page"`
+	Group             string `json:"group,omitempty" jsonschema:"paged lists only: all, attention, active, recurring or closed; not with state"`
 }
 type mcpJobUpdateArgs struct {
 	JobID         string         `json:"job_id"`
@@ -369,7 +374,8 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		if err != nil {
 			return "", err
 		}
-		result, err := h.listMessages(ctx, string(self.PeerID), a.UnreadOnly, defaultInt(a.Limit, 20))
+		limit := defaultInt(a.Limit, 20)
+		result, err := h.listMessages(ctx, string(self.PeerID), a.UnreadOnly, messagePage{Limit: &limit, Cursor: a.Cursor})
 		return jsonResult(result), err
 	})
 	addMCPTool(srv, "read_message", "Fetch one message you received by message_id; marks it read unless peek.", func(ctx context.Context, caller string, a mcpReadMessageArgs) (string, error) {
@@ -411,7 +417,8 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		return jsonResult(result), err
 	})
 	addMCPTool(srv, "job_list", "List durable jobs as JSON.", func(ctx context.Context, _ string, a mcpJobListArgs) (string, error) {
-		result, err := h.jobList(ctx, workListRequest{State: strPtr(a.State), OwnerPeerID: strPtr(a.OwnerPeerID), CreatedByPeerID: strPtr(a.CreatedByPeerID), RepowireSessionID: strPtr(a.RepowireSessionID), Circle: strPtr(a.Circle)})
+		result, err := h.jobList(ctx, workListRequest{State: strPtr(a.State), OwnerPeerID: strPtr(a.OwnerPeerID), CreatedByPeerID: strPtr(a.CreatedByPeerID), RepowireSessionID: strPtr(a.RepowireSessionID), Circle: strPtr(a.Circle),
+			View: a.View, Limit: a.Limit, Cursor: a.Cursor, Group: a.Group})
 		return jsonResult(result), err
 	})
 	jobStatus := func(ctx context.Context, _ string, a mcpJobIDArgs) (string, error) {

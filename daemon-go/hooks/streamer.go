@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 func streamerPIDPath(paneID string) string {
@@ -141,7 +143,7 @@ func tailTranscript(path, peer, paneID, sessionID, pidPath string) int {
 			if sessionID != "" {
 				payload["session_id"] = sessionID
 			}
-			if daemonPost("/events/chat_delta", payload) != nil {
+			if daemonPost("/events/chat_delta", proto.BoundChatPost(payload, proto.ChatPostLimit)) != nil {
 				chunkIndex++
 			}
 		}

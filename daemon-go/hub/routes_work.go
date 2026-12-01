@@ -131,6 +131,42 @@ type workListRequest struct {
 	RepowireSessionID *string
 	Circle            *string
 	View              string
+	// Paging (opt-in, rfcs/bounded-lists.md): set Limit or Cursor to get one
+	// page and next_cursor; with neither, the list is complete, as before.
+	Limit  *int
+	Cursor string
+	Group  string
+}
+
+// jobsPageDefault and jobsPageMax bound a paged jobs list.
+const (
+	jobsPageDefault = 100
+	jobsPageMax     = 500
+)
+
+// jobGroup is one list view of the jobs (the dashboard's and the app's tabs),
+// defined here once so that every client agrees. work nil means every work
+// state, an empty slice none; calendar nil means no recurring entries.
+type jobGroup struct {
+	work     []string
+	calendar *state.CalendarFilter
+}
+
+func jobGroups(name string) (jobGroup, bool) {
+	cancelled := "cancelled"
+	switch name {
+	case "", "all":
+		return jobGroup{work: nil, calendar: &state.CalendarFilter{}}, true
+	case "attention":
+		return jobGroup{work: []string{"failed", "unavailable"}}, true
+	case "active":
+		return jobGroup{work: state.OpenWorkStates(), calendar: &state.CalendarFilter{NotState: &cancelled}}, true
+	case "recurring":
+		return jobGroup{work: []string{}, calendar: &state.CalendarFilter{}}, true
+	case "closed":
+		return jobGroup{work: []string{"completed", "cancelled", "expired"}, calendar: &state.CalendarFilter{State: &cancelled}}, true
+	}
+	return jobGroup{}, false
 }
 
 func (h *Hub) workRouteReady() error {
@@ -173,6 +209,11 @@ func (h *Hub) jobCreate(ctx context.Context, req workCreateRequest) (map[string]
 	merged, code, detail := mergeExecutionRequest(&req, assigned)
 	if code != 0 {
 		return nil, routeErr(code, detail)
+	}
+	// The prompt as the executor will get it: inline, read from prompt_file,
+	// or the title. Checked before any row or executor (rfcs/text-limits.md).
+	if err := service.CheckMessage(req.Title, mapAtAny(mapAtAny(merged, "execution"), "prompt")["body"]); err != nil {
+		return nil, err
 	}
 
 	if req.Cron != nil {
@@ -249,6 +290,9 @@ func (h *Hub) handleListWork(w http.ResponseWriter, r *http.Request) {
 		RepowireSessionID: optQuery(q, "repowire_session_id"),
 		Circle:            optQuery(q, "circle"),
 		View:              q.Get("view"),
+		Limit:             queryLimit(q, jobsPageDefault),
+		Cursor:            q.Get("cursor"),
+		Group:             q.Get("group"),
 	})
 	if err != nil {
 		writeRouteError(w, err)
@@ -264,6 +308,12 @@ func (h *Hub) jobList(ctx context.Context, req workListRequest) (map[string]any,
 	}
 	if req.View != "" && req.View != "full" && req.View != "summary" {
 		return nil, routeErr(http.StatusBadRequest, "view must be one of: full, summary")
+	}
+	if req.Limit != nil || req.Cursor != "" {
+		return h.jobPage(ctx, req)
+	}
+	if req.Group != "" {
+		return nil, routeErr(http.StatusBadRequest, "group needs limit or cursor (a paged list)")
 	}
 	items, storeErr := h.work.store.ListWork(ctx, state.WorkFilter{
 		State: req.State, OwnerPeerID: req.OwnerPeerID, CreatedByPeerID: req.CreatedByPeerID,
@@ -284,7 +334,67 @@ func (h *Hub) jobList(ctx context.Context, req workListRequest) (map[string]any,
 		}
 	}
 
-	summarize := req.View == "summary"
+	return jobListBody(items, recurring, req.View == "summary"), nil
+}
+
+// jobPage is jobList's paged form: one page of work, newest first, with
+// next_cursor, and the recurring entries on the first page only.
+func (h *Hub) jobPage(ctx context.Context, req workListRequest) (map[string]any, error) {
+	if req.Group != "" && req.State != nil {
+		return nil, routeErr(http.StatusBadRequest, "give group or state, not both")
+	}
+	var after *state.WorkCursor
+	if req.Cursor != "" {
+		at, err := decodeCursor(req.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		after = &state.WorkCursor{UpdatedAt: at.At, WorkID: at.ID}
+	}
+	filter := state.WorkFilter{
+		State: req.State, OwnerPeerID: req.OwnerPeerID, CreatedByPeerID: req.CreatedByPeerID,
+		RepowireSessionID: req.RepowireSessionID, Circle: req.Circle,
+	}
+	// Which recurring entries come with the page: for state, the same rule as
+	// the complete list; for group, the group's own set.
+	var calendar *state.CalendarFilter
+	if req.State != nil {
+		if st := *req.State; st == "active" || st == "paused" || st == "cancelled" {
+			calendar = &state.CalendarFilter{State: req.State}
+		}
+	} else {
+		g, ok := jobGroups(req.Group)
+		if !ok {
+			return nil, routeErr(http.StatusBadRequest, "group must be one of: all, attention, active, recurring, closed")
+		}
+		filter.States, calendar = g.work, g.calendar
+	}
+	var items []*state.TrackedWork
+	var next *state.WorkCursor
+	if filter.States == nil || len(filter.States) > 0 {
+		var err error
+		items, next, err = h.work.store.ListWorkPage(ctx, filter, pageLimit(req.Limit, jobsPageDefault, jobsPageMax), after)
+		if err != nil {
+			return nil, routeErr(http.StatusBadRequest, err.Error())
+		}
+	}
+	var recurring []*state.CalendarEntry
+	if calendar != nil && after == nil {
+		calendar.OwnerPeerID, calendar.CreatedByPeerID, calendar.Circle = req.OwnerPeerID, req.CreatedByPeerID, req.Circle
+		var err error
+		if recurring, err = h.work.store.ListCalendarEntries(ctx, *calendar); err != nil {
+			return nil, routeErr(http.StatusInternalServerError, err.Error())
+		}
+	}
+	body := jobListBody(items, recurring, req.View == "summary")
+	body["next_cursor"] = nil
+	if next != nil {
+		body["next_cursor"] = encodeCursor(state.PageCursor{At: next.UpdatedAt, ID: next.WorkID})
+	}
+	return body, nil
+}
+
+func jobListBody(items []*state.TrackedWork, recurring []*state.CalendarEntry, summarize bool) map[string]any {
 	workOut := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		s := item.Status()
@@ -301,7 +411,7 @@ func (h *Hub) jobList(ctx context.Context, req workListRequest) (map[string]any,
 		}
 		recurringOut = append(recurringOut, s)
 	}
-	return map[string]any{"work": workOut, "recurring": recurringOut}, nil
+	return map[string]any{"work": workOut, "recurring": recurringOut}
 }
 
 // ----------------------------------------------------------------------------

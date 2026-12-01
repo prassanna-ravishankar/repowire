@@ -98,6 +98,7 @@ func (h *Hub) registerSpawnRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /peers/{name}/restart", h.requireAuth(h.handleRestartPeer))
 	mux.HandleFunc("GET /peers/{name}/restart", h.requireAuth(h.handleRestartStatus))
 	mux.HandleFunc("DELETE /peers/{name}/restart", h.requireAuth(h.handleRestartCancel))
+	h.registerPaneViewRoutes(mux)
 	mux.HandleFunc("POST /peers/{name}/fork-backend", h.requireAuth(h.handleForkBackend))
 	mux.HandleFunc("POST /peers/{name}/rehook", h.requireAuth(h.handleRehookPeer))
 }
@@ -221,6 +222,9 @@ func (h *Hub) handleSpawn(w http.ResponseWriter, r *http.Request) {
 // It preserves the route's validation, configured-command policy, and
 // ownership recording without requiring JSON plumbing.
 func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, error) {
+	if err := service.CheckMessage(req.Message); err != nil {
+		return SpawnResponse{}, err
+	}
 	if h.spawn == nil || h.spawn.svc == nil || h.spawn.reg == nil {
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusServiceUnavailable, Detail: "spawn not configured"}
 	}
@@ -389,6 +393,9 @@ func (h *Hub) resolveLegacyCommand(command string) (proto.AgentType, bool) {
 // writeSpawnError surfaces a *service.SpawnError as its carried HTTP status + detail; any
 // other error is a 500.
 func (h *Hub) writeSpawnError(w http.ResponseWriter, err error) {
+	if writeTextTooLong(w, err) {
+		return
+	}
 	if se, ok := service.AsSpawnError(err); ok {
 		writeJSONError(w, se.Status, se.Detail)
 		return

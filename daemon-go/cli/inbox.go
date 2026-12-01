@@ -27,6 +27,7 @@ func runInbox(argv []string) int {
 			q.Set("unread", "1")
 		}
 		addQuery(q, "limit", a.string("limit", ""))
+		addQuery(q, "cursor", a.string("cursor", ""))
 		result, err := c.request(http.MethodGet, pathQuery("/inbox", q), nil)
 		if err != nil {
 			return fatal(err)
@@ -47,6 +48,7 @@ func runInbox(argv []string) int {
 			item, _ := raw.(map[string]any)
 			fmt.Println(inboxLine(item))
 		}
+		printOlderHint(result)
 		return 0
 	case "show":
 		if len(a.pos) < 1 {

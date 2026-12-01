@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -45,6 +46,8 @@ type PeerMessageFilter struct {
 	PeerID     string
 	UnreadOnly bool
 	Limit      int
+	// Before keeps only messages older than this (created_at, id) position.
+	Before *PageCursor
 }
 
 const peerMessageColumns = `id, kind, peer_id, peer_name, from_peer_id, from_name, correlation_id,
@@ -100,18 +103,48 @@ func (s *Store) PeerMessage(ctx context.Context, id string) (*PeerMessage, error
 	return msg, err
 }
 
+// PeerMessagesByID returns the messages with these ids, keyed by id, in one
+// query. Ids with no row are absent.
+func (s *Store) PeerMessagesByID(ctx context.Context, ids []string) (map[string]*PeerMessage, error) {
+	out := map[string]*PeerMessage{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+peerMessageColumns+` FROM peer_messages WHERE id IN (?`+strings.Repeat(",?", len(ids)-1)+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		msg, err := scanPeerMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[msg.ID] = msg
+	}
+	return out, rows.Err()
+}
+
 // ListPeerMessages returns one recipient's messages, newest first.
 func (s *Store) ListPeerMessages(ctx context.Context, filter PeerMessageFilter) ([]PeerMessage, error) {
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = 50
 	}
-	where := `peer_id = ?`
+	where, args := `peer_id = ?`, []any{filter.PeerID}
 	if filter.UnreadOnly {
 		where += ` AND read_at IS NULL`
 	}
+	if filter.Before != nil {
+		where += ` AND (created_at, id) < (?, ?)`
+		args = append(args, filter.Before.At, filter.Before.ID)
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+peerMessageColumns+` FROM peer_messages WHERE `+where+
-		` ORDER BY created_at DESC, id DESC LIMIT ?`, filter.PeerID, limit)
+		` ORDER BY created_at DESC, id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("list peer messages: %w", err)
 	}

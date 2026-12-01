@@ -20,6 +20,7 @@ func runPeerMessages(c *client, a args) int {
 		q.Set("unread", "1")
 	}
 	addQuery(q, "limit", a.string("limit", ""))
+	addQuery(q, "cursor", a.string("cursor", ""))
 	result, err := c.request(http.MethodGet, pathQuery("/messages", q), nil)
 	if err != nil {
 		return fatal(err)
@@ -37,7 +38,15 @@ func runPeerMessages(c *client, a args) int {
 		msg, _ := raw.(map[string]any)
 		fmt.Println(messageLine(msg))
 	}
+	printOlderHint(result)
 	return 0
+}
+
+// printOlderHint tells how to see the next page when a paged list has one.
+func printOlderHint(result map[string]any) {
+	if next, _ := result["next_cursor"].(string); next != "" {
+		fmt.Println("older: --cursor " + next)
+	}
 }
 
 func runPeerRead(c *client, a args) int {

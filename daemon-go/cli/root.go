@@ -79,7 +79,7 @@ func newRootCommand() *cobra.Command {
 		{"list [flags]", "List schedules"}, {"delete SCHEDULE_ID", "Delete a schedule"},
 	}))
 	inbox := group("inbox", "Read and answer the human inbox", runInbox, []leaf{
-		{"list [--all] [--json] [--limit N]", "List unread items (all with --all)"}, {"show ITEM_ID [--json]", "Show one item and its surface pushes"},
+		{"list [--all] [--json] [--limit N] [--cursor C]", "List unread items (all with --all), newest first; --cursor continues from a page's next_cursor"}, {"show ITEM_ID [--json]", "Show one item and its surface pushes"},
 		{"read ITEM_ID", "Mark an item read on every surface"}, {"reply ITEM_ID TEXT", "Reply: closes an open ask, otherwise asks the sender"},
 	})
 	inbox.RunE = func(*cobra.Command, []string) error { return codeError(runInbox(nil)) }
@@ -249,12 +249,12 @@ var documentedFlags = map[string][]documentedFlag{
 	"peer ack":            {{name: "message", shorthand: "m", usage: "Reply message"}, {name: "from-peer", usage: "Sender identity"}},
 	"peer decline":        {{name: "reason", shorthand: "r", usage: "Reason the ask cannot be handled"}, {name: "from-peer", usage: "Sender identity"}},
 	"peer delegate":       {{name: "note", usage: "Why you are handing it over, shown to the new recipient"}, {name: "from-peer", usage: "Sender identity"}},
-	"peer messages":       {{name: "peer", usage: "Peer id or display name (default: this pane's peer)"}, {name: "unread", usage: "Only unread messages", boolean: true}, {name: "limit", usage: "Maximum messages"}, {name: "json", usage: "Emit JSON", boolean: true}},
+	"peer messages":       {{name: "peer", usage: "Peer id or display name (default: this pane's peer)"}, {name: "unread", usage: "Only unread messages", boolean: true}, {name: "limit", usage: "Maximum messages (one page, at most 500)"}, {name: "cursor", usage: "Continue from a page's next_cursor"}, {name: "json", usage: "Emit JSON", boolean: true}},
 	"peer read":           {{name: "peek", usage: "Leave the message unread", boolean: true}, {name: "json", usage: "Emit JSON", boolean: true}},
 	"peer delivery":       {{name: "peer", usage: "Peer id or display name (default: this pane's peer)"}},
 	"peer claim-role":     {{name: "peer", usage: "Peer id or display name"}, {name: "circle", usage: "Circle"}, {name: "force", usage: "Replace a stale holder", boolean: true}},
 	"jobs create":         {{name: "kind", usage: "Job kind"}, {name: "prompt", usage: "Prompt text"}, {name: "prompt-file", usage: "Prompt file"}, {name: "assigned-peer", usage: "Assigned peer"}, {name: "owner", usage: "Owner peer id"}, {name: "path", usage: "Worker path"}, {name: "backend", usage: "Worker backend"}, {name: "profile", usage: "Spawn profile"}, {name: "due-at", usage: "One-shot due time"}, {name: "cron", usage: "Cron expression"}, {name: "process-scope", usage: "per-fire or persistent"}, {name: "continuity", usage: "fresh or resume"}, {name: "result-surface", usage: "Result destination"}, {name: "circle", usage: "Circle"}, {name: "visibility", usage: "Visibility scope"}, {name: "json", usage: "Emit JSON", boolean: true}},
-	"jobs list":           {{name: "state", usage: "Filter by state"}, {name: "owner", usage: "Filter by owner"}, {name: "created-by", usage: "Filter by creator"}, {name: "session", usage: "Filter by session"}, {name: "circle", usage: "Filter by circle"}, {name: "json", usage: "Emit JSON", boolean: true}},
+	"jobs list":           {{name: "state", usage: "Filter by state"}, {name: "owner", usage: "Filter by owner"}, {name: "created-by", usage: "Filter by creator"}, {name: "session", usage: "Filter by session"}, {name: "circle", usage: "Filter by circle"}, {name: "view", usage: "full (default) or summary"}, {name: "group", usage: "With --limit, --cursor or --all: all, attention, active, recurring or closed"}, {name: "limit", usage: "One page of at most this many, newest first, with next_cursor"}, {name: "cursor", usage: "Continue from a page's next_cursor"}, {name: "all", usage: "Follow next_cursor to the end and print one list", boolean: true}, {name: "json", usage: "Emit JSON", boolean: true}},
 	"jobs show":           {{name: "json", usage: "Emit JSON", boolean: true}},
 	"jobs update":         {{name: "state", usage: "New lifecycle state"}, {name: "attempt-id", usage: "Attempt id"}, {name: "reason", usage: "State reason"}, {name: "phase", usage: "Current phase"}, {name: "note", usage: "Progress note"}, {name: "result-summary", usage: "Result summary"}, {name: "json", usage: "Emit JSON", boolean: true}},
 	"jobs run":            {{name: "json", usage: "Emit JSON", boolean: true}},

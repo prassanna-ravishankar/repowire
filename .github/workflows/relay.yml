@@ -1,45 +1,53 @@
 name: Deploy Relay
 
+# A relay deploy is a short outage for every daemon and phone, so it happens on
+# purpose (rfcs/relay-deploys.md):
+# - a push to main deploys only changes that alter the hosted relay or its
+#   runtime security at once;
+# - everything else in the image (the dashboard in web/, the CLI, config and
+#   daemon packages) is batched: a release tag, a manual dispatch, or the daily
+#   run, which deploys only when the image inputs changed since the live commit.
+# The pull-request image build is the "image" job in ci.yml (no credentials).
 on:
   push:
     branches: [main]
+    tags: ["v*"]
     paths:
       - "daemon-go/relayserver/**"
-      - "daemon-go/relay/**"
-      - "daemon-go/config/**"
-      - "daemon-go/cli/**"
       - "daemon-go/main.go"
       - "daemon-go/go.mod"
       - "daemon-go/go.sum"
-      - "web/**"
       - "Dockerfile"
+      - ".dockerignore"
       - "charts/repowire-relay/**"
       - ".github/workflows/relay.yml"
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Redeploy even if this commit is already live (an outage)"
+        type: boolean
+        default: false
+
+# One deploy at a time, of any kind; none is cancelled midway.
+concurrency:
+  group: relay-deploy
+  cancel-in-progress: false
 
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       id-token: write
+    env:
+      CANDIDATE: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-go@v5
         with:
-          go-version-file: daemon-go/go.mod
-          cache-dependency-path: daemon-go/go.sum
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Verify Go
-        run: cd daemon-go && go vet ./... && go test -race ./...
-
-      - name: Verify dashboard
-        run: cd web && npm ci && npm test -- --run
-
+          fetch-depth: 0
       - id: auth
         uses: google-github-actions/auth@v2
         with:
@@ -48,10 +56,69 @@ jobs:
 
       - uses: google-github-actions/setup-gcloud@v2
 
+      - uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ secrets.GKE_CLUSTER }}
+          location: ${{ secrets.GKE_REGION }}
+
+      # The candidate is this run's commit. Deploy it only if it is newer than
+      # the live one, so a queued older run cannot roll a deploy back; skip it
+      # when it is already live (unless forced) or, on the daily run, when the
+      # image inputs have not changed. A live tag that cannot be read fails.
+      - name: Decide
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          FORCE: ${{ github.event.inputs.force || 'false' }}
+        run: |
+          live_image="$(kubectl get deployment repowire-relay -n repowire -o jsonpath='{.spec.template.spec.containers[0].image}')"
+          live="${live_image##*:}"
+          echo "live=$live candidate=$CANDIDATE event=$EVENT"
+          if ! [[ "$live" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$live^{commit}"; then
+            echo "::error::live relay tag '$live' is not a commit in this repository"
+            exit 1
+          fi
+          if [ "$live" = "$CANDIDATE" ]; then
+            if [ "$FORCE" = "true" ]; then
+              echo "deploy=true" >> "$GITHUB_OUTPUT"; echo "restart=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "deploy=false" >> "$GITHUB_OUTPUT"; echo "already live"
+            fi
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor "$live" "$CANDIDATE"; then
+            echo "::error::candidate $CANDIDATE is not newer than live $live; refusing to roll back"
+            exit 1
+          fi
+          if [ "$EVENT" = "schedule" ] && git diff --quiet "$live" "$CANDIDATE" -- daemon-go web Dockerfile .dockerignore charts/repowire-relay; then
+            echo "deploy=false" >> "$GITHUB_OUTPUT"; echo "no image change since the live commit"
+            exit 0
+          fi
+          echo "deploy=true" >> "$GITHUB_OUTPUT"
+
+      # Deploy only a commit whose full CI run on main succeeded. A tag or the
+      # daily run deploys a commit already on main, so that run exists.
+      - name: Require green CI for the candidate
+        if: steps.decide.outputs.deploy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 1 60); do
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$CANDIDATE&event=push" --jq '[.workflow_runs[] | {status, conclusion}]')"
+            if echo "$runs" | jq -e 'any(.conclusion == "success")' >/dev/null; then echo "CI passed for $CANDIDATE"; exit 0; fi
+            if echo "$runs" | jq -e 'length > 0 and all(.status == "completed")' >/dev/null; then
+              echo "::error::CI did not pass for $CANDIDATE"; exit 1
+            fi
+            sleep 30
+          done
+          echo "::error::CI for $CANDIDATE did not finish within 30 minutes"; exit 1
+
       - name: Configure Docker for GCR
+        if: steps.decide.outputs.deploy == 'true'
         run: gcloud auth configure-docker gcr.io
 
       - name: Build and push
+        if: steps.decide.outputs.deploy == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -62,12 +129,8 @@ jobs:
           cache-from: type=registry,ref=gcr.io/${{ secrets.GCP_PROJECT_ID }}/repowire-relay:latest
           cache-to: type=inline
 
-      - uses: google-github-actions/get-gke-credentials@v2
-        with:
-          cluster_name: ${{ secrets.GKE_CLUSTER }}
-          location: ${{ secrets.GKE_REGION }}
-
       - name: Deploy
+        if: steps.decide.outputs.deploy == 'true'
         run: |
           relay_gateway_ip="$(kubectl get gateway clusterkit-gateway -n clusterkit -o jsonpath='{.status.addresses[?(@.type=="IPAddress")].value}')"
           # Fail before Recreate removes the old pod if the gateway has zero,
@@ -79,4 +142,9 @@ jobs:
             --set-string oauth.gclbForwardingIP="$relay_gateway_ip" \
             --set image.tag=${{ github.sha }} \
             --set image.repository=gcr.io/${{ secrets.GCP_PROJECT_ID }}/repowire-relay
+          # Helm leaves the pod alone when the commit is unchanged, so a forced
+          # redeploy of the live commit restarts it explicitly.
+          if [ "${{ steps.decide.outputs.restart }}" = "true" ]; then
+            kubectl rollout restart deployment/repowire-relay -n repowire
+          fi
           kubectl rollout status deployment/repowire-relay -n repowire --timeout=120s

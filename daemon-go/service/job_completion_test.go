@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"html"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -212,5 +214,48 @@ func TestJobCompletionLeavesAnInterruptedAttemptToItsOwnRun(t *testing.T) {
 	completion.OnChatTurn(ctx, proto.PeerID(assigned), "user", "job_id: "+work.WorkID+"\nattempt_id: attempt-ffffffffffff")
 	if got, _ := store.GetWork(ctx, work.WorkID); got.State != "unavailable" {
 		t.Fatalf("interrupted work taken by the wrong run: %#v", got)
+	}
+}
+
+// TestAMaximalJobTurnIsNeverCut: a job's turn is its prompt (at most 64,000
+// bytes by rule 1) plus the contract, delivered inside an escaped envelope.
+// Even all '<' (9 bytes each once HTML- and JSON-escaped) it stays under the
+// chat post limit, so job completion always sees its markers.
+func TestAMaximalJobTurnIsNeverCut(t *testing.T) {
+	ctx := context.Background()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	title := "t"
+	body := strings.Repeat("<", MessageTextLimit-len(title))
+	work, err := store.CreateWork(ctx, state.WorkCreate{Title: title, Request: map[string]any{"execution": map[string]any{"prompt": map[string]any{"body": body}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attemptID := "attempt-0123456789ab"
+	if _, err := store.AcquireForDispatch(ctx, work.WorkID, state.AcquireOptions{RunnerOwnerID: "test", AttemptID: attemptID, IgnoreDueAt: true}); err != nil {
+		t.Fatal(err)
+	}
+	status, phase, assigned := "delivered", "delivered", "repow-test-worker"
+	if _, err := store.UpdateAttempt(ctx, work.WorkID, attemptID, state.AttemptUpdate{Status: &status, Phase: &phase, AssignedPeerID: &assigned}); err != nil {
+		t.Fatal(err)
+	}
+	work, _ = store.GetWork(ctx, work.WorkID)
+	turn := `<peer-message from="@jobs" type="ask">` + "\n" + html.EscapeString(buildJobPrompt(work, attemptID)) + "\n</peer-message>"
+	post := proto.BoundChatPost(map[string]any{"peer": "worker", "role": "user", "text": turn, "turn_id": "t1"}, proto.ChatPostLimit)
+	if post["text_truncated"] != nil || post["text"] != turn {
+		t.Fatalf("a maximal job turn was cut (%d bytes of text)", len(turn))
+	}
+	completion := NewJobCompletion(store, nil, nil, nil, nil)
+	completion.OnChatTurn(ctx, proto.PeerID(assigned), "user", post["text"].(string))
+	if armed, _ := store.GetWork(ctx, work.WorkID); armed.State != "running" {
+		t.Fatalf("job not armed: %s", armed.State)
+	}
+	answer := proto.BoundChatPost(map[string]any{"peer": "worker", "role": "assistant", "text": "report: " + strings.Repeat("a", 2<<20)}, proto.ChatPostLimit)
+	completion.OnChatTurn(ctx, proto.PeerID(assigned), "assistant", answer["text"].(string))
+	if completed, _ := store.GetWork(ctx, work.WorkID); completed.State != "completed" {
+		t.Fatalf("job not completed after a cut answer: %s", completed.State)
 	}
 }

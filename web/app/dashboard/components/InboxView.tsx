@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, Inbox, RefreshCw, Send, XCircle } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
+import { isOpenAsk } from "../lib/peerAsks";
 import type { InboxState } from "../lib/useInbox";
 import type { InboxItem, InboxReply } from "../types";
 import { EmptyState } from "../../ui";
@@ -19,11 +20,6 @@ function kindTone(kind: InboxItem["kind"]): string {
   if (kind === "ask") return "border-warning/30 bg-warning-soft text-warning";
   if (kind === "answer") return "border-success/25 bg-success-soft text-success";
   return "border-border-faint bg-surface-container-low text-outline";
-}
-
-/** An ask the human has not answered yet: replying closes it. */
-function isOpenAsk(item: InboxItem): boolean {
-  return item.kind === "ask" && Boolean(item.correlation_id) && !item.replied;
 }
 
 function preview(text: string): string {
@@ -69,6 +65,17 @@ export function InboxView({ inbox, apiBase }: { inbox: InboxState; apiBase: stri
                   <InboxRow item={item} active={item.id === selectedId} onClick={() => open(item)} />
                 </li>
               ))}
+              {inbox.hasOlder && (
+                <li className="px-4 py-3">
+                  <button
+                    onClick={() => void inbox.loadOlder()}
+                    disabled={inbox.loadingOlder}
+                    className="w-full rounded border border-border px-3 py-2 font-mono text-[11px] uppercase tracking-[0.16em] text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface disabled:opacity-50"
+                  >
+                    {inbox.loadingOlder ? "loading older items" : "load older items"}
+                  </button>
+                </li>
+              )}
             </ul>
           )}
         </div>

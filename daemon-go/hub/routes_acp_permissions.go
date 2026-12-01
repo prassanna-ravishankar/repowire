@@ -64,6 +64,9 @@ func (h *Hub) handleACPPermissionDecision(w http.ResponseWriter, r *http.Request
 	} else {
 		answer = service.Answer{Outcome: request.Outcome, Message: request.Message}
 	}
+	if writeTextTooLong(w, service.CheckMessage(request.Message)) {
+		return
+	}
 	if _, err := h.asks.Answer(r.Context(), requestID, answer); err != nil {
 		if errors.Is(err, service.ErrAskNotFound) || errors.Is(err, service.ErrAlreadyAnswered) {
 			writeJSONError(w, http.StatusNotFound, "ACP permission request not found: "+requestID)

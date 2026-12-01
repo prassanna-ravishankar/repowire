@@ -39,16 +39,19 @@ repowire share my-agent
 
 Output:
 
+```json
+{
+  "share_id": "sh_xxxxxxxxxxxxxxxx",
+  "url": "https://repowire.io/s/sh_xxxxxxxxxxxxxxxx",
+  "peer_name": "my-agent",
+  "peer_id": "repow-1-xxxxxxxx",
+  "permissions": "ro",
+  "created_at": "2026-11-30T12:00:00Z",
+  "expires_at": "2026-12-30T12:00:00Z"
+}
 ```
-Share link created — [ro]
 
-  https://repowire.io/s/sh_xxxxxxxxxxxxxxxx
-
-  share_id: sh_xxxxxxxxxxxxxxxx
-  expires:  never
-
-  Revoke:   repowire share --revoke sh_xxxxxxxxxxxxxxxx
-```
+Revoke it with `repowire share --revoke sh_xxxxxxxxxxxxxxxx`.
 
 Open the URL in any browser. No login required.
 
@@ -65,7 +68,7 @@ Use read-write links with people you trust — they can steer the agent.
 
 ## Expiry
 
-Links do not expire by default. Set a TTL in seconds:
+Links expire after 30 days by default. Set a TTL in seconds:
 
 ```bash
 repowire share my-agent --ttl 3600   # expires in 1 hour

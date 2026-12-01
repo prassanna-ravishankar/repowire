@@ -13,7 +13,7 @@ import { MeshFeed } from "./components/MeshFeed";
 import { MobileTabs, type MobileTab } from "./components/MobileTabs";
 import { PeerRoster } from "./components/PeerRoster";
 import { PeerView } from "./components/PeerView";
-import { PendingQuestions } from "./components/PendingQuestions";
+import { PendingQuestions, type PendingQuestion } from "./components/PendingQuestions";
 import { TopBar } from "./components/TopBar";
 import { WireTrace } from "./components/WireTrace";
 import type { Event, OrchestratorStatus, Peer } from "./types";
@@ -47,6 +47,8 @@ function DashboardInner() {
   const [orchestrators, setOrchestrators] = useState<OrchestratorStatus[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
+  // Set only by the banner's jump; any other peer selection clears it.
+  const [focusAsk, setFocusAsk] = useState<{ correlationId: string; seq: number } | null>(null);
   const [filter, setFilter] = useState("");
   const [mobileTab, setMobileTab] = useState<MobileTab>("peers");
   const [mainView, setMainView] = useState<MainView>("mesh");
@@ -227,9 +229,21 @@ function DashboardInner() {
 
   const selectPeer = useCallback((peer: Peer) => {
     setSelectedPeerId(peer.peer_id);
+    setFocusAsk(null);
     setMainView("mesh");
     setMobileTab("mesh");
   }, []);
+
+  // The banner's jump: the asking peer's thread, scrolled to its question.
+  const jumpToQuestion = useCallback(
+    (question: PendingQuestion) => {
+      const asker = peers.find((peer) => (question.from_peer_id ? peer.peer_id === question.from_peer_id : peer.name === question.from));
+      if (!asker) return;
+      selectPeer(asker);
+      setFocusAsk((prev) => ({ correlationId: question.correlation_id, seq: (prev?.seq ?? 0) + 1 }));
+    },
+    [peers, selectPeer],
+  );
 
   const closePeer = useCallback(() => {
     setSelectedPeerId(null);
@@ -342,7 +356,7 @@ function DashboardInner() {
             the roster and main pane always land in the 1fr row and fill the
             viewport. */}
         <div className="col-span-full">
-          <PendingQuestions events={events} apiBase={API_BASE} />
+          <PendingQuestions events={events} apiBase={API_BASE} onJump={jumpToQuestion} />
 
           {missingOrchestrators.length > 0 && (
             <div className="col-span-full border-b border-error/30 bg-error-container px-3 py-2 text-on-error-container md:px-5">
@@ -382,6 +396,9 @@ function DashboardInner() {
               onClose={closePeer}
               onSent={refreshData}
               editDescriptionSignal={descriptionSignal}
+              inboxItems={inbox.items}
+              onInboxReply={inbox.reply}
+              focusAsk={focusAsk}
             />
           ) : mainView === "inbox" ? (
             <InboxView inbox={inbox} apiBase={API_BASE} />
