@@ -354,6 +354,13 @@ var migrationStatements = []string{
 		mode TEXT NOT NULL,
 		updated_at TEXT NOT NULL
 	)`,
+	// Open asks survive a restart (v23, #718): one row per open ask, its
+	// tracker record as JSON. A closed ask's row is deleted.
+	`CREATE TABLE IF NOT EXISTS asks (
+		correlation_id TEXT PRIMARY KEY,
+		record TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	)`,
 }
 
 // migrationLedger mirrors the schema_migrations rows database.py stamps, so a
@@ -385,6 +392,7 @@ var migrationLedger = []struct {
 	{20, "schedules address peers by peer_id"},
 	{21, "inbox items keep the human's reply text and chosen option"},
 	{22, "messages and inbox items record what they reply to"},
+	{23, "open asks survive a daemon restart"},
 }
 
 // migrate applies the idempotent schema and stamps user_version. Safe to run on
