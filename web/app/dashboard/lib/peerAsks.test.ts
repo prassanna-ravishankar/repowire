@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { byTime, humanReplyEntries, peerInboxEntries, shownAsInboxEntry } from "./peerAsks";
+import { byTime, framedReplyIds, humanReplyEntries, peerInboxEntries, shownAsInboxEntry } from "./peerAsks";
 import type { Event, InboxItem } from "../types";
 
 const item = (opts: Partial<InboxItem>): InboxItem => ({
@@ -60,5 +60,13 @@ describe("humanReplyEntries", () => {
       ask("4", { reply_text: "x", replied_at: "2025-01-01T00:00:05Z" }),
     ];
     expect(humanReplyEntries(entries(items), new Set(["ask-4"]))).toEqual([]);
+  });
+});
+
+describe("framedReplyIds", () => {
+  it("reads the asks whose delivered reply a turn carries", () => {
+    const text = 'Another session: <peer-message type="notify">[ack #ask-1 from @prass] Here</peer-message>\n[declined #ask-2 from @bob] not now\n[closed #ask-3 @x: cancelled] y';
+    expect(framedReplyIds(text)).toEqual(["ask-1", "ask-2"]);
+    expect(framedReplyIds("no frames")).toEqual([]);
   });
 });

@@ -59,6 +59,15 @@ export function humanReplyEntries(entries: InboxThreadEntry[], shownCids: Set<st
 }
 
 /**
+ * The asks whose reply a runtime turn's text already carries: the daemon frames
+ * a reply as `[ack #<cid> from @...]` (or `[declined #<cid> ...]`) when it
+ * delivers it, and a live user turn has no provenance to read the id from.
+ */
+export function framedReplyIds(text: string): string[] {
+  return [...text.matchAll(/\[(?:ack|declined) #(\S+?) /g)].map((m) => m[1]);
+}
+
+/**
  * Whether a live mesh event is the same message as one of the inbox entries,
  * so the thread shows it once, as the inbox entry: an ask or a reply by its
  * correlation id, a note by its text.

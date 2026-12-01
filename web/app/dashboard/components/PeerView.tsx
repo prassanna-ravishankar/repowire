@@ -12,7 +12,7 @@ import {
   listTemplates,
   saveTemplate,
 } from "../lib/templates";
-import { askTargetKey, byTime, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
+import { askTargetKey, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
 import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
 import { peerLabel } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
@@ -288,12 +288,18 @@ export function PeerView({
     const merged = mergeTimeline(turns, scopedEvents, activeSessionId);
     const asks = peerInboxEntries(inboxItems, id);
     if (asks.length === 0) return merged;
-    // An answer the agent's transcript already shows as the human's turn stays there.
+    // An answer the agent's thread already shows as a turn stays there: a
+    // transcript turn by its provenance, a live turn by the reply's frame.
     const answeredInTranscript = new Set(
       turns
         .filter((turn) => turn.role === "user" && turn.provenance?.sender.kind === "human" && turn.provenance.correlation_id)
         .map((turn) => turn.provenance?.correlation_id as string),
     );
+    for (const event of scopedEvents) {
+      if (event.type === "chat_turn" && event.role === "user") {
+        for (const cid of framedReplyIds(event.text ?? "")) answeredInTranscript.add(cid);
+      }
+    }
     const replies = humanReplyEntries(asks, answeredInTranscript);
     // One ordering rule, as in the app: every entry sorts by its own time.
     return [...merged.filter((entry) => !shownAsInboxEntry(entry as Event, asks)), ...asks, ...replies].sort(byTime);
@@ -823,11 +829,6 @@ function inboxTag(item: InboxItem): { text: string; tone: string } {
   return { text: "Note to you", tone: "text-primary" };
 }
 
-/**
- * What the peer sent the human, in its thread at the time it was sent (the
- * app's rule). An open ask carries its quick answers as chips under it; a
- * written answer goes through the Inbox. An answered ask stays where it was.
- */
 /** The first words of a message, for a reply's hint row. */
 function excerpt(text: string, max = 60): string {
   const flat = text.replace(/\s+/g, " ").trim();
@@ -863,6 +864,11 @@ function HumanReplyItem({ item, onJump }: { item: InboxItem; onJump: (correlatio
   );
 }
 
+/**
+ * What the peer sent the human, in its thread at the time it was sent (the
+ * app's rule). An open ask carries its quick answers as chips under it; a
+ * written answer goes through the Inbox. An answered ask stays where it was.
+ */
 function InboxThreadItem({
   item,
   peer,

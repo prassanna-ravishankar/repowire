@@ -2034,6 +2034,16 @@ describe("PeerView shows the human's answer to an ask as their own message (#715
     expect(screen.getByText("Answered")).toBeInTheDocument();
   });
 
+  it("leaves an answer a live turn already carries to that turn (the agent took it while the thread was open)", () => {
+    const live: Event = {
+      ...chatTurn("e8", '<peer-message from="@prass" type="notify">[ack #ask-7 from @prass] Here</peer-message>', "2025-01-01T00:00:06Z"),
+      role: "user",
+    };
+    render(<PeerView {...props} events={[live]} inboxItems={[answered]} />);
+    expect(document.querySelector("[data-inbox-reply]")).toBeNull();
+    expect(screen.getByText(/\[ack #ask-7 from @prass\] Here/)).toBeInTheDocument();
+  });
+
   it("leaves an answer the transcript already shows as the human's turn to the transcript", async () => {
     stubTranscript([
       {
