@@ -79,7 +79,7 @@ A message tool (`notify_peer`, `ask`, `ack`, `answer`, `decline`, `delegate`, `b
 ### `ask`
 
 ```text
-ask(query: str, peer_name: str | None = None, reply_to: str | None = None, circle: str | None = None, attachments: list[dict] | None = None, fallback_to: str | None = None) -> str
+ask(query: str, peer_name: str | None = None, reply_to: str | None = None, circle: str | None = None, attachments: list[dict] | None = None, fallback_to: str | None = None, in_reply_to: str | None = None) -> str
 ```
 
 Open a non-blocking ask thread. In normal use, you tell your local agent what you need in natural language, and the agent invokes this MCP tool. Returns a `correlation_id` immediately. The recipient closes the thread with `ack`; the daemon routes the close back as a notification framed `[ack #cid from @peer]`.
@@ -94,7 +94,7 @@ Live delivery is attempted first. A busy peer with native active-delivery suppor
 
 Peer resolution defaults to the caller's circle. Ordinary peers cannot target another circle explicitly; passing a foreign `circle=` is rejected. Callers or targets whose role bypasses circles (`orchestrator`, `service`, human surfaces) may resolve mesh-wide and pass `circle="<name>"` to disambiguate.
 
-Pass `reply_to` to chain a follow-up: the prior thread closes and a new one opens referencing it. See [misroute refusal](../concepts/message-types.md#misroute-refusal) for what happens when names collide within the resolution scope.
+Pass `reply_to` to chain a follow-up: the prior thread closes and a new one opens referencing it. `in_reply_to` is different: it names the message this one answers (a `message_id` such as `msg-...`, an inbox item id or an ask's `correlation_id`) so clients can draw a reply link. It is stored with the message and closes nothing. See [misroute refusal](../concepts/message-types.md#misroute-refusal) for what happens when names collide within the resolution scope.
 
 ```text
 ask("project-b", "What API endpoints do you expose?")
@@ -208,7 +208,7 @@ answer("ask-c1a1c7dd", text="Use the staging database")
 ### `notify_peer`
 
 ```text
-notify_peer(peer_name: str, message: str, circle: str | None = None, attachments: list[dict] | None = None, correlation_id: str | None = None) -> str
+notify_peer(peer_name: str, message: str, circle: str | None = None, attachments: list[dict] | None = None, correlation_id: str | None = None, in_reply_to: str | None = None) -> str
 ```
 
 Fire-and-forget. No lifecycle, no expected response. Returns the `notif-delivery-XXXXXXXX` delivery ID, which is also its trace ID (`repowire trace <id>`), not a thread you can close. Use for FYIs, self-wakes, reminders, human phone updates, and nudges where no closure is expected.

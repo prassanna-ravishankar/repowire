@@ -59,7 +59,9 @@ type InboxItem struct {
 	// empty for a reply that carried no text (a bare acknowledgement).
 	ReplyText     string
 	ReplyOptionID string
-	Pushes        []InboxPush
+	// InReplyTo is what the sender replied to (see PeerMessage.InReplyTo).
+	InReplyTo string
+	Pushes    []InboxPush
 }
 
 // InboxPush is the outcome of pushing one item to one surface. SurfaceRef is
@@ -109,7 +111,7 @@ type InboxFilter struct {
 
 const inboxColumns = `id, direction, kind, trace_id, trace_kind, from_peer_id, from_name,
 	to_peer_id, to_name, correlation_id, priority, text, attachments_json, question_json,
-	created_at, read_at, read_surface, replied_at, reply_surface, reply_text, reply_option_id`
+	created_at, read_at, read_surface, replied_at, reply_surface, reply_text, reply_option_id, in_reply_to`
 
 // NewInboxItemID mints an inbox item id ("inb-" + 8 hex).
 func NewInboxItemID() string {
@@ -146,11 +148,11 @@ func (s *Store) InsertInboxItem(ctx context.Context, item *InboxItem) error {
 		questionJSON = string(b)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO inbox_items(`+inboxColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?)`,
 		item.ID, item.Direction, item.Kind, item.TraceID, item.TraceKind,
 		nullString(item.FromPeerID), item.FromName, nullString(item.ToPeerID), item.ToName,
 		nullString(item.CorrelationID), item.Priority, item.Text, string(attachmentsJSON), questionJSON,
-		item.CreatedAt)
+		item.CreatedAt, nullString(item.InReplyTo))
 	if err != nil {
 		return fmt.Errorf("insert inbox item: %w", err)
 	}
@@ -503,17 +505,18 @@ type rowScanner interface {
 
 func scanInboxItem(row rowScanner) (*InboxItem, error) {
 	var item InboxItem
-	var fromID, toID, cid, question, readAt, readSurface, repliedAt, replySurface, replyText, replyOption sql.NullString
+	var fromID, toID, cid, question, readAt, readSurface, repliedAt, replySurface, replyText, replyOption, inReplyTo sql.NullString
 	var attachments string
 	if err := row.Scan(&item.ID, &item.Direction, &item.Kind, &item.TraceID, &item.TraceKind,
 		&fromID, &item.FromName, &toID, &item.ToName, &cid, &item.Priority, &item.Text,
-		&attachments, &question, &item.CreatedAt, &readAt, &readSurface, &repliedAt, &replySurface, &replyText, &replyOption); err != nil {
+		&attachments, &question, &item.CreatedAt, &readAt, &readSurface, &repliedAt, &replySurface, &replyText, &replyOption, &inReplyTo); err != nil {
 		return nil, err
 	}
 	item.FromPeerID, item.ToPeerID, item.CorrelationID = fromID.String, toID.String, cid.String
 	item.ReadAt, item.ReadSurface = readAt.String, readSurface.String
 	item.RepliedAt, item.ReplySurface = repliedAt.String, replySurface.String
 	item.ReplyText, item.ReplyOptionID = replyText.String, replyOption.String
+	item.InReplyTo = inReplyTo.String
 	if err := json.Unmarshal([]byte(attachments), &item.Attachments); err != nil {
 		return nil, fmt.Errorf("decode inbox attachments: %w", err)
 	}

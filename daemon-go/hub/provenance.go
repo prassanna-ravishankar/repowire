@@ -32,9 +32,11 @@ type Provenance struct {
 	MessageKind   string           `json:"message_kind,omitempty"`
 	MessageID     string           `json:"message_id,omitempty"`
 	CorrelationID string           `json:"correlation_id,omitempty"`
-	DeliveredAs   string           `json:"delivered_as,omitempty"`
-	Body          string           `json:"body"`
-	Attachments   []map[string]any `json:"attachments,omitempty"`
+	// InReplyTo is what the message replied to, from its verified record.
+	InReplyTo   string           `json:"in_reply_to,omitempty"`
+	DeliveredAs string           `json:"delivered_as,omitempty"`
+	Body        string           `json:"body"`
+	Attachments []map[string]any `json:"attachments,omitempty"`
 }
 
 // ProvenanceSender is a turn's author. Kind is peer, human, terminal, system
@@ -148,7 +150,7 @@ func deliveredProvenance(in proto.Inbound, rec *state.PeerMessage, senders sende
 		if form, ok := matchWireBody(in, rec); ok {
 			p := &Provenance{
 				Verified: true, MessageKind: rec.Kind, MessageID: rec.ID, CorrelationID: rec.CorrelationID,
-				DeliveredAs: form, Body: rec.Text, Attachments: rec.Attachments,
+				InReplyTo: rec.InReplyTo, DeliveredAs: form, Body: rec.Text, Attachments: rec.Attachments,
 				Sender: senders.of(in, rec),
 			}
 			if form == "nudge" {

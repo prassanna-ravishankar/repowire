@@ -248,6 +248,8 @@ type NotifyParams struct {
 	// human inbox uses it (to thread the item); it never reaches a WS frame and
 	// never opens or closes an ask.
 	CorrelationID string
+	// InReplyTo is what the sender replied to (state.PeerMessage.InReplyTo).
+	InReplyTo string
 	// ThreadText is the reply body without the "[ack #cid from @x]" frame, for
 	// a recipient that threads natively. Empty means use Text.
 	ThreadText string
@@ -279,6 +281,8 @@ type DeliverAskParams struct {
 	Circle        *string
 	Attachments   []map[string]any
 	Question      map[string]any
+	// InReplyTo is what the asker replied to (state.PeerMessage.InReplyTo).
+	InReplyTo string
 	// OnACPComplete is the ACP reply callback; nil → default (notify the asker /
 	// stash on offline). Relevant only when ACPRoute returns a decision.
 	OnACPComplete func(ctx context.Context, cid string, reply, errMsg *string)
@@ -357,7 +361,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	msg := d.messages.Record(ctx, state.PeerMessage{
 		Kind: kind, PeerID: string(target.PeerID), PeerName: string(target.DisplayName),
 		FromPeerID: peerIDString(fromID), FromName: string(fromName), CorrelationID: params.CorrelationID,
-		TraceID: params.DeliveryID, Text: params.Text, Attachments: params.Attachments,
+		TraceID: params.DeliveryID, Text: params.Text, Attachments: params.Attachments, InReplyTo: params.InReplyTo,
 	})
 	defer func() {
 		if err != nil {
@@ -458,6 +462,7 @@ func (d *PeerDelivery) notifyInbox(ctx context.Context, params NotifyParams, fro
 		Kind: kind, TraceID: traceID, TraceKind: traceKind,
 		FromPeerID: peerIDString(fromID), FromName: string(fromName),
 		CorrelationID: params.CorrelationID, ProgressOn: params.ThreadID, Text: text, Attachments: params.Attachments,
+		InReplyTo: params.InReplyTo,
 	})
 	if err != nil {
 		return NotifyResult{}, err
@@ -633,7 +638,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 			Kind: InboxAsk, TraceID: params.CorrelationID, TraceKind: "ask",
 			FromPeerID: stringValuePeer(from), FromName: string(fromName),
 			CorrelationID: params.CorrelationID, Text: params.Text,
-			Attachments: params.Attachments, Question: params.Question,
+			Attachments: params.Attachments, Question: params.Question, InReplyTo: params.InReplyTo,
 		})
 		if err != nil {
 			return AskResult{}, err
@@ -650,6 +655,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		Kind: state.MessageAsk, PeerID: string(target.PeerID), PeerName: string(target.DisplayName),
 		FromPeerID: stringValuePeer(from), FromName: string(fromName), CorrelationID: params.CorrelationID,
 		TraceID: params.CorrelationID, Text: params.Text, Attachments: params.Attachments, Question: params.Question,
+		InReplyTo: params.InReplyTo,
 	})
 	defer func() {
 		if err != nil {

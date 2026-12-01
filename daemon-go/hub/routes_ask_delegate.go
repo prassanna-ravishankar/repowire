@@ -160,6 +160,7 @@ func (h *Hub) deliverHop(ctx context.Context, before, moved *service.Ask, hop se
 		BypassCircle:  true, // the caller authorized the hand-off
 		Attachments:   moved.Attachments,
 		Question:      moved.Question,
+		InReplyTo:     moved.InReplyTo,
 	})
 	if err != nil {
 		h.traceAsk(ctx, cid, "delegate_failed", "fail", before, map[string]any{"to_peer_id": string(hop.ToPeerID), "error": err.Error()})

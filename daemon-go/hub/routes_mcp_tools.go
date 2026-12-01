@@ -114,6 +114,7 @@ type mcpAskArgs struct {
 	Circle      string           `json:"circle,omitempty"`
 	Attachments []map[string]any `json:"attachments,omitempty"`
 	FallbackTo  string           `json:"fallback_to,omitempty" jsonschema:"With peer_name omitted, the peer that receives the ask if the routing strategy cannot choose"`
+	InReplyTo   string           `json:"in_reply_to,omitempty" jsonschema:"The message this replies to, by id (a message_id such as msg-..., or an ask's correlation_id). Shown as a reply link; it closes nothing."`
 }
 type mcpWaitArgs struct {
 	CorrelationID  string `json:"correlation_id"`
@@ -293,7 +294,7 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		if err := required("query", a.Query); err != nil {
 			return "", err
 		}
-		result, err := h.openAsk(ctx, AskRequest{FromPeer: caller, ToPeer: a.PeerName, ToPeerOmitted: omitted, Text: a.Query, ReplyTo: strPtr(a.ReplyTo), Circle: h.mcpSendCircle(caller, a.Circle), Attachments: a.Attachments, FallbackTo: a.FallbackTo})
+		result, err := h.openAsk(ctx, AskRequest{FromPeer: caller, ToPeer: a.PeerName, ToPeerOmitted: omitted, Text: a.Query, ReplyTo: strPtr(a.ReplyTo), Circle: h.mcpSendCircle(caller, a.Circle), Attachments: a.Attachments, FallbackTo: a.FallbackTo, InReplyTo: a.InReplyTo})
 		return askToolResult(result), err
 	})
 	addMCPTool(srv, "wait_on_ack", "Wait for a tracked ask to resolve.", func(ctx context.Context, caller string, a mcpWaitArgs) (string, error) {

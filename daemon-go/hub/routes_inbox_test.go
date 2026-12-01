@@ -787,3 +787,73 @@ func TestPullAskReplyIsRecordedForTheAsker(t *testing.T) {
 		t.Fatalf("pull reply message = %+v (all %d)", reply, len(got))
 	}
 }
+
+// in_reply_to is stored with the message and returned wherever it is read:
+// an agent's message, the human's inbox item, and the ask the human opens by
+// answering an item (which links back to that item on its own).
+func TestInReplyToIsStoredAndReturned(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	ctx := context.Background()
+
+	sent := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": "re that", "in_reply_to": "msg-0000beef"}))
+	msg, err := s.store.PeerMessage(ctx, sent["message_id"].(string))
+	if err != nil || msg == nil || msg.InReplyTo != "msg-0000beef" {
+		t.Fatalf("agent message %+v %v", msg, err)
+	}
+	if view := s.h.messageView(msg, true); view.InReplyTo != "msg-0000beef" {
+		t.Fatalf("message view %+v", view)
+	}
+
+	toHuman := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "done", "in_reply_to": "inb-12345678"}))
+	itemID := toHuman["inbox_item_id"].(string)
+	if item := decodeBody(t, httpGet(t, s.srv.URL+"/inbox/"+itemID)); item["in_reply_to"] != "inb-12345678" {
+		t.Fatalf("inbox item %+v", item)
+	}
+
+	back := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+itemID+"/reply", map[string]any{"surface": "ios", "text": "why?"}))
+	if back["action"] != "asked" {
+		t.Fatalf("reply = %+v", back)
+	}
+	got, _ := s.store.ListPeerMessages(ctx, state.PeerMessageFilter{PeerID: string(alpha.id)})
+	var ask *state.PeerMessage
+	for i := range got {
+		if got[i].CorrelationID == back["correlation_id"] {
+			ask = &got[i]
+		}
+	}
+	if ask == nil || ask.InReplyTo != itemID {
+		t.Fatalf("the human's ask does not link back to the item: %+v", ask)
+	}
+
+	// A hand-off keeps the link: the copy the new holder answers carries it.
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": "take this", "in_reply_to": "msg-0000cafe"}))
+	cid := asked["correlation_id"].(string)
+	from := string(beta.id)
+	if resp := postJSON(t, s.srv.URL+"/asks/"+cid+"/delegate", map[string]any{"to_peer": "prass", "from_peer": from}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("delegate: %d", resp.StatusCode)
+	}
+	items, _ := s.store.ListInbox(ctx, state.InboxFilter{})
+	var handed *state.InboxItem
+	for i := range items {
+		if items[i].CorrelationID == cid && items[i].Kind == "ask" {
+			handed = &items[i]
+		}
+	}
+	if handed == nil || handed.InReplyTo != "msg-0000cafe" {
+		t.Fatalf("delegated copy lost the link: %+v", handed)
+	}
+
+	for _, bad := range []string{"two words", strings.Repeat("x", 129)} {
+		if resp := postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": "x", "in_reply_to": bad}); resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("notify in_reply_to %q: %d", bad[:8], resp.StatusCode)
+		}
+		if resp := postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": "x", "in_reply_to": bad}); resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("ask in_reply_to %q: %d", bad[:8], resp.StatusCode)
+		}
+	}
+}

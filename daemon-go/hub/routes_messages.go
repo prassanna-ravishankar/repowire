@@ -50,6 +50,7 @@ type MessageView struct {
 	To            string           `json:"to"`
 	ToPeerID      string           `json:"to_peer_id"`
 	CorrelationID string           `json:"correlation_id,omitempty"`
+	InReplyTo     string           `json:"in_reply_to,omitempty"`
 	Preview       string           `json:"preview"`
 	Chars         int              `json:"chars"`
 	Text          *string          `json:"text,omitempty"`
@@ -73,7 +74,7 @@ type MessageListResponse struct {
 func (h *Hub) messageView(msg *state.PeerMessage, withBody bool) MessageView {
 	view := MessageView{
 		MessageID: msg.ID, Kind: msg.Kind, From: msg.FromName, FromPeerID: msg.FromPeerID,
-		To: msg.PeerName, ToPeerID: msg.PeerID, CorrelationID: msg.CorrelationID,
+		To: msg.PeerName, ToPeerID: msg.PeerID, CorrelationID: msg.CorrelationID, InReplyTo: msg.InReplyTo,
 		Preview: service.MessagePreview(msg.Text), Chars: utf8.RuneCountInString(msg.Text),
 		CreatedAt: msg.CreatedAt, ReadAt: strPtr(msg.ReadAt),
 	}
