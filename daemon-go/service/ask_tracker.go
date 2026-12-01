@@ -127,6 +127,7 @@ type Ask struct {
 	Question              map[string]any // structured-question envelope; nil for a plain ask
 	Answer                *Answer
 	Attachments           []map[string]any // the ask's own, re-sent on delegation
+	InReplyTo             string           // what the ask replies to, re-sent on delegation
 	// Delegations is the chain of hand-offs, oldest first; ToPeerID is the
 	// last hop's recipient. Replaced, never mutated, so snapshots stay valid.
 	Delegations []Delegation
@@ -248,6 +249,7 @@ type RegisterAskParams struct {
 	ParentID              *string
 	Question              map[string]any
 	Attachments           []map[string]any
+	InReplyTo             string
 	ReplyDelivery         string // "" defaults to "push"
 	// CreatedAt keeps a rehydrated ask's original age (zero means now), so a
 	// restart does not reset its TTL.
@@ -300,6 +302,7 @@ func (t *AskTracker) Register(ctx context.Context, p RegisterAskParams) (string,
 		ParentID:              p.ParentID,
 		Question:              p.Question,
 		Attachments:           p.Attachments,
+		InReplyTo:             p.InReplyTo,
 		ReplyDelivery:         delivery,
 		CreatedAt:             created,
 		done:                  make(chan struct{}),

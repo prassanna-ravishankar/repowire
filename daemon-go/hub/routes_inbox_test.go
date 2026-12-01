@@ -830,6 +830,24 @@ func TestInReplyToIsStoredAndReturned(t *testing.T) {
 		t.Fatalf("the human's ask does not link back to the item: %+v", ask)
 	}
 
+	// A hand-off keeps the link: the copy the new holder answers carries it.
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": "take this", "in_reply_to": "msg-0000cafe"}))
+	cid := asked["correlation_id"].(string)
+	from := string(beta.id)
+	if resp := postJSON(t, s.srv.URL+"/asks/"+cid+"/delegate", map[string]any{"to_peer": "prass", "from_peer": from}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("delegate: %d", resp.StatusCode)
+	}
+	items, _ := s.store.ListInbox(ctx, state.InboxFilter{})
+	var handed *state.InboxItem
+	for i := range items {
+		if items[i].CorrelationID == cid && items[i].Kind == "ask" {
+			handed = &items[i]
+		}
+	}
+	if handed == nil || handed.InReplyTo != "msg-0000cafe" {
+		t.Fatalf("delegated copy lost the link: %+v", handed)
+	}
+
 	for _, bad := range []string{"two words", strings.Repeat("x", 129)} {
 		if resp := postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": "x", "in_reply_to": bad}); resp.StatusCode != http.StatusUnprocessableEntity {
 			t.Fatalf("notify in_reply_to %q: %d", bad[:8], resp.StatusCode)

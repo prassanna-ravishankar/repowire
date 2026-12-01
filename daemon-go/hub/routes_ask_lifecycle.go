@@ -628,6 +628,7 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		ToRepowireSessionID:   h.sessionIDForPeer(ctx, string(target.PeerID)),
 		Question:              req.Question,
 		Attachments:           req.Attachments,
+		InReplyTo:             req.InReplyTo,
 		ReplyDelivery:         req.ReplyDelivery,
 	})
 	if err != nil {
