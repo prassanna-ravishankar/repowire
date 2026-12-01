@@ -168,6 +168,17 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Replying to \"'")).firstMatch.exists)
     }
 
+    func testALongMessageStaysAboveTheKeyboard() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        // Past the field's six lines it scrolls inside, the newest line in view.
+        field.typeText((1...12).map { "Line \($0) of a long message" }.joined(separator: "\n"))
+        let keyboard = app.keyboards.firstMatch.waitToAppear()
+        XCTAssertLessThanOrEqual(field.frame.maxY, keyboard.frame.minY + 1, "The field sits above the keyboard")
+    }
+
     func testReplyFromTheInboxOpensTheConversation() {
         let app = XCUIApplication.fixtures()
         app.launch()

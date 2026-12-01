@@ -24,7 +24,11 @@ struct MessageField: UIViewRepresentable {
         view.backgroundColor = .clear
         view.textContainerInset = UIEdgeInsets(top: Theme.Space.s, left: 0, bottom: Theme.Space.s, right: 0)
         view.textContainer.lineFragmentPadding = 0
-        view.isScrollEnabled = false
+        // Always scrollable: it grows to its cap while the text fits, then
+        // scrolls inside. Switching scrolling on only past the cap lagged a
+        // frame and never followed the caret, so the line being typed sat
+        // below the field at the keyboard's edge, out of reach (Prass, build 17).
+        view.isScrollEnabled = true
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.accessibilityIdentifier = "composer.text"
         view.attach = attach
@@ -47,8 +51,6 @@ struct MessageField: UIViewRepresentable {
         let fitting = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let lineHeight = view.font?.lineHeight ?? UIFont.preferredFont(forTextStyle: .body).lineHeight
         let cap = lineHeight * Self.maxLines + view.textContainerInset.top + view.textContainerInset.bottom
-        let scrolls = fitting > cap
-        if view.isScrollEnabled != scrolls { DispatchQueue.main.async { view.isScrollEnabled = scrolls } }
         return CGSize(width: width, height: min(fitting, cap))
     }
 
@@ -61,6 +63,9 @@ struct MessageField: UIViewRepresentable {
         func textViewDidChange(_ textView: UITextView) {
             parent.text = textView.text
             (textView as? PastingTextView)?.placeholderLabel.isHidden = !textView.text.isEmpty
+            // Once SwiftUI has sized the field for the new text, keep the
+            // caret's line in view.
+            DispatchQueue.main.async { textView.scrollRangeToVisible(textView.selectedRange) }
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) { parent.focused = true }
