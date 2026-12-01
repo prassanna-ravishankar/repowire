@@ -120,6 +120,7 @@ Debug builds take `-fixtures -tourScreen <screen> -tourOut <name>` (`home`, `inb
 - `provenance`: every user turn in the target's transcript carries the daemon's `provenance`, with a count by sender kind and how many are verified;
 - `messages`: the daemon's record of what the human sent the peer lists, and bodies read back;
 - `paging`: transcript pages are each older than the last.
+- `conversation` (rehearsal daemons only, named explicitly): registers an agent of its own and holds its socket, has it ask the human, sends the human's notify and ask, answers the ask by a reply with `in_reply_to`, then reads `GET /conversation` at every zoom, `around`, `peer=*` and `GET /conversations`, checking placement, the answer folded under its ask, and that `open_asks` matches the inbox's `needs_reply`.
 - `pane`: the target's terminal snapshot reads (`/peers/{id}/pane`), or the daemon answers why not; a daemon from before the pane view reports as needing an update, which the app shows as "Needs a laptop update".
 - `reply`: a notify that replies to the target's newest message carries `in_reply_to`, and the daemon's record keeps the link (schema 22).
 - `share`: a read-only share link to the target's conversation through the daemon's `/shares` (as the app's Share link makes it), with its expiry, then revoked.

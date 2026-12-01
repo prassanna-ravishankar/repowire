@@ -422,5 +422,106 @@ await check("share") {
     return "link /s/\(link.id.prefix(5))… for \(peer.name), expires in \(days.map { "\($0) days" } ?? "never"); revoked"
 }
 
+/// The daemon's conversations projection (gateway 2a), read with the app's own
+/// client. Rehearsal daemons only (E2E_BEARER): it registers an agent of its
+/// own, holds its socket open, and has it ask the human.
+func postJSON(_ path: String, _ body: [String: Any]) async throws -> [String: Any] {
+    var request = URLRequest(url: relay.appending(path: path))
+    request.httpMethod = "POST"
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try JSONSerialization.data(withJSONObject: body)
+    let (data, response) = try await session.data(for: request)
+    guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+        throw Failure("\(path) answered \((response as? HTTPURLResponse)?.statusCode ?? 0): \(String(decoding: data, as: UTF8.self))")
+    }
+    return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+}
+
+if wanted.contains("conversation") {
+    await check("conversation") {
+        guard let token = ProcessInfo.processInfo.environment["E2E_BEARER"] else { throw Failure("rehearsal only: set E2E_URL") }
+        let name = "e2e-conv-\(Int(Date.now.timeIntervalSince1970) % 100_000)"
+        let registered = try await postJSON(
+            "peers", ["name": name, "path": "/tmp/\(name)", "backend": "claude-code", "role": "agent", "circle": "default"])
+        guard let agent = registered["peer_id"] as? String else { throw Failure("no peer_id from POST /peers: \(registered)") }
+        // The daemon names it (name plus backend); the socket must claim that name.
+        let displayName = registered["display_name"] as? String ?? name
+        // Online over its socket, so the human's messages are accepted.
+        var components = URLComponents(url: relay.appending(path: "ws"), resolvingAgainstBaseURL: false)
+        components?.scheme = relay.scheme == "https" ? "wss" : "ws"
+        guard let wsURL = components?.url else { throw Failure("no ws url") }
+        let socket = session.webSocketTask(with: wsURL)
+        socket.resume()
+        let connect: [String: Any] = [
+            "type": "connect", "display_name": displayName, "circle": "default", "backend": "claude-code", "path": "/tmp/\(name)",
+            "role": "agent", "auth_token": token, "peer_id": agent,
+        ]
+        try await socket.send(.string(String(decoding: try JSONSerialization.data(withJSONObject: connect), as: UTF8.self)))
+        let reader = Task { while !Task.isCancelled { _ = try? await socket.receive() } }
+        defer {
+            reader.cancel()
+            socket.cancel(with: .normalClosure, reason: nil)
+        }
+        try await Task.sleep(for: .seconds(1))
+
+        // The agent asks the human; the human notifies, asks, and answers by reply.
+        let asked = try await postJSON("ask", ["from_peer": agent, "to_peer": "human", "text": "[e2e-conv] which relay host?"])
+        guard let askCid = asked["correlation_id"] as? String else { throw Failure("agent ask: no correlation id") }
+        _ = try await api.send("[e2e-conv] note from the human \(stamp)", to: agent, mode: .notify, attachments: [])
+        _ = try await api.send("[e2e-conv] question from the human \(stamp)", to: agent, mode: .ask, attachments: [])
+        try await Task.sleep(for: .seconds(1))
+
+        var direct = try await api.conversation(peer: agent, zoom: .direct, types: [], cursor: .newest, limit: 50)
+        guard let askItem = direct.items.first(where: { $0.correlationId == askCid }) else {
+            throw Failure("the agent's ask is not in its direct conversation: \(direct.items.map(\.id))")
+        }
+        guard askItem.isOpenAsk, direct.openAsks.contains(where: { $0.correlationId == askCid }) else {
+            throw Failure("the open ask is not open in the item and open_asks: state \(askItem.state ?? "nil")")
+        }
+        // The app sends as "dashboard": until the daemon aliases it to the human
+        // (gateway 1c), those sends are not the human's items. Reported, not failed.
+        let mine = direct.items.filter(\.isFromHuman)
+        guard mine.allSatisfy({ $0.id.hasPrefix("inb-") }) else {
+            throw Failure("the human's own messages should be inb- items only: \(mine.map(\.id))")
+        }
+        let yours = mine.count >= 2 ? "yours as inb-" : "your sends not shown yet (needs 1c, dashboard as human)"
+        // Reply to the ask by its inbox id: the daemon takes it as the answer (#736).
+        let reply = try await api.send("repowire.io", to: agent, mode: .ask, attachments: [], inReplyTo: askItem.id)
+        guard reply.answered != nil, reply.correlationId == askCid else { throw Failure("the reply did not answer the ask: \(reply)") }
+        try await Task.sleep(for: .seconds(1))
+        direct = try await api.conversation(peer: agent, zoom: .direct, types: [], cursor: .newest, limit: 50)
+        let answered = direct.items.first { $0.correlationId == askCid }
+        guard answered?.state == "answered", answered?.answer?.text == "repowire.io" else {
+            throw Failure("after the reply the ask reads \(answered?.state ?? "missing"), answer \(answered?.answer?.text ?? "nil")")
+        }
+        guard !direct.openAsks.contains(where: { $0.correlationId == askCid }) else { throw Failure("answered ask still in open_asks") }
+
+        // Placement is global; chatter and all hang off direct items.
+        var zooms: [String] = []
+        for zoom in [Zoom.chatter, .all] {
+            let page = try await api.conversation(peer: agent, zoom: zoom, types: [], cursor: .newest, limit: 50)
+            guard page.items.allSatisfy({ $0.peer == agent }) else { throw Failure("\(zoom) has items placed elsewhere") }
+            let unanchored = page.items.filter { $0.kind == .activity && $0.directAnchor == nil }
+            zooms.append("\(zoom.rawValue) \(page.items.count) items, \(unanchored.count) activity without direct_anchor")
+        }
+        let around = try await api.conversation(peer: agent, zoom: .direct, types: [], cursor: .around(askItem.id), limit: 10)
+        guard around.items.contains(where: { $0.id == askItem.id }) else { throw Failure("around=\(askItem.id) does not hold it") }
+        let everyone = try await api.conversation(peer: "*", zoom: .direct, types: [], cursor: .newest, limit: 50)
+        guard everyone.items.contains(where: { $0.id == askItem.id && $0.peer == agent }) else {
+            throw Failure("every agent's stream lacks the ask, or places it elsewhere")
+        }
+
+        let rows = try await api.conversations()
+        guard rows.first?.isEveryAgent == true else { throw Failure("the picker does not start with every agent: \(rows.map(\.peer))") }
+        guard let row = rows.first(where: { $0.peer == agent }) else { throw Failure("no picker row for the agent") }
+        let needs = try await api.inbox().filter(\.needsReply).compactMap(\.correlationId)
+        guard Set(everyone.openAsks.compactMap(\.correlationId)) == Set(needs) else {
+            throw Failure("open_asks \(everyone.openAsks.count) differ from the inbox's needs_reply \(needs.count)")
+        }
+        return
+            "direct \(direct.items.count) items (\(yours), the ask answered by reply #736, open_asks agrees with needs_reply); \(zooms.joined(separator: "; ")); around and every agent hold the ask; picker row \(row.displayName) unread \(row.unreadCount) open \(row.openAsksCount)"
+    }
+}
+
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
