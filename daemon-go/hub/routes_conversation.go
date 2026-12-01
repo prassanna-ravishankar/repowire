@@ -1,0 +1,620 @@
+package hub
+
+// The human's conversations (#740, chat-activity-gateway section 2a): the
+// read side over the projection in service/conversation. GET /conversation
+// is one conversation (or every agent's, peer=*) at a zoom level, with the
+// open asks; GET /conversations is the "Talking to" picker.
+//
+// Every request places all of the human's inbox items at once
+// (conversation.Place over the inbox index) and pages, counts and jumps over
+// that one placement: an item's home never depends on the page or the view.
+
+import (
+	"context"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service/conversation"
+	"github.com/repowire/repowire/daemon-go/state"
+)
+
+const (
+	conversationPageDefault = 50
+	conversationPageMax     = 200
+)
+
+func (h *Hub) registerConversationRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /conversation", h.requireAuth(h.handleConversation))
+	mux.HandleFunc("GET /conversations", h.requireAuth(h.handleConversations))
+}
+
+// convLookup answers what only live state knows, for the projection.
+type convLookup struct{ h *Hub }
+
+func (l convLookup) Human() string {
+	human, _ := l.h.humanPeer()
+	return string(human)
+}
+
+func (l convLookup) Peer(id string) (string, string, bool) {
+	if id == "" {
+		return "", "", false
+	}
+	if p, ok := l.h.ask.reg.GetPeer(proto.PeerID(id)); ok {
+		return string(p.DisplayName), string(p.Role), true
+	}
+	if l.h.reg != nil {
+		if m, ok := l.h.reg.GetMapping(proto.PeerID(id)); ok {
+			return string(m.DisplayName), string(m.Role), true
+		}
+	}
+	return "", "", false
+}
+
+func (l convLookup) OpenAsk(item *state.InboxItem) bool { return l.h.inbox.Answerable(item) }
+
+// convIndex is every inbox item placed in its conversation, newest first.
+type convIndex struct {
+	rows  []state.InboxIndexRow
+	place map[string]string
+}
+
+func (h *Hub) convIndex(ctx context.Context) (convIndex, error) {
+	rows, err := h.store.InboxIndex(ctx)
+	if err != nil {
+		return convIndex{}, err
+	}
+	return convIndex{rows: rows, place: conversation.Place(rows)}, nil
+}
+
+// of is the rows placed in peer's conversation (all of them for "*"),
+// newest first.
+func (ix convIndex) of(peer string) []state.InboxIndexRow {
+	if peer == conversation.AllPeers {
+		return ix.rows
+	}
+	out := make([]state.InboxIndexRow, 0)
+	for _, r := range ix.rows {
+		if ix.place[r.ID] == peer {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// has reports whether any item is placed in peer's conversation.
+func (ix convIndex) has(peer string) bool {
+	for _, p := range ix.place {
+		if p == peer {
+			return true
+		}
+	}
+	return false
+}
+
+// ConversationResponse is GET /conversation.
+type ConversationResponse struct {
+	Peer     string                 `json:"peer"`
+	Zoom     string                 `json:"zoom"`
+	Items    []conversation.Item    `json:"items"`
+	Older    *string                `json:"older"`
+	Newer    *string                `json:"newer"`
+	OpenAsks []conversation.OpenAsk `json:"open_asks"`
+}
+
+// conversationQuery is GET /conversation's parameters.
+type conversationQuery struct {
+	peer, zoom, before, after, around, types string
+	limit                                    int
+}
+
+func (h *Hub) handleConversation(w http.ResponseWriter, r *http.Request) {
+	if !h.inboxReady(w) {
+		return
+	}
+	q := r.URL.Query()
+	query := conversationQuery{peer: q.Get("peer"), zoom: q.Get("zoom"), before: q.Get("before"), after: q.Get("after"),
+		around: q.Get("around"), types: q.Get("types"), limit: conversationPageDefault}
+	if q.Has("limit") {
+		n, err := strconv.Atoi(q.Get("limit"))
+		if err != nil || n < 1 || n > conversationPageMax {
+			writeJSONError(w, http.StatusBadRequest, "limit is 1 to 200")
+			return
+		}
+		query.limit = n
+	}
+	result, err := h.conversation(r.Context(), query)
+	if err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// conversationPeer resolves the peer parameter: "*" for every agent, a peer
+// the daemon knows, or one the human has items with (a retired peer still
+// has its conversation).
+func (h *Hub) conversationPeer(raw string, ix convIndex) (string, error) {
+	switch raw {
+	case "":
+		return "", routeErr(http.StatusBadRequest, "peer is required: a peer id or name, or * for every agent")
+	case conversation.AllPeers:
+		return conversation.AllPeers, nil
+	}
+	if p := h.senderPeer(&raw); p != nil {
+		return string(p.PeerID), nil
+	}
+	if h.reg != nil {
+		if _, ok := h.reg.GetMapping(proto.PeerID(raw)); ok {
+			return raw, nil
+		}
+	}
+	if ix.has(raw) {
+		return raw, nil
+	}
+	return "", routeErr(http.StatusNotFound, "no peer "+raw)
+}
+
+func (h *Hub) conversation(ctx context.Context, q conversationQuery) (ConversationResponse, error) {
+	if q.zoom == "" {
+		q.zoom = conversation.ZoomDirect
+	}
+	switch q.zoom {
+	case conversation.ZoomDirect, conversation.ZoomChatter, conversation.ZoomAll:
+	default:
+		return ConversationResponse{}, routeErr(http.StatusBadRequest, "zoom is direct, chatter or all")
+	}
+	set := 0
+	for _, v := range []string{q.before, q.after, q.around} {
+		if v != "" {
+			set++
+		}
+	}
+	if set > 1 {
+		return ConversationResponse{}, routeErr(http.StatusBadRequest, "one of before, after or around")
+	}
+	if q.after != "" && q.zoom == conversation.ZoomAll {
+		return ConversationResponse{}, routeErr(http.StatusBadRequest, "the all zoom pages older only (before)")
+	}
+	typeSet, err := conversationTypes(q.types, q.zoom)
+	if err != nil {
+		return ConversationResponse{}, err
+	}
+	ix, err := h.convIndex(ctx)
+	if err != nil {
+		return ConversationResponse{}, err
+	}
+	peer, err := h.conversationPeer(q.peer, ix)
+	if err != nil {
+		return ConversationResponse{}, err
+	}
+	var before, after *state.PageCursor
+	if q.before != "" {
+		c, err := decodeCursor(q.before)
+		if err != nil {
+			return ConversationResponse{}, err
+		}
+		before = &c
+	}
+	if q.after != "" {
+		c, err := decodeCursor(q.after)
+		if err != nil {
+			return ConversationResponse{}, err
+		}
+		after = &c
+	}
+	look := convLookup{h}
+
+	resp := ConversationResponse{Peer: peer, Zoom: q.zoom}
+	if q.zoom == conversation.ZoomAll {
+		resp.Items, resp.Older, err = h.allPage(ctx, ix, peer, before, q.around, q.limit, typeSet, look)
+	} else {
+		var page directPage
+		page, err = h.directPage(ctx, ix, peer, before, after, q.around, q.limit, look)
+		resp.Items, resp.Older, resp.Newer = page.items, page.older, page.newer
+		if err == nil && q.zoom == conversation.ZoomChatter {
+			resp.Items, err = h.chatter(ctx, page, look)
+		}
+	}
+	if err != nil {
+		return ConversationResponse{}, err
+	}
+	open, err := h.inbox.OpenAsks(ctx)
+	if err != nil {
+		return ConversationResponse{}, err
+	}
+	if resp.Items == nil {
+		resp.Items = []conversation.Item{}
+	}
+	resp.OpenAsks = conversation.OpenAsks(open, ix.place, look)
+	return resp, nil
+}
+
+// conversationTypes reads the types filter: all zoom only, known types only.
+func conversationTypes(raw, zoom string) (map[string]bool, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	if zoom != conversation.ZoomAll {
+		return nil, routeErr(http.StatusBadRequest, "types filters the all zoom")
+	}
+	known := map[string]bool{"message": true, "ask_flow": true, "delivery": true, "peer": true, "system": true, "turn": true}
+	set := map[string]bool{}
+	for _, t := range strings.Split(raw, ",") {
+		t = strings.TrimSpace(t)
+		if !known[t] {
+			return nil, routeErr(http.StatusBadRequest, "unknown type "+t+": message, ask_flow, delivery, peer, system or turn")
+		}
+		set[t] = true
+	}
+	return set, nil
+}
+
+// directPage is a Direct page and where it sits: the times just past its
+// ends, which bound the Chatter linked to it.
+type directPage struct {
+	items        []conversation.Item
+	older, newer *string
+	lowerAt      string // the page's oldest item, when an older page exists
+	upperAt      string // the next newer item's time, when a newer page exists
+}
+
+func cursorOf(r state.InboxIndexRow) *string {
+	c := encodeCursor(state.PageCursor{At: r.CreatedAt, ID: r.ID})
+	return &c
+}
+
+func rowBefore(r state.InboxIndexRow, c *state.PageCursor) bool {
+	return r.CreatedAt < c.At || (r.CreatedAt == c.At && r.ID < c.ID)
+}
+
+func rowAfter(r state.InboxIndexRow, c *state.PageCursor) bool {
+	return r.CreatedAt > c.At || (r.CreatedAt == c.At && r.ID > c.ID)
+}
+
+// directPage selects a Direct page from the placed rows (newest first): the
+// newest, the one before or after a cursor, or the one centred on an item.
+func (h *Hub) directPage(ctx context.Context, ix convIndex, peer string, before, after *state.PageCursor, around string, limit int, look conversation.Lookup) (directPage, error) {
+	rows := ix.of(peer)
+	start, end := 0, min(len(rows), limit)
+	switch {
+	case around != "":
+		k := -1
+		for i, r := range rows {
+			if r.ID == around {
+				k = i
+				break
+			}
+		}
+		if k < 0 {
+			return directPage{}, routeErr(http.StatusNotFound, "item "+around+" is not in this conversation")
+		}
+		newerSide := (limit - 1) - (limit-1)/2
+		start = max(0, k-newerSide)
+		end = min(len(rows), start+limit)
+	case before != nil:
+		start = sort.Search(len(rows), func(i int) bool { return rowBefore(rows[i], before) })
+		end = min(len(rows), start+limit)
+	case after != nil:
+		// The rows newer than the cursor sit before its position: the page
+		// is the limit of them nearest to it.
+		end = sort.Search(len(rows), func(i int) bool { return !rowAfter(rows[i], after) })
+		start = max(0, end-limit)
+	}
+	pageRows := rows[start:end]
+	page := directPage{}
+	if end < len(rows) && len(pageRows) > 0 {
+		page.older = cursorOf(pageRows[len(pageRows)-1])
+		page.lowerAt = pageRows[len(pageRows)-1].CreatedAt
+	}
+	if start > 0 && len(pageRows) > 0 {
+		page.newer = cursorOf(pageRows[0])
+		page.upperAt = rows[start-1].CreatedAt
+	}
+	items, err := h.loadDirect(ctx, pageRows, ix, look)
+	page.items = items
+	return page, err
+}
+
+// loadDirect loads and projects rows (newest first) as Direct items, oldest
+// first.
+func (h *Hub) loadDirect(ctx context.Context, rows []state.InboxIndexRow, ix convIndex, look conversation.Lookup) ([]conversation.Item, error) {
+	ids := make([]string, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	loaded, err := h.store.InboxItemsByID(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]state.InboxItem, len(loaded))
+	for _, it := range loaded {
+		byID[it.ID] = it
+	}
+	ordered := make([]state.InboxItem, 0, len(rows))
+	for i := len(rows) - 1; i >= 0; i-- {
+		if it, ok := byID[rows[i].ID]; ok {
+			ordered = append(ordered, it)
+		}
+	}
+	return conversation.Direct(ordered, ix.place, look), nil
+}
+
+// chatter adds to a Direct page what its items set off: linked peer messages
+// (up to three hops) and ask stages. Linked items outside the page's window
+// (before its oldest item when an older page exists, or from the next newer
+// item on) are left to the page they fall in.
+func (h *Hub) chatter(ctx context.Context, page directPage, look conversation.Lookup) ([]conversation.Item, error) {
+	direct := page.items
+	if len(direct) == 0 {
+		return direct, nil
+	}
+	l := conversation.LinkSeed(direct)
+	copies, err := h.store.PeerMessagesByTrace(ctx, conversation.Deliveries(direct))
+	if err != nil {
+		return nil, err
+	}
+	l.Copies(direct, copies)
+	var msgs []state.PeerMessage
+	seen := map[string]bool{}
+	for hop := 0; hop < 3; hop++ {
+		found, err := h.store.PeerMessagesLinked(ctx, l.Keys())
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range found {
+			if !seen[m.ID] {
+				seen[m.ID] = true
+				msgs = append(msgs, m)
+			}
+		}
+		if !l.Link(found) {
+			break
+		}
+	}
+	traces, err := h.store.TracesOf(ctx, l.Keys())
+	if err != nil {
+		return nil, err
+	}
+	merged := conversation.Chatter(direct, l, msgs, traces, look)
+	out := merged[:0]
+	for _, it := range merged {
+		if it.Source != "inbox" && ((page.lowerAt != "" && it.CreatedAt < page.lowerAt) || (page.upperAt != "" && it.CreatedAt >= page.upperAt)) {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out, nil
+}
+
+// allPage is everything about the peer, merged by time: the human's items,
+// peer messages, trace stages and journal events, newest page first (or the
+// page before cursor, or the page ending at item around).
+func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *state.PageCursor, around string, limit int, types map[string]bool, look conversation.Lookup) ([]conversation.Item, *string, error) {
+	if around != "" {
+		at, err := h.itemTime(ctx, around)
+		if err != nil {
+			return nil, nil, err
+		}
+		// The page ending at the item: it and what came before.
+		cursor = &state.PageCursor{At: at, ID: around + "￿"}
+	}
+	filter := peer
+	if peer == conversation.AllPeers {
+		filter = ""
+	}
+	want := func(t string) bool { return len(types) == 0 || types[t] }
+	n := limit + 1
+	var all []conversation.Item
+	var pageMsgs []state.PeerMessage
+	if want("message") {
+		var rows []state.InboxIndexRow
+		for _, r := range ix.of(peer) {
+			if cursor == nil || rowBefore(r, cursor) {
+				rows = append(rows, r)
+				if len(rows) == n {
+					break
+				}
+			}
+		}
+		direct, err := h.loadDirect(ctx, rows, ix, look)
+		if err != nil {
+			return nil, nil, err
+		}
+		all = append(all, direct...)
+		msgs, err := h.store.PeerMessagesAbout(ctx, filter, cursor, n)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := range msgs {
+			if conversation.HumanCopy(&msgs[i], look) {
+				continue
+			}
+			pageMsgs = append(pageMsgs, msgs[i])
+			all = append(all, conversation.MessageItem(&msgs[i], look))
+		}
+	}
+	if want("ask_flow") || want("delivery") {
+		traces, err := h.store.TracesAbout(ctx, filter, cursor, n)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, t := range traces {
+			all = append(all, conversation.TraceItem(t, look))
+		}
+	}
+	var eventTypes []string
+	for typ, class := range conversation.EventTypes {
+		if want(class) {
+			eventTypes = append(eventTypes, typ)
+		}
+	}
+	sort.Strings(eventTypes)
+	events, err := h.store.EventsAbout(ctx, filter, eventTypes, cursor, n)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, e := range events {
+		if it, ok := conversation.EventItem(e); ok {
+			all = append(all, it)
+		}
+	}
+	all = conversation.FilterTypes(all, types)
+	conversation.SortOldestFirst(all)
+	var older *string
+	if len(all) > limit {
+		all = all[len(all)-limit:]
+		c := encodeCursor(state.PageCursor{At: all[0].CreatedAt, ID: all[0].ID})
+		older = &c
+	}
+	if peer != conversation.AllPeers {
+		name, _, _ := look.Peer(peer)
+		for i := range all {
+			if all[i].Source != "inbox" {
+				all[i].Peer, all[i].PeerName = peer, name
+			}
+		}
+	}
+	var direct []conversation.Item
+	for _, it := range all {
+		if it.Source == "inbox" {
+			direct = append(direct, it)
+		}
+	}
+	copies, err := h.store.PeerMessagesByTrace(ctx, conversation.Deliveries(direct))
+	if err != nil {
+		return nil, nil, err
+	}
+	conversation.AnchorAll(all, pageMsgs, copies)
+	if around != "" && (len(all) == 0 || all[len(all)-1].ID != around) {
+		return nil, nil, routeErr(http.StatusNotFound, "item "+around+" is not in this conversation at all")
+	}
+	return all, older, nil
+}
+
+// itemTime is when an inbox item or peer message was made; 404 for anything
+// else (an activity item's page is reached through its direct_anchor).
+func (h *Hub) itemTime(ctx context.Context, id string) (string, error) {
+	switch {
+	case strings.HasPrefix(id, "inb-"):
+		if it, err := h.inbox.Get(ctx, id); err != nil {
+			return "", err
+		} else if it != nil {
+			return it.CreatedAt, nil
+		}
+	case strings.HasPrefix(id, "msg-"):
+		if m, err := h.store.PeerMessage(ctx, id); err != nil {
+			return "", err
+		} else if m != nil {
+			return m.CreatedAt, nil
+		}
+	}
+	return "", routeErr(http.StatusNotFound, "no item "+id+" to page around")
+}
+
+// ConversationRow is one row of GET /conversations.
+type ConversationRow struct {
+	Peer          string  `json:"peer"`
+	DisplayName   string  `json:"display_name"`
+	Role          string  `json:"role,omitempty"`
+	Online        *bool   `json:"online,omitempty"`
+	LastItemAt    *string `json:"last_item_at"`
+	UnreadCount   int     `json:"unread_count"`
+	OpenAsksCount int     `json:"open_asks_count"`
+}
+
+func (h *Hub) handleConversations(w http.ResponseWriter, r *http.Request) {
+	if !h.inboxReady(w) {
+		return
+	}
+	rows, err := h.conversations(r.Context())
+	if err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"conversations": rows})
+}
+
+// conversations is the picker: the Every agent totals row, then each
+// conversation with items (newest first), and the orchestrator always. Its
+// counts come from the same placement GET /conversation pages over.
+func (h *Hub) conversations(ctx context.Context) ([]ConversationRow, error) {
+	ix, err := h.convIndex(ctx)
+	if err != nil {
+		return nil, err
+	}
+	open, err := h.inbox.OpenAsks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	openBy := map[string]int{}
+	for _, it := range open {
+		openBy[ix.place[it.ID]]++
+	}
+	human, _ := h.humanPeer()
+	look := convLookup{h}
+	all := ConversationRow{Peer: conversation.AllPeers, DisplayName: "Every agent", OpenAsksCount: len(open)}
+	byPeer := map[string]*ConversationRow{}
+	var order []string
+	for _, r := range ix.rows { // newest first
+		peer := ix.place[r.ID]
+		if peer == "" || peer == string(human) {
+			continue
+		}
+		row := byPeer[peer]
+		if row == nil {
+			recorded := peer
+			switch peer {
+			case r.FromPeerID:
+				recorded = r.FromName
+			case r.ToPeerID:
+				recorded = r.ToName
+			}
+			built := h.conversationRow(peer, recorded, look)
+			last := r.CreatedAt
+			built.LastItemAt = &last
+			built.OpenAsksCount = openBy[peer]
+			row = &built
+			byPeer[peer] = row
+			order = append(order, peer)
+			if all.LastItemAt == nil {
+				all.LastItemAt = &last
+			}
+		}
+		if r.Direction == state.InboxIn && !r.Read && !r.Resolved {
+			row.UnreadCount++
+			all.UnreadCount++
+		}
+	}
+	rows := make([]ConversationRow, 0, len(order)+1)
+	for _, p := range order {
+		rows = append(rows, *byPeer[p])
+	}
+	// The orchestrator is the front door: always listed.
+	var orchestrators []*proto.Peer
+	for _, p := range h.ask.reg.GetAllPeers() {
+		if p.Role == proto.RoleOrchestrator && byPeer[string(p.PeerID)] == nil {
+			orchestrators = append(orchestrators, p)
+		}
+	}
+	sort.Slice(orchestrators, func(a, b int) bool { return orchestrators[a].PeerID < orchestrators[b].PeerID })
+	for _, p := range orchestrators {
+		rows = append(rows, h.conversationRow(string(p.PeerID), string(p.DisplayName), look))
+	}
+	return append([]ConversationRow{all}, rows...), nil
+}
+
+func (h *Hub) conversationRow(peer, recorded string, look convLookup) ConversationRow {
+	row := ConversationRow{Peer: peer, DisplayName: recorded}
+	if name, role, ok := look.Peer(peer); ok {
+		row.DisplayName, row.Role = name, role
+	}
+	if p, ok := h.ask.reg.GetPeer(proto.PeerID(peer)); ok {
+		online := p.Status == proto.StatusOnline || p.Status == proto.StatusBusy
+		row.Online = &online
+	}
+	return row
+}

@@ -73,6 +73,7 @@ func newInboxStackWith(t *testing.T, human config.HumanConfig) *inboxStack {
 	h.messaging.Register(mux, h.requireAuth)
 	h.registerAskLifecycleRoutes(mux)
 	h.registerInboxRoutes(mux)
+	h.registerConversationRoutes(mux)
 	h.registerSessionRoutes(mux)
 	h.EventsStreamRoutes(mux)
 	srv := httptest.NewServer(mux)

@@ -275,6 +275,7 @@ func (h *Hub) Routes(mux *http.ServeMux) {
 	h.EventsStreamRoutes(mux)
 	h.registerAskLifecycleRoutes(mux)
 	h.registerInboxRoutes(mux)
+	h.registerConversationRoutes(mux)
 	h.registerMessageRoutes(mux)
 	if h.session != nil {
 		h.registerSessionRoutes(mux)

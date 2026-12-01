@@ -532,6 +532,30 @@ func (i *Inbox) AskItems(ctx context.Context, cid string) ([]state.InboxItem, er
 	return i.store.UnrepliedInboxAsks(ctx, cid)
 }
 
+// RecordOutboundNotify records a notify the human sent (#740), so their side
+// of a conversation holds their notifies as well as their asks.
+func (i *Inbox) RecordOutboundNotify(ctx context.Context, deliveryID string, to *proto.Peer, text, surface, inReplyTo string) {
+	human, humanName := i.Human()
+	if human == "" || to == nil {
+		return
+	}
+	item := &state.InboxItem{
+		Direction: state.InboxOut, Kind: InboxNotify, TraceID: deliveryID, TraceKind: "notify",
+		FromPeerID: string(human), FromName: string(humanName),
+		ToPeerID: string(to.PeerID), ToName: string(to.DisplayName),
+		Text: text, InReplyTo: inReplyTo,
+	}
+	if err := i.store.InsertInboxItem(ctx, item); err != nil {
+		log.Printf("inbox: record outbound notify %s: %v", deliveryID, err)
+		return
+	}
+	if surface != "" {
+		if err := i.store.RecordInboxPush(ctx, item.ID, state.InboxPush{Surface: surface, Status: state.PushPushed}); err != nil {
+			log.Printf("inbox: record outbound notify surface %s: %v", deliveryID, err)
+		}
+	}
+}
+
 // ItemByDelivery finds the item a notify to the human was stored as, by its
 // delivery id. (nil, nil) when there is none.
 func (i *Inbox) ItemByDelivery(ctx context.Context, deliveryID string) (*state.InboxItem, error) {
