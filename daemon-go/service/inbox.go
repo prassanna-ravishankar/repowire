@@ -55,6 +55,7 @@ type InboxStore interface {
 	ListInbox(ctx context.Context, filter state.InboxFilter) ([]state.InboxItem, error)
 	RecordInboxPush(ctx context.Context, itemID string, push state.InboxPush) error
 	InboxItemBySurfaceRef(ctx context.Context, surface, ref string) (*state.InboxItem, error)
+	AllUnrepliedInboxAsks(ctx context.Context) ([]state.InboxItem, error)
 	InboxThreadRef(ctx context.Context, cid, surface string) (string, error)
 	MarkInboxRead(ctx context.Context, id, surface string) (bool, error)
 	MarkInboxReplied(ctx context.Context, id string, reply state.InboxReply) (bool, error)
@@ -378,6 +379,23 @@ func (i *Inbox) TextAnswerable(item *state.InboxItem) bool {
 	}
 	kind, _ := ask.Question["kind"].(string)
 	return kind != "choice"
+}
+
+// OpenAsks is every ask that waits on the human: an unreplied ask item the
+// human can answer now, newest first, read or not. It is the one definition
+// of "needs a reply" that every list of open asks reads.
+func (i *Inbox) OpenAsks(ctx context.Context) ([]state.InboxItem, error) {
+	items, err := i.store.AllUnrepliedInboxAsks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	open := items[:0]
+	for index := range items {
+		if i.Answerable(&items[index]) {
+			open = append(open, items[index])
+		}
+	}
+	return open, nil
 }
 
 // MarkRead marks the item read for every surface; repeat calls are no-ops.

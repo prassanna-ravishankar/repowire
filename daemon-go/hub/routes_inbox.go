@@ -86,6 +86,20 @@ func (h *Hub) handleInboxList(w http.ResponseWriter, r *http.Request) {
 	// stays as it was: no next_cursor, and a cursor is refused.
 	cursor := query.Get("cursor")
 	surfaceList := filter.Surface != "" || filter.ThroughRef > 0
+	if needs := query.Get("needs_reply"); needs == "1" || needs == "true" {
+		// Every open ask, unpaged: an old one must not fall off a page.
+		if surfaceList || cursor != "" || query.Has("limit") || filter.UnreadOnly {
+			writeJSONError(w, http.StatusBadRequest, "needs_reply lists every open ask; it takes no limit, cursor, unread or surface")
+			return
+		}
+		items, err := h.inbox.OpenAsks(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		h.writeInboxList(w, r, items, false, nil)
+		return
+	}
 	if surfaceList && cursor != "" {
 		writeJSONError(w, http.StatusBadRequest, "cursor pages the plain inbox list, not a surface's")
 		return
@@ -112,6 +126,12 @@ func (h *Hub) handleInboxList(w http.ResponseWriter, r *http.Request) {
 	if paged {
 		items, next = nextPage(items, limit, func(it state.InboxItem) state.PageCursor { return state.PageCursor{At: it.CreatedAt, ID: it.ID} })
 	}
+	h.writeInboxList(w, r, items, paged, next)
+}
+
+// writeInboxList writes a list of items with the human and the surfaces'
+// presence; a paged list also carries next_cursor.
+func (h *Hub) writeInboxList(w http.ResponseWriter, r *http.Request, items []state.InboxItem, paged bool, next *string) {
 	out := make([]map[string]any, 0, len(items))
 	for i := range items {
 		out = append(out, h.inboxItemView(&items[i]))
