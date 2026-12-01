@@ -55,6 +55,8 @@ struct InboxView: View {
                 }
             }
             .refreshable { await model.refresh() }
+            // Links in messages keep the accent; only the chrome is monochrome.
+            .tint(Theme.Palette.accent)
             .navigationTitle("Inbox")
             .navigationDestination(for: ConversationLink.self) { ConversationView(peerId: $0.peerId) }
         }

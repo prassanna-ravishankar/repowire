@@ -26,7 +26,10 @@ struct RepowireApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
-                .tint(Theme.Palette.accent)
+                // Chrome is monochrome, as current iOS 26 chat apps draw it:
+                // toolbar glyphs and the selected tab take the text colour.
+                // The accent is kept for the primary action and for state.
+                .tint(Theme.Palette.foreground)
                 .preferredColorScheme(scheme)
                 .onAppear {
                     delegate.model = model

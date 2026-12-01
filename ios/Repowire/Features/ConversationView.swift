@@ -173,6 +173,8 @@ struct ConversationView<Top: View>: View {
             .scrollTargetLayout()
         }
         .scrollPosition($position)
+        // Links in messages keep the accent; only the chrome is monochrome.
+        .tint(Theme.Palette.accent)
         // Open at the newest message and stay pinned there as messages arrive,
         // unless you have scrolled up to read.
         .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -317,10 +319,13 @@ struct ConversationView<Top: View>: View {
         }
         ToolbarItem(placement: .topBarTrailing) {
             Button("Terminal", systemImage: "terminal") { showTerminal = true }
+                .fontWeight(.light)
                 .accessibilityIdentifier("conversation.terminal")
         }
         ToolbarItem(placement: .topBarTrailing) {
-            Button("About \(model.name(peer))", systemImage: "info.circle") { showInfo = true }
+            // A bare glyph: a circled one inside the glass circle read heavy.
+            Button("About \(model.name(peer))", systemImage: "info") { showInfo = true }
+                .fontWeight(.light)
                 .accessibilityIdentifier("conversation.info")
         }
     }
@@ -351,7 +356,7 @@ struct ConversationView<Top: View>: View {
     }
 
     /// Back to the newest message, as ChatGPT and Messages do it: a small
-    /// round chip with a down arrow, centred above the composer (Oura, Otter, ChatGPT). A dot
+    /// round glass chip with a chevron, centred above the composer (Oura, Otter, ChatGPT). A dot
     /// marks messages that arrived while you read; VoiceOver hears the count.
     private var jumpButton: some View {
         Button {
@@ -362,8 +367,8 @@ struct ConversationView<Top: View>: View {
             unseen = 0
             withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
         } label: {
-            Image(systemName: "arrow.down")
-                .font(.subheadline.weight(.semibold))
+            Image(systemName: "chevron.down")
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(.primary)
                 .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
                 .glassEffect(.regular.interactive(), in: .circle)

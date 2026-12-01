@@ -24,6 +24,7 @@ struct HomeView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Settings", systemImage: "gearshape") { showSettings = true }
+                        .fontWeight(.light)
                         .accessibilityIdentifier("home.settings")
                 }
                 if model.orchestratorCandidates.count > 1 {
