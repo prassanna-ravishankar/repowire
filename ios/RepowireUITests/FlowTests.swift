@@ -88,6 +88,18 @@ final class FlowTests: XCTestCase {
         app.buttons["conversation.waiting.jump"].waitToDisappear(10)
     }
 
+    func testAnAnswerFromAnotherSurfaceShowsOnceWithoutItsFrame() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.web"]).tap()
+        app.bubble("Yes, ship it.").waitToAppear()
+        // Once: the transcript's ack and the daemon's reply text are one answer.
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Yes, ship it.'")).count, 1)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '[ack #'")).firstMatch.exists)
+        app.element("conversation.replyHint").waitToAppear()
+    }
+
     func testApprovingAToolCallClearsIt() {
         let app = XCUIApplication.fixtures()
         app.launch()

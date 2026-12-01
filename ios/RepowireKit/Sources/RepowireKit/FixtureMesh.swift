@@ -64,6 +64,16 @@ public actor FixtureMesh: MeshService {
             InboxItem(
                 id: "inb-3", kind: "ask", from: "backend", text: "Run `go test -race ./...` and delete the stale state.db fixtures?",
                 createdAt: stamp(2), correlationId: "ask-backend-1", answerable: true, fromPeerId: "p-backend"),
+            // Answered from another surface: the daemon keeps the reply text,
+            // and the agent's transcript holds the framed ack (build 18 drew both).
+            {
+                var item = InboxItem(
+                    id: "inb-5", kind: "ask", from: "web", text: "Ship the empty state copy as written?",
+                    createdAt: stamp(48), correlationId: "ask-web-1", read: true, replied: true, fromPeerId: "p-web")
+                item.replyText = "Yes, ship it."
+                item.repliedAt = stamp(47)
+                return item
+            }(),
             InboxItem(
                 id: "inb-4", kind: "answer", from: "orchestrator",
                 text: "Slice 2 is the conversation view; the iOS agent is building it now. Build 4 follows when it lands.",
@@ -107,6 +117,10 @@ public actor FixtureMesh: MeshService {
             ],
             "web": [
                 FixtureMesh.turn("web", 1, "user", "The peer roster looks broken when nothing is connected.", stamp(55)),
+                FixtureMesh.turn(
+                    "web", 3, "user",
+                    "Another Claude session sent a message:\n<peer-message from=\"@human\" to=\"@web\" type=\"notify\" message-id=\"msg-9\">\n[ack #ask-web-1 from @human] Yes, ship it.\n</peer-message>",
+                    stamp(47)),
                 FixtureMesh.turn(
                     "web", 2, "assistant",
                     "Added an empty state with the `repowire up` command and a link to the quickstart. Screenshots are in the PR.",

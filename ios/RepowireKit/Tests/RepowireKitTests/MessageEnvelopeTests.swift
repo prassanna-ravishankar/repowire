@@ -30,6 +30,25 @@ import Testing
         #expect(envelope.isFromHuman)
     }
 
+    @Test func `an answer's ack frame leaves the body and names the ask`() {
+        let raw = """
+            Another Claude session sent a message:
+            <peer-message from="@human" to="@orchestrator" type="notify" message-id="msg-2">
+            [ack #ask-8d66c18f from @human] Yes, ship it tonight.
+            </peer-message>
+            """
+        let envelope = MessageEnvelope.parse(raw)
+        #expect(envelope.isFromHuman)
+        #expect(envelope.answers == "ask-8d66c18f")
+        #expect(!envelope.declined)
+        #expect(envelope.body == "Yes, ship it tonight.")
+        let relayed = MessageEnvelope.parse("@telegram → @backend: [declined #ask-3 from @telegram via @orchestrator] Not now")
+        #expect(relayed.answers == "ask-3")
+        #expect(relayed.declined)
+        #expect(relayed.body == "Not now")
+        #expect(MessageEnvelope.parse("@human: [ack is a word] here").answers == nil)
+    }
+
     @Test func `a human line without a recipient still parses`() {
         #expect(MessageEnvelope.parse("@telegram: hello").sender == .human(surface: "telegram"))
     }

@@ -47,6 +47,14 @@ struct ConversationView<Top: View>: View {
     /// message, hidden there, every time (Prass, build 16).
     private var showJump: Bool { !atBottom && !loading }
 
+    /// Whether the chip row above the composer shows.
+    private func hasChips(_ peer: Peer) -> Bool { showJump || !unseenAsks(peer).isEmpty }
+
+    /// The chip row's share of the bar's inset: the at-bottom check leaves it
+    /// out, so showing the row never changes whether you are at the bottom
+    /// (in the inset unaccounted, it fed back on itself in build 16).
+    private func chipSlot(_ peer: Peer) -> CGFloat { hasChips(peer) ? Theme.Size.tapTarget + Theme.Space.xs : 0 }
+
     /// This agent's open questions for you that are off screen, newest first:
     /// in a long thread one scrolls away and is hard to find (Prass, build 18).
     private func unseenAsks(_ peer: Peer) -> [AppModel.NeedsYou] {
@@ -75,30 +83,29 @@ struct ConversationView<Top: View>: View {
     private func content(_ peer: Peer) -> some View {
         let rows = Row.build(from: timeline(peer))
         return thread(peer, rows: rows)
-            // The jump chip floats centred over the thread's bottom edge, as in
-            // ChatGPT. On the thread inside the bar's inset, it sits just above
-            // the composer and leaves the inset alone: in the bar it grew the
-            // inset it was measured by, and held itself up or flickered (build
-            // 16, CI). Hung off the composer it landed on send (build 15).
-            .overlay(alignment: .bottom) {
-                let asks = unseenAsks(peer)
-                HStack(spacing: Theme.Space.s) {
-                    if let ask = asks.first { waitingChip(ask, count: asks.count) }
-                    if showJump { jumpButton }
-                }
-                .padding(.bottom, Theme.Space.xs)
-            }
-            .animation(Theme.Motion.quick, value: showJump)
-            .animation(Theme.Motion.quick, value: unseenAsks(peer).first?.correlationId)
             .animation(Theme.Motion.quick, value: unseen > 0)
             .topBar(top)
             .safeAreaBar(edge: .bottom) {
-                Composer(
-                    peer: peer, focused: $replies.composing, attachments: $attachments, replyTo: replyTarget(peer),
-                    dismissReply: { replies.dismissedReply = replyTarget(peer)?.correlationId }
-                ) {
-                    withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
+                // The chips get a row of their own above the composer, so they
+                // never cover a message (build 18: floating over the thread, the
+                // chip sat on the newest bubble). The row is part of the bar's
+                // inset, which the at-bottom check leaves out (`chipSlot`).
+                VStack(spacing: Theme.Space.xs) {
+                    if hasChips(peer) {
+                        HStack(spacing: Theme.Space.s) {
+                            if let ask = unseenAsks(peer).first { waitingChip(ask, count: unseenAsks(peer).count) }
+                            if showJump { jumpButton }
+                        }
+                        .frame(height: Theme.Size.tapTarget)
+                    }
+                    Composer(
+                        peer: peer, focused: $replies.composing, attachments: $attachments, replyTo: replyTarget(peer),
+                        dismissReply: { replies.dismissedReply = replyTarget(peer)?.correlationId }
+                    ) {
+                        withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
+                    }
                 }
+                .animation(Theme.Motion.quick, value: hasChips(peer))
             }
             .navigationTitle(model.name(peer))
             .navigationBarTitleDisplayMode(.inline)
@@ -276,8 +283,8 @@ struct ConversationView<Top: View>: View {
         // inset: subtracting the inset from containerSize again read false at
         // the newest message (CI probe: offset -59, container 509, insets
         // 179/184, content 630).
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            let visibleBottom = geometry.visibleRect.maxY - geometry.contentInsets.bottom
+        .onScrollGeometryChange(for: Bool.self) { [slot = chipSlot(peer)] geometry in
+            let visibleBottom = geometry.visibleRect.maxY - (geometry.contentInsets.bottom - slot)
             return visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget
         } action: { _, isAtBottom in
             atBottom = isAtBottom
@@ -339,7 +346,9 @@ struct ConversationView<Top: View>: View {
         let shownIds = Set(human.filter(\.verified).compactMap(\.messageId))
         let fromDaemon = (model.humanMessages[peer.peerId] ?? []).filter { message in
             guard !shownIds.contains(message.messageId) else { return false }
-            guard let text = message.text.map(normalized), !shown.contains(text) else { return false }
+            // An answer's record can keep the daemon's frame; compare its words.
+            let words = message.text.map { MessageEnvelope.answerFrame($0)?.body ?? $0 }
+            guard let text = words.map(normalized), !shown.contains(text) else { return false }
             shown.insert(text)
             return true
         }
@@ -348,7 +357,7 @@ struct ConversationView<Top: View>: View {
         // the ack, as the web reads it): not drawn twice.
         let carried = Set(
             turns.flatMap { turn -> [String] in
-                var ids = turn.provenance?.correlationId.map { [$0] } ?? []
+                var ids = [turn.provenance?.correlationId, turn.envelope?.answers].compactMap(\.self)
                 for marker in ["[ack #", "[declined #"] {
                     for part in turn.text.components(separatedBy: marker).dropFirst() {
                         if let id = part.split(whereSeparator: { $0 == " " || $0 == "]" }).first { ids.append(String(id)) }
@@ -376,7 +385,9 @@ struct ConversationView<Top: View>: View {
             }
         let questions = model.needsYou.filter { $0.fromPeerId == peer.peerId }.map { Entry.question($0) }
         // One ordering rule: every kind of entry sorts by its own time.
-        return (fromTranscript + fromInbox + fromDaemon.map { Entry.received($0) } + fromPhone + answers + questions)
+        // The daemon's record of an answer the thread already shows.
+        let received = fromDaemon.filter { !($0.correlationId.map(carried.contains) ?? false) }.map { Entry.received($0) }
+        return (fromTranscript + fromInbox + received + fromPhone + answers + questions)
             .map { ($0.date ?? .distantPast, $0) }
             .sorted { $0.0 < $1.0 }.map(\.1)
     }
@@ -814,10 +825,17 @@ private struct EntryView: View {
                             MessageMenu(text: body, date: turn.date, original: turn.text, messageId: envelope.messageId ?? turn.id)
                         }
                 default:
-                    Bubble(
-                        text: body, style: .mine, sender: "You", caption: caption(envelope), date: turn.date,
-                        menu: MessageMenu(text: body, date: turn.date, original: turn.text, messageId: envelope.messageId ?? turn.id),
-                        inReplyTo: turn.provenance?.inReplyTo)
+                    // Your answer to one of its asks: once, without the
+                    // daemon's frame, under a hint back to the question.
+                    VStack(alignment: .trailing, spacing: Theme.Space.xs) {
+                        if let cid = envelope.answers {
+                            ReplyHint(quoted: question(cid) ?? "A question", askId: cid)
+                        }
+                        Bubble(
+                            text: body, style: .mine, sender: "You", caption: caption(envelope), date: turn.date,
+                            menu: MessageMenu(text: body, date: turn.date, original: turn.text, messageId: envelope.messageId ?? turn.id),
+                            inReplyTo: envelope.answers == nil ? turn.provenance?.inReplyTo : nil)
+                    }
                 }
             } else {
                 Bubble(
@@ -882,6 +900,11 @@ private struct EntryView: View {
         case .failed: nil
         case nil: sent.notify == true ? "Notified" : nil
         }
+    }
+
+    /// The question an answer replies to, from the daemon's inbox.
+    private func question(_ cid: String) -> String? {
+        model.inboxItems.first { $0.correlationId == cid }?.text
     }
 
     /// A nudged message's text is behind its id; the turn holds only the pointer.

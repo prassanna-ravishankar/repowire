@@ -41,6 +41,11 @@ public struct MessageEnvelope: Hashable, Sendable {
     /// Delivered as a pull pointer: `body` is the pointer and the message's
     /// own text is read by `messageId`.
     public var nudged = false
+    /// The ask this message answers: the daemon frames a reply to an ask as
+    /// `[ack #cid from @x] text` (or `[declined #cid …]`). The frame is
+    /// plumbing, kept out of `body` (Prass saw it raw in build 18).
+    public var answers: String?
+    public var declined = false
 
     public var isFromHuman: Bool {
         switch sender {
@@ -66,11 +71,39 @@ public struct MessageEnvelope: Hashable, Sendable {
     /// A message whose body may open with a recall block: the recall is kept
     /// aside, and only a body with nothing after the block is a pure recall.
     public static func make(sender: Sender, kind: Kind, body: String, correlationId: String? = nil) -> MessageEnvelope {
-        guard let (recalled, rest) = splitRecall(body) else {
-            return MessageEnvelope(sender: sender, kind: kind, body: body, correlationId: correlationId)
+        var envelope: MessageEnvelope
+        if let (recalled, rest) = splitRecall(body) {
+            envelope =
+                rest.isEmpty
+                ? MessageEnvelope(sender: sender, kind: .recall, body: recalled, correlationId: correlationId)
+                : MessageEnvelope(sender: sender, kind: kind, body: rest, correlationId: correlationId, recall: recalled)
+        } else {
+            envelope = MessageEnvelope(sender: sender, kind: kind, body: body, correlationId: correlationId)
         }
-        if rest.isEmpty { return MessageEnvelope(sender: sender, kind: .recall, body: recalled, correlationId: correlationId) }
-        return MessageEnvelope(sender: sender, kind: kind, body: rest, correlationId: correlationId, recall: recalled)
+        envelope.unframeAnswer()
+        return envelope
+    }
+
+    /// Moves an answer frame out of the body into `answers`.
+    mutating func unframeAnswer() {
+        guard let frame = Self.answerFrame(body) else { return }
+        answers = frame.cid
+        declined = frame.declined
+        body = frame.body
+    }
+
+    /// The daemon's frame on a reply to an ask, `[ack #cid from @x] text`,
+    /// `[ack #cid from @x via @a, @b] text` or `[declined #cid …] text`: the
+    /// ask it answers and the text without the frame. Nil for other text.
+    public static func answerFrame(_ text: String) -> (cid: String, declined: Bool, body: String)? {
+        for (marker, declined) in [("[ack #", false), ("[declined #", true)] where text.hasPrefix(marker) {
+            guard let close = text.firstIndex(of: "]") else { return nil }
+            let inside = text[text.index(text.startIndex, offsetBy: marker.count)..<close]
+            guard let cid = inside.split(separator: " ").first, !cid.isEmpty else { return nil }
+            let body = String(text[text.index(after: close)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return (String(cid), declined, body)
+        }
+        return nil
     }
 
     /// Parses one user-role turn. Never fails: text it does not recognise is a
@@ -192,6 +225,7 @@ extension MessageEnvelope {
         verified = p.verified ?? false
         messageId = p.messageId
         nudged = p.deliveredAs == "nudge"
+        unframeAnswer()
     }
 }
 
