@@ -132,6 +132,16 @@ struct ConversationTab: View {
             await feed.load(model, around: reading?.id, fallback: reading?.directAnchor)
             if let anchor = feed.anchor { position.scrollTo(id: anchor, anchor: .center) }
         }
+        // What a reply's hint quotes: each item by id, and the human's message
+        // by its correlation id, for an answer that links only by that.
+        .onChange(of: feed.items, initial: true) {
+            var linked: [String: String] = [:]
+            for item in feed.items {
+                linked[item.id] = item.excerpt
+                if item.isFromHuman, let cid = item.correlationId { linked[cid] = item.excerpt }
+            }
+            replies.linked = linked
+        }
         // New items, answers and reads arrive as inbox and conversation events.
         .onChange(of: model.conversations) { Task { await feed.load(model, around: feed.anchor) } }
         // An Inbox tap or a notification: this item's home conversation, centred.
@@ -472,11 +482,15 @@ struct ItemRow: View {
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 if labelled { AgentLabel(name: sender, seed: item.from.peerId ?? item.from.name) }
                 Bubble(
-                    text: item.excerpt, style: .agent, sender: sender, tag: resolvedTag, date: item.date, inReplyTo: item.inReplyTo,
+                    text: item.excerpt, style: .agent, sender: sender, tag: resolvedTag, date: item.date, inReplyTo: replyLink,
                     messageId: item.id)
             }
         }
     }
+
+    /// What an agent's message answers: its link, or the ask it shares a
+    /// correlation id with (an answer to your ask).
+    private var replyLink: String? { item.inReplyTo ?? item.correlationId }
 
     /// Where your message went, in the every agent view; how it fared.
     private var humanCaption: String? {
