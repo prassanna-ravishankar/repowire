@@ -156,8 +156,10 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.buttons["conversation.info"].waitToAppear()
         // The message lifts with its menu: Copy, Select text, Reply, Share.
-        // Your bubbles sit on the trailing side of their row.
-        app.bubble("From Telegram").waitToAppear().coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.4)).press(forDuration: 1)
+        // The newest of your messages, on screen at the bottom; your bubbles
+        // sit on the trailing side of their row.
+        app.bubble("What's left before the redesign ships").waitToAppear()
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).press(forDuration: 1)
         app.buttons["Select text"].waitToAppear()
         app.buttons["Reply"].tap()
         app.element("composer.reply").waitToAppear()
@@ -170,7 +172,10 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.buttons["conversation.info"].waitToAppear()
-        XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the newest message there is nothing to jump to")
+        Thread.sleep(forTimeInterval: 2)
+        let probe = app.element("debug.scroll").label
+        print("scroll probe at rest: \(probe)")
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the newest message there is nothing to jump to (\(probe))")
         app.swipeDown()
         app.swipeDown()
         app.buttons["conversation.jump"].waitToAppear().tap()

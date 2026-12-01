@@ -30,6 +30,10 @@ struct ConversationView<Top: View>: View {
     @State private var position = ScrollPosition()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var atBottom = true
+    #if DEBUG
+        /// The scroll geometry as numbers, read by the UI tests.
+        @State private var scrollProbe = ""
+    #endif
     /// You scrolled up yourself: stop following new messages until you return.
     @State private var reading = false
     /// New entries that arrived while scrolled up, shown on the jump button.
@@ -215,6 +219,16 @@ struct ConversationView<Top: View>: View {
                 reading = false
             }
         }
+        #if DEBUG
+            .onScrollGeometryChange(for: String.self) { g in
+                "offset \(Int(g.contentOffset.y)) container \(Int(g.containerSize.height)) insets \(Int(g.contentInsets.top))/\(Int(g.contentInsets.bottom)) content \(Int(g.contentSize.height)) visible \(Int(g.visibleRect.minY))-\(Int(g.visibleRect.maxY)) bottom \(atBottom)"
+            } action: { _, probe in
+                scrollProbe = probe
+            }
+            .overlay(alignment: .topLeading) {
+                Text(" ").frame(width: 1, height: 1).accessibilityLabel(scrollProbe).accessibilityIdentifier("debug.scroll")
+            }
+        #endif
         // Only your own scroll stops the follow; content settling after load
         // does not. A touch that ends at the bottom follows again: before,
         // the flag stayed set, a streaming reply grew past the edge and the
