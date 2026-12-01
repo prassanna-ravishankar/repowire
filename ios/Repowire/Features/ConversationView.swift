@@ -31,8 +31,10 @@ struct ConversationView<Top: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var atBottom = true
     #if DEBUG
-        /// The scroll geometry as numbers, read by the UI tests.
+        /// The scroll geometry as numbers, read by the jump test only
+        /// (`-scrollProbe`): elsewhere it would redraw the thread every frame.
         @State private var scrollProbe = ""
+        private static let probesScroll = ProcessInfo.processInfo.arguments.contains("-scrollProbe")
     #endif
     /// You scrolled up yourself: stop following new messages until you return.
     @State private var reading = false
@@ -225,7 +227,9 @@ struct ConversationView<Top: View>: View {
         }
         #if DEBUG
             .onScrollGeometryChange(for: String.self) { g in
-                "offset \(Int(g.contentOffset.y)) container \(Int(g.containerSize.height)) insets \(Int(g.contentInsets.top))/\(Int(g.contentInsets.bottom)) content \(Int(g.contentSize.height)) visible \(Int(g.visibleRect.minY))-\(Int(g.visibleRect.maxY)) bottom \(atBottom)"
+                guard Self.probesScroll else { return "" }
+                return
+                    "offset \(Int(g.contentOffset.y)) container \(Int(g.containerSize.height)) insets \(Int(g.contentInsets.top))/\(Int(g.contentInsets.bottom)) content \(Int(g.contentSize.height)) visible \(Int(g.visibleRect.minY))-\(Int(g.visibleRect.maxY)) bottom \(atBottom)"
             } action: { _, probe in
                 scrollProbe = probe
             }

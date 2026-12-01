@@ -170,6 +170,7 @@ final class FlowTests: XCTestCase {
 
     func testAJumpButtonReturnsToTheNewestMessage() {
         let app = XCUIApplication.fixtures()
+        app.launchArguments.append("-scrollProbe")
         app.launch()
         app.buttons["conversation.info"].waitToAppear()
         Thread.sleep(forTimeInterval: 2)
@@ -178,6 +179,8 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the newest message there is nothing to jump to (\(probe))")
         app.swipeDown()
         app.swipeDown()
+        Thread.sleep(forTimeInterval: 1)
+        print("scroll probe scrolled up: \(app.element("debug.scroll").label)")
         app.buttons["conversation.jump"].waitToAppear().tap()
         // The scroll animates; a slow CI simulator can take several seconds.
         app.buttons["conversation.jump"].waitToDisappear(15)
