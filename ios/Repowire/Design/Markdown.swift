@@ -5,6 +5,12 @@ extension Text {
     /// keeping their line breaks.
     init(markdown: String) {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        self.init((try? AttributedString(markdown: markdown, options: options)) ?? AttributedString(markdown))
+        var text = (try? AttributedString(markdown: markdown, options: options)) ?? AttributedString(markdown)
+        // Code spans as subtle chips: mono on a faint fill (ChatGPT, Gemini).
+        for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            text[run.range].font = Theme.Typeface.mono(.callout)
+            text[run.range].backgroundColor = Theme.Palette.agentBubble
+        }
+        self.init(text)
     }
 }
