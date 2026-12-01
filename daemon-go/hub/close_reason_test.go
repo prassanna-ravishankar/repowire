@@ -102,3 +102,22 @@ func TestStartupSweepMarksLostAsks(t *testing.T) {
 		}
 	}
 }
+
+// An ask the human handed on that its new holder settles leaves the human's
+// item closed, not waiting.
+func TestAHandedOnAskClosesTheHumansItem(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	cid := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "q"}))["correlation_id"].(string)
+	if resp := postJSON(t, s.srv.URL+"/asks/"+cid+"/delegate", map[string]any{"to_peer": string(beta.id), "from_peer": "prass"}); resp.StatusCode != 200 {
+		t.Fatalf("delegate = %d", resp.StatusCode)
+	}
+	beta.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
+	if got := decodeBody(t, postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": cid, "from_peer": string(beta.id), "message": "done"})); got["ok"] != true {
+		t.Fatalf("beta's ack = %+v", got)
+	}
+	if item := s.waitResolution(t, cid); item.Resolution != "closed" || item.ResolutionReason != "handed on, and settled by its new holder" {
+		t.Fatalf("item = %+v", item)
+	}
+}

@@ -446,9 +446,12 @@ func (i *Inbox) resolve(ctx context.Context, item *state.InboxItem, resolution, 
 // with its actor). held reports whether the human still held the ask.
 func closeResolution(ask *Ask, reason string, held bool) (resolution, why string) {
 	if !held {
-		// They handed it on and its new holder settled it.
-		if reason == "cancelled" {
+		// They handed it on, and it closed with its new holder.
+		switch reason {
+		case "cancelled":
 			return "", ""
+		case "evicted", "expired":
+			return ResolutionExpired, "handed on, and it expired with its new holder"
 		}
 		return ResolutionClosed, "handed on, and settled by its new holder"
 	}
@@ -458,7 +461,7 @@ func closeResolution(ask *Ask, reason string, held bool) (resolution, why string
 	case "answered":
 		// A blocking question's timer commits its default answer: the human
 		// did not answer, it timed out.
-		if ask.Answer != nil && ask.Answer.Outcome == "timed_out" {
+		if answeredByDefault(ask) {
 			return ResolutionExpired, "no answer before it timed out"
 		}
 		return "", ""
@@ -1144,4 +1147,20 @@ func RegisterHumanPeer(ctx context.Context, reg *peer.Registry, name, machine st
 	}
 	reg.SetHumanPeer(id)
 	return id, assigned, nil
+}
+
+// answeredByDefault reports whether a question's recorded answer is its
+// default_answer, which only its timer commits (a timed-out question, or a
+// tool permission denied by default).
+func answeredByDefault(ask *Ask) bool {
+	if ask == nil || ask.Answer == nil {
+		return false
+	}
+	if ask.Answer.Outcome == "timed_out" {
+		return true
+	}
+	def, _ := ask.Question["default_answer"].(map[string]any)
+	outcome, _ := def["outcome"].(string)
+	message, _ := def["message"].(string)
+	return outcome != "" && outcome == ask.Answer.Outcome && ask.Answer.Message != nil && *ask.Answer.Message == message
 }

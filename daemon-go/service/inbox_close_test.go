@@ -6,6 +6,9 @@ import "testing"
 func TestCloseResolution(t *testing.T) {
 	timedOut := &Ask{Answer: &Answer{Outcome: "timed_out"}}
 	answered := &Ask{Answer: &Answer{Outcome: "answered"}}
+	msg := "blocking question timed out"
+	deniedByDefault := &Ask{Answer: &Answer{Outcome: "denied", Message: &msg},
+		Question: map[string]any{"default_answer": map[string]any{"outcome": "denied", "message": msg}}}
 	for _, tc := range []struct {
 		ask    *Ask
 		reason string
@@ -22,6 +25,8 @@ func TestCloseResolution(t *testing.T) {
 		{&Ask{}, "reply_to", true, ResolutionClosed},
 		{&Ask{}, "send_failed", true, ResolutionClosed},
 		{&Ask{}, "peer_not_addressable", true, ResolutionClosed},
+		{deniedByDefault, "answered", true, ResolutionExpired},
+		{&Ask{}, "evicted", false, ResolutionExpired},
 		{&Ask{}, "ack", false, ResolutionClosed},
 		{&Ask{}, "cancelled", false, ""},
 	} {
