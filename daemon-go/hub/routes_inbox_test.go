@@ -58,6 +58,7 @@ func newInboxStackWith(t *testing.T, human config.HumanConfig) *inboxStack {
 	asks := service.NewAskTracker(0)
 	delivery := service.NewPeerDelivery(reg, h.Router(), transport, asks, store)
 	inbox := service.NewInbox(store, reg, transport, asks, human)
+	asks.SetOnSettled(inbox.AskSettled) // as main wires it
 	humanID, humanName, err := service.RegisterHumanPeer(context.Background(), reg, "prass", "m")
 	if err != nil {
 		t.Fatal(err)

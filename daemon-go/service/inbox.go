@@ -405,7 +405,14 @@ func (i *Inbox) OpenAsks(ctx context.Context) ([]state.InboxItem, error) {
 const (
 	ResolutionWithdrawn = "withdrawn" // an ask its sender, the operator or an orchestrator cancelled
 	ResolutionResolved  = "resolved"  // a notice its sender closed
+	// An ask that closed without the human (#733).
+	ResolutionExpired = "expired" // its lifetime ran out
+	ResolutionClosed  = "closed"  // closed some other way (send failure, its holder retired, ...)
+	ResolutionLost    = "lost"    // the daemon no longer holds it (closed while down, or before #718)
 )
+
+// daemonResolver is who closed an item when no one did: the daemon.
+const daemonResolver = "daemon"
 
 // Resolve records that item was closed by someone other than the human (#732)
 // and tells every surface at once: the item leaves needs-reply and unread
@@ -413,6 +420,12 @@ const (
 // "operator"), byName how surfaces name them. False when the item was already
 // resolved or answered.
 func (i *Inbox) Resolve(ctx context.Context, item *state.InboxItem, resolution, by, byName, reason string) (bool, error) {
+	return i.resolve(ctx, item, resolution, by, byName, reason, true)
+}
+
+// resolve is Resolve; announce false records it without telling surfaces
+// (a startup sweep over old items must not post under each of them).
+func (i *Inbox) resolve(ctx context.Context, item *state.InboxItem, resolution, by, byName, reason string, announce bool) (bool, error) {
 	changed, err := i.store.ResolveInboxItem(ctx, item.ID, resolution, by, reason)
 	if err != nil || !changed {
 		return changed, err
@@ -420,9 +433,55 @@ func (i *Inbox) Resolve(ctx context.Context, item *state.InboxItem, resolution, 
 	detail := map[string]any{"item_id": item.ID, "resolution": resolution, "resolved_by": by, "read": true, "answerable": false}
 	i.trace(ctx, item, "inbox_resolved", "", detail)
 	i.reg.AddEvent(ctx, "inbox_updated", detail)
-	id := item.ID
-	i.spawn(func() { i.announceResolved(id, resolution, byName, reason) })
+	if announce {
+		id := item.ID
+		i.spawn(func() { i.announceResolved(id, resolution, byName, reason) })
+	}
 	return true, nil
+}
+
+// closeResolution is how an ask the human held reads once it closed without
+// them, by its close reason; "" when the close is recorded elsewhere (the
+// human's own answer, or a cancel, which WithdrawAsk records with its actor).
+func closeResolution(reason string) string {
+	switch reason {
+	case "ack", "ack_with_msg", "answered", "declined", "reply_to", "cancelled":
+		return ""
+	case "evicted", "expired":
+		return ResolutionExpired
+	}
+	return ResolutionClosed
+}
+
+// SweepLost marks lost every unanswered ask item whose ask the tracker no
+// longer holds: it closed while the daemon was down, or before open asks
+// survived a restart (#718). Run once at startup, after asks are restored
+// and rehydrated. Surfaces are not told: these are old items.
+func (i *Inbox) SweepLost(ctx context.Context) (int, error) {
+	items, err := i.store.AllUnrepliedInboxAsks(ctx)
+	if err != nil {
+		return 0, err
+	}
+	lost := 0
+	for idx := range items {
+		item := &items[idx]
+		if item.Resolution != "" || item.CorrelationID == "" {
+			continue
+		}
+		if i.asks != nil {
+			if _, ok := i.asks.Get(item.CorrelationID); ok {
+				continue
+			}
+		}
+		changed, err := i.resolve(ctx, item, ResolutionLost, daemonResolver, "", "the ask did not survive a daemon restart", false)
+		if err != nil {
+			return lost, err
+		}
+		if changed {
+			lost++
+		}
+	}
+	return lost, nil
 }
 
 // WithdrawAsk resolves the human's unanswered items for ask cid as withdrawn
@@ -581,11 +640,21 @@ func (i *Inbox) drainSettles() {
 			continue
 		}
 		answerable := !ev.Ask.Closed && ev.Ask.ToPeerID == human
+		resolution := ""
+		if ev.Ask.Closed && ev.Ask.ToPeerID == human {
+			resolution = closeResolution(ev.Reason)
+		}
 		for idx := range items {
 			item := &items[idx]
 			detail := map[string]any{"item_id": item.ID, "answerable": answerable, "reason": ev.Reason, "holder": string(ev.Ask.ToPeerName)}
 			i.trace(ctx, item, "inbox_settled", "", detail)
 			i.reg.AddEvent(ctx, "inbox_updated", detail)
+			// It closed without the human answering: say how (#733).
+			if resolution != "" {
+				if _, err := i.Resolve(ctx, item, resolution, daemonResolver, "", ev.Reason); err != nil {
+					log.Printf("inbox: settle %s as %s: %v", item.ID, resolution, err)
+				}
+			}
 		}
 	}
 }

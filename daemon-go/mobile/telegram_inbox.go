@@ -513,11 +513,14 @@ func (b *Telegram) onInboxResolved(ctx context.Context, message map[string]any) 
 		_ = b.call(ctx, "editMessageReplyMarkup", map[string]any{"chat_id": b.chatID, "message_id": ref,
 			"reply_markup": map[string]any{"inline_keyboard": []any{}}}, nil)
 	}
-	verb := "Withdrawn"
-	if textField(message, "resolution") == "resolved" {
-		verb = "Resolved"
+	verb := map[string]string{"resolved": "Resolved", "expired": "Expired", "closed": "Closed", "lost": "Lost"}[textField(message, "resolution")]
+	if verb == "" {
+		verb = "Withdrawn"
 	}
-	note := "↩︎ " + verb + " by " + firstText(textField(message, "by"), "its sender")
+	note := "↩︎ " + verb
+	if by := textField(message, "by"); by != "" {
+		note += " by " + by
+	}
 	if reason := textField(message, "reason"); reason != "" {
 		note += ": " + reason
 	}
