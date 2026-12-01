@@ -644,7 +644,7 @@ func TestTelegramMarksAWithdrawnItem(t *testing.T) {
 	api := newFakeTelegramAPI(t, nil)
 	bot, _ := newSurfaceBot(t, api.URL, "http://127.0.0.1:1")
 	frame := map[string]any{"type": "inbox_resolved", "item_id": "inb-1", "resolution": "withdrawn", "by": "@alpha", "reason": "found it", "refs": []any{"501", "502"}}
-	if err := bot.onDaemon(context.Background(), frame); err != nil {
+	if err := bot.onInboxResolved(context.Background(), frame); err != nil {
 		t.Fatal(err)
 	}
 	api.mu.Lock()

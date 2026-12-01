@@ -97,6 +97,14 @@ func (b *Telegram) inboxWorker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case frame := <-b.inbox:
+			if textField(frame, "type") == "inbox_resolved" {
+				markCtx, cancel := context.WithTimeout(ctx, b.pushTimeout)
+				if err := b.onInboxResolved(markCtx, frame); err != nil {
+					fmt.Printf("telegram: mark %s %s: %v\n", textField(frame, "item_id"), textField(frame, "resolution"), err)
+				}
+				cancel()
+				continue
+			}
 			b.handleInboxItem(ctx, frame)
 		}
 	}

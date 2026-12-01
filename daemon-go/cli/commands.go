@@ -453,23 +453,6 @@ func runPeer(argv []string) int {
 		}
 		fmt.Println("acked #" + a.pos[0])
 		return 0
-	case "withdraw":
-		if len(a.pos) < 1 {
-			return usage("peer withdraw ID [--reason REASON]  (an ask's correlation id, or a notice's delivery or inbox item id)")
-		}
-		from := a.string("from-peer", "")
-		if from == "" {
-			from, err = cliPeerIdentity(c)
-			if err != nil {
-				return fatal(err)
-			}
-		}
-		result, err := c.request(http.MethodPost, "/withdraw", map[string]any{"id": a.pos[0], "reason": a.string("reason", ""), "from_peer": from})
-		if err != nil {
-			return fatal(err)
-		}
-		fmt.Println(jsonText(result))
-		return 0
 	case "decline":
 		if len(a.pos) < 1 || a.string("reason", "") == "" {
 			return usage("peer decline CORR_ID --reason REASON")

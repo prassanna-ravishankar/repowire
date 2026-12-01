@@ -270,21 +270,41 @@ func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (W
 		}
 	}
 	holder, holderName := claimed.ToPeerID, claimed.ToPeerName
-	framed := fmt.Sprintf("[ask #%s cancelled by %s] %s", cid, a.label(), reason)
-	if err := h.deliverResolution(ctx, claimed, a.sender(), framed, "Cancelled: "+reason, "cancelled", reason, nil); err != nil {
-		return WireActionResult{}, err
+	if a.peer != nil && a.peer.PeerID == claimed.FromPeerID {
+		// The asker withdrew it: it knows, so nothing is pushed back to it.
+		// Resolve still wakes a pull waiter with the outcome.
+		if _, closed := h.ask.asks.Resolve(ctx, cid, "cancelled", &reason, nil); !closed {
+			if err := h.heldOpen(cid); err != nil {
+				return WireActionResult{}, err
+			}
+		}
+		h.recordAskClosed(ctx, claimed, "cancelled", reason, true, false)
+	} else {
+		framed := fmt.Sprintf("[ask #%s cancelled by %s] %s", cid, a.label(), reason)
+		if err := h.deliverResolution(ctx, claimed, a.sender(), framed, "Cancelled: "+reason, "cancelled", reason, nil); err != nil {
+			return WireActionResult{}, err
+		}
 	}
 
 	result := WireActionResult{CorrelationID: cid, Action: "cancel", Notified: map[string]string{}}
 	result.DroppedQueued = h.dropQueuedCopies(ctx, cid, holder, "cancelled")
+	// The human's unanswered items for the ask read withdrawn on every
+	// surface, whoever holds it now (it may have moved away from them).
+	inboxErr := error(nil)
+	if human, _ := h.humanPeer(); human != "" {
+		inboxErr = h.inbox.WithdrawAsk(ctx, cid, a.by(), a.label(), reason)
+	}
 	if human, _ := h.humanPeer(); human != "" && holder == human {
-		// The human's own item says it was withdrawn on every surface; a
-		// separate "stop work" notice would only be one more unread item.
-		if err := h.inbox.WithdrawAsk(ctx, cid, a.by(), a.label(), reason); err != nil {
-			log.Printf("withdraw %s: inbox: %v", cid, err)
-		}
+		// The item itself says it was withdrawn; a separate "stop work"
+		// notice would only be one more unread item.
 		result.Notified["@"+string(holderName)] = "inbox_withdrawn"
+		if inboxErr != nil {
+			result.Notified["@"+string(holderName)] = "inbox_withdraw_failed: " + inboxErr.Error()
+		}
 	} else {
+		if inboxErr != nil {
+			log.Printf("cancel %s: inbox: %v", cid, inboxErr)
+		}
 		result.Notified["@"+string(holderName)] = h.actionNotice(ctx, a, holder, fmt.Sprintf(
 			"[ask #%s from @%s cancelled by %s: %s] Stop work on it; a reply will be refused.", cid, claimed.FromPeerName, a.label(), reason))
 	}

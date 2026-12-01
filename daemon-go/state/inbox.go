@@ -566,8 +566,8 @@ var inboxRetention = tableRetention{
 		}
 		if c.content != "" {
 			content = append(content, sweepRule{name: "inbox_items.strip", table: "inbox_items",
-				where: "created_at < ? AND (text != '' OR attachments_json != '[]' OR question_json IS NOT NULL OR reply_text IS NOT NULL)",
-				set:   "text = '', attachments_json = '[]', question_json = NULL, reply_text = NULL", args: []any{c.content}})
+				where: "created_at < ? AND (text != '' OR attachments_json != '[]' OR question_json IS NOT NULL OR reply_text IS NOT NULL OR resolution_reason IS NOT NULL)",
+				set:   "text = '', attachments_json = '[]', question_json = NULL, reply_text = NULL, resolution_reason = NULL", args: []any{c.content}})
 		}
 		return records, content
 	},
@@ -608,7 +608,7 @@ func (s *Store) InboxItemByTrace(ctx context.Context, traceID string) (*InboxIte
 
 // InboxRefs returns every message surface rendered item id as.
 func (s *Store) InboxRefs(ctx context.Context, id, surface string) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT ref FROM inbox_refs WHERE item_id = ? AND surface = ? ORDER BY ref`, id, surface)
+	rows, err := s.db.QueryContext(ctx, `SELECT ref FROM inbox_refs WHERE item_id = ? AND surface = ? ORDER BY CAST(ref AS INTEGER), ref`, id, surface)
 	if err != nil {
 		return nil, fmt.Errorf("inbox refs %s: %w", id, err)
 	}

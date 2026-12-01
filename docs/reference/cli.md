@@ -148,9 +148,8 @@ repowire peer prune [--dry-run] [--force]   # confirm, then remove offline peers
 repowire peer whoami [--register --backend B --name NAME --circle C --path P]  # read-only identity, or self-register
 repowire peer asks [--peer-id ID | --pane-id PANE | --peer NAME] [--direction inbound|outbound|both] [--json]
 repowire peer deliveries [--peer-id ID | --pane-id PANE | --peer NAME] [--json]
-repowire peer ack CORR_ID [-m MESSAGE] [--from-peer NAME]
+repowire peer ack CORR_ID [-m MESSAGE] [--from-peer NAME]   # as the sender: closes your own ask, or your notice by delivery or inbox item id (#732)
 repowire peer decline CORR_ID --reason REASON [--from-peer NAME]
-repowire peer withdraw ID [--reason REASON] [--from-peer NAME]   # your own ask (correlation id) or notice (delivery or inbox item id) that no longer needs an answer
 repowire peer delegate CORR_ID PEER [--note TEXT] [--from-peer NAME]
 repowire peer messages [--peer NAME_OR_ID] [--unread] [--limit N] [--cursor C] [--json]
 repowire peer read MESSAGE_ID [--peek] [--json]

@@ -77,10 +77,11 @@ will not see that local prompt. Route clarification and approval requests throug
 mesh human peer instead, usually `ask("telegram", ...)` or `notify_peer("telegram", ...)`
 following `comms.md`.
 
-Keep the human's inbox honest: when an ask or notice you sent no longer needs them
-(you found the answer, the work moved on), close it with `withdraw(id)`, giving the
-ask's correlation_id or the notice's delivery id. It leaves their inbox and stays in
-history as withdrawn by you. Do not leave stale questions waiting.
+Keep the human's inbox honest: ack your own stale asks and notices to close them.
+When an ask or notice you sent no longer needs the human (you found the answer, the
+work moved on), call `ack` with the ask's correlation_id or the notice's delivery id.
+It leaves their inbox and stays in history as withdrawn by you. Do not leave stale
+questions waiting.
 
 ## Surface Change Discipline
 

@@ -794,6 +794,9 @@ type AckRequest struct {
 
 type AckResponse struct {
 	OK bool `json:"ok"`
+	// Closed is set when the ack was the sender closing what it sent (#732):
+	// "withdrawn" (its own ask) or "resolved" (its own notice to the human).
+	Closed string `json:"closed,omitempty"`
 }
 
 type DeclineRequest struct {
@@ -831,6 +834,17 @@ func (h *Hub) ackDirect(ctx context.Context, req AckRequest) (AckResponse, error
 	}
 	if err := h.askOperationReady(); err != nil {
 		return AckResponse{}, err
+	}
+	// The sender closing what it sent (#732, withdraw.go): its own ask, or its
+	// own notice to the human. The holder's ack is unchanged.
+	if caller := h.senderPeer(req.FromPeer); caller != nil {
+		closed, handled, err := h.closeOwn(ctx, caller, req.CorrelationID, req.Message)
+		if err != nil {
+			return AckResponse{}, err
+		}
+		if handled {
+			return AckResponse{OK: true, Closed: closed}, nil
+		}
 	}
 
 	existing, ok := h.ask.asks.Get(req.CorrelationID)
