@@ -208,6 +208,7 @@ type InboxIndexRow struct {
 	ToName        string
 	CorrelationID string
 	InReplyTo     string
+	TraceID       string
 	CreatedAt     string
 	Read          bool
 	Resolved      bool
@@ -218,7 +219,7 @@ type InboxIndexRow struct {
 // depends on which page was loaded.
 func (s *Store) InboxIndex(ctx context.Context) ([]InboxIndexRow, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, direction, kind, COALESCE(from_peer_id, ''), from_name,
-		COALESCE(to_peer_id, ''), to_name, COALESCE(correlation_id, ''), COALESCE(in_reply_to, ''), created_at,
+		COALESCE(to_peer_id, ''), to_name, COALESCE(correlation_id, ''), COALESCE(in_reply_to, ''), COALESCE(trace_id, ''), created_at,
 		read_at IS NOT NULL, resolved_at IS NOT NULL
 		FROM inbox_items ORDER BY created_at DESC, id DESC`)
 	if err != nil {
@@ -229,7 +230,7 @@ func (s *Store) InboxIndex(ctx context.Context) ([]InboxIndexRow, error) {
 	for rows.Next() {
 		var r InboxIndexRow
 		if err := rows.Scan(&r.ID, &r.Direction, &r.Kind, &r.FromPeerID, &r.FromName, &r.ToPeerID, &r.ToName,
-			&r.CorrelationID, &r.InReplyTo, &r.CreatedAt, &r.Read, &r.Resolved); err != nil {
+			&r.CorrelationID, &r.InReplyTo, &r.TraceID, &r.CreatedAt, &r.Read, &r.Resolved); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

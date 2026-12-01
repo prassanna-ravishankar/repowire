@@ -29,6 +29,7 @@ import (
 // WithMessages wires the agent message record behind /messages.
 func (h *Hub) WithMessages(messages *service.Messages) *Hub {
 	h.messages = messages
+	h.observeMessages()
 	return h
 }
 

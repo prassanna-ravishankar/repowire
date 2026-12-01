@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service/conversation"
@@ -27,7 +28,12 @@ const (
 )
 
 func (h *Hub) registerConversationRoutes(mux *http.ServeMux) {
+	if h.sent == nil {
+		h.sent = &sendOnce{keys: map[string]*sentKey{}, now: time.Now}
+	}
 	mux.HandleFunc("GET /conversation", h.requireAuth(h.handleConversation))
+	mux.HandleFunc("POST /conversation", h.requireAuth(h.handleConversationPost))
+	h.wireConversationEvents()
 	mux.HandleFunc("GET /conversations", h.requireAuth(h.handleConversations))
 }
 
@@ -82,6 +88,8 @@ func (l convLookup) IsHuman(idOrName string) bool {
 type convIndex struct {
 	rows  []state.InboxIndexRow
 	place map[string]string
+	// outByCID is the human's own ask item by its correlation id.
+	outByCID map[string]string
 }
 
 func (h *Hub) convIndex(ctx context.Context) (convIndex, error) {
@@ -89,7 +97,13 @@ func (h *Hub) convIndex(ctx context.Context) (convIndex, error) {
 	if err != nil {
 		return convIndex{}, err
 	}
-	return convIndex{rows: rows, place: conversation.Place(rows)}, nil
+	out := map[string]string{}
+	for _, r := range rows {
+		if r.Direction == state.InboxOut && r.CorrelationID != "" {
+			out[r.CorrelationID] = r.ID
+		}
+	}
+	return convIndex{rows: rows, place: conversation.Place(rows), outByCID: out}, nil
 }
 
 // of is the rows placed in peer's conversation (all of them for "*"),
@@ -362,7 +376,17 @@ func (h *Hub) loadDirect(ctx context.Context, rows []state.InboxIndexRow, ix con
 			ordered = append(ordered, it)
 		}
 	}
-	return conversation.Direct(ordered, ix.place, look), nil
+	items := conversation.Direct(ordered, ix.place, look)
+	// An answer to the human's ask replies to the human's item, so a client
+	// draws the reply link without matching correlation ids.
+	for i := range items {
+		if it := &items[i]; it.InReplyTo == "" && it.From.Role != "human" && it.Kind == "message" && it.CorrelationID != "" {
+			if parent := ix.outByCID[it.CorrelationID]; parent != "" && parent != it.ID {
+				it.InReplyTo = parent
+			}
+		}
+	}
+	return items, nil
 }
 
 // chatter adds to a Direct page what its items set off: linked peer messages

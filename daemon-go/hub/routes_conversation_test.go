@@ -249,6 +249,10 @@ func TestConversationPlacementIsStable(t *testing.T) {
 	if got := itemIDs(s.conversation(t, "peer="+string(alpha.id))); len(got) != 4 || got[0] != out || got[1] != ans || got[3] != b {
 		t.Fatalf("alpha's conversation = %v", got)
 	}
+	// The answer replies to the human's ask item, so clients draw the link.
+	if it := anyList(s.conversation(t, "peer="+string(alpha.id))["items"])[1].(map[string]any); it["in_reply_to"] != out {
+		t.Fatalf("the delegate's answer in_reply_to = %v, want %s", it["in_reply_to"], out)
+	}
 	if resp := httpGet(t, s.srv.URL+"/conversation?peer="+string(beta.id)+"&around="+b); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("around b in beta's conversation = %d, want 404", resp.StatusCode)
 	}

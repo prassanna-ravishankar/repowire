@@ -235,7 +235,9 @@ export interface Event {
     | "peer_not_addressable"
     | "offline_peer_still_has_runtime_evidence"
     | "inbox_item"
-    | "inbox_updated";
+    | "inbox_updated"
+    | "conversation_item"
+    | "activity_item";
   timestamp: string;
   agent_pid?: number;
   from?: string;
@@ -289,6 +291,12 @@ export interface Event {
   asker?: string;
   note?: string;
   hops?: number;
+}
+
+/** A conversation event (#740) announces an item of GET /conversation; the
+ * item itself is pulled. It is a signal for views, not a feed entry. */
+export function isConversationEvent(event: Event): boolean {
+  return event.type === "conversation_item" || event.type === "activity_item";
 }
 
 /** An inbox event announces a change; the item itself is read from /inbox. */

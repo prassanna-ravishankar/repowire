@@ -128,6 +128,7 @@ type Inbox struct {
 	human     proto.PeerID
 	humanName proto.DisplayName
 	local     []LocalSurface
+	outbound  []func(itemID string) // OnOutbound; guarded by mu
 
 	pushTimeout  time.Duration
 	catchUpLimit int
@@ -325,6 +326,7 @@ func (i *Inbox) RecordOutbound(ctx context.Context, cid string, to *proto.Peer, 
 		log.Printf("inbox: record outbound %s: %v", cid, err)
 		return
 	}
+	defer i.recordedOutbound(item.ID)
 	if surface != "" {
 		if err := i.store.RecordInboxPush(ctx, item.ID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref}); err != nil {
 			log.Printf("inbox: record outbound ref %s: %v", cid, err)
@@ -535,6 +537,24 @@ func (i *Inbox) AskItems(ctx context.Context, cid string) ([]state.InboxItem, er
 	return i.store.UnrepliedInboxAsks(ctx, cid)
 }
 
+// OnOutbound calls f with the id of each item the human sends (their asks
+// and notifies), which emit no inbox event of their own. Set while wiring;
+// f must hand the id to its own worker.
+func (i *Inbox) OnOutbound(f func(itemID string)) {
+	i.mu.Lock()
+	i.outbound = append(i.outbound, f)
+	i.mu.Unlock()
+}
+
+func (i *Inbox) recordedOutbound(itemID string) {
+	i.mu.RLock()
+	fs := append([]func(string){}, i.outbound...)
+	i.mu.RUnlock()
+	for _, f := range fs {
+		f(itemID)
+	}
+}
+
 // RecordOutboundNotify records a notify the human sent (#740), so their side
 // of a conversation holds their notifies as well as their asks.
 func (i *Inbox) RecordOutboundNotify(ctx context.Context, deliveryID string, to *proto.Peer, text, surface, inReplyTo string) {
@@ -552,6 +572,7 @@ func (i *Inbox) RecordOutboundNotify(ctx context.Context, deliveryID string, to 
 		log.Printf("inbox: record outbound notify %s: %v", deliveryID, err)
 		return
 	}
+	defer i.recordedOutbound(item.ID)
 	if surface != "" {
 		if err := i.store.RecordInboxPush(ctx, item.ID, state.InboxPush{Surface: surface, Status: state.PushPushed}); err != nil {
 			log.Printf("inbox: record outbound notify surface %s: %v", deliveryID, err)

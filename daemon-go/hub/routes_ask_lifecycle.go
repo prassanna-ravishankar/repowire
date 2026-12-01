@@ -698,6 +698,13 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	}
 	tracked, _ := h.ask.asks.Get(cid)
 	created := map[string]any{"to_peer": req.ToPeer, "from_peer": req.FromPeer, "text": clipTraceText(req.Text)}
+	if human, _ := h.inbox.Human(); human != "" && fromID == human {
+		// The human, whichever surface it wrote from (#740).
+		created["from_peer"] = "human"
+		if surface != "" {
+			created["surface"] = surface
+		}
+	}
 	if tracked != nil {
 		created = h.wire.WithProvenance(ctx, created, tracked.FromPeerID, tracked.ToPeerID)
 	}

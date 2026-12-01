@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { Paperclip } from "lucide-react";
 import { cn } from "../lib/utils";
 import type { AttachmentRef, Event, Peer } from "../types";
-import { isInboxEvent, isLifecycleEvent, peerLabel } from "../types";
+import { isConversationEvent, isInboxEvent, isLifecycleEvent, peerLabel } from "../types";
 import { formatTime } from "./status";
 
 export function MeshFeed({
@@ -20,7 +20,10 @@ export function MeshFeed({
   const feedEvents = useMemo(
     () =>
       events
-        .filter((event) => event.type !== "chat_turn" && event.type !== "chat_turn_delta" && !isInboxEvent(event))
+        .filter(
+          (event) =>
+            event.type !== "chat_turn" && event.type !== "chat_turn_delta" && !isInboxEvent(event) && !isConversationEvent(event),
+        )
         .sort((a, b) => a.timestamp.localeCompare(b.timestamp)),
     [events]
   );
