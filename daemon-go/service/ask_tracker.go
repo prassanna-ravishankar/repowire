@@ -1,8 +1,9 @@
 package service
 
-// AskTracker is the in-memory source of truth for open ask threads, ported from
-// repowire/daemon/ask_tracker.py. It is in-memory only (vanishes on restart like
-// the Python one): asks register when a peer fires ask(), the recipient
+// AskTracker is the source of truth for open ask threads, ported from
+// repowire/daemon/ask_tracker.py. It lives in memory and mirrors its open asks
+// to the asks table, so a restart puts them back (#718, ask_persist.go): asks
+// register when a peer fires ask(), the recipient
 // transport injects the wire frame on receipt, and the ask closes when the
 // recipient acks (bare / with message), opens a reply_to thread, or answers a
 // structured question.
@@ -164,7 +165,8 @@ func (a *Ask) clone() *Ask {
 	return &cp
 }
 
-// AskTracker is the in-memory store of open ask threads.
+// AskTracker is the store of open ask threads: in memory, mirrored to the
+// asks table (ask_persist.go).
 type AskTracker struct {
 	mu           sync.Mutex
 	asks         map[string]*Ask
@@ -178,6 +180,12 @@ type AskTracker struct {
 	settledQ     []AskSettled // reported by unlock, after t.mu is released
 	settleSeq    uint64
 	closeGuard   func(ask *Ask, reason string) error
+	// Durability (#718, ask_persist.go): changed marks open-ask state as
+	// changed under t.mu; unlock then hands persist a snapshot numbered
+	// persistSeq. persist is nil until Restore.
+	changed    bool
+	persist    *askPersister
+	persistSeq uint64
 }
 
 // SetCloseGuard installs a check every terminal transition runs before the
@@ -274,6 +282,7 @@ type RegisterAskParams struct {
 // Refuses with ErrQuiesced if either endpoint is mid-switch.
 func (t *AskTracker) Register(ctx context.Context, p RegisterAskParams) (string, error) {
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	if _, ok := t.quiescing[p.ToPeerID]; ok {
 		return "", ErrQuiesced
@@ -407,7 +416,20 @@ func (t *AskTracker) SetOnSettled(fn func(AskSettled)) {
 func (t *AskTracker) unlock() {
 	queued, fn := t.settledQ, t.onSettled
 	t.settledQ = nil
+	var (
+		persist *askPersister
+		seq     uint64
+		open    map[string]string
+	)
+	if t.changed && t.persist != nil {
+		t.changed = false
+		t.persistSeq++
+		persist, seq, open = t.persist, t.persistSeq, t.openRecordsLocked()
+	}
 	t.mu.Unlock()
+	if persist != nil {
+		persist.offer(seq, open)
+	}
 	if fn != nil {
 		for _, ev := range queued {
 			fn(ev)
@@ -432,6 +454,7 @@ func (t *AskTracker) recordedAnswer(ask *Ask) Answer {
 // any blocking answer waiter.
 func (t *AskTracker) Close(ctx context.Context, cid, reason string) (*Ask, bool) {
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	ask, ok := t.asks[cid]
 	if !ok || ask.Closed || !t.guardLocked(ask, reason) {
@@ -447,6 +470,7 @@ func (t *AskTracker) Close(ctx context.Context, cid, reason string) (*Ask, bool)
 // leaves no trace on the ask.
 func (t *AskTracker) Resolve(ctx context.Context, cid, reason string, reply *string, attachments []map[string]any) (*Ask, bool) {
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	ask, ok := t.asks[cid]
 	if !ok || ask.Closed {
@@ -605,6 +629,7 @@ func (t *AskTracker) Reassign(ctx context.Context, cid string, p ReassignParams)
 // handOff is the one mutation behind Delegate and Reassign.
 func (t *AskTracker) handOff(cid string, p DelegateParams, by, reason string) (*Ask, Delegation, error) {
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	ask, ok := t.asks[cid]
 	switch {
@@ -651,6 +676,7 @@ func (t *AskTracker) handOff(cid string, p DelegateParams, by, reason string) (*
 // its last one.
 func (t *AskTracker) UndoDelegation(ctx context.Context, cid string, hop Delegation) bool {
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	ask, ok := t.asks[cid]
 	if !ok || ask.Closed || len(ask.Delegations) == 0 || !t.claimedLocked(cid) {
@@ -753,6 +779,7 @@ func (t *AskTracker) AnswerClaimed(ctx context.Context, cid string, ans Answer) 
 
 func (t *AskTracker) answer(cid string, ans Answer, claimed bool) (*Ask, error) {
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	ask, ok := t.asks[cid]
 	if !ok {
@@ -788,6 +815,7 @@ func (t *AskTracker) answer(cid string, ans Answer, claimed bool) (*Ask, error) 
 // if already captured.
 func (t *AskTracker) CaptureReply(ctx context.Context, cid, replyText string, attachments []map[string]any) {
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	ask, ok := t.asks[cid]
 	if !ok || ask.ReplyText != nil {
@@ -812,6 +840,7 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 		resolvedDefault = *defaultAnswer
 	}
 	t.mu.Lock()
+	t.markChanged()
 	ask, ok := t.asks[cid]
 	if !ok {
 		t.unlock()
@@ -927,6 +956,7 @@ func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout 
 // question when allowAnsweredQuestion). Captures the identity tuple for rebind.
 func (t *AskTracker) SetPendingReply(ctx context.Context, cid, framedReply string, identity *AskerIdentity, allowAnsweredQuestion bool) bool {
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	ask, ok := t.asks[cid]
 	if !ok {
@@ -957,6 +987,7 @@ func (t *AskTracker) SetPendingReply(ctx context.Context, cid, framedReply strin
 // pass-1/generic rebind) rewrites FromPeerID when non-nil.
 func (t *AskTracker) MarkPendingReplyDelivered(ctx context.Context, cid string, newFrom *proto.PeerID, reason string) bool {
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	ask, ok := t.asks[cid]
 	if !ok || ask.PendingReply == nil {
@@ -975,6 +1006,7 @@ func (t *AskTracker) MarkPendingReplyDelivered(ctx context.Context, cid string, 
 // applied; false if missing or already closed (no mutation).
 func (t *AskTracker) RebindAndClose(ctx context.Context, cid string, newFrom proto.PeerID, reason string) bool {
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	ask, ok := t.asks[cid]
 	if !ok || ask.Closed {
@@ -990,6 +1022,7 @@ func (t *AskTracker) RebindAndClose(ctx context.Context, cid string, newFrom pro
 // Ask doesn't retain reply text it can never use again.
 func (t *AskTracker) ClearPendingReply(ctx context.Context, cid string) {
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	if ask, ok := t.asks[cid]; ok {
 		ask.PendingReply = nil
@@ -1133,6 +1166,7 @@ func (t *AskTracker) maybeEvictExpired(ctx context.Context) {
 // forgotten) so history and traces keep the cid.
 func (t *AskTracker) CloseInboundForPeer(id proto.PeerID, reason string) []ClosedInboundAsk {
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	var closed []ClosedInboundAsk
 	for cid, ask := range t.asks {
@@ -1169,6 +1203,7 @@ type ClosedInboundAsk struct {
 
 func (t *AskTracker) ForgetPeer(ctx context.Context, id proto.PeerID) int {
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	var doomed []string
 	for cid, ask := range t.asks {
@@ -1189,6 +1224,7 @@ func (t *AskTracker) ForgetPeer(ctx context.Context, id proto.PeerID) int {
 func (t *AskTracker) EvictExpired(ctx context.Context, includeStashed bool) int {
 	cutoff := time.Now().UTC().Add(-t.ttl)
 	t.mu.Lock()
+	t.markChanged()
 	defer t.unlock()
 	var expired []string
 	for cid, ask := range t.asks {

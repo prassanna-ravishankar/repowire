@@ -256,7 +256,11 @@ var migrationStatements = []string{
 		reply_surface TEXT,
 		reply_text TEXT,
 		reply_option_id TEXT,
-		in_reply_to TEXT
+		in_reply_to TEXT,
+		resolved_at TEXT,
+		resolution TEXT,
+		resolved_by TEXT,
+		resolution_reason TEXT
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_inbox_items_unread ON inbox_items(read_at, created_at)`,
 	`CREATE INDEX IF NOT EXISTS idx_inbox_items_cid ON inbox_items(correlation_id)`,
@@ -339,7 +343,8 @@ var migrationStatements = []string{
 		question_json TEXT,
 		created_at TEXT NOT NULL,
 		read_at TEXT,
-		in_reply_to TEXT
+		in_reply_to TEXT,
+		surface TEXT
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_peer_messages_peer ON peer_messages(peer_id, created_at)`,
 	`CREATE TABLE IF NOT EXISTS peer_message_delivery (
@@ -352,6 +357,13 @@ var migrationStatements = []string{
 	`CREATE TABLE IF NOT EXISTS peer_wire_visibility (
 		peer_id TEXT PRIMARY KEY,
 		mode TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	)`,
+	// Open asks survive a restart (v23, #718): one row per open ask, its
+	// tracker record as JSON. A closed ask's row is deleted.
+	`CREATE TABLE IF NOT EXISTS asks (
+		correlation_id TEXT PRIMARY KEY,
+		record TEXT NOT NULL,
 		updated_at TEXT NOT NULL
 	)`,
 }
@@ -385,6 +397,7 @@ var migrationLedger = []struct {
 	{20, "schedules address peers by peer_id"},
 	{21, "inbox items keep the human's reply text and chosen option"},
 	{22, "messages and inbox items record what they reply to"},
+	{23, "open asks survive a daemon restart; messages record the human's surface; inbox items record a sender's withdrawal"},
 }
 
 // migrate applies the idempotent schema and stamps user_version. Safe to run on
@@ -424,6 +437,12 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	if err := ensureInReplyToColumns(tx); err != nil {
+		return err
+	}
+	if err := ensurePeerMessageSurfaceColumn(tx); err != nil {
+		return err
+	}
+	if err := ensureInboxResolutionColumns(tx); err != nil {
 		return err
 	}
 
@@ -571,3 +590,36 @@ func ensureDescriptionSetAtColumn(tx *sql.Tx) error {
 }
 
 var migrationRetention = tableRetention{tables: []string{"schema_migrations"}, exempt: "schema bookkeeping"}
+
+// ensurePeerMessageSurfaceColumn (migration 23) adds peer_messages.surface:
+// the surface the human sent a message from. Older rows keep NULL.
+func ensurePeerMessageSurfaceColumn(tx *sql.Tx) error {
+	var count int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('peer_messages') WHERE name = 'surface'`).Scan(&count); err != nil {
+		return fmt.Errorf("check peer_messages surface column: %w", err)
+	}
+	if count == 0 {
+		if _, err := tx.Exec(`ALTER TABLE peer_messages ADD COLUMN surface TEXT`); err != nil {
+			return fmt.Errorf("add peer_messages surface column: %w", err)
+		}
+	}
+	return nil
+}
+
+// ensureInboxResolutionColumns (migration 23) adds what closes an inbox item
+// other than the human (#732): when, how (withdrawn | resolved), by whom and
+// why. Older rows keep NULL.
+func ensureInboxResolutionColumns(tx *sql.Tx) error {
+	for _, col := range []string{"resolved_at", "resolution", "resolved_by", "resolution_reason"} {
+		var count int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('inbox_items') WHERE name = ?`, col).Scan(&count); err != nil {
+			return fmt.Errorf("check inbox %s column: %w", col, err)
+		}
+		if count == 0 {
+			if _, err := tx.Exec(`ALTER TABLE inbox_items ADD COLUMN ` + col + ` TEXT`); err != nil {
+				return fmt.Errorf("add inbox %s column: %w", col, err)
+			}
+		}
+	}
+	return nil
+}

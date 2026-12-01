@@ -250,6 +250,9 @@ type NotifyParams struct {
 	CorrelationID string
 	// InReplyTo is what the sender replied to (state.PeerMessage.InReplyTo).
 	InReplyTo string
+	// Surface is where the human typed it, when the sender says; see
+	// humanSurface.
+	Surface string
 	// ThreadText is the reply body without the "[ack #cid from @x]" frame, for
 	// a recipient that threads natively. Empty means use Text.
 	ThreadText string
@@ -283,6 +286,9 @@ type DeliverAskParams struct {
 	Question      map[string]any
 	// InReplyTo is what the asker replied to (state.PeerMessage.InReplyTo).
 	InReplyTo string
+	// Surface is where the human typed it, when the sender says; see
+	// humanSurface.
+	Surface string
 	// OnACPComplete is the ACP reply callback; nil → default (notify the asker /
 	// stash on offline). Relevant only when ACPRoute returns a decision.
 	OnACPComplete func(ctx context.Context, cid string, reply, errMsg *string)
@@ -368,6 +374,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		Kind: kind, PeerID: string(target.PeerID), PeerName: string(target.DisplayName),
 		FromPeerID: peerIDString(fromID), FromName: string(fromName), CorrelationID: params.CorrelationID,
 		TraceID: params.DeliveryID, Text: stored, Attachments: params.Attachments, InReplyTo: params.InReplyTo,
+		Surface: d.humanSurface(from, params.FromPeer, params.Surface),
 	})
 	defer func() {
 		if err != nil {
@@ -661,7 +668,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		Kind: state.MessageAsk, PeerID: string(target.PeerID), PeerName: string(target.DisplayName),
 		FromPeerID: stringValuePeer(from), FromName: string(fromName), CorrelationID: params.CorrelationID,
 		TraceID: params.CorrelationID, Text: params.Text, Attachments: params.Attachments, Question: params.Question,
-		InReplyTo: params.InReplyTo,
+		InReplyTo: params.InReplyTo, Surface: d.humanSurface(from, params.FromPeer, params.Surface),
 	})
 	defer func() {
 		if err != nil {
@@ -1265,4 +1272,25 @@ func (d *PeerDelivery) markTransportUnreachable(ctx context.Context, target *pro
 		return
 	}
 	log.Printf("delivery: marked peer %s offline after %s transport failure: %v", target.PeerID, operation, transportErr)
+}
+
+// humanSurface names the surface a message from the human came through: the
+// one the sender named (an ask's origin), else the alias it was sent as
+// ("dashboard", "telegram"). Empty for any other sender, and when the human
+// is addressed by its own name. Stored as given; readers map the names.
+func (d *PeerDelivery) humanSurface(from *proto.Peer, raw, named string) string {
+	if d.inbox == nil || from == nil {
+		return ""
+	}
+	human, name := d.inbox.Human()
+	if human == "" || from.PeerID != human {
+		return ""
+	}
+	if named != "" {
+		return named
+	}
+	if raw != "" && raw != string(human) && raw != string(name) {
+		return raw
+	}
+	return ""
 }

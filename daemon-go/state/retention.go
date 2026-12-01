@@ -86,6 +86,7 @@ var tableRetentions = []tableRetention{
 	certificateRetention, peerMessageRetention, remoteRetention,
 	peerMessageDeliveryRetention, peerWireVisibilityRetention, daemonMetaRetention, scheduleRetention, calendarRetention,
 	sessionBindingRetention, queuedDeliveryRetention, identityRetention, migrationRetention, legacyImportRetention,
+	askRetention,
 }
 
 // Effective is the policy as a sweep applies it: a non-zero age shorter
