@@ -76,7 +76,7 @@ final class AccessibilityAuditTests: XCTestCase {
             // The tab bar fades content above it the same way.
             : tabs.exists ? tabs.frame.minY - Self.scrollEdgeEffect : app.frame.maxY
         let readable = CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: bottom - top)
-        try app.performAccessibilityAudit { issue in
+        let handle = { (issue: XCUIAccessibilityAuditIssue) -> Bool in
             if let reason = Self.knownFalsePositive(issue, readable: readable, screen: screen) {
                 XCTContext.runActivity(named: "ignored [\(screen)] \(issue.compactDescription): \(reason)") { _ in }
                 return true
@@ -89,7 +89,19 @@ final class AccessibilityAuditTests: XCTestCase {
             XCTFail("a11y [\(screen)] \(issue.compactDescription) :: '\(element.label)' \(element.frame) readable \(readable)")
             return true
         }
+        do {
+            try app.performAccessibilityAudit(handle)
+        } catch let error as NSError where error.code == Self.auditTimedOut {
+            // A loaded CI runner can run out of time on the audit itself, on
+            // screens unchanged since a passing run (three times on 12-01).
+            // Once more, and the activity log says it happened.
+            XCTContext.runActivity(named: "audit timed out on [\(screen)]; retrying once") { _ in }
+            try app.performAccessibilityAudit(handle)
+        }
     }
+
+    /// XCTest's code for "Audit failed to complete in time".
+    private static let auditTimedOut = -56
 
     private static let scrollEdgeEffect: CGFloat = 56
 
