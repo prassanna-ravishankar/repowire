@@ -39,7 +39,7 @@ func addMCPToolRaw[T any](srv *mcp.Server, name, description string, fn func(con
 // caller's own state; the anonymous HTTP identity has none.
 func (h *Hub) mcpCallerPeer(caller, tool string) (*proto.Peer, error) {
 	if caller != mcpDefaultIdentity {
-		if p, _ := h.reg.GetPeerByName(caller, nil); p != nil {
+		if p, _ := h.reg.ResolvePeer(caller, nil); p != nil {
 			return p, nil
 		}
 	}
@@ -53,7 +53,7 @@ func jsonResult(value any) string {
 
 func requireMCPAdmin(h *Hub, cfg config.MCPHTTPConfig, caller, tool string) error {
 	if caller != mcpDefaultIdentity {
-		if peer, _ := h.reg.GetPeerByName(caller, nil); peer != nil {
+		if peer, _ := h.reg.ResolvePeer(caller, nil); peer != nil {
 			return nil
 		}
 	}
@@ -70,7 +70,7 @@ func (h *Hub) mcpKillCircle(caller, requested string) (*string, error) {
 	if caller == mcpDefaultIdentity {
 		return strPtr(requested), nil
 	}
-	peer, err := h.reg.GetPeerByName(caller, nil)
+	peer, err := h.reg.ResolvePeer(caller, nil)
 	if err != nil || peer == nil {
 		return nil, fmt.Errorf("kill_peer caller is not registered")
 	}
@@ -93,7 +93,7 @@ func (h *Hub) mcpSpawnPlacement(caller, requested string) (circle, sourcePane st
 		}
 		return requested, "", nil
 	}
-	peer, err := h.reg.GetPeerByName(caller, nil)
+	peer, err := h.reg.ResolvePeer(caller, nil)
 	if err != nil || peer == nil {
 		return "", "", fmt.Errorf("spawn_peer caller is not registered")
 	}
@@ -495,7 +495,7 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 	addMCPTool(srv, "orchestrator_status", "Check whether a live orchestrator is present in a circle.", func(ctx context.Context, caller string, a mcpCircleArgs) (string, error) {
 		circle := a.Circle
 		if circle == "" {
-			if peer, _ := h.reg.GetPeerByName(caller, nil); peer != nil {
+			if peer, _ := h.reg.ResolvePeer(caller, nil); peer != nil {
 				circle = peer.Circle
 			} else {
 				circle = "global"
@@ -534,7 +534,7 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 			return "", err
 		}
 		req := RestartPeerRequest{Circle: circle, FromPeer: &caller, Fresh: a.Fresh, DryRun: a.DryRun, Message: strPtr(a.Message)}
-		if self, _ := h.reg.GetPeerByName(caller, nil); self != nil && h.spawn != nil {
+		if self, _ := h.reg.ResolvePeer(caller, nil); self != nil && h.spawn != nil {
 			if target, terr := h.resolveStrict(a.PeerIdentifier, circle); terr == nil && target.PeerID == self.PeerID {
 				req.Wait = new(bool) // the caller dies at the exit stage
 			}

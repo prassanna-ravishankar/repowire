@@ -3,7 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, Inbox, RefreshCw, Send, XCircle } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
-import { isOpenAsk } from "../lib/peerAsks";
+import { isOpenAsk, resolutionLabel } from "../lib/peerAsks";
 import type { InboxState } from "../lib/useInbox";
 import type { InboxItem, InboxReply } from "../types";
 import { EmptyState } from "../../ui";
@@ -177,13 +177,21 @@ function InboxDetail({
             <h2 className="break-words font-headline text-xl font-semibold text-on-surface">@{item.from}</h2>
           </div>
           <span className={cn("shrink-0 border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.14em]", kindTone(item.kind))}>
-            {openAsk ? "awaiting reply" : item.replied ? `replied${item.reply_surface ? ` via ${item.reply_surface}` : ""}` : KIND_LABEL[item.kind]}
+            {openAsk
+              ? "awaiting reply"
+              : resolutionLabel(item) ?? (item.replied ? `replied${item.reply_surface ? ` via ${item.reply_surface}` : ""}` : KIND_LABEL[item.kind])}
           </span>
         </div>
         <div className="prose prose-sm max-w-none break-words font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere] [&_pre]:overflow-x-auto">
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown>
         </div>
         <AttachmentChips attachments={item.attachments} apiBase={apiBase} />
+        {resolutionLabel(item) && (
+          <p role="status" data-testid="inbox-resolution" className="mt-3 border-l-2 border-outline/50 pl-2 font-mono text-[11px] leading-5 text-outline">
+            {resolutionLabel(item)}
+            {item.resolution_reason ? `: ${item.resolution_reason}` : ""}.
+          </p>
+        )}
       </section>
 
       <section className="border border-border-faint bg-surface-container-low p-4">

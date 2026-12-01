@@ -14,7 +14,29 @@ export interface InboxThreadEntry {
  * /answer, a timeout, another surface), which `replied` does not record.
  */
 export function isOpenAsk(item: InboxItem): boolean {
-  return item.kind === "ask" && Boolean(item.correlation_id) && !item.replied && item.answerable !== false;
+  return item.kind === "ask" && Boolean(item.correlation_id) && !item.replied && item.answerable !== false && !item.resolution;
+}
+
+/**
+ * How an item closed by someone other than the human reads (#732):
+ * "Withdrawn by @x" or "Resolved by @x", with the sender's name when they
+ * closed it themselves. Only the sender, the operator or an orchestrator can
+ * close one, and the record names a third party by peer id only, so that
+ * case reads "an orchestrator". null for an item the human handled or still
+ * open.
+ */
+export function resolutionLabel(item: InboxItem): string | null {
+  if (!item.resolution) return null;
+  const verb = { withdrawn: "Withdrawn", resolved: "Resolved", expired: "Expired", closed: "Closed", lost: "Lost" }[item.resolution] ?? "Closed";
+  // The daemon's own closes name no one.
+  if (item.resolved_by === "daemon") return verb;
+  const by =
+    item.resolved_by === "operator"
+      ? "the operator"
+      : !item.resolved_by || item.resolved_by === item.from_peer_id
+        ? `@${item.from}`
+        : "an orchestrator";
+  return `${verb} by ${by}`;
 }
 
 /** A tool-permission request: Deny, or one of its allow options. */

@@ -12,7 +12,7 @@ import {
   listTemplates,
   saveTemplate,
 } from "../lib/templates";
-import { askTargetKey, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
+import { askTargetKey, resolutionLabel, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
 import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReplyRef, timelineKey, type ReplyableTurn, type ReplyLink, type ReplyTarget } from "../lib/replyLinks";
 import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
 import { peerLabel } from "../types";
@@ -867,6 +867,8 @@ function TimelineSearch({
 
 /** A tag over an agent's message: what it needs from you, or what it was. */
 function inboxTag(item: InboxItem): { text: string; tone: string } {
+  const resolved = resolutionLabel(item);
+  if (resolved) return { text: resolved, tone: "text-outline" };
   if (isOpenAsk(item)) {
     return isApproval(item)
       ? { text: "Needs your approval", tone: "text-warning" }
@@ -1981,7 +1983,9 @@ function ComposeBar({
         body: JSON.stringify({
           from_peer: "dashboard",
           to_peer: peer.peer_id,
-          text: msg + hint,
+          // A reply may answer the peer's open ask (#734): the hint would
+          // become part of the human's recorded answer, so a reply carries none.
+          text: inReplyTo ? msg : msg + hint,
           attachments,
           bypass_circle: true,
           in_reply_to: inReplyTo,
@@ -1990,6 +1994,15 @@ function ComposeBar({
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.error) {
         setError(data.error || data.detail || `Error ${res.status}`);
+      } else if (data.answered) {
+        // The reply answered the peer's open ask instead of opening one.
+        setNotifyStatus({ ok: true, text: "replied, ask closed" });
+        pushHistory(peer.peer_id, text);
+        historyIdx.current = null;
+        setHistoryTick((t) => t + 1);
+        clearDraft(peer.peer_id);
+        if (sentPick) onClearReplyPick?.(peer.peer_id, sentPick);
+        onSent?.();
       } else if (data.correlation_id) {
         const preview = msg.length > 60 ? msg.slice(0, 60) + "…" : msg;
         setPendingAsks((prev) => [

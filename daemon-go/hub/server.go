@@ -52,6 +52,10 @@ type Hub struct {
 	// WithMessaging when the daemon has built a service.PeerDelivery. nil → those
 	// endpoints are not registered (the spike daemon has no service.PeerDelivery yet).
 	messaging *MessagingRoutes
+	// sent holds POST /conversation's idempotency keys (one day, in memory).
+	sent *sendOnce
+	// convEvents announces conversation_item and activity_item.
+	convEvents *convAnnouncer
 	// inbox is the human peer's inbox, wired via WithInbox. nil → no human
 	// peer: /inbox routes 503 and phone bridges are ordinary service peers.
 	inbox *service.Inbox
@@ -275,6 +279,7 @@ func (h *Hub) Routes(mux *http.ServeMux) {
 	h.EventsStreamRoutes(mux)
 	h.registerAskLifecycleRoutes(mux)
 	h.registerInboxRoutes(mux)
+	h.registerConversationRoutes(mux)
 	h.registerMessageRoutes(mux)
 	if h.session != nil {
 		h.registerSessionRoutes(mux)

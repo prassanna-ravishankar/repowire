@@ -46,7 +46,7 @@ Send a fire-and-forget nudge:
 /fyi logs are uploaded
 ```
 
-Reply to an agent's message with Telegram's **Reply**: on an ask it acks the ask with your text; on anything else it opens a new ask to that agent. A reply to any part of a long, split message works. Plain text typed straight under an open ask (nothing else in the chat between them) answers that ask too, whichever agent sent it; a choice question still needs its buttons. Anything else you type goes to the current conversation as a new message, including text under a progress note; use `@name message` to send something new even right under an ask. An ask that arrives just as you send counts as the message above yours. An agent's answer to your ask arrives as a Telegram reply under your original message.
+Reply to an agent's message with Telegram's **Reply**: on an ask it acks the ask with your text; on anything else it opens a new ask to that agent. A reply to any part of a long, split message works. Plain text typed straight under an open ask (nothing else in the chat between them) answers that ask too, whichever agent sent it; a choice question still needs its buttons. Text right under an agent's note about its own open ask (a note whose reply link or thread names that ask) answers the ask as well. Anything else you type goes to the current conversation as a new message; use `@name message` to send something new even right under an ask. An ask that arrives just as you send counts as the message above yours. An agent's answer to your ask arrives as a Telegram reply under your original message.
 
 Messages carry buttons only where a bot would offer a choice: a choice question shows its options (plus **✕ Deny** for a tool permission), and an acknowledge question shows **✓ Ack**. A plain message or a free-text ask has no buttons; Reply, or plain text right under it, is the answer. When an agent closes an ask or notice it sent (by acking its own message), its buttons go and a reply under it says who withdrew it; there is nothing left to answer.
 
@@ -81,7 +81,7 @@ notify_peer("telegram", "deploy finished, green across CI")
 - Telegram traffic is not proxied by the relay; the bot talks directly to Telegram's API and to your daemon.
 - Telegram updates are acknowledged only after Repowire handles them successfully. A transient daemon or Telegram API failure is retried instead of silently consuming the command.
 - Attachments live in `~/.repowire/attachments/` with a 24-hour TTL and 10 MB upload limit.
-- Messages from `@telegram` are framed as human instructions to the receiving agent.
+- Messages sent from Telegram are the human's: agents see them as `@human`, framed as human instructions. The bridge is not listed as a peer. An answer to an ask you sent from Telegram is pushed back only to Telegram while the bridge is connected.
 - Mesh broadcasts reach Telegram only with `human.broadcast: true` and `human.surfaces.telegram.broadcast: true`.
 - The bot retries network failures and rate limits up to three times per message. A retry after a lost response can deliver the same message twice.
 - Long messages are split into chunks of about 3900 characters. A reply to any chunk acts on the item; later replies on the thread anchor to the first chunk.

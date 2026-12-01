@@ -59,7 +59,7 @@ func (r *sessionFakeRegistry) GetPeerByPane(pane string) (*proto.Peer, bool) {
 	return p, ok
 }
 
-func (r *sessionFakeRegistry) GetPeerByName(name string, circle *string) (*proto.Peer, error) {
+func (r *sessionFakeRegistry) ResolvePeer(name string, circle *string) (*proto.Peer, error) {
 	if err, ok := r.ambiguous[name]; ok {
 		return nil, err
 	}

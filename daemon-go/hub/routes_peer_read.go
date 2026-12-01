@@ -475,8 +475,13 @@ func (h *Hub) parentPeerID(p *proto.Peer) *proto.PeerID {
 // work to. Hidden are peers that cannot take input, runtime-internal
 // (system) threads nobody opened, and sub-agents whose parent is not live on
 // the mesh. HTTP /peers?listed=true, MCP list_peers, and the CLI share it;
-// the dashboard reads the full inventory and dims the rest.
+// the dashboard reads the full inventory and dims the rest. An inbox surface
+// (the Telegram or Slack bridge) is a door to the human, not a peer to
+// address (#740): its registration stays, unlisted.
 func (h *Hub) listedByDefault(p *proto.Peer) bool {
+	if proto.IsInboxSurface(p) {
+		return false
+	}
 	prov := p.Provenance.Normalized()
 	if !prov.Addressable || prov.Initiator == proto.InitiatorSystem {
 		return false

@@ -509,9 +509,13 @@ func targetKey(keys map[string]json.RawMessage, field string) (present, null boo
 
 // AskResponse mirrors asks.py AskResponse. Routing is set only for targetless asks.
 type AskResponse struct {
-	CorrelationID string      `json:"correlation_id"`
-	Error         *string     `json:"error,omitempty"`
-	Routing       *AskRouting `json:"routing,omitempty"`
+	CorrelationID string `json:"correlation_id"`
+	// Answered is set when the human's ask was a reply that answered their
+	// open ask instead (#734): "acked" or "answered", and CorrelationID is
+	// that ask's.
+	Answered string      `json:"answered,omitempty"`
+	Error    *string     `json:"error,omitempty"`
+	Routing  *AskRouting `json:"routing,omitempty"`
 	// Inbox is set when the recipient is the human peer.
 	Inbox *InboxReceipt `json:"inbox,omitempty"`
 	// MessageID names the agent recipient's message record.
@@ -608,6 +612,30 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 			return AskResponse{}, resolveClaimErr(*req.ReplyTo, err)
 		}
 	}
+	// The human replying to their open ask, or to its asker's message about
+	// it, answers that ask (#734, reply_answers.go).
+	if req.InReplyTo != "" && req.Text != "" && req.Question == nil && req.ReplyTo == nil && h.fromHuman(req.FromPeer) {
+		if item := h.askAnsweredBy(ctx, req.InReplyTo); item != nil && h.addressesAsker(req, item) {
+			surface, ref := "", ""
+			if req.Origin != nil {
+				surface, ref = req.Origin.Surface, req.Origin.Ref
+			}
+			if surface == "" && req.FromPeer != "" && h.inbox.OwnerOf(req.FromPeer) != req.FromPeer {
+				surface = req.FromPeer // a surface speaking for the human (dashboard)
+			}
+			result, err := h.replyToInboxItem(ctx, item, InboxReplyRequest{Surface: surface, Ref: ref, Text: req.Text, Attachments: req.Attachments})
+			if err != nil {
+				return AskResponse{}, err
+			}
+			action, _ := result["action"].(string)
+			cid, _ := result["correlation_id"].(string)
+			if action == "asked" {
+				// The ask closed meanwhile: the reply went out as a new ask.
+				return AskResponse{CorrelationID: cid}, nil
+			}
+			return AskResponse{CorrelationID: cid, Answered: action}, nil
+		}
+	}
 	res, err := h.resolveAsk(ctx, req)
 	if err != nil {
 		return AskResponse{}, err
@@ -652,17 +680,31 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		return AskResponse{}, routeErr(http.StatusInternalServerError, err.Error())
 	}
 	cid = registered
+	// Where the human wrote it: the ask's origin, else the surface alias it
+	// was sent as ("dashboard"). Stored on both the inbox item and the
+	// message copy; answers push back there (#740).
+	surface := req.Origin.surface()
+	if surface == "" {
+		surface = service.HumanSurfaceAlias(req.FromPeer)
+	}
 	// The human's own ask is recorded before delivery, so an immediate answer
 	// finds its thread anchor.
 	if human, _ := h.inbox.Human(); human != "" && fromID == human {
-		surface, ref := "", ""
+		ref := ""
 		if req.Origin != nil {
-			surface, ref = req.Origin.Surface, req.Origin.Ref
+			ref = req.Origin.Ref
 		}
 		h.inbox.RecordOutbound(ctx, cid, target, req.Text, surface, ref, req.InReplyTo)
 	}
 	tracked, _ := h.ask.asks.Get(cid)
 	created := map[string]any{"to_peer": req.ToPeer, "from_peer": req.FromPeer, "text": clipTraceText(req.Text)}
+	if human, _ := h.inbox.Human(); human != "" && fromID == human {
+		// The human, whichever surface it wrote from (#740).
+		created["from_peer"] = "human"
+		if surface != "" {
+			created["surface"] = surface
+		}
+	}
 	if tracked != nil {
 		created = h.wire.WithProvenance(ctx, created, tracked.FromPeerID, tracked.ToPeerID)
 	}
@@ -685,7 +727,7 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		Attachments:   req.Attachments,
 		Question:      req.Question,
 		InReplyTo:     req.InReplyTo,
-		Surface:       req.Origin.surface(),
+		Surface:       surface,
 	})
 	if err != nil {
 		if di, ok := service.AsDeliveryInjection(err); ok {

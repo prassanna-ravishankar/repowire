@@ -58,6 +58,7 @@ func newInboxStackWith(t *testing.T, human config.HumanConfig) *inboxStack {
 	asks := service.NewAskTracker(0)
 	delivery := service.NewPeerDelivery(reg, h.Router(), transport, asks, store)
 	inbox := service.NewInbox(store, reg, transport, asks, human)
+	asks.SetOnSettled(inbox.AskSettled) // as main wires it
 	humanID, humanName, err := service.RegisterHumanPeer(context.Background(), reg, "prass", "m")
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +73,7 @@ func newInboxStackWith(t *testing.T, human config.HumanConfig) *inboxStack {
 	h.messaging.Register(mux, h.requireAuth)
 	h.registerAskLifecycleRoutes(mux)
 	h.registerInboxRoutes(mux)
+	h.registerConversationRoutes(mux)
 	h.registerSessionRoutes(mux)
 	h.EventsStreamRoutes(mux)
 	srv := httptest.NewServer(mux)
@@ -972,18 +974,16 @@ func TestHumanInboxAnswerOnlyActsOnlyOnAnOpenAsk(t *testing.T) {
 		t.Fatal("text closed a choice question")
 	}
 
-	// A progress note threaded under an open ask is not the ask: only the
-	// item rendered as that very ref counts.
+	// The asker's own progress note on its open ask points at that ask, so
+	// text right under the note answers it (#734, Prass: one rule for every
+	// surface).
 	open := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "ship it?"}))
 	openCID := open["correlation_id"].(string)
 	waitRef("704")
 	_ = decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "CI is running", "correlation_id": openCID}))
 	waitRef("705")
-	if resp := answer("705", "new request"); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("answer_only under a progress note = %d, want 404", resp.StatusCode)
-	}
-	if ask, _ := s.asks.Get(openCID); ask.Closed {
-		t.Fatal("text under a progress note closed the ask above it")
+	if got := decodeBody(t, answer("705", "go")); got["action"] != "acked" || got["correlation_id"] != openCID {
+		t.Fatalf("answer_only under the asker's progress note = %+v, want it to answer the ask", got)
 	}
 
 	items, err := s.store.ListInbox(context.Background(), state.InboxFilter{})

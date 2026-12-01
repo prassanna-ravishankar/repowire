@@ -262,13 +262,15 @@ func (t ShareToken) address() string {
 }
 
 // shows decides what a share viewer sees: events about the shared peer. The
-// human's inbox is never part of a shared session. With a peer_id the match is
+// human's inbox, and the conversation signals about it (#740), are never part
+// of a shared session. With a peer_id the match is
 // on the peer_id fields only, so a rename keeps the stream and a peer that
 // later takes the old name never shows up in it. Name fields and a runtime
 // session_id are not identities: either can equal the shared id by chance.
 // Without a peer_id the match is by name, as before.
 func (t ShareToken) shows(event map[string]any) bool {
-	if strings.HasPrefix(stringValue(event["type"]), "inbox_") {
+	switch typ := stringValue(event["type"]); {
+	case strings.HasPrefix(typ, "inbox_"), typ == "conversation_item", typ == "activity_item":
 		return false
 	}
 	keys, want := []string{"peer", "peer_name", "from", "from_peer", "to", "to_peer", "display_name"}, t.PeerName

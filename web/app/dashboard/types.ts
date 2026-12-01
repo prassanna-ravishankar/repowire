@@ -235,7 +235,9 @@ export interface Event {
     | "peer_not_addressable"
     | "offline_peer_still_has_runtime_evidence"
     | "inbox_item"
-    | "inbox_updated";
+    | "inbox_updated"
+    | "conversation_item"
+    | "activity_item";
   timestamp: string;
   agent_pid?: number;
   from?: string;
@@ -291,6 +293,12 @@ export interface Event {
   hops?: number;
 }
 
+/** A conversation event (#740) announces an item of GET /conversation; the
+ * item itself is pulled. It is a signal for views, not a feed entry. */
+export function isConversationEvent(event: Event): boolean {
+  return event.type === "conversation_item" || event.type === "activity_item";
+}
+
 /** An inbox event announces a change; the item itself is read from /inbox. */
 export function isInboxEvent(event: Event): boolean {
   return event.type === "inbox_item" || event.type === "inbox_updated";
@@ -317,6 +325,16 @@ export interface InboxItem {
   /** What the human answered with: their words, or the chosen option's title. */
   reply_text?: string;
   reply_option_id?: string;
+  /**
+   * Set when it closed without the human: "withdrawn" (an ask its sender or an
+   * operator cancelled) or "resolved" (a notice its sender closed), #732; or,
+   * closed by the daemon (resolved_by "daemon"), "expired", "closed" or "lost", #733.
+   */
+  resolution?: "withdrawn" | "resolved" | "expired" | "closed" | "lost";
+  resolved_at?: string;
+  /** Who closed it: a peer id, or "operator". */
+  resolved_by?: string;
+  resolution_reason?: string;
   question?: AskQuestion | null;
   attachments?: AttachmentRef[];
 }

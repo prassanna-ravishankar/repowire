@@ -31,12 +31,13 @@ func IsHumanSender(from, fromRole string) bool {
 
 // FormatInbound renders one delivered message. text is the wire body: the
 // message, its ask hint and its attachment lines (see AskHint,
-// FormatAttachments).
+// FormatAttachments). The human is @human whichever surface they wrote
+// from (#740); ParseInbound still reads the older surface-named heads.
 func FormatInbound(from, fromRole, to, typ, correlationID, messageID, text string) string {
 	from = strings.TrimPrefix(from, "@")
 	to = strings.TrimPrefix(to, "@")
 	if IsHumanSender(from, fromRole) {
-		head := "@" + from
+		head := "@human"
 		if to != "" {
 			head += " → @" + to
 		}

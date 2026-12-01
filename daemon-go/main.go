@@ -601,6 +601,17 @@ func runDaemon() {
 		relayClient.Start(ctx)
 	}
 
+	// The human's unanswered asks whose ask the daemon no longer holds (closed
+	// while it was down, or lost before #718) say so instead of waiting
+	// forever (#733). After restore and remote rehydration, before serving.
+	if inbox != nil {
+		if n, err := inbox.SweepLost(ctx); err != nil {
+			log.Printf("inbox: lost-ask sweep: %v", err)
+		} else if n > 0 {
+			log.Printf("inbox: %d unanswered asks were no longer open; marked lost", n)
+		}
+	}
+
 	// (13) Register HTTP/ws handlers.
 	mux := http.NewServeMux()
 	h.Routes(mux)

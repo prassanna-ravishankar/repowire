@@ -381,6 +381,18 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 			d.messages.Discard(ctx, msg)
 		}
 	}()
+	// The human's own notify is part of their conversation (#740): recorded
+	// once it went out. A reply (an ack or decline) is the ask's answer.
+	if d.inbox != nil && kind == state.MessageNotify && from != nil {
+		if human, _ := d.inbox.Human(); human != "" && from.PeerID == human {
+			surface := d.humanSurface(from, params.FromPeer, params.Surface)
+			defer func() {
+				if err == nil {
+					d.inbox.RecordOutboundNotify(ctx, params.DeliveryID, target, params.Text, surface, params.InReplyTo)
+				}
+			}()
+		}
+	}
 	var pull bool
 	// The spawn seed starts the session, before the peer could choose a mode
 	// or act on a nudge: it is always pushed.
@@ -1275,21 +1287,29 @@ func (d *PeerDelivery) markTransportUnreachable(ctx context.Context, target *pro
 }
 
 // humanSurface names the surface a message from the human came through: the
-// one the sender named (an ask's origin), else the alias it was sent as
-// ("dashboard", "telegram"). Empty for any other sender, and when the human
-// is addressed by its own name. Stored as given; readers map the names.
+// one the sender named (an ask's origin), else the surface alias it was sent
+// as (HumanSurfaceAlias, the rule the ask route's inbox item uses too).
+// Empty for any other sender, and when the human sent as itself. Stored as
+// given; readers map the names.
 func (d *PeerDelivery) humanSurface(from *proto.Peer, raw, named string) string {
 	if d.inbox == nil || from == nil {
 		return ""
 	}
-	human, name := d.inbox.Human()
+	human, _ := d.inbox.Human()
 	if human == "" || from.PeerID != human {
 		return ""
 	}
 	if named != "" {
 		return named
 	}
-	if raw != "" && raw != string(human) && raw != string(name) {
+	return HumanSurfaceAlias(raw)
+}
+
+// HumanSurfaceAlias is the surface a sender address names when it is one of
+// the human's doors ("dashboard", "telegram", "slack"), else "".
+func HumanSurfaceAlias(raw string) string {
+	switch raw {
+	case "dashboard", "telegram", "slack":
 		return raw
 	}
 	return ""

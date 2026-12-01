@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,6 +69,8 @@ type InboxStore interface {
 	ResolveInboxItem(ctx context.Context, id, resolution, by, reason string) (bool, error)
 	InboxItemByTrace(ctx context.Context, traceID string) (*state.InboxItem, error)
 	InboxRefs(ctx context.Context, id, surface string) ([]string, error)
+	PeerMessage(ctx context.Context, id string) (*state.PeerMessage, error)
+	PeerMessagesByTrace(ctx context.Context, traceIDs []string) ([]state.PeerMessage, error)
 }
 
 // inboxRegistry is the slice of *peer.Registry the inbox reads and annotates.
@@ -125,6 +128,7 @@ type Inbox struct {
 	human     proto.PeerID
 	humanName proto.DisplayName
 	local     []LocalSurface
+	outbound  []func(itemID string) // OnOutbound; guarded by mu
 
 	pushTimeout  time.Duration
 	catchUpLimit int
@@ -267,22 +271,22 @@ func (i *Inbox) Store(ctx context.Context, params InboxStoreParams) (InboxReceip
 		return InboxReceipt{}, err
 	}
 	var targets []surfaceTarget
-	for _, target := range i.pushTargets(item.Kind) {
+	for _, target := range i.toOrigin(ctx, item, i.pushTargets(item.Kind)) {
 		if i.claim(item.ID, target.name) {
 			targets = append(targets, target)
 		}
 	}
 	i.liveMu.Unlock()
-	i.trace(ctx, item, "inbox_stored", "", map[string]any{"item_id": item.ID, "kind": item.Kind})
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, target.name)
+	}
+	i.trace(ctx, item, "inbox_stored", "", map[string]any{"item_id": item.ID, "kind": item.Kind, "surfaces": names})
 	i.reg.AddEvent(ctx, "inbox_item", map[string]any{
 		"item_id": item.ID, "kind": item.Kind, "from": item.FromName,
 		"from_peer_id": item.FromPeerID, "correlation_id": item.CorrelationID,
 	})
 
-	names := make([]string, 0, len(targets))
-	for _, target := range targets {
-		names = append(names, target.name)
-	}
 	snapshot := *item
 	now := i.now()
 	for _, target := range targets {
@@ -322,7 +326,8 @@ func (i *Inbox) RecordOutbound(ctx context.Context, cid string, to *proto.Peer, 
 		log.Printf("inbox: record outbound %s: %v", cid, err)
 		return
 	}
-	if surface != "" && ref != "" {
+	defer i.recordedOutbound(item.ID)
+	if surface != "" {
 		if err := i.store.RecordInboxPush(ctx, item.ID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref}); err != nil {
 			log.Printf("inbox: record outbound ref %s: %v", cid, err)
 		}
@@ -405,7 +410,14 @@ func (i *Inbox) OpenAsks(ctx context.Context) ([]state.InboxItem, error) {
 const (
 	ResolutionWithdrawn = "withdrawn" // an ask its sender, the operator or an orchestrator cancelled
 	ResolutionResolved  = "resolved"  // a notice its sender closed
+	// An ask that closed without the human (#733).
+	ResolutionExpired = "expired" // its lifetime ran out
+	ResolutionClosed  = "closed"  // closed some other way (send failure, its holder retired, ...)
+	ResolutionLost    = "lost"    // the daemon no longer holds it (closed while down, or before #718)
 )
+
+// daemonResolver is who closed an item when no one did: the daemon.
+const daemonResolver = "daemon"
 
 // Resolve records that item was closed by someone other than the human (#732)
 // and tells every surface at once: the item leaves needs-reply and unread
@@ -413,6 +425,12 @@ const (
 // "operator"), byName how surfaces name them. False when the item was already
 // resolved or answered.
 func (i *Inbox) Resolve(ctx context.Context, item *state.InboxItem, resolution, by, byName, reason string) (bool, error) {
+	return i.resolve(ctx, item, resolution, by, byName, reason, true)
+}
+
+// resolve is Resolve; announce false records it without telling surfaces
+// (a startup sweep over old items must not post under each of them).
+func (i *Inbox) resolve(ctx context.Context, item *state.InboxItem, resolution, by, byName, reason string, announce bool) (bool, error) {
 	changed, err := i.store.ResolveInboxItem(ctx, item.ID, resolution, by, reason)
 	if err != nil || !changed {
 		return changed, err
@@ -420,9 +438,77 @@ func (i *Inbox) Resolve(ctx context.Context, item *state.InboxItem, resolution, 
 	detail := map[string]any{"item_id": item.ID, "resolution": resolution, "resolved_by": by, "read": true, "answerable": false}
 	i.trace(ctx, item, "inbox_resolved", "", detail)
 	i.reg.AddEvent(ctx, "inbox_updated", detail)
-	id := item.ID
-	i.spawn(func() { i.announceResolved(id, resolution, byName, reason) })
+	if announce {
+		id := item.ID
+		i.spawn(func() { i.announceResolved(id, resolution, byName, reason) })
+	}
 	return true, nil
+}
+
+// closeResolution is how the human's item reads once the ask behind it
+// closed without them, and why, in words; "" when the close is recorded
+// elsewhere: the human's own answer (as the reply) or a cancel (WithdrawAsk,
+// with its actor). held reports whether the human still held the ask.
+func closeResolution(ask *Ask, reason string, held bool) (resolution, why string) {
+	if !held {
+		// They handed it on, and it closed with its new holder.
+		switch reason {
+		case "cancelled":
+			return "", ""
+		case "evicted", "expired":
+			return ResolutionExpired, "handed on, and it expired with its new holder"
+		}
+		return ResolutionClosed, "handed on, and settled by its new holder"
+	}
+	switch reason {
+	case "ack", "ack_with_msg", "declined", "cancelled":
+		return "", ""
+	case "answered":
+		// A blocking question's timer commits its default answer: the human
+		// did not answer, it timed out.
+		if answeredByDefault(ask) {
+			return ResolutionExpired, "no answer before it timed out"
+		}
+		return "", ""
+	case "evicted", "expired":
+		return ResolutionExpired, "no answer before it expired, or its asker left the mesh"
+	case "reply_to":
+		return ResolutionClosed, "superseded by a follow-up"
+	case "send_failed", "not_delivered":
+		return ResolutionClosed, "could not be delivered"
+	}
+	return ResolutionClosed, reason
+}
+
+// SweepLost marks lost every unanswered ask item whose ask the tracker no
+// longer holds: it closed while the daemon was down, or before open asks
+// survived a restart (#718). Run once at startup, after asks are restored
+// and rehydrated. Surfaces are not told: these are old items.
+func (i *Inbox) SweepLost(ctx context.Context) (int, error) {
+	items, err := i.store.AllUnrepliedInboxAsks(ctx)
+	if err != nil {
+		return 0, err
+	}
+	lost := 0
+	for idx := range items {
+		item := &items[idx]
+		if item.Resolution != "" || item.CorrelationID == "" {
+			continue
+		}
+		if i.asks != nil {
+			if _, ok := i.asks.Get(item.CorrelationID); ok {
+				continue
+			}
+		}
+		changed, err := i.resolve(ctx, item, ResolutionLost, daemonResolver, "", "no longer open when the daemon started", false)
+		if err != nil {
+			return lost, err
+		}
+		if changed {
+			lost++
+		}
+	}
+	return lost, nil
 }
 
 // WithdrawAsk resolves the human's unanswered items for ask cid as withdrawn
@@ -444,6 +530,54 @@ func (i *Inbox) WithdrawAsk(ctx context.Context, cid, by, byName, reason string)
 		}
 	}
 	return changed, nil
+}
+
+// AskItems is the human's unanswered items for ask cid.
+func (i *Inbox) AskItems(ctx context.Context, cid string) ([]state.InboxItem, error) {
+	return i.store.UnrepliedInboxAsks(ctx, cid)
+}
+
+// OnOutbound calls f with the id of each item the human sends (their asks
+// and notifies), which emit no inbox event of their own. Set while wiring;
+// f must hand the id to its own worker.
+func (i *Inbox) OnOutbound(f func(itemID string)) {
+	i.mu.Lock()
+	i.outbound = append(i.outbound, f)
+	i.mu.Unlock()
+}
+
+func (i *Inbox) recordedOutbound(itemID string) {
+	i.mu.RLock()
+	fs := append([]func(string){}, i.outbound...)
+	i.mu.RUnlock()
+	for _, f := range fs {
+		f(itemID)
+	}
+}
+
+// RecordOutboundNotify records a notify the human sent (#740), so their side
+// of a conversation holds their notifies as well as their asks.
+func (i *Inbox) RecordOutboundNotify(ctx context.Context, deliveryID string, to *proto.Peer, text, surface, inReplyTo string) {
+	human, humanName := i.Human()
+	if human == "" || to == nil {
+		return
+	}
+	item := &state.InboxItem{
+		Direction: state.InboxOut, Kind: InboxNotify, TraceID: deliveryID, TraceKind: "notify",
+		FromPeerID: string(human), FromName: string(humanName),
+		ToPeerID: string(to.PeerID), ToName: string(to.DisplayName),
+		Text: text, InReplyTo: inReplyTo,
+	}
+	if err := i.store.InsertInboxItem(ctx, item); err != nil {
+		log.Printf("inbox: record outbound notify %s: %v", deliveryID, err)
+		return
+	}
+	defer i.recordedOutbound(item.ID)
+	if surface != "" {
+		if err := i.store.RecordInboxPush(ctx, item.ID, state.InboxPush{Surface: surface, Status: state.PushPushed}); err != nil {
+			log.Printf("inbox: record outbound notify surface %s: %v", deliveryID, err)
+		}
+	}
 }
 
 // ItemByDelivery finds the item a notify to the human was stored as, by its
@@ -508,7 +642,7 @@ func (i *Inbox) Answerable(item *state.InboxItem) bool {
 // event left, so the last update for an item tells the truth.
 func (i *Inbox) AskSettled(ev AskSettled) {
 	human, _ := i.Human()
-	if human == "" || ev.Ask == nil || (ev.Ask.ToPeerID != human && ev.MovedFrom != human) {
+	if human == "" || ev.Ask == nil || (ev.Ask.ToPeerID != human && ev.MovedFrom != human && !(ev.Ask.Closed && ev.Ask.HeldBefore(human))) {
 		return
 	}
 	i.settleMu.Lock()
@@ -576,11 +710,21 @@ func (i *Inbox) drainSettles() {
 			continue
 		}
 		answerable := !ev.Ask.Closed && ev.Ask.ToPeerID == human
+		resolution, why := "", ""
+		if ev.Ask.Closed {
+			resolution, why = closeResolution(ev.Ask, ev.Reason, ev.Ask.ToPeerID == human)
+		}
 		for idx := range items {
 			item := &items[idx]
 			detail := map[string]any{"item_id": item.ID, "answerable": answerable, "reason": ev.Reason, "holder": string(ev.Ask.ToPeerName)}
 			i.trace(ctx, item, "inbox_settled", "", detail)
 			i.reg.AddEvent(ctx, "inbox_updated", detail)
+			// It closed without the human answering: say how (#733).
+			if resolution != "" {
+				if _, err := i.Resolve(ctx, item, resolution, daemonResolver, "", why); err != nil {
+					log.Printf("inbox: settle %s as %s: %v", item.ID, resolution, err)
+				}
+			}
 		}
 	}
 }
@@ -765,6 +909,78 @@ func (i *Inbox) progressThread(cid, sender string) string {
 		return ""
 	}
 	return cid
+}
+
+// toOrigin narrows an item's pushes to the surface the human wrote from,
+// when the item answers the human's ask or replies in a thread the human
+// started (#740): the conversation stays where it began. Recording is not
+// narrowed (the item is one inbox item, on every surface). When that
+// surface is not live, or the origin is unknown, the item fans out as usual
+// so an answer never strands.
+func (i *Inbox) toOrigin(ctx context.Context, item *state.InboxItem, targets []surfaceTarget) []surfaceTarget {
+	if item.Kind == InboxBroadcast {
+		return targets
+	}
+	origin := pushSurface(i.originSurface(ctx, item))
+	if origin == "" {
+		return targets
+	}
+	for _, t := range targets {
+		if t.name == origin {
+			return []surfaceTarget{t}
+		}
+	}
+	return targets
+}
+
+// originSurface is the surface the human sent the message item answers or
+// replies to: its thread (an ask of the human's) or its in_reply_to (the
+// human's inbox item, message copy, or ask). "" when that is not the
+// human's, or was sent with no surface recorded.
+func (i *Inbox) originSurface(ctx context.Context, item *state.InboxItem) string {
+	human, _ := i.Human()
+	ofDelivery := func(traceID string) string {
+		if traceID == "" {
+			return ""
+		}
+		msgs, err := i.store.PeerMessagesByTrace(ctx, []string{traceID})
+		if err != nil {
+			return ""
+		}
+		for _, m := range msgs {
+			if m.FromPeerID == string(human) && m.Surface != "" {
+				return m.Surface
+			}
+		}
+		return ""
+	}
+	if s := ofDelivery(item.CorrelationID); s != "" {
+		return s
+	}
+	ref := item.InReplyTo
+	switch {
+	case strings.HasPrefix(ref, "inb-"):
+		if parent, err := i.store.InboxItem(ctx, ref); err == nil && parent != nil && parent.Direction == state.InboxOut {
+			return ofDelivery(parent.TraceID)
+		}
+	case strings.HasPrefix(ref, "msg-"):
+		if m, err := i.store.PeerMessage(ctx, ref); err == nil && m != nil && m.FromPeerID == string(human) {
+			return m.Surface
+		}
+	default:
+		return ofDelivery(ref)
+	}
+	return ""
+}
+
+// pushSurface names the push target that serves an origin surface: the
+// app and the web both read the dashboard surface today.
+func pushSurface(origin string) string {
+	switch origin {
+	case "ios", "app", "web":
+		return "dashboard"
+	}
+	return origin
 }
 
 // surfaceTarget is one surface a push goes to: a peer that renders the inbox,
@@ -1051,4 +1267,20 @@ func RegisterHumanPeer(ctx context.Context, reg *peer.Registry, name, machine st
 	}
 	reg.SetHumanPeer(id)
 	return id, assigned, nil
+}
+
+// answeredByDefault reports whether a question's recorded answer is its
+// default_answer, which only its timer commits (a timed-out question, or a
+// tool permission denied by default).
+func answeredByDefault(ask *Ask) bool {
+	if ask == nil || ask.Answer == nil {
+		return false
+	}
+	if ask.Answer.Outcome == "timed_out" {
+		return true
+	}
+	def, _ := ask.Question["default_answer"].(map[string]any)
+	outcome, _ := def["outcome"].(string)
+	message, _ := def["message"].(string)
+	return outcome != "" && outcome == ask.Answer.Outcome && ask.Answer.Message != nil && *ask.Answer.Message == message
 }

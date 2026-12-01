@@ -123,7 +123,7 @@ func (h *Hub) validateMCPIdentity(r *http.Request) {
 		return
 	}
 	reason := "store_unavailable"
-	peer, _ := h.reg.GetPeerByName(claimed, nil)
+	peer, _ := h.reg.ResolvePeer(claimed, nil)
 	switch {
 	case proof == "":
 		// The shim holds this peer's certificate but could neither validate
@@ -305,7 +305,7 @@ func (h *Hub) mcpWhoami(fromPeer string) *mcp.CallToolResult {
 func (h *Hub) mcpListPeers(ctx context.Context, args mcpListPeersArgs, caller string) *mcp.CallToolResult {
 	h.reg.LazyRepair(ctx)
 	peers := h.reg.GetAllPeers()
-	me, _ := h.reg.GetPeerByName(caller, nil)
+	me, _ := h.reg.ResolvePeer(caller, nil)
 	if !args.ShowOffline {
 		peers = filterPeers(peers, func(p *proto.Peer) bool {
 			return p.Status == proto.StatusOnline || p.Status == proto.StatusBusy
@@ -460,7 +460,7 @@ func (h *Hub) mcpSendCircle(caller, requested string) *string {
 	if requested != "" {
 		return &requested
 	}
-	if peer, _ := h.reg.GetPeerByName(caller, nil); peer != nil && peer.Circle != "" {
+	if peer, _ := h.reg.ResolvePeer(caller, nil); peer != nil && peer.Circle != "" {
 		return &peer.Circle
 	}
 	return nil
