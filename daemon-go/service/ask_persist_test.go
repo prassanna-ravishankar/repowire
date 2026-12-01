@@ -328,6 +328,14 @@ func TestEveryAskFieldIsDecidedForPersistence(t *testing.T) {
 			t.Errorf("Ask.%s: decide whether it persists (askRecord) or is live-only (this test)", f.Name)
 		}
 	}
+	// A hop's session id only serves an undo in the same process.
+	delegationLiveOnly := map[string]bool{"fromSessionID": true}
+	dt := reflect.TypeOf(Delegation{})
+	for i := 0; i < dt.NumField(); i++ {
+		if f := dt.Field(i); !f.IsExported() && !delegationLiveOnly[f.Name] {
+			t.Errorf("Delegation.%s: decide whether it persists or is live-only (this test)", f.Name)
+		}
+	}
 	// Exported fields round-trip: set each to a non-zero value and compare.
 	in := Ask{CorrelationID: "ask-x"}
 	v := reflect.ValueOf(&in).Elem()
