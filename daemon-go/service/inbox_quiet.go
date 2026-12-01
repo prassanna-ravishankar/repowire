@@ -40,11 +40,18 @@ func (i *Inbox) window(target surfaceTarget) (config.QuietWindow, bool) {
 // holding it would let the deadline decide. Read from the question itself,
 // so a scheduled, delegated or relayed blocking question counts too.
 func blockingQuestion(item *state.InboxItem) bool {
-	if item.Question == nil {
+	return isBlockingQuestion(item.Question)
+}
+
+// isBlockingQuestion reports whether a question envelope has a deadline: a
+// blocking question or a tool permission, answered by a waiter inside the
+// daemon or its default answer.
+func isBlockingQuestion(question map[string]any) bool {
+	if question == nil {
 		return false
 	}
-	blocking, _ := item.Question["blocking"].(bool)
-	scope, _ := item.Question["scope"].(string)
+	blocking, _ := question["blocking"].(bool)
+	scope, _ := question["scope"].(string)
 	return blocking || scope == "tool_permission"
 }
 

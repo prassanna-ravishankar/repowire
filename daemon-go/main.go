@@ -655,17 +655,18 @@ func runDaemon() {
 	// live WS read loop can still be running when store.Close() returns; closing
 	// it requires a hub-level socket sweep, which is out of scope for this fix.
 	inbox.Close() // joins in-flight surface pushes before the store closes
-	// Last: the open asks as they stand after the drain (#718). Write-through
-	// already holds them; this covers any change it missed.
+	delivery.Close()
+	transport.CloseACP()
+	exitWatch.Close()
+	reg.Close()
+	// Last before the store closes: the open asks as they stand once every
+	// component that can still change them has stopped (#718). Write-through
+	// already holds them; this stops it and covers any change it missed.
 	flushCtx, flushDone := context.WithTimeout(context.Background(), 5*time.Second)
 	if err := asks.Flush(flushCtx); err != nil {
 		log.Printf("asks: shutdown flush failed, the next start restores the last written state: %v", err)
 	}
 	flushDone()
-	delivery.Close()
-	transport.CloseACP()
-	exitWatch.Close()
-	reg.Close()
 	if err := store.Close(); err != nil {
 		log.Printf("close state db: %v", err)
 	}

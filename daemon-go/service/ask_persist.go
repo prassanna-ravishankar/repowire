@@ -58,6 +58,9 @@ func decodeAsk(row state.AskRow) (*Ask, error) {
 	if ask.Closed {
 		return nil, fmt.Errorf("record is closed (%s)", ask.CloseReason)
 	}
+	if isBlockingQuestion(ask.Question) {
+		return nil, fmt.Errorf("a blocking question's waiter did not survive the restart")
+	}
 	ask.issued = rec.Issued
 	ask.registeredDelivery = rec.RegisteredDelivery
 	if ask.registeredDelivery == "" {
@@ -70,22 +73,68 @@ func decodeAsk(row state.AskRow) (*Ask, error) {
 	return &ask, nil
 }
 
-// askPersister writes the tracker's snapshots in order and only what changed.
+// askPersister writes the tracker's snapshots on one writer goroutine, so an
+// ask operation never waits on the database: unlock offers the newest
+// snapshot and returns, and the writer writes only what changed since its last
+// write. Snapshots are numbered under t.mu; an older one offered late is
+// dropped. The writer is woken by a channel, never on a timer.
 type askPersister struct {
-	store   AskStore
+	store AskStore
+
 	mu      sync.Mutex
-	lastSeq uint64
+	nextSeq uint64
+	next    map[string]string // newest snapshot not yet written; nil when none
+
+	writeMu sync.Mutex
 	written map[string]string // cid -> record last written
+
+	wake    chan struct{}
+	stop    chan struct{}
+	stopped chan struct{}
 }
 
-// write stores snapshot seq unless a newer one was already written.
-func (p *askPersister) write(seq uint64, open map[string]string) {
+func newAskPersister(store AskStore, written map[string]string) *askPersister {
+	p := &askPersister{store: store, written: written, wake: make(chan struct{}, 1), stop: make(chan struct{}), stopped: make(chan struct{})}
+	go p.run()
+	return p
+}
+
+// offer hands the writer snapshot seq; a newer one already offered wins.
+func (p *askPersister) offer(seq uint64, open map[string]string) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if seq <= p.lastSeq {
+	if seq > p.nextSeq {
+		p.nextSeq, p.next = seq, open
+	}
+	p.mu.Unlock()
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (p *askPersister) run() {
+	defer close(p.stopped)
+	for {
+		select {
+		case <-p.wake:
+			p.drain()
+		case <-p.stop:
+			return
+		}
+	}
+}
+
+// drain writes the pending snapshot, if any.
+func (p *askPersister) drain() {
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	p.mu.Lock()
+	open := p.next
+	p.next = nil
+	p.mu.Unlock()
+	if open == nil {
 		return
 	}
-	p.lastSeq = seq
 	var rows []state.AskRow
 	for cid, record := range open {
 		if p.written[cid] != record {
@@ -104,36 +153,33 @@ func (p *askPersister) write(seq uint64, open map[string]string) {
 	ctx, cancel := context.WithTimeout(context.Background(), askPersistTimeout)
 	defer cancel()
 	if err := p.store.WriteAskRows(ctx, rows, gone, false); err != nil {
-		// Leave written as it was: the next change writes the difference again.
+		// Keep written as it was: the next change writes the difference again.
 		log.Printf("asks: persisting %d changed and %d closed asks failed: %v", len(rows), len(gone), err)
 		return
 	}
 	p.written = open
 }
 
-// replace makes the table hold exactly open.
-func (p *askPersister) replace(ctx context.Context, seq uint64, open map[string]string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	rows := make([]state.AskRow, 0, len(open))
-	for cid, record := range open {
-		rows = append(rows, state.AskRow{CorrelationID: cid, Record: record})
+// close stops the writer after any write in progress; offers after it are
+// not written.
+func (p *askPersister) close() {
+	select {
+	case <-p.stop:
+	default:
+		close(p.stop)
 	}
-	if err := p.store.WriteAskRows(ctx, rows, nil, true); err != nil {
-		return err
-	}
-	if seq > p.lastSeq {
-		p.lastSeq = seq
-	}
-	p.written = open
-	return nil
+	<-p.stopped
 }
 
 // openRecordsLocked encodes every open ask. Caller holds t.mu.
 func (t *AskTracker) openRecordsLocked() map[string]string {
 	open := make(map[string]string, len(t.asks))
 	for cid, ask := range t.asks {
-		if ask.Closed || ask.evicted {
+		// A blocking question (a tool permission, an ACP permission, a
+		// /query) is answered by a waiter inside the daemon within a minute,
+		// or by its default answer; neither outlives the process, so it is
+		// not kept.
+		if ask.Closed || ask.evicted || isBlockingQuestion(ask.Question) {
 			continue
 		}
 		record, err := encodeAsk(ask)
@@ -182,8 +228,7 @@ func (t *AskTracker) Restore(ctx context.Context, store AskStore) (RestoredAsks,
 		written[row.CorrelationID] = row.Record
 		out.Restored = append(out.Restored, ask.clone())
 	}
-	p := &askPersister{store: store, written: written}
-	t.persist = p
+	t.persist = newAskPersister(store, written)
 	t.changed = true // asks registered before Restore, and dropped rows, get written
 	t.unlock()
 	if len(out.Failed) > 0 {
@@ -198,8 +243,9 @@ func (t *AskTracker) Restore(ctx context.Context, store AskStore) (RestoredAsks,
 	return out, nil
 }
 
-// Flush replaces the persisted asks with the tracker's open asks. The daemon
-// calls it at graceful shutdown, after the HTTP drain.
+// Flush stops write-through and replaces the persisted asks with the
+// tracker's open asks. The daemon calls it at graceful shutdown, last before
+// the store closes; changes after it are not persisted.
 func (t *AskTracker) Flush(ctx context.Context) error {
 	t.mu.Lock()
 	p := t.persist
@@ -207,9 +253,30 @@ func (t *AskTracker) Flush(ctx context.Context) error {
 		t.mu.Unlock()
 		return nil
 	}
-	t.persistSeq++
-	seq, open := t.persistSeq, t.openRecordsLocked()
+	t.persist = nil
 	t.changed = false
+	open := t.openRecordsLocked()
 	t.mu.Unlock()
-	return p.replace(ctx, seq, open)
+	p.close()
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	rows := make([]state.AskRow, 0, len(open))
+	for cid, record := range open {
+		rows = append(rows, state.AskRow{CorrelationID: cid, Record: record})
+	}
+	if err := p.store.WriteAskRows(ctx, rows, nil, true); err != nil {
+		return err
+	}
+	p.written = open
+	return nil
+}
+
+// syncPersist writes any pending snapshot now (tests).
+func (t *AskTracker) syncPersist() {
+	t.mu.Lock()
+	p := t.persist
+	t.mu.Unlock()
+	if p != nil {
+		p.drain()
+	}
 }

@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
+	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -33,6 +36,19 @@ func askRowIDs(t *testing.T, store *state.Store) []string {
 	return ids
 }
 
+// stopWriting is a crash: what write-through has written stays, and nothing
+// is written after it.
+func stopWriting(tr *AskTracker) {
+	tr.syncPersist()
+	tr.mu.Lock()
+	p := tr.persist
+	tr.persist = nil
+	tr.mu.Unlock()
+	if p != nil {
+		p.close()
+	}
+}
+
 // An open ask, its hand-off and its question survive a restart; a closed one
 // leaves no row.
 func TestOpenAsksSurviveARestart(t *testing.T) {
@@ -59,14 +75,17 @@ func TestOpenAsksSurviveARestart(t *testing.T) {
 	}
 	first.Release(open)
 	closed, _ := first.Register(ctx, RegisterAskParams{FromPeerID: "p-a", ToPeerID: "p-b", Text: "done?"})
+	first.syncPersist()
 	if ids := askRowIDs(t, store); len(ids) != 2 {
 		t.Fatalf("rows while both are open = %v", ids)
 	}
 	first.Close(ctx, closed, "ack")
+	first.syncPersist()
 	if ids := askRowIDs(t, store); len(ids) != 1 || ids[0] != open {
 		t.Fatalf("rows after a close = %v, want only %s", ids, open)
 	}
 	before, _ := first.Get(open)
+	stopWriting(first)
 
 	second := NewAskTracker(0)
 	got, err := second.Restore(ctx, store)
@@ -97,6 +116,7 @@ func TestOpenAsksSurviveARestart(t *testing.T) {
 	if ask, _ := second.Get(open); !ask.Closed {
 		t.Fatalf("restored ask did not close: %+v", ask)
 	}
+	second.syncPersist()
 	if ids := askRowIDs(t, store); len(ids) != 0 {
 		t.Fatalf("rows after the restored ask closed = %v", ids)
 	}
@@ -119,6 +139,7 @@ func TestRestoredAskKeepsItsGenerationCounter(t *testing.T) {
 	}
 	first.Release(cid)
 	issued := first.asks[cid].issued
+	stopWriting(first)
 
 	second := NewAskTracker(0)
 	_, _ = second.Restore(ctx, store)
@@ -151,6 +172,7 @@ func TestRestoredAskReturnsToItsRegisteredDelivery(t *testing.T) {
 	first.mu.Lock()
 	first.markChanged()
 	first.unlock()
+	stopWriting(first)
 
 	second := NewAskTracker(0)
 	_, _ = second.Restore(ctx, store)
@@ -166,6 +188,7 @@ func TestUnrestorableAskRowsAreReportedAndDropped(t *testing.T) {
 	good := NewAskTracker(0)
 	_, _ = good.Restore(ctx, store)
 	cid, _ := good.Register(ctx, RegisterAskParams{FromPeerID: "p-a", ToPeerID: "p-b", Text: "q"})
+	stopWriting(good)
 	if err := store.WriteAskRows(ctx, []state.AskRow{{CorrelationID: "ask-bad", Record: "{not json"}}, nil, false); err != nil {
 		t.Fatal(err)
 	}
@@ -178,6 +201,7 @@ func TestUnrestorableAskRowsAreReportedAndDropped(t *testing.T) {
 	if _, ok := got.Failed["ask-bad"]; !ok || len(got.Restored) != 1 || got.Restored[0].CorrelationID != cid {
 		t.Fatalf("restore = %+v", got)
 	}
+	tr.syncPersist()
 	if ids := askRowIDs(t, store); len(ids) != 1 || ids[0] != cid {
 		t.Fatalf("rows = %v, want only %s", ids, cid)
 	}
@@ -210,9 +234,11 @@ func TestFlushReplacesThePersistedAsks(t *testing.T) {
 func TestAskPersisterKeepsTheNewestSnapshot(t *testing.T) {
 	ctx := context.Background()
 	store := newAskStore(t)
-	p := &askPersister{store: store, written: map[string]string{}}
-	p.write(2, map[string]string{"ask-1": `{"new":true}`})
-	p.write(1, map[string]string{"ask-1": `{"old":true}`, "ask-2": `{}`})
+	p := newAskPersister(store, map[string]string{})
+	p.close() // drive it by hand
+	p.offer(2, map[string]string{"ask-1": `{"new":true}`})
+	p.offer(1, map[string]string{"ask-1": `{"old":true}`, "ask-2": `{}`})
+	p.drain()
 	rows, err := store.OpenAskRows(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -230,6 +256,7 @@ func TestRestoreKeepsAsksAlreadyRegistered(t *testing.T) {
 	old := NewAskTracker(0)
 	_, _ = old.Restore(ctx, store)
 	cid, _ := old.Register(ctx, RegisterAskParams{CorrelationID: "ask-same", FromPeerID: "p-a", ToPeerID: "p-b", Text: "old"})
+	stopWriting(old)
 
 	tr := NewAskTracker(0)
 	_, _ = tr.Register(ctx, RegisterAskParams{CorrelationID: cid, FromPeerID: proto.PeerID("p-a"), ToPeerID: "p-b", Text: "live"})
@@ -239,6 +266,7 @@ func TestRestoreKeepsAsksAlreadyRegistered(t *testing.T) {
 	if ask, _ := tr.Get(cid); ask.Text != "live" {
 		t.Fatalf("text = %q, want the live ask", ask.Text)
 	}
+	tr.syncPersist()
 	rows, _ := store.OpenAskRows(ctx)
 	if len(rows) != 1 {
 		t.Fatalf("rows = %+v", rows)
@@ -246,5 +274,177 @@ func TestRestoreKeepsAsksAlreadyRegistered(t *testing.T) {
 	restored, _ := decodeAsk(rows[0])
 	if restored.Text != "live" {
 		t.Fatalf("persisted text = %q, want live", restored.Text)
+	}
+}
+
+// A blocking question is answered by a waiter inside the daemon or its default
+// answer within a minute; neither survives a restart, so it is not kept, and
+// a row for one is not restored.
+func TestBlockingQuestionsAreNotRestored(t *testing.T) {
+	ctx := context.Background()
+	store := newAskStore(t)
+	first := NewAskTracker(0)
+	_, _ = first.Restore(ctx, store)
+	for _, q := range []map[string]any{
+		{"kind": "choice", "blocking": true},
+		{"kind": "choice", "scope": "tool_permission"},
+	} {
+		if _, err := first.Register(ctx, RegisterAskParams{FromPeerID: "p-a", ToPeerID: "human", Text: "allow?", Question: q}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plain, _ := first.Register(ctx, RegisterAskParams{FromPeerID: "p-a", ToPeerID: "human", Text: "ship?"})
+	first.syncPersist()
+	if ids := askRowIDs(t, store); len(ids) != 1 || ids[0] != plain {
+		t.Fatalf("rows = %v, want only the plain ask", ids)
+	}
+	stopWriting(first)
+
+	record, _ := encodeAsk(&Ask{CorrelationID: "ask-perm", Question: map[string]any{"scope": "tool_permission"}})
+	if err := store.WriteAskRows(ctx, []state.AskRow{{CorrelationID: "ask-perm", Record: record}}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := NewAskTracker(0).Restore(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.Failed["ask-perm"]; !ok || len(got.Restored) != 1 {
+		t.Fatalf("restore = %+v", got)
+	}
+}
+
+// Every Ask field is decided: persisted (round-trips through a record) or
+// listed here as live-only. A new field fails until its author decides.
+func TestEveryAskFieldIsDecidedForPersistence(t *testing.T) {
+	liveOnly := map[string]bool{"done": true, "evicted": true, "pullWaiters": true}
+	persistedUnexported := map[string]bool{"issued": true, "registeredDelivery": true}
+	typ := reflect.TypeOf(Ask{})
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		switch {
+		case f.IsExported():
+		case liveOnly[f.Name], persistedUnexported[f.Name]:
+		default:
+			t.Errorf("Ask.%s: decide whether it persists (askRecord) or is live-only (this test)", f.Name)
+		}
+	}
+	// Exported fields round-trip: set each to a non-zero value and compare.
+	in := Ask{CorrelationID: "ask-x"}
+	v := reflect.ValueOf(&in).Elem()
+	for i := 0; i < typ.NumField(); i++ {
+		if f := typ.Field(i); f.IsExported() && f.Name != "CorrelationID" && f.Name != "Closed" {
+			fillNonZero(t, v.Field(i), f.Name)
+		}
+	}
+	in.Question = map[string]any{"kind": "text"}
+	in.issued, in.registeredDelivery = 3, "pull"
+	record, err := encodeAsk(&in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := decodeAsk(state.AskRow{CorrelationID: "ask-x", Record: record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ov := reflect.ValueOf(out).Elem()
+	for i := 0; i < typ.NumField(); i++ {
+		f := typ.Field(i)
+		if !f.IsExported() || f.Name == "ReplyDelivery" {
+			continue // ReplyDelivery is reset to the registered delivery on restore
+		}
+		if !reflect.DeepEqual(normalize(v.Field(i).Interface()), normalize(ov.Field(i).Interface())) {
+			t.Errorf("Ask.%s did not round-trip: %v != %v", f.Name, v.Field(i).Interface(), ov.Field(i).Interface())
+		}
+	}
+	if out.issued != 3 || out.registeredDelivery != "pull" || out.ReplyDelivery != "pull" {
+		t.Errorf("unexported state: issued=%d registered=%q reply=%q", out.issued, out.registeredDelivery, out.ReplyDelivery)
+	}
+}
+
+// normalize compares values the way JSON keeps them (times in UTC, numbers
+// in maps as float64).
+func normalize(v any) any {
+	raw, _ := json.Marshal(v)
+	var out any
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+func fillNonZero(t *testing.T, v reflect.Value, name string) {
+	t.Helper()
+	switch v.Kind() {
+	case reflect.String:
+		v.SetString(name)
+	case reflect.Int:
+		v.SetInt(7)
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Pointer:
+		elem := reflect.New(v.Type().Elem())
+		fillNonZero(t, elem.Elem(), name)
+		v.Set(elem)
+	case reflect.Struct:
+		if v.Type() == reflect.TypeOf(time.Time{}) {
+			v.Set(reflect.ValueOf(time.Date(2026, 12, 1, 1, 2, 3, 0, time.UTC)))
+			return
+		}
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				fillNonZero(t, v.Field(i), name+"."+v.Type().Field(i).Name)
+			}
+		}
+	case reflect.Slice:
+		s := reflect.MakeSlice(v.Type(), 1, 1)
+		fillNonZero(t, s.Index(0), name+"[0]")
+		v.Set(s)
+	case reflect.Map:
+		m := reflect.MakeMap(v.Type())
+		m.SetMapIndex(reflect.ValueOf("k"), reflect.ValueOf(any(name)))
+		v.Set(m)
+	case reflect.Interface:
+		v.Set(reflect.ValueOf(name))
+	default:
+		t.Fatalf("Ask.%s: no filler for %s", name, v.Kind())
+	}
+}
+
+// Many goroutines changing asks at once: once the writer drains, the table
+// holds exactly the open asks.
+func TestWriteThroughUnderConcurrency(t *testing.T) {
+	ctx := context.Background()
+	store := newAskStore(t)
+	tr := NewAskTracker(0)
+	_, _ = tr.Restore(ctx, store)
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				cid, err := tr.Register(ctx, RegisterAskParams{FromPeerID: "p-a", ToPeerID: "p-b", Text: "q"})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if (i+j)%2 == 0 {
+					tr.Close(ctx, cid, "ack")
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	tr.syncPersist()
+	want := map[string]bool{}
+	for _, ask := range tr.OpenAsks() {
+		want[ask.CorrelationID] = true
+	}
+	ids := askRowIDs(t, store)
+	if len(ids) != len(want) {
+		t.Fatalf("rows = %d, open = %d", len(ids), len(want))
+	}
+	for _, id := range ids {
+		if !want[id] {
+			t.Fatalf("row %s is not open", id)
+		}
 	}
 }

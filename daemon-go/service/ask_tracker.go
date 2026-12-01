@@ -1,8 +1,9 @@
 package service
 
-// AskTracker is the in-memory source of truth for open ask threads, ported from
-// repowire/daemon/ask_tracker.py. It is in-memory only (vanishes on restart like
-// the Python one): asks register when a peer fires ask(), the recipient
+// AskTracker is the source of truth for open ask threads, ported from
+// repowire/daemon/ask_tracker.py. It lives in memory and mirrors its open asks
+// to the asks table, so a restart puts them back (#718, ask_persist.go): asks
+// register when a peer fires ask(), the recipient
 // transport injects the wire frame on receipt, and the ask closes when the
 // recipient acks (bare / with message), opens a reply_to thread, or answers a
 // structured question.
@@ -164,7 +165,8 @@ func (a *Ask) clone() *Ask {
 	return &cp
 }
 
-// AskTracker is the in-memory store of open ask threads.
+// AskTracker is the store of open ask threads: in memory, mirrored to the
+// asks table (ask_persist.go).
 type AskTracker struct {
 	mu           sync.Mutex
 	asks         map[string]*Ask
@@ -426,7 +428,7 @@ func (t *AskTracker) unlock() {
 	}
 	t.mu.Unlock()
 	if persist != nil {
-		persist.write(seq, open)
+		persist.offer(seq, open)
 	}
 	if fn != nil {
 		for _, ev := range queued {
@@ -896,7 +898,6 @@ func (t *AskTracker) WaitForAnswer(ctx context.Context, cid string, timeout time
 // waiting any more, so a later reply must be pushed.
 func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout time.Duration, pull bool) (*Ask, error) {
 	t.mu.Lock()
-	t.markChanged()
 	ask, ok := t.asks[cid]
 	if !ok {
 		t.unlock()
@@ -916,7 +917,6 @@ func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout 
 	// resolved for this waiter (it was still in pull), so it is returned.
 	leave := func() *Ask {
 		t.mu.Lock()
-		t.markChanged()
 		defer t.unlock()
 		if pull {
 			ask.pullWaiters--
@@ -1034,7 +1034,6 @@ func (t *AskTracker) ClearPendingReply(ctx context.Context, cid string) {
 // a failed redelivery leaves the reply in place for the next reconnect.
 func (t *AskTracker) TakePendingRepliesForAsker(id proto.PeerID) []*Ask {
 	t.mu.Lock()
-	t.markChanged()
 	defer t.unlock()
 	var out []*Ask
 	for _, ask := range t.asks {
@@ -1050,7 +1049,6 @@ func (t *AskTracker) TakePendingRepliesForAsker(id proto.PeerID) []*Ask {
 // FromPeerID is NOT in livePeerIDs. No liveness/uniqueness gating here.
 func (t *AskTracker) TakeOrphanPendingRepliesMatching(id AskerIdentity, livePeerIDs map[proto.PeerID]struct{}) []*Ask {
 	t.mu.Lock()
-	t.markChanged()
 	defer t.unlock()
 	var out []*Ask
 	for _, ask := range t.asks {
