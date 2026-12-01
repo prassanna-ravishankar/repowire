@@ -86,7 +86,8 @@ final class AccessibilityAuditTests: XCTestCase {
                 XCTContext.runActivity(named: "unattributed [\(screen)] \(issue.detailedDescription)") { _ in }
                 return true
             }
-            XCTFail("a11y [\(screen)] \(issue.compactDescription) :: '\(element.label)' \(element.frame) readable \(readable)")
+            XCTFail(
+                "a11y [\(screen)] \(issue.compactDescription) :: '\(element.label)' \(element.elementType.rawValue) \(element.identifier) \(element.frame) readable \(readable) :: \(issue.detailedDescription)")
             return true
         }
         do {
