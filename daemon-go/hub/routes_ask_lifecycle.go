@@ -1076,7 +1076,7 @@ func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, f
 // recordPulledReply stores a pull-mode ask's reply for the asker
 // (service.PeerDelivery.RecordReply).
 func (h *Hub) recordPulledReply(ctx context.Context, ask *service.Ask, sender, text string, attachments []map[string]any) {
-	h.ask.delivery.RecordReply(ctx, ask, sender, text, attachments)
+	_ = h.ask.delivery.RecordReply(ctx, ask, sender, text, attachments)
 }
 
 // ----------------------------------------------------------------------------

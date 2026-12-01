@@ -869,11 +869,11 @@ func (d *PeerDelivery) completeRuntimeAsk(ctx context.Context, cid string, reply
 // (#690), as a pushed reply is stored by its delivery, without pushing it: a
 // pull asker's waiter returns the reply, and an asker that stopped waiting
 // reads it with read_message or list_messages. text is the reply body.
-func (d *PeerDelivery) RecordReply(ctx context.Context, ask *Ask, sender, text string, attachments []map[string]any) {
+func (d *PeerDelivery) RecordReply(ctx context.Context, ask *Ask, sender, text string, attachments []map[string]any) bool {
 	// A remote asker's reply is recorded by its own machine, when the
 	// result settles there: no local peer reads it here.
 	if d.messages == nil || ask == nil || ask.FromPeerID == "" || proto.IsRemotePeerID(ask.FromPeerID) {
-		return
+		return false
 	}
 	// A sender that is not a peer (the operator) is named, with no id, as
 	// a pushed notice names it.
@@ -883,12 +883,17 @@ func (d *PeerDelivery) RecordReply(ctx context.Context, ask *Ask, sender, text s
 	} else if p, ok := d.reg.GetPeer(proto.PeerID(sender)); ok && p != nil {
 		fromID, fromName = string(p.PeerID), string(p.DisplayName)
 	}
-	d.messages.Record(ctx, state.PeerMessage{
+	return d.messages.Record(ctx, state.PeerMessage{
 		Kind: state.MessageReply, PeerID: string(ask.FromPeerID), PeerName: string(ask.FromPeerName),
 		FromPeerID: fromID, FromName: fromName, CorrelationID: ask.CorrelationID,
 		TraceID: ask.CorrelationID, Text: text, Attachments: attachments,
-	})
+	}) != nil
 }
+
+// closedReplyKeepTimeout bounds the write that keeps a reply PushClosedReply
+// could not push. It runs past the request's own cancellation: the ask is
+// already closed, so this write is the reply's last home.
+const closedReplyKeepTimeout = 5 * time.Second
 
 // PushClosedReply sends the reply to an ask that is already closed, for an
 // asker whose waiter left before the close (#719). The ask cannot be reopened
@@ -901,8 +906,13 @@ func (d *PeerDelivery) PushClosedReply(ctx context.Context, ask *Ask, sender, fr
 		CorrelationID: ask.CorrelationID, ThreadText: body,
 	})
 	if err != nil {
-		log.Printf("delivery: reply to ask %s could not be pushed (%v); kept as an unread message", ask.CorrelationID, err)
-		d.RecordReply(ctx, ask, sender, body, attachments)
+		keepCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closedReplyKeepTimeout)
+		defer cancel()
+		if d.RecordReply(keepCtx, ask, sender, body, attachments) {
+			log.Printf("delivery: reply to ask %s could not be pushed (%v); kept as an unread message", ask.CorrelationID, err)
+		} else {
+			log.Printf("delivery: reply to ask %s could not be pushed (%v) and could not be kept", ask.CorrelationID, err)
+		}
 		return false
 	}
 	return res.Delivered()

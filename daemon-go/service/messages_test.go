@@ -487,4 +487,16 @@ func TestPushClosedReplyKeepsAReplyItCannotPush(t *testing.T) {
 	if len(got) != 1 || got[0].Kind != state.MessageReply || got[0].Text != "late" || got[0].CorrelationID != "ask-5" || got[0].FromPeerID != string(beta.PeerID) {
 		t.Fatalf("kept reply = %+v", got)
 	}
+
+	// The resolving request may be gone by then: the reply is still kept.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	ask.CorrelationID = "ask-6"
+	if d.PushClosedReply(canceled, ask, string(beta.PeerID), "[ack #ask-6 from @beta] later", "later", nil) {
+		t.Fatal("a failed push reported delivered")
+	}
+	got, _ = messages.List(ctx, state.PeerMessageFilter{PeerID: string(alpha.PeerID)})
+	if len(got) != 2 {
+		t.Fatalf("a canceled request lost the reply: %+v", got)
+	}
 }
