@@ -137,7 +137,9 @@ final class AppModel {
         self.store = store
         self.fixtures = fixtures
         chosenOrchestratorId = UserDefaults.standard.string(forKey: Keys.orchestrator)
-        if let data = UserDefaults.standard.data(forKey: Keys.sentAsks),
+        // Fixtures start clean each launch: one UI test's sends must not show
+        // in the next, nor in the design screenshots.
+        if !fixtures, let data = UserDefaults.standard.data(forKey: Keys.sentAsks),
             let saved = try? JSONDecoder().decode([SentAsk].self, from: data)
         {
             // A send the app was killed during never finished: it can be retried.
@@ -241,6 +243,7 @@ final class AppModel {
     /// Keeps the last 200 messages and nothing older than 30 days.
     private func saveSent() {
         sentAsks = Array(sentAsks.filter { $0.sentAt > .now.addingTimeInterval(-30 * 86_400) }.suffix(200))
+        guard !fixtures else { return }
         UserDefaults.standard.set(try? JSONEncoder().encode(sentAsks), forKey: Keys.sentAsks)
     }
 
