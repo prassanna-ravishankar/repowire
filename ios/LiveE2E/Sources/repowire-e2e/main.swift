@@ -478,13 +478,14 @@ if wanted.contains("conversation") {
         guard askItem.isOpenAsk, direct.openAsks.contains(where: { $0.correlationId == askCid }) else {
             throw Failure("the open ask is not open in the item and open_asks: state \(askItem.state ?? "nil")")
         }
-        // The app sends as "dashboard": until the daemon aliases it to the human
-        // (gateway 1c), those sends are not the human's items. Reported, not failed.
+        // The app sends as "dashboard", which the daemon reads as the human
+        // (gateway 1c): its notify and ask are the human's own inb- items.
         let mine = direct.items.filter(\.isFromHuman)
-        guard mine.allSatisfy({ $0.id.hasPrefix("inb-") }) else {
-            throw Failure("the human's own messages should be inb- items only: \(mine.map(\.id))")
+        guard mine.count >= 2, mine.allSatisfy({ $0.id.hasPrefix("inb-") }) else {
+            throw Failure("the human's own messages should be inb- items: \(mine.map(\.id))")
         }
-        let yours = mine.count >= 2 ? "yours as inb-" : "your sends not shown yet (needs 1c, dashboard as human)"
+        let surfaces = Set(mine.compactMap(\.surface))
+        let yours = "yours as inb- (surface \(surfaces.sorted().joined(separator: ",")))"
         // Reply to the ask by its inbox id: the daemon takes it as the answer (#736).
         let reply = try await api.send("repowire.io", to: agent, mode: .ask, attachments: [], inReplyTo: askItem.id)
         guard reply.answered != nil, reply.correlationId == askCid else { throw Failure("the reply did not answer the ask: \(reply)") }
@@ -502,6 +503,10 @@ if wanted.contains("conversation") {
             let page = try await api.conversation(peer: agent, zoom: zoom, types: [], cursor: .newest, limit: 50)
             guard page.items.allSatisfy({ $0.peer == agent }) else { throw Failure("\(zoom) has items placed elsewhere") }
             let unanchored = page.items.filter { $0.kind == .activity && $0.directAnchor == nil }
+            guard unanchored.isEmpty else { throw Failure("\(zoom): activity without direct_anchor \(unanchored.map(\.id))") }
+            // No msg- copies of the human's own messages at any zoom.
+            let copies = page.items.filter { $0.isFromHuman && $0.id.hasPrefix("msg-") }
+            guard copies.isEmpty else { throw Failure("\(zoom): msg- copies of your messages \(copies.map(\.id))") }
             zooms.append("\(zoom.rawValue) \(page.items.count) items, \(unanchored.count) activity without direct_anchor")
         }
         let around = try await api.conversation(peer: agent, zoom: .direct, types: [], cursor: .around(askItem.id), limit: 10)
