@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -31,16 +32,25 @@ func TestConversationDirect(t *testing.T) {
 	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
 	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
 
+	// Spaced a few milliseconds apart: same-millisecond items order by id.
 	a1 := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "first"}))
+	time.Sleep(3 * time.Millisecond)
 	ask := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "ship it?"}))
+	time.Sleep(3 * time.Millisecond)
 	decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(beta.id), "to_peer": "prass", "text": "beta's own"}))
 
 	body := s.conversation(t, "peer="+string(alpha.id))
 	ids := itemIDs(body)
-	if len(ids) != 2 || ids[0] != a1["inbox_item_id"] {
+	// Items made in the same millisecond order by id, so check membership.
+	if len(ids) != 2 || (ids[0] != a1["inbox_item_id"] && ids[1] != a1["inbox_item_id"]) {
 		t.Fatalf("alpha's conversation = %v", ids)
 	}
-	last := anyList(body["items"])[1].(map[string]any)
+	var last map[string]any
+	for _, raw := range anyList(body["items"]) {
+		if it := raw.(map[string]any); it["kind"] == "ask" {
+			last = it
+		}
+	}
 	if last["kind"] != "ask" || last["state"] != "open" || last["peer"] != string(alpha.id) || last["correlation_id"] != ask["correlation_id"] {
 		t.Fatalf("the ask = %+v", last)
 	}

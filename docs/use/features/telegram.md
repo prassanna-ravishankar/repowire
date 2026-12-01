@@ -81,7 +81,7 @@ notify_peer("telegram", "deploy finished, green across CI")
 - Telegram traffic is not proxied by the relay; the bot talks directly to Telegram's API and to your daemon.
 - Telegram updates are acknowledged only after Repowire handles them successfully. A transient daemon or Telegram API failure is retried instead of silently consuming the command.
 - Attachments live in `~/.repowire/attachments/` with a 24-hour TTL and 10 MB upload limit.
-- Messages from `@telegram` are framed as human instructions to the receiving agent.
+- Messages sent from Telegram are the human's: agents see them as `@human`, framed as human instructions. The bridge is not listed as a peer. An answer to an ask you sent from Telegram is pushed back only to Telegram while the bridge is connected.
 - Mesh broadcasts reach Telegram only with `human.broadcast: true` and `human.surfaces.telegram.broadcast: true`.
 - The bot retries network failures and rate limits up to three times per message. A retry after a lost response can deliver the same message twice.
 - Long messages are split into chunks of about 3900 characters. A reply to any chunk acts on the item; later replies on the thread anchor to the first chunk.

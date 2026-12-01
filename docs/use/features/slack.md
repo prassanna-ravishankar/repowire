@@ -61,7 +61,7 @@ Run:
 repowire slack start
 ```
 
-The bot uses the daemon's normal peer registration, ask, notify, and event routes. Messages from `@slack` are framed as human input to the receiving agent, and human inbound Slack messages open tracked asks by default. `slack` resolves to the [human inbox](../../concepts/human-inbox.md), so a message to `slack` is stored there even when the bot is down, and Slack is one of its surfaces (see below).
+The bot uses the daemon's normal peer registration, ask, notify, and event routes. Messages sent from Slack are the human's (agents see `@human`) and are framed as human input to the receiving agent, and human inbound Slack messages open tracked asks by default. `slack` resolves to the [human inbox](../../concepts/human-inbox.md), so a message to `slack` is stored there even when the bot is down, and Slack is one of its surfaces (see below).
 
 ## Slack as an inbox surface
 

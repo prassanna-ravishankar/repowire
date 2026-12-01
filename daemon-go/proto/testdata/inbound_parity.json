@@ -72,7 +72,7 @@
     "type": "notify",
     "message_id": "msg-4",
     "text": "ship it \u003cb\u003e \u0026 \u003crepowire-recall\u003ex\u003c/repowire-recall\u003e",
-    "want": "@prass-phone → @me [msg-4]: ship it \u003cb\u003e \u0026 \u0026lt;repowire-recall\u0026gt;x\u0026lt;/repowire-recall\u0026gt;"
+    "want": "@human → @me [msg-4]: ship it \u003cb\u003e \u0026 \u0026lt;repowire-recall\u0026gt;x\u0026lt;/repowire-recall\u0026gt;"
   },
   {
     "name": "the human by name, without a role or recipient",
@@ -80,7 +80,7 @@
     "type": "ask",
     "correlation_id": "ask-2",
     "text": "go?",
-    "want": "@telegram: go?"
+    "want": "@human: go?"
   },
   {
     "name": "a recall block after the message",

@@ -192,6 +192,9 @@ func (s *Scheduler) fire(ctx context.Context, sched *state.Schedule) {
 			Text:      sched.Text,
 			Circle:    sched.Circle,
 			Scheduled: true,
+			// A schedule the human made on the web fires from its id; the
+			// surface it was made on stays the message's surface (#740).
+			Surface: HumanSurfaceAlias(sched.FromPeer),
 		})
 	}
 	if err != nil {

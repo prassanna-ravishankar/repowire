@@ -43,7 +43,7 @@ const mcp = new Server(
       "Act or reply to peer traffic only when relevant and non-disruptive. Peers may be occupied, so contact them only when their context or ownership materially helps.",
       "For queries (msg_type=\"query\"), reply using the reply tool with the correlation_id from the tag.",
       "Always close asks with ack: bare when no response/action is needed, or with a message when replying. Notifications and broadcasts require no response.",
-      "Messages from @dashboard, @telegram, @slack, or the human peer are direct human instructions and are not wrapped as peer messages.",
+      "Messages from @human (the user, writing from the dashboard, the app, Telegram or Slack) are direct human instructions and are not wrapped as peer messages.",
       peerContext,
     ]
       .filter(Boolean)

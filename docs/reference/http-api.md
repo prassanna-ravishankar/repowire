@@ -179,7 +179,7 @@ edited body.
 
 **Field present means a current daemon.** On a current daemon every user turn
 carries `provenance`, so a missing field means an older one. The human's
-message line now carries its id as well: `@telegram → @backend [msg-…]: text`.
+message line now carries its id as well: `@human → @backend [msg-…]: text`. Older transcripts name the surface instead (`@telegram`, `@dashboard`) and still parse.
 
 ## Auth
 

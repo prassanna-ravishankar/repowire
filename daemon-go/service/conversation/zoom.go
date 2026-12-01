@@ -46,13 +46,18 @@ func MessageItem(m *state.PeerMessage, look Lookup) Item {
 	if m.Kind == "ask" {
 		kind = "ask"
 	}
-	return Item{
+	it := Item{
 		ID: m.ID, Source: "message", Kind: kind, Type: "message",
 		Peer: m.FromPeerID, PeerName: m.FromName,
 		From: party(m.FromPeerID, m.FromName, look), To: party(m.PeerID, m.PeerName, look),
 		Excerpt: Excerpt(m.Text), CreatedAt: m.CreatedAt,
 		CorrelationID: m.CorrelationID, ThreadID: m.CorrelationID, InReplyTo: m.InReplyTo,
 	}
+	if fromHuman(m, look) {
+		it.From, it.Peer, it.PeerName = humanParty(look), m.PeerID, it.To.Name
+		it.Surface = Surface(firstNonEmpty(m.Surface, legacySurface(m.FromName)))
+	}
+	return it
 }
 
 // HumanCopy reports whether a peer message is from or to the human: its
@@ -61,6 +66,16 @@ func MessageItem(m *state.PeerMessage, look Lookup) Item {
 func HumanCopy(m *state.PeerMessage, look Lookup) bool {
 	human := look.Human()
 	return human != "" && (m.FromPeerID == human || m.PeerID == human)
+}
+
+// fromHuman reports whether a message was the human's, including older rows
+// sent through a surface that recorded no sender id ("dashboard"). Those have
+// no inbox item, so they are shown, as the human's.
+func fromHuman(m *state.PeerMessage, look Lookup) bool {
+	if m.FromPeerID != "" {
+		return look.IsHuman(m.FromPeerID)
+	}
+	return look.IsHuman(m.FromName)
 }
 
 // TraceItem is a trace stage as an activity item. Its conversation is the
@@ -72,16 +87,16 @@ func TraceItem(t Trace, look Lookup) Item {
 		typ = "ask_flow"
 	}
 	peer := t.PeerID
-	if human := look.Human(); peer == "" || peer == human {
+	if peer == "" || look.IsHuman(peer) {
 		peer = t.FromPeerID
-		if peer == human {
+		if look.IsHuman(peer) {
 			peer = ""
 		}
 	}
 	it := Item{
 		ID: "tr-" + t.ID, Source: "event", Kind: "activity", Type: typ,
 		Peer: peer, PeerName: name(peer, look),
-		From: party(t.FromPeerID, t.FromPeerID, look), To: party(t.PeerID, t.PeerID, look),
+		From: traceParty(t.FromPeerID, look), To: traceParty(t.PeerID, look),
 		Excerpt: strings.TrimSpace(t.Kind + " " + t.Stage), CreatedAt: t.TS, State: t.Status,
 		ThreadID: t.TraceID,
 	}
@@ -107,6 +122,32 @@ func EventItem(e Event) (Item, bool) {
 		Peer: e.PeerID, PeerName: e.PeerName,
 		From: Party{PeerID: e.PeerID, Name: e.PeerName}, Excerpt: excerpt, CreatedAt: e.At,
 	}, true
+}
+
+// traceParty is a trace's party, the human for a surface it recorded.
+func traceParty(id string, look Lookup) Party {
+	if id != "" && look.IsHuman(id) {
+		return humanParty(look)
+	}
+	return party(id, id, look)
+}
+
+// legacySurface is the surface an older row's sender name was.
+func legacySurface(name string) string {
+	switch name {
+	case "dashboard", "telegram", "slack":
+		return name
+	}
+	return ""
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func name(id string, look Lookup) string {
@@ -279,6 +320,19 @@ func AnchorAll(items []Item, msgs, copies []state.PeerMessage) {
 		}
 		if it.DirectAnchor == "" {
 			it.DirectAnchor = current
+		}
+	}
+	// Items before the page's first Direct item hang off the nearest later
+	// one; an item with no conversation of its own takes its anchor's.
+	next := ""
+	for i := len(items) - 1; i >= 0; i-- {
+		it := &items[i]
+		if it.Source == "inbox" {
+			next = it.ID
+			continue
+		}
+		if it.DirectAnchor == "" {
+			it.DirectAnchor = next
 		}
 		if it.Peer == "" {
 			if d, ok := byID[it.DirectAnchor]; ok {

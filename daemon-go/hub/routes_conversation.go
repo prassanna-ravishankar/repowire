@@ -56,6 +56,28 @@ func (l convLookup) Peer(id string) (string, string, bool) {
 
 func (l convLookup) OpenAsk(item *state.InboxItem) bool { return l.h.inbox.Answerable(item) }
 
+// IsHuman: the human's id or name, a surface name, or a surface bridge's id
+// (live or retired, as older rows recorded them).
+func (l convLookup) IsHuman(idOrName string) bool {
+	if idOrName == "" {
+		return false
+	}
+	human, humanName := l.h.humanPeer()
+	switch idOrName {
+	case string(human), string(humanName), "human", "dashboard", "telegram", "slack":
+		return true
+	}
+	if p, ok := l.h.ask.reg.GetPeer(proto.PeerID(idOrName)); ok {
+		return proto.IsInboxSurface(p)
+	}
+	if l.h.reg != nil {
+		if m, ok := l.h.reg.GetMapping(proto.PeerID(idOrName)); ok {
+			return proto.IsMobileBridge(m.DisplayName, m.Path, m.Role)
+		}
+	}
+	return false
+}
+
 // convIndex is every inbox item placed in its conversation, newest first.
 type convIndex struct {
 	rows  []state.InboxIndexRow
