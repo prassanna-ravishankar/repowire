@@ -420,10 +420,22 @@ func (s *Store) InboxThreadRef(ctx context.Context, cid, surface string) (string
 // UnrepliedInboxAsks returns the human's unreplied items for ask cid: the
 // ones that change when the ask closes or moves.
 func (s *Store) UnrepliedInboxAsks(ctx context.Context, cid string) ([]InboxItem, error) {
+	return s.unrepliedInboxAsks(ctx, ` AND correlation_id = ?`, cid)
+}
+
+// AllUnrepliedInboxAsks returns every ask item the human has not replied to,
+// newest first, whatever its read state. Whether each can still be answered
+// is the tracker's call (service.Inbox.OpenAsks).
+func (s *Store) AllUnrepliedInboxAsks(ctx context.Context) ([]InboxItem, error) {
+	return s.unrepliedInboxAsks(ctx, ``)
+}
+
+func (s *Store) unrepliedInboxAsks(ctx context.Context, where string, args ...any) ([]InboxItem, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxColumns+` FROM inbox_items
-		WHERE correlation_id = ? AND direction = ? AND kind = 'ask' AND replied_at IS NULL`, cid, InboxIn)
+		WHERE direction = ? AND kind = 'ask' AND replied_at IS NULL`+where+`
+		ORDER BY created_at DESC, rowid DESC`, append([]any{InboxIn}, args...)...)
 	if err != nil {
-		return nil, fmt.Errorf("unreplied inbox asks %s: %w", cid, err)
+		return nil, fmt.Errorf("unreplied inbox asks %v: %w", args, err)
 	}
 	defer rows.Close()
 	var out []InboxItem

@@ -996,3 +996,50 @@ func TestHumanInboxAnswerOnlyActsOnlyOnAnOpenAsk(t *testing.T) {
 		}
 	}
 }
+
+// needs_reply lists every ask that waits on the human, unpaged and read or
+// not; an answered ask and a notify are left out.
+func TestInboxNeedsReplyListsEveryOpenAsk(t *testing.T) {
+	s := newInboxStack(t)
+	agent := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	ask := func(text string) string {
+		return decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": text}))["correlation_id"].(string)
+	}
+	oldest := ask("oldest, still open")
+	answered := ask("answered")
+	read := ask("read but open")
+	_ = decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "fyi"}))
+	newest := ask("newest")
+
+	decodeBody(t, postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": answered, "from_peer": "prass", "message": "done"}))
+	items, err := s.store.ListInbox(context.Background(), state.InboxFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.CorrelationID == read {
+			decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+item.ID+"/read", map[string]any{"surface": "web"}))
+		}
+	}
+
+	body := decodeBody(t, httpGet(t, s.srv.URL+"/inbox?needs_reply=1"))
+	var got []string
+	for _, raw := range anyList(body["items"]) {
+		item := raw.(map[string]any)
+		if item["answerable"] != true {
+			t.Fatalf("needs_reply listed an unanswerable item: %+v", item)
+		}
+		got = append(got, item["correlation_id"].(string))
+	}
+	if want := []string{newest, read, oldest}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("needs_reply = %v, want %v", got, want)
+	}
+	if _, ok := body["next_cursor"]; ok {
+		t.Fatalf("needs_reply is unpaged: %+v", body)
+	}
+	for _, query := range []string{"needs_reply=1&limit=1", "needs_reply=1&unread=1", "needs_reply=1&surface=telegram", "needs_reply=1&cursor=x", "needs_reply=1&through_ref=5"} {
+		if resp := httpGet(t, s.srv.URL+"/inbox?"+query); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s = %d, want 400", query, resp.StatusCode)
+		}
+	}
+}
