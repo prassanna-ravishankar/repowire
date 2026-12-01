@@ -198,12 +198,20 @@ struct Monogram<Badge: View>: View {
     @ViewBuilder var badge: Badge
 
     var body: some View {
-        Text(PeerName.initials(name))
-            .font(.system(size: size * 0.4, weight: .semibold, design: .rounded))
-            .foregroundStyle(Theme.Palette.onBubble)
-            .minimumScaleFactor(0.5)
+        // The circle is the view and the initials sit on it at their own size:
+        // a text frame as wide as the circle would take in the page at its
+        // corners, and a thin letter ("I") then reads as fill on page colour.
+        Circle()
+            .fill(fill)
             .frame(width: size, height: size)
-            .background(fill, in: .circle)
+            .overlay {
+                Text(PeerName.initials(name))
+                    .font(.system(size: size * 0.4, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.Palette.onBubble)
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
+                    .padding(size * 0.15)
+            }
             .overlay(alignment: .bottomTrailing) {
                 badge.offset(x: size * 0.08, y: size * 0.08)
             }
