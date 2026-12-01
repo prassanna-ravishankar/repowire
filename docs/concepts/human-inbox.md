@@ -51,6 +51,8 @@ Frames the human peer sends carry `from_role: "human"`. The daemon decides this 
 
 An item is threaded only when its `correlation_id` names an ask the daemon still tracks (open, or closed within the ask TTL) and the human is one of its parties. A plain notify never creates, acks, or closes an ask. An agent can thread a progress update under an ask by passing that ask's `correlation_id` to `notify_peer` or `POST /notify`. The item stays a `notify` and is threaded only while the ask is open and the sender asked it or holds it now; otherwise it is stored unthreaded. The dashboard marks a threaded notify with `re #<correlation_id>`.
 
+A sender can close its own item once the human no longer needs to act on it: it acks its own open ask (withdrawn) or its own notice (resolved). The item leaves needs-reply and unread on every surface at once and stays in history, marked `withdrawn` or `resolved` with who did it and why. Any cancel of an ask held by the human (by its sender, the operator or an orchestrator) marks the item `withdrawn` the same way.
+
 ## Receipts and traces
 
 The sender's synchronous receipt is the stored item and the surfaces a push was started on:

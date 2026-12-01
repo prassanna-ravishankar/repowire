@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -783,8 +785,62 @@ func TestPullAskReplyIsRecordedForTheAsker(t *testing.T) {
 			reply = &got[i]
 		}
 	}
-	if reply == nil || !strings.HasSuffix(reply.Text, "END") || reply.FromPeerID != string(s.human) || reply.ReadAt != "" {
+	if reply == nil || reply.Text != long || reply.FromPeerID != string(s.human) || reply.ReadAt != "" {
 		t.Fatalf("pull reply message = %+v (all %d)", reply, len(got))
+	}
+}
+
+// A reply stored before #719 kept the wire frame in its body; the view shows
+// the body, and a frame naming another ask is left as written.
+func TestMessageViewDropsALegacyReplyFrame(t *testing.T) {
+	s := newInboxStack(t)
+	legacy := &state.PeerMessage{Kind: state.MessageReply, CorrelationID: "ask-1", Text: "[ack #ask-1 from @human] the second"}
+	if v := s.h.messageView(legacy, true); *v.Text != "the second" || v.Preview != "the second" {
+		t.Fatalf("legacy view = %q / %q", *v.Text, v.Preview)
+	}
+	other := &state.PeerMessage{Kind: state.MessageReply, CorrelationID: "ask-1", Text: "[ack #ask-2 from @human] quoted"}
+	if v := s.h.messageView(other, true); *v.Text != other.Text {
+		t.Fatalf("foreign frame rewritten: %q", *v.Text)
+	}
+}
+
+// An asker that waited on its ask and gave up (wait_on_ack timed out) is not
+// waiting any more: the reply that lands later is pushed into its session like
+// any message, and stored as its body, with the frame's facts as fields.
+func TestReplyAfterAWaitTimedOutIsPushedToTheAsker(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	agent := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "which one?"}))
+	cid := asked["correlation_id"].(string)
+	itemID := asked["inbox"].(map[string]any)["item_id"].(string)
+	waited := decodeBody(t, postJSON(t, s.srv.URL+"/asks/"+cid+"/wait", map[string]any{"peer_id": string(agent.id), "timeout_seconds": 0.05}))
+	if waited["status"] != "pending" {
+		t.Fatalf("wait = %+v", waited)
+	}
+	if ask, _ := s.h.ask.asks.Get(cid); ask.ReplyDelivery != "push" {
+		t.Fatalf("after the wait timed out the ask is %q, want push", ask.ReplyDelivery)
+	}
+
+	if r := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+itemID+"/reply", map[string]any{"surface": "ios", "text": "the second"})); r["action"] != "acked" {
+		t.Fatalf("reply = %+v", r)
+	}
+	agent.waitFrame(func(f map[string]any) bool {
+		text, _ := f["text"].(string)
+		return strings.Contains(text, "[ack #"+cid+" ") && strings.HasSuffix(text, "the second")
+	})
+	got, _ := s.store.ListPeerMessages(context.Background(), state.PeerMessageFilter{PeerID: string(agent.id)})
+	var reply *state.PeerMessage
+	for i := range got {
+		if got[i].Kind == state.MessageReply && got[i].CorrelationID == cid {
+			reply = &got[i]
+		}
+	}
+	if reply == nil || reply.Text != "the second" || reply.FromPeerID != string(s.human) {
+		t.Fatalf("stored reply = %+v", reply)
 	}
 }
 
@@ -856,4 +912,195 @@ func TestInReplyToIsStoredAndReturned(t *testing.T) {
 			t.Fatalf("ask in_reply_to %q: %d", bad[:8], resp.StatusCode)
 		}
 	}
+}
+
+// answer_only acts only on an ask the human can answer: an open ask is acked,
+// a notify or a closed ask is a 404 and nothing is sent.
+func TestHumanInboxAnswerOnlyActsOnlyOnAnOpenAsk(t *testing.T) {
+	s := newInboxStack(t)
+	var refs atomic.Int64
+	refs.Store(700)
+	s.connect(t, map[string]any{"display_name": "telegram", "circle": "default", "backend": "claude-code",
+		"role": "service", "path": "/telegram", "capabilities": []string{proto.CapInboxSurface}},
+		func(map[string]any, int) map[string]any {
+			ref := strconv.FormatInt(refs.Add(1), 10)
+			return map[string]any{"status": "pushed", "surface_ref": ref, "surface_refs": []string{ref}}
+		})
+	agent := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	waitRef := func(ref string) {
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			if found, _ := s.store.InboxItemBySurfaceRef(context.Background(), "telegram", ref); found != nil {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("nothing receipted as %s", ref)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	answer := func(ref, text string) *http.Response {
+		return postJSON(t, s.srv.URL+"/inbox/reply", map[string]any{
+			"surface": "telegram", "surface_ref": ref, "ref": "900", "text": text, "answer_only": true})
+	}
+
+	_ = decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "fyi"}))
+	waitRef("701")
+	if resp := answer("701", "thanks"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("answer_only on a notify = %d, want 404", resp.StatusCode)
+	}
+
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "build it?"}))
+	cid := asked["correlation_id"].(string)
+	waitRef("702")
+	replied := decodeBody(t, answer("702", "go"))
+	if replied["action"] != "acked" || replied["correlation_id"] != cid {
+		t.Fatalf("answer_only on an open ask = %+v", replied)
+	}
+	if resp := answer("702", "again"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("answer_only on a closed ask = %d, want 404", resp.StatusCode)
+	}
+
+	// A choice needs one of its options: text alone is refused.
+	choice := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "allow?",
+		"question": map[string]any{"kind": "choice", "options": []any{map[string]any{"id": "yes", "title": "Yes"}}}}))
+	waitRef("703")
+	if resp := answer("703", "what's the status?"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("answer_only text on a choice = %d, want 404", resp.StatusCode)
+	}
+	if ask, _ := s.asks.Get(choice["correlation_id"].(string)); ask.Closed {
+		t.Fatal("text closed a choice question")
+	}
+
+	// A progress note threaded under an open ask is not the ask: only the
+	// item rendered as that very ref counts.
+	open := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "ship it?"}))
+	openCID := open["correlation_id"].(string)
+	waitRef("704")
+	_ = decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "CI is running", "correlation_id": openCID}))
+	waitRef("705")
+	if resp := answer("705", "new request"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("answer_only under a progress note = %d, want 404", resp.StatusCode)
+	}
+	if ask, _ := s.asks.Get(openCID); ask.Closed {
+		t.Fatal("text under a progress note closed the ask above it")
+	}
+
+	items, err := s.store.ListInbox(context.Background(), state.InboxFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.Direction == state.InboxOut {
+			t.Fatalf("a refused answer_only sent something: %+v", item)
+		}
+	}
+}
+
+// needs_reply lists every ask that waits on the human, unpaged and read or
+// not; an answered ask and a notify are left out.
+func TestInboxNeedsReplyListsEveryOpenAsk(t *testing.T) {
+	s := newInboxStack(t)
+	agent := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	ask := func(text string) string {
+		return decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": text}))["correlation_id"].(string)
+	}
+	oldest := ask("oldest, still open")
+	answered := ask("answered")
+	read := ask("read but open")
+	_ = decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "fyi"}))
+	newest := ask("newest")
+
+	decodeBody(t, postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": answered, "from_peer": "prass", "message": "done"}))
+	items, err := s.store.ListInbox(context.Background(), state.InboxFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.CorrelationID == read {
+			decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+item.ID+"/read", map[string]any{"surface": "web"}))
+		}
+	}
+
+	body := decodeBody(t, httpGet(t, s.srv.URL+"/inbox?needs_reply=1"))
+	var got []string
+	for _, raw := range anyList(body["items"]) {
+		item := raw.(map[string]any)
+		if item["answerable"] != true {
+			t.Fatalf("needs_reply listed an unanswerable item: %+v", item)
+		}
+		got = append(got, item["correlation_id"].(string))
+	}
+	if want := []string{newest, read, oldest}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("needs_reply = %v, want %v", got, want)
+	}
+	if _, ok := body["next_cursor"]; ok {
+		t.Fatalf("needs_reply is unpaged: %+v", body)
+	}
+	for _, query := range []string{"needs_reply=1&limit=1", "needs_reply=1&unread=1", "needs_reply=1&surface=telegram", "needs_reply=1&cursor=x", "needs_reply=1&through_ref=5"} {
+		if resp := httpGet(t, s.srv.URL+"/inbox?"+query); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s = %d, want 400", query, resp.StatusCode)
+		}
+	}
+}
+
+// A message from the human records the surface it came from: the one the
+// sender named (an ask's origin), else the alias it was sent as. Agents and
+// the human addressed by name record none.
+func TestHumanMessagesRecordTheirSurface(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	ctx := context.Background()
+	surfaceOf := func(id string) string {
+		msg, err := s.store.PeerMessage(ctx, id)
+		if err != nil || msg == nil {
+			t.Fatalf("message %s: %+v %v", id, msg, err)
+		}
+		return msg.Surface
+	}
+
+	fromAgent := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": "hi"}))
+	if got := surfaceOf(fromAgent["message_id"].(string)); got != "" {
+		t.Fatalf("an agent's message has surface %q", got)
+	}
+	byName := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": "prass", "to_peer": string(beta.id), "text": "hi"}))
+	if got := surfaceOf(byName["message_id"].(string)); got != "" {
+		t.Fatalf("the human by name has surface %q", got)
+	}
+	// A surface's bridge peer is an alias of the human.
+	s.connect(t, map[string]any{"display_name": "telegram", "circle": "default", "backend": "claude-code",
+		"role": "service", "path": "/telegram", "capabilities": []string{proto.CapInboxSurface}}, nil)
+	asTelegram := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": "telegram", "to_peer": string(beta.id), "text": "hi"}))
+	if got := surfaceOf(asTelegram["message_id"].(string)); got != "telegram" {
+		t.Fatalf("a notify sent through the telegram bridge has surface %q", got)
+	}
+	if view := s.h.messageView(mustMessage(t, s.store, asTelegram["message_id"].(string)), true); view.Surface != "telegram" {
+		t.Fatalf("message view %+v", view)
+	}
+
+	toHuman := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "done"}))
+	back := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+toHuman["inbox_item_id"].(string)+"/reply", map[string]any{"surface": "ios", "text": "why?"}))
+	got, _ := s.store.ListPeerMessages(ctx, state.PeerMessageFilter{PeerID: string(alpha.id)})
+	for i := range got {
+		if got[i].CorrelationID == back["correlation_id"] {
+			if got[i].Surface != "ios" {
+				t.Fatalf("the human's ask from the app has surface %q", got[i].Surface)
+			}
+			return
+		}
+	}
+	t.Fatal("the human's ask was not recorded")
+}
+
+func mustMessage(t *testing.T, store *state.Store, id string) *state.PeerMessage {
+	t.Helper()
+	msg, err := store.PeerMessage(context.Background(), id)
+	if err != nil || msg == nil {
+		t.Fatalf("message %s: %+v %v", id, msg, err)
+	}
+	return msg
 }

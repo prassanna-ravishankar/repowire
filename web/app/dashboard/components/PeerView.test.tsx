@@ -2057,3 +2057,135 @@ describe("PeerView shows the human's answer to an ask as their own message (#715
     expect(screen.getByText("Here")).toBeInTheDocument();
   });
 });
+
+describe("PeerView Reply on a message and reply hints (#717)", () => {
+  const note: InboxItem = {
+    id: "inb-n",
+    direction: "in",
+    kind: "notify",
+    from: PEER.name,
+    from_peer_id: PEER.peer_id,
+    text: "Build is green on main",
+    created_at: "2025-01-01T00:00:01Z",
+    read: true,
+    replied: false,
+  };
+  const openAsk: InboxItem = {
+    ...note,
+    id: "inb-q",
+    kind: "ask",
+    text: "Ship it?",
+    correlation_id: "ask-q",
+    created_at: "2025-01-01T00:00:03Z",
+  };
+  const withSession = { ...PEER, metadata: { hook_session_id: "s1" } };
+  const base = { apiBase: "", onClose: () => {}, onSent: () => {} };
+
+  it("Reply on an agent's note answers it through the inbox", async () => {
+    const reply = vi.fn(async () => ({ action: "asked" }));
+    render(<PeerView {...base} peer={PEER} events={[]} inboxItems={[note]} onInboxReply={reply} />);
+    expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Reply to alice: Build is green/ }));
+    const chip = screen.getByTestId("replying-to");
+    expect(chip).toHaveTextContent("Build is green on main");
+    expect(screen.getByTestId("compose-textarea")).toHaveFocus();
+    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "reply to alice");
+
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "nice, deploy it" } });
+    fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
+    await waitFor(() => expect(reply).toHaveBeenCalledWith("inb-n", { text: "nice, deploy it" }));
+    await waitFor(() => expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument());
+    expect(screen.getByText(/^replied$/)).toBeInTheDocument();
+  });
+
+  it("offers no Reply on an open choice question: its options answer it", () => {
+    const choice: InboxItem = { ...openAsk, id: "inb-c", text: "Deploy now?", question: { kind: "choice", options: [{ id: "y", title: "Yes" }] } };
+    render(<PeerView {...base} peer={PEER} events={[]} inboxItems={[choice]} onInboxReply={vi.fn()} />);
+    expect(screen.queryByRole("button", { name: /Reply to alice: Deploy now/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Yes" })).toBeInTheDocument();
+  });
+
+  it("a picked reply wins over the newest open ask, and dismissing it goes back to the ask", () => {
+    render(<PeerView {...base} peer={PEER} events={[]} inboxItems={[note, openAsk]} onInboxReply={vi.fn()} />);
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("Ship it?");
+    fireEvent.click(screen.getByRole("button", { name: /Reply to alice: Build is green/ }));
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("Build is green on main");
+    fireEvent.click(screen.getByRole("button", { name: "Drop this reply target" }));
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("Ship it?");
+  });
+
+  it("a pick follows the inbox: an ask answered elsewhere no longer closes, and a vanished item drops it", () => {
+    const props = { ...base, peer: PEER, events: [] as Event[], onInboxReply: vi.fn() };
+    const { rerender } = render(<PeerView {...props} inboxItems={[openAsk]} />);
+    fireEvent.click(screen.getByRole("button", { name: /Reply to alice: Ship it/ }));
+    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "reply to alice; this closes their ask");
+    rerender(<PeerView {...props} inboxItems={[{ ...openAsk, replied: true, answerable: false }]} />);
+    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "reply to alice");
+    rerender(<PeerView {...props} inboxItems={[]} />);
+    expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
+  });
+
+  it("a later send time is dropped when a reply takes the composer", () => {
+    render(<PeerView {...base} peer={PEER} events={[]} inboxItems={[note]} onInboxReply={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /later/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Reply to alice: Build is green/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Drop this reply target" }));
+    expect(screen.getByRole("button", { name: /^now$/i })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("Reply on an agent's turn sends an ask naming the turn", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/transcript")) {
+        return new Response(
+          JSON.stringify({
+            turns: [{ role: "assistant", text: "PR #12 is up", timestamp: "2025-01-01T00:00:02Z", session_id: "s1", turn_id: "t1", tool_calls: [] }],
+            next_before: null,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/ask") return new Response(JSON.stringify({ correlation_id: "ask-new" }), { status: 200 });
+      return new Promise<Response>(() => {});
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<PeerView {...base} peer={withSession} events={[]} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Reply to alice: PR #12 is up/ }));
+    expect(screen.getByTestId("replying-to")).toHaveTextContent("PR #12 is up");
+    expect(screen.getByTestId("mode-ask")).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "merge it" } });
+    fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/ask", expect.anything()));
+    const call = fetchMock.mock.calls.find(([url]) => url === "/ask") as unknown as [string, RequestInit];
+    expect(JSON.parse(call[1].body as string)).toMatchObject({ to_peer: PEER.peer_id, in_reply_to: "t1" });
+    await waitFor(() => expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument());
+  });
+
+  it("the human's reply shows a hint that jumps to what it answers", async () => {
+    stubTranscript([
+      {
+        role: "user", text: "deploy it", timestamp: "2025-01-01T00:00:05Z", session_id: "s1", turn_id: "u1", tool_calls: [],
+        provenance: { sender: { kind: "human", name: "prass" }, verified: true, body: "deploy it", in_reply_to: "inb-n" },
+      },
+      {
+        role: "user", text: "and this", timestamp: "2025-01-01T00:00:06Z", session_id: "s1", turn_id: "u2", tool_calls: [],
+        provenance: { sender: { kind: "human", name: "prass" }, verified: true, body: "and this", in_reply_to: "msg-elsewhere" },
+      },
+      {
+        // A broadcast is not in this thread: its hint names nothing to jump to.
+        role: "user", text: "ok", timestamp: "2025-01-01T00:00:07Z", session_id: "s1", turn_id: "u3", tool_calls: [],
+        provenance: { sender: { kind: "human", name: "prass" }, verified: true, body: "ok", in_reply_to: "inb-b" },
+      },
+    ]);
+    const broadcast: InboxItem = { ...note, id: "inb-b", kind: "broadcast", text: "Mesh-wide: freeze merges" };
+    render(<PeerView {...base} peer={withSession} events={[]} inboxItems={[note, broadcast]} onInboxReply={vi.fn()} />);
+    const hint = await screen.findByRole("button", { name: /Show the message this replies to: Build is green/ });
+    expect(screen.getAllByText("reply to an earlier message")).toHaveLength(2);
+    scrollSpy.mockClear();
+    fireEvent.click(hint);
+    expect(screen.getByTestId("timeline-inbox:inb-n").className).toContain("ring-2");
+    await waitFor(() => expect(scrollSpy).toHaveBeenCalledWith({ block: "center" }));
+  });
+});

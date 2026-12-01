@@ -116,10 +116,11 @@ Returns JSON: `{status: "resolved" | "pending", reply, outcome, close_reason,
 responder, ...}`. On overall timeout the ask stays open and `status:
 "pending"` is returned — nothing is recorded, and you may call again.
 
-Waiting switches the ask to **pull reply delivery**: the responder's reply is
-retained on the ask and arrives as this tool's result instead of being
-injected into your pane, so a blocked caller doesn't also get a duplicate
-`[ack #cid …]` message after its turn.
+While you wait, the ask is in **pull reply delivery**: the responder's reply
+arrives as this tool's result instead of being injected into your pane, so a
+blocked caller doesn't also get a duplicate `[ack #cid …]` message after its
+turn. If the wait times out and you stop waiting, the ask goes back to push:
+a reply that lands later reaches your session like any message.
 
 This is the waiting primitive for unattended sessions, and mandatory style
 for job executors: a job's fire ends when the turn ends, so a job that needs
@@ -140,6 +141,12 @@ ack(correlation_id: str, message: str | None = None, attachments: list[dict] | N
 Close an open ask. Bare `ack(cid)` signals "seen, no action needed." A reply `ack(cid, message)` closes the thread and delivers the message back to the original asker, durably queuing it when live delivery is unavailable. Replies always reach the asker regardless of circle, because the thread was established at ask-time.
 
 When the ask carries a structured question, `ack` delegates to the typed answer path: bare `ack(cid)` records an acknowledged answer, while `ack(cid, message)` records a text answer. Use `answer` directly when selecting an option.
+
+**Ack your own stale asks and notices to close them** (#732). Called by the sender rather than the holder, `ack` closes something that no longer needs an answer, and `message` is then the reason:
+- your own open ask (its `correlation_id`) is withdrawn: it is cancelled on your authority, even on a thread protected from the wire's `cancel_ask` (an ask to the human), and its holder is told to stop. Nothing is pushed back to you. When the holder is the human, their item is marked instead of sending them a notice;
+- your own notice to the human (the delivery id `notify_peer` returned, or its inbox item id) is resolved.
+
+The human's item leaves what needs them and their unread list on every surface, and stays in history with `resolution` `withdrawn` or `resolved` and who closed it. Telegram clears the item's buttons and replies under it. The result reads `closed #id (withdrawn)` or `(resolved)`. Acking someone else's notice is refused. A cross-machine ask is settled on its own machine, as before.
 
 ```text
 ack("ask-c1a1c7dd")

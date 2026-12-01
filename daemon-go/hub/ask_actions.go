@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -261,19 +262,52 @@ func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (W
 		// it into both a reply and a cancellation.
 		return WireActionResult{}, resolveClaimErr(cid, service.ErrResultWaiting)
 	}
-	if err := h.authorize(ctx, a, cid, nil); err != nil {
-		return WireActionResult{}, err
+	// The asker may always withdraw its own ask (#732); anyone else needs the
+	// operator's or an orchestrator's standing.
+	if a.peer == nil || a.peer.PeerID != claimed.FromPeerID {
+		if err := h.authorize(ctx, a, cid, nil); err != nil {
+			return WireActionResult{}, err
+		}
 	}
 	holder, holderName := claimed.ToPeerID, claimed.ToPeerName
-	framed := fmt.Sprintf("[ask #%s cancelled by %s] %s", cid, a.label(), reason)
-	if err := h.deliverResolution(ctx, claimed, a.sender(), framed, "Cancelled: "+reason, "cancelled", reason, nil); err != nil {
-		return WireActionResult{}, err
+	if a.peer != nil && a.peer.PeerID == claimed.FromPeerID {
+		// The asker withdrew it: it knows, so nothing is pushed back to it.
+		// Resolve still wakes a pull waiter with the outcome.
+		if _, closed := h.ask.asks.Resolve(ctx, cid, "cancelled", &reason, nil); !closed {
+			if err := h.heldOpen(cid); err != nil {
+				return WireActionResult{}, err
+			}
+		}
+		h.recordAskClosed(ctx, claimed, "cancelled", reason, true, false)
+	} else {
+		framed := fmt.Sprintf("[ask #%s cancelled by %s] %s", cid, a.label(), reason)
+		if err := h.deliverResolution(ctx, claimed, a.sender(), framed, "Cancelled: "+reason, "cancelled", reason, nil); err != nil {
+			return WireActionResult{}, err
+		}
 	}
 
 	result := WireActionResult{CorrelationID: cid, Action: "cancel", Notified: map[string]string{}}
 	result.DroppedQueued = h.dropQueuedCopies(ctx, cid, holder, "cancelled")
-	result.Notified["@"+string(holderName)] = h.actionNotice(ctx, a, holder, fmt.Sprintf(
-		"[ask #%s from @%s cancelled by %s: %s] Stop work on it; a reply will be refused.", cid, claimed.FromPeerName, a.label(), reason))
+	// The human's unanswered items for the ask read withdrawn on every
+	// surface, whoever holds it now (it may have moved away from them).
+	inboxErr := error(nil)
+	if human, _ := h.humanPeer(); human != "" {
+		_, inboxErr = h.inbox.WithdrawAsk(ctx, cid, a.by(), a.label(), reason)
+	}
+	if human, _ := h.humanPeer(); human != "" && holder == human {
+		// The item itself says it was withdrawn; a separate "stop work"
+		// notice would only be one more unread item.
+		result.Notified["@"+string(holderName)] = "inbox_withdrawn"
+		if inboxErr != nil {
+			result.Notified["@"+string(holderName)] = "inbox_withdraw_failed: " + inboxErr.Error()
+		}
+	} else {
+		if inboxErr != nil {
+			log.Printf("cancel %s: inbox: %v", cid, inboxErr)
+		}
+		result.Notified["@"+string(holderName)] = h.actionNotice(ctx, a, holder, fmt.Sprintf(
+			"[ask #%s from @%s cancelled by %s: %s] Stop work on it; a reply will be refused.", cid, claimed.FromPeerName, a.label(), reason))
+	}
 	h.ask.reg.AddEvent(ctx, "ask_cancelled", map[string]any{
 		"correlation_id": cid, "actor": a.by(), "holder": string(holderName), "holder_peer_id": string(holder),
 		"asker": string(claimed.FromPeerName), "asker_peer_id": string(claimed.FromPeerID), "reason": reason,

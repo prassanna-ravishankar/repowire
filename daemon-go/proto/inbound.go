@@ -231,3 +231,23 @@ func ParseInbound(text string) (Inbound, bool) {
 	}
 	return Inbound{}, false
 }
+
+// replyFrameRE matches the frame a reply to an ask starts with on the wire:
+// "[ack #cid from @x] ", "[declined #cid from @x via @y] ", or
+// "[closed #cid @x: reason] ".
+var replyFrameRE = regexp.MustCompile(`^\[(ack|declined|closed) #(\S+?) [^\]\n]*\] `)
+
+// SplitReplyFrame removes a reply's wire frame and returns the stored form of
+// the reply (a decline reads "Declined: <reason>", as the asker's message
+// keeps it) and the ask's correlation id.
+func SplitReplyFrame(text string) (stored, correlationID string, ok bool) {
+	m := replyFrameRE.FindStringSubmatch(text)
+	if m == nil {
+		return text, "", false
+	}
+	rest := text[len(m[0]):]
+	if m[1] == "declined" {
+		rest = "Declined: " + rest
+	}
+	return rest, m[2], true
+}

@@ -46,6 +46,11 @@ type InboxReplyRequest struct {
 	Ref        string  `json:"ref,omitempty"`
 	Text       string  `json:"text"`
 	OptionID   *string `json:"option_id,omitempty"`
+	// AnswerOnly makes the reply act only when the item rendered as exactly
+	// that ref holds an ask the human can answer now with this reply (text
+	// alone does not answer a choice); anything else is a 404 and nothing is
+	// sent. A surface sets it for plain text typed right under an ask.
+	AnswerOnly bool `json:"answer_only,omitempty"`
 }
 
 type inboxReadRequest struct {
@@ -81,6 +86,20 @@ func (h *Hub) handleInboxList(w http.ResponseWriter, r *http.Request) {
 	// stays as it was: no next_cursor, and a cursor is refused.
 	cursor := query.Get("cursor")
 	surfaceList := filter.Surface != "" || filter.ThroughRef > 0
+	if needs := query.Get("needs_reply"); needs == "1" || needs == "true" {
+		// Every open ask, unpaged: an old one must not fall off a page.
+		if surfaceList || cursor != "" || query.Has("limit") || filter.UnreadOnly {
+			writeJSONError(w, http.StatusBadRequest, "needs_reply lists every open ask; it takes no limit, cursor, unread or surface")
+			return
+		}
+		items, err := h.inbox.OpenAsks(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		h.writeInboxList(w, r, items, false, nil)
+		return
+	}
 	if surfaceList && cursor != "" {
 		writeJSONError(w, http.StatusBadRequest, "cursor pages the plain inbox list, not a surface's")
 		return
@@ -107,6 +126,12 @@ func (h *Hub) handleInboxList(w http.ResponseWriter, r *http.Request) {
 	if paged {
 		items, next = nextPage(items, limit, func(it state.InboxItem) state.PageCursor { return state.PageCursor{At: it.CreatedAt, ID: it.ID} })
 	}
+	h.writeInboxList(w, r, items, paged, next)
+}
+
+// writeInboxList writes a list of items with the human and the surfaces'
+// presence; a paged list also carries next_cursor.
+func (h *Hub) writeInboxList(w http.ResponseWriter, r *http.Request, items []state.InboxItem, paged bool, next *string) {
 	out := make([]map[string]any, 0, len(items))
 	for i := range items {
 		out = append(out, h.inboxItemView(&items[i]))
@@ -187,7 +212,13 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusUnprocessableEntity, "surface and surface_ref are required without an item id")
 			return
 		}
-		found, err := h.inbox.BySurfaceRef(ctx, req.Surface, req.SurfaceRef)
+		lookup := h.inbox.BySurfaceRef
+		if req.AnswerOnly {
+			// Only the item rendered as that very ref: a progress note under
+			// an ask must not stand in for the ask.
+			lookup = h.inbox.RenderedAs
+		}
+		found, err := lookup(ctx, req.Surface, req.SurfaceRef)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -197,6 +228,10 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		item = found
+	}
+	if req.AnswerOnly && !(h.inbox.Answerable(item) && (req.OptionID != nil || h.inbox.TextAnswerable(item))) {
+		writeJSONError(w, http.StatusNotFound, "item "+item.ID+" holds no ask this reply can answer")
+		return
 	}
 	result, err := h.replyToInboxItem(ctx, item, req)
 	if err != nil {
@@ -344,6 +379,8 @@ func inboxItemJSON(item *state.InboxItem) map[string]any {
 		"replied_at": item.RepliedAt, "reply_surface": item.ReplySurface,
 		"reply_text": item.ReplyText, "reply_option_id": item.ReplyOptionID,
 		"in_reply_to": item.InReplyTo,
+		"resolution":  item.Resolution, "resolved_at": item.ResolvedAt,
+		"resolved_by": item.ResolvedBy, "resolution_reason": item.ResolutionReason,
 	}
 	for k, v := range optional {
 		if v != "" {

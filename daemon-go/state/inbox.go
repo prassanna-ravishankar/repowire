@@ -61,7 +61,15 @@ type InboxItem struct {
 	ReplyOptionID string
 	// InReplyTo is what the sender replied to (see PeerMessage.InReplyTo).
 	InReplyTo string
-	Pushes    []InboxPush
+	// Resolution is set when something other than the human closed the item
+	// (#732): "withdrawn" (an ask cancelled by its sender, the operator or an
+	// orchestrator) or "resolved" (a notice its sender closed). ResolvedBy is
+	// who did it (a peer id, or "operator"); ResolutionReason is optional.
+	Resolution       string
+	ResolvedAt       string
+	ResolvedBy       string
+	ResolutionReason string
+	Pushes           []InboxPush
 }
 
 // InboxPush is the outcome of pushing one item to one surface. SurfaceRef is
@@ -111,7 +119,8 @@ type InboxFilter struct {
 
 const inboxColumns = `id, direction, kind, trace_id, trace_kind, from_peer_id, from_name,
 	to_peer_id, to_name, correlation_id, priority, text, attachments_json, question_json,
-	created_at, read_at, read_surface, replied_at, reply_surface, reply_text, reply_option_id, in_reply_to`
+	created_at, read_at, read_surface, replied_at, reply_surface, reply_text, reply_option_id, in_reply_to,
+	resolved_at, resolution, resolved_by, resolution_reason`
 
 // NewInboxItemID mints an inbox item id ("inb-" + 8 hex).
 func NewInboxItemID() string {
@@ -148,7 +157,7 @@ func (s *Store) InsertInboxItem(ctx context.Context, item *InboxItem) error {
 		questionJSON = string(b)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO inbox_items(`+inboxColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, NULL, NULL, NULL, NULL)`,
 		item.ID, item.Direction, item.Kind, item.TraceID, item.TraceKind,
 		nullString(item.FromPeerID), item.FromName, nullString(item.ToPeerID), item.ToName,
 		nullString(item.CorrelationID), item.Priority, item.Text, string(attachmentsJSON), questionJSON,
@@ -420,10 +429,22 @@ func (s *Store) InboxThreadRef(ctx context.Context, cid, surface string) (string
 // UnrepliedInboxAsks returns the human's unreplied items for ask cid: the
 // ones that change when the ask closes or moves.
 func (s *Store) UnrepliedInboxAsks(ctx context.Context, cid string) ([]InboxItem, error) {
+	return s.unrepliedInboxAsks(ctx, ` AND correlation_id = ?`, cid)
+}
+
+// AllUnrepliedInboxAsks returns every ask item the human has not replied to,
+// newest first, whatever its read state. Whether each can still be answered
+// is the tracker's call (service.Inbox.OpenAsks).
+func (s *Store) AllUnrepliedInboxAsks(ctx context.Context) ([]InboxItem, error) {
+	return s.unrepliedInboxAsks(ctx, ``)
+}
+
+func (s *Store) unrepliedInboxAsks(ctx context.Context, where string, args ...any) ([]InboxItem, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxColumns+` FROM inbox_items
-		WHERE correlation_id = ? AND direction = ? AND kind = 'ask' AND replied_at IS NULL`, cid, InboxIn)
+		WHERE direction = ? AND kind = 'ask' AND replied_at IS NULL`+where+`
+		ORDER BY created_at DESC, rowid DESC`, append([]any{InboxIn}, args...)...)
 	if err != nil {
-		return nil, fmt.Errorf("unreplied inbox asks %s: %w", cid, err)
+		return nil, fmt.Errorf("unreplied inbox asks %v: %w", args, err)
 	}
 	defer rows.Close()
 	var out []InboxItem
@@ -506,10 +527,12 @@ type rowScanner interface {
 func scanInboxItem(row rowScanner) (*InboxItem, error) {
 	var item InboxItem
 	var fromID, toID, cid, question, readAt, readSurface, repliedAt, replySurface, replyText, replyOption, inReplyTo sql.NullString
+	var resolvedAt, resolution, resolvedBy, resolutionReason sql.NullString
 	var attachments string
 	if err := row.Scan(&item.ID, &item.Direction, &item.Kind, &item.TraceID, &item.TraceKind,
 		&fromID, &item.FromName, &toID, &item.ToName, &cid, &item.Priority, &item.Text,
-		&attachments, &question, &item.CreatedAt, &readAt, &readSurface, &repliedAt, &replySurface, &replyText, &replyOption, &inReplyTo); err != nil {
+		&attachments, &question, &item.CreatedAt, &readAt, &readSurface, &repliedAt, &replySurface, &replyText, &replyOption, &inReplyTo,
+		&resolvedAt, &resolution, &resolvedBy, &resolutionReason); err != nil {
 		return nil, err
 	}
 	item.FromPeerID, item.ToPeerID, item.CorrelationID = fromID.String, toID.String, cid.String
@@ -517,6 +540,8 @@ func scanInboxItem(row rowScanner) (*InboxItem, error) {
 	item.RepliedAt, item.ReplySurface = repliedAt.String, replySurface.String
 	item.ReplyText, item.ReplyOptionID = replyText.String, replyOption.String
 	item.InReplyTo = inReplyTo.String
+	item.ResolvedAt, item.Resolution = resolvedAt.String, resolution.String
+	item.ResolvedBy, item.ResolutionReason = resolvedBy.String, resolutionReason.String
 	if err := json.Unmarshal([]byte(attachments), &item.Attachments); err != nil {
 		return nil, fmt.Errorf("decode inbox attachments: %w", err)
 	}
@@ -541,9 +566,60 @@ var inboxRetention = tableRetention{
 		}
 		if c.content != "" {
 			content = append(content, sweepRule{name: "inbox_items.strip", table: "inbox_items",
-				where: "created_at < ? AND (text != '' OR attachments_json != '[]' OR question_json IS NOT NULL OR reply_text IS NOT NULL)",
-				set:   "text = '', attachments_json = '[]', question_json = NULL, reply_text = NULL", args: []any{c.content}})
+				where: "created_at < ? AND (text != '' OR attachments_json != '[]' OR question_json IS NOT NULL OR reply_text IS NOT NULL OR resolution_reason IS NOT NULL)",
+				set:   "text = '', attachments_json = '[]', question_json = NULL, reply_text = NULL, resolution_reason = NULL", args: []any{c.content}})
 		}
 		return records, content
 	},
+}
+
+// ResolveInboxItem records that something other than the human closed item id
+// (#732): resolution is "withdrawn" or "resolved". The item counts as read
+// from then on (read_surface "sender" when it was unread), so it leaves the
+// unread list; it stays in history. An item already resolved or replied to is
+// left alone: changed is false.
+func (s *Store) ResolveInboxItem(ctx context.Context, id, resolution, by, reason string) (changed bool, err error) {
+	now := time.Now().UTC().Format(tsLayout)
+	res, err := s.db.ExecContext(ctx, `UPDATE inbox_items SET resolved_at = ?, resolution = ?, resolved_by = ?, resolution_reason = ?,
+		read_surface = CASE WHEN read_at IS NULL THEN 'sender' ELSE read_surface END, read_at = COALESCE(read_at, ?)
+		WHERE id = ? AND resolved_at IS NULL AND replied_at IS NULL`,
+		now, resolution, nullString(by), nullString(reason), now, id)
+	if err != nil {
+		return false, fmt.Errorf("resolve inbox item %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// InboxItemByTrace finds the inbound item a delivery stored (its trace id is
+// the notify's delivery id). (nil, nil) when there is none.
+func (s *Store) InboxItemByTrace(ctx context.Context, traceID string) (*InboxItem, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM inbox_items WHERE trace_id = ? AND direction = ? ORDER BY created_at LIMIT 1`,
+		traceID, InboxIn).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("inbox item by trace %s: %w", traceID, err)
+	}
+	return s.InboxItem(ctx, id)
+}
+
+// InboxRefs returns every message surface rendered item id as.
+func (s *Store) InboxRefs(ctx context.Context, id, surface string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT ref FROM inbox_refs WHERE item_id = ? AND surface = ? ORDER BY CAST(ref AS INTEGER), ref`, id, surface)
+	if err != nil {
+		return nil, fmt.Errorf("inbox refs %s: %w", id, err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var ref string
+		if err := rows.Scan(&ref); err != nil {
+			return nil, err
+		}
+		out = append(out, ref)
+	}
+	return out, rows.Err()
 }

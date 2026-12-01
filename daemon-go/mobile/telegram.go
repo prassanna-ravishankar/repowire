@@ -133,6 +133,16 @@ func (b *Telegram) onDaemon(ctx context.Context, message map[string]any) error {
 	if textField(message, "type") == "inbox_item" {
 		return b.enqueueInboxItem(ctx, message)
 	}
+	if textField(message, "type") == "inbox_resolved" {
+		// Bot API calls never run on the read loop: the worker marks it,
+		// after any render of the item still queued.
+		select {
+		case b.inbox <- message:
+		default:
+			fmt.Printf("telegram: queue full; %s keeps its buttons\n", textField(message, "item_id"))
+		}
+		return nil
+	}
 	typ, from, text := textField(message, "type"), textField(message, "from_peer"), textField(message, "text")
 	prefix := map[string]string{"notify": "", "query": "❓ ", "ask": "❓ ", "broadcast": "📢 "}[typ]
 	if _, supported := map[string]bool{"notify": true, "query": true, "ask": true, "broadcast": true}[typ]; !supported {
@@ -284,6 +294,10 @@ func (b *Telegram) onUpdate(ctx context.Context, update map[string]any) error {
 	messageID := int64(numberOrZero(message["message_id"]))
 	if replyTo, ok := message["reply_to_message"].(map[string]any); ok {
 		if handled, err := b.onReply(ctx, int64(numberOrZero(replyTo["message_id"])), text, messageID); handled || err != nil {
+			return err
+		}
+	} else if plainText(text) {
+		if handled, err := b.onPlainAnswer(ctx, text, messageID); handled || err != nil {
 			return err
 		}
 	}
@@ -653,6 +667,19 @@ func (b *Telegram) replyKeyboard() map[string]any {
 	}
 	rows = append(rows, []any{map[string]string{"text": "📋 peers"}, map[string]string{"text": "❌ clear"}})
 	return map[string]any{"keyboard": rows, "resize_keyboard": true, "is_persistent": true}
+}
+
+// plainText is text the human typed to the conversation: not a command, a
+// keyboard pick, or a message addressed with @name or notify.
+func plainText(text string) bool {
+	if strings.HasPrefix(text, "/") || text == "📋 peers" || text == "❌ clear" {
+		return false
+	}
+	if _, ok := keyboardTarget(text); ok {
+		return false
+	}
+	_, _, _, targeted := parseTargeted(text, true)
+	return !targeted
 }
 
 func keyboardTarget(text string) (string, bool) {

@@ -453,3 +453,50 @@ func TestDiscardOutlivesACancelledRequest(t *testing.T) {
 		t.Fatalf("record after a discard under a cancelled ctx = %+v (%v)", got, err)
 	}
 }
+
+// A reply is stored as its body; the frame is wire text only (#719).
+func TestReplyIsStoredWithoutItsFrame(t *testing.T) {
+	ctx := context.Background()
+	alpha := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
+	f := &fakeTransport{ackFrame: map[string]any{"status": "accepted"}}
+	d, messages, _ := deliveryWithMessages(t, f, nil, alpha)
+
+	res, err := d.Notify(ctx, NotifyParams{FromPeer: "beta", ToPeer: "alpha", Text: "[ack #ask-3 from @beta] done", ThreadText: "done", CorrelationID: "ask-3", BypassCircle: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg, _ := messages.Get(ctx, res.MessageID); msg == nil || msg.Text != "done" {
+		t.Fatalf("reply record = %+v", msg)
+	}
+}
+
+// A reply to an ask that is already closed cannot be retried, so a push that
+// fails keeps it as an unread reply message rather than losing it.
+func TestPushClosedReplyKeepsAReplyItCannotPush(t *testing.T) {
+	ctx := context.Background()
+	alpha := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
+	beta := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
+	f := &fakeTransport{ackErr: ErrNotConnected}
+	d, messages, _ := deliveryWithMessages(t, f, nil, alpha, beta)
+	ask := &Ask{CorrelationID: "ask-5", FromPeerID: alpha.PeerID, FromPeerName: alpha.DisplayName, ToPeerID: beta.PeerID, ToPeerName: beta.DisplayName}
+
+	if d.PushClosedReply(ctx, ask, string(beta.PeerID), "[ack #ask-5 from @beta] late", "late", nil) {
+		t.Fatal("a failed push reported delivered")
+	}
+	got, _ := messages.List(ctx, state.PeerMessageFilter{PeerID: string(alpha.PeerID)})
+	if len(got) != 1 || got[0].Kind != state.MessageReply || got[0].Text != "late" || got[0].CorrelationID != "ask-5" || got[0].FromPeerID != string(beta.PeerID) {
+		t.Fatalf("kept reply = %+v", got)
+	}
+
+	// The resolving request may be gone by then: the reply is still kept.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	ask.CorrelationID = "ask-6"
+	if d.PushClosedReply(canceled, ask, string(beta.PeerID), "[ack #ask-6 from @beta] later", "later", nil) {
+		t.Fatal("a failed push reported delivered")
+	}
+	got, _ = messages.List(ctx, state.PeerMessageFilter{PeerID: string(alpha.PeerID)})
+	if len(got) != 2 {
+		t.Fatalf("a canceled request lost the reply: %+v", got)
+	}
+}

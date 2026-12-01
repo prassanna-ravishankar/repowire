@@ -40,6 +40,9 @@ type PeerMessage struct {
 	// earlier message in the thread (a message, inbox item, ask or turn id).
 	// The daemon stores and returns it; clients resolve it.
 	InReplyTo string
+	// Surface is where the human sent the message from (dashboard, telegram,
+	// ios, ...), as the sender named it; empty for agents and older rows.
+	Surface   string
 	CreatedAt string
 	ReadAt    string
 }
@@ -55,7 +58,7 @@ type PeerMessageFilter struct {
 }
 
 const peerMessageColumns = `id, kind, peer_id, peer_name, from_peer_id, from_name, correlation_id,
-	trace_id, text, attachments_json, question_json, created_at, read_at, in_reply_to`
+	trace_id, text, attachments_json, question_json, created_at, read_at, in_reply_to, surface`
 
 // NewPeerMessageID mints a message id ("msg-" + 8 hex).
 func NewPeerMessageID() string {
@@ -89,10 +92,10 @@ func (s *Store) InsertPeerMessage(ctx context.Context, msg *PeerMessage) error {
 		questionJSON = string(b)
 	}
 	_, err = s.db.ExecContext(ctx, `INSERT INTO peer_messages(`+peerMessageColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
 		msg.ID, msg.Kind, msg.PeerID, msg.PeerName, nullString(msg.FromPeerID), msg.FromName,
 		nullString(msg.CorrelationID), msg.TraceID, msg.Text, string(attachmentsJSON), questionJSON, msg.CreatedAt,
-		nullString(msg.InReplyTo))
+		nullString(msg.InReplyTo), nullString(msg.Surface))
 	if err != nil {
 		return fmt.Errorf("insert peer message: %w", err)
 	}
@@ -187,14 +190,14 @@ func (s *Store) DeletePeerMessage(ctx context.Context, id string) error {
 
 func scanPeerMessage(row rowScanner) (*PeerMessage, error) {
 	var msg PeerMessage
-	var fromID, cid, question, readAt, inReplyTo sql.NullString
+	var fromID, cid, question, readAt, inReplyTo, surface sql.NullString
 	var attachments string
 	if err := row.Scan(&msg.ID, &msg.Kind, &msg.PeerID, &msg.PeerName, &fromID, &msg.FromName, &cid,
-		&msg.TraceID, &msg.Text, &attachments, &question, &msg.CreatedAt, &readAt, &inReplyTo); err != nil {
+		&msg.TraceID, &msg.Text, &attachments, &question, &msg.CreatedAt, &readAt, &inReplyTo, &surface); err != nil {
 		return nil, err
 	}
 	msg.FromPeerID, msg.CorrelationID, msg.ReadAt = fromID.String, cid.String, readAt.String
-	msg.InReplyTo = inReplyTo.String
+	msg.InReplyTo, msg.Surface = inReplyTo.String, surface.String
 	if err := json.Unmarshal([]byte(attachments), &msg.Attachments); err != nil {
 		return nil, fmt.Errorf("decode message attachments: %w", err)
 	}

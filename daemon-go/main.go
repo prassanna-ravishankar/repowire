@@ -359,6 +359,9 @@ func runDaemon() {
 	// lifecycle + the durable queued-delivery fallback (store satisfies the
 	// queue seam). The router (WS-only) is the one the hub minted in step 5.
 	asks := service.NewAskTracker(time.Duration(cfg.Daemon.PruneMaxAgeHours * float64(time.Hour)))
+	// Open asks survive a restart (#718): put back what the last run left
+	// open, before anything registers or rehydrates asks, then write through.
+	restoreAsks(ctx, asks, store)
 	// Retention (rfcs/retention.md): the store sweeps its tables, attachment
 	// files plug in as a pass that keeps the files the store's messages
 	// still name, and the sweep is journaled through the
@@ -662,6 +665,14 @@ func runDaemon() {
 	transport.CloseACP()
 	exitWatch.Close()
 	reg.Close()
+	// Last before the store closes: the open asks as they stand once every
+	// component that can still change them has stopped (#718). Write-through
+	// already holds them; this stops it and covers any change it missed.
+	flushCtx, flushDone := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := asks.Flush(flushCtx); err != nil {
+		log.Printf("asks: shutdown flush failed, the next start restores the last written state: %v", err)
+	}
+	flushDone()
 	if err := store.Close(); err != nil {
 		log.Printf("close state db: %v", err)
 	}
@@ -818,4 +829,24 @@ func psRaw(args ...string) ([]byte, error) {
 	cmd, cancel := service.BoundedCommand(2*time.Second, "ps", args...)
 	defer cancel()
 	return cmd.Output()
+}
+
+// restoreAsks puts back the asks a previous run left open and traces each
+// one, so `repowire trace` shows the restart. A row that cannot be restored is
+// traced as restore_failed and dropped loudly; restore itself failing leaves
+// the tracker empty, as before #718.
+func restoreAsks(ctx context.Context, asks *service.AskTracker, store *state.Store) {
+	got, err := asks.Restore(ctx, store)
+	if err != nil {
+		log.Printf("asks: restore failed; asks open before the restart are lost: %v", err)
+		return
+	}
+	for _, ask := range got.Restored {
+		_ = store.RecordTrace(ctx, ask.CorrelationID, "ask", "restored", "ok", "", string(ask.ToPeerID), string(ask.FromPeerID),
+			map[string]any{"open_since": ask.CreatedAt.Format(time.RFC3339), "holder": string(ask.ToPeerName)})
+	}
+	for cid, why := range got.Failed {
+		_ = store.RecordTrace(ctx, cid, "ask", "restore_failed", "error", "", "", "", map[string]any{"error": why})
+	}
+	log.Printf("asks: restored %d open asks; %d could not be restored", len(got.Restored), len(got.Failed))
 }

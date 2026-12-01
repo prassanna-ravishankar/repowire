@@ -77,6 +77,12 @@ will not see that local prompt. Route clarification and approval requests throug
 mesh human peer instead, usually `ask("telegram", ...)` or `notify_peer("telegram", ...)`
 following `comms.md`.
 
+Keep the human's inbox honest: ack your own stale asks and notices to close them.
+When an ask or notice you sent no longer needs the human (you found the answer, the
+work moved on), call `ack` with the ask's correlation_id or the notice's delivery id.
+It leaves their inbox and stays in history as withdrawn by you. Do not leave stale
+questions waiting.
+
 ## Surface Change Discipline
 
 When a task changes tools, commands, prompts, templates, docs, or user-visible behavior, check the affected surfaces together: CLI, MCP/tools, bots, dashboard, installers, generated templates, README, and reference docs. Missing surfaces become explicit follow-ups, not hidden assumptions.

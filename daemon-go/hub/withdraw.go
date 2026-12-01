@@ -1,0 +1,134 @@
+package hub
+
+// Closing what you sent (#732): ack, called by the sender rather than the
+// holder, closes something that no longer needs an answer. The asker acking
+// its own open ask withdraws it (cancelled on the asker's authority); the
+// sender acking its own notice to the human resolves it. Either way the
+// human's item leaves needs-reply and unread on every surface and stays in
+// history as withdrawn or resolved by its sender. Prass: "Why not just ack its
+// own message instead of yet another tool surface."
+
+import (
+	"context"
+	"net/http"
+	"strings"
+
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
+)
+
+// defaultWithdrawReason is the cancel reason when the sender gives none.
+const defaultWithdrawReason = "no longer needed"
+
+// humanPeer is the human's peer id and name, or "" without an inbox.
+func (h *Hub) humanPeer() (proto.PeerID, proto.DisplayName) {
+	if h.inbox == nil {
+		return "", ""
+	}
+	return h.inbox.Human()
+}
+
+// senderPeer resolves an ack's from_peer to a registered peer, by peer_id
+// first, then by name. nil for the operator, the dashboard or an unknown name.
+func (h *Hub) senderPeer(from *string) *proto.Peer {
+	if from == nil || *from == "" {
+		return nil
+	}
+	if p, ok := h.ask.reg.GetPeer(proto.PeerID(*from)); ok {
+		return p
+	}
+	if p, err := h.ask.reg.GetPeerByName(*from, nil); err == nil {
+		return p
+	}
+	return nil
+}
+
+// closeOwn handles an ack by the sender of id: its own open ask (not one it
+// also holds) or its own notice to the human, by delivery id or inbox item
+// id. handled is false when id is neither, so the ordinary ack runs.
+func (h *Hub) closeOwn(ctx context.Context, caller *proto.Peer, id string, message *string, attachments []map[string]any) (closed string, handled bool, err error) {
+	id = strings.TrimSpace(id)
+	// The ack's message is the reason, checked only once the ack is known to
+	// be a sender's close: a holder's reply keeps its own limits.
+	reason := ""
+	withReason := func() error {
+		if len(attachments) > 0 {
+			return routeErr(http.StatusUnprocessableEntity, "closing what you sent takes a reason, not attachments")
+		}
+		if message != nil {
+			var err error
+			reason, err = actionText("reason", *message, false)
+			return err
+		}
+		return nil
+	}
+	human, _ := h.humanPeer()
+	if ask, ok := h.ask.asks.Get(id); ok {
+		if ask.FromPeerID != caller.PeerID || ask.ToPeerID == caller.PeerID || proto.IsRemotePeerID(ask.ToPeerID) {
+			// The holder's ack, someone else's ask, or a cross-machine ask
+			// (settled on the other machine): the ordinary ack decides.
+			return "", false, nil
+		}
+		if err := withReason(); err != nil {
+			return "", true, err
+		}
+		if ask.Closed {
+			// Already closed (answered, expired, cancelled): only an unanswered
+			// item of the human's is left to settle. With none, nothing is
+			// withdrawn, and the ordinary ack answers as it always has.
+			if h.inbox == nil || human == "" {
+				return "", false, nil
+			}
+			n, err := h.inbox.WithdrawAsk(ctx, id, string(caller.PeerID), "@"+string(caller.DisplayName), reason)
+			if err != nil || n == 0 {
+				return "", err != nil, err
+			}
+			return service.ResolutionWithdrawn, true, nil
+		}
+		cancelReason := reason
+		if cancelReason == "" {
+			cancelReason = defaultWithdrawReason
+		}
+		if _, err := h.cancelAsk(ctx, wireActor{peer: caller}, id, cancelReason); err != nil {
+			return "", true, err
+		}
+		return service.ResolutionWithdrawn, true, nil
+	}
+	if h.inbox == nil {
+		return "", false, nil
+	}
+	item, err := h.inbox.Get(ctx, id)
+	if err == nil && item == nil {
+		item, err = h.inbox.ItemByDelivery(ctx, id)
+	}
+	if err != nil {
+		return "", true, err
+	}
+	if item == nil || item.Direction != "in" {
+		return "", false, nil
+	}
+	if item.FromPeerID != string(caller.PeerID) {
+		return "", true, routeErr(http.StatusForbidden, "only its sender can close "+id)
+	}
+	if err := withReason(); err != nil {
+		return "", true, err
+	}
+	resolution := service.ResolutionResolved
+	if item.Kind == service.InboxAsk {
+		if item.CorrelationID != "" && item.CorrelationID != id {
+			if _, tracked := h.ask.asks.Get(item.CorrelationID); tracked {
+				return h.closeOwn(ctx, caller, item.CorrelationID, message, attachments)
+			}
+		}
+		resolution = service.ResolutionWithdrawn // an ask the tracker no longer holds
+	}
+	changed, err := h.inbox.Resolve(ctx, item, resolution, string(caller.PeerID), "@"+string(caller.DisplayName), reason)
+	if err != nil {
+		return "", true, err
+	}
+	if !changed {
+		return "", true, routeErr(http.StatusConflict, map[string]any{"error": "already_closed", "item_id": item.ID,
+			"hint": "The human already answered it, or it was already closed."})
+	}
+	return resolution, true, nil
+}

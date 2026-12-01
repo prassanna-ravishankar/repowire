@@ -250,6 +250,9 @@ type NotifyParams struct {
 	CorrelationID string
 	// InReplyTo is what the sender replied to (state.PeerMessage.InReplyTo).
 	InReplyTo string
+	// Surface is where the human typed it, when the sender says; see
+	// humanSurface.
+	Surface string
 	// ThreadText is the reply body without the "[ack #cid from @x]" frame, for
 	// a recipient that threads natively. Empty means use Text.
 	ThreadText string
@@ -283,6 +286,9 @@ type DeliverAskParams struct {
 	Question      map[string]any
 	// InReplyTo is what the asker replied to (state.PeerMessage.InReplyTo).
 	InReplyTo string
+	// Surface is where the human typed it, when the sender says; see
+	// humanSurface.
+	Surface string
 	// OnACPComplete is the ACP reply callback; nil → default (notify the asker /
 	// stash on offline). Relevant only when ACPRoute returns a decision.
 	OnACPComplete func(ctx context.Context, cid string, reply, errMsg *string)
@@ -354,14 +360,21 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	if err := frameFits(params.Text, params.Attachments, recall.Text); err != nil {
 		return NotifyResult{}, err
 	}
-	kind := state.MessageNotify
+	// A reply is stored as its body: the "[ack #cid from @x]" frame is wire
+	// text for the session, and the message carries the same facts as fields
+	// (kind reply, correlation_id, from).
+	kind, stored := state.MessageNotify, params.Text
 	if params.CorrelationID != "" {
 		kind = state.MessageReply
+		if params.ThreadText != "" {
+			stored = params.ThreadText
+		}
 	}
 	msg := d.messages.Record(ctx, state.PeerMessage{
 		Kind: kind, PeerID: string(target.PeerID), PeerName: string(target.DisplayName),
 		FromPeerID: peerIDString(fromID), FromName: string(fromName), CorrelationID: params.CorrelationID,
-		TraceID: params.DeliveryID, Text: params.Text, Attachments: params.Attachments, InReplyTo: params.InReplyTo,
+		TraceID: params.DeliveryID, Text: stored, Attachments: params.Attachments, InReplyTo: params.InReplyTo,
+		Surface: d.humanSurface(from, params.FromPeer, params.Surface),
 	})
 	defer func() {
 		if err != nil {
@@ -655,7 +668,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		Kind: state.MessageAsk, PeerID: string(target.PeerID), PeerName: string(target.DisplayName),
 		FromPeerID: stringValuePeer(from), FromName: string(fromName), CorrelationID: params.CorrelationID,
 		TraceID: params.CorrelationID, Text: params.Text, Attachments: params.Attachments, Question: params.Question,
-		InReplyTo: params.InReplyTo,
+		InReplyTo: params.InReplyTo, Surface: d.humanSurface(from, params.FromPeer, params.Surface),
 	})
 	defer func() {
 		if err != nil {
@@ -829,14 +842,19 @@ func (d *PeerDelivery) completeRuntimeAsk(ctx context.Context, cid string, reply
 	if isError {
 		reason = "send_failed"
 	}
-	// A pull asker (relay MCP, jobs) retrieves the reply from the ask itself,
-	// exactly as an ack would leave it; it has no socket to push to.
+	framed := ask.ReplyFrame("ack") + " " + body
+	// A pull asker (relay MCP, jobs, a waiter) retrieves the reply from the
+	// ask itself, exactly as an ack would leave it; it has no socket to push
+	// to. A waiter that left before the close handed the ask back to push.
 	if ask.ReplyDelivery == "pull" {
 		closed, ok := d.asks.Resolve(ctx, cid, reason, &body, nil)
-		d.reportClosed(ctx, closed, ok, reason, body, !isError)
+		delivered := !isError
+		if ok && closed.ReplyDelivery != "pull" {
+			delivered = d.PushClosedReply(ctx, closed, string(closed.ToPeerID), framed, body, nil) && !isError
+		}
+		d.reportClosed(ctx, closed, ok, reason, body, delivered)
 		return
 	}
-	framed := ask.ReplyFrame("ack") + " " + body
 	result, err := d.Notify(ctx, NotifyParams{FromPeer: string(ask.ToPeerID), ToPeer: string(ask.FromPeerID), Text: framed, BypassCircle: true, CorrelationID: cid, ThreadText: body})
 	delivered := err == nil && result.Delivered()
 	if !delivered && !isError && !(err == nil && result.Queued()) {
@@ -852,6 +870,59 @@ func (d *PeerDelivery) completeRuntimeAsk(ctx context.Context, cid string, reply
 	}
 	closed, ok := d.asks.Close(ctx, cid, reason)
 	d.reportClosed(ctx, closed, ok, reason, body, delivered)
+}
+
+// RecordReply stores an ask's reply as an unread reply message to the asker
+// (#690), as a pushed reply is stored by its delivery, without pushing it: a
+// pull asker's waiter returns the reply, and an asker that stopped waiting
+// reads it with read_message or list_messages. text is the reply body.
+func (d *PeerDelivery) RecordReply(ctx context.Context, ask *Ask, sender, text string, attachments []map[string]any) bool {
+	// A remote asker's reply is recorded by its own machine, when the
+	// result settles there: no local peer reads it here.
+	if d.messages == nil || ask == nil || ask.FromPeerID == "" || proto.IsRemotePeerID(ask.FromPeerID) {
+		return false
+	}
+	// A sender that is not a peer (the operator) is named, with no id, as
+	// a pushed notice names it.
+	fromID, fromName := "", sender
+	if sender == string(ask.ToPeerID) {
+		fromID, fromName = sender, string(ask.ToPeerName)
+	} else if p, ok := d.reg.GetPeer(proto.PeerID(sender)); ok && p != nil {
+		fromID, fromName = string(p.PeerID), string(p.DisplayName)
+	}
+	return d.messages.Record(ctx, state.PeerMessage{
+		Kind: state.MessageReply, PeerID: string(ask.FromPeerID), PeerName: string(ask.FromPeerName),
+		FromPeerID: fromID, FromName: fromName, CorrelationID: ask.CorrelationID,
+		TraceID: ask.CorrelationID, Text: text, Attachments: attachments,
+	}) != nil
+}
+
+// closedReplyKeepTimeout bounds the write that keeps a reply PushClosedReply
+// could not push. It runs past the request's own cancellation: the ask is
+// already closed, so this write is the reply's last home.
+const closedReplyKeepTimeout = 5 * time.Second
+
+// PushClosedReply sends the reply to an ask that is already closed, for an
+// asker whose waiter left before the close (#719). The ask cannot be reopened
+// for a retry, so a send that fails is kept as RecordReply keeps a pulled
+// reply: durable and unread, never lost. Reports whether it was delivered.
+func (d *PeerDelivery) PushClosedReply(ctx context.Context, ask *Ask, sender, framed, body string, attachments []map[string]any) bool {
+	res, err := d.Notify(ctx, NotifyParams{
+		FromPeer: sender, ToPeer: string(ask.FromPeerID), Text: framed,
+		BypassCircle: true, Attachments: attachments,
+		CorrelationID: ask.CorrelationID, ThreadText: body,
+	})
+	if err != nil {
+		keepCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), closedReplyKeepTimeout)
+		defer cancel()
+		if d.RecordReply(keepCtx, ask, sender, body, attachments) {
+			log.Printf("delivery: reply to ask %s could not be pushed (%v); kept as an unread message", ask.CorrelationID, err)
+		} else {
+			log.Printf("delivery: reply to ask %s could not be pushed (%v) and could not be kept", ask.CorrelationID, err)
+		}
+		return false
+	}
+	return res.Delivered()
 }
 
 // reportClosed hands a close this delivery made to the installed recorder.
@@ -1201,4 +1272,25 @@ func (d *PeerDelivery) markTransportUnreachable(ctx context.Context, target *pro
 		return
 	}
 	log.Printf("delivery: marked peer %s offline after %s transport failure: %v", target.PeerID, operation, transportErr)
+}
+
+// humanSurface names the surface a message from the human came through: the
+// one the sender named (an ask's origin), else the alias it was sent as
+// ("dashboard", "telegram"). Empty for any other sender, and when the human
+// is addressed by its own name. Stored as given; readers map the names.
+func (d *PeerDelivery) humanSurface(from *proto.Peer, raw, named string) string {
+	if d.inbox == nil || from == nil {
+		return ""
+	}
+	human, name := d.inbox.Human()
+	if human == "" || from.PeerID != human {
+		return ""
+	}
+	if named != "" {
+		return named
+	}
+	if raw != "" && raw != string(human) && raw != string(name) {
+		return raw
+	}
+	return ""
 }

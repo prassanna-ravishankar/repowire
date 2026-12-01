@@ -97,6 +97,14 @@ func (b *Telegram) inboxWorker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case frame := <-b.inbox:
+			if textField(frame, "type") == "inbox_resolved" {
+				markCtx, cancel := context.WithTimeout(ctx, b.pushTimeout)
+				if err := b.onInboxResolved(markCtx, frame); err != nil {
+					fmt.Printf("telegram: mark %s %s: %v\n", textField(frame, "item_id"), textField(frame, "resolution"), err)
+				}
+				cancel()
+				continue
+			}
 			b.handleInboxItem(ctx, frame)
 		}
 	}
@@ -306,6 +314,22 @@ func (b *Telegram) replyInbox(ctx context.Context, id string, payload map[string
 // rendered. handled is false when the message is not an inbox item (or the
 // daemon has no inbox), so the caller treats the text as an ordinary message.
 func (b *Telegram) onReply(ctx context.Context, replyTo int64, text string, messageID int64) (handled bool, err error) {
+	return b.replyOn(ctx, replyTo, text, messageID, false)
+}
+
+// onPlainAnswer answers the ask the human just read: plain text answers an
+// open ask only when that ask is the newest message in the chat, the one right
+// before the human's own (message ids in a private chat count both sides).
+// Anything else between them, a later push or the human's own message, means
+// the text is new, so it goes to the current target as before.
+func (b *Telegram) onPlainAnswer(ctx context.Context, text string, messageID int64) (handled bool, err error) {
+	if messageID <= 1 {
+		return false, nil
+	}
+	return b.replyOn(ctx, messageID-1, text, messageID, true)
+}
+
+func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, messageID int64, answerOnly bool) (handled bool, err error) {
 	if replyTo == 0 {
 		return false, nil
 	}
@@ -313,12 +337,17 @@ func (b *Telegram) onReply(ctx context.Context, replyTo int64, text string, mess
 		"surface": "telegram", "surface_ref": strconv.FormatInt(replyTo, 10),
 		"ref": strconv.FormatInt(messageID, 10), "text": text,
 	}
+	if answerOnly {
+		payload["answer_only"] = true
+	}
 	var result map[string]any
 	resp, err := b.daemon.JSON(ctx, http.MethodPost, "/inbox/reply", payload, &result)
 	if err != nil {
 		return true, err
 	}
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusServiceUnavailable {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusServiceUnavailable || answerOnly && resp.StatusCode >= 300 {
+		// A guessed answer that did not land must not lose the message: it
+		// goes on as ordinary text.
 		return false, nil
 	}
 	if resp.StatusCode >= 300 {
@@ -462,4 +491,37 @@ func splitMessage(text string, limit int) []string {
 		text = string(runes[cut:])
 	}
 	return append(chunks, text)
+}
+
+// onInboxResolved marks the messages that rendered an item its sender closed
+// (#732): their buttons go, and one reply under the first says who closed it
+// and why. A bot can only replace a message's text with all of it, so the
+// note is a reply rather than an edit of the original.
+func (b *Telegram) onInboxResolved(ctx context.Context, message map[string]any) error {
+	var refs []int64
+	rawRefs, _ := message["refs"].([]any)
+	for _, raw := range rawRefs {
+		if ref, err := strconv.ParseInt(fmt.Sprint(raw), 10, 64); err == nil {
+			refs = append(refs, ref)
+		}
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	for _, ref := range refs {
+		// A message without buttons answers "not modified"; that is fine.
+		_ = b.call(ctx, "editMessageReplyMarkup", map[string]any{"chat_id": b.chatID, "message_id": ref,
+			"reply_markup": map[string]any{"inline_keyboard": []any{}}}, nil)
+	}
+	verb := "Withdrawn"
+	if textField(message, "resolution") == "resolved" {
+		verb = "Resolved"
+	}
+	note := "↩︎ " + verb + " by " + firstText(textField(message, "by"), "its sender")
+	if reason := textField(message, "reason"); reason != "" {
+		note += ": " + reason
+	}
+	note += ". Nothing to answer."
+	return b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": note,
+		"reply_parameters": map[string]any{"message_id": refs[0], "allow_sending_without_reply": true}}, nil)
 }
