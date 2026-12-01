@@ -109,3 +109,43 @@ func TestReplyToANoteThatNamesNoOpenAskOfItsSenderIsANewAsk(t *testing.T) {
 		t.Fatalf("answer_only on nothing = %d", resp.StatusCode)
 	}
 }
+
+// The redirect needs the human and the ask's asker: a reply addressed to
+// someone else, or a non-human sender naming the ask, goes down the normal
+// path. The dashboard speaks for the human, and the answer keeps its
+// attachments and records the dashboard as its surface.
+func TestReplyRedirectNeedsTheHumanAndTheAsker(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	ask := func() string {
+		return decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "q"}))["correlation_id"].(string)
+	}
+	isOpen := func(cid string) bool { got, _ := s.asks.Get(cid); return !got.Closed }
+
+	a1 := ask()
+	got := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": "prass", "to_peer": string(beta.id), "text": "for beta", "in_reply_to": a1}))
+	if got["answered"] != nil || got["correlation_id"] == a1 || !isOpen(a1) {
+		t.Fatalf("a reply addressed to beta answered alpha's ask: %+v", got)
+	}
+	got = decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(beta.id), "to_peer": string(alpha.id), "text": "me too", "in_reply_to": a1}))
+	if got["answered"] != nil || !isOpen(a1) {
+		t.Fatalf("an agent's ask naming the human's ask answered it: %+v", got)
+	}
+
+	s.openStream(t, "?surface=dashboard")
+	s.dashboardLive(t, true)
+	attachment := map[string]any{"path": "/tmp/shot.png", "filename": "shot.png"}
+	got = decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": "dashboard", "to_peer": string(alpha.id), "text": "see this",
+		"in_reply_to": a1, "attachments": []any{attachment}}))
+	if got["answered"] != "acked" || got["correlation_id"] != a1 || isOpen(a1) {
+		t.Fatalf("the dashboard's reply = %+v", got)
+	}
+	closed, _ := s.asks.Get(a1)
+	if len(closed.ReplyAttachments) != 1 {
+		t.Fatalf("the answer lost its attachment: %+v", closed.ReplyAttachments)
+	}
+	if item := s.itemFor(t, a1); item.ReplySurface != "dashboard" || item.ReplyText != "see this" {
+		t.Fatalf("item = %+v", item)
+	}
+}

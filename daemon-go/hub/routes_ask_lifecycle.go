@@ -615,17 +615,25 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	// The human replying to their open ask, or to its asker's message about
 	// it, answers that ask (#734, reply_answers.go).
 	if req.InReplyTo != "" && req.Text != "" && req.Question == nil && req.ReplyTo == nil && h.fromHuman(req.FromPeer) {
-		if item := h.askAnsweredBy(ctx, req.InReplyTo); item != nil {
+		if item := h.askAnsweredBy(ctx, req.InReplyTo); item != nil && h.addressesAsker(req, item) {
 			surface, ref := "", ""
 			if req.Origin != nil {
 				surface, ref = req.Origin.Surface, req.Origin.Ref
 			}
-			result, err := h.replyToInboxItem(ctx, item, InboxReplyRequest{Surface: surface, Ref: ref, Text: req.Text})
+			if surface == "" && req.FromPeer != "" && h.inbox.OwnerOf(req.FromPeer) != req.FromPeer {
+				surface = req.FromPeer // a surface speaking for the human (dashboard)
+			}
+			result, err := h.replyToInboxItem(ctx, item, InboxReplyRequest{Surface: surface, Ref: ref, Text: req.Text, Attachments: req.Attachments})
 			if err != nil {
 				return AskResponse{}, err
 			}
 			action, _ := result["action"].(string)
-			return AskResponse{CorrelationID: item.CorrelationID, Answered: action}, nil
+			cid, _ := result["correlation_id"].(string)
+			if action == "asked" {
+				// The ask closed meanwhile: the reply went out as a new ask.
+				return AskResponse{CorrelationID: cid}, nil
+			}
+			return AskResponse{CorrelationID: cid, Answered: action}, nil
 		}
 	}
 	res, err := h.resolveAsk(ctx, req)

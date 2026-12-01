@@ -87,3 +87,17 @@ func (h *Hub) openAskItem(ctx context.Context, cid, asker string) *state.InboxIt
 	}
 	return nil
 }
+
+// addressesAsker reports whether a reply's recipient fits the ask it would
+// answer: none named (the reply goes where the ask came from) or the ask's
+// asker. A reply addressed to someone else is a message to them.
+func (h *Hub) addressesAsker(req AskRequest, item *state.InboxItem) bool {
+	if req.ToPeer == "" {
+		return true
+	}
+	to := req.ToPeer
+	if p := h.senderPeer(&to); p != nil {
+		return string(p.PeerID) == item.FromPeerID
+	}
+	return false
+}
