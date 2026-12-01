@@ -173,6 +173,12 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
     public var repliedAt: String?
     /// The message this item replies to (daemon schema 22).
     public var inReplyTo: String?
+    /// How its sender settled it (#732): "withdrawn" for an ask, "resolved"
+    /// for a note. Nil while open and from older daemons.
+    public var resolution: String?
+    public var resolvedBy: String?
+    public var resolvedAt: String?
+    public var resolutionReason: String?
 
     public init(
         id: String, kind: String, from: String, text: String, createdAt: String = "", correlationId: String? = nil,
@@ -197,6 +203,31 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
     /// An ask still waiting on the human: the daemon calls it answerable and
     /// nobody has replied on any surface.
     public var needsReply: Bool { kind == "ask" && answerable != false && !replied }
+
+    /// Where an ask stands, the one word every screen uses for it (Prass:
+    /// "screens are contradicting each other"). Nil for anything but an ask.
+    public enum AskState: Sendable, Equatable {
+        /// Waiting on you.
+        case open
+        /// You replied, on any surface.
+        case answered
+        /// Its sender (or the operator) took it back (#732).
+        case withdrawn(by: String?)
+        /// Closed without a reply from you and without a recorded reason: lost
+        /// in a daemon restart, or acked on a surface the daemon did not
+        /// record as a reply.
+        case closed
+    }
+
+    public var askState: AskState? {
+        guard kind == "ask" else { return nil }
+        if resolution == "withdrawn" { return .withdrawn(by: resolvedBy) }
+        if needsReply { return .open }
+        return replied || replyText != nil ? .answered : .closed
+    }
+
+    /// A note its sender closed (#732), with who closed it.
+    public var resolvedNote: String?? { kind != "ask" && resolution == "resolved" ? .some(resolvedBy) : nil }
 }
 
 /// An open question for the human, derived from the event log.

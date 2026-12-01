@@ -106,6 +106,22 @@ struct MessageRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let item: InboxItem
 
+    private var verb: String {
+        switch item.kind {
+        case "answer": "replied"
+        case "ask": "asked"
+        default: "wrote"
+        }
+    }
+
+    private var badgeSymbol: String {
+        switch item.kind {
+        case "answer": "arrowshape.turn.up.left.fill"
+        case "ask": "questionmark"
+        default: "bell.fill"
+        }
+    }
+
     /// Linear's inbox row: the sender's monogram with what the item is on its
     /// corner, the name in bold while unread, one or two grey lines of text.
     var body: some View {
@@ -114,7 +130,7 @@ struct MessageRow: View {
         let content = HStack(alignment: .top, spacing: Theme.Space.m) {
             if !typeSize.isAccessibilitySize {
                 Monogram(name: sender, seed: peer?.peerId ?? item.from, isOrchestrator: peer?.isOrchestrator == true) {
-                    AvatarBadge(symbol: item.kind == "answer" ? "arrowshape.turn.up.left.fill" : "bell.fill", tint: Theme.Palette.subtle)
+                    AvatarBadge(symbol: badgeSymbol, tint: Theme.Palette.subtle)
                 }
             }
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
@@ -123,7 +139,7 @@ struct MessageRow: View {
                         Text(sender)
                             .font(.subheadline.weight(item.read ? .regular : .semibold))
                             .foregroundStyle(Theme.Palette.foreground)
-                        Text(item.kind == "answer" ? "replied" : "wrote")
+                        Text(verb)
                             .font(.subheadline)
                             .foregroundStyle(Theme.Palette.muted)
                     }
@@ -134,6 +150,12 @@ struct MessageRow: View {
                     .font(.subheadline)
                     .foregroundStyle(Theme.Palette.muted)
                     .lineLimit(2)
+                // The same word the thread shows for a settled question.
+                if let tag = item.settledTag(name: { model.name(id: $0, fallback: $0) }) {
+                    Label(tag.text, systemImage: tag.symbol)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(tag.tint)
+                }
             }
         }
         .padding(.vertical, Theme.Space.xxs)

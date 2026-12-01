@@ -183,22 +183,21 @@ final class AppModel {
         orchestratorCandidates.count > 1 && !orchestratorCandidates.contains { $0.peerId == chosenOrchestratorId }
     }
 
-    /// Open asks, newest first, from the daemon's inbox (durable), plus any open
-    /// question in the event log the inbox does not hold (older daemons).
+    /// Open asks, newest first, from the daemon's inbox and nothing else: every
+    /// screen (Home, Inbox, the thread, the Agents list, the tab badge) reads
+    /// this one list, keyed by inbox item. The event log only fills in a
+    /// structured question the inbox item lacks; it no longer adds asks of its
+    /// own, which only an ack event closed and which disagreed with the inbox.
     var needsYou: [NeedsYou] {
         let questions = Dictionary(
-            PendingQuestion.derive(from: events).map { ($0.correlationId, $0) }, uniquingKeysWith: { _, last in last })
-        let known = Set(inboxItems.compactMap(\.correlationId))
-        let fromInbox = inboxItems.filter(\.needsReply).compactMap { item -> NeedsYou? in
+            PendingQuestion.derive(from: events).map { ($0.correlationId, $0.question) }, uniquingKeysWith: { _, last in last })
+        return inboxItems.filter(\.needsReply).compactMap { item -> NeedsYou? in
             guard let cid = item.correlationId else { return nil }
             return NeedsYou(
                 correlationId: cid, itemId: item.id, from: item.from, fromPeerId: item.fromPeerId, text: item.text,
-                question: item.question ?? questions[cid]?.question, askedAt: item.date)
+                question: item.question ?? questions[cid], askedAt: item.date)
         }
-        let fromEvents = questions.values.filter { !known.contains($0.correlationId) }.map {
-            NeedsYou(correlationId: $0.correlationId, from: $0.from, text: $0.text, question: $0.question, askedAt: $0.askedAt)
-        }
-        return (fromInbox + fromEvents).sorted { ($0.askedAt ?? .distantPast) > ($1.askedAt ?? .distantPast) }
+        .sorted { ($0.askedAt ?? .distantPast) > ($1.askedAt ?? .distantPast) }
     }
 
     /// Everything in the inbox that is not an open ask: replies, notes, closed asks.

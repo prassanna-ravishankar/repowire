@@ -875,12 +875,13 @@ private struct EntryView: View {
                 }
             }
         case .message(let item):
-            let answered = item.kind == "ask"
-            // An answered ask stays where it was asked, as the agent's message.
+            // A settled ask stays where it was asked, as the agent's message,
+            // with the same word the Inbox uses for it (InboxItem.askState).
+            let isAsk = item.askState != nil
             Bubble(
-                text: item.text, style: answered ? .agent : .toYou, sender: model.name(peer),
-                caption: item.kind == "answer" ? "Reply to you" : "Note to you",
-                tag: answered ? .init(text: "Answered", symbol: "checkmark", tint: Theme.Palette.muted) : nil, date: item.date,
+                text: item.text, style: isAsk ? .agent : .toYou, sender: model.name(peer),
+                caption: isAsk ? nil : item.kind == "answer" ? "Reply to you" : "Note to you",
+                tag: item.settledTag(name: { model.name(id: $0, fallback: $0) }), date: item.date,
                 inReplyTo: item.inReplyTo, messageId: item.id
             )
         }
@@ -952,6 +953,25 @@ private struct ReplyHint: View {
         .accessibilityLabel("In reply to: \(quoted)")
         .accessibilityHint("Shows the original")
         .accessibilityIdentifier("conversation.replyHint")
+    }
+}
+
+extension InboxItem {
+    /// How a settled item reads, the same in the thread and the Inbox: an ask
+    /// answered, withdrawn or closed; a note its sender resolved. Nil while
+    /// open (an open ask is drawn as a question) and for ordinary notes.
+    /// `name` turns the daemon's peer id into the name the app shows.
+    func settledTag(name: @escaping (String) -> String) -> Bubble.Tag? {
+        let who = { (id: String?) in id.map { $0 == "operator" ? "the operator" : name($0) } ?? "its sender" }
+        if let by = resolvedNote {
+            return .init(text: "Resolved by \(who(by))", symbol: "checkmark.circle", tint: Theme.Palette.muted)
+        }
+        switch askState {
+        case nil, .open: return nil
+        case .answered: return .init(text: "Answered", symbol: "checkmark", tint: Theme.Palette.muted)
+        case .withdrawn(let by): return .init(text: "Withdrawn by \(who(by))", symbol: "arrow.uturn.backward", tint: Theme.Palette.muted)
+        case .closed: return .init(text: "Closed without your reply", symbol: "minus.circle", tint: Theme.Palette.muted)
+        }
     }
 }
 

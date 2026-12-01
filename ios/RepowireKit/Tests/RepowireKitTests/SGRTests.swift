@@ -89,6 +89,28 @@ import Testing
         #expect(item.replyText == "Here")
         #expect(item.repliedDate != nil)
     }
+
+    /// One state per ask, from the inbox item alone, as every screen reads it.
+    @Test func anAsksStateComesFromItsInboxItem() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func state(_ fields: String) throws -> InboxItem.AskState? {
+            let json =
+                #"{"id":"inb-1","kind":"ask","from":"docs","text":"Which host?","created_at":"","read":true,"replied":false,"# + fields
+                + "}"
+            return try decoder.decode(InboxItem.self, from: Data(json.utf8)).askState
+        }
+        #expect(try state(#""answerable":true"#) == .open)
+        // Read on Telegram stays open: read is not answered.
+        #expect(try state(#""answerable":true,"read_surface":"telegram""#) == .open)
+        #expect(try state(#""answerable":false,"reply_text":"repowire.io""#) == .answered)
+        #expect(try state(#""answerable":false"#) == .closed)
+        #expect(try state(#""answerable":false,"resolution":"withdrawn","resolved_by":"repow-1-docs""#) == .withdrawn(by: "repow-1-docs"))
+        let note = try decoder.decode(
+            InboxItem.self,
+            from: Data(#"{"id":"inb-2","kind":"notify","from":"docs","text":"Done","created_at":"","read":true,"replied":false}"#.utf8))
+        #expect(note.askState == nil)
+    }
 }
 
 @Suite struct QuotedReplyTests {
