@@ -62,6 +62,12 @@ final class AppModel {
         var localId: String? = nil
         /// Nil once the daemon accepted it.
         var delivery: Delivery? = nil
+        /// Your answer to an agent's ask: the ask's correlation id, and the
+        /// start of its question for the link row over your bubble. The agent
+        /// gets the answer as the ask's result, not as a turn in its thread,
+        /// so the thread would not show it otherwise.
+        var answers: String? = nil
+        var question: String? = nil
 
         var id: String { localId ?? correlationId }
         var isOpenAsk: Bool { delivery == nil && notify != true && closed != true }
@@ -557,9 +563,25 @@ final class AppModel {
                 try await service.answer(correlationId: item.correlationId, optionId: optionId, outcome: outcome, text: text)
             }
             close(item.correlationId)
+            record(answer: item, text: text, optionId: optionId, outcome: outcome)
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    /// Your answer as your own message in the agent's thread, linked to its question.
+    private func record(answer item: NeedsYou, text: String?, optionId: String?, outcome: String?) {
+        guard let peerId = item.fromPeerId else { return }
+        let shown =
+            text
+            ?? item.options.first { $0.id == optionId }?.title
+            ?? (outcome == "denied" ? "Denied" : item.isApproval ? "Allowed" : nil)
+        guard let shown, !shown.isEmpty else { return }
+        sentAsks.append(
+            SentAsk(
+                correlationId: "answer-\(item.correlationId)", peerId: peerId, text: shown, sentAt: .now, closed: true,
+                answers: item.correlationId, question: item.text))
+        saveSent()
     }
 
     /// Optimistically closes an ask; the ack event and the inbox reload confirm.

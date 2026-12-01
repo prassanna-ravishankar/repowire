@@ -75,3 +75,37 @@ import Testing
         #expect(MeshShare(json: ["share_id": "sh_abc"]) == nil)
     }
 }
+
+@Suite struct InboxReplyTests {
+    @Test func readsTheHumansAnswerFromTheDaemon() throws {
+        let json = Data(
+            """
+            {"id":"inb-1","kind":"ask","from":"orchestrator","text":"Where?","created_at":"2026-12-01T02:00:00Z",
+             "read":true,"replied":true,"reply_text":"Here","replied_at":"2026-12-01T02:03:24.123456789Z"}
+            """.utf8)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let item = try decoder.decode(InboxItem.self, from: json)
+        #expect(item.replyText == "Here")
+        #expect(item.repliedDate != nil)
+    }
+}
+
+@Suite struct QuotedReplyTests {
+    @Test func splitsTheQuoteFromTheReply() {
+        let reply = QuotedReply.split("> Build 3 is live for internal testing.\n> Told Prass.\n\nGreat, thanks")
+        #expect(reply.quote == "Build 3 is live for internal testing. Told Prass.")
+        #expect(reply.body == "Great, thanks")
+    }
+
+    @Test func leavesPlainTextAndBareQuotesAlone() {
+        #expect(QuotedReply.split("No quote here").quote == nil)
+        #expect(QuotedReply.split("> only a quote").quote == nil)
+    }
+
+    @Test func findsTheOriginalByItsOpeningWords() {
+        let original = "Build 3 is live for internal testing.  Told Prass; the relay fix ships next."
+        #expect(QuotedReply.matches(original, quote: "Build 3 is live for internal testing. Told Prass; the relay…"))
+        #expect(!QuotedReply.matches("Something else entirely", quote: "Build 3 is live"))
+    }
+}

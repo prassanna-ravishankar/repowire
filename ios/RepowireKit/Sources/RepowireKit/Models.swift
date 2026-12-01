@@ -167,6 +167,10 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
     /// The daemon's own word on whether the item's ask is still open.
     public var answerable: Bool?
     public var question: AskQuestion?
+    /// The human's answer to this ask, from any surface: their words, or the
+    /// chosen option's title (daemon schema 21; nil from older daemons).
+    public var replyText: String?
+    public var repliedAt: String?
 
     public init(
         id: String, kind: String, from: String, text: String, createdAt: String = "", correlationId: String? = nil,
@@ -186,6 +190,7 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
     }
 
     public var date: Date? { MeshEvent.parseDate(createdAt) }
+    public var repliedDate: Date? { repliedAt.flatMap(MeshEvent.parseDate) }
 
     /// An ask still waiting on the human: the daemon calls it answerable and
     /// nobody has replied on any surface.

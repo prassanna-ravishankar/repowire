@@ -17,6 +17,11 @@ import SwiftUI
     var composing = false
     /// The share sheet for the conversation's link is up.
     var sharing = false
+    /// An ask to bring into view and highlight (a reply's link row).
+    var jumpTo: String?
+    /// A quoted message to find by its text and bring into view, until
+    /// messages carry a real link (in_reply_to).
+    var jumpToQuote: String?
     /// The agent the reply goes to, when the menu knows it (the Inbox, which
     /// opens that conversation to write it).
     var peerId: String?

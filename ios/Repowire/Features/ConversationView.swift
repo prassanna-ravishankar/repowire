@@ -113,14 +113,23 @@ struct ConversationView<Top: View>: View {
             .onChange(of: focus.wrappedValue) { _, cid in
                 guard let cid else { return }
                 focus.wrappedValue = nil
-                let id = Entry.questionId(cid)
-                reading = true
-                withAnimation(Theme.Motion.standard) { position.scrollTo(id: id, anchor: .center) }
-                Task {
-                    withAnimation(Theme.Motion.quick) { highlighted = id }
-                    try? await Task.sleep(for: .seconds(1.5))
-                    withAnimation(Theme.Motion.standard) { highlighted = nil }
+                bringIntoView(cid)
+            }
+            // A quoted reply's hint: the newest earlier message the quote opens.
+            .onChange(of: replies.jumpToQuote) { _, quote in
+                guard let quote else { return }
+                replies.jumpToQuote = nil
+                if let row = rows.last(where: { row in
+                    rowTexts(row).contains { QuotedReply.split($0).quote == nil && QuotedReply.matches($0, quote: quote) }
+                }) {
+                    bringIntoView(id: row.id)
                 }
+            }
+            // A reply's link row: back to the question it answers.
+            .onChange(of: replies.jumpTo) { _, cid in
+                guard let cid else { return }
+                replies.jumpTo = nil
+                bringIntoView(cid)
             }
             // Only a new last row animates (a send, an arrival): not the first
             // load, not older pages above. None under Reduce Motion.
@@ -144,6 +153,33 @@ struct ConversationView<Top: View>: View {
                 try? await Task.sleep(for: .seconds(1))
                 position.scrollTo(edge: .top)
             }
+    }
+
+    /// Scrolls an ask into view, open or answered (one id for both), and
+    /// outlines it for a moment.
+    private func bringIntoView(_ cid: String) { bringIntoView(id: Entry.questionId(cid)) }
+
+    /// The texts a row shows, for finding a quoted message.
+    private func rowTexts(_ row: Row) -> [String] {
+        switch row {
+        case .separator: []
+        case .agentRun(_, let turns, _): turns.map(\.text)
+        case .entry(.turn(let turn)): [turn.envelope?.body ?? turn.text]
+        case .entry(.message(let item)): [item.text]
+        case .entry(.sent(let sent)): [sent.text]
+        case .entry(.received(let message)): [message.text ?? ""]
+        case .entry(.question(let item)): [item.text]
+        }
+    }
+
+    private func bringIntoView(id: String) {
+        reading = true
+        withAnimation(Theme.Motion.standard) { position.scrollTo(id: id, anchor: .center) }
+        Task {
+            withAnimation(Theme.Motion.quick) { highlighted = id }
+            try? await Task.sleep(for: .seconds(1.5))
+            withAnimation(Theme.Motion.standard) { highlighted = nil }
+        }
     }
 
     /// The newest open ask from this agent that takes a written answer
@@ -309,11 +345,24 @@ struct ConversationView<Top: View>: View {
         }
         let daemonAsks = Set(fromDaemon.compactMap(\.correlationId))
         let fromPhone = model.sent(to: peer)
-            .filter { !daemonAsks.contains($0.correlationId) && !shown.contains(normalized($0.text)) }
+            // Answers never reach the transcript, so no text there stands for them.
+            .filter { $0.answers != nil || (!daemonAsks.contains($0.correlationId) && !shown.contains(normalized($0.text))) }
             .map { Entry.sent($0) }
+        // Your answers to its asks, from any surface, in the daemon's record;
+        // this phone's own record covers an older daemon and the moment before.
+        let answeredHere = Set(model.sent(to: peer).compactMap(\.answers))
+        let answers = model.inboxItems
+            .filter { $0.fromPeerId == peer.peerId && $0.kind == "ask" && $0.replyText != nil }
+            .compactMap { item -> Entry? in
+                guard let cid = item.correlationId, !answeredHere.contains(cid), let text = item.replyText else { return nil }
+                return .sent(
+                    AppModel.SentAsk(
+                        correlationId: "answer-\(cid)", peerId: peer.peerId, text: text,
+                        sentAt: item.repliedDate ?? item.date ?? .now, closed: true, answers: cid, question: item.text))
+            }
         let questions = model.needsYou.filter { $0.fromPeerId == peer.peerId }.map { Entry.question($0) }
         // One ordering rule: every kind of entry sorts by its own time.
-        return (fromTranscript + fromInbox + fromDaemon.map { Entry.received($0) } + fromPhone + questions)
+        return (fromTranscript + fromInbox + fromDaemon.map { Entry.received($0) } + fromPhone + answers + questions)
             .map { ($0.date ?? .distantPast, $0) }
             .sorted { $0.0 < $1.0 }.map(\.1)
     }
@@ -474,7 +523,8 @@ enum Entry: Identifiable {
     var id: String {
         switch self {
         case .turn(let turn): "t:\(turn.id)"
-        case .message(let item): "m:\(item.id)"
+        // An ask keeps its id when answered, so a link to it still finds it.
+        case .message(let item): item.kind == "ask" ? item.correlationId.map(Self.questionId) ?? "m:\(item.id)" : "m:\(item.id)"
         case .sent(let sent): "p:\(sent.id)"
         case .received(let message): "d:\(message.id)"
         case .question(let item): Self.questionId(item.correlationId)
@@ -624,7 +674,9 @@ private struct AgentRun: View {
             // The agent's words in a grey bubble beside your blue ones, as in
             // Prass's reference (ChatGPT's agent chat, true black behind).
             if let last, !last.text.isEmpty {
-                Text(markdown: last.text)
+                let reply = QuotedReply.split(last.text)
+                if let quote = reply.quote { ReplyHint(quoted: quote, mine: false) }
+                Text(markdown: reply.body)
                     .font(.body)
                     .foregroundStyle(Theme.Palette.foreground)
                     .padding(.horizontal, Theme.Space.m)
@@ -717,6 +769,7 @@ private struct EntryView: View {
             )
         case .sent(let sent):
             VStack(alignment: .trailing, spacing: Theme.Space.xs) {
+                if let cid = sent.answers, let question = sent.question { ReplyHint(quoted: question, askId: cid) }
                 Bubble(text: sent.text, style: .mine, sender: "You", caption: caption(sent), date: sent.sentAt)
                     .opacity(sent.delivery == .sending ? 0.7 : 1)
                 if sent.delivery == .failed {
@@ -767,6 +820,35 @@ private struct EntryView: View {
 
 }
 
+/// The row over your answer: what it answers, in grey, on your side. A tap
+/// brings the question back into view (ChatGPT's reply hint).
+private struct ReplyHint: View {
+    @Environment(ThreadReplies.self) private var replies: ThreadReplies?
+    /// What it answers or quotes, shown as its first words.
+    let quoted: String
+    /// The ask it answers; without one, the original is found by its text.
+    var askId: String?
+    var mine = true
+
+    var body: some View {
+        Button {
+            if let askId { replies?.jumpTo = askId } else { replies?.jumpToQuote = quoted }
+        } label: {
+            Label("\u{201C}\(quoted.replacingOccurrences(of: "\n", with: " "))\u{201D}", systemImage: "arrowshape.turn.up.left")
+                .font(.caption)
+                .foregroundStyle(Theme.Palette.muted)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+        .padding(mine ? .leading : .trailing, Theme.Space.xxl)
+        .accessibilityLabel("In reply to: \(quoted)")
+        .accessibilityHint("Shows the original")
+        .accessibilityIdentifier("conversation.replyHint")
+    }
+}
+
 struct Bubble: View {
     enum Style { case mine, agent, toYou }
 
@@ -790,10 +872,12 @@ struct Bubble: View {
     private var mine: Bool { style == .mine }
 
     var body: some View {
-        let parts = Attachments.split(text)
+        let reply = QuotedReply.split(text)
+        let parts = Attachments.split(reply.body)
         HStack {
             if mine { Spacer(minLength: Theme.Space.xxl) }
             VStack(alignment: mine ? .trailing : .leading, spacing: Theme.Space.xs) {
+                if let quote = reply.quote { ReplyHint(quoted: quote, mine: mine) }
                 if let tag {
                     Label(tag.text, systemImage: tag.symbol)
                         .font(.caption.weight(.semibold))

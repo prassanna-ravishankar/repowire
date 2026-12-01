@@ -53,6 +53,18 @@ final class FlowTests: XCTestCase {
         app.element("conversation.waiting").waitToDisappear()
     }
 
+    func testAnAnswerShowsAsYourMessageLinkedToTheQuestion() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        // Docs asks which relay host to use, in its own thread.
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.docs"]).tap()
+        app.buttons["question.option.hosted"].waitToAppear().tap()
+        // Your answer shows as your message, with a link row back to the question.
+        app.bubble("repowire.io").waitToAppear()
+        app.element("conversation.replyHint").waitToAppear().tap()
+    }
+
     func testApprovingAToolCallClearsIt() {
         let app = XCUIApplication.fixtures()
         app.launch()
