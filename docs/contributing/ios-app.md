@@ -124,7 +124,7 @@ Debug builds take `-fixtures -tourScreen <screen> -tourOut <name>` (`home`, `inb
 - `reply`: a notify that replies to the target's newest message carries `in_reply_to`, and the daemon's record keeps the link (schema 22).
 - `share`: a read-only share link to the target's conversation through the daemon's `/shares` (as the app's Share link makes it), with its expiry, then revoked.
 
-Point it at a disposable echo peer: spawn a session told to `ack` every ask that starts with `[e2e]`, run the check, then retire the peer. With `E2E_SELF_ACK=1` the check acks on the target's behalf, for a target that is your own session.
+Point it at a disposable echo peer: spawn a session told to `ack` every ask that starts with `[e2e]`, run the check, then retire the peer. With `E2E_SELF_ACK=1` the check acks on the target's behalf, for a target that is your own session. Before a daemon switch, it can run straight at a rehearsal daemon instead of the relay: `E2E_URL=http://127.0.0.1:<port> E2E_BEARER_FILE=<that daemon's auth token file>` sends the token as `Authorization: Bearer`. With a stand-in peer that never answers or writes a transcript, run `image images notify roundtrip nudge stream since messages reply` with `E2E_SELF_ACK=1`; `ask` and `resync` need a real agent, `provenance`, `dump`, `order` and `paging` its transcript, `pane` tmux, and `share` the relay.
 
 ### Simulator screenshots in CI
 
