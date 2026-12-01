@@ -57,3 +57,21 @@ import Testing
         #expect(PaneUnavailable(code: "pane_changed", hint: "").retryable)
     }
 }
+
+@Suite struct MeshShareTests {
+    @Test func readsTheDaemonsShareAnswer() throws {
+        // As the daemon returns it: the relay's token (a Go time, nanoseconds) plus its URL.
+        let link = try #require(
+            MeshShare(json: [
+                "share_id": "sh_abc", "url": "https://repowire.io/s/sh_abc", "peer_name": "backend",
+                "permissions": "ro", "created_at": "2026-12-01T03:00:00.123456789Z", "expires_at": "2026-12-31T03:00:00.123456789Z",
+            ]))
+        #expect(link.id == "sh_abc")
+        #expect(link.url.absoluteString == "https://repowire.io/s/sh_abc")
+        #expect(link.expiresAt != nil)
+    }
+
+    @Test func refusesAnAnswerWithoutALink() {
+        #expect(MeshShare(json: ["share_id": "sh_abc"]) == nil)
+    }
+}

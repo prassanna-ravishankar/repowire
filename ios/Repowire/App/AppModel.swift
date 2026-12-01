@@ -293,6 +293,17 @@ final class AppModel {
     }
 
     /// The visible screen of a peer's pane.
+    /// A read-only repowire share link to this agent's conversation.
+    func share(_ peer: Peer) async throws -> MeshShare {
+        guard let service else { throw MeshError.noDaemon }
+        return try await service.share(peerName: peer.name)
+    }
+
+    func revokeShare(_ link: MeshShare) async throws {
+        guard let service else { throw MeshError.noDaemon }
+        try await service.revokeShare(id: link.id)
+    }
+
     func pane(for peer: Peer) async throws -> PaneSnapshot {
         guard let service else { throw MeshError.noDaemon }
         return try await service.pane(peerId: peer.peerId)

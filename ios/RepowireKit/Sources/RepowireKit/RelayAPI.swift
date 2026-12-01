@@ -216,6 +216,19 @@ public struct RelayAPI: MeshService {
         _ = try await data(for: request("wire/threads/\(correlationId)/nudge", method: "POST", body: [String: Any]()))
     }
 
+    public func share(peerName: String) async throws -> MeshShare {
+        // Read-only, with the relay's default lifetime, as `repowire share` makes it.
+        let data = try await data(for: request("shares", method: "POST", body: ["peer_name": peerName, "permissions": "ro"]))
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any], let link = MeshShare(json: object) else {
+            throw MeshError.server(status: 502, message: "The relay's answer had no link.")
+        }
+        return link
+    }
+
+    public func revokeShare(id: String) async throws {
+        _ = try await data(for: request("shares/\(id)", method: "DELETE"))
+    }
+
     /// Multipart `file` field, as the dashboard sends it.
     public func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef {
         guard data.count <= AttachmentRef.maxBytes else { throw MeshError.attachmentTooLarge(bytes: data.count) }

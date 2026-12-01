@@ -7,7 +7,7 @@ import RepowireKit
 let args = CommandLine.arguments
 guard args.count >= 4, let relay = URL(string: args[1]) else {
     print(
-        "usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|images|ask|notify|roundtrip|nudge|resync|stream|since|provenance|order|messages|paging|pane]"
+        "usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|images|ask|notify|roundtrip|nudge|resync|stream|since|provenance|order|messages|paging|pane|share]"
     )
     exit(2)
 }
@@ -376,6 +376,17 @@ await check("pane") {
     } catch let error as PaneUnavailable {
         return "unavailable as \(error.code): \(error.hint)"
     }
+}
+
+await check("share") {
+    // As the app's Share link does it: a read-only link to the agent's
+    // conversation through the daemon's /shares, then revoked.
+    guard let peer = try await api.peers().first(where: { $0.peerId == target }) else { throw Failure("no peer \(target)") }
+    let link = try await api.share(peerName: peer.name)
+    guard link.url.path().hasPrefix("/s/") else { throw Failure("unexpected link \(link.url)") }
+    let days = link.expiresAt.map { Int(($0.timeIntervalSinceNow / 86_400).rounded()) }
+    try await api.revokeShare(id: link.id)
+    return "link /s/\(link.id.prefix(5))… for \(peer.name), expires in \(days.map { "\($0) days" } ?? "never"); revoked"
 }
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")

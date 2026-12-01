@@ -65,6 +65,7 @@ struct ConversationView<Top: View>: View {
         }
         .toolbarVisibility(isHome ? .automatic : .hidden, for: .tabBar)
         .sheet(item: $replies.sheetText) { ReadTextSheet(item: $0) }
+        .sheet(isPresented: $replies.sharing) { if let peer { ShareConversationSheet(peer: peer) } }
     }
 
     private func content(_ peer: Peer) -> some View {
@@ -1028,6 +1029,7 @@ private struct AgentInfo: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let peer: Peer
+    @State private var sharing = false
 
     var body: some View {
         NavigationStack {
@@ -1052,7 +1054,13 @@ private struct AgentInfo: View {
                     if let runtimeModel = peer.model { LabeledContent("Model", value: runtimeModel) }
                     LabeledContent("Peer ID") { Text(peer.peerId).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                 }
+                Section {
+                    // Repowire's own read-only link, as `repowire share` makes it.
+                    Button("Share a link to this conversation", systemImage: "link") { sharing = true }
+                        .accessibilityIdentifier("info.share")
+                }
             }
+            .sheet(isPresented: $sharing) { ShareConversationSheet(peer: peer) }
             .navigationTitle(model.name(peer))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -34,6 +34,10 @@ public protocol MeshService: Sendable {
     func paneStream(peerId: String) -> AsyncThrowingStream<PaneSnapshot, Error>
     /// Reminds the ask's holder; the daemon allows one per 10 minutes per ask.
     func nudge(correlationId: String) async throws
+    /// A read-only share link to an agent's conversation (`POST /shares`).
+    func share(peerName: String) async throws -> MeshShare
+    /// Ends a share link before it expires (`DELETE /shares/{id}`).
+    func revokeShare(id: String) async throws
     /// Stores a file on the daemon for a later send. Files over 10 MB are refused here.
     func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef
     func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws

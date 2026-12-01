@@ -64,6 +64,9 @@ struct InboxView: View {
             .navigationTitle("Inbox")
             .environment(replies)
             .sheet(item: $replies.sheetText) { ReadTextSheet(item: $0) }
+            .sheet(isPresented: $replies.sharing) {
+                if let peer = replies.peerId.flatMap(model.peer(id:)) { ShareConversationSheet(peer: peer) }
+            }
             // Reply from a long press: write it in that agent's conversation.
             .onChange(of: replies.composing) { _, composing in
                 guard composing else { return }

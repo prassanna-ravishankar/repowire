@@ -476,3 +476,28 @@ public struct Provenance: Codable, Hashable, Sendable {
     public var body: String?
     public var attachments: [Attachment]?
 }
+
+/// A repowire share link: one agent's conversation, read-only, for anyone
+/// with the link until it expires or is revoked (`repowire share`, the
+/// daemon's `/shares`, made by the relay).
+public struct MeshShare: Sendable, Hashable, Identifiable {
+    public let id: String
+    public let url: URL
+    public let peerName: String
+    public let expiresAt: Date?
+
+    public init(id: String, url: URL, peerName: String, expiresAt: Date?) {
+        self.id = id
+        self.url = url
+        self.peerName = peerName
+        self.expiresAt = expiresAt
+    }
+
+    /// The daemon's answer to `POST /shares`: the relay's token plus its URL.
+    init?(json object: [String: Any]) {
+        guard let id = object["share_id"] as? String, let link = (object["url"] as? String).flatMap(URL.init(string:)) else { return nil }
+        self.init(
+            id: id, url: link, peerName: object["peer_name"] as? String ?? "",
+            expiresAt: (object["expires_at"] as? String).flatMap(MeshEvent.parseDate))
+    }
+}

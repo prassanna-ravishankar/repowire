@@ -15,11 +15,19 @@ import SwiftUI
     /// An ask you chose not to answer from the composer.
     var dismissedReply: String?
     var composing = false
+    /// The share sheet for the conversation's link is up.
+    var sharing = false
     /// The agent the reply goes to, when the menu knows it (the Inbox, which
     /// opens that conversation to write it).
     var peerId: String?
 
     func read(_ text: ReadText) { sheetText = text }
+
+    /// A repowire link to the conversation, for the thread or the Inbox to make.
+    func share(peerId: String?) {
+        if let peerId { self.peerId = peerId }
+        sharing = true
+    }
 
     /// An open ask becomes what the composer answers; anything else is quoted.
     func reply(_ text: String, ask: AppModel.NeedsYou?, peerId: String? = nil) {
@@ -72,7 +80,10 @@ struct MessageMenu: View {
             if ask?.isApproval != true {
                 Button("Reply", systemImage: "arrowshape.turn.up.left") { replies?.reply(text, ask: ask, peerId: peerId) }
             }
-            ShareLink(item: text) { Label("Share", systemImage: "square.and.arrow.up") }
+            // Repowire's own link to the conversation, as `repowire share`
+            // makes it; the text alone goes through the share sheet.
+            Button("Share link", systemImage: "link") { replies?.share(peerId: ask?.fromPeerId ?? peerId) }
+            ShareLink(item: text) { Label("Share text", systemImage: "square.and.arrow.up") }
             if let original {
                 Button("View original", systemImage: "text.alignleft") {
                     replies?.read(ReadText(title: "Original", text: original, mono: true))
@@ -126,5 +137,90 @@ struct ReadTextSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+/// A repowire share link to one agent's conversation: read-only, for anyone
+/// with the link, until it expires or you revoke it. Made on open, handed to
+/// the system share sheet.
+struct ShareConversationSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let peer: Peer
+    @State private var link: MeshShare?
+    @State private var error: MeshError?
+    @State private var revoking = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: Theme.Space.l) {
+                if let link {
+                    Text(link.url.absoluteString)
+                        .font(Theme.Typeface.mono(.footnote))
+                        .textSelection(.enabled)
+                        .padding(Theme.Space.m)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+                    Text(lifetime(link))
+                        .font(.footnote)
+                        .foregroundStyle(Theme.Palette.muted)
+                    ShareLink(item: link.url) { Label("Share link", systemImage: "square.and.arrow.up") }
+                        .buttonStyle(.rwPrimary)
+                        .accessibilityIdentifier("share.send")
+                    Button("Copy link", systemImage: "doc.on.doc") { UIPasteboard.general.url = link.url }
+                        .buttonStyle(.rwSecondary)
+                    Button("Revoke link", systemImage: "xmark.circle", role: .destructive) { revoke(link) }
+                        .buttonStyle(.rwDestructive)
+                        .disabled(revoking)
+                        .accessibilityIdentifier("share.revoke")
+                } else if let error {
+                    ErrorNote(error: error) { Task { await make() } }
+                } else {
+                    ProgressView("Making a link")
+                        .frame(maxWidth: .infinity)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(Theme.Space.l)
+            .navigationTitle("Share \(model.name(peer))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium])
+        .task { await make() }
+    }
+
+    /// "Read-only. The link works for 30 days."
+    private func lifetime(_ link: MeshShare) -> String {
+        guard let expires = link.expiresAt else { return "Read-only. The link works until you revoke it." }
+        let days = max(1, Int((expires.timeIntervalSinceNow / 86_400).rounded()))
+        return "Read-only. The link works for \(days) \(days == 1 ? "day" : "days"), or until you revoke it."
+    }
+
+    private func make() async {
+        error = nil
+        do {
+            link = try await model.share(peer)
+        } catch let failure as MeshError {
+            error = failure
+        } catch {
+            self.error = .server(status: 0, message: error.localizedDescription)
+        }
+    }
+
+    private func revoke(_ link: MeshShare) {
+        revoking = true
+        Task {
+            defer { revoking = false }
+            do {
+                try await model.revokeShare(link)
+                dismiss()
+            } catch {
+                self.error = error as? MeshError ?? .server(status: 0, message: error.localizedDescription)
+                self.link = nil
+            }
+        }
     }
 }

@@ -162,6 +162,14 @@ public actor FixtureMesh: MeshService {
 
     public func nudge(correlationId: String) async throws {}
 
+    public func share(peerName: String) async throws -> MeshShare {
+        MeshShare(
+            id: "sh_fixture", url: URL(string: "https://repowire.io/s/sh_fixture") ?? URL(filePath: "/"), peerName: peerName,
+            expiresAt: Date.now.addingTimeInterval(30 * 24 * 3600))
+    }
+
+    public func revokeShare(id: String) async throws {}
+
     /// One frame, then held open, as a quiet pane is.
     public nonisolated func paneStream(peerId: String) -> AsyncThrowingStream<PaneSnapshot, Error> {
         AsyncThrowingStream { continuation in
