@@ -1,11 +1,13 @@
 package hub
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 func (s *inboxStack) conversation(t *testing.T, query string) map[string]any {
@@ -175,5 +177,92 @@ func TestConversationChatterAndAll(t *testing.T) {
 	}
 	if resp := httpGet(t, s.srv.URL+"/conversation?peer=*&zoom=all&around=tr-x"); resp.StatusCode != 404 {
 		t.Fatalf("around an activity item = %d, want 404 (use its direct_anchor)", resp.StatusCode)
+	}
+}
+
+// An item has one home whatever the view or page (#741 review): a delegate's
+// answer and a cross-peer reply sit where their thread started, in every
+// view, page and count, and the picker never lists a conversation that
+// opens empty.
+func TestConversationPlacementIsStable(t *testing.T) {
+	s := newInboxStack(t)
+	ctx := context.Background()
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	human, _ := s.h.humanPeer()
+	insert := func(it *state.InboxItem) string {
+		t.Helper()
+		if err := s.store.InsertInboxItem(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+		return it.ID
+	}
+	// The human asks alpha; beta (the delegate) answers; beta then notifies
+	// in reply to alpha's earlier notify.
+	out := insert(&state.InboxItem{Direction: state.InboxOut, Kind: "ask", FromPeerID: string(human), FromName: "prass", ToPeerID: string(alpha.id), ToName: "alpha", CorrelationID: "ask-h1", Text: "is CI green?", CreatedAt: "2026-12-01T10:00:00.000Z"})
+	ans := insert(&state.InboxItem{Kind: "answer", FromPeerID: string(beta.id), FromName: "beta", CorrelationID: "ask-h1", Text: "green", CreatedAt: "2026-12-01T10:01:00.000Z"})
+	a := insert(&state.InboxItem{Kind: "notify", FromPeerID: string(alpha.id), FromName: "alpha", Text: "A", CreatedAt: "2026-12-01T10:02:00.000Z"})
+	b := insert(&state.InboxItem{Kind: "notify", FromPeerID: string(beta.id), FromName: "beta", Text: "B", InReplyTo: a, CreatedAt: "2026-12-01T10:03:00.000Z"})
+
+	for _, q := range []string{"peer=*", "peer=*&limit=1", "peer=" + string(alpha.id), "peer=" + string(alpha.id) + "&limit=1", "peer=" + string(alpha.id) + "&around=" + b} {
+		for _, raw := range anyList(s.conversation(t, q)["items"]) {
+			if it := raw.(map[string]any); it["peer"] != string(alpha.id) {
+				t.Fatalf("%s: %s placed in %v", q, it["id"], it["peer"])
+			}
+		}
+	}
+	if got := itemIDs(s.conversation(t, "peer="+string(alpha.id))); len(got) != 4 || got[0] != out || got[1] != ans || got[3] != b {
+		t.Fatalf("alpha's conversation = %v", got)
+	}
+	if resp := httpGet(t, s.srv.URL+"/conversation?peer="+string(beta.id)+"&around="+b); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("around b in beta's conversation = %d, want 404", resp.StatusCode)
+	}
+	rows := anyList(decodeBody(t, httpGet(t, s.srv.URL+"/conversations"))["conversations"])
+	if len(rows) != 2 {
+		t.Fatalf("picker lists a conversation with no items: %+v", rows)
+	}
+	row := rows[1].(map[string]any)
+	if row["peer"] != string(alpha.id) || row["unread_count"] != float64(3) || row["last_item_at"] != "2026-12-01T10:03:00.000Z" {
+		t.Fatalf("alpha's row = %+v", row)
+	}
+
+	// Pages by cursor both ways, and around with a small limit holds to it.
+	first := s.conversation(t, "peer="+string(alpha.id)+"&limit=2")
+	if first["older"] == nil || first["newer"] != nil {
+		t.Fatalf("newest page cursors = %v / %v", first["older"], first["newer"])
+	}
+	older := s.conversation(t, "peer="+string(alpha.id)+"&limit=2&before="+url.QueryEscape(first["older"].(string)))
+	if got := itemIDs(older); len(got) != 2 || got[0] != out || older["newer"] == nil || older["older"] != nil {
+		t.Fatalf("older page = %v (%v, %v)", got, older["older"], older["newer"])
+	}
+	back := s.conversation(t, "peer="+string(alpha.id)+"&limit=2&after="+url.QueryEscape(older["newer"].(string)))
+	if got := itemIDs(back); len(got) != 2 || got[1] != b || back["newer"] != nil {
+		t.Fatalf("newer page = %v (%v)", got, back["newer"])
+	}
+	for _, limit := range []string{"1", "2"} {
+		if got := itemIDs(s.conversation(t, "peer="+string(alpha.id)+"&limit="+limit+"&around="+ans)); len(got) > int(limit[0]-'0') {
+			t.Fatalf("around with limit %s = %v", limit, got)
+		}
+	}
+	for _, q := range []string{"limit=abc", "limit=0", "limit=9999", "after=x&before=y", "zoom=all&after=x"} {
+		if resp := httpGet(t, s.srv.URL+"/conversation?peer=*&"+q); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s = %d, want 400", q, resp.StatusCode)
+		}
+	}
+}
+
+// The human's notify is part of their conversation, like their ask.
+func TestConversationHumanNotify(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	sent := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": "prass", "to_peer": string(alpha.id), "text": "heads up"}))
+	alpha.waitFrame(func(f map[string]any) bool { return f["text"] != nil })
+	items := anyList(s.conversation(t, "peer="+string(alpha.id))["items"])
+	if len(items) != 1 {
+		t.Fatalf("items = %+v (sent %+v)", items, sent)
+	}
+	it := items[0].(map[string]any)
+	if it["excerpt"] != "heads up" || it["from"].(map[string]any)["role"] != "human" {
+		t.Fatalf("the human's notify = %+v", it)
 	}
 }

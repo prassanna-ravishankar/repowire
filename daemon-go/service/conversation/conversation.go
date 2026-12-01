@@ -127,61 +127,87 @@ func Excerpt(text string) string {
 	return string(runes[:ExcerptLen-1]) + "…"
 }
 
-// Direct projects the human's inbox items into Direct items, in the order
-// given. Each item's conversation is its thread root's other party: an
-// answer to the human's ask belongs where that ask was asked, even when a
-// delegate answered it; a message replying to an item belongs where that
-// item does. items must hold the records those roots are found in (the
-// human's outbound asks for the answers among them); one that cannot be
-// placed falls back to its own other party.
-func Direct(items []state.InboxItem, look Lookup) []Item {
-	byID := make(map[string]*state.InboxItem, len(items))
-	outByCID := map[string]*state.InboxItem{}
-	for i := range items {
-		it := &items[i]
-		byID[it.ID] = it
-		if it.Direction == state.InboxOut && it.CorrelationID != "" {
-			outByCID[it.CorrelationID] = it
-		}
-	}
-	out := make([]Item, 0, len(items))
-	for i := range items {
-		out = append(out, project(&items[i], rootPeer(&items[i], byID, outByCID), look))
-	}
-	return out
-}
-
-// RootPeer is the conversation an inbox item belongs to, found among items.
-func RootPeer(item *state.InboxItem, items []state.InboxItem) string {
-	byID := make(map[string]*state.InboxItem, len(items))
-	outByCID := map[string]*state.InboxItem{}
-	for i := range items {
-		byID[items[i].ID] = &items[i]
-		if items[i].Direction == state.InboxOut && items[i].CorrelationID != "" {
-			outByCID[items[i].CorrelationID] = &items[i]
-		}
-	}
-	return rootPeer(item, byID, outByCID)
-}
-
-// rootPeer follows an item up its thread, at most three hops: an answer to
-// the human's ask goes to that ask, a reply to an item goes to that item.
-func rootPeer(item *state.InboxItem, byID, outByCID map[string]*state.InboxItem) string {
-	cur := item
-	for hop := 0; hop < 3; hop++ {
-		if cur.Direction == state.InboxIn && cur.Kind == "answer" && cur.CorrelationID != "" {
-			if ask, ok := outByCID[cur.CorrelationID]; ok && ask != cur {
-				cur = ask
-				continue
-			}
-		}
-		if parent, ok := byID[cur.InReplyTo]; ok && parent != cur {
-			cur = parent
+// Place is every inbox item's conversation: its thread root's other party.
+// The thread is followed up to three hops: an answer to the human's ask goes
+// to that ask, and an in_reply_to that names an item, or an ask by its
+// correlation id, goes to it. A cycle stops at its oldest item. All of the
+// human's items are placed at once, so an item's home never depends on which
+// page or view loaded it.
+func Place(rows []state.InboxIndexRow) map[string]string {
+	byID := make(map[string]*state.InboxIndexRow, len(rows))
+	outByCID := map[string]*state.InboxIndexRow{}
+	askByCID := map[string]*state.InboxIndexRow{}
+	for i := range rows {
+		r := &rows[i]
+		byID[r.ID] = r
+		if r.CorrelationID == "" {
 			continue
 		}
-		break
+		if r.Direction == state.InboxOut {
+			outByCID[r.CorrelationID] = r
+		} else if r.Kind == "ask" {
+			askByCID[r.CorrelationID] = r
+		}
 	}
-	return otherParty(cur)
+	parent := func(r *state.InboxIndexRow) *state.InboxIndexRow {
+		if r.Direction == state.InboxIn && r.Kind == "answer" && r.CorrelationID != "" {
+			if ask := outByCID[r.CorrelationID]; ask != nil {
+				return ask
+			}
+		}
+		if r.InReplyTo == "" {
+			return nil
+		}
+		if p := byID[r.InReplyTo]; p != nil {
+			return p
+		}
+		if p := outByCID[r.InReplyTo]; p != nil {
+			return p
+		}
+		return askByCID[r.InReplyTo]
+	}
+	place := make(map[string]string, len(rows))
+	for i := range rows {
+		cur := &rows[i]
+		visited := map[string]bool{cur.ID: true}
+		oldest := cur
+		for hop := 0; hop < 3; hop++ {
+			next := parent(cur)
+			if next == nil {
+				break
+			}
+			if visited[next.ID] {
+				cur = oldest // a cycle: its oldest item is the root
+				break
+			}
+			visited[next.ID] = true
+			cur = next
+			if cur.CreatedAt < oldest.CreatedAt {
+				oldest = cur
+			}
+		}
+		if cur.Direction == state.InboxOut {
+			place[rows[i].ID] = cur.ToPeerID
+		} else {
+			place[rows[i].ID] = cur.FromPeerID
+		}
+	}
+	return place
+}
+
+// Direct projects the human's inbox items into Direct items, in the order
+// given, each in the conversation place gives it (its own other party when
+// place has no entry).
+func Direct(items []state.InboxItem, place map[string]string, look Lookup) []Item {
+	out := make([]Item, 0, len(items))
+	for i := range items {
+		peer := place[items[i].ID]
+		if peer == "" {
+			peer = otherParty(&items[i])
+		}
+		out = append(out, project(&items[i], peer, look))
+	}
+	return out
 }
 
 func otherParty(item *state.InboxItem) string {
@@ -326,14 +352,19 @@ func resolverName(item *state.InboxItem, look Lookup) string {
 	return ""
 }
 
-// OpenAsks projects the human's open asks (Inbox.OpenAsks) for open_asks.
-func OpenAsks(items []state.InboxItem, look Lookup) []OpenAsk {
+// OpenAsks projects the human's open asks (Inbox.OpenAsks) for open_asks,
+// each in its conversation.
+func OpenAsks(items []state.InboxItem, place map[string]string, look Lookup) []OpenAsk {
 	out := make([]OpenAsk, 0, len(items))
 	for i := range items {
 		it := &items[i]
 		kind, _ := question(it.Question)
+		peer := place[it.ID]
+		if peer == "" {
+			peer = it.FromPeerID
+		}
 		out = append(out, OpenAsk{
-			ID: it.ID, Peer: it.FromPeerID, PeerName: peerName(it.FromPeerID, it, look),
+			ID: it.ID, Peer: peer, PeerName: peerName(peer, it, look),
 			CorrelationID: it.CorrelationID, Excerpt: Excerpt(it.Text), CreatedAt: it.CreatedAt, QuestionKind: kind,
 		})
 	}

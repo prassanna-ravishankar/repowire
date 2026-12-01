@@ -381,6 +381,18 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 			d.messages.Discard(ctx, msg)
 		}
 	}()
+	// The human's own notify is part of their conversation (#740): recorded
+	// once it went out. A reply (an ack or decline) is the ask's answer.
+	if d.inbox != nil && kind == state.MessageNotify && from != nil {
+		if human, _ := d.inbox.Human(); human != "" && from.PeerID == human {
+			surface := d.humanSurface(from, params.FromPeer, params.Surface)
+			defer func() {
+				if err == nil {
+					d.inbox.RecordOutboundNotify(ctx, params.DeliveryID, target, params.Text, surface, params.InReplyTo)
+				}
+			}()
+		}
+	}
 	var pull bool
 	// The spawn seed starts the session, before the peer could choose a mode
 	// or act on a nudge: it is always pushed.

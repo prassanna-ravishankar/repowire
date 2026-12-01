@@ -34,7 +34,7 @@ func TestDirectProjectsTheHumansItems(t *testing.T) {
 	choice := in("i5", "ask", "a", "ask-5")
 	choice.Question = map[string]any{"kind": "choice", "options": []any{map[string]any{"id": "y", "title": "Yes"}}}
 
-	items := Direct([]state.InboxItem{open, answered, note, out, choice}, fakeLook{open: map[string]bool{"i1": true, "i5": true}})
+	items := Direct([]state.InboxItem{open, answered, note, out, choice}, nil, fakeLook{open: map[string]bool{"i1": true, "i5": true}})
 	byID := map[string]Item{}
 	for _, it := range items {
 		byID[it.ID] = it
@@ -56,21 +56,29 @@ func TestDirectProjectsTheHumansItems(t *testing.T) {
 	}
 }
 
-// An answer from a delegate to the human's ask stays where the ask was asked;
-// a reply to an item goes where that item is.
-func TestDirectPlacesItemsUnderTheirThreadRoot(t *testing.T) {
-	asked := state.InboxItem{ID: "o1", Direction: state.InboxOut, Kind: "ask", FromPeerID: "h", ToPeerID: "a", CorrelationID: "ask-1", CreatedAt: "2026-12-01T00:00:01Z"}
-	delegate := in("i2", "answer", "b", "ask-1")
-	reply := in("i3", "notify", "b", "")
-	reply.InReplyTo = "o1"
-	items := Direct([]state.InboxItem{asked, delegate, reply}, fakeLook{})
-	for _, it := range items {
-		if it.Peer != "a" {
-			t.Fatalf("%s placed in %s, want a (the thread root's peer)", it.ID, it.Peer)
+// Every item is placed under its thread root: a delegate's answer to the
+// human's ask where the ask was asked, a reply (by item id or by correlation
+// id) where its parent is. Placement covers all items at once, so it never
+// depends on a page; a cycle stops at its oldest item.
+func TestPlaceUsesTheThreadRoot(t *testing.T) {
+	rows := []state.InboxIndexRow{
+		{ID: "o1", Direction: state.InboxOut, Kind: "ask", ToPeerID: "a", CorrelationID: "ask-1", CreatedAt: "1"},
+		{ID: "i2", Direction: state.InboxIn, Kind: "answer", FromPeerID: "b", CorrelationID: "ask-1", CreatedAt: "2"},
+		{ID: "i3", Direction: state.InboxIn, Kind: "notify", FromPeerID: "b", InReplyTo: "o1", CreatedAt: "3"},
+		{ID: "i4", Direction: state.InboxIn, Kind: "notify", FromPeerID: "c", InReplyTo: "ask-1", CreatedAt: "4"},
+		{ID: "i5", Direction: state.InboxIn, Kind: "notify", FromPeerID: "b", CreatedAt: "5"},
+		{ID: "x6", Direction: state.InboxIn, Kind: "notify", FromPeerID: "a", InReplyTo: "x7", CreatedAt: "6"},
+		{ID: "x7", Direction: state.InboxIn, Kind: "notify", FromPeerID: "b", InReplyTo: "x6", CreatedAt: "7"},
+	}
+	place := Place(rows)
+	for id, want := range map[string]string{"o1": "a", "i2": "a", "i3": "a", "i4": "a", "i5": "b", "x6": "a", "x7": "a"} {
+		if place[id] != want {
+			t.Errorf("%s placed in %s, want %s", id, place[id], want)
 		}
 	}
-	if items[1].From.Name != "beta" || items[1].ThreadID != "ask-1" {
-		t.Fatalf("delegate's answer = %+v", items[1])
+	items := Direct([]state.InboxItem{{ID: "i2", Direction: state.InboxIn, Kind: "answer", FromPeerID: "b", CorrelationID: "ask-1"}}, place, fakeLook{})
+	if items[0].Peer != "a" || items[0].From.Name != "beta" || items[0].ThreadID != "ask-1" {
+		t.Fatalf("delegate's answer = %+v", items[0])
 	}
 }
 
