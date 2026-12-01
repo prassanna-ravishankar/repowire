@@ -39,11 +39,20 @@ struct ConversationView<Top: View>: View {
     @State private var replies = ThreadReplies()
     /// The row briefly outlined after the banner brought it into view.
     @State private var highlighted: String?
+    /// Open questions for you whose rows are on screen now.
+    @State private var visibleAsks: Set<String> = []
 
     private var peer: Peer? { model.peer(id: peerId) }
     /// Purely where you are: shown whenever you are up from the newest
     /// message, hidden there, every time (Prass, build 16).
     private var showJump: Bool { !atBottom && !loading }
+
+    /// This agent's open questions for you that are off screen, newest first:
+    /// in a long thread one scrolls away and is hard to find (Prass, build 18).
+    private func unseenAsks(_ peer: Peer) -> [AppModel.NeedsYou] {
+        guard !loading else { return [] }
+        return model.needsYou.filter { $0.fromPeerId == peer.peerId && !visibleAsks.contains(Entry.questionId($0.correlationId)) }
+    }
 
     var body: some View {
         Group {
@@ -72,9 +81,15 @@ struct ConversationView<Top: View>: View {
             // inset it was measured by, and held itself up or flickered (build
             // 16, CI). Hung off the composer it landed on send (build 15).
             .overlay(alignment: .bottom) {
-                if showJump { jumpButton.padding(.bottom, Theme.Space.xs) }
+                let asks = unseenAsks(peer)
+                HStack(spacing: Theme.Space.s) {
+                    if let ask = asks.first { waitingChip(ask, count: asks.count) }
+                    if showJump { jumpButton }
+                }
+                .padding(.bottom, Theme.Space.xs)
             }
             .animation(Theme.Motion.quick, value: showJump)
+            .animation(Theme.Motion.quick, value: unseenAsks(peer).first?.correlationId)
             .animation(Theme.Motion.quick, value: unseen > 0)
             .topBar(top)
             .safeAreaBar(edge: .bottom) {
@@ -441,6 +456,31 @@ struct ConversationView<Top: View>: View {
             }
         }
         .transition(Self.arrival(of: row))
+        .modifier(AskVisibility(id: row.id, tracked: row.id.hasPrefix("q:"), visible: $visibleAsks))
+    }
+
+    /// A question for you that has scrolled out of view: one tap brings it
+    /// back and outlines it. Accent, as it is state: something waits on you.
+    private func waitingChip(_ ask: AppModel.NeedsYou, count: Int) -> some View {
+        Button {
+            bringIntoView(ask.correlationId)
+        } label: {
+            Label(
+                count == 1 ? "Waiting for you" : "\(count) waiting for you",
+                systemImage: ask.isApproval ? "hand.raised" : "questionmark.bubble"
+            )
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(Theme.Palette.accent)
+            .padding(.horizontal, Theme.Space.m)
+            .frame(height: Theme.Size.roundButton)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .frame(minHeight: Theme.Size.tapTarget)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Shows the question")
+        .transition(.opacity)
+        .accessibilityIdentifier("conversation.waiting.jump")
     }
 
     /// Your message rises out of the composer, as in Messages; everything
@@ -485,6 +525,26 @@ struct ConversationView<Top: View>: View {
         .accessibilityValue(unseen > 0 ? "\(unseen) new" : "")
         .transition(.opacity)
         .accessibilityIdentifier("conversation.jump")
+    }
+}
+
+/// Tracks whether an open question's row is on screen, for the waiting chip.
+/// Only question rows pay for the visibility observer.
+private struct AskVisibility: ViewModifier {
+    let id: String
+    let tracked: Bool
+    @Binding var visible: Set<String>
+
+    func body(content: Content) -> some View {
+        if tracked {
+            content
+                .onScrollVisibilityChange(threshold: 0.3) { shown in
+                    if shown { visible.insert(id) } else { visible.remove(id) }
+                }
+                .onDisappear { visible.remove(id) }
+        } else {
+            content
+        }
     }
 }
 

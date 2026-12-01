@@ -132,7 +132,7 @@ struct PeerRow: View {
                 }
                 Text(line)
                     .font(.subheadline)
-                    .foregroundStyle(peer.turnState == "awaiting_input" ? Theme.Palette.accent : Theme.Palette.muted)
+                    .foregroundStyle(waitsOnYou ? Theme.Palette.accent : Theme.Palette.muted)
                     .lineLimit(2)
             }
         }
@@ -141,8 +141,15 @@ struct PeerRow: View {
         .accessibilityValue(peer.activityLabel)
     }
 
-    /// What it is doing; its description when it is idle.
+    /// Its newest open question for you, so a thread with one is findable
+    /// from the list (Prass, build 18).
+    private var question: AppModel.NeedsYou? { model.needsYou.first { $0.fromPeerId == peer.peerId } }
+
+    private var waitsOnYou: Bool { question != nil || peer.turnState == "awaiting_input" }
+
+    /// What it is doing; its description when it is idle. A question for you first.
     private var line: String {
+        if let question { return "Waiting for you: \(question.text)" }
         if peer.isWorking || peer.turnState == "awaiting_input" {
             return [peer.activityLabel, peer.description].compactMap(\.self).joined(separator: " · ")
         }
@@ -158,8 +165,8 @@ struct PeerRow: View {
                 .frame(width: Theme.Size.avatarBadge, height: Theme.Size.avatarBadge)
                 .background(Theme.Palette.accentFill, in: .circle)
                 .background { Circle().fill(Theme.Palette.surface).padding(-2) }
-        } else if peer.turnState == "awaiting_input" {
-            AvatarBadge(symbol: "hand.raised.fill", tint: Theme.Palette.accentFill)
+        } else if question != nil || peer.turnState == "awaiting_input" {
+            AvatarBadge(symbol: question?.isApproval == false ? "questionmark" : "hand.raised.fill", tint: Theme.Palette.accentFill)
         } else if peer.status != .offline {
             Circle()
                 .fill(Theme.Palette.success)

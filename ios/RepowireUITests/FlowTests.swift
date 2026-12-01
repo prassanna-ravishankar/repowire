@@ -65,6 +65,29 @@ final class FlowTests: XCTestCase {
         app.element("conversation.replyHint").waitToAppear().tap()
     }
 
+    func testAQuestionThatScrolledAwayIsOneTapAway() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        // The Agents list says who is waiting on you.
+        app.tab("Agents")
+        let docs = app.reveal(app.buttons["peer.docs"])
+        XCTAssertTrue(docs.label.contains("Waiting for you"), "The row names the open question: \(docs.label)")
+        docs.tap()
+        app.buttons["question.option.hosted"].waitToAppear()
+        XCTAssertFalse(app.buttons["conversation.waiting.jump"].exists, "The question is on screen")
+        // New messages push the question out of view.
+        app.buttons["composer.reply.dismiss"].waitToAppear().tap()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        for n in 1...3 {
+            field.typeText("Note \(n): " + String(repeating: "the relay guide needs a section on push tokens. ", count: 5))
+            app.buttons["composer.send"].tap()
+        }
+        app.buttons["conversation.waiting.jump"].waitToAppear(10).tap()
+        app.buttons["question.option.hosted"].waitToAppear(10)
+        app.buttons["conversation.waiting.jump"].waitToDisappear(10)
+    }
+
     func testApprovingAToolCallClearsIt() {
         let app = XCUIApplication.fixtures()
         app.launch()
