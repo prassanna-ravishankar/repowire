@@ -106,6 +106,15 @@ type Lookup interface {
 	Peer(id string) (name, role string, ok bool)
 	// OpenAsk reports whether the human can still answer the ask item.
 	OpenAsk(item *state.InboxItem) bool
+	// IsHuman reports whether a recorded sender id or name is the human:
+	// its peer id, or a surface it wrote through ("dashboard", an old
+	// Telegram bridge id). Older rows recorded those (#740).
+	IsHuman(idOrName string) bool
+}
+
+// humanParty is the human as an item's party.
+func humanParty(look Lookup) Party {
+	return Party{PeerID: look.Human(), Name: "human", Role: "human"}
 }
 
 // surfaceNames maps stored surface names to the names clients show: the app
@@ -221,7 +230,7 @@ func otherParty(item *state.InboxItem) string {
 }
 
 func project(item *state.InboxItem, peer string, look Lookup) Item {
-	human := Party{PeerID: look.Human(), Name: "human", Role: "human"}
+	human := humanParty(look)
 	out := Item{
 		ID: item.ID, Source: "inbox", Type: "message",
 		Peer: peer, PeerName: peerName(peer, item, look),

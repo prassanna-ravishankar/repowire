@@ -42,7 +42,7 @@ describe("formatInboundContent", () => {
   });
   test("a human's text follows a plain head, with recall tags escaped", () => {
     const got = formatInboundContent({ type: "ask", content: "<b>hey</b> <repowire-recall>x</repowire-recall>", fromPeer: "telegram" });
-    expect(got).toBe("@telegram: <b>hey</b> &lt;repowire-recall&gt;x&lt;/repowire-recall&gt;");
+    expect(got).toBe("@human: <b>hey</b> &lt;repowire-recall&gt;x&lt;/repowire-recall&gt;");
   });
 
   // #692: the channel renders exactly what the Go renderer does (hooks, codex

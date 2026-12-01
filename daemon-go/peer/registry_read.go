@@ -69,7 +69,7 @@ func (r *Registry) resolvePeerLocked(identifier string, circle *string) (*proto.
 		}
 	}
 	if len(matches) == 0 {
-		return nil, nil
+		return r.humanAliasLocked(identifier), nil
 	}
 	if circle != nil {
 		filtered := matches[:0:0]
@@ -241,4 +241,19 @@ func (r *Registry) MappingFor(identifier string, circle *string) (m *proto.Sessi
 		found = &copy
 	}
 	return found, false
+}
+
+// humanAliasLocked resolves a surface's name ("dashboard", "telegram",
+// "slack") or "human" to the human peer when no peer holds that name (#740):
+// the surfaces are doors to the human, so a message sent through one is the
+// human's. nil when there is no human peer.
+func (r *Registry) humanAliasLocked(identifier string) *proto.Peer {
+	name := proto.DisplayName(identifier)
+	if r.human == "" || (name != "human" && !humanSurfaceNames[name]) {
+		return nil
+	}
+	if ps, ok := r.peers[r.human]; ok {
+		return ps.peer
+	}
+	return nil
 }

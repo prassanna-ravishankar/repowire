@@ -1306,3 +1306,13 @@ func (d *PeerDelivery) humanSurface(from *proto.Peer, raw, named string) string 
 	}
 	return ""
 }
+
+// HumanSurfaceAlias is the surface a sender address names when it is one of
+// the human's doors ("dashboard", "telegram", "slack"), else "".
+func HumanSurfaceAlias(raw string) string {
+	switch raw {
+	case "dashboard", "telegram", "slack":
+		return raw
+	}
+	return ""
+}

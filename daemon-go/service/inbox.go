@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -68,6 +69,8 @@ type InboxStore interface {
 	ResolveInboxItem(ctx context.Context, id, resolution, by, reason string) (bool, error)
 	InboxItemByTrace(ctx context.Context, traceID string) (*state.InboxItem, error)
 	InboxRefs(ctx context.Context, id, surface string) ([]string, error)
+	PeerMessage(ctx context.Context, id string) (*state.PeerMessage, error)
+	PeerMessagesByTrace(ctx context.Context, traceIDs []string) ([]state.PeerMessage, error)
 }
 
 // inboxRegistry is the slice of *peer.Registry the inbox reads and annotates.
@@ -267,7 +270,7 @@ func (i *Inbox) Store(ctx context.Context, params InboxStoreParams) (InboxReceip
 		return InboxReceipt{}, err
 	}
 	var targets []surfaceTarget
-	for _, target := range i.pushTargets(item.Kind) {
+	for _, target := range i.toOrigin(ctx, item, i.pushTargets(item.Kind)) {
 		if i.claim(item.ID, target.name) {
 			targets = append(targets, target)
 		}
@@ -322,7 +325,7 @@ func (i *Inbox) RecordOutbound(ctx context.Context, cid string, to *proto.Peer, 
 		log.Printf("inbox: record outbound %s: %v", cid, err)
 		return
 	}
-	if surface != "" && ref != "" {
+	if surface != "" {
 		if err := i.store.RecordInboxPush(ctx, item.ID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref}); err != nil {
 			log.Printf("inbox: record outbound ref %s: %v", cid, err)
 		}
@@ -885,6 +888,78 @@ func (i *Inbox) progressThread(cid, sender string) string {
 		return ""
 	}
 	return cid
+}
+
+// toOrigin narrows an item's pushes to the surface the human wrote from,
+// when the item answers the human's ask or replies in a thread the human
+// started (#740): the conversation stays where it began. Recording is not
+// narrowed (the item is one inbox item, on every surface). When that
+// surface is not live, or the origin is unknown, the item fans out as usual
+// so an answer never strands.
+func (i *Inbox) toOrigin(ctx context.Context, item *state.InboxItem, targets []surfaceTarget) []surfaceTarget {
+	if item.Kind == InboxBroadcast {
+		return targets
+	}
+	origin := pushSurface(i.originSurface(ctx, item))
+	if origin == "" {
+		return targets
+	}
+	for _, t := range targets {
+		if t.name == origin {
+			return []surfaceTarget{t}
+		}
+	}
+	return targets
+}
+
+// originSurface is the surface the human sent the message item answers or
+// replies to: its thread (an ask of the human's) or its in_reply_to (the
+// human's inbox item, message copy, or ask). "" when that is not the
+// human's, or was sent with no surface recorded.
+func (i *Inbox) originSurface(ctx context.Context, item *state.InboxItem) string {
+	human, _ := i.Human()
+	ofDelivery := func(traceID string) string {
+		if traceID == "" {
+			return ""
+		}
+		msgs, err := i.store.PeerMessagesByTrace(ctx, []string{traceID})
+		if err != nil {
+			return ""
+		}
+		for _, m := range msgs {
+			if m.FromPeerID == string(human) && m.Surface != "" {
+				return m.Surface
+			}
+		}
+		return ""
+	}
+	if s := ofDelivery(item.CorrelationID); s != "" {
+		return s
+	}
+	ref := item.InReplyTo
+	switch {
+	case strings.HasPrefix(ref, "inb-"):
+		if parent, err := i.store.InboxItem(ctx, ref); err == nil && parent != nil && parent.Direction == state.InboxOut {
+			return ofDelivery(parent.TraceID)
+		}
+	case strings.HasPrefix(ref, "msg-"):
+		if m, err := i.store.PeerMessage(ctx, ref); err == nil && m != nil && m.FromPeerID == string(human) {
+			return m.Surface
+		}
+	default:
+		return ofDelivery(ref)
+	}
+	return ""
+}
+
+// pushSurface names the push target that serves an origin surface: the
+// app and the web both read the dashboard surface today.
+func pushSurface(origin string) string {
+	switch origin {
+	case "ios", "app", "web":
+		return "dashboard"
+	}
+	return origin
 }
 
 // surfaceTarget is one surface a push goes to: a peer that renders the inbox,

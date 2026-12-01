@@ -680,12 +680,19 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		return AskResponse{}, routeErr(http.StatusInternalServerError, err.Error())
 	}
 	cid = registered
+	// Where the human wrote it: the ask's origin, else the surface alias it
+	// was sent as ("dashboard"). Stored on both the inbox item and the
+	// message copy; answers push back there (#740).
+	surface := req.Origin.surface()
+	if surface == "" {
+		surface = service.HumanSurfaceAlias(req.FromPeer)
+	}
 	// The human's own ask is recorded before delivery, so an immediate answer
 	// finds its thread anchor.
 	if human, _ := h.inbox.Human(); human != "" && fromID == human {
-		surface, ref := "", ""
+		ref := ""
 		if req.Origin != nil {
-			surface, ref = req.Origin.Surface, req.Origin.Ref
+			ref = req.Origin.Ref
 		}
 		h.inbox.RecordOutbound(ctx, cid, target, req.Text, surface, ref, req.InReplyTo)
 	}
@@ -713,7 +720,7 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		Attachments:   req.Attachments,
 		Question:      req.Question,
 		InReplyTo:     req.InReplyTo,
-		Surface:       req.Origin.surface(),
+		Surface:       surface,
 	})
 	if err != nil {
 		if di, ok := service.AsDeliveryInjection(err); ok {

@@ -10,6 +10,8 @@ import (
 type fakeLook struct{ open map[string]bool }
 
 func (fakeLook) Human() string { return "h" }
+
+func (fakeLook) IsHuman(id string) bool { return id == "h" || id == "dashboard" }
 func (fakeLook) Peer(id string) (string, string, bool) {
 	names := map[string][2]string{"a": {"alpha", "orchestrator"}, "b": {"beta", "agent"}}
 	if n, ok := names[id]; ok {
@@ -116,7 +118,28 @@ func TestLinksAndAnchors(t *testing.T) {
 	}
 	page := []Item{{ID: "e0", Source: "event", CreatedAt: "0"}, {ID: "i1", Source: "inbox", CreatedAt: "1"}, {ID: "e2", Source: "event", CreatedAt: "2"}}
 	AnchorAll(page, nil, nil)
-	if page[0].DirectAnchor != "" || page[2].DirectAnchor != "i1" {
+	if page[0].DirectAnchor != "i1" || page[2].DirectAnchor != "i1" {
 		t.Fatalf("anchors = %+v", page)
+	}
+}
+
+// Older rows sent through the web recorded no sender id, only "dashboard":
+// they read as the human's message in the recipient's conversation; a trace
+// that recorded "dashboard" names the human; an item before any Direct item
+// hangs off the next one.
+func TestLegacyHumanRowsAndLeadingAnchors(t *testing.T) {
+	look := fakeLook{}
+	m := MessageItem(&state.PeerMessage{ID: "m1", Kind: "ask", FromName: "dashboard", PeerID: "a", PeerName: "alpha", Text: "q"}, look)
+	if m.From.Role != "human" || m.Peer != "a" || m.Surface != "web" {
+		t.Fatalf("legacy web message = %+v", m)
+	}
+	tr := TraceItem(Trace{ID: "t1", TraceID: "ask-1", Kind: "ask", Stage: "created", PeerID: "a", FromPeerID: "dashboard"}, look)
+	if tr.From.Role != "human" || tr.Peer != "a" {
+		t.Fatalf("legacy trace = %+v", tr)
+	}
+	page := []Item{{ID: "e0", Source: "event", CreatedAt: "0"}, {ID: "i1", Source: "inbox", Peer: "a", CreatedAt: "1"}}
+	AnchorAll(page, nil, nil)
+	if page[0].DirectAnchor != "i1" || page[0].Peer != "a" {
+		t.Fatalf("leading item = %+v", page[0])
 	}
 }
