@@ -486,8 +486,29 @@ export function PeerView({
   }, [peer.peer_id]);
   const thread = protectedNow && frozenFromStore ? frozenFromStore : liveThread;
 
+  // New messages pull the view down to the bottom, except after a jump (inbox
+  // banner or search): that parks the view on its target and holds it there
+  // until the reader scrolls back down to the newest message.
+  const holdJumpRef = useRef(false);
+  const bottomSeenRef = useRef<boolean | null>(null);
   useEffect(() => {
-    if (protectedNow) return;
+    const el = bottomRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    bottomSeenRef.current = null;
+    const obs = new IntersectionObserver((entries) => {
+      const visible = entries[entries.length - 1]?.isIntersecting ?? false;
+      if (visible && bottomSeenRef.current === false) holdJumpRef.current = false;
+      bottomSeenRef.current = visible;
+    });
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [activeTab]);
+  useEffect(() => {
+    holdJumpRef.current = false;
+  }, [peer.peer_id]);
+
+  useEffect(() => {
+    if (protectedNow || holdJumpRef.current) return;
     bottomRef.current?.scrollIntoView({ block: "end" });
   }, [thread.length, protectedNow]);
 
@@ -508,6 +529,7 @@ export function PeerView({
       if (!el) return;
       el.scrollIntoView({ block: "center" });
       scrolledJumpRef.current = jumpNonce;
+      holdJumpRef.current = true;
     }, 0);
     return () => window.clearTimeout(timeout);
   }, [highlightTarget, jumpNonce, thread]);
