@@ -270,12 +270,26 @@ public struct RelayAPI: MeshService {
         case .after(let newer): query.append(URLQueryItem(name: "after", value: newer))
         case .around(let id): query.append(URLQueryItem(name: "around", value: id))
         }
-        let data = try await data(for: request("conversation", query: query))
+        let data = try await projection(request("conversation", query: query))
         return try Self.decoder.decode(ConversationPageWire.self, from: data).page
     }
 
     public func conversations() async throws -> [ConversationSummary] {
-        try Self.decoder.decode(ConversationsWire.self, from: try await data(for: request("conversations"))).conversations.elements
+        try Self.decoder.decode(ConversationsWire.self, from: try await projection(request("conversations"))).conversations.elements
+    }
+
+    /// A projection route's body. A daemon from before the projection has no
+    /// such route: its router answers a plain-text 404, which says "update",
+    /// where a JSON 404 is about the peer or the item asked for.
+    private func projection(_ request: URLRequest) async throws -> Data {
+        let (data, response) = try await session.data(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode == 404,
+            (try? JSONSerialization.jsonObject(with: data)) == nil
+        {
+            throw ConversationUnsupported()
+        }
+        try Self.check(response, data: data)
+        return data
     }
 
     /// The newest page of the inbox, plus every ask still waiting on the human

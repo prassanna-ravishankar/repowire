@@ -236,6 +236,19 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(try await api.inbox().map(\.id) == ["new", "old"])
     }
 
+    @Test func `a daemon without conversations says it needs an update`() async throws {
+        let old = StubProtocol.api("conv-old.test") { _ in (404, Data("404 page not found\n".utf8)) }
+        await #expect(throws: ConversationUnsupported.self) {
+            _ = try await old.conversation(peer: "*", zoom: .direct, types: [], cursor: .newest, limit: 50)
+        }
+        await #expect(throws: ConversationUnsupported.self) { _ = try await old.conversations() }
+        // A JSON 404 is about the peer or item asked for, not the daemon's age.
+        let current = StubProtocol.api("conv-404.test") { _ in (404, json(#"{"error":"unknown peer"}"#)) }
+        await #expect(throws: MeshError.self) {
+            _ = try await current.conversation(peer: "nobody", zoom: .direct, types: [], cursor: .newest, limit: 50)
+        }
+    }
+
     @Test func `a reply that answered an ask says so`() async throws {
         let api = StubProtocol.api("answered.test") { _ in (200, json(#"{"correlation_id":"ask-7","answered":"acked"}"#)) }
         let sent = try await api.send("yes", to: "p1", mode: .ask, attachments: [], inReplyTo: "msg-1")

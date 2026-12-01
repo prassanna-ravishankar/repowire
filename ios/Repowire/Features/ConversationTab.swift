@@ -15,6 +15,8 @@ import SwiftUI
     private(set) var newer: String?
     private(set) var loading = false
     private(set) var error: MeshError?
+    /// The daemon has no conversations yet: say so, not an error.
+    private(set) var unsupported = false
     /// The item to keep in view across a zoom change or a jump.
     var anchor: String?
     /// Items on screen now, for picking the anchor when the zoom changes.
@@ -40,6 +42,8 @@ import SwiftUI
         do {
             apply(try await model.conversationPage(peer: peer, zoom: zoom, types: Array(types), cursor: .newest))
             anchor = nil
+        } catch is ConversationUnsupported {
+            unsupported = true
         } catch {
             self.error = error as? MeshError ?? .server(status: 0, message: error.localizedDescription)
         }
@@ -72,6 +76,7 @@ import SwiftUI
 
     private func apply(_ page: ConversationPage) {
         items = page.items
+        unsupported = false
         older = page.older
         newer = page.newer
         error = nil
@@ -221,7 +226,17 @@ struct ConversationTab: View {
                         .frame(maxWidth: .infinity)
                         .onAppear { Task { await feed.loadOlder(model) } }
                 }
-                if let error = feed.error, feed.items.isEmpty {
+                if feed.unsupported {
+                    // Like the terminal on an older daemon: what to do, not an error.
+                    ContentUnavailableView {
+                        Label("Needs a laptop update", systemImage: "arrow.down.circle")
+                    } description: {
+                        Text(
+                            "Update Repowire on your computer to see conversations here. Your agents are in the Agents tab, and their questions in the Inbox."
+                        )
+                    }
+                    .accessibilityIdentifier("conversation.needsUpdate")
+                } else if let error = feed.error, feed.items.isEmpty {
                     ErrorNote(error: error) { Task { await feed.load(model) } }
                 } else if feed.items.isEmpty && !feed.loading {
                     ContentUnavailableView("Nothing here yet", systemImage: "bubble.left.and.bubble.right")

@@ -258,3 +258,10 @@ struct ConversationPageWire: Decodable {
 struct ConversationsWire: Decodable {
     var conversations: Lossy<ConversationSummary>
 }
+
+/// The daemon has no conversations projection yet (before gateway step 1): its
+/// router answers a plain-text 404, not an error about a peer or an item.
+public struct ConversationUnsupported: LocalizedError, Hashable, Sendable {
+    public init() {}
+    public var errorDescription: String? { "Needs a laptop update" }
+}
