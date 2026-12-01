@@ -88,3 +88,27 @@ func TestExcerptAndSurface(t *testing.T) {
 		}
 	}
 }
+
+// Links grow hop by hop from a Direct page; AnchorAll hangs each activity on
+// the nearest earlier Direct item.
+func TestLinksAndAnchors(t *testing.T) {
+	direct := []Item{{ID: "i1", Source: "inbox", CorrelationID: "ask-h", CreatedAt: "1"}}
+	l := LinkSeed(direct)
+	hop1 := []state.PeerMessage{{ID: "m1", InReplyTo: "ask-h", CorrelationID: "ask-sub", CreatedAt: "2"}}
+	hop2 := []state.PeerMessage{{ID: "m2", CorrelationID: "ask-sub", Kind: "reply", CreatedAt: "3"}, {ID: "mx", CorrelationID: "ask-other", CreatedAt: "3"}}
+	if !l.Link(hop1) || !l.Link(hop2) || l.Link(hop2) {
+		t.Fatal("links did not grow then settle")
+	}
+	if l.Anchor["m1"] != "i1" || l.Anchor["m2"] != "i1" || l.Anchor["mx"] != "" {
+		t.Fatalf("anchors = %+v", l.Anchor)
+	}
+	items := Chatter(direct, l, append(hop1, hop2...), []Trace{{ID: "t1", TraceID: "ask-sub", Kind: "ask", Stage: "closed", TS: "4"}, {ID: "t2", TraceID: "ask-sub", Kind: "ask", Stage: "routed", TS: "4"}}, fakeLook{})
+	if len(items) != 4 || items[3].ID != "tr-t1" || items[3].DirectAnchor != "i1" {
+		t.Fatalf("chatter = %+v", items)
+	}
+	page := []Item{{ID: "e0", Source: "event", CreatedAt: "0"}, {ID: "i1", Source: "inbox", CreatedAt: "1"}, {ID: "e2", Source: "event", CreatedAt: "2"}}
+	AnchorAll(page, "")
+	if page[0].DirectAnchor != "" || page[2].DirectAnchor != "i1" {
+		t.Fatalf("anchors = %+v", page)
+	}
+}
