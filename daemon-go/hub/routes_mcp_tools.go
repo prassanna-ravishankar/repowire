@@ -286,7 +286,7 @@ type mcpShareArgs struct {
 }
 
 func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
-	addMCPToolRaw(srv, "ask", "Open a tracked thread only when another peer's context or ownership materially helps and explicit closure is needed; peers may be occupied.", func(ctx context.Context, caller string, raw json.RawMessage, a mcpAskArgs) (string, error) {
+	addMCPToolRaw(srv, "ask", "Open a tracked thread only when another peer's context or ownership materially helps and explicit closure is needed; peers may be occupied. If you no longer need the answer, ack it to close it.", func(ctx context.Context, caller string, raw json.RawMessage, a mcpAskArgs) (string, error) {
 		omitted, err := mcpTargetOmitted(raw, a.PeerName)
 		if err != nil {
 			return "", err
@@ -329,13 +329,16 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		result, err := h.askManyResult(a.ParentID)
 		return jsonResult(result), err
 	})
-	addMCPTool(srv, "ack", "Close an ask, optionally replying to its asker.", func(ctx context.Context, caller string, a mcpAckArgs) (string, error) {
+	addMCPTool(srv, "ack", "Close an ask, optionally replying to its asker. Ack your own stale asks and notices to close them: your own open ask (its correlation_id) is withdrawn, and your own notice to the human (the delivery id notify_peer returned, or its inbox item id) is resolved; message is then the reason. The human's item leaves what needs them and stays in history.", func(ctx context.Context, caller string, a mcpAckArgs) (string, error) {
 		if err := required("correlation_id", a.CorrelationID); err != nil {
 			return "", err
 		}
-		_, err := h.ackDirect(ctx, AckRequest{CorrelationID: a.CorrelationID, FromPeer: &caller, Message: a.Message, Attachments: a.Attachments})
+		result, err := h.ackDirect(ctx, AckRequest{CorrelationID: a.CorrelationID, FromPeer: &caller, Message: a.Message, Attachments: a.Attachments})
 		if err != nil {
 			return "", err
+		}
+		if result.Closed != "" {
+			return "closed #" + a.CorrelationID + " (" + result.Closed + ")", nil
 		}
 		suffix := ""
 		if a.Message != nil || len(a.Attachments) > 0 {

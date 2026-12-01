@@ -1,6 +1,7 @@
 package state
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 )
@@ -24,5 +25,30 @@ func TestSchema23Columns(t *testing.T) {
 				t.Errorf("%s.%s: count %d, err %v", table, col, n, err)
 			}
 		}
+	}
+}
+
+// Resolving an item the human already read keeps when and where they read it.
+func TestResolveKeepsAnExistingRead(t *testing.T) {
+	s, err := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	item := &InboxItem{ID: "inb-1", Direction: InboxIn, Kind: "notify", TraceID: "t", TraceKind: "notify", FromPeerID: "p", Text: "x", CreatedAt: "2026-12-01T00:00:00Z"}
+	if err := s.InsertInboxItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MarkInboxRead(ctx, "inb-1", "ios"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := s.InboxItem(ctx, "inb-1")
+	if changed, err := s.ResolveInboxItem(ctx, "inb-1", "resolved", "p", ""); err != nil || !changed {
+		t.Fatalf("resolve = %v %v", changed, err)
+	}
+	after, _ := s.InboxItem(ctx, "inb-1")
+	if after.ReadAt != before.ReadAt || after.ReadSurface != "ios" || after.Resolution != "resolved" {
+		t.Fatalf("after = %+v", after)
 	}
 }

@@ -133,6 +133,16 @@ func (b *Telegram) onDaemon(ctx context.Context, message map[string]any) error {
 	if textField(message, "type") == "inbox_item" {
 		return b.enqueueInboxItem(ctx, message)
 	}
+	if textField(message, "type") == "inbox_resolved" {
+		// Bot API calls never run on the read loop: the worker marks it,
+		// after any render of the item still queued.
+		select {
+		case b.inbox <- message:
+		default:
+			fmt.Printf("telegram: queue full; %s keeps its buttons\n", textField(message, "item_id"))
+		}
+		return nil
+	}
 	typ, from, text := textField(message, "type"), textField(message, "from_peer"), textField(message, "text")
 	prefix := map[string]string{"notify": "", "query": "❓ ", "ask": "❓ ", "broadcast": "📢 "}[typ]
 	if _, supported := map[string]bool{"notify": true, "query": true, "ask": true, "broadcast": true}[typ]; !supported {

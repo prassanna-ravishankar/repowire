@@ -379,6 +379,8 @@ func inboxItemJSON(item *state.InboxItem) map[string]any {
 		"replied_at": item.RepliedAt, "reply_surface": item.ReplySurface,
 		"reply_text": item.ReplyText, "reply_option_id": item.ReplyOptionID,
 		"in_reply_to": item.InReplyTo,
+		"resolution":  item.Resolution, "resolved_at": item.ResolvedAt,
+		"resolved_by": item.ResolvedBy, "resolution_reason": item.ResolutionReason,
 	}
 	for k, v := range optional {
 		if v != "" {

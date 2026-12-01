@@ -65,6 +65,9 @@ type InboxStore interface {
 	HeldInboxCount(ctx context.Context, surface string) (int, error)
 	ClaimHeldInboxPush(ctx context.Context, itemID, surface string) (bool, error)
 	ResetReleasingInboxPushes(ctx context.Context) (int64, error)
+	ResolveInboxItem(ctx context.Context, id, resolution, by, reason string) (bool, error)
+	InboxItemByTrace(ctx context.Context, traceID string) (*state.InboxItem, error)
+	InboxRefs(ctx context.Context, id, surface string) ([]string, error)
 }
 
 // inboxRegistry is the slice of *peer.Registry the inbox reads and annotates.
@@ -396,6 +399,81 @@ func (i *Inbox) OpenAsks(ctx context.Context) ([]state.InboxItem, error) {
 		}
 	}
 	return open, nil
+}
+
+// Resolutions of an inbox item closed by someone other than the human (#732).
+const (
+	ResolutionWithdrawn = "withdrawn" // an ask its sender, the operator or an orchestrator cancelled
+	ResolutionResolved  = "resolved"  // a notice its sender closed
+)
+
+// Resolve records that item was closed by someone other than the human (#732)
+// and tells every surface at once: the item leaves needs-reply and unread
+// everywhere and stays in history. by is who did it (a peer id or
+// "operator"), byName how surfaces name them. False when the item was already
+// resolved or answered.
+func (i *Inbox) Resolve(ctx context.Context, item *state.InboxItem, resolution, by, byName, reason string) (bool, error) {
+	changed, err := i.store.ResolveInboxItem(ctx, item.ID, resolution, by, reason)
+	if err != nil || !changed {
+		return changed, err
+	}
+	detail := map[string]any{"item_id": item.ID, "resolution": resolution, "resolved_by": by, "read": true, "answerable": false}
+	i.trace(ctx, item, "inbox_resolved", "", detail)
+	i.reg.AddEvent(ctx, "inbox_updated", detail)
+	id := item.ID
+	i.spawn(func() { i.announceResolved(id, resolution, byName, reason) })
+	return true, nil
+}
+
+// WithdrawAsk resolves the human's unanswered items for ask cid as withdrawn
+// (the ask was cancelled, so nothing is left to answer) and reports how many
+// it changed.
+func (i *Inbox) WithdrawAsk(ctx context.Context, cid, by, byName, reason string) (int, error) {
+	items, err := i.store.UnrepliedInboxAsks(ctx, cid)
+	if err != nil {
+		return 0, err
+	}
+	changed := 0
+	for idx := range items {
+		ok, err := i.Resolve(ctx, &items[idx], ResolutionWithdrawn, by, byName, reason)
+		if err != nil {
+			return changed, err
+		}
+		if ok {
+			changed++
+		}
+	}
+	return changed, nil
+}
+
+// ItemByDelivery finds the item a notify to the human was stored as, by its
+// delivery id. (nil, nil) when there is none.
+func (i *Inbox) ItemByDelivery(ctx context.Context, deliveryID string) (*state.InboxItem, error) {
+	return i.store.InboxItemByTrace(ctx, deliveryID)
+}
+
+// announceResolved tells each live inbox surface that rendered the item which
+// of its messages to mark. Best effort: the item's state is already stored
+// and every client reads it from there.
+func (i *Inbox) announceResolved(itemID, resolution, byName, reason string) {
+	ctx, cancel := context.WithTimeout(i.baseCtx, i.pushTimeout+5*time.Second)
+	defer cancel()
+	for _, t := range i.pushTargets("") {
+		if t.peer == nil || !proto.HasCapability(t.peer.Metadata, proto.CapInboxSurface) {
+			continue
+		}
+		refs, err := i.store.InboxRefs(ctx, itemID, t.name)
+		if err != nil || len(refs) == 0 {
+			continue
+		}
+		frame := map[string]any{
+			"type": string(proto.FrameInboxResolved), "item_id": itemID, "resolution": resolution,
+			"by": byName, "reason": reason, "refs": refs,
+		}
+		if err := i.transport.Send(ctx, t.peer.PeerID, frame); err != nil {
+			log.Printf("inbox: tell %s that %s was %s: %v", t.name, itemID, resolution, err)
+		}
+	}
 }
 
 // MarkRead marks the item read for every surface; repeat calls are no-ops.
@@ -912,6 +990,9 @@ func inboxItemWire(item *state.InboxItem) map[string]any {
 	}
 	if item.Question != nil {
 		wire["question"] = item.Question
+	}
+	if item.Resolution != "" {
+		wire["resolution"] = item.Resolution
 	}
 	return wire
 }

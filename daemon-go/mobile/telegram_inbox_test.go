@@ -637,3 +637,30 @@ func TestTelegramPlainAnswerSkipsAddressedText(t *testing.T) {
 		}
 	}
 }
+
+// An item its sender closed (#732): the bridge clears the buttons on every
+// message that rendered it and threads one note under the first.
+func TestTelegramMarksAWithdrawnItem(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	bot, _ := newSurfaceBot(t, api.URL, "http://127.0.0.1:1")
+	frame := map[string]any{"type": "inbox_resolved", "item_id": "inb-1", "resolution": "withdrawn", "by": "@alpha", "reason": "found it", "refs": []any{"501", "502"}}
+	if err := bot.onInboxResolved(context.Background(), frame); err != nil {
+		t.Fatal(err)
+	}
+	api.mu.Lock()
+	calls := append([]telegramCall(nil), api.calls...)
+	api.mu.Unlock()
+	if len(calls) != 3 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	for i, ref := range []float64{501, 502} {
+		if c := calls[i]; c.method != "editMessageReplyMarkup" || c.payload["message_id"] != ref {
+			t.Fatalf("call %d = %+v", i, c)
+		}
+	}
+	note := calls[2]
+	reply, _ := note.payload["reply_parameters"].(map[string]any)
+	if note.method != "sendMessage" || reply["message_id"] != float64(501) || !strings.Contains(note.payload["text"].(string), "Withdrawn by @alpha: found it") {
+		t.Fatalf("note = %+v", note)
+	}
+}
