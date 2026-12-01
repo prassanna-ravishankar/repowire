@@ -354,14 +354,20 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	if err := frameFits(params.Text, params.Attachments, recall.Text); err != nil {
 		return NotifyResult{}, err
 	}
-	kind := state.MessageNotify
+	// A reply is stored as its body: the "[ack #cid from @x]" frame is wire
+	// text for the session, and the message carries the same facts as fields
+	// (kind reply, correlation_id, from).
+	kind, stored := state.MessageNotify, params.Text
 	if params.CorrelationID != "" {
 		kind = state.MessageReply
+		if params.ThreadText != "" {
+			stored = params.ThreadText
+		}
 	}
 	msg := d.messages.Record(ctx, state.PeerMessage{
 		Kind: kind, PeerID: string(target.PeerID), PeerName: string(target.DisplayName),
 		FromPeerID: peerIDString(fromID), FromName: string(fromName), CorrelationID: params.CorrelationID,
-		TraceID: params.DeliveryID, Text: params.Text, Attachments: params.Attachments, InReplyTo: params.InReplyTo,
+		TraceID: params.DeliveryID, Text: stored, Attachments: params.Attachments, InReplyTo: params.InReplyTo,
 	})
 	defer func() {
 		if err != nil {

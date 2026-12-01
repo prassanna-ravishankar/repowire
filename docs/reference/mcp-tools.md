@@ -116,10 +116,11 @@ Returns JSON: `{status: "resolved" | "pending", reply, outcome, close_reason,
 responder, ...}`. On overall timeout the ask stays open and `status:
 "pending"` is returned — nothing is recorded, and you may call again.
 
-Waiting switches the ask to **pull reply delivery**: the responder's reply is
-retained on the ask and arrives as this tool's result instead of being
-injected into your pane, so a blocked caller doesn't also get a duplicate
-`[ack #cid …]` message after its turn.
+While you wait, the ask is in **pull reply delivery**: the responder's reply
+arrives as this tool's result instead of being injected into your pane, so a
+blocked caller doesn't also get a duplicate `[ack #cid …]` message after its
+turn. If the wait times out and you stop waiting, the ask goes back to push:
+a reply that lands later reaches your session like any message.
 
 This is the waiting primitive for unattended sessions, and mandatory style
 for job executors: a job's fire ends when the turn ends, so a job that needs

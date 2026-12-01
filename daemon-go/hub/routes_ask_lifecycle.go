@@ -1031,12 +1031,24 @@ func (h *Hub) deliverAskResolution(ctx context.Context, ask *service.Ask, frameK
 // cancel.
 func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, framed, threadText, closeReason, message string, attachments []map[string]any) error {
 	if ask.ReplyDelivery == "pull" {
-		if _, closed := h.ask.asks.Resolve(ctx, ask.CorrelationID, closeReason, &message, attachments); !closed {
+		resolved, closed := h.ask.asks.Resolve(ctx, ask.CorrelationID, closeReason, &message, attachments)
+		if !closed {
 			if err := h.heldOpen(ask.CorrelationID); err != nil {
 				return err
 			}
 		}
-		h.recordPulledReply(ctx, ask, sender, framed, attachments)
+		// The asker's waiter left between the claim and the close, so the
+		// ask went back to push: nobody will collect the reply, push it.
+		if closed && resolved.ReplyDelivery != "pull" {
+			res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{
+				FromPeer: sender, ToPeer: string(ask.FromPeerID), Text: framed,
+				BypassCircle: true, Attachments: attachments,
+				CorrelationID: ask.CorrelationID, ThreadText: threadText,
+			})
+			h.recordAskClosed(ctx, ask, closeReason, message, err == nil && res.Delivered(), len(attachments) > 0)
+			return nil
+		}
+		h.recordPulledReply(ctx, ask, sender, threadText, attachments)
 		h.recordAskClosed(ctx, ask, closeReason, message, true, len(attachments) > 0)
 		return nil
 	}
@@ -1069,7 +1081,7 @@ func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, f
 // asker (#690), as a pushed reply is stored by its delivery. Nothing is pushed:
 // the waiter returns the reply, and an asker that stopped waiting reads it in
 // full with read_message or list_messages, where it stays unread until then.
-func (h *Hub) recordPulledReply(ctx context.Context, ask *service.Ask, sender, framed string, attachments []map[string]any) {
+func (h *Hub) recordPulledReply(ctx context.Context, ask *service.Ask, sender, text string, attachments []map[string]any) {
 	// A remote asker's reply is recorded by its own machine, when the
 	// result settles there (deliverOutbound): no local peer reads it here.
 	if h.messages == nil || ask == nil || ask.FromPeerID == "" || proto.IsRemotePeerID(ask.FromPeerID) {
@@ -1086,7 +1098,7 @@ func (h *Hub) recordPulledReply(ctx context.Context, ask *service.Ask, sender, f
 	h.messages.Record(ctx, state.PeerMessage{
 		Kind: state.MessageReply, PeerID: string(ask.FromPeerID), PeerName: string(ask.FromPeerName),
 		FromPeerID: fromID, FromName: fromName, CorrelationID: ask.CorrelationID,
-		TraceID: ask.CorrelationID, Text: framed, Attachments: attachments,
+		TraceID: ask.CorrelationID, Text: text, Attachments: attachments,
 	})
 }
 
@@ -1190,7 +1202,7 @@ func (h *Hub) answerDirect(ctx context.Context, req AnswerRequest) (AnswerRespon
 		delivered = true // nothing to push
 	} else if recorded.ReplyDelivery == "pull" {
 		delivered = true // the resolved waiter returns the recorded answer
-		h.recordPulledReply(ctx, recorded, string(recorded.ToPeerID), recorded.ReplyFrame("ack")+" "+body, req.Attachments)
+		h.recordPulledReply(ctx, recorded, string(recorded.ToPeerID), body, req.Attachments)
 	} else {
 		framed := recorded.ReplyFrame("ack") + " " + body
 		res, derr := h.ask.delivery.Notify(ctx, service.NotifyParams{

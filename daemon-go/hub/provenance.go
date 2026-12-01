@@ -211,6 +211,14 @@ func matchWireBody(in proto.Inbound, rec *state.PeerMessage) (string, bool) {
 	if body == encode(withHint(service.Nudge(rec))) {
 		return "nudge", true
 	}
+	// A reply is stored as its body; the wire adds the "[ack #cid from @x]"
+	// frame, which must name this reply's ask.
+	if rec.Kind == state.MessageReply {
+		if stored, cid, ok := proto.SplitReplyFrame(body); ok && cid == rec.CorrelationID &&
+			stored == encode(rec.Text+proto.FormatAttachments(rec.Attachments)) {
+			return "push", true
+		}
+	}
 	return "", false
 }
 

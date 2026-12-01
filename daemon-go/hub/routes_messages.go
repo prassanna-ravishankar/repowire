@@ -72,17 +72,25 @@ type MessageListResponse struct {
 }
 
 func (h *Hub) messageView(msg *state.PeerMessage, withBody bool) MessageView {
+	text := msg.Text
+	// Replies stored before #719 kept the wire frame in the body; the frame's
+	// facts are the view's fields, so the body is shown without it.
+	if msg.Kind == state.MessageReply {
+		if stored, cid, ok := proto.SplitReplyFrame(text); ok && cid == msg.CorrelationID {
+			text = stored
+		}
+	}
 	view := MessageView{
 		MessageID: msg.ID, Kind: msg.Kind, From: msg.FromName, FromPeerID: msg.FromPeerID,
 		To: msg.PeerName, ToPeerID: msg.PeerID, CorrelationID: msg.CorrelationID, InReplyTo: msg.InReplyTo,
-		Preview: service.MessagePreview(msg.Text), Chars: utf8.RuneCountInString(msg.Text),
+		Preview: service.MessagePreview(text), Chars: utf8.RuneCountInString(text),
 		CreatedAt: msg.CreatedAt, ReadAt: strPtr(msg.ReadAt),
 	}
 	if human, _ := h.inbox.Human(); human != "" && string(human) == msg.FromPeerID {
 		view.FromRole = string(proto.RoleHuman)
 	}
 	if withBody {
-		view.Text, view.Attachments, view.Question = &msg.Text, msg.Attachments, msg.Question
+		view.Text, view.Attachments, view.Question = &text, msg.Attachments, msg.Question
 	}
 	return view
 }

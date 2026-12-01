@@ -783,8 +783,62 @@ func TestPullAskReplyIsRecordedForTheAsker(t *testing.T) {
 			reply = &got[i]
 		}
 	}
-	if reply == nil || !strings.HasSuffix(reply.Text, "END") || reply.FromPeerID != string(s.human) || reply.ReadAt != "" {
+	if reply == nil || reply.Text != long || reply.FromPeerID != string(s.human) || reply.ReadAt != "" {
 		t.Fatalf("pull reply message = %+v (all %d)", reply, len(got))
+	}
+}
+
+// A reply stored before #719 kept the wire frame in its body; the view shows
+// the body, and a frame naming another ask is left as written.
+func TestMessageViewDropsALegacyReplyFrame(t *testing.T) {
+	s := newInboxStack(t)
+	legacy := &state.PeerMessage{Kind: state.MessageReply, CorrelationID: "ask-1", Text: "[ack #ask-1 from @human] the second"}
+	if v := s.h.messageView(legacy, true); *v.Text != "the second" || v.Preview != "the second" {
+		t.Fatalf("legacy view = %q / %q", *v.Text, v.Preview)
+	}
+	other := &state.PeerMessage{Kind: state.MessageReply, CorrelationID: "ask-1", Text: "[ack #ask-2 from @human] quoted"}
+	if v := s.h.messageView(other, true); *v.Text != other.Text {
+		t.Fatalf("foreign frame rewritten: %q", *v.Text)
+	}
+}
+
+// An asker that waited on its ask and gave up (wait_on_ack timed out) is not
+// waiting any more: the reply that lands later is pushed into its session like
+// any message, and stored as its body, with the frame's facts as fields.
+func TestReplyAfterAWaitTimedOutIsPushedToTheAsker(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	agent := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "which one?"}))
+	cid := asked["correlation_id"].(string)
+	itemID := asked["inbox"].(map[string]any)["item_id"].(string)
+	waited := decodeBody(t, postJSON(t, s.srv.URL+"/asks/"+cid+"/wait", map[string]any{"peer_id": string(agent.id), "timeout_seconds": 0.05}))
+	if waited["status"] != "pending" {
+		t.Fatalf("wait = %+v", waited)
+	}
+	if ask, _ := s.h.ask.asks.Get(cid); ask.ReplyDelivery != "push" {
+		t.Fatalf("after the wait timed out the ask is %q, want push", ask.ReplyDelivery)
+	}
+
+	if r := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+itemID+"/reply", map[string]any{"surface": "ios", "text": "the second"})); r["action"] != "acked" {
+		t.Fatalf("reply = %+v", r)
+	}
+	agent.waitFrame(func(f map[string]any) bool {
+		text, _ := f["text"].(string)
+		return strings.Contains(text, "[ack #"+cid+" ") && strings.HasSuffix(text, "the second")
+	})
+	got, _ := s.store.ListPeerMessages(context.Background(), state.PeerMessageFilter{PeerID: string(agent.id)})
+	var reply *state.PeerMessage
+	for i := range got {
+		if got[i].Kind == state.MessageReply && got[i].CorrelationID == cid {
+			reply = &got[i]
+		}
+	}
+	if reply == nil || reply.Text != "the second" || reply.FromPeerID != string(s.human) {
+		t.Fatalf("stored reply = %+v", reply)
 	}
 }
 

@@ -142,6 +142,28 @@ func TestProvenanceVerifiesDeliveredMessages(t *testing.T) {
 	}
 }
 
+// A reply is stored as its body and delivered with the "[ack #cid from @x]"
+// frame; the frame must name the reply's own ask to verify.
+func TestProvenanceVerifiesAFramedReply(t *testing.T) {
+	r := newProvRig(t)
+	acked := r.record(t, state.PeerMessage{Kind: state.MessageReply, PeerID: "repow-1-me", FromPeerID: "repow-1-w", FromName: "worker", CorrelationID: "ask-7", Text: "done"})
+	declined := r.record(t, state.PeerMessage{Kind: state.MessageReply, PeerID: "repow-1-me", FromPeerID: "repow-1-w", FromName: "worker", CorrelationID: "ask-8", Text: "Declined: busy"})
+	wire := func(m *state.PeerMessage, frame string) map[string]any {
+		return claudeUser(inboxText(proto.FormatInbound(m.FromName, "", "me", "notify", m.CorrelationID, m.ID, frame)), peerOrigin)
+	}
+	got := r.provenanceOf(t, []map[string]any{
+		wire(acked, "[ack #ask-7 from @worker via @orchestrator] done"),
+		wire(declined, "[declined #ask-8 from @worker] busy"),
+		wire(acked, "[ack #ask-9 from @worker] done"),
+	})
+	wantSender(t, "ack", got[0], "peer", true)
+	if got[0].Body != "done" || got[0].DeliveredAs != "push" || got[0].CorrelationID != "ask-7" {
+		t.Fatalf("ack: %+v", got[0])
+	}
+	wantSender(t, "decline", got[1], "peer", true)
+	wantSender(t, "another ask's frame", got[2], "peer", false)
+}
+
 func TestProvenanceUnverifiedAndRuntimeRows(t *testing.T) {
 	r := newProvRig(t)
 	rec := r.record(t, state.PeerMessage{Kind: state.MessageNotify, PeerID: "repow-1-me", FromPeerID: "repow-1-w", FromName: "worker", Text: "the real text"})

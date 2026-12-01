@@ -227,6 +227,15 @@ func (h *Hub) settleOutboundPush(ctx context.Context, row state.RemoteOutbound, 
 	}
 }
 
+// threadText is a settled result's reply as the asker's message stores it:
+// the body, with a decline said in words as a local decline is.
+func threadText(reason, body string) string {
+	if reason == "declined" {
+		return "Declined: " + body
+	}
+	return body
+}
+
 // deliverOutbound pushes a settled result to the asker and marks it
 // delivered. The push and the mark are separate writes, so a crash between
 // them repeats the reply (at least once, keyed by correlation id).
@@ -251,7 +260,7 @@ func (h *Hub) deliverOutbound(ctx context.Context, row state.RemoteOutbound) {
 			h.messages.Record(ctx, state.PeerMessage{
 				Kind: state.MessageReply, PeerID: row.From.PeerID, PeerName: row.From.DisplayName,
 				FromPeerID: string(proto.RemotePeerID(row.Machine, row.ToPeerID)), FromName: row.ToName, CorrelationID: row.ID,
-				TraceID: row.ID, Text: framed,
+				TraceID: row.ID, Text: threadText(reason, body),
 			})
 		}
 		_, _ = h.ask.asks.Resolve(ctx, row.ID, reason, row.Reply, nil)
@@ -260,7 +269,7 @@ func (h *Hub) deliverOutbound(ctx context.Context, row state.RemoteOutbound) {
 	}
 	res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{
 		FromPeer: row.ToName, ToPeer: row.From.PeerID, Text: framed, BypassCircle: true,
-		CorrelationID: row.ID, ThreadText: body,
+		CorrelationID: row.ID, ThreadText: threadText(reason, body),
 	})
 	if err != nil || (!res.Delivered() && !res.Queued()) {
 		return // stays undelivered; the asker's next hook request retries
