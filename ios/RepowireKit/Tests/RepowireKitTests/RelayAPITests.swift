@@ -341,6 +341,10 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         let sentence = try #require(expected.errorDescription)
         #expect(sentence.hasPrefix("Your home machine, studio, is offline (last seen "))
         #expect(sentence.hasSuffix("). Your inbox and messages wait there until it is back."))
+        // No home_seen_at: no parenthesis rather than a blank.
+        #expect(
+            HomeOffline(machines: [], homeId: "studio").errorDescription
+                == "Your home machine, studio, is offline. Your inbox and messages wait there until it is back.")
     }
 
     @Test func `a forward to another machine keeps the ask`() async throws {
