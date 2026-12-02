@@ -235,7 +235,7 @@ final class AppModel {
 
     /// Falls back to a name only for items that predate `from_peer_id`.
     func peer(for item: InboxItem) -> Peer? {
-        item.fromPeerId.flatMap(peer(id:)) ?? peers.first { $0.name == item.from || $0.label == item.from }
+        item.fromPeerId.flatMap(peer(id:)) ?? (item.from.isEmpty ? nil : peers.first { $0.name == item.from || $0.label == item.from })
     }
 
     /// The agent's open questions for you, under the id home files them by.
@@ -360,12 +360,16 @@ final class AppModel {
     func name(_ peer: Peer) -> String { names[peer.peerId] ?? peer.label }
 
     /// The name for a sender known by id and by display name.
+    /// An agent on another machine with no recorded name (an empty name,
+    /// daemon #829) reads "an agent on <machine>", never its id.
     func name(id: String?, fallback: String) -> String {
-        id.flatMap(peer(id:)).map(name) ?? peers.first { $0.name == fallback || $0.label == fallback }.map(name) ?? fallback
+        if let peer = id.flatMap(peer(id:)) { return name(peer) }
+        if !fallback.isEmpty, let peer = peers.first(where: { $0.name == fallback || $0.label == fallback }) { return name(peer) }
+        return id.map { name(key: $0, recorded: fallback) } ?? fallback
     }
 
     /// The name for whoever sent an inbox item: the peer's, when it is known.
-    func name(from item: InboxItem) -> String { peer(for: item).map(name) ?? item.from }
+    func name(from item: InboxItem) -> String { name(id: item.fromPeerId, fallback: item.from) }
 
     /// By activity, as Linear lists what moves: working agents first, then
     /// ones waiting for input, online, busy, offline; the most recently seen

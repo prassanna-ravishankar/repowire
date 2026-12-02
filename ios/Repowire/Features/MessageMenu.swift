@@ -122,7 +122,8 @@ struct MessageMenu: View {
                 }
             }
             // Forward, as in email: to another agent, with a note (daemon #753).
-            if model.canForward, let target = ForwardTarget.make(itemId: ask?.itemId ?? messageId, text: text, from: ask?.from) {
+            let sender = ask.map { model.name(id: $0.fromPeerId, fallback: $0.from) }
+            if model.canForward, let target = ForwardTarget.make(itemId: ask?.itemId ?? messageId, text: text, from: sender) {
                 Button("Forward", systemImage: "arrowshape.turn.up.right") { replies?.forwarding = target }
             }
             // Repowire's own link to the conversation, as `repowire share`
