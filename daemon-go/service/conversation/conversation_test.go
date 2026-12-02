@@ -19,7 +19,8 @@ func (fakeLook) Peer(id string) (string, string, bool) {
 	}
 	return "", "", false
 }
-func (l fakeLook) OpenAsk(item *state.InboxItem) bool { return l.open[item.ID] }
+func (l fakeLook) OpenAsk(item *state.InboxItem) bool  { return l.open[item.ID] }
+func (l fakeLook) SendOpen(item *state.InboxItem) bool { return l.open[item.ID] }
 
 func in(id, kind, from, cid string) state.InboxItem {
 	return state.InboxItem{ID: id, Direction: state.InboxIn, Kind: kind, FromPeerID: from, FromName: from, ToPeerID: "h", CorrelationID: cid, Text: "text " + id, CreatedAt: "2026-12-01T00:00:0" + id[len(id)-1:] + "Z"}
@@ -34,7 +35,7 @@ func TestDirectProjectsTheHumansItems(t *testing.T) {
 	out := state.InboxItem{ID: "o4", Direction: state.InboxOut, Kind: "ask", FromPeerID: "h", ToPeerID: "a", CorrelationID: "ask-4", Text: "hello", CreatedAt: "2026-12-01T00:00:04Z",
 		Pushes: []state.InboxPush{{Surface: "dashboard"}}}
 	choice := in("i5", "ask", "a", "ask-5")
-	choice.Question = map[string]any{"kind": "choice", "options": []any{map[string]any{"id": "y", "title": "Yes"}}}
+	choice.Question = map[string]any{"kind": "choice", "scope": "tool_permission", "options": []any{map[string]any{"id": "y", "title": "Yes", "description": "run it once"}}}
 
 	items := Direct([]state.InboxItem{open, answered, note, out, choice}, nil, fakeLook{open: map[string]bool{"i1": true, "i5": true}})
 	byID := map[string]Item{}
@@ -53,7 +54,7 @@ func TestDirectProjectsTheHumansItems(t *testing.T) {
 	if it := byID["o4"]; it.From.Name != "human" || it.To.Name != "alpha" || it.Surface != "web" || it.Peer != "a" || it.Unread {
 		t.Fatalf("human's message = %+v", it)
 	}
-	if it := byID["i5"]; it.QuestionKind != "choice" || len(it.Options) != 1 || it.Options[0].Title != "Yes" {
+	if it := byID["i5"]; it.QuestionKind != "choice" || it.QuestionScope != "tool_permission" || len(it.Options) != 1 || it.Options[0].Title != "Yes" || it.Options[0].Description != "run it once" {
 		t.Fatalf("choice ask = %+v", it)
 	}
 }

@@ -53,28 +53,32 @@ type Resolution struct {
 
 // Option is one choice of a choice ask.
 type Option struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
 }
 
 // Item is one entry of a conversation (design section 2a).
 type Item struct {
-	ID            string      `json:"id"`
-	Source        string      `json:"source"`
-	Kind          string      `json:"kind"`
-	Type          string      `json:"type"`
-	Peer          string      `json:"peer"`
-	PeerName      string      `json:"peer_name"`
-	From          Party       `json:"from"`
-	To            Party       `json:"to"`
-	Excerpt       string      `json:"excerpt"`
-	CreatedAt     string      `json:"created_at"`
-	Unread        bool        `json:"unread"`
-	State         string      `json:"state,omitempty"`
-	CorrelationID string      `json:"correlation_id,omitempty"`
-	ThreadID      string      `json:"thread_id,omitempty"`
-	InReplyTo     string      `json:"in_reply_to,omitempty"`
-	QuestionKind  string      `json:"question_kind,omitempty"`
+	ID            string `json:"id"`
+	Source        string `json:"source"`
+	Kind          string `json:"kind"`
+	Type          string `json:"type"`
+	Peer          string `json:"peer"`
+	PeerName      string `json:"peer_name"`
+	From          Party  `json:"from"`
+	To            Party  `json:"to"`
+	Excerpt       string `json:"excerpt"`
+	CreatedAt     string `json:"created_at"`
+	Unread        bool   `json:"unread"`
+	State         string `json:"state,omitempty"`
+	CorrelationID string `json:"correlation_id,omitempty"`
+	ThreadID      string `json:"thread_id,omitempty"`
+	InReplyTo     string `json:"in_reply_to,omitempty"`
+	QuestionKind  string `json:"question_kind,omitempty"`
+	// QuestionScope is the question's scope as its asker set it, such as
+	// "tool_permission" for an approval a surface may Deny.
+	QuestionScope string      `json:"question_scope,omitempty"`
 	Options       []Option    `json:"options,omitempty"`
 	Answer        *Answer     `json:"answer,omitempty"`
 	Resolution    *Resolution `json:"resolution,omitempty"`
@@ -94,6 +98,7 @@ type OpenAsk struct {
 	Excerpt       string `json:"excerpt"`
 	CreatedAt     string `json:"created_at"`
 	QuestionKind  string `json:"question_kind,omitempty"`
+	QuestionScope string `json:"question_scope,omitempty"`
 }
 
 // Lookup is what only live state knows.
@@ -106,6 +111,9 @@ type Lookup interface {
 	Peer(id string) (name, role string, ok bool)
 	// OpenAsk reports whether the human can still answer the ask item.
 	OpenAsk(item *state.InboxItem) bool
+	// SendOpen reports whether the human's own send is still waiting for
+	// its agent (its ask is open).
+	SendOpen(item *state.InboxItem) bool
 	// IsHuman reports whether a recorded sender id or name is the human:
 	// its peer id, or a surface it wrote through ("dashboard", an old
 	// Telegram bridge id). Older rows recorded those (#740).
@@ -249,6 +257,16 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 		}
 		out.ThreadID = item.CorrelationID
 		out.Delivery = item.TraceID
+		if item.Kind == "ask" && item.CorrelationID != "" {
+			// A send is tracked until its agent answers (#762 item 5).
+			out.State = sendState(item, look)
+		}
+		if item.Resolution != "" {
+			out.Resolution = &Resolution{
+				State: item.Resolution, By: item.ResolvedBy, ByName: resolverName(item, look),
+				Reason: item.ResolutionReason, At: item.ResolvedAt,
+			}
+		}
 		return out
 	}
 	out.From = party(item.FromPeerID, item.FromName, look)
@@ -267,7 +285,7 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 			}
 			out.Answer = &Answer{Text: item.ReplyText, OptionID: option, Surface: Surface(item.ReplySurface), At: item.RepliedAt}
 		}
-		out.QuestionKind, out.Options = question(item.Question)
+		out.QuestionKind, out.QuestionScope, out.Options = question(item.Question)
 	case "broadcast":
 		out.Kind = "notice"
 	default: // notify, and an agent's answer to the human's ask
@@ -288,6 +306,20 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 	return out
 }
 
+// sendState is the human's own send's state: its recorded outcome (answered,
+// declined, withdrawn, expired, closed, lost), else open while its agent
+// still holds it. A send closed with no outcome yet reads lost; the startup
+// sweep records one for every such send.
+func sendState(item *state.InboxItem, look Lookup) string {
+	switch {
+	case item.Resolution != "":
+		return item.Resolution
+	case look.SendOpen(item):
+		return "open"
+	}
+	return "lost"
+}
+
 // askState is an ask's state: open while the human can answer it, answered
 // once they did, else how it closed without them.
 func askState(item *state.InboxItem, look Lookup) string {
@@ -302,15 +334,15 @@ func askState(item *state.InboxItem, look Lookup) string {
 	return "closed"
 }
 
-func question(q map[string]any) (string, []Option) {
+func question(q map[string]any) (kind, scope string, options []Option) {
 	if q == nil {
-		return "text", nil
+		return "text", "", nil
 	}
-	kind, _ := q["kind"].(string)
+	kind, _ = q["kind"].(string)
+	scope, _ = q["scope"].(string)
 	if kind == "" {
 		kind = "text"
 	}
-	var options []Option
 	raw, _ := q["options"].([]any)
 	for _, r := range raw {
 		o, _ := r.(map[string]any)
@@ -322,9 +354,10 @@ func question(q map[string]any) (string, []Option) {
 		if title == "" {
 			title = id
 		}
-		options = append(options, Option{ID: id, Title: title})
+		description, _ := o["description"].(string)
+		options = append(options, Option{ID: id, Title: title, Description: description})
 	}
-	return kind, options
+	return kind, scope, options
 }
 
 func party(id, recorded string, look Lookup) Party {
@@ -371,7 +404,7 @@ func OpenAsks(items []state.InboxItem, place map[string]string, look Lookup) []O
 	out := make([]OpenAsk, 0, len(items))
 	for i := range items {
 		it := &items[i]
-		kind, _ := question(it.Question)
+		kind, scope, _ := question(it.Question)
 		peer := place[it.ID]
 		if peer == "" {
 			peer = it.FromPeerID
@@ -379,6 +412,7 @@ func OpenAsks(items []state.InboxItem, place map[string]string, look Lookup) []O
 		out = append(out, OpenAsk{
 			ID: it.ID, Peer: peer, PeerName: peerName(peer, it, look),
 			CorrelationID: it.CorrelationID, Excerpt: Excerpt(it.Text), CreatedAt: it.CreatedAt, QuestionKind: kind,
+			QuestionScope: scope,
 		})
 	}
 	return out

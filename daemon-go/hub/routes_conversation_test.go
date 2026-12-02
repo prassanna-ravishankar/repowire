@@ -355,3 +355,84 @@ func TestConversationChatterFollowsDeliveredID(t *testing.T) {
 		}
 	}
 }
+
+// #762 item 5: the human's own sends carry their state on every surface:
+// open while the agent holds them, then how they ended, with the closer and
+// the reason. GET /conversations says the daemon supports it.
+func TestHumanSendsCarryTheirState(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	send := func(key, text string) (cid, item string) {
+		t.Helper()
+		body := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"text": text, "to": string(alpha.id), "idempotency_key": key}))
+		return body["correlation_id"].(string), body["id"].(string)
+	}
+	stateOf := func(id string) map[string]any {
+		t.Helper()
+		for _, raw := range anyList(s.conversation(t, "peer="+string(alpha.id))["items"]) {
+			if item := raw.(map[string]any); item["id"] == id {
+				return item
+			}
+		}
+		t.Fatalf("item %s is not in the conversation", id)
+		return nil
+	}
+	waitState := func(id, want string) map[string]any {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			item := stateOf(id)
+			if item["state"] == want || time.Now().After(deadline) {
+				if item["state"] != want {
+					t.Fatalf("item %s state = %v, want %s: %+v", id, item["state"], want, item)
+				}
+				return item
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
+	acked, ackedItem := send("s1", "rebase please")
+	waitState(ackedItem, "open")
+	if resp := postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": acked, "from_peer": string(alpha.id), "message": "done"}); resp.StatusCode != 200 {
+		t.Fatalf("ack %d", resp.StatusCode)
+	}
+	if res, _ := waitState(ackedItem, "answered")["resolution"].(map[string]any); res["by"] != string(alpha.id) {
+		t.Fatalf("answered by = %+v", res)
+	}
+
+	declined, declinedItem := send("s2", "delete prod")
+	if resp := postJSON(t, s.srv.URL+"/decline", map[string]any{"correlation_id": declined, "from_peer": string(alpha.id), "reason": "not my repo"}); resp.StatusCode != 200 {
+		t.Fatalf("decline %d", resp.StatusCode)
+	}
+	if res, _ := waitState(declinedItem, "declined")["resolution"].(map[string]any); res["reason"] != "not my repo" {
+		t.Fatalf("declined resolution = %+v", res)
+	}
+
+	withdrawn, withdrawnItem := send("s3", "never mind")
+	if resp := postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": withdrawn, "from_peer": "prass"}); resp.StatusCode != 200 {
+		t.Fatalf("the human's own ack %d", resp.StatusCode)
+	}
+	waitState(withdrawnItem, "withdrawn")
+
+	caps, _ := decodeBody(t, httpGet(t, s.srv.URL+"/conversations"))["capabilities"].(map[string]any)
+	if caps["forward"] != true || caps["outbound_state"] != true {
+		t.Fatalf("capabilities = %+v", caps)
+	}
+
+	// A send that closed with no outcome recorded (the tracker alone, as
+	// before this change or across a crash) reads lost until the startup
+	// sweep, which records answered when the agent's answer reached the
+	// human, else lost.
+	quiet, quietItem := send("s4", "status?")
+	if _, ok := s.asks.Close(context.Background(), quiet, "expired"); !ok {
+		t.Fatal("could not close")
+	}
+	waitState(quietItem, "lost")
+	if _, err := s.h.inbox.SweepLost(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if item := waitState(quietItem, "lost"); item["resolution"] == nil {
+		t.Fatalf("the sweep recorded no outcome: %+v", item)
+	}
+}

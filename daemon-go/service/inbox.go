@@ -57,6 +57,8 @@ type InboxStore interface {
 	RecordInboxPush(ctx context.Context, itemID string, push state.InboxPush) error
 	InboxItemBySurfaceRef(ctx context.Context, surface, ref string) (*state.InboxItem, error)
 	AllUnrepliedInboxAsks(ctx context.Context) ([]state.InboxItem, error)
+	UnresolvedOutboundAsks(ctx context.Context, cid string) ([]state.InboxItem, error)
+	HasInboxAnswer(ctx context.Context, cid string) (bool, error)
 	InboxThreadRef(ctx context.Context, cid, surface string) (string, error)
 	MarkInboxRead(ctx context.Context, id, surface string) (bool, error)
 	MarkInboxReplied(ctx context.Context, id string, reply state.InboxReply) (bool, error)
@@ -416,6 +418,67 @@ const (
 	ResolutionLost    = "lost"    // the daemon no longer holds it (closed while down, or before #718)
 )
 
+// Outcomes of the human's own sends (#762 item 5), recorded in the same
+// fields; withdrawn, expired, closed and lost read as they do for an ask the
+// human was sent.
+const (
+	OutcomeAnswered = "answered" // the agent acked, with or without words, or answered
+	OutcomeDeclined = "declined" // the agent declined it
+)
+
+// sendOutcome is how the human's own send reads once its ask closed, and why;
+// reply is the closer's words (a decline's reason).
+func sendOutcome(ask *Ask, reason, reply string) (outcome, why string) {
+	switch reason {
+	case "ack", "ack_with_msg":
+		return OutcomeAnswered, ""
+	case "answered":
+		if answeredByDefault(ask) {
+			return ResolutionExpired, "no answer before it timed out"
+		}
+		return OutcomeAnswered, ""
+	case "declined":
+		return OutcomeDeclined, strings.TrimSpace(reply)
+	case "cancelled":
+		return ResolutionWithdrawn, ""
+	case "evicted", "expired":
+		return ResolutionExpired, "no answer before it expired, or its holder left the mesh"
+	case "reply_to":
+		return ResolutionClosed, "superseded by a follow-up"
+	case "send_failed", "not_delivered":
+		return ResolutionClosed, "could not be delivered"
+	}
+	return ResolutionClosed, reason
+}
+
+// RecordSendClosed records the outcome on the human's own item when an ask
+// the human sent closes, so every surface can show it (#762 item 5). Live
+// clients hear it as inbox_updated; nothing is posted to a surface.
+func (i *Inbox) RecordSendClosed(ctx context.Context, ask *Ask, reason, reply string) {
+	if i == nil || ask == nil {
+		return
+	}
+	if human, _ := i.Human(); human == "" || ask.FromPeerID != human {
+		return
+	}
+	items, err := i.store.UnresolvedOutboundAsks(ctx, ask.CorrelationID)
+	if err != nil {
+		log.Printf("inbox: outcome of %s: %v", ask.CorrelationID, err)
+		return
+	}
+	outcome, why := sendOutcome(ask, reason, reply)
+	by, byName := daemonResolver, ""
+	switch outcome {
+	case OutcomeAnswered, OutcomeDeclined:
+		by, byName = string(ask.ToPeerID), string(ask.ToPeerName)
+	}
+	for idx := range items {
+		if _, err := i.resolve(ctx, &items[idx], outcome, by, byName, why, false); err != nil {
+			log.Printf("inbox: outcome of %s: %v", ask.CorrelationID, err)
+		}
+	}
+}
+
 // daemonResolver is who closed an item when no one did: the daemon.
 const daemonResolver = "daemon"
 
@@ -564,6 +627,30 @@ func (i *Inbox) SweepLost(ctx context.Context) (int, error) {
 		}
 		if changed {
 			lost++
+		}
+	}
+	// The human's own sends that closed with no outcome recorded (before
+	// #762 item 5, or while the daemon was down): answered when the agent's
+	// answer reached the inbox, else lost. Quiet, like the asks above.
+	sends, err := i.store.UnresolvedOutboundAsks(ctx, "")
+	if err != nil {
+		return lost, err
+	}
+	for idx := range sends {
+		item := &sends[idx]
+		if i.asks != nil {
+			if ask, ok := i.asks.Get(item.CorrelationID); ok && !ask.Closed {
+				continue // still waiting for its agent
+			}
+		}
+		outcome, why := ResolutionLost, "no longer open when the daemon started"
+		if answered, err := i.store.HasInboxAnswer(ctx, item.CorrelationID); err != nil {
+			return lost, err
+		} else if answered {
+			outcome, why = OutcomeAnswered, ""
+		}
+		if _, err := i.resolve(ctx, item, outcome, daemonResolver, "", why, false); err != nil {
+			return lost, err
 		}
 	}
 	return lost, nil

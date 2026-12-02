@@ -62,6 +62,14 @@ func (l convLookup) Peer(id string) (string, string, bool) {
 
 func (l convLookup) OpenAsk(item *state.InboxItem) bool { return l.h.inbox.Answerable(item) }
 
+func (l convLookup) SendOpen(item *state.InboxItem) bool {
+	if l.h.ask == nil {
+		return false
+	}
+	ask, ok := l.h.ask.asks.Get(item.CorrelationID)
+	return ok && !ask.Closed
+}
+
 // IsHuman: the human's id or name, a surface name, or a surface bridge's id
 // (live or retired, as older rows recorded them).
 func (l convLookup) IsHuman(idOrName string) bool {
@@ -572,6 +580,13 @@ type ConversationRow struct {
 	OpenAsksCount int     `json:"open_asks_count"`
 }
 
+// conversationCapabilities tells clients what this daemon's conversation API
+// can do. Clients reach it through the relay, which answers GET /health
+// itself, so this list is where they learn it. A key appears once supported.
+//   - forward: POST /conversation takes forward (#753).
+//   - outbound_state: the human's own sends carry state (#762 item 5).
+var conversationCapabilities = map[string]bool{"forward": true, "outbound_state": true}
+
 func (h *Hub) handleConversations(w http.ResponseWriter, r *http.Request) {
 	if !h.inboxReady(w) {
 		return
@@ -581,7 +596,7 @@ func (h *Hub) handleConversations(w http.ResponseWriter, r *http.Request) {
 		writeRouteError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"conversations": rows})
+	writeJSON(w, http.StatusOK, map[string]any{"conversations": rows, "capabilities": conversationCapabilities})
 }
 
 // conversations is the picker: the Every agent totals row, then each

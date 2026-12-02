@@ -135,6 +135,8 @@ func (h *Hub) recordAskClosed(ctx context.Context, ask *service.Ask, reason, rep
 	// it must not reach the holder as an open ask later.
 	h.dropQueuedCopies(ctx, ask.CorrelationID, ask.ToPeerID, "closed")
 	h.emitAckEvent(ctx, ask, reason, delivered, reply != "", hasAttachments)
+	// The human's own send shows how it ended on every surface (#762 item 5).
+	h.inbox.RecordSendClosed(ctx, ask, reason, reply)
 	if reason == "send_failed" {
 		h.traceSendFailed(ctx, ask, reply)
 		return
