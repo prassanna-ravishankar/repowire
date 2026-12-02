@@ -250,3 +250,17 @@ func TestAskAsTheHumanByBodyIsRefusedAcrossMachines(t *testing.T) {
 	}
 	bob.quiet(t, 200*time.Millisecond)
 }
+
+// Display names collide, so surfaces address an agent on another machine
+// as peer_id@machine: the target resolves it by peer_id.
+func TestHumanSendsToAPeerIDOnAnotherMachine(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	bob := beta.agent(t, "bob", "1", nil)
+	code, sent := alpha.post(t, "/conversation", map[string]any{"to": string(bob.id) + "@beta", "text": "by id?", "idempotency_key": "k", "surface": "dashboard"})
+	if code != 200 || sent["correlation_id"] == nil {
+		t.Fatalf("send by peer_id@machine = %d %+v", code, sent)
+	}
+	if frame := bob.next(t, "by id?"); frame["from_role"] != "human" {
+		t.Fatalf("bob heard %+v", frame)
+	}
+}
