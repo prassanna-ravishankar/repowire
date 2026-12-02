@@ -70,7 +70,7 @@ Through the relay, the Agents list also shows the agents on your other online ma
 - **Not offered from here:** what acts on its own machine (session controls, schedules, share links, description, fork, restart, unregister, MCP servers, the editor). The info sheet says where it runs instead.
 - **Machine gone:** if that machine goes offline, its rows drop at the next read, and its views say "<machine> is offline".
 
-If home is offline, a banner says so in the same sentence every surface uses, with when it was last seen, and nothing more; the Machines page shows what is online. Their agents still load. If a machine is still online but its agents can't be read (an auth, server or network error), its agents stay as last read and a notice names the machine. A machine that goes offline takes its agents off the list.
+If home is offline, a banner says so in the same sentence every surface uses, with when it was last seen, and nothing more; the Machines page shows what is online. Conversation and Inbox add nothing under it: the relay's own detail (for agents and logs) is not shown, and any other failed read still shows the daemon's words. Their agents still load. If a machine is still online but its agents can't be read (an auth, server or network error), its agents stay as last read and a notice names the machine. A machine that goes offline takes its agents off the list.
 
 Each row shows:
 - the agent's initials, with a pulsing dot while it works, **?** when it needs you (a raised hand for an approval), and a green dot when it is online;

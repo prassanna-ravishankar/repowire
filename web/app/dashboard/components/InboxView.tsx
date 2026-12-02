@@ -19,6 +19,7 @@ import { useNameOf, type Party } from "../lib/names";
 import type { InboxItem, InboxReply } from "../types";
 import { EmptyState } from "../../ui";
 import { AttachmentChips } from "./AttachmentChips";
+import { HOME_OFFLINE } from "../lib/conversation";
 
 const KIND_LABEL: Record<InboxItem["kind"], string> = {
   notify: "Message",
@@ -125,6 +126,9 @@ export function InboxView({
         <div className={cn("min-h-0 border-r border-border-faint md:block md:overflow-y-auto", selected ? "hidden" : "block")}>
           {paged.loading && shown.length === 0 ? (
             <EmptyState icon={<RefreshCw className="h-5 w-5 animate-spin" />} title="loading inbox">reading your inbox from the daemon</EmptyState>
+          ) : inbox.error === HOME_OFFLINE ? (
+            // Home offline: the banner above says so; nothing more here.
+            <div data-testid="inbox-home-offline" />
           ) : inbox.error === "unavailable" ? (
             <EmptyState icon={<XCircle className="h-5 w-5" />} title="inbox unavailable">this daemon has no human peer; check the daemon log</EmptyState>
           ) : inbox.error ? (

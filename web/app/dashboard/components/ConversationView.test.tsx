@@ -222,6 +222,23 @@ describe("ConversationView", () => {
     expect(posts(calls)[0].in_reply_to).toBeUndefined();
   });
 
+  it("home offline (503 home_offline): the panel adds nothing under the banner", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: "home_offline", detail: "Home machine alpha is offline (last seen 2026-12-02T23:36:20Z). Name one of the online machines, or move home (repowire machines home MACHINE_ID).", home_id: "alpha", home_seen_at: "2026-12-02T23:36:20Z" }, 503)));
+    render(<Harness />);
+    expect(await screen.findByTestId("conversation-home-offline")).toBeInTheDocument();
+    expect(screen.queryByText("conversation unavailable")).toBeNull();
+    // Not "nothing here yet" either: the messages wait on home.
+    expect(screen.queryByText("nothing here yet")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/repowire machines home|2026-12-02T23/);
+  });
+
+  it("any other failed read keeps the daemon's detail", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ detail: "conversation store is locked" }, 500)));
+    render(<Harness />);
+    expect(await screen.findByText("conversation unavailable")).toBeInTheDocument();
+    expect(screen.getByText("conversation store is locked")).toBeInTheDocument();
+  });
+
   it("a new message to an agent on another machine goes to the address its daemon gave", async () => {
     const calls: Call[] = [];
     const far = { peer: "opaque-7f3", remote: { machine: "desk", peer_id: "peer-9", address: "peer-9@desk" }, display_name: "far", role: "agent", online: true, unread_count: 0, open_asks_count: 0 };
