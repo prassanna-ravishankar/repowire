@@ -34,3 +34,31 @@ describe("TerminalView on an older daemon", () => {
     expect(await screen.findByText("Update Repowire")).toBeTruthy();
   });
 });
+
+describe("TerminalView on another machine", () => {
+  it("reads the pane and its stream there (?machine=, as EventSource needs)", async () => {
+    const streams: string[] = [];
+    class FakeSource {
+      onopen: (() => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        streams.push(url);
+      }
+      close() {}
+    }
+    vi.stubGlobal("EventSource", FakeSource);
+    vi.stubGlobal("fetch", vi.fn(async () => json({ pane_id: "%3", cols: 80, rows: 1, captured_at: "2026-12-02T04:00:00Z", text: "ok" })));
+    render(<TerminalView peer={PEER} apiBase="" machine="desk" onBack={() => {}} />);
+    await screen.findByLabelText("Terminal output");
+    expect(vi.mocked(fetch)).toHaveBeenCalledWith("/peers/repow-1-a/pane?machine=desk");
+    expect(streams).toEqual(["/peers/repow-1-a/pane/stream?machine=desk"]);
+  });
+
+  it("names the machine when it went away", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ error: "machine_offline" }, 404)));
+    render(<TerminalView peer={PEER} apiBase="" machine="desk" onBack={() => {}} />);
+    expect(await screen.findByText("Machine offline")).toBeTruthy();
+    expect(screen.getByText("desk is offline.")).toBeTruthy();
+  });
+});

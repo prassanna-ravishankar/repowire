@@ -2,13 +2,24 @@
 // dashboard talks to, and PUT /machines/home to move home on purpose.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Machine, MachinesResponse } from "../types";
+import type { Machine, MachinesResponse, Peer } from "../types";
+
+/** Home is offline (503 home_offline): the relay names it and the machines still online. */
+export interface HomeOffline {
+  homeId: string;
+  seenAt?: string;
+  online: string[];
+}
 
 export interface MachinesState {
   machines: Machine[];
   homeId: string;
+  /** The machine that answers the dashboard's untargeted requests: home through the relay, else this daemon. */
   selfId: string;
   relayError?: string;
+  homeOffline: HomeOffline | null;
+  /** The other online machines whose agents are read through the tunnel. */
+  others: string[];
   /** False until a daemon with GET /machines answers: an older one shows no machine UI. */
   available: boolean;
   error: string | null;
@@ -18,6 +29,7 @@ export interface MachinesState {
 /** Reads GET /machines, again whenever `signal` changes. */
 export function useMachines(apiBase: string, signal: number): MachinesState {
   const [data, setData] = useState<MachinesResponse | null>(null);
+  const [homeOffline, setHomeOffline] = useState<HomeOffline | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const gen = useRef(0);
@@ -30,11 +42,23 @@ export function useMachines(apiBase: string, signal: number): MachinesState {
         if (res.status === 404) {
           // A daemon before machines: nothing to show, nothing wrong.
           setData(null);
+          setHomeOffline(null);
           setError(null);
           return;
         }
-        const body = (await res.json().catch(() => null)) as (MachinesResponse & { detail?: string }) | null;
+        const body = (await res.json().catch(() => null)) as
+          | (MachinesResponse & { detail?: string; error?: string; home_seen_at?: string })
+          | null;
         if (mine !== gen.current) return;
+        if (res.status === 503 && body?.error === "home_offline") {
+          // The relay answers for home: the other machines are still reachable by name.
+          const online = Array.isArray(body.machines) ? (body.machines as unknown[]).filter((m): m is string => typeof m === "string") : [];
+          setHomeOffline({ homeId: body.home_id ?? "", seenAt: body.home_seen_at, online });
+          setData(null);
+          setError(null);
+          return;
+        }
+        setHomeOffline(null);
         if (!res.ok || !body || !Array.isArray(body.machines)) {
           setError(body?.detail ?? `Error ${res.status}`);
           return;
@@ -47,11 +71,15 @@ export function useMachines(apiBase: string, signal: number): MachinesState {
     })();
   }, [apiBase, signal, tick]);
   const reload = useCallback(() => setTick((t) => t + 1), []);
+  const selfId = data?.self ?? "";
+  const others = homeOffline ? homeOffline.online : (data?.machines ?? []).map((m) => m.id).filter((id) => id && id !== selfId);
   return {
     machines: data?.machines ?? [],
-    homeId: data?.home_id ?? "",
-    selfId: data?.self ?? "",
+    homeId: data?.home_id ?? homeOffline?.homeId ?? "",
+    selfId,
     relayError: data?.relay_error,
+    homeOffline,
+    others,
     available: data !== null,
     error,
     reload,
@@ -79,4 +107,38 @@ export const CAPABILITIES = ["spawn", "inbox", "push", "schedules", "conversatio
 
 export function capabilitiesOf(machine: Machine): string[] {
   return CAPABILITIES.filter((c) => machine.capabilities?.[c]);
+}
+
+/**
+ * `path` aimed at `machine` through the relay's tunnel (`?machine=`, which
+ * the relay strips; EventSource can't send a header, so the web uses the
+ * parameter everywhere). No machine: the path as is, for the machine that
+ * answers untargeted requests.
+ */
+export function onMachine(path: string, machine?: string | null): string {
+  if (!machine) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}machine=${encodeURIComponent(machine)}`;
+}
+
+/** The machine to aim an agent's own reads at: none when it runs where untargeted requests land. */
+export function targetOf(peer: { machine?: string }, selfId: string): string | undefined {
+  return peer.machine && peer.machine !== selfId ? peer.machine : undefined;
+}
+
+/**
+ * Another machine's agents (GET /peers through the tunnel). Kept only when
+ * a row says it is from that machine (or says nothing: an older daemon), so a
+ * daemon that ignores the parameter can't pass its own rows off as another's.
+ * An offline machine (404 machine_offline) gives none.
+ */
+export async function peersOn(apiBase: string, machine: string): Promise<Peer[]> {
+  try {
+    const res = await fetch(onMachine(`${apiBase}/peers`, machine));
+    if (!res.ok) return [];
+    const data = (await res.json()) as { peers?: Peer[] } | Peer[];
+    const rows = Array.isArray(data) ? data : data.peers ?? [];
+    return rows.filter((p) => !p.machine || p.machine === machine).map((p) => ({ ...p, machine: p.machine || machine }));
+  } catch {
+    return [];
+  }
 }

@@ -1,6 +1,6 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { capabilitiesOf, setHome, useMachines } from "./machines";
+import { capabilitiesOf, onMachine, peersOn, setHome, targetOf, useMachines } from "./machines";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -50,4 +50,61 @@ describe("setHome", () => {
 
 it("capabilitiesOf lists the set flags in a fixed order", () => {
   expect(capabilitiesOf({ id: "x", kind: "daemon", backends: [], capabilities: { remote: true, spawn: true, push: false } })).toEqual(["spawn", "remote"]);
+});
+
+describe("aiming reads at a machine", () => {
+  it("onMachine adds ?machine= (or &machine=), and nothing without a machine", () => {
+    expect(onMachine("/peers", "desk")).toBe("/peers?machine=desk");
+    expect(onMachine("/peers/p/pane/stream?x=1", "my box")).toBe("/peers/p/pane/stream?x=1&machine=my%20box");
+    expect(onMachine("/peers", undefined)).toBe("/peers");
+  });
+
+  it("targetOf aims at an agent's machine only when it isn't the one answering", () => {
+    expect(targetOf({ machine: "desk" }, "laptop")).toBe("desk");
+    expect(targetOf({ machine: "laptop" }, "laptop")).toBeUndefined();
+    // Home offline: nothing answers untargeted, so every agent is read on its own machine.
+    expect(targetOf({ machine: "laptop" }, "")).toBe("laptop");
+  });
+});
+
+describe("peersOn", () => {
+  it("reads a machine's /peers and keeps only rows from that machine (or none named: an older daemon)", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      urls.push(url);
+      return new Response(JSON.stringify({ peers: [
+        { peer_id: "a", name: "a", machine: "desk" },
+        { peer_id: "b", name: "b", machine: "laptop" },
+        { peer_id: "c", name: "c" },
+      ] }), { status: 200 });
+    }));
+    const rows = await peersOn("", "desk");
+    expect(urls).toEqual(["/peers?machine=desk"]);
+    expect(rows.map((p) => [p.peer_id, p.machine])).toEqual([["a", "desk"], ["c", "desk"]]);
+  });
+
+  it("an offline machine (404 machine_offline) gives no rows", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "machine_offline" }), { status: 404 })));
+    expect(await peersOn("", "desk")).toEqual([]);
+  });
+});
+
+describe("home offline", () => {
+  it("503 home_offline names home and the machines still online, which are then read by name", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "home_offline", home_id: "laptop", home_seen_at: "2026-12-02T10:00:00Z", machines: ["desk", "box"] }), { status: 503 })));
+    const { result } = renderHook(() => useMachines("", 0));
+    await waitFor(() => expect(result.current.homeOffline).not.toBeNull());
+    expect(result.current.homeOffline).toEqual({ homeId: "laptop", seenAt: "2026-12-02T10:00:00Z", online: ["desk", "box"] });
+    expect(result.current.others).toEqual(["desk", "box"]);
+    expect(result.current.homeId).toBe("laptop");
+    expect(result.current.available).toBe(false);
+  });
+
+  it("others are the online machines but the one answering", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(BODY), { status: 200 })));
+    const { result } = renderHook(() => useMachines("", 0));
+    await waitFor(() => expect(result.current.available).toBe(true));
+    expect(result.current.others).toEqual(["desk"]);
+    expect(result.current.homeOffline).toBeNull();
+  });
 });

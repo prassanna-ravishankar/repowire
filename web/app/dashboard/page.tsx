@@ -10,7 +10,8 @@ import { AgentsView } from "./components/AgentsView";
 import { InboxView } from "./components/InboxView";
 import { JobsView } from "./components/JobsView";
 import { MachinesView } from "./components/MachinesView";
-import { useMachines } from "./lib/machines";
+import { peersOn, targetOf, useMachines } from "./lib/machines";
+import { HomeOfflineBanner } from "./components/HomeOfflineBanner";
 import { MobileTabs, type MobileTab } from "./components/MobileTabs";
 import { PeerView } from "./components/PeerView";
 import { TopBar } from "./components/TopBar";
@@ -78,19 +79,48 @@ function DashboardInner() {
   const eventIdsRef = useRef<Set<string>>(new Set());
   const lastSeenIdRef = useRef<string | null>(null);
 
+  // The other machines' agents are read with every peers read, through the
+  // tunnel; nothing polls them (rfcs/machines.md, as the app does).
+  const othersRef = useRef<string[]>([]);
+  const peersGen = useRef(0);
   const fetchPeers = useCallback(async () => {
-    try {
-      const res = await fetch(`${API_BASE}/peers`);
-      if (res.ok) {
+    const mine = ++peersGen.current;
+    const others = othersRef.current;
+    const homeRows = (async (): Promise<Peer[] | null> => {
+      try {
+        const res = await fetch(`${API_BASE}/peers`);
+        if (!res.ok) return null;
         const data = await res.json();
-        const nextPeers: Peer[] = data.peers || data;
-        setPeers(nextPeers);
-        setPeersLoaded(true);
+        return (data.peers || data) as Peer[];
+      } catch (error) {
+        console.error("Failed to fetch peers:", error);
+        return null;
       }
-    } catch (error) {
-      console.error("Failed to fetch peers:", error);
-    }
+    })();
+    const [home, ...elsewhere] = await Promise.all([homeRows, ...others.map((m) => peersOn(API_BASE, m))]);
+    if (mine !== peersGen.current) return;
+    // Home unreachable and no other machine either: keep what is shown.
+    if (home === null && others.length === 0) return;
+    setPeers((prev) => {
+      // Home unreachable: its rows stay as last read (the banner says why).
+      const base = home ?? prev.filter((p) => !others.includes(p.machine));
+      const seen = new Set(base.map((p) => p.peer_id));
+      const merged = [...base];
+      for (const p of elsewhere.flat()) {
+        if (seen.has(p.peer_id)) continue;
+        seen.add(p.peer_id);
+        merged.push(p);
+      }
+      return merged;
+    });
+    setPeersLoaded(true);
   }, []);
+  const othersKey = machines.others.join(",");
+  useEffect(() => {
+    // A new set of machines: read their agents now (the ref first, for every later read).
+    othersRef.current = othersKey ? othersKey.split(",") : [];
+    if (othersKey) void fetchPeers();
+  }, [othersKey, fetchPeers]);
 
   const fetchEvents = useCallback(async () => {
     try {
@@ -292,6 +322,7 @@ function DashboardInner() {
     <div className="bg-surface text-on-surface font-body mesh-bg md:h-dvh md:overflow-hidden">
       <div className="flex min-h-dvh flex-col md:h-full md:min-h-0">
         <TopBar connection={connection} activeView={mainView} needsYou={inbox.needsYou.length} onChange={(view) => go(view as MainView)} />
+        {machines.homeOffline && <HomeOfflineBanner offline={machines.homeOffline} />}
 
         <main className="relative flex min-h-0 flex-1 flex-col bg-surface-dim md:overflow-hidden">
           {mainView === "talk" ? (
@@ -328,6 +359,7 @@ function DashboardInner() {
               humanPeerId={inbox.humanPeerId}
               conversationSignal={convSignal}
               machines={machines.machines}
+              target={targetOf(selectedPeer, machines.selfId)}
             />
           ) : agentsPage === "machines" && machines.available ? (
             <>

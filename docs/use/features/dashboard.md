@@ -63,6 +63,14 @@ A section that names a reserved circle (a bare-number tmux session, `default` an
 
 The **Machines** button in the Agents header (and **Go to machines** in the command palette) opens the owner's online machines, from `GET /machines`, home first. Each shows its id, whether it is home and whether it is the machine you are on, its kind, version and schema, the backends it can spawn and its capabilities, and since when it is connected. Home holds your inbox, and agents on every machine reach you there. It never moves by itself: **Make home…** on another machine asks first, then moves it (`PUT /machines/home`). A machine without an inbox can't be home. When the relay is configured but not answering, the page lists this machine alone and says so. A daemon without `GET /machines` shows no Machines button.
 
+Through the relay, the Agents list also shows the agents on your other online machines: each machine's `/peers`, read through the tunnel with `?machine=`, with every peers read. Nothing polls them, so another machine's agent's status can lag until the next read. Opening one shows its usual agent view:
+- **Read on its machine:** its transcript, history, search and terminal.
+- **On home:** what you send (addressed `name@machine`), your inbox and messages.
+- **Not offered from here:** what acts on its own machine (session controls, schedules, share links, description, fork, restart, unregister, MCP servers, the editor). The info sheet says where it runs instead.
+- **Machine gone:** if that machine goes offline, its rows drop at the next read, and its views say "<machine> is offline".
+
+If home is offline, a banner says so, with when it was last seen and the machines still online. Their agents still load.
+
 Each row shows:
 - the agent's initials, with a pulsing dot while it works, **?** when it needs you (a raised hand for an approval), and a green dot when it is online;
 - its name and backend;
