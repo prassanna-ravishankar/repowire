@@ -487,7 +487,7 @@ if wanted.contains("frontdoor") {
         let key = { UUID().uuidString }
         // With no orchestrator, every agent's view has no one to talk to.
         do {
-            _ = try await api.postConversation(text: "[e2e-door] hello", to: nil, inReplyTo: nil, idempotencyKey: key(), attachments: [])
+            _ = try await api.postConversation(ConversationPost(text: "[e2e-door] hello", to: nil, inReplyTo: nil, idempotencyKey: key()))
             throw Failure("a send in * with no orchestrator was accepted")
         } catch let error as MeshError {
             guard String(describing: error).contains("409") || error.localizedDescription.contains("orchestrator") else { throw error }
@@ -501,14 +501,14 @@ if wanted.contains("frontdoor") {
         // A send to the agent in view, then its retry with the same key.
         let k1 = key()
         let first = try await api.postConversation(
-            text: "[e2e-door] to the agent \(stamp)", to: agent.peerId, inReplyTo: nil, idempotencyKey: k1, attachments: [])
+            ConversationPost(text: "[e2e-door] to the agent \(stamp)", to: agent.peerId, inReplyTo: nil, idempotencyKey: k1))
         let again = try await api.postConversation(
-            text: "[e2e-door] to the agent \(stamp)", to: agent.peerId, inReplyTo: nil, idempotencyKey: k1, attachments: [])
+            ConversationPost(text: "[e2e-door] to the agent \(stamp)", to: agent.peerId, inReplyTo: nil, idempotencyKey: k1))
         guard first.peer == agent.peerId, first.id?.hasPrefix("inb-") == true else { throw Failure("send landed as \(first)") }
         guard again.duplicate == true, again.id == first.id else { throw Failure("the retry was not a duplicate: \(again)") }
         // Every agent's view talks to the orchestrator.
         let toFront = try await api.postConversation(
-            text: "[e2e-door] from every agent \(stamp)", to: nil, inReplyTo: nil, idempotencyKey: key(), attachments: [])
+            ConversationPost(text: "[e2e-door] from every agent \(stamp)", to: nil, inReplyTo: nil, idempotencyKey: key()))
         guard toFront.peer == orchestrator.peerId else { throw Failure("a send from * went to \(toFront.peer ?? "nil")") }
         // The agent asks; a reply from every agent's view answers it.
         let asked = try await postJSON("ask", ["from_peer": agent.peerId, "to_peer": "human", "text": "[e2e-door] which host?"])
@@ -517,7 +517,7 @@ if wanted.contains("frontdoor") {
         let page = try await api.conversation(peer: agent.peerId, zoom: .direct, types: [], cursor: .newest, limit: 50)
         guard let askItem = page.items.first(where: { $0.correlationId == askCid }) else { throw Failure("the ask is not in the thread") }
         let reply = try await api.postConversation(
-            text: "repowire.io", to: nil, inReplyTo: askItem.id, idempotencyKey: key(), attachments: [])
+            ConversationPost(text: "repowire.io", to: nil, inReplyTo: askItem.id, idempotencyKey: key()))
         guard reply.answered != nil, reply.correlationId == askCid else { throw Failure("the reply did not answer the ask: \(reply)") }
         let after = try await api.conversation(peer: agent.peerId, zoom: .direct, types: [], cursor: .newest, limit: 50)
         let answered = after.items.first { $0.correlationId == askCid }
@@ -530,6 +530,50 @@ if wanted.contains("frontdoor") {
         }
         return
             "409 with no orchestrator; send to the agent as \(first.id ?? "?") (surface app), retry a duplicate; * reached the orchestrator; a reply from * answered the ask (\(reply.answered ?? ""))"
+    }
+}
+
+/// Forward (daemon #753), rehearsal daemons only: an open ask you hold is
+/// handed to another agent (delegated, its answer goes to its asker); a
+/// message is sent on, quoted. Your send then carries its state (#767).
+if wanted.contains("forward") {
+    await check("forward") {
+        guard let token = ProcessInfo.processInfo.environment["E2E_BEARER"] else { throw Failure("rehearsal only: set E2E_URL") }
+        let list = try await api.conversations()
+        guard list.canForward else { throw Failure("GET /conversations does not offer forward (capabilities)") }
+        let asker = try await connectAgent(role: "agent", token: token)
+        let helper = try await connectAgent(role: "agent", token: token)
+        defer {
+            asker.close()
+            helper.close()
+        }
+        let asked = try await postJSON("ask", ["from_peer": asker.peerId, "to_peer": "human", "text": "[e2e-fwd] can I deploy?"])
+        guard let askCid = asked["correlation_id"] as? String else { throw Failure("agent ask: no correlation id") }
+        try await Task.sleep(for: .seconds(1))
+        let page = try await api.conversation(peer: asker.peerId, zoom: .direct, types: [], cursor: .newest, limit: 50)
+        guard let askItem = page.items.first(where: { $0.correlationId == askCid }) else { throw Failure("the ask is not in the thread") }
+        let handed = try await api.postConversation(
+            ConversationPost(
+                text: "[e2e-fwd] can you take this?", to: helper.peerId, forward: askItem.id, idempotencyKey: UUID().uuidString))
+        guard handed.forwarded == "delegated", handed.correlationId == askCid else {
+            throw Failure("the open ask was not handed on: \(handed)")
+        }
+        let open = try await api.inbox().filter(\.needsReply).map(\.correlationId)
+        guard !open.contains(askCid) else { throw Failure("a handed-on ask still needs you") }
+        // A message of your own is sent on, quoted, as a new tracked send.
+        let mine = try await api.postConversation(
+            ConversationPost(text: "[e2e-fwd] a note \(stamp)", to: asker.peerId, idempotencyKey: UUID().uuidString))
+        guard let mineId = mine.id else { throw Failure("your send has no item id: \(mine)") }
+        let quoted = try await api.postConversation(
+            ConversationPost(text: "", to: helper.peerId, forward: mineId, idempotencyKey: UUID().uuidString))
+        guard quoted.forwarded == "sent", quoted.correlationId != nil else { throw Failure("a message was not sent on: \(quoted)") }
+        let helperPage = try await api.conversation(peer: helper.peerId, zoom: .direct, types: [], cursor: .newest, limit: 50)
+        let sent = helperPage.items.first { $0.id == quoted.id }
+        guard sent?.excerpt.contains("Forwarded from") == true else {
+            throw Failure("the quoted forward reads \(sent?.excerpt ?? "missing")")
+        }
+        let state = list.hasOutboundState ? (sent?.state ?? "none") : "not offered"
+        return "an open ask handed to the helper (delegated, out of Needs you); your note sent on, quoted (sent); its state: \(state)"
     }
 }
 
@@ -592,7 +636,7 @@ if wanted.contains("conversation") {
             throw Failure("every agent's stream lacks the ask, or places it elsewhere")
         }
 
-        let rows = try await api.conversations()
+        let rows = try await api.conversations().conversations
         guard rows.first?.isEveryAgent == true else { throw Failure("the picker does not start with every agent: \(rows.map(\.peer))") }
         guard let row = rows.first(where: { $0.peer == agent }) else { throw Failure("no picker row for the agent") }
         let needs = try await api.inbox().filter(\.needsReply).compactMap(\.correlationId)
