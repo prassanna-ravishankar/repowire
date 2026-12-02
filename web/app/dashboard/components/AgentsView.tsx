@@ -1,7 +1,8 @@
 "use client";
 
 // The Agents tab, as the app has it (ios PeersView): the orchestrator pinned
-// on top, then one collapsible section per circle; each row a monogram with
+// on top, then one collapsible section per circle (or per machine, once the
+// mesh spans several: rfcs/machines.md); each row a monogram with
 // its state, the name, one status line and the backend. The header carries
 // Jobs and Settings, and a "⋯" menu with what only the web can do (spawn,
 // broadcast). Tapping a row opens that agent's own thread.
@@ -51,31 +52,56 @@ export interface AgentSection {
   title: string;
   peers: Peer[];
   collapsible: boolean;
+  /** The machine this section's title names, if it names one. */
+  machine?: string;
 }
 
-/** The orchestrator pinned, then circles; one circle reads "All agents". */
-export function agentSections(peers: Peer[]): AgentSection[] {
+export type GroupBy = "circle" | "machine";
+
+/** The machines a list of agents runs on, sorted. */
+export function machinesOf(peers: Peer[]): string[] {
+  return [...new Set(peers.map((p) => p.machine).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * The orchestrator pinned, then one section per circle, or per machine; a
+ * single section reads "All agents". A circle is the team, a machine is where
+ * an agent runs (rfcs/machines.md).
+ */
+export function agentSections(peers: Peer[], by: GroupBy = "circle"): AgentSection[] {
   const orchestrators = peers.filter((p) => p.role === "orchestrator").sort(byRank);
   const rest = peers.filter((p) => p.role !== "orchestrator");
-  const circles = new Map<string, Peer[]>();
+  const keyOf = (p: Peer) => (by === "machine" ? p.machine || "unknown" : p.circle || "default");
+  const titleOf = (key: string) => (by === "machine" ? key : circleTitle(key));
+  const groups = new Map<string, Peer[]>();
   for (const p of rest) {
-    const key = p.circle || "default";
-    const list = circles.get(key) ?? [];
+    const list = groups.get(keyOf(p)) ?? [];
     list.push(p);
-    circles.set(key, list);
+    groups.set(keyOf(p), list);
   }
   const sections: AgentSection[] = [];
   if (orchestrators.length > 0) sections.push({ key: "orchestrator", title: "Orchestrator", peers: orchestrators, collapsible: false });
-  const keys = [...circles.keys()].sort((a, b) => circleTitle(a).localeCompare(circleTitle(b), undefined, { numeric: true }));
+  const keys = [...groups.keys()].sort((a, b) => titleOf(a).localeCompare(titleOf(b), undefined, { numeric: true }));
   for (const key of keys) {
     sections.push({
-      key: `circle:${key}`,
-      title: keys.length === 1 ? "All agents" : circleTitle(key),
-      peers: (circles.get(key) ?? []).sort(byRank),
+      key: `${by}:${key}`,
+      title: keys.length === 1 ? "All agents" : titleOf(key),
+      peers: (groups.get(key) ?? []).sort(byRank),
       collapsible: keys.length > 1,
+      machine: by === "machine" && keys.length > 1 ? key : undefined,
     });
   }
   return sections;
+}
+
+const GROUP_KEY = "repowire.agents.groupBy";
+
+function readGroupBy(): GroupBy {
+  try {
+    return window.localStorage.getItem(GROUP_KEY) === "machine" ? "machine" : "circle";
+  } catch {
+    return "circle";
+  }
 }
 
 export function AgentsView({
@@ -97,6 +123,15 @@ export function AgentsView({
 }) {
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [groupChoice, setGroupChoice] = useState<GroupBy>(readGroupBy);
+  const pickGroup = (next: GroupBy) => {
+    setGroupChoice(next);
+    try {
+      window.localStorage.setItem(GROUP_KEY, next);
+    } catch {
+      // Private mode: the choice lasts this visit.
+    }
+  };
 
   // Each agent's newest open ask to the human, for its status line and badge.
   const waiting = useMemo(() => {
@@ -120,6 +155,7 @@ export function AgentsView({
         p.description ?? "",
         p.circle,
         circleTitle(p.circle),
+        p.machine,
         p.backend ?? "",
         p.model ?? "",
         p.path,
@@ -130,7 +166,10 @@ export function AgentsView({
         .includes(term),
     );
   }, [peers, query]);
-  const sections = agentSections(shown);
+  // Machines matter only once there are several: one machine shows as before.
+  const multiMachine = machinesOf(peers).length > 1;
+  const groupBy: GroupBy = multiMachine ? groupChoice : "circle";
+  const sections = agentSections(shown, groupBy);
 
   const toggle = (key: string) =>
     setCollapsed((prev) => {
@@ -163,6 +202,21 @@ export function AgentsView({
             className="min-w-0 flex-1 bg-transparent text-sm text-on-surface outline-none placeholder:text-outline"
           />
         </label>
+        {multiMachine && (
+          <div role="radiogroup" aria-label="Group agents by" className="flex w-fit overflow-hidden rounded-md border border-border font-mono text-[10px] uppercase tracking-[0.14em]">
+            {(["circle", "machine"] as const).map((g) => (
+              <button
+                key={g}
+                role="radio"
+                aria-checked={groupBy === g}
+                onClick={() => pickGroup(g)}
+                className={cn("px-2.5 py-1", groupBy === g ? "bg-surface-container-high text-on-surface" : "text-outline hover:text-on-surface")}
+              >
+                By {g}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -196,6 +250,8 @@ export function AgentsView({
                           waiting={waiting.get(peer.peer_id) ?? null}
                           // Several orchestrators look alike: name their circle.
                           circle={section.key === "orchestrator" && section.peers.length > 1 ? circleTitle(peer.circle) : null}
+                          // Where it runs, as its address says (name@machine), unless the section's title names it.
+                          machine={multiMachine && section.machine !== peer.machine ? peer.machine : null}
                           onOpen={() => onOpen(peer)}
                         />
                       </li>
@@ -276,7 +332,19 @@ function initials(name: string): string {
   return ((parts[0]?.[0] ?? "?") + (parts[1]?.[0] ?? "")).toUpperCase();
 }
 
-function AgentRow({ peer, waiting, circle, onOpen }: { peer: Peer; waiting: InboxItem | null; circle: string | null; onOpen: () => void }) {
+function AgentRow({
+  peer,
+  waiting,
+  circle,
+  machine = null,
+  onOpen,
+}: {
+  peer: Peer;
+  waiting: InboxItem | null;
+  circle: string | null;
+  machine?: string | null;
+  onOpen: () => void;
+}) {
   const name = peerLabel(peer);
   const offline = peer.status === "offline";
   const working = !offline && peer.turn_state === "working";
@@ -299,7 +367,7 @@ function AgentRow({ peer, waiting, circle, onOpen }: { peer: Peer; waiting: Inbo
   return (
     <button
       onClick={onOpen}
-      aria-label={`Open @${name}: ${line}`}
+      aria-label={`Open @${name}${machine ? `@${machine}` : ""}: ${line}`}
       className="flex w-full items-center gap-3 border-b border-border-faint px-4 py-2.5 text-left transition-colors hover:bg-surface-container-high md:px-6"
     >
       <span className="relative shrink-0">
@@ -317,7 +385,10 @@ function AgentRow({ peer, waiting, circle, onOpen }: { peer: Peer; waiting: Inbo
         ) : null}
       </span>
       <span className="min-w-0 flex-1">
-        <span className={cn("block truncate text-sm font-semibold", offline ? "text-outline" : "text-on-surface")}>@{name}</span>
+        <span className={cn("block truncate text-sm font-semibold", offline ? "text-outline" : "text-on-surface")}>
+          @{name}
+          {machine && <span data-testid="row-machine" className="font-normal text-outline">@{machine}</span>}
+        </span>
         <span className={cn("line-clamp-2 text-xs", accent ? "text-warning" : "text-outline")}>{line}</span>
       </span>
       {peer.backend && (
