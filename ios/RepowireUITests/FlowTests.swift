@@ -261,7 +261,7 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual((field.value as? String) ?? "", "", "Composer clears after a successful send")
     }
 
-    func testOfflinePeerCannotBeMessaged() {
+    func testAnOfflineAgentGetsYourMessageWhenItIsBack() {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
@@ -270,7 +270,11 @@ final class FlowTests: XCTestCase {
         let field = app.textViews["composer.text"].waitToAppear()
         field.tap()
         field.typeText("Are you there?")
-        XCTAssertFalse(app.buttons["composer.send"].waitToAppear().isEnabled, "An offline agent cannot be messaged")
+        // The daemon holds it until the agent is back (re-audit N1).
+        app.element("composer.waits").waitToAppear()
+        XCTAssertTrue(app.buttons["composer.send"].waitToAppear().isEnabled, "An offline agent can be messaged")
+        app.buttons["composer.send"].tap()
+        app.bubble("Are you there?").waitToAppear()
     }
 
     func testCollapsingACircleHidesItsPeers() {

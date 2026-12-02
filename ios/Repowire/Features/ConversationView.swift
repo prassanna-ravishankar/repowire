@@ -993,7 +993,8 @@ extension InboxItem {
         // The same words as the web and Telegram.
         case .expired: return .init(text: "Expired", symbol: "clock", tint: Theme.Palette.muted)
         case .lost: return .init(text: "Lost", symbol: "minus.circle", tint: Theme.Palette.muted)
-        case .closed: return .init(text: "Closed without your reply", symbol: "minus.circle", tint: Theme.Palette.muted)
+        // A close with no stated reason, in the web's and Telegram's word (re-audit N10).
+        case .closed: return .init(text: "Closed", symbol: "minus.circle", tint: Theme.Palette.muted)
         }
     }
 }
@@ -1183,7 +1184,7 @@ private struct AskStatusLine: View {
         switch status {
         case .sent: "Sent"
         case .delivered: "Delivered"
-        case .offline: "\(model.name(peer)) went offline before answering"
+        case .offline: "Waits until \(model.name(peer)) is back"
         case .failed: "Not delivered"
         case .working, .unanswered: ""
         }
