@@ -173,9 +173,21 @@ func renderMachinePeers(w io.Writer, result map[string]any) {
 		_ = tw.Flush()
 	}
 	if partial := stringList(result["partial"]); len(partial) > 0 {
-		fmt.Fprintf(w, "\nCould not read the agents on %s just now.\n", strings.Join(partial, ", "))
+		fmt.Fprintf(w, "\nCould not read the agents on %s just now.\n", joinAnd(partial))
 	}
 	if stringValue(result, "relay_error") != "" {
 		fmt.Fprintln(w, "\n"+relayNotAnswering)
 	}
+}
+
+// joinAnd lists names as every surface does: "a", "a and b", "a, b and c"
+// (no Oxford comma).
+func joinAnd(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return names[0]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }

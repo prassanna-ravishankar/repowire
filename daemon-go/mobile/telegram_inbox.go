@@ -213,7 +213,7 @@ func (b *Telegram) callWithRetry(ctx context.Context, method string, payload, ou
 
 func inboxHeader(item map[string]any) string {
 	prefix := map[string]string{"ask": "❓ ", "answer": "↩ ", "broadcast": "📢 "}[textField(item, "kind")]
-	return prefix + "@" + textField(item, "from")
+	return prefix + senderLabel(textField(item, "from"), item["from_remote"])
 }
 
 // inboxMarkup is the buttons an item carries: the options of a choice

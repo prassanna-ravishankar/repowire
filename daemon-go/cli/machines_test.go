@@ -134,3 +134,17 @@ func TestMachinesNotices(t *testing.T) {
 		t.Fatalf("peers output = %q", b.String())
 	}
 }
+
+// Lists read "a, b and c" on every surface (no Oxford comma).
+func TestJoinAnd(t *testing.T) {
+	for want, names := range map[string][]string{"": nil, "a": {"a"}, "a and b": {"a", "b"}, "a, b and c": {"a", "b", "c"}} {
+		if got := joinAnd(names); got != want {
+			t.Fatalf("joinAnd(%v) = %q, want %q", names, got, want)
+		}
+	}
+	var b strings.Builder
+	renderMachinePeers(&b, map[string]any{"partial": []any{"vm", "gpu", "ci"}})
+	if !strings.HasSuffix(b.String(), "\nCould not read the agents on vm, gpu and ci just now.\n") {
+		t.Fatalf("notice = %q", b.String())
+	}
+}
