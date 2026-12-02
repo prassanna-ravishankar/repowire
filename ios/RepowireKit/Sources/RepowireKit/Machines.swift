@@ -8,9 +8,10 @@ public struct Machine: Codable, Hashable, Sendable, Identifiable {
     public var kind: String?
     /// The backends it can spawn.
     public var backends: [String]?
-    /// `spawn`, `inbox`, `push`, `schedules`, `conversation`, `remote`, as on
-    /// `/conversations`. Empty from a daemon that never says hello.
-    public var capabilities: [String]?
+    /// Flags, as on `/conversations` (only true ones present): `spawn`,
+    /// `inbox`, `push`, `schedules`, `conversation`, `remote`. Empty from a
+    /// daemon that never says hello.
+    public var capabilities: [String: Bool]?
     public var version: String?
     public var schema: Int?
     /// The owner's home machine: its inbox is the human's.
@@ -18,7 +19,7 @@ public struct Machine: Codable, Hashable, Sendable, Identifiable {
     public var connectedAt: String?
 
     public init(
-        id: String, kind: String? = "daemon", backends: [String]? = nil, capabilities: [String]? = nil, version: String? = nil,
+        id: String, kind: String? = "daemon", backends: [String]? = nil, capabilities: [String: Bool]? = nil, version: String? = nil,
         schema: Int? = nil, home: Bool? = nil, connectedAt: String? = nil
     ) {
         self.id = id
@@ -32,7 +33,7 @@ public struct Machine: Codable, Hashable, Sendable, Identifiable {
     }
 
     public var isHome: Bool { home == true }
-    public var canSpawn: Bool { capabilities?.contains("spawn") == true }
+    public var canSpawn: Bool { capabilities?["spawn"] == true }
 }
 
 /// The relay's machine list: `GET /api/v1/machines`, else, from a relay that

@@ -286,7 +286,12 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
 
     @Test func `machines list home first, and an older relay's daemons count`() async throws {
         let current = StubProtocol.api("machines-new.test") { _ in
-            (200, json(#"{"machines":[{"id":"build-box","capabilities":["spawn"]},{"id":"studio","capabilities":[]}],"home_id":"studio"}"#))
+            (
+                200,
+                json(
+                    #"{"machines":[{"id":"build-box","capabilities":{"spawn":true}},{"id":"studio","capabilities":{}}],"home_id":"studio"}"#
+                )
+            )
         }
         let list = try await current.machines()
         #expect(list.map(\.id) == ["studio", "build-box"] && list[1].canSpawn)
