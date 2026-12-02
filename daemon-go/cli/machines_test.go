@@ -112,3 +112,25 @@ func TestRenderMachinePeers(t *testing.T) {
 		t.Fatalf("output =\n%s\nwant\n%s", b.String(), want)
 	}
 }
+
+// The CLI's machine notices are sentences: this machine's row is marked
+// "(this machine)", as the web marks it, and a relay that does not answer
+// is one sentence, its reason left to --json.
+func TestMachinesNotices(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"home_id": "", "self": "laptop", "relay_error": "relay not connected", "machines": []any{
+			map[string]any{"id": "laptop", "self": true, "kind": "daemon"},
+		}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	out := captureStdout(t, func() { machinesCommand(c, nil) })
+	if !strings.Contains(out, "laptop (this machine)") || !strings.HasSuffix(out, "\nThe relay isn't answering, so only this machine is listed.\n") || strings.Contains(out, "relay not connected") {
+		t.Fatalf("output = %q", out)
+	}
+	var b strings.Builder
+	renderMachinePeers(&b, map[string]any{"relay_error": "relay not connected"})
+	if b.String() != "No peers.\n\nThe relay isn't answering, so only this machine is listed.\n" {
+		t.Fatalf("peers output = %q", b.String())
+	}
+}

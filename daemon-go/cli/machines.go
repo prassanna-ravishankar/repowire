@@ -32,7 +32,7 @@ func machinesCommand(c *client, argv []string) int {
 		if _, err := c.request(http.MethodPut, "/machines/home", map[string]any{"id": a.pos[1]}); err != nil {
 			return fatal(err)
 		}
-		fmt.Printf("home is now %s\n", a.pos[1])
+		fmt.Printf("Home is now %s.\n", a.pos[1])
 		return 0
 	}
 	if len(a.pos) > 0 && a.pos[0] != "list" {
@@ -48,7 +48,7 @@ func machinesCommand(c *client, argv []string) int {
 	}
 	rows := anySlice(result["machines"])
 	if len(rows) == 0 {
-		fmt.Println("no machines")
+		fmt.Println("No machines.")
 		return 0
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
@@ -57,7 +57,7 @@ func machinesCommand(c *client, argv []string) int {
 		row, _ := raw.(map[string]any)
 		id := stringValue(row, "id")
 		if row["self"] == true {
-			id += " (this one)"
+			id += " (this machine)"
 		}
 		home := ""
 		if row["home"] == true {
@@ -70,8 +70,8 @@ func machinesCommand(c *client, argv []string) int {
 		fmt.Printf("\n%s\n", proto.HomeOfflineHuman(home, seenAgo(stringValue(result, "home_seen_at"), time.Now())))
 		fmt.Println("`repowire machines home MACHINE_ID` moves home.")
 	}
-	if why := stringValue(result, "relay_error"); why != "" {
-		fmt.Printf("\nthe relay is not answering (%s): only this machine is listed\n", why)
+	if stringValue(result, "relay_error") != "" {
+		fmt.Println("\n" + relayNotAnswering)
 	}
 	return 0
 }
@@ -96,6 +96,10 @@ func seenAgo(at string, now time.Time) string {
 		return fmt.Sprintf("%d days ago", int(d/(24*time.Hour)))
 	}
 }
+
+// relayNotAnswering is the CLI's notice when the relay is configured but did
+// not answer; the reason is in --json (relay_error), not the sentence.
+const relayNotAnswering = "The relay isn't answering, so only this machine is listed."
 
 func anyHome(rows []any) bool {
 	for _, raw := range rows {

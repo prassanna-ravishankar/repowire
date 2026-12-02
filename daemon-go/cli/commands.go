@@ -189,6 +189,10 @@ func runPeer(argv []string) int {
 		if err != nil {
 			return fatal(err)
 		}
+		if a.bool("json") {
+			printJSON(result)
+			return 0
+		}
 		if a.bool("all-machines") {
 			renderMachinePeers(os.Stdout, result)
 			return 0
