@@ -30,6 +30,23 @@ function json(body: unknown, status = 200) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("PeerMessages", () => {
+  it("reads another machine's agent's messages on that machine: list, older page and one message", async () => {
+    const aimed: [string, string | null][] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      aimed.push([url.split("?")[0], new Headers(init?.headers).get("X-Repowire-Machine")]);
+      if (url.startsWith("/api/messages?") && url.includes("cursor=")) return json({ delivery: "pull", messages: [], next_cursor: null });
+      if (url.startsWith("/api/messages?")) return json({ delivery: "pull", messages: [LISTED], next_cursor: "c1" });
+      return json({ ...LISTED, text: "deploy at noon" });
+    }));
+    render(<PeerMessages peer={{ ...PEER, machine: "desk" }} apiBase="/api" target="desk" />);
+    expect(await screen.findByText("deploy at noon")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    fireEvent.click(await screen.findByRole("button", { name: /older/i }));
+    await waitFor(() => expect(aimed.filter(([u]) => u === "/api/messages")).toHaveLength(2));
+    await waitFor(() => expect(aimed.some(([u]) => u === "/api/messages/msg-1a2b3c4d")).toBe(true));
+    expect(aimed.every(([, m]) => m === "desk")).toBe(true);
+  });
+
   it("lists the peer's messages and opens one without marking it read", async () => {
     const fetchMock = vi.fn((url: string, _init?: RequestInit) => {
       void _init;

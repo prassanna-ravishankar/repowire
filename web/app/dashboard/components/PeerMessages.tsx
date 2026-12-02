@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Paperclip, RefreshCw } from "lucide-react";
 import { cn } from "../lib/utils";
+import { fetchOn } from "../lib/machines";
 import type { Peer } from "../types";
 import { peerLabel } from "../types";
 import { formatTime } from "./status";
@@ -33,7 +34,9 @@ const PAGE = 50;
 // PeerMessages lists the messages a peer received (GET /messages?peer=) and
 // opens one with GET /messages/{id}, which leaves it unread: looking from the
 // dashboard never changes what the peer itself sees as new.
-export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string }) {
+/** target: the agent's machine when it is not the one answering. Its
+ *  messages are held there, so every read is aimed at it. */
+export function PeerMessages({ peer, apiBase, target }: { peer: Peer; apiBase: string; target?: string }) {
   const [unreadOnly, setUnreadOnly] = useState(false);
   // One number per list request, bumped by a refresh and by the unread
   // toggle alike, so a key is never reused (All, Unread, All are three lists).
@@ -54,7 +57,7 @@ export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string })
       // A failed request keeps the rows already on screen, under the error.
       if (live) setResult((prev) => ({ key: requestKey, list: error ? (prev?.list ?? null) : list, error }));
     };
-    fetch(`${apiBase}/messages?${params}`, { credentials: "include" })
+    fetchOn(`${apiBase}/messages?${params}`, target, { credentials: "include" })
       .then(async (res) => {
         if (!res.ok) {
           answer(null, res.status === 503 ? "messages are not recorded on this daemon" : `Error ${res.status}`);
@@ -66,7 +69,7 @@ export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string })
     return () => {
       live = false;
     };
-  }, [apiBase, peer.peer_id, unreadOnly, requestKey]);
+  }, [apiBase, peer.peer_id, target, unreadOnly, requestKey]);
 
   // Older pages loaded for the current request; reset with it.
   const [older, setOlder] = useState<{ key: string; messages: MessageView[]; cursor: string | null } | null>(null);
@@ -86,7 +89,7 @@ export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string })
     try {
       const params = new URLSearchParams({ peer: peer.peer_id, limit: String(PAGE), cursor: nextCursor });
       if (unreadOnly) params.set("unread", "1");
-      const res = await fetch(`${apiBase}/messages?${params}`, { credentials: "include" });
+      const res = await fetchOn(`${apiBase}/messages?${params}`, target, { credentials: "include" });
       if (!res.ok) return;
       const page = (await res.json()) as MessageList;
       // Only for the list it continues: a refresh or filter change since makes it stale.
@@ -139,7 +142,7 @@ export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string })
       {!list && loading && <div className="py-10 font-mono text-xs text-outline">&gt; loading…</div>}
       <ul className="flex flex-col gap-1.5">
         {messages.map((m) => (
-          <MessageRow key={m.message_id} message={m} peer={peer} apiBase={apiBase} />
+          <MessageRow key={m.message_id} message={m} peer={peer} apiBase={apiBase} target={target} />
         ))}
       </ul>
       {nextCursor ? (
@@ -160,7 +163,7 @@ export function PeerMessages({ peer, apiBase }: { peer: Peer; apiBase: string })
   );
 }
 
-function MessageRow({ message, peer, apiBase }: { message: MessageView; peer: Peer; apiBase: string }) {
+function MessageRow({ message, peer, apiBase, target }: { message: MessageView; peer: Peer; apiBase: string; target?: string }) {
   const [open, setOpen] = useState(false);
   const [body, setBody] = useState<MessageView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -172,7 +175,7 @@ function MessageRow({ message, peer, apiBase }: { message: MessageView; peer: Pe
     setError(null);
     try {
       const params = new URLSearchParams({ peer: peer.peer_id });
-      const res = await fetch(`${apiBase}/messages/${encodeURIComponent(message.message_id)}?${params}`, {
+      const res = await fetchOn(`${apiBase}/messages/${encodeURIComponent(message.message_id)}?${params}`, target, {
         credentials: "include",
       });
       if (!res.ok) {

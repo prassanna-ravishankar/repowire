@@ -231,8 +231,8 @@ export function PeerView({
   machines?: Machine[];
   /**
    * The machine this agent runs on, when it is not the one answering the
-   * dashboard: its transcript, search and pane are read there (X-Repowire-Machine),
-   * while sends, the inbox and messages stay on home (rfcs/machines.md).
+   * dashboard: its transcript, search, pane, chat stream and messages are read there,
+   * while sends and the inbox stay on home (rfcs/machines.md).
    */
   target?: string;
   /** The banner's jump: show this ask in the thread (seq repeats a jump). */
@@ -822,7 +822,7 @@ export function PeerView({
           {activeTab === "history" ? (
             <HistoryPane peer={peer} apiBase={apiBase} target={target} />
           ) : activeTab === "messages" ? (
-            <PeerMessages key={peer.peer_id} peer={peer} apiBase={apiBase} />
+            <PeerMessages key={peer.peer_id} peer={peer} apiBase={apiBase} target={target} />
           ) : (
             <McpPanel peer={peer} apiBase={apiBase} />
           )}
