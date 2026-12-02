@@ -197,6 +197,7 @@ function DashboardInner() {
   const forwardTargets = useMemo(
     // Forwarding goes through home's /conversation, which can't forward to
     // another machine yet: only agents where requests land are offered.
+    // TODO(#811): offer every agent, as peer_id@machine, once forward crosses machines.
     () =>
       visiblePeers
         .filter((peer) => peer.addressable !== false && !targetOf(peer, machines.selfId))
