@@ -41,8 +41,8 @@ export function InboxView({
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [onlyNeedsYou, setOnlyNeedsYou] = useState(needsYou);
-  const shown = onlyNeedsYou ? inbox.items.filter(isOpenAsk) : inbox.items;
-  const selected = inbox.items.find((item) => item.id === selectedId) ?? null;
+  const shown = onlyNeedsYou ? inbox.needsYou : inbox.items;
+  const selected = shown.find((item) => item.id === selectedId) ?? inbox.items.find((item) => item.id === selectedId) ?? inbox.needsYou.find((item) => item.id === selectedId) ?? null;
 
   const open = (item: InboxItem) => {
     setSelectedId(item.id);
@@ -91,7 +91,7 @@ export function InboxView({
                   <InboxRow item={item} active={item.id === selectedId} onClick={() => open(item)} />
                 </li>
               ))}
-              {inbox.hasOlder && (
+              {inbox.hasOlder && !onlyNeedsYou && (
                 <li className="px-4 py-3">
                   <button
                     onClick={() => void inbox.loadOlder()}
@@ -221,7 +221,7 @@ function InboxDetail({
           </div>
           <span className={cn("shrink-0 border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.14em]", kindTone(item.kind))}>
             {openAsk
-              ? "awaiting reply"
+              ? "needs you"
               : resolutionLabel(item) ?? (item.replied ? `replied${item.reply_surface ? ` via ${item.reply_surface}` : ""}` : KIND_LABEL[item.kind])}
           </span>
         </div>

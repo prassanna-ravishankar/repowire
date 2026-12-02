@@ -76,7 +76,6 @@ export function ConversationView({
   const conv = useConversation(apiBase, peer, zoom, types, signal, anchor, letGo);
   const { rows } = useConversations(apiBase, signal);
   const row = rows.find((r) => r.peer === peer);
-  const totals = rows.find((r) => r.peer === ALL_PEERS);
   const needsYou = conv.openAsks.length;
   const threadKey = `${peer}|${zoom}|${types.join(",")}|${anchor?.seq ?? ""}`;
 
@@ -94,7 +93,7 @@ export function ConversationView({
               {needsYou} need{needsYou === 1 ? "s" : ""} you
             </button>
           )}
-          <TalkingTo rows={rows} peer={peer} unread={totals?.unread_count ?? 0} onPick={(next) => view({ peer: next })} />
+          <TalkingTo rows={rows} peer={peer} onPick={(next) => view({ peer: next })} />
         </div>
         <ZoomControl zoom={zoom} onZoom={(z) => view({ zoom: z })} />
         {zoom === "all" && <TypeToggles types={types} onTypes={(t) => view({ types: t })} />}
@@ -144,7 +143,9 @@ export function newestOpenAsk(asks: OpenAsk[], peer: string): OpenAsk | null {
   return [...here].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
 }
 
-function TalkingTo({ rows, peer, unread, onPick }: { rows: ConversationRow[]; peer: string; unread: number; onPick: (peer: string) => void }) {
+// The picker carries no badge of its own: the pill beside it is the needs-you
+// count, as on every surface, and each row inside keeps its two counts.
+function TalkingTo({ rows, peer, onPick }: { rows: ConversationRow[]; peer: string; onPick: (peer: string) => void }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -184,9 +185,6 @@ function TalkingTo({ rows, peer, unread, onPick }: { rows: ConversationRow[]; pe
           <span className="max-w-[220px] truncate text-sm font-semibold text-on-surface">{name}</span>
         </span>
         <ChevronDown className="h-4 w-4 text-outline" />
-        {unread > 0 && (
-          <span className="absolute -right-1.5 -top-1.5 min-w-[18px] rounded-full bg-primary px-1 text-center font-mono text-[10px] font-bold text-on-primary">{unread}</span>
-        )}
       </button>
       {open && (
         <div className="absolute right-0 z-20 mt-2 w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-border bg-surface shadow-lg">
@@ -453,7 +451,7 @@ function SeenItem({ id, onSeen, className, children }: { id: string; onSeen?: (i
 }
 
 const STATE_LABEL: Record<string, string> = {
-  open: "awaiting you",
+  open: "needs you",
   answered: "answered",
   withdrawn: "withdrawn",
   expired: "expired",
@@ -515,7 +513,7 @@ function MessageRow({ item, apiBase, showPeer, onReply }: { item: ConvItem; apiB
         </div>
         <p className="whitespace-pre-wrap break-words text-sm text-on-surface [overflow-wrap:anywhere]">{body ?? item.excerpt}</p>
         {body === null && isCut(item) && (
-          <button onClick={() => void expand()} disabled={expanding} className="mt-1 font-mono text-[10px] uppercase tracking-[0.12em] text-primary hover:underline">
+          <button onClick={() => void expand()} disabled={expanding} className="mt-1 block font-mono text-[10px] uppercase tracking-[0.12em] text-primary hover:underline">
             {expanding ? "loading" : "show all"}
           </button>
         )}

@@ -26,8 +26,8 @@ describe("Dashboard inbox", () => {
   });
 
   it("rereads the inbox after a reconnect even when no inbox event is replayed", async () => {
-    // The item is read on another surface while the dashboard is
-    // disconnected, and the read's event is outside the replay window.
+    // The ask is answered on another surface while the dashboard is
+    // disconnected, and the answer's event is outside the replay window.
     Element.prototype.scrollIntoView = () => {}; // jsdom has no layout
     let readElsewhere = false;
     const inboxFetches: string[] = [];
@@ -37,10 +37,9 @@ describe("Dashboard inbox", () => {
       vi.fn(async (url: string) => {
         if (url.startsWith("/inbox?")) {
           inboxFetches.push(url);
-          return jsonResponse({
-            items: [{ id: "inb-1", direction: "in", kind: "notify", from: "orchestrator", text: "deployed",
-              created_at: "2026-10-13T10:00:00Z", read: readElsewhere, replied: false }],
-          });
+          const ask = { id: "inb-1", direction: "in", kind: "ask", from: "orchestrator", text: "deploy?", correlation_id: "ask-1",
+            created_at: "2026-10-13T10:00:00Z", read: readElsewhere, replied: readElsewhere };
+          return jsonResponse({ items: url.includes("needs_reply=1") && readElsewhere ? [] : [ask] });
         }
         if (url === "/peers") return jsonResponse({ peers: [] });
         if (url.startsWith("/events")) return jsonResponse([{ id: "ev-1", type: "peer_online", timestamp: "2026-10-13T10:00:00Z" }]);
@@ -49,7 +48,8 @@ describe("Dashboard inbox", () => {
     );
 
     render(<Dashboard />);
-    expect(await screen.findByRole("button", { name: "Inbox, 1 unread" })).toBeInTheDocument();
+    // The badge is the needs-you count, as on every surface.
+    expect(await screen.findByRole("button", { name: "Inbox, 1 needs you" })).toBeInTheDocument();
     act(() => FakeEventSource.instances[0].onopen?.());
     const before = inboxFetches.length;
 
@@ -62,5 +62,8 @@ describe("Dashboard inbox", () => {
     // The top bar's places (the phone's tab bar repeats them).
     const places = (await screen.findAllByRole("navigation", { name: "Places" }))[0];
     expect(await within(places).findByRole("button", { name: "Inbox" })).toBeInTheDocument();
+    // Inbox | Conversation | Agents, and the dashboard opens on Conversation.
+    expect(within(places).getAllByRole("button").map((b) => b.textContent)).toEqual(["Inbox", "Conversation", "Agents"]);
+    expect(within(places).getByRole("button", { name: "Conversation" })).toHaveAttribute("aria-current", "page");
   });
 });

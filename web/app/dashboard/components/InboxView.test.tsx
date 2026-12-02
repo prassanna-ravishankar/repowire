@@ -158,10 +158,29 @@ describe("InboxView", () => {
     const calls = stubFetch([NOTIFY]);
     const { rerender } = render(<Harness signal={0} />);
     await screen.findByRole("list", { name: "Inbox" });
-    const loads = () => calls.filter((c) => c.url.startsWith("/inbox?")).length;
+    const loads = () => calls.filter((c) => c.url.startsWith("/inbox?limit")).length;
     expect(loads()).toBe(1);
     rerender(<Harness signal={1} />);
     await waitFor(() => expect(loads()).toBe(2));
+  });
+
+  it("lists what needs you from needs_reply=1, not the loaded page", async () => {
+    // An old open ask past the first page is still in Needs you.
+    const old = { ...ASK, id: "inb-old-ask", text: "old ask, still open", created_at: "2026-09-01T00:00:00Z" };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/inbox?needs_reply=1") return jsonResponse({ items: [old] });
+      if (url.startsWith("/inbox?")) return jsonResponse({ items: [NOTIFY], next_cursor: "c1" });
+      return jsonResponse({ ok: true });
+    }));
+    render(<Harness />);
+    await screen.findByRole("list", { name: "Inbox" });
+    expect(screen.queryByText("old ask, still open")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Needs you" }));
+    expect(await screen.findByText("old ask, still open")).toBeInTheDocument();
+    expect(screen.queryByText(/PR is up/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /load older items/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("old ask, still open"));
+    expect(await screen.findByText("needs you")).toBeInTheDocument();
   });
 
   it("says so when the daemon has no inbox", async () => {
@@ -214,6 +233,7 @@ describe("InboxView", () => {
     vi.stubGlobal("fetch", vi.fn((url: string) => {
       calls.push(url);
       if (url.includes("cursor=")) return Promise.resolve(jsonResponse({ items: [OLD_READ], next_cursor: null }));
+      if (url.includes("needs_reply=1")) return Promise.resolve(jsonResponse({ items: [] }));
       if (url.startsWith("/inbox?")) {
         reloads += 1;
         if (reloads === 2) return new Promise<Response>((resolve) => { holdReload = resolve; });

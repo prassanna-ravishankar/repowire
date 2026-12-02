@@ -1502,7 +1502,7 @@ describe("PeerView asks to the human (#706, app parity)", () => {
     const order = [screen.getByText("before"), within(screen.getByTestId("timeline-ask:ask-1")).getByText("ship it?"), screen.getByText("after")];
     expect(order[0].compareDocumentPosition(order[1]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(order[1].compareDocumentPosition(order[2]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByText("Needs your reply")).toBeInTheDocument();
+    expect(screen.getByText("Needs you")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Yes" }));
     await waitFor(() => expect(reply).toHaveBeenCalledWith("1", { option_id: "yes" }));
