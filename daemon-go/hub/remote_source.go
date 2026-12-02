@@ -131,7 +131,8 @@ func (h *Hub) resolveRemote(ctx context.Context, from state.RemotePrincipal, nam
 	}
 	switch len(out.Peers) {
 	case 0:
-		return remotePeer{}, "", routeErr(http.StatusNotFound, fmt.Sprintf("no peer %s in circle %s on %s", name, from.Circle, machine))
+		// The local miss sentence with the machine added, for every caller.
+		return remotePeer{}, "", routeErr(http.StatusNotFound, fmt.Sprintf("Unknown peer: %s on %s", name, machine))
 	case 1:
 		return out.Peers[0], out.StoreEpoch, nil
 	}
@@ -158,6 +159,11 @@ func (h *Hub) openRemoteAsk(ctx context.Context, req AskRequest, name, machine s
 		return AskResponse{}, err
 	}
 	toName := remoteName(machine, target)
+	// An agent's ask to an agent with no live connection fails as a local
+	// one does; the human's waits for it (the other machine defers it).
+	if !from.IsHuman() && target.Status == string(proto.StatusOffline) {
+		return AskResponse{}, routeErr(http.StatusServiceUnavailable, fmt.Sprintf("Peer %s has no live connection: %s: %s", toName, service.ErrNotConnected, target.PeerID))
+	}
 	row := state.RemoteOutbound{
 		ID: newRemoteID("ask"), Machine: machine, StoreEpoch: epoch, ToPeerID: target.PeerID, ToName: toName,
 		From: from, Text: req.Text, CreatedAt: time.Now().Unix(), ReplyDelivery: req.ReplyDelivery,
@@ -607,6 +613,17 @@ func (h *Hub) broadcastRemote(ctx context.Context, from state.RemotePrincipal, t
 		sort.Strings(names)
 	}
 	return out
+}
+
+// localAddress is to without "@<this machine>": an address a client read
+// from this machine's own rows (address, peer_id@machine) names a peer here.
+func (h *Hub) localAddress(to string) string {
+	if h.remote != nil && h.remote.self != "" {
+		if name, ok := strings.CutSuffix(to, "@"+h.remote.self); ok && name != "" {
+			return name
+		}
+	}
+	return to
 }
 
 // notifyAddress sends a notify addressed name@machine to another machine.

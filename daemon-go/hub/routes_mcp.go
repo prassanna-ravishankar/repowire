@@ -396,6 +396,7 @@ func (h *Hub) mcpNotifyPeer(ctx context.Context, delivery *service.PeerDelivery,
 	if args.PeerName == "" || args.Message == "" {
 		return nil, fmt.Errorf("peer_name and message are required")
 	}
+	args.PeerName = h.localAddress(args.PeerName)
 	if err := service.CheckInReplyTo(args.InReplyTo); err != nil {
 		return nil, err
 	}

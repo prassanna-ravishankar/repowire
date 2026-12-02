@@ -68,6 +68,7 @@ type MessagingRoutes struct {
 // nil keeps both routes local.
 type remoteMessenger interface {
 	notifyAddress(ctx context.Context, caller, address, text string, attachments []map[string]any, thread string) (handled bool, id, outcome string, err error)
+	localAddress(to string) string
 	broadcastAcross(ctx context.Context, caller, text string) *remoteBroadcast
 }
 
@@ -164,6 +165,7 @@ func (mr *MessagingRoutes) handleNotify(w http.ResponseWriter, r *http.Request) 
 	mr.reg.LazyRepairAsync(context.Background())
 
 	if mr.remote != nil {
+		req.ToPeer = mr.remote.localAddress(req.ToPeer)
 		if handled, id, outcome, err := mr.remote.notifyAddress(ctx, req.FromPeer, req.ToPeer, req.Text, req.Attachments, req.CorrelationID); handled {
 			// The source traces under the cross-machine notify id.
 			if id != "" {

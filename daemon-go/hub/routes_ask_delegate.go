@@ -60,6 +60,7 @@ func (h *Hub) handleDelegate(w http.ResponseWriter, r *http.Request) {
 
 // delegateAsk is the typed delegate operation shared by HTTP and MCP callers.
 func (h *Hub) delegateAsk(ctx context.Context, cid string, req DelegateRequest) (DelegateResponse, error) {
+	req.ToPeer = h.localAddress(req.ToPeer)
 	if err := service.CheckMessage(req.Note); err != nil {
 		return DelegateResponse{}, err
 	}

@@ -661,9 +661,11 @@ func TestRemoteWaitTakesTheReplyWithoutAPush(t *testing.T) {
 	asker.quiet(t, 300*time.Millisecond)
 }
 
-// A remote notify is dispatched at most once: no fallback queue on a
-// failed send, and a busy recipient is reported queued, not delivered.
-func TestRemoteNotifyNeverFallsBackToTheQueue(t *testing.T) {
+// A remote notify is dispatched at most once. A busy recipient is reported
+// queued, not delivered; one with no live connection, which nothing reached,
+// is queued as a local notify is and lands once when it is back. Only a send
+// that may have left is never queued again.
+func TestRemoteNotifyQueuesOnlyWhatNothingReached(t *testing.T) {
 	_, alpha, beta := twoMachines(t)
 	asker := alpha.agent(t, "asker", "proj", nil)
 	bob := beta.agent(t, "bob", "proj", nil)
@@ -681,12 +683,15 @@ func TestRemoteNotifyNeverFallsBackToTheQueue(t *testing.T) {
 	record, _, _ := beta.store.CreateInbound(ctx, state.RemoteInbound{ID: newRemoteID("notif"), Kind: "notify", FromMachine: "alpha", From: state.RemotePrincipal{PeerID: string(asker.id), DisplayName: asker.name, Circle: "proj"}, ToPeerID: string(bob.id), Text: "gone", CreatedAt: time.Now().Unix()})
 	target.Status = proto.StatusOnline // as it was when the create was admitted
 	got, err := beta.h.dispatchRemote(ctx, record, target, "", "")
-	if err != nil || got.CloseReason != "not_delivered" {
-		t.Fatalf("dispatch to a dropped socket %+v %v", got, err)
+	if err != nil || got.CloseReason != "queued" {
+		t.Fatalf("dispatch to a dropped socket %+v %v, want queued", got, err)
 	}
-	if queued, _ := beta.store.ListDeliveries(ctx, string(bob.id), 100, time.Time{}); len(queued) != len(queuedBefore) {
-		t.Fatalf("queued a fallback: %d -> %d", len(queuedBefore), len(queued))
+	if queued, _ := beta.store.ListDeliveries(ctx, string(bob.id), 100, time.Time{}); len(queued) != len(queuedBefore)+1 {
+		t.Fatalf("queued %d -> %d, want one more", len(queuedBefore), len(queued))
 	}
+	back := beta.agent(t, "bob", "proj", &bob.id)
+	back.next(t, "gone")
+	back.quiet(t, 300*time.Millisecond)
 }
 
 // HTTP /notify and /broadcast, which OpenCode and Pi agents use, cross
