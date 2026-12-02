@@ -600,6 +600,10 @@ final class AppModel {
     var showsMachines: Bool { machines.count > 1 }
     var spawnMachines: [Machine] { machines.filter(\.canSpawn) }
 
+    /// An agent on a machine other than home: what acts on that machine
+    /// (nudge, share links) is not offered, as on the web.
+    func isRemote(_ peer: Peer) -> Bool { peer.machineId != nil && peer.machineId != homeMachine?.id }
+
     /// Where an agent runs: its machine, else home.
     func machineName(_ peer: Peer) -> String? { peer.machineId ?? homeMachine?.id ?? peer.machine }
 

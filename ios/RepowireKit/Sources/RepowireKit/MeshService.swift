@@ -99,7 +99,7 @@ public enum MeshError: LocalizedError, Equatable {
         case .noDaemon: "Your computer isn't connected to the relay. Is the Repowire daemon running?"
         case .invalidURL: "That relay address isn't valid."
         case .machineOffline(let machine): "\(machine) is offline."
-        case .machineMismatch(let reached, let asked): "That reached \(reached), not \(asked). Connect through the relay to reach \(asked)."
+        case .machineMismatch(let reached, let asked): "That reached \(reached), not \(asked). Open it through the relay."
         case .attachmentTooLarge(let bytes):
             "That file is \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)). Attachments can be up to 10 MB."
         case .server(let status, let message):

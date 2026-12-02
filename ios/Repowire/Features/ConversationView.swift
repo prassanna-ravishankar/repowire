@@ -276,6 +276,7 @@ struct ConversationView<Top: View>: View {
         }
         .scrollPosition($position)
         .environment(replies)
+        .environment(\.offersShareLink, !model.isRemote(peer))
         // Links in messages keep the accent; only the chrome is monochrome.
         .tint(Theme.Palette.accent)
         // Open at the newest message and stay pinned there as messages arrive,
@@ -1173,10 +1174,12 @@ private struct AskStatusLine: View {
                         Text("Not answered yet, sent \(since.ago(relativeTo: context.date))")
                     }
                     Spacer(minLength: Theme.Space.s)
-                    Button(nudged > 0 ? "Nudged" : "Nudge", action: nudge)
-                        .font(.footnote.weight(.semibold))
-                        .disabled(nudging || nudged > 0)
-                        .accessibilityIdentifier("conversation.nudge")
+                    if !model.isRemote(peer) {
+                        Button(nudged > 0 ? "Nudged" : "Nudge", action: nudge)
+                            .font(.footnote.weight(.semibold))
+                            .disabled(nudging || nudged > 0)
+                            .accessibilityIdentifier("conversation.nudge")
+                    }
                 }
                 .frame(maxWidth: .infinity)
             default:
@@ -1319,10 +1322,13 @@ struct AgentInfo: View {
                     if let runtimeModel = peer.model { LabeledContent("Model", value: runtimeModel) }
                     LabeledContent("Peer ID") { Text(peer.peerId).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                 }
-                Section {
-                    // Repowire's own read-only link, as `repowire share` makes it.
-                    Button("Share a link to this conversation", systemImage: "link") { sharing = true }
-                        .accessibilityIdentifier("info.share")
+                // Repowire's own read-only link, as `repowire share` makes it; a
+                // link belongs to the agent's machine, so only home offers it here.
+                if !model.isRemote(peer) {
+                    Section {
+                        Button("Share a link to this conversation", systemImage: "link") { sharing = true }
+                            .accessibilityIdentifier("info.share")
+                    }
                 }
             }
             .sheet(isPresented: $sharing) { ShareConversationSheet(peer: peer) }
