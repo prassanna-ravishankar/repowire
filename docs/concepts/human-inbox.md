@@ -34,6 +34,8 @@ The dashboard and the iOS app have no peer of their own. The iOS app's push is r
 
 The dashboard's channel is the event stream it already holds open (`GET /events/stream?surface=dashboard`, which the relay tunnels too), so it is a live surface while at least one dashboard is open, and a push to it is receipted once an open stream has flushed the item.
 
+With several machines on one relay, the human still has one inbox: the one on the [home machine](machines.md#home). Agents on other machines that address `human` land there, and the human's sends to `name@machine` start from there ([the human across machines](machines.md#the-human-across-machines)).
+
 ## Addressing and the `telegram` alias
 
 `telegram` and `slack` (by name or by the bridge's `peer_id`) resolve to the human peer. Existing `notify_peer('telegram', ...)` callers keep working and now get receipts. In the other direction, a message the human types on Telegram comes from the human peer, so an agent's reply lands in the inbox and threads under the original message.

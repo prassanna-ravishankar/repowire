@@ -116,8 +116,9 @@ request, so a stale descriptor can only produce a refusal.
        today's local inbox, so one machine without a relay works as now;
      - relay connected and this daemon is home: the local inbox;
      - relay connected and home is another machine: that machine, and if
-       it is offline the ask fails at once with `machine_offline`, as any
-       remote ask does.
+       it is offline the ask fails at once with 503 `home_offline`
+       (`home_id`, `home_seen_at`, and the shared sentence "Home machine X
+       is offline (last seen T).").
    - **Risk.** Routing plain `human` to home changes where every non-home
      agent's asks go, so it carries the most risk in Phase 1. The release
      rehearsal tests answer, decline, withdraw and expire end to end across
@@ -178,9 +179,13 @@ reaches agents in `1` on any machine either way.
 - Agent-initiated remote spawn (`spawn_peer` with `machine`), as
   `/remote/spawn` under the owner trust model.
 - Hold for home's return. Today an agent's ask to `human` fails at once
-  (`machine_offline`) while home is offline, whereas the human's sends to an
+  (`home_offline`) while home is offline, whereas the human's sends to an
   offline agent wait. Phase 1 accepts that asymmetry, because the agent
   learns immediately; Phase 2 may hold the ask until home is back.
+- Delegating an open ask across machines (#812 part 2). In Phase 1, a
+  forward of an open ask to `name@machine` sends a quoted copy, and the ask
+  stays the human's (`kept_ask`). Moving it needs the remote protocol to
+  carry an existing ask and settle its local asker.
 - `daemon.machine_id`, to rename a machine without renaming the host.
 - Offline machines and "last seen". These would make the relay store more,
   so they are out unless a surface needs them.

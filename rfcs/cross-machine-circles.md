@@ -53,6 +53,10 @@ is used for discovery, ask, notify and broadcast.
 - **No bypass.** A remote principal never bypasses circles, whatever its role
   on its own machine, and a target with a bypass role is not reachable
   remotely. A missing principal is refused (unlike local `CheckAccess`).
+  The one exception is the owner's human (`rfcs/machines.md`, Phase 1
+  item 4): a `human` principal from a same-owner machine, sent only from the
+  human's own front doors, is not held to circles, and plain `human` routes
+  to the home machine.
 
 ## Wire (relay)
 
