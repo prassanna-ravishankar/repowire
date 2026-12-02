@@ -610,6 +610,9 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		// Only text goes across machines; an ask with a question,
 		// attachments or a reply_to stays in this machine's inbox.
 		if home := h.homeElsewhere(req.FromPeer, req.ToPeer); home != "" && req.Question == nil && len(req.Attachments) == 0 && req.ReplyTo == nil {
+			if err := h.homeOnline(ctx, home); err != nil {
+				return AskResponse{}, err
+			}
 			return h.openRemoteAsk(ctx, req, remoteHumanName, home)
 		}
 		// A peer on another machine by its id (an inbox item's sender).

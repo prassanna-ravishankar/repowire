@@ -2,7 +2,9 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -116,8 +118,8 @@ func TestHumanAtHomeOfflineOrUnknown(t *testing.T) {
 	mesh, _, beta := humanMesh(t)
 	bob := beta.agent(t, "bob", "1", nil)
 	*mesh.home = "gamma" // pinned, not connected
-	if status, out := beta.post(t, "/ask", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "anyone?"}); status < 400 {
-		t.Fatalf("an ask to an offline home = %d %+v, want it refused", status, out)
+	if status, out := beta.post(t, "/ask", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "anyone?"}); status != 503 || fmt.Sprint(out["detail"]) == "" || !strings.Contains(fmt.Sprint(out), "home_offline") || !strings.Contains(fmt.Sprint(out), "Home machine gamma is offline") {
+		t.Fatalf("an ask to an offline home = %d %+v, want 503 home_offline", status, out)
 	}
 	if items, _ := beta.store.ListInbox(context.Background(), state.InboxFilter{}); len(items) != 0 {
 		t.Fatalf("it landed in beta's inbox: %+v", items)

@@ -617,6 +617,9 @@ func (h *Hub) notifyAddress(ctx context.Context, caller, address, text string, a
 	// its thread; one with attachments stays in this machine's inbox (only
 	// text crosses machines).
 	if home := h.homeElsewhere(caller, address); home != "" && len(attachments) == 0 {
+		if err := h.homeOnline(ctx, home); err != nil {
+			return true, "", "", err
+		}
 		id, outcome, err = h.remoteNotifyThread(ctx, caller, remoteHumanName, home, text, thread, "")
 		if err != nil {
 			return true, id, outcome, fmt.Errorf("notify failed: %w", err)
@@ -673,6 +676,32 @@ func contains(values []string, want string) bool {
 // machine: the target resolves it to its own human peer, whatever that peer
 // is called there.
 const remoteHumanName = "human"
+
+// homeOnline fails with machine_offline when home is not connected, so a
+// message to the human says so plainly instead of a transport error.
+func (h *Hub) homeOnline(ctx context.Context, home string) error {
+	listCtx, cancel := context.WithTimeout(ctx, remoteListBudget)
+	defer cancel()
+	var machines []string
+	var seen string
+	var err error
+	if status, ok := h.remote.link.(interface {
+		HomeStatus(context.Context) ([]string, string, string, error)
+	}); ok {
+		machines, _, seen, err = status.HomeStatus(listCtx)
+	} else {
+		machines, err = h.remote.link.Machines(listCtx)
+	}
+	if err == nil && !contains(machines, home) {
+		body := map[string]any{"error": "home_offline", "home_id": home,
+			"detail": proto.HomeOfflineDetail(home, seen) + " Your message was not sent; send it again when home is back."}
+		if seen != "" {
+			body["home_seen_at"] = seen
+		}
+		return routeErr(http.StatusServiceUnavailable, body)
+	}
+	return nil
+}
 
 // homeElsewhere is the home machine when a registered peer (not the human)
 // sends to the owner's human and the relay says home is another machine
