@@ -110,22 +110,28 @@ func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID stri
 			sessionID = *binding.RuntimeSessionID
 		}
 	}
-	if backend == "claude-code" {
-		// Claude Code writes a session only to <session id>.jsonl, so a known
-		// session reads that one file, not the whole project's history (#666).
-		for _, dir := range service.ClaudeProjectDirs(peer.Path) {
-			if sessionID != "" {
+	if sessionID == "" && peer.Metadata != nil {
+		// The peer's own runtime session, as its hook reported it.
+		sessionID, _ = peer.Metadata["hook_session_id"].(string)
+	}
+	if sessionID == "" && len(paths) == 0 {
+		// A peer is its own runtime session, never its path: another session
+		// working in the same directory must not show up in this one's
+		// transcript (#721). Until the session is known, say so.
+		return historyResult{Turns: []historyTurn{}, Status: "unavailable", Backend: historyBackend,
+			Message: "This peer's " + historyBackend + " session is not known yet; it is recorded on the session's first turn."}
+	}
+	if sessionID != "" {
+		if backend == "claude-code" {
+			// Claude Code writes a session only to <session id>.jsonl, so a
+			// known session reads that one file (#666).
+			for _, dir := range service.ClaudeProjectDirs(peer.Path) {
 				paths = append(paths, filepath.Join(dir, sessionID+".jsonl"))
-				continue
 			}
-			found, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
-			paths = append(paths, found...)
-		}
-	} else {
-		home, _ := os.UserHomeDir()
-		found, _ := filepath.Glob(filepath.Join(home, ".codex", "sessions", "*", "*", "*", "rollout-*.jsonl"))
-		for _, path := range codexRollouts.matching(found, peer.Path, sessionID) {
-			paths = append(paths, path)
+		} else {
+			home, _ := os.UserHomeDir()
+			found, _ := filepath.Glob(filepath.Join(home, ".codex", "sessions", "*", "*", "*", "rollout-*.jsonl"))
+			paths = append(paths, codexRollouts.matching(found, peer.Path, sessionID)...)
 		}
 	}
 	seen := map[string]bool{}

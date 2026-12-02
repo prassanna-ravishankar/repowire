@@ -4,6 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 )
 
 func TestHistorySourcePathResolvesRuntimeLocators(t *testing.T) {
@@ -73,5 +76,36 @@ func TestHistoryParsersDropRecallFromUserTurns(t *testing.T) {
 		if len(turns) != 1 || turns[0].Text != "@human → @orch: Hey" {
 			t.Errorf("%s turns = %#v", name, turns)
 		}
+	}
+}
+
+// #721: a peer spawned into another session's path reads only its own
+// session; one whose session is not known yet reads nothing, rather than
+// every session in the directory.
+func TestHistoryReadsOnlyThePeersOwnSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const cwd = "/work/shared"
+	dir := service.ClaudeProjectDirs(cwd)[0]
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(session, text string) {
+		line := `{"type":"user","sessionId":"` + session + `","timestamp":"2026-07-10T10:00:00Z","message":{"content":"` + text + `"}}` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, session+".jsonl"), []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("sess-main", "the main session's work")
+	write("sess-echo", "echo this")
+
+	echo := &proto.Peer{PeerID: "repow-1-echo", Backend: proto.AgentClaudeCode, Path: cwd, Metadata: map[string]any{"hook_session_id": "sess-echo"}}
+	got := loadHistory(echo, nil, "")
+	if len(got.Turns) != 1 || got.Turns[0].Text != "echo this" {
+		t.Fatalf("the echo peer's history = %+v", got.Turns)
+	}
+
+	unknown := &proto.Peer{PeerID: "repow-1-new", Backend: proto.AgentClaudeCode, Path: cwd}
+	if got := loadHistory(unknown, nil, ""); len(got.Turns) != 0 || got.Status != "unavailable" {
+		t.Fatalf("a peer with no known session read %d turns (%s)", len(got.Turns), got.Status)
 	}
 }
