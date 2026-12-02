@@ -70,6 +70,10 @@ Control-surface questions (tool permission) are stored against a virtual recipie
 
 When `experiments.remote_tool_approval.enabled` is set, `repowire setup` registers a `PreToolUse` hook scoped to the configured `gated_tools` (mutating/shell tools — `Bash`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit` — never read-only tools). Before a gated tool runs, the hook posts a blocking question to the daemon and waits; an allow from a human surface or peer returns `permissionDecision=allow`, and a deny, timeout, or daemon-unavailable returns `permissionDecision=deny`. Because the decision rides the hook rather than Claude's native approval, it still gates under `--dangerously-skip-permissions`.
 
+### OpenCode permission prompts
+
+The OpenCode plugin raises each OpenCode permission prompt as the same `tool_permission` question, so the human can answer it from the app, the web or Telegram while OpenCode's own prompt stays up. The first answer wins: **Allow** approves it once, **Deny** rejects it, and an answer at OpenCode's prompt withdraws the question. A question nobody answers within 55 seconds closes and decides nothing; OpenCode's prompt is still waiting.
+
 Plain asks still close with `ack`. `/answer` rejects a plain ask so a reply cannot bypass `ack`'s delivery/retry contract. Structured answers are recorded before the human-readable reply is delivered back to the asking peer; if that peer is temporarily offline, Repowire stashes the reply and redelivers it when the peer reconnects.
 
 ## `notify_peer`

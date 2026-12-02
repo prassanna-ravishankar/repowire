@@ -226,7 +226,7 @@ func (b *Telegram) inboxMarkup(id string, item map[string]any) any {
 	case textField(item, "kind") != "ask":
 		return nil
 	case question["kind"] == "acknowledge":
-		return map[string]any{"inline_keyboard": []any{[]any{map[string]string{"text": "✓ Ack", "callback_data": "ix:a:" + id}}}}
+		return map[string]any{"inline_keyboard": []any{[]any{map[string]string{"text": "✓ Got it", "callback_data": "ix:a:" + id}}}}
 	case question["kind"] != "choice":
 		return nil
 	}
@@ -283,7 +283,7 @@ func (b *Telegram) onInboxCallback(ctx context.Context, data string) error {
 		}
 		return nil
 	case "a":
-		return b.replyInbox(ctx, id, map[string]any{"surface": "telegram", "text": ""}, "✓ Acked")
+		return b.replyInbox(ctx, id, map[string]any{"surface": "telegram", "text": ""}, "✓ Got it")
 	case "o":
 		if len(parts) != 3 {
 			return nil
@@ -520,18 +520,7 @@ func (b *Telegram) onInboxResolved(ctx context.Context, message map[string]any) 
 		_ = b.call(ctx, "editMessageReplyMarkup", map[string]any{"chat_id": b.chatID, "message_id": ref,
 			"reply_markup": map[string]any{"inline_keyboard": []any{}}}, nil)
 	}
-	verb := map[string]string{"resolved": "Resolved", "expired": "Expired", "closed": "Closed", "lost": "Lost"}[textField(message, "resolution")]
-	if verb == "" {
-		verb = "Withdrawn"
-	}
-	note := "↩︎ " + verb
-	if by := textField(message, "by"); by != "" {
-		note += " by " + by
-	}
-	if reason := textField(message, "reason"); reason != "" {
-		note += ": " + reason
-	}
-	note += ". Nothing to answer."
+	note := resolvedNote(message)
 	return b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": note,
 		"reply_parameters": map[string]any{"message_id": refs[0], "allow_sending_without_reply": true}}, nil)
 }

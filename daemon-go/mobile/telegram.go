@@ -191,7 +191,7 @@ func (b *Telegram) askMarkup(cid string, raw any) any {
 		}
 	}
 	if len(rows) == 0 {
-		rows = append(rows, []any{map[string]string{"text": "✓ Ack", "callback_data": "ack:" + cid}})
+		rows = append(rows, []any{map[string]string{"text": "✓ Got it", "callback_data": "ack:" + cid}})
 	}
 	return map[string]any{"inline_keyboard": rows}
 }
@@ -317,7 +317,7 @@ func (b *Telegram) onCallback(ctx context.Context, data string) error {
 		if err != nil || resp.StatusCode >= 300 {
 			return fmt.Errorf("ack %s failed", shortID(cid))
 		}
-		return b.send(ctx, "✓ Acked #"+shortID(cid), nil)
+		return b.send(ctx, "✓ Got it #"+shortID(cid), nil)
 	case strings.HasPrefix(data, "deny:"):
 		return b.answer(ctx, strings.TrimPrefix(data, "deny:"), "", "denied")
 	case strings.HasPrefix(data, "answer:"):
@@ -392,10 +392,7 @@ func (b *Telegram) onText(ctx context.Context, text string, messageIDs ...int64)
 	case strings.HasPrefix(command, "/"):
 		return b.send(ctx, "Unknown command. /help lists what this chat does.", nil)
 	}
-	to, body := "", text
-	if _, target, message, targeted := parseTargeted(text, false); targeted {
-		to, body = target, message
-	}
+	to, body := chatMessage(text)
 	if body == "" {
 		return b.send(ctx, "Message text is required.", nil)
 	}
@@ -405,74 +402,25 @@ func (b *Telegram) onText(ctx context.Context, text string, messageIDs ...int64)
 // retiredCommands are the sticky-target and notify commands (#762).
 var retiredCommands = map[string]bool{"/select": true, "/switch": true, "/clear": true, "/to": true, "/notify": true, "/fyi": true}
 
-// sendConversation posts the human's message through POST /conversation
-// with this chat's surface and the Telegram message as its idempotency key,
-// so a redelivered update sends once. The message gets a 👍 when it is in.
+// sendConversation sends the human's message (chatSend) and gives it a 👍
+// once it is in. An unknown outcome is returned, so Telegram redelivers the
+// update and the idempotency key sends it at most once.
 func (b *Telegram) sendConversation(ctx context.Context, payload map[string]any, messageID int64) error {
-	payload["surface"] = "telegram"
-	key := "telegram:" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	ref := ""
 	if messageID != 0 {
-		key = "telegram:" + strconv.FormatInt(messageID, 10)
+		ref = strconv.FormatInt(messageID, 10)
 	}
-	payload["idempotency_key"] = key
-	if messageID != 0 {
-		// Answers to it thread under the human's own message.
-		payload["ref"] = strconv.FormatInt(messageID, 10)
-	}
-	if to, _ := payload["to"].(string); to == "" {
-		delete(payload, "to")
-	}
-	result, resp, err := b.daemon.Conversation(ctx, payload)
+	failure, err := chatSend(ctx, b.daemon, "telegram", ref, ref, payload)
 	if err != nil {
-		// Unknown outcome: the error lets Telegram redeliver the update, and
-		// the idempotency key makes the retry send at most once.
 		return err
 	}
-	if resp.StatusCode == http.StatusRequestEntityTooLarge {
-		who := "the orchestrator"
-		if to, _ := payload["to"].(string); to != "" {
-			who = "@" + to
-		}
-		return b.send(ctx, "✗ Too long to send to "+who+": "+daemonDetail(result, resp, nil), nil)
-	}
-	if resp.StatusCode >= 300 {
-		detail, _ := result["detail"].(map[string]any)
-		if textField(result, "code") == "no_orchestrator" || textField(detail, "error") == "no_orchestrator" {
-			return b.send(ctx, "✗ No orchestrator is running. Start the message with @name to send it to an agent.", nil)
-		}
-		return b.send(ctx, "✗ Not sent: "+daemonDetail(result, resp, nil), nil)
+	if failure != "" {
+		return b.send(ctx, "✗ "+failure, nil)
 	}
 	if messageID != 0 {
 		_ = b.react(ctx, messageID)
 	}
 	return nil
-}
-
-// isForwardCommand is any text that starts as /fwd or /forward.
-func isForwardCommand(text string) bool {
-	first := strings.ToLower(strings.Fields(text + " ")[0])
-	return first == "/fwd" || first == "/forward"
-}
-
-// forwardCommand parses "/fwd @name [note]" (or /forward).
-func forwardCommand(text string) (fwd struct{ to, note string }, ok bool) {
-	fields := strings.SplitN(strings.TrimSpace(text), " ", 3)
-	if len(fields) < 2 {
-		return fwd, false
-	}
-	switch strings.ToLower(fields[0]) {
-	case "/fwd", "/forward":
-	default:
-		return fwd, false
-	}
-	if !strings.HasPrefix(fields[1], "@") || len(fields[1]) < 2 {
-		return fwd, false
-	}
-	fwd.to = strings.TrimPrefix(fields[1], "@")
-	if len(fields) == 3 {
-		fwd.note = strings.TrimSpace(fields[2])
-	}
-	return fwd, true
 }
 
 // onForward passes the item the human swipe-replied to on to another agent

@@ -460,9 +460,15 @@ func SendOutcome(ask *Ask, reason string) (outcome, why string) {
 // it sent closed, so every surface can show it (#762 item 5). The settle
 // drainer calls it for every close, in the tracker's order, so evictions and
 // failed sends are recorded too. The first outcome recorded stays. Live
-// clients hear it as inbox_updated; nothing is posted to a surface.
+// clients hear it as inbox_updated. A send that expired unanswered is also
+// announced to the surface the human wrote it on, under their message:
+// otherwise a chat surface, which shows no send state, would stay silent
+// (#762 item 22). An answer needs no notice (it arrives itself), nor does
+// the human's own withdrawal, nor a send that failed at once (send_failed):
+// the route already told the surface it was not sent.
 func (i *Inbox) recordSendClosed(ctx context.Context, ask *Ask, reason string) {
 	outcome, why := SendOutcome(ask, reason)
+	announce := outcome == ResolutionExpired
 	by, byName := daemonResolver, ""
 	switch outcome {
 	case OutcomeAnswered, OutcomeDeclined:
@@ -470,7 +476,7 @@ func (i *Inbox) recordSendClosed(ctx context.Context, ask *Ask, reason string) {
 	case ResolutionWithdrawn:
 		by = string(ask.FromPeerID)
 	}
-	i.resolveSend(ctx, ask.CorrelationID, outcome, by, byName, why)
+	i.resolveSend(ctx, ask.CorrelationID, outcome, by, byName, why, announce)
 }
 
 // RecordSendCancelled records that someone other than the human (the
@@ -488,17 +494,17 @@ func (i *Inbox) RecordSendCancelled(ctx context.Context, ask *Ask, by, byName, r
 	if reason != "" {
 		why += ": " + reason
 	}
-	i.resolveSend(ctx, ask.CorrelationID, ResolutionClosed, by, byName, why)
+	i.resolveSend(ctx, ask.CorrelationID, ResolutionClosed, by, byName, why, false)
 }
 
-func (i *Inbox) resolveSend(ctx context.Context, cid, outcome, by, byName, why string) {
+func (i *Inbox) resolveSend(ctx context.Context, cid, outcome, by, byName, why string, announce bool) {
 	items, err := i.store.UnresolvedOutboundAsks(ctx, cid)
 	if err != nil {
 		log.Printf("inbox: outcome of %s: %v", cid, err)
 		return
 	}
 	for idx := range items {
-		if _, err := i.resolve(ctx, &items[idx], outcome, by, byName, why, false); err != nil {
+		if _, err := i.resolve(ctx, &items[idx], outcome, by, byName, why, announce); err != nil {
 			log.Printf("inbox: outcome of %s: %v", cid, err)
 		}
 	}
@@ -527,8 +533,11 @@ func (i *Inbox) resolve(ctx context.Context, item *state.InboxItem, resolution, 
 	i.trace(ctx, item, "inbox_resolved", "", detail)
 	i.reg.AddEvent(ctx, "inbox_updated", detail)
 	if announce {
-		id := item.ID
-		i.spawn(func() { i.announceResolved(id, resolution, byName, reason) })
+		id, sentTo := item.ID, ""
+		if item.Direction == state.InboxOut {
+			sentTo = item.ToName
+		}
+		i.spawn(func() { i.announceResolved(id, resolution, byName, reason, sentTo) })
 	}
 	return true, nil
 }
@@ -759,7 +768,7 @@ func (i *Inbox) ItemByDelivery(ctx context.Context, deliveryID string) (*state.I
 // announceResolved tells each live inbox surface that rendered the item which
 // of its messages to mark. Best effort: the item's state is already stored
 // and every client reads it from there.
-func (i *Inbox) announceResolved(itemID, resolution, byName, reason string) {
+func (i *Inbox) announceResolved(itemID, resolution, byName, reason, sentTo string) {
 	ctx, cancel := context.WithTimeout(i.baseCtx, i.pushTimeout+5*time.Second)
 	defer cancel()
 	for _, t := range i.pushTargets("") {
@@ -773,6 +782,9 @@ func (i *Inbox) announceResolved(itemID, resolution, byName, reason string) {
 		frame := map[string]any{
 			"type": string(proto.FrameInboxResolved), "item_id": itemID, "resolution": resolution,
 			"by": byName, "reason": reason, "refs": refs,
+		}
+		if sentTo != "" {
+			frame["sent_to"] = sentTo // the human's own send, to this agent
 		}
 		if err := i.transport.Send(ctx, t.peer.PeerID, frame); err != nil {
 			log.Printf("inbox: tell %s that %s was %s: %v", t.name, itemID, resolution, err)

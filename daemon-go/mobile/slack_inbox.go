@@ -17,7 +17,7 @@ import (
 // item the daemon names a reply_to_ref for is posted into that ref's thread
 // (thread_ts), and a human reply in an item's thread answers that item
 // through POST /inbox/reply. A choice question renders as buttons, an
-// acknowledge question as one Ack button, and a tool approval adds Deny.
+// acknowledge question as one Got it button, and a tool approval adds Deny.
 // The bridge also declares inbox_hold, so quiet hours (#476) apply here.
 //
 // Read state follows what the human does: a reply or a button tap reads the
@@ -224,7 +224,7 @@ func (b *Slack) inboxBlocks(id string, item map[string]any, text string) []any {
 	}
 	switch question["kind"] {
 	case "acknowledge":
-		button("✓ Ack", "ix:a:"+id)
+		button("✓ Got it", "ix:a:"+id)
 	case "choice":
 		options, _ := question["options"].([]any)
 		var ids []string
@@ -286,7 +286,7 @@ func (b *Slack) onInboxAction(ctx context.Context, value, threadTS string) (hand
 	action, id := parts[0], parts[1]
 	switch action {
 	case "a":
-		return true, b.replyInbox(ctx, id, threadTS, map[string]any{"surface": "slack", "text": ""}, ":white_check_mark: Acked")
+		return true, b.replyInbox(ctx, id, threadTS, map[string]any{"surface": "slack", "text": ""}, ":white_check_mark: Got it")
 	case "o":
 		if len(parts) != 3 {
 			return true, nil

@@ -172,7 +172,7 @@ func TestTelegramSendsAgentAttachmentAsPhoto(t *testing.T) {
 	}
 }
 
-func TestSlackFiltersChannelAndUsesStickyTarget(t *testing.T) {
+func TestSlackFiltersChannelAndSendsOnTheConversation(t *testing.T) {
 	daemonServer, requests := fakeDaemon(t)
 	var mu sync.Mutex
 	var posts []map[string]any
@@ -188,51 +188,67 @@ func TestSlackFiltersChannelAndUsesStickyTarget(t *testing.T) {
 	peer := NewDaemonPeer(daemonServer.URL, "secret", "slack", "/slack", "default")
 	bot := NewSlack("xoxb", "xapp", "C1", peer)
 	bot.apiBase = slackAPI.URL
-	bot.setTarget("worker")
 	if err := bot.onEvent(context.Background(), map[string]any{"type": "message", "channel": "other", "text": "ignore"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := bot.onEvent(context.Background(), map[string]any{"type": "message", "channel": "C1", "text": "investigate"}); err != nil {
-		t.Fatal(err)
+	for _, event := range []map[string]any{
+		{"type": "message", "channel": "C1", "text": "investigate", "ts": "1.000100"},
+		{"type": "message", "channel": "C1", "text": "@worker look", "ts": "1.000200"},
+	} {
+		if err := bot.onEvent(context.Background(), event); err != nil {
+			t.Fatal(err)
+		}
 	}
-	request := <-requests
-	if request.path != "/ask" || request.payload["to_peer"] != "worker" || request.payload["text"] != "investigate" {
-		t.Fatalf("bad daemon request: %+v", request)
+	// Plain text goes to the orchestrator (no to), @name to that agent; no
+	// sticky target carries the first into the second.
+	first, second := <-requests, <-requests
+	if first.path != "/conversation" || first.payload["to"] != nil || first.payload["text"] != "investigate" ||
+		first.payload["surface"] != "slack" || first.payload["idempotency_key"] != "slack:1.000100" || first.payload["ref"] != "1.000100" {
+		t.Fatalf("plain text = %+v", first)
+	}
+	if second.path != "/conversation" || second.payload["to"] != "worker" || second.payload["text"] != "look" {
+		t.Fatalf("@name = %+v", second)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(posts) != 1 || !strings.Contains(posts[0]["text"].(string), "worker") {
+	if len(posts) != 2 || !strings.Contains(posts[0]["text"].(string), "orchestrator") || posts[0]["thread_ts"] != "1.000100" || !strings.Contains(posts[1]["text"].(string), "worker") {
 		t.Fatalf("Slack confirmations = %v", posts)
 	}
 }
 
-// Slack has no ask/notify choice either (#762 item 3): notify and fyi are
-// refused with a word, never sent on as a message.
-func TestSlackRefusesNotify(t *testing.T) {
+// Slack has no ask/notify choice and no sticky target either (#762 items
+// 3, 4, 23): those commands are refused with a word, never sent on.
+func TestSlackRefusesRetiredCommands(t *testing.T) {
 	daemonServer, requests := fakeDaemon(t)
-	slackAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"ok":true}`))
-	}))
-	t.Cleanup(slackAPI.Close)
+	slackAPI, sent := recorder(t, "text")
 	bot := NewSlack("xoxb", "xapp", "C1", NewDaemonPeer(daemonServer.URL, "secret", "slack", "/slack", "default"))
 	bot.apiBase = slackAPI.URL
-	bot.setTarget("worker")
-	for _, text := range []string{"notify @alpha hi", "fyi", "fyi @alpha done"} {
+	texts := []string{"notify @alpha hi", "fyi", "fyi @alpha done", "select @beta", "switch @beta", "clear"}
+	for _, text := range texts {
 		if err := bot.onEvent(context.Background(), map[string]any{"type": "message", "channel": "C1", "text": text}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if err := bot.onInteraction(context.Background(), map[string]any{"actions": []any{map[string]any{"value": "target:repow-1-x"}}}); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case req := <-requests:
-		t.Fatalf("notify was sent: %+v", req)
+		t.Fatalf("a retired command was sent: %+v", req)
 	default:
+	}
+	if got := sent(); len(got) != len(texts)+1 || got[0] != slackRetired {
+		t.Fatalf("answers = %q", got)
 	}
 }
 
 // Text that merely starts with "fyi" is an ordinary message, not the old
 // command.
 func TestSlackFYIWordIsAMessage(t *testing.T) {
-	if retiredSlackNotify("fyi the deploy is green") || !retiredSlackNotify("fyi @alpha done") || !retiredSlackNotify("notify") {
-		t.Fatal("retiredSlackNotify matches the wrong text")
+	if slackRetiredCommand("fyi the deploy is green") || slackRetiredCommand("select the best option and go") || slackRetiredCommand("switch branches") || slackRetiredCommand("to staging") || !slackRetiredCommand("fyi @alpha done") || !slackRetiredCommand("notify") {
+		t.Fatal("slackRetiredCommand matches the wrong text")
+	}
+	if slackAllCommand("all good") || slackAllCommand("all of it") || !slackAllCommand("all") || !slackAllCommand("All 5") {
+		t.Fatal("slackAllCommand matches the wrong text")
 	}
 }

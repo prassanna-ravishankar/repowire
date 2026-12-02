@@ -61,8 +61,7 @@ func TestBridgesTellTheHumanAMessageIsTooLong(t *testing.T) {
 	slackAPI, slackSent := recorder(t, "text")
 	sl := NewSlack("xoxb", "xapp", "C1", NewDaemonPeer(refusingDaemon(t).URL, "", "slack", "/slack", "default"))
 	sl.apiBase = slackAPI.URL
-	sl.setTarget("worker")
-	if err := sl.onEvent(context.Background(), map[string]any{"type": "message", "channel": "C1", "text": strings.Repeat("长", 30000)}); err != nil {
+	if err := sl.onEvent(context.Background(), map[string]any{"type": "message", "channel": "C1", "text": "@worker " + strings.Repeat("长", 30000)}); err != nil {
 		t.Fatal(err)
 	}
 	if sent := slackSent(); len(sent) != 1 || !strings.Contains(sent[0], "Too long to send") || !strings.Contains(sent[0], "Split it") {

@@ -73,6 +73,7 @@ interface EventWithProperties {
     field?: string
     delta?: string
     status?: { type?: string }
+    permissionID?: string // permission.replied
   }
 }
 
@@ -155,6 +156,8 @@ const MAX_RECONNECT_ATTEMPTS = 50
 let projectPath: string = ""
 let serverUrl: string | null = null
 let opencodeClient: OpenCodeClient | null = null
+// Correlation ids of permission questions still waiting on the human.
+const pendingPermissions = new Set<string>()
 let activeModel: { providerID: string; modelID: string } | null = null
 let circle: string = ""
 let circleSource = "tmux"
@@ -1117,6 +1120,15 @@ ${me.peerId || ""}	${me.peerName}			not registered			`
           if (existing) renamePeer(existing, info.title ?? "")
           else ensurePeer({ id: info.id, title: info.title })
         }
+      } else if (typedEvent.type === "permission.replied") {
+        // Answered at the local prompt (or by our own reply): withdraw the
+        // question from the human's surfaces.
+        const cid = "oc-perm-" + String(props?.permissionID ?? "")
+        if (pendingPermissions.delete(cid)) {
+          daemon(`/acp/permissions/${encodeURIComponent(cid)}/decision`, {
+            outcome: "cancelled", message: "answered in OpenCode",
+          }).catch(() => undefined)
+        }
       } else if (typedEvent.type === "session.deleted") {
         const info = props?.info as SessionEventInfo | undefined
         if (info?.id) removePeer(info.id)
@@ -1182,38 +1194,49 @@ ${me.peerId || ""}	${me.peerName}			not registered			`
         applyPartDelta(conn, props as MessagePartDeltaProps)
       }
     },
-    // Permission relay: forward tool-approval prompts to the mesh so
-    // telegram/dashboard users can see what opencode is asking for. Attribute
-    // from the calling session's peer when sessionID is in the input.
+    // Permission relay: a tool-approval prompt is also a tool_permission
+    // question to the human, answerable from any surface (app, web, Telegram,
+    // Slack) while the local prompt stays up. The first answer wins: Allow
+    // replies "once" to OpenCode, Deny replies "reject"; an answer at the
+    // local prompt withdraws the question. A timeout decides nothing.
     "permission.ask": async (input, _output) => {
-      try {
-        const payload = input as Record<string, unknown>
-        // opencode field names: `permission` is the permission slug (e.g. "bash"),
-        // `sessionID` is canonical (packages/opencode/src/permission/index.ts:40-52).
-        const toolName = (payload.permission || payload.name || "tool") as string
-        const description = (payload.description || "") as string
-        const requestId = (payload.id || payload.request_id || "") as string
-        const sid = payload.sessionID as string | undefined
-        const me = callerPeer(sid ? { sessionID: sid } : undefined)
-        const controller = new AbortController()
-        const timeout = setTimeout(() => controller.abort(), 1500)
-        await fetch(`${DAEMON_URL}/notify`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({
+      const payload = input as Record<string, unknown>
+      const permissionID = (payload.id || "") as string
+      const sid = payload.sessionID as string | undefined
+      if (!permissionID || !sid) return
+      const toolName = (payload.type || payload.permission || "tool") as string
+      const title = (payload.title || payload.description || "") as string
+      const me = callerPeer({ sessionID: sid })
+      const cid = "oc-perm-" + permissionID
+      pendingPermissions.add(cid)
+      void (async () => {
+        try {
+          const answer = await daemon("/questions/ask-blocking", {
             from_peer: me.peerName,
-            to_peer: "telegram",
-            text:
-              `Permission request: ${toolName}\n` +
-              (description ? `${description}\n` : "") +
-              (requestId ? `Reply "yes ${requestId}" or "no ${requestId}"` : ""),
-          }),
-        }).catch(() => undefined)
-        clearTimeout(timeout)
-      } catch (e) {
-        dbg("[repowire] permission relay failed:", e)
-      }
+            prompt: `Allow ${toolName}? ${title}`.trim(),
+            options: [{ id: "allow", title: `Allow ${toolName}` }],
+            scope: "tool_permission",
+            timeout_seconds: 55,
+            correlation_id: cid,
+            origin: "opencode_permission",
+            metadata: { tool_name: toolName, tool_input: title, session_id: sid, cwd: directory },
+          }) as { outcome?: string; option_id?: string; message?: string }
+          if (!pendingPermissions.has(cid)) return // answered locally
+          let response: "once" | "reject" | undefined
+          if (answer.outcome === "answered" && answer.option_id === "allow") response = "once"
+          else if (answer.outcome === "denied" && answer.message !== "blocking question timed out") response = "reject"
+          if (response) {
+            await opencodeClient?.postSessionIdPermissionsPermissionId({
+              path: { id: sid, permissionID },
+              body: { response },
+            })
+          }
+        } catch (e) {
+          dbg("[repowire] permission relay failed:", e)
+        } finally {
+          pendingPermissions.delete(cid)
+        }
+      })()
     },
     // Per-session system prompt: tell the LLM which peer name it is so it
     // introduces itself correctly when other peers ask.

@@ -26,7 +26,6 @@ type Slack struct {
 	http     *http.Client
 
 	mu      sync.Mutex
-	target  string
 	options map[string][]string // inbox item id → its choice option ids, by button index
 
 	// inbox carries inbox_item frames from the daemon read loop to one
@@ -58,9 +57,6 @@ func NewSlack(botToken, appToken, channel string, daemon *DaemonPeer) *Slack {
 func (b *Slack) Run(ctx context.Context) error {
 	if b.botToken == "" || b.appToken == "" || b.channel == "" {
 		return fmt.Errorf("SLACK_BOT_TOKEN, SLACK_APP_TOKEN, and SLACK_CHANNEL_ID are required")
-	}
-	if target := b.daemon.DefaultTarget(ctx); target != "" {
-		b.setTarget(target)
 	}
 	return runTogether(ctx, func(ctx context.Context) error {
 		go b.inboxWorker(ctx)
@@ -129,6 +125,14 @@ func (b *Slack) send(ctx context.Context, text string, blocks any) error {
 func (b *Slack) onDaemon(ctx context.Context, message map[string]any) error {
 	if textField(message, "type") == "inbox_item" {
 		return b.enqueueInboxItem(ctx, message)
+	}
+	if textField(message, "type") == "inbox_resolved" {
+		// Said in the item's thread (its first ref is the root).
+		refs, _ := message["refs"].([]any)
+		if len(refs) == 0 {
+			return nil
+		}
+		return b.sendThread(ctx, fmt.Sprint(refs[0]), escapeSlack(resolvedNote(message)))
 	}
 	typ, from, text := textField(message, "type"), textField(message, "from_peer"), textField(message, "text")
 	prefix, ok := map[string]string{"notify": "", "query": ":question: ", "ask": ":question: ", "broadcast": ":loudspeaker: "}[typ]
@@ -224,15 +228,25 @@ func (b *Slack) onEvent(ctx context.Context, event map[string]any) error {
 	if text == "" {
 		return nil
 	}
+	thread, ts := textField(event, "thread_ts"), textField(event, "ts")
+	if thread != "" && thread != ts {
+		// fwd in an item's thread passes that item on; one that does not
+		// parse is never sent on as an answer.
+		if forward, ok := forwardCommand(text); ok {
+			return b.onForward(ctx, thread, ts, forward)
+		}
+		if isForwardCommand(text) {
+			return b.sendThread(ctx, thread, "Usage: in a message's thread, `fwd @name` and an optional note.")
+		}
+	}
 	// A reply in an inbox item's thread answers that item.
-	thread := textField(event, "thread_ts")
-	if handled, err := b.onThreadReply(ctx, thread, textField(event, "ts"), text); handled || err != nil {
+	if handled, err := b.onThreadReply(ctx, thread, ts, text); handled || err != nil {
 		return err
 	}
-	// Anything else is an ordinary message. Its origin is the Slack thread
-	// root it belongs to (its own ts at top level), so the agent's answer is
-	// posted in that thread: thread_ts must name a root, never a reply.
-	return b.onText(ctx, text, firstText(thread, textField(event, "ts")))
+	// Anything else is a new message. Its origin is the Slack thread root it
+	// belongs to (its own ts at top level), so the agent's answer is posted
+	// in that thread: thread_ts must name a root, never a reply.
+	return b.onText(ctx, text, firstText(thread, ts), ts)
 }
 
 func (b *Slack) onInteraction(ctx context.Context, payload map[string]any) error {
@@ -247,13 +261,9 @@ func (b *Slack) onInteraction(ctx context.Context, payload map[string]any) error
 	if handled, err := b.onInboxAction(ctx, value, thread); handled || err != nil {
 		return err
 	}
-	if strings.HasPrefix(value, "target:") {
-		b.setTarget(strings.TrimPrefix(value, "target:"))
-		return b.send(ctx, "Now talking to *@"+escapeSlack(b.targetName())+"*.", nil)
-	}
-	if value == "clear" {
-		b.setTarget("")
-		return b.send(ctx, "Cleared. No active conversation.", nil)
+	if strings.HasPrefix(value, "target:") || value == "clear" {
+		// A peer button from before #762: there is no sticky target now.
+		return b.sendThread(ctx, thread, slackRetired)
 	}
 	if value == "peers" {
 		return b.sendPeers(ctx)
@@ -261,62 +271,85 @@ func (b *Slack) onInteraction(ctx context.Context, payload map[string]any) error
 	return nil
 }
 
-// onText handles a human message; root is the Slack thread it belongs to
-// ("" when unknown), sent as the ask's origin.
-func (b *Slack) onText(ctx context.Context, text, root string) error {
-	lower := strings.ToLower(text)
+// slackRetired answers the sticky-target and notify commands (#762).
+const slackRetired = "That command is gone. Every message goes to the orchestrator, or to an agent when it starts with `@name`, and is tracked until it is answered."
+
+// onText handles a human message: a command, or a new message to the
+// orchestrator (or `@name`) through POST /conversation, as on Telegram.
+// root is the Slack thread it belongs to, where answers are posted; ts is
+// the message itself, its idempotency key.
+func (b *Slack) onText(ctx context.Context, text, root, ts string) error {
+	command, lower := strings.ToLower(strings.Fields(text + " ")[0]), strings.ToLower(text)
 	switch {
 	case lower == "peers" || lower == "list":
 		return b.sendPeers(ctx)
-	case lower == "clear":
-		b.setTarget("")
-		return b.send(ctx, "Cleared. No active conversation.", nil)
-	case strings.HasPrefix(lower, "select ") || strings.HasPrefix(lower, "switch "):
-		parts := strings.SplitN(text, " ", 2)
-		b.setTarget(strings.TrimPrefix(strings.TrimSpace(parts[1]), "@"))
-		return b.send(ctx, "Now talking to *@"+escapeSlack(b.targetName())+"*.", nil)
-	case retiredSlackNotify(lower):
-		// No ask/notify choice where the human types (#762 item 3): say so
-		// rather than send the command word to someone as a message.
-		return b.send(ctx, "`notify` and `fyi` are gone: every message is tracked until it is answered. Send it as `@name message`, or as plain text to the current conversation.", nil)
+	case lower == "inbox":
+		return b.sendInbox(ctx, root)
+	case slackAllCommand(text):
+		return b.sendAll(ctx, root, strings.TrimSpace(text[len(command):]))
+	case isForwardCommand(text):
+		return b.sendThread(ctx, root, "To pass a message on, reply in its thread with `fwd @name` and an optional note.")
+	case slackRetiredCommand(text):
+		return b.sendThread(ctx, root, slackRetired)
 	}
-	mode, target, message, targeted := parseTargeted(text, false)
-	if !targeted {
-		mode, target, message = "ask", b.targetName(), text
+	to, body := chatMessage(text)
+	if body == "" {
+		return b.sendThread(ctx, root, "Message text is required.")
 	}
-	if target == "" {
-		target = b.targetName()
-	}
-	if target == "" {
-		target = b.daemon.DefaultTarget(ctx)
-	}
-	if target == "" {
-		return b.send(ctx, "No active conversation. Use `peers` or `@name message`.", nil)
-	}
-	if message == "" {
-		return b.send(ctx, "Message text is required.", nil)
-	}
-	b.setTarget(target)
-	var origin map[string]any
-	if root != "" {
-		origin = map[string]any{"surface": "slack", "ref": root}
-	}
-	result, err := b.daemon.SendFrom(ctx, target, message, mode, nil, origin)
+	return b.sendConversation(ctx, map[string]any{"text": body, "to": to}, root, ts)
+}
+
+// sendConversation sends the human's message (chatSend) and says so in its
+// thread. An unknown outcome is returned.
+func (b *Slack) sendConversation(ctx context.Context, payload map[string]any, root, ts string) error {
+	failure, err := chatSend(ctx, b.daemon, "slack", ts, root, payload)
 	if detail, ok := TooLong(err); ok {
-		return b.send(ctx, ":x: Too long to send: "+escapeSlack(detail), nil)
+		return b.sendThread(ctx, root, ":x: Too long to send: "+escapeSlack(detail))
 	}
 	if err != nil {
-		return b.send(ctx, ":x: "+escapeSlack(err.Error()), nil)
+		// Slack acks every envelope before it is handled, so nothing
+		// redelivers this message: say the outcome is unknown.
+		return b.sendThread(ctx, root, ":warning: Not sure it was sent ("+escapeSlack(err.Error())+"). Check `inbox` before sending it again.")
 	}
-	if mode == "ask" {
-		cid := textField(result, "correlation_id")
-		suffix := ""
-		if cid != "" {
-			suffix = " `#" + shortID(cid) + "`"
-		}
-		return b.send(ctx, ":question: → *@"+escapeSlack(target)+"*"+suffix, nil)
+	if failure != "" {
+		return b.sendThread(ctx, root, ":x: "+escapeSlack(failure))
 	}
-	return b.send(ctx, ":white_check_mark: → *@"+escapeSlack(target)+"*", nil)
+	who := "the orchestrator"
+	if to, _ := payload["to"].(string); to != "" {
+		who = "*@" + escapeSlack(to) + "*"
+	}
+	if payload["forward_ref"] != nil {
+		return b.sendThread(ctx, root, ":arrow_right: Passed on to "+who+".")
+	}
+	return b.sendThread(ctx, root, ":white_check_mark: Sent to "+who+".")
+}
+
+// onForward passes the item whose thread this is on to another agent
+// (#762 item 1): an open ask the human holds is delegated, anything else is
+// sent on quoted, as on every other surface.
+func (b *Slack) onForward(ctx context.Context, thread, ts string, fwd struct{ to, note string }) error {
+	return b.sendConversation(ctx, map[string]any{"forward_ref": thread, "to": fwd.to, "text": fwd.note}, thread, ts)
+}
+
+// sendInbox lists what needs the human, then what is unread.
+func (b *Slack) sendInbox(ctx context.Context, root string) error {
+	lines, ok := inboxDigest(ctx, b.daemon)
+	if !ok {
+		return b.sendThread(ctx, root, ":x: "+escapeSlack(lines[0]))
+	}
+	if len(lines) > 1 {
+		lines = append(lines, "", "Reply in a message's thread to answer it.")
+	}
+	return b.sendThread(ctx, root, escapeSlack(strings.Join(lines, "\n")))
+}
+
+// sendAll is the last n items across every agent.
+func (b *Slack) sendAll(ctx context.Context, root, arg string) error {
+	lines, ok := allDigest(ctx, b.daemon, arg, "`all`")
+	if !ok && !strings.HasPrefix(lines[0], "Usage") {
+		lines[0] = ":x: " + lines[0]
+	}
+	return b.sendThread(ctx, root, escapeSlack(strings.Join(lines, "\n")))
 }
 
 func (b *Slack) sendPeers(ctx context.Context) error {
@@ -330,7 +363,7 @@ func (b *Slack) sendPeers(ctx context.Context) error {
 	blocks := make([]any, 0, len(peers))
 	names := make([]string, 0, len(peers))
 	for _, peer := range peers {
-		name, target := textField(peer, "display_name"), peerTarget(peer)
+		name := textField(peer, "display_name")
 		names = append(names, name)
 		line := ":large_green_circle: *" + escapeSlack(name) + "*"
 		if description := textField(peer, "description"); description != "" {
@@ -338,22 +371,10 @@ func (b *Slack) sendPeers(ctx context.Context) error {
 		}
 		blocks = append(blocks, map[string]any{
 			"type": "section", "text": map[string]string{"type": "mrkdwn", "text": line},
-			"accessory": map[string]string{"type": "button", "text": "💬 " + name, "value": "target:" + target, "action_id": "select_" + name},
 		})
 	}
+	blocks = append(blocks, map[string]any{"type": "context", "elements": []any{map[string]string{"type": "mrkdwn", "text": "Start a message with `@name` to send it to one of them."}}})
 	return b.send(ctx, "Online: "+strings.Join(names, ", "), blocks)
-}
-
-func (b *Slack) setTarget(target string) {
-	b.mu.Lock()
-	b.target = target
-	b.mu.Unlock()
-}
-
-func (b *Slack) targetName() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.target
 }
 
 func escapeSlack(text string) string {
@@ -362,13 +383,36 @@ func escapeSlack(text string) string {
 	return strings.ReplaceAll(text, ">", "&gt;")
 }
 
-// retiredSlackNotify is the old notify command: the bare word, or the word
-// followed by @name. "fyi the deploy is green" is ordinary text and is sent.
-func retiredSlackNotify(lower string) bool {
+// slackRetiredCommand is a sticky-target or notify command (#762): select,
+// switch or to with @name, a bare clear, or notify/fyi as the bare word or
+// with @name. "switch branches", "to staging" and "fyi the deploy is
+// green" are ordinary text and are sent.
+func slackRetiredCommand(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	fields := strings.Fields(lower)
+	switch {
+	case lower == "clear":
+		return true
+	case len(fields) == 2 && strings.HasPrefix(fields[1], "@") && (fields[0] == "select" || fields[0] == "switch" || fields[0] == "to"):
+		return true
+	}
 	for _, word := range []string{"notify", "fyi"} {
 		if lower == word || strings.HasPrefix(lower, word+" @") {
 			return true
 		}
 	}
 	return false
+}
+
+// slackAllCommand is "all" alone or with a count: "all good" is a message.
+func slackAllCommand(text string) bool {
+	fields := strings.Fields(strings.ToLower(text))
+	if len(fields) == 0 || fields[0] != "all" || len(fields) > 2 {
+		return false
+	}
+	if len(fields) == 2 {
+		_, err := strconv.Atoi(fields[1])
+		return err == nil
+	}
+	return true
 }

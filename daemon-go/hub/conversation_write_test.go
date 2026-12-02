@@ -453,6 +453,18 @@ func TestEveryHumanSendWaitsForAnOfflineAgent(t *testing.T) {
 		t.Fatalf("the human's scheduled ask to an offline agent failed: %v", err)
 	}
 	cids = append(cids, scheduled)
+	// The human forwards an open ask they hold to the offline agent: the
+	// delegation waits too (#762 item 18).
+	held2 := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "who owns the port?"}))
+	heldCID := held2["correlation_id"].(string)
+	fwd := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"forward": s.itemFor(t, heldCID).ID, "to": string(gone.id), "text": "yours", "idempotency_key": "fwd-offline"}))
+	if fwd["forwarded"] != "delegated" {
+		t.Fatalf("forwarding an open ask to an offline agent = %+v", fwd)
+	}
+	if ask, ok := s.asks.Get(heldCID); !ok || ask.Closed || ask.ToPeerID != gone.id {
+		t.Fatalf("the forwarded ask is not open with gone: %+v", ask)
+	}
+	cids = append(cids, heldCID)
 
 	// An agent's ask still fails loud.
 	if resp := postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": string(gone.id), "text": "you there?"}); resp.StatusCode == http.StatusOK {
@@ -515,5 +527,45 @@ func TestConversationForwardBySurfaceRef(t *testing.T) {
 	}
 	if code, _ := post(map[string]any{"forward_ref": "500", "to": string(beta.id), "idempotency_key": "f3"}); code != 400 {
 		t.Fatalf("forward_ref without surface = %d, want 400", code)
+	}
+}
+
+// #762 item 22: a human send that ends with no answer is announced to the
+// surface it was written on, under the human's message; an answered one is
+// not (the answer arrives itself).
+func TestUnansweredSendIsAnnouncedToItsSurface(t *testing.T) {
+	s := newInboxStack(t)
+	tg := s.connect(t, map[string]any{"display_name": "telegram", "circle": "default", "backend": "claude-code",
+		"role": "service", "path": "/telegram", "capabilities": []string{proto.CapInboxSurface}}, nil)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	gone := s.connect(t, map[string]any{"display_name": "gone", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/gone"}, nil)
+	_ = gone.conn.Close(websocket.StatusNormalClosure, "")
+	deadline := time.Now().Add(3 * time.Second)
+	for s.h.transport.IsConnected(gone.id) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	send := func(to proto.PeerID, ref string) string {
+		t.Helper()
+		body := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"text": "status?", "to": string(to), "surface": "telegram", "ref": ref, "idempotency_key": "telegram:" + ref}))
+		cid, _ := body["correlation_id"].(string)
+		if cid == "" {
+			t.Fatalf("send = %+v", body)
+		}
+		return cid
+	}
+	answered := send(alpha.id, "700")
+	decodeBody(t, postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": answered, "from_peer": string(alpha.id), "message": "green"}))
+	expired := send(gone.id, "701")
+	if _, closed := s.asks.Close(context.Background(), expired, "expired"); !closed {
+		t.Fatal("could not expire the send")
+	}
+	frame := tg.waitFrame(func(f map[string]any) bool { return f["type"] == "inbox_resolved" })
+	refs, _ := frame["refs"].([]any)
+	if frame["sent_to"] != "gone-claude-code" || frame["resolution"] != "expired" || len(refs) != 1 || refs[0] != "701" {
+		t.Fatalf("the announcement = %+v", frame)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := len(tg.framesWhere(func(f map[string]any) bool { return f["type"] == "inbox_resolved" })); n != 1 {
+		t.Fatalf("%d inbox_resolved frames, want only the expired send's", n)
 	}
 }

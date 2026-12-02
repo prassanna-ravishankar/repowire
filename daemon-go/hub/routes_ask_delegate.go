@@ -149,18 +149,21 @@ func (h *Hub) delegateAsk(ctx context.Context, cid string, req DelegateRequest) 
 // deliverHop delivers a hand-off (a delegation or a reassign) to its new
 // holder, under the Claim that made it: sender is who the new holder hears it
 // from. A failed delivery undoes the hop, returning the ask to its previous
-// holder, and fails loudly. before is the ask as claimed, moved as moved.
+// holder, and fails loudly, except when the human hands it on: like any human
+// send, it waits for a new holder with no live connection. before is the ask
+// as claimed, moved as moved.
 func (h *Hub) deliverHop(ctx context.Context, before, moved *service.Ask, hop service.Delegation, sender, text string) (service.AskResult, error) {
 	cid := moved.CorrelationID
 	delivered, err := h.ask.delivery.DeliverAsk(ctx, service.DeliverAskParams{
-		FromPeer:      sender,
-		ToPeer:        string(hop.ToPeerID),
-		Text:          text,
-		CorrelationID: cid,
-		BypassCircle:  true, // the caller authorized the hand-off
-		Attachments:   moved.Attachments,
-		Question:      moved.Question,
-		InReplyTo:     moved.InReplyTo,
+		FromPeer:         sender,
+		ToPeer:           string(hop.ToPeerID),
+		Text:             text,
+		CorrelationID:    cid,
+		BypassCircle:     true, // the caller authorized the hand-off
+		Attachments:      moved.Attachments,
+		Question:         moved.Question,
+		InReplyTo:        moved.InReplyTo,
+		DeferUnreachable: h.fromHuman(sender),
 	})
 	if err != nil {
 		h.traceAsk(ctx, cid, "delegate_failed", "fail", before, map[string]any{"to_peer_id": string(hop.ToPeerID), "error": err.Error()})
