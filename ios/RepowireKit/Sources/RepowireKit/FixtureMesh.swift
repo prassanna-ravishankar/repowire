@@ -580,7 +580,8 @@ public actor FixtureMesh: MeshService {
         return SpawnConfig(
             commands: Dictionary(uniqueKeysWithValues: backends.map { ($0, $0) }),
             profiles: ["claude-code": ["review": SpawnProfile(description: "Read-only reviewer")]],
-            allowedPaths: ["~/src/repowire", "~/bench"], defaultCircle: "repowire")
+            // A daemon from before default_circle names none.
+            allowedPaths: ["~/src/repowire", "~/bench"], defaultCircle: registry ? "repowire" : nil)
     }
 
     public func spawn(_ spawn: SpawnRequest, machine: String?) async throws -> String? {

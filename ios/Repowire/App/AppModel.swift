@@ -640,7 +640,14 @@ final class AppModel {
     /// Only once the relay has named home: a relay without the registry
     /// lists bare daemons, and home's agents are then simply the agents.
     var showsMachines: Bool { (homeMachine != nil || homeOffline != nil) && machines.count > 1 }
-    var spawnMachines: [Machine] { machines.filter(\.canSpawn) }
+    /// Where a spawn can go. With home named: the machines that say they
+    /// can spawn, and those too old to say (no capabilities), whose own spawn
+    /// config decides. With home unknown there is one machine, where
+    /// untargeted requests land, as the web spawns there.
+    var spawnMachines: [Machine] {
+        guard homeMachine != nil || homeOffline != nil else { return [Machine(id: "Your computer", kind: nil, home: true)] }
+        return machines.filter { $0.canSpawn || ($0.capabilities ?? [:]).isEmpty }
+    }
 
     /// An agent on a machine other than home: what acts on that machine
     /// (nudge, share links) is not offered, as on the web.

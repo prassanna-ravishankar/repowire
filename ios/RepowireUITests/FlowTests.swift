@@ -355,7 +355,6 @@ final class FlowTests: XCTestCase {
         let row = app.reveal(app.buttons["peer.web"])
         XCTAssertFalse(row.label.contains("desk.local"), "No machine from the row's host: \(row.label)")
         XCTAssertFalse(app.buttons["peer.gpu-runner"].exists, "Another machine's agents load only once home is named")
-        XCTAssertFalse(app.buttons["agents.spawn"].exists, "No machine says it can spawn")
         row.tap()
         let field = app.textViews["composer.text"].waitToAppear()
         field.tap()
@@ -365,6 +364,24 @@ final class FlowTests: XCTestCase {
         // peer_id@host would be refused (404) and offer a retry.
         sleep(2)
         XCTAssertFalse(app.element("conversation.retry").exists, "Sent to its own id")
+    }
+
+    /// An old daemon (no registry, no default_circle) still spawns, as build
+    /// 23's web did: where requests land, no circle named or sent.
+    func testWithoutTheRegistrySpawnGoesWhereRequestsLand() {
+        let app = XCUIApplication.fixtures(extra: ["-noMachines"])
+        app.launch()
+        app.tab("Agents")
+        app.buttons["agents.spawn"].waitToAppear().tap()
+        app.element("spawn.sheet").waitToAppear()
+        let circle = app.textFields["spawn.circle"].firstMatch.waitToAppear()
+        XCTAssertEqual(circle.placeholderValue, "the machine's default")
+        app.buttons["~/bench"].firstMatch.waitToAppear().tap()
+        XCTAssertTrue(app.buttons["spawn.start"].firstMatch.isEnabled, "No circle needed: the daemon picks")
+        app.buttons["spawn.start"].firstMatch.tap()
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Started'")).firstMatch.waitToAppear(10)
+        app.buttons["Done"].firstMatch.tap()
+        app.reveal(app.buttons["peer.bench-claude-code"]).waitToAppear(10)
     }
 
     func testCollapsingACircleHidesItsPeers() {

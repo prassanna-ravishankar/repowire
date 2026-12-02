@@ -41,7 +41,7 @@ struct SpawnSheet: View {
                     Section("Machine") {
                         Picker("Machine", selection: $machineId) {
                             ForEach(model.spawnMachines) { machine in
-                                Text(machine.isHome ? "\(machine.id) (home)" : machine.id).tag(Optional(machine.id))
+                                Text(machine.isHome && model.showsMachines ? "\(machine.id) (home)" : machine.id).tag(Optional(machine.id))
                             }
                         }
                         .accessibilityIdentifier("spawn.machine")
@@ -80,9 +80,15 @@ struct SpawnSheet: View {
     @ViewBuilder private func runtime(_ config: SpawnConfig) -> some View {
         if config.enabled == false || config.backends.isEmpty {
             Section {
-                Text("This machine doesn't allow spawning. Set daemon.spawn in its config.yaml.")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.Palette.muted)
+                // The web's words.
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    Text(model.showsMachines ? "Spawn is disabled on \(machineId ?? "")." : "Spawn is disabled.")
+                    Text("Set daemon.spawn.commands and daemon.spawn.allowed_paths in ~/.repowire/config.yaml")
+                        .font(Theme.Typeface.mono(.caption))
+                }
+                .font(.footnote)
+                .foregroundStyle(Theme.Palette.muted)
+                .accessibilityIdentifier("spawn.disabled")
             }
         } else {
             Section("Runtime") {
@@ -113,16 +119,15 @@ struct SpawnSheet: View {
                 if let allowed = config.allowedPaths, !allowed.isEmpty { Text("This machine allows folders under these.") }
             }
             Section {
-                TextField("Circle, for example team", text: $circle)
+                // As the web words it: an old daemon (no default_circle) picks.
+                TextField(config.defaultCircle == nil ? "the machine's default" : "name a circle", text: $circle)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("spawn.circle")
             } header: {
                 Text("Circle")
             } footer: {
-                if config.defaultCircle == nil {
-                    Text("Leave it empty and the machine picks one.")
-                } else if config.defaultCircle?.isEmpty == true {
+                if config.defaultCircle?.isEmpty == true {
                     Text("Name the circle its team works in.")
                 }
             }
@@ -156,7 +161,8 @@ struct SpawnSheet: View {
                 path: path.trimmingCharacters(in: .whitespaces), backend: backend, profile: profile.isEmpty ? nil : profile,
                 circle: trimmedCircle.isEmpty ? nil : trimmedCircle)
             let name = try await model.spawn(request, on: machine)
-            started = "Started \(name ?? "an agent") on \(machine.id). It shows in Agents once it connects."
+            let on = model.showsMachines ? " on \(machine.id)" : ""
+            started = "Started \(name ?? "an agent")\(on). It shows in Agents once it connects."
             error = nil
         } catch {
             self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
