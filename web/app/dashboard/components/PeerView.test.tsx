@@ -2232,6 +2232,59 @@ describe("PeerView reply that answers an open ask (#734)", () => {
 
 describe("PeerView for an agent on another machine", () => {
   const FAR: Peer = { ...PEER, machine: "desk" };
+  // Its chat events come from its machine's stream (home's has none of them).
+  class FarStream {
+    static all: FarStream[] = [];
+    url: string;
+    onopen: (() => void) | null = null;
+    onmessage: ((e: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    closed = false;
+    constructor(url: string) {
+      this.url = url;
+      FarStream.all.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  beforeEach(() => {
+    FarStream.all = [];
+    vi.stubGlobal("EventSource", FarStream);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("follows the agent's chat on its own machine's stream, not as the inbox surface", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ turns: [], next_before: null }), { status: 200 })));
+    render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);
+    await waitFor(() => expect(FarStream.all).toHaveLength(1));
+    expect(FarStream.all[0].url).toBe("/events/stream?machine=desk");
+    act(() => {
+      FarStream.all[0].onmessage?.({ data: JSON.stringify(chatTurn("d1", "working on it", "2025-01-01T00:00:01Z")) });
+      FarStream.all[0].onmessage?.({ data: JSON.stringify(chatTurn("d2", "someone else", "2025-01-01T00:00:02Z", "peer-2")) });
+    });
+    expect(await screen.findByText("working on it")).toBeInTheDocument();
+    expect(screen.queryByText("someone else")).toBeNull();
+  });
+
+  it("opens no other stream for an agent on this machine", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    expect(FarStream.all).toHaveLength(0);
+  });
+
+  it("matches home's records of it by its remote id: its asks show and take the composer's answer", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const ask: InboxItem = {
+      id: "inb-far", direction: "in", kind: "ask", from: "alice", from_peer_id: "remote:desk:peer-1", text: "merge it?",
+      created_at: "2025-01-01T00:00:01Z", read: false, replied: false, correlation_id: "ask-far",
+    };
+    const bare: InboxItem = { ...ask, id: "inb-bare", from_peer_id: "peer-1", text: "a local namesake", correlation_id: "ask-bare" };
+    render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" inboxItems={[ask, bare]} onInboxReply={vi.fn()} />);
+    expect(within(await screen.findByTestId("timeline-ask:ask-far")).getByText("merge it?")).toBeInTheDocument();
+    expect(screen.queryByText("a local namesake")).toBeNull();
+    expect(screen.getByText(/Replying to/)).toBeInTheDocument();
+  });
 
   it("reads its transcript there, sends to name@machine through home, and offers no schedule or session controls", async () => {
     const urls: string[] = [];

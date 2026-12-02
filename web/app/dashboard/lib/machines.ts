@@ -149,6 +149,13 @@ export function targetOf(peer: { machine?: string }, selfId: string): string | u
   return peer.machine && peer.machine !== selfId ? peer.machine : undefined;
 }
 
+/** How home's records (inbox, asks, events) name an agent on another
+ *  machine, as the daemon's proto.RemotePeerID does. Requests to that
+ *  machine, and its own events, use the bare peer_id. */
+export function remotePeerId(machine: string, peerId: string): string {
+  return `remote:${machine}:${peerId}`;
+}
+
 /** One list from home's rows and each other machine's: home's first, then
  *  the rest in order, each agent once (by peer_id). */
 export function mergePeers(home: Peer[], elsewhere: Peer[][]): Peer[] {

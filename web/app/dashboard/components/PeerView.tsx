@@ -22,7 +22,8 @@ import { activityLabel, LocalOnly } from "./AgentsView";
 import { TerminalView } from "./TerminalView";
 import { AttachmentChips } from "./AttachmentChips";
 import { formatTime } from "./status";
-import { fetchOn } from "../lib/machines";
+import { fetchOn, remotePeerId } from "../lib/machines";
+import { useMachineChat } from "../lib/useEventStream";
 
 interface TranscriptTurn {
   role: "user" | "assistant";
@@ -238,6 +239,12 @@ export function PeerView({
   focusAsk?: { correlationId: string; seq: number } | null;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
+  // Home's records (inbox, asks, message events) name an agent on another
+  // machine remote:<machine>:<peer_id>; its own machine's chat events, read
+  // from that machine's stream, use the bare id.
+  const homeId = target ? remotePeerId(target, peer.peer_id) : peer.peer_id;
+  const machineChat = useMachineChat(apiBase, target, peer.peer_id);
+  const threadEvents = useMemo(() => (machineChat.length ? [...events, ...machineChat] : events), [events, machineChat]);
   const [activeTab, setActiveTab] = useState<PeerTab>("chat");
   const metadataSession = typeof peer.metadata?.hook_session_id === "string"
     ? peer.metadata.hook_session_id
@@ -283,7 +290,7 @@ export function PeerView({
   }, [activeSessionState]);
   const realtimeSessionIds = useMemo(() => {
     const ids: string[] = [];
-    for (const event of events) {
+    for (const event of threadEvents) {
       if (
         (event.type === "chat_turn" || event.type === "chat_turn_delta") &&
         event.peer_id === peer.peer_id &&
@@ -293,32 +300,31 @@ export function PeerView({
       }
     }
     return ids;
-  }, [events, peer.peer_id]);
+  }, [threadEvents, peer.peer_id]);
   // The peer's open asks a typed answer can close, newest first: the composer
   // answers the newest ("Replying to"), as the app does. A choice question
   // (approvals included) needs an option, so it is answered by its chips.
   const replyAsks = useMemo(
     () =>
       inboxItems
-        .filter((item) => item.from_peer_id === peer.peer_id && isOpenAsk(item) && item.question?.kind !== "choice")
+        .filter((item) => item.from_peer_id === homeId && isOpenAsk(item) && item.question?.kind !== "choice")
         .sort((a, b) => byTime({ timestamp: b.created_at }, { timestamp: a.created_at })),
-    [inboxItems, peer.peer_id],
+    [inboxItems, homeId],
   );
   const liveThread = useMemo(() => {
-    const id = peer.peer_id;
-    const scopedEvents = events
+    const scopedEvents = threadEvents
       .filter((event) => {
         if (event.type === "chat_turn" || event.type === "chat_turn_delta") {
-          if (event.peer_id !== id) return false;
+          if (event.peer_id !== peer.peer_id) return false;
           if (activeSessionId) return event.session_id === activeSessionId;
           return !event.session_id;
         }
-        return event.from_peer_id === id || event.to_peer_id === id;
+        return event.from_peer_id === homeId || event.to_peer_id === homeId;
       })
       .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
     const turns = pinnedSearchTurn ? [...timelineTurns, pinnedSearchTurn] : timelineTurns;
     const merged = mergeTimeline(turns, scopedEvents, activeSessionId);
-    const asks = peerInboxEntries(inboxItems, id);
+    const asks = peerInboxEntries(inboxItems, homeId);
     if (asks.length === 0) return merged;
     // An answer the agent's thread already shows as a turn stays there: a
     // transcript turn by its provenance, a live turn by the reply's frame.
@@ -335,7 +341,7 @@ export function PeerView({
     const replies = humanReplyEntries(asks, answeredInTranscript);
     // One ordering rule, as in the app: every entry sorts by its own time.
     return [...merged.filter((entry) => !shownAsInboxEntry(entry as Event, asks)), ...asks, ...replies].sort(byTime);
-  }, [activeSessionId, events, inboxItems, peer.peer_id, pinnedSearchTurn, timelineTurns]);
+  }, [activeSessionId, threadEvents, homeId, inboxItems, peer.peer_id, pinnedSearchTurn, timelineTurns]);
 
   const runSearch = useCallback(async () => {
     const q = searchQuery.trim();
@@ -744,7 +750,7 @@ export function PeerView({
                     )}
                   >
                     {event.type === "inbox_entry" ? (
-                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} onPickReply={onInboxReply ? pickReply : undefined} agents={forwardTargets} humanPeerId={humanPeerId} />
+                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} onPickReply={onInboxReply ? pickReply : undefined} agents={forwardTargets} forwardFrom={target ? `${peer.peer_id}@${target}` : peer.peer_id} humanPeerId={humanPeerId} />
                     ) : event.type === "inbox_reply" ? (
                       <HumanReplyItem item={event.item} onJump={jumpToAsk} />
                     ) : event.type === "chat_turn_delta_group" ? (
@@ -1281,6 +1287,7 @@ function InboxThreadItem({
   onReply,
   onPickReply,
   agents = [],
+  forwardFrom,
   humanPeerId,
 }: {
   item: InboxItem;
@@ -1289,6 +1296,8 @@ function InboxThreadItem({
   onReply?: InboxReplyFn;
   onPickReply?: (target: ReplyTarget) => void;
   agents?: ForwardTarget[];
+  /** The agent as the forward list names it (name@machine for another machine), left out of it. */
+  forwardFrom?: string;
   humanPeerId?: string;
 }) {
   const [pending, setPending] = useState(false);
@@ -1352,7 +1361,7 @@ function InboxThreadItem({
       )}
       {forwarding && (
         <div className="w-full max-w-[82%]">
-          <ForwardPanel itemId={item.id} fromPeer={peer.peer_id} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />
+          <ForwardPanel itemId={item.id} fromPeer={forwardFrom ?? peer.peer_id} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />
         </div>
       )}
       {error && (
@@ -2061,7 +2070,7 @@ function ComposeBar({
     let live = true;
     const open = pendingAsks.filter((a) => a.state === "open" && a.to_peer_id === peer.peer_id);
     for (const a of open) {
-      void sendState(apiBase, peer.peer_id, { id: a.item_id, correlation_id: a.correlation_id }).then((item) => {
+      void sendState(apiBase, target ? remotePeerId(target, peer.peer_id) : peer.peer_id, { id: a.item_id, correlation_id: a.correlation_id }).then((item) => {
         if (!live || !item) return;
         setPendingAsks((prev) =>
           prev.map((p) => {
@@ -2078,7 +2087,7 @@ function ComposeBar({
     };
     // pendingAsks is read through openKey: a new read only when the open set changes or the conversation does.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiBase, peer.peer_id, openKey, conversationSignal]);
+  }, [apiBase, peer.peer_id, target, openKey, conversationSignal]);
 
   const dismissAsk = (cid: string) =>
     setPendingAsks((prev) => prev.filter((a) => a.correlation_id !== cid));
