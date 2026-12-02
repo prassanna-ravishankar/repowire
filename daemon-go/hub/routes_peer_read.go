@@ -292,6 +292,10 @@ func (h *Hub) listPeers(w http.ResponseWriter, r *http.Request) {
 	for _, p := range peers {
 		infos = append(infos, h.peerToInfoWithHealth(ctx, p, injectionTimes))
 	}
+	if q.Get("machines") == "all" {
+		writeJSON(w, http.StatusOK, h.peersEverywhere(ctx, infos, q))
+		return
+	}
 	writeJSON(w, http.StatusOK, PeersResponse{Peers: infos})
 }
 

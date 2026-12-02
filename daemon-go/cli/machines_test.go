@@ -95,3 +95,20 @@ func captureStdout(t *testing.T, run func()) string {
 	os.Stdout = old
 	return <-done
 }
+
+// peer list --all-machines: MACHINE first with the relay's ids, another
+// machine's agents by name@machine, and unreadable machines named after.
+func TestRenderMachinePeers(t *testing.T) {
+	var b strings.Builder
+	renderMachinePeers(&b, map[string]any{"partial": []any{"broken"}, "peers": []any{
+		map[string]any{"machine": "laptop", "display_name": "api", "status": "online", "role": "agent", "backend": "claude-code", "circle": "team", "peer_id": "p-1"},
+		map[string]any{"machine": "vm", "address": "trainer@vm", "display_name": "trainer", "status": "busy", "backend": "pi", "circle": "team", "peer_id": "p-gpu"},
+	}})
+	want := "MACHINE  NAME        STATUS  ROLE   BACKEND      CIRCLE  PEER_ID\n" +
+		"laptop   api         online  agent  claude-code  team    p-1\n" +
+		"vm       trainer@vm  busy    agent  pi           team    p-gpu\n" +
+		"\nCould not read the agents on broken just now.\n"
+	if b.String() != want {
+		t.Fatalf("output =\n%s\nwant\n%s", b.String(), want)
+	}
+}

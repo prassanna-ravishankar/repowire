@@ -5,8 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
+	"net/url"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -142,4 +146,122 @@ func cloneMap(in map[string]any) map[string]any {
 func machineMaps(value any) []map[string]any {
 	rows, _ := value.([]map[string]any)
 	return rows
+}
+
+// peersEverywhere is GET /peers?machines=all: this machine's rows, then each
+// other online machine's GET /peers through the relay, as the web and the
+// app read them (X-Repowire-Machine, the owner's key). Every row's machine
+// is the relay's id for the machine it came from, the id `repowire machines`
+// prints; rows from another machine also carry address, name@machine. A
+// machine that went offline meanwhile (machine_offline) gives no rows and
+// no error; one online but unreadable is named in partial.
+func (h *Hub) peersEverywhere(ctx context.Context, local []PeerInfo, query url.Values) map[string]any {
+	answer, ok := h.machinesAnswer(ctx)
+	selfID := ""
+	if ok {
+		selfID, _ = answer["self"].(string)
+	}
+	rows := []map[string]any{}
+	for _, info := range local {
+		row := wireMap(info)
+		if selfID != "" {
+			row["machine"] = selfID
+		}
+		rows = append(rows, row)
+	}
+	out := map[string]any{"peers": rows}
+	if !ok {
+		return out
+	}
+	if why, _ := answer["relay_error"].(string); why != "" {
+		out["relay_error"] = why
+		return out
+	}
+	base, key, relayOn := h.relayHTTPAndKey()
+	var others []string
+	for _, m := range machineMaps(answer["machines"]) {
+		if id, _ := m["id"].(string); id != "" && m["self"] != true {
+			others = append(others, id)
+		}
+	}
+	if !relayOn || len(others) == 0 {
+		return out
+	}
+	sort.Strings(others)
+	query = maps.Clone(query)
+	query.Del("machines")
+	read := make([][]map[string]any, len(others))
+	failed := make([]bool, len(others))
+	var wg sync.WaitGroup
+	for i, id := range others {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			read[i], failed[i] = machinePeers(ctx, base, key, id, query)
+		}()
+	}
+	wg.Wait()
+	var partial []string
+	for i, id := range others {
+		if failed[i] {
+			partial = append(partial, id)
+			continue
+		}
+		for _, row := range read[i] {
+			row["machine"] = id
+			row["address"] = stringOf(row["display_name"]) + "@" + id
+			rows = append(rows, row)
+		}
+	}
+	out["peers"] = rows
+	if len(partial) > 0 {
+		out["partial"] = partial
+	}
+	return out
+}
+
+// machinePeers reads one machine's GET /peers through the relay. A machine
+// that is offline gives none and no failure.
+func machinePeers(ctx context.Context, base, key, machine string, query url.Values) ([]map[string]any, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	target := base + "/peers"
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, true
+	}
+	req.Header.Set("X-API-Key", key)
+	req.Header.Set("X-Repowire-Machine", machine)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, true
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Error string           `json:"error"`
+		Peers []map[string]any `json:"peers"`
+	}
+	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&body)
+	if resp.StatusCode == http.StatusNotFound && body.Error == "machine_offline" {
+		return nil, false
+	}
+	if resp.StatusCode != http.StatusOK || decodeErr != nil {
+		return nil, true
+	}
+	return body.Peers, false
+}
+
+func wireMap(value any) map[string]any {
+	raw, _ := json.Marshal(value)
+	out := map[string]any{}
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+func stringOf(value any) string {
+	s, _ := value.(string)
+	return s
 }

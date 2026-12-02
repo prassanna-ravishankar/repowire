@@ -7,7 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/repowire/repowire/daemon-go/peer"
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 type fakeMachinesRelay struct {
@@ -124,5 +128,71 @@ func TestReservedCircleNote(t *testing.T) {
 	}
 	if got := reservedCircleNote(true, "default"); !strings.HasPrefix(got, "\n# circle default is local only") {
 		t.Fatalf("default = %q", got)
+	}
+}
+
+// GET /peers?machines=all is every machine's agents: this one's, then each
+// other online machine's read through the relay as the web reads them. Rows
+// name the machine by the relay's id; another machine's carry name@machine.
+// One that went offline gives no rows and no error; one that fails is named.
+func TestPeersOnEveryMachine(t *testing.T) {
+	var mu sync.Mutex
+	var asked []string
+	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		machine := r.Header.Get("X-Repowire-Machine")
+		mu.Lock()
+		asked = append(asked, machine+" "+r.URL.RawQuery)
+		mu.Unlock()
+		if r.Header.Get("X-API-Key") != "owner-key" || r.URL.Path != "/peers" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch machine {
+		case "vm":
+			_ = json.NewEncoder(w).Encode(map[string]any{"peers": []any{map[string]any{"peer_id": "p-gpu", "display_name": "trainer", "machine": "vm-container", "circle": "team"}}})
+		case "gone":
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "machine_offline"})
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer relaySrv.Close()
+	h := newTestHub(t)
+	path, pane := "/work/a", "%1"
+	registerTestPeer(t, h, peer.AllocateParams{Circle: "team", Backend: proto.AgentClaudeCode, Role: proto.RoleAgent, Path: &path, PaneID: &pane, Machine: "laptop-hostname"})
+	h.WithShares(&RelayConfig{Enabled: true, URL: "ws" + strings.TrimPrefix(relaySrv.URL, "http"), APIKey: "owner-key"})
+	h.WithMachines(func() map[string]any { return map[string]any{"id": "laptop", "kind": "daemon"} },
+		fakeMachinesRelay{home: "laptop", rows: []map[string]any{{"id": "laptop"}, {"id": "vm"}, {"id": "gone"}, {"id": "broken"}}})
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	out := decodeBody(t, httpGet(t, srv.URL+"/peers?machines=all&circle=team"))
+	rows := anyList(out["peers"])
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v", out)
+	}
+	mine, _ := rows[0].(map[string]any)
+	theirs, _ := rows[1].(map[string]any)
+	if mine["machine"] != "laptop" || mine["address"] != nil {
+		t.Fatalf("this machine's row = %+v, want machine laptop and no address", mine)
+	}
+	if theirs["machine"] != "vm" || theirs["address"] != "trainer@vm" || theirs["peer_id"] != "p-gpu" {
+		t.Fatalf("vm's row = %+v", theirs)
+	}
+	if partial := anyList(out["partial"]); len(partial) != 1 || partial[0] != "broken" {
+		t.Fatalf("partial = %+v, want only broken", out["partial"])
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, a := range asked {
+		if !strings.HasSuffix(a, " circle=team") {
+			t.Fatalf("relay read %q, want the query without machines", a)
+		}
+	}
+	// Without machines=all, /peers is this machine's, unchanged.
+	if plain := decodeBody(t, httpGet(t, srv.URL+"/peers")); len(anyList(plain["peers"])) != 1 || plain["partial"] != nil {
+		t.Fatalf("plain /peers = %+v", plain)
 	}
 }

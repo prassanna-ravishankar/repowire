@@ -182,9 +182,16 @@ func runPeer(argv []string) int {
 			q.Set("listed", "true")
 		}
 		addQuery(q, "source", a.string("source", ""))
+		if a.bool("all-machines") {
+			q.Set("machines", "all")
+		}
 		result, err := c.request(http.MethodGet, pathQuery("/peers", q), nil)
 		if err != nil {
 			return fatal(err)
+		}
+		if a.bool("all-machines") {
+			renderMachinePeers(os.Stdout, result)
+			return 0
 		}
 		printPeers(result)
 		return 0
@@ -904,7 +911,7 @@ func runShare(argv []string) int {
 }
 
 // peerBoolFlags are the `repowire peer` flags that take no value.
-var peerBoolFlags = []string{"show-offline", "dry-run", "json", "fix", "apply", "register", "force", "fresh", "wait", "status", "cancel", "unread", "peek"}
+var peerBoolFlags = []string{"all-machines", "show-offline", "dry-run", "json", "fix", "apply", "register", "force", "fresh", "wait", "status", "cancel", "unread", "peek"}
 
 // printRestartOutcome summarizes a restart result for a human on stderr (stdout
 // stays the JSON result) and returns the exit code: 1 when it failed.
