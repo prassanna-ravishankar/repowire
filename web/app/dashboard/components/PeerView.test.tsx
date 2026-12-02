@@ -114,7 +114,7 @@ describe("PeerView lifecycle controls", () => {
     );
 
     openAdvanced();
-    fireEvent.click(screen.getByRole("button", { name: "Unregister peer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Unregister agent" }));
 
     expect(confirmMock).toHaveBeenCalledWith(expect.stringContaining("retires the current peer identity"));
     await waitFor(() => {
@@ -151,7 +151,7 @@ describe("PeerView lifecycle controls", () => {
 
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
     openAdvanced();
-    fireEvent.click(screen.getByRole("button", { name: "Restart peer" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restart agent" }));
 
     expect(confirmMock).toHaveBeenCalledWith(expect.stringContaining("relaunched with resume"));
     expect(await screen.findByText(/needs manual relaunch: launch \/ launch_failed/)).toBeTruthy();
@@ -164,7 +164,7 @@ describe("PeerView lifecycle controls", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
     const { rerender } = render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
     openAdvanced();
-    fireEvent.click(screen.getByRole("button", { name: "Edit peer description" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit agent description" }));
     fireEvent.change(screen.getByLabelText("Peer description"), { target: { value: "alice's task" } });
     rerender(<PeerView peer={OTHER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
     expect(screen.queryByLabelText("Peer description")).toBeNull();
@@ -984,7 +984,7 @@ describe("PeerView session controls", () => {
       expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("/sessions/rw-session-a/controls/resume"))).toBe(true);
     });
     expect(screen.getByText("This captured session has a running agent attached, so nudges can be sent now.")).toBeInTheDocument();
-    const input = screen.getByPlaceholderText("nudge alice's running agent...");
+    const input = screen.getByPlaceholderText("Nudge @alice's running agent…");
     fireEvent.change(input, { target: { value: "status please" } });
     fireEvent.click(screen.getByLabelText("Send session nudge"));
 
@@ -1097,9 +1097,9 @@ describe("PeerView session controls", () => {
     expect(
       screen.getByText("This is a legacy or partial session binding without a runtime session id; resume is not available."),
     ).toBeInTheDocument();
-    expect(screen.getByPlaceholderText("nudges need a running agent")).toBeDisabled();
+    expect(screen.getByPlaceholderText("Nudges need a running agent")).toBeDisabled();
     expect(screen.getByLabelText("Send session nudge")).toBeDisabled();
-    expect(await screen.findByText(/no messages with alice/i)).toBeInTheDocument();
+    expect(await screen.findByText(/no messages with @alice/i)).toBeInTheDocument();
 
     await act(async () => {
       rerender(
@@ -1211,7 +1211,7 @@ describe("PeerView session controls", () => {
     });
     expect(spawnCall?.[1]).toMatchObject({ method: "POST" });
     expect(await screen.findByText("resume spawned")).toBeInTheDocument();
-    expect(screen.getByPlaceholderText("nudges need a running agent")).toBeDisabled();
+    expect(screen.getByPlaceholderText("Nudges need a running agent")).toBeDisabled();
     expect(screen.getByLabelText("Send session nudge")).toBeDisabled();
   });
 });
@@ -2016,13 +2016,13 @@ describe("PeerView Reply on a message and reply hints (#717)", () => {
     const chip = screen.getByTestId("replying-to");
     expect(chip).toHaveTextContent("Build is green on main");
     expect(screen.getByTestId("compose-textarea")).toHaveFocus();
-    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "reply to alice");
+    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "Reply to @alice");
 
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "nice, deploy it" } });
     fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
     await waitFor(() => expect(reply).toHaveBeenCalledWith("inb-n", { text: "nice, deploy it" }));
     await waitFor(() => expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument());
-    expect(screen.getByText(/^replied$/)).toBeInTheDocument();
+    expect(screen.getByText("sent to @alice")).toBeInTheDocument();
   });
 
   it("offers no Reply on an open choice question: its options answer it", () => {
@@ -2045,9 +2045,9 @@ describe("PeerView Reply on a message and reply hints (#717)", () => {
     const props = { ...base, peer: PEER, events: [] as Event[], onInboxReply: vi.fn() };
     const { rerender } = render(<PeerView {...props} inboxItems={[openAsk]} />);
     fireEvent.click(screen.getByRole("button", { name: /Reply to alice: Ship it/ }));
-    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "reply to alice; this closes their ask");
+    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "Reply to @alice; this closes their ask");
     rerender(<PeerView {...props} inboxItems={[{ ...openAsk, replied: true, answerable: false }]} />);
-    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "reply to alice");
+    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "Reply to @alice");
     rerender(<PeerView {...props} inboxItems={[]} />);
     expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
   });
@@ -2134,7 +2134,7 @@ describe("PeerView reply that answers an open ask (#734)", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Reply to alice: Need a go/ }));
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "go" } });
     fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
-    await waitFor(() => expect(screen.getByText("replied, ask closed")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("answered")).toBeInTheDocument());
     const call = fetchMock.mock.calls.find(([url]) => url === "/conversation") as unknown as [string, RequestInit];
     expect(JSON.parse(call[1].body as string).text).toBe("go");
     expect(screen.queryByText(/#ASK-OPEN/i)).not.toBeInTheDocument();

@@ -73,8 +73,8 @@ describe("InboxView", () => {
       expect.stringContaining("@orchestrator"),
       expect.stringContaining("old news"),
     ]);
-    expect(rows[0]).toHaveTextContent("ask");
-    expect(rows[1]).toHaveTextContent("message");
+    expect(rows[0]).toHaveTextContent("Ask");
+    expect(rows[1]).toHaveTextContent("Message");
     expect(rows[0]).toHaveAttribute("data-unread", "true");
     expect(rows[2]).not.toHaveAttribute("data-unread");
     // No page-counted number in the header: the badge carries what needs you.
@@ -276,7 +276,7 @@ describe("InboxView", () => {
     stubFetch([withdrawn]);
     render(<Harness />);
     fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
-    expect(await screen.findByTestId("inbox-resolution")).toHaveTextContent("Withdrawn by the operator: stale.");
+    expect(await screen.findByTestId("inbox-resolution")).toHaveTextContent("Withdrawn by the operator: stale");
     expect(screen.getByText("Withdrawn by the operator")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
   });
@@ -297,7 +297,7 @@ describe("InboxView", () => {
     expect(box).toHaveAttribute("placeholder", expect.stringContaining("closes their ask"));
     fireEvent.change(box, { target: { value: "yes, merge" } });
     fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
-    await screen.findByText(/replied, ask closed/);
+    await screen.findByText("✓ answered");
     const reply = calls.find((c) => c.url === "/inbox/inb-2/reply")!;
     expect(JSON.parse(String(reply.init?.body))).toEqual({ surface: "dashboard", text: "yes, merge" });
   });
@@ -336,7 +336,7 @@ describe("InboxView", () => {
     render(<Harness />);
     fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
-    await screen.findByText(/ask closed/);
+    await screen.findByText("✓ answered");
     const reply = calls.find((c) => c.url === "/inbox/inb-2/reply")!;
     expect(JSON.parse(String(reply.init?.body))).toEqual({ surface: "dashboard", text: "Got it." });
   });

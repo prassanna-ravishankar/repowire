@@ -116,13 +116,13 @@ export function BroadcastDialog({ apiBase, peers, onClose }: { apiBase: string; 
       footer={
         <Button variant="primary" onClick={() => void send()} disabled={!text.trim() || sending || audience.length === 0}>
           {sending ? <RefreshCw aria-hidden className="h-3.5 w-3.5 animate-spin" /> : <Megaphone aria-hidden className="h-3.5 w-3.5" />}
-          {audience.length === 0 ? "No one to reach here" : `Broadcast to ${audience.length} peer${audience.length === 1 ? "" : "s"} here`}
+          {audience.length === 0 ? "No one to reach here" : `Broadcast to ${audience.length} agent${audience.length === 1 ? "" : "s"} here`}
         </Button>
       }
     >
       <p className="font-mono text-[11px] text-outline">
         Every online agent in every circle gets this as a broadcast from you, with no reply thread, and so do the agents on your other machines in a shared cross-machine circle (not listed here; the result names them).
-        {audience.length > 0 ? ` That is ${audience.length} peer${audience.length === 1 ? "" : "s"} in ${circles} circle${circles === 1 ? "" : "s"} now:` : " No agent is online now."}
+        {audience.length > 0 ? ` That is ${audience.length} agent${audience.length === 1 ? "" : "s"} in ${circles} circle${circles === 1 ? "" : "s"} now:` : " No agent is online now."}
       </p>
       {audience.length > 0 && (
         <ul className="mt-2 max-h-32 overflow-y-auto font-mono text-[11px] text-on-surface-variant" aria-label="broadcast audience">

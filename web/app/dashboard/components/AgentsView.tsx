@@ -317,8 +317,8 @@ function AgentRow({ peer, waiting, circle, onOpen }: { peer: Peer; waiting: Inbo
         ) : null}
       </span>
       <span className="min-w-0 flex-1">
-        <span className={cn("block truncate text-sm font-semibold", offline ? "text-outline" : "text-on-surface")}>{name}</span>
-        <span className={cn("line-clamp-2 text-xs", accent ? "text-primary" : "text-outline")}>{line}</span>
+        <span className={cn("block truncate text-sm font-semibold", offline ? "text-outline" : "text-on-surface")}>@{name}</span>
+        <span className={cn("line-clamp-2 text-xs", accent ? "text-warning" : "text-outline")}>{line}</span>
       </span>
       {peer.backend && (
         <span className="shrink-0 rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-outline">{peer.backend}</span>

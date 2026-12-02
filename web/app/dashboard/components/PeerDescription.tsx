@@ -69,7 +69,7 @@ export function PeerDescription({
             value={draft}
             maxLength={200}
             disabled={saving}
-            placeholder="What is this peer working on? (empty clears it)"
+            placeholder="What is this agent working on? (empty clears it)"
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
@@ -97,7 +97,7 @@ export function PeerDescription({
     <div className="group flex items-center gap-2 border-b border-border-faint px-4 py-2 font-mono text-xs text-outline md:px-6">
       <span className="text-primary/70">&gt;</span>
       <span className="min-w-0 flex-1">{peer.description || <span className="italic">no description</span>}</span>
-      <button onClick={open} aria-label="Edit peer description" className="text-outline opacity-60 hover:text-on-surface group-hover:opacity-100">
+      <button onClick={open} aria-label="Edit agent description" className="text-outline opacity-60 hover:text-on-surface group-hover:opacity-100">
         <Pencil className="h-3.5 w-3.5" />
       </button>
     </div>

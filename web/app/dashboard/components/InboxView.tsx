@@ -20,10 +20,10 @@ import { EmptyState } from "../../ui";
 import { AttachmentChips } from "./AttachmentChips";
 
 const KIND_LABEL: Record<InboxItem["kind"], string> = {
-  notify: "message",
-  ask: "ask",
-  answer: "reply",
-  broadcast: "broadcast",
+  notify: "Message",
+  ask: "Ask",
+  answer: "Reply",
+  broadcast: "Broadcast",
 };
 
 function kindTone(kind: InboxItem["kind"]): string {
@@ -98,7 +98,7 @@ export function InboxView({
       <div className="sticky top-[var(--topbar-offset)] z-10 flex flex-wrap items-center justify-between gap-3 border-b border-border-faint bg-surface-dim px-4 py-3 md:static md:px-6">
         <div>
           <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.22em] text-primary">INBOX / to you</div>
-          <h1 className="mt-1 font-headline text-2xl font-semibold text-on-surface">inbox</h1>
+          <h1 className="mt-1 font-headline text-2xl font-semibold text-on-surface">Inbox</h1>
         </div>
         <div className="ml-auto flex overflow-hidden rounded border border-border font-mono text-[10px] font-bold uppercase tracking-[0.12em]" role="radiogroup" aria-label="Show">
           {FILTERS.map((f, i) => (
@@ -164,6 +164,7 @@ export function InboxView({
               onAnswer={(a) => inbox.answer(selected, a)}
               onOpenConversation={onOpenConversation ? () => onOpenConversation(selected.id) : undefined}
               agents={agents}
+              humanPeerId={inbox.humanPeerId}
             />
           ) : (
             <EmptyState icon={<Inbox className="h-5 w-5" />} title="select a message">opening a message marks it read on every surface</EmptyState>
@@ -228,10 +229,12 @@ function InboxDetail({
   onAnswer,
   onOpenConversation,
   agents,
+  humanPeerId,
 }: {
   item: InboxItem;
   apiBase: string;
   agents: ForwardTarget[];
+  humanPeerId?: string;
   onBack: () => void;
   onReply: (body: InboxReply) => Promise<{ action?: string; error?: string }>;
   onAnswer: (answer: AskAnswer) => Promise<{ action?: string; error?: string }>;
@@ -254,7 +257,7 @@ function InboxDetail({
       return;
     }
     setText("");
-    const done: Record<string, string> = { acked: "replied, ask closed", answered: "answered", denied: "denied", asked: `sent to @${item.from}`, read: "marked read" };
+    const done: Record<string, string> = { acked: "answered", answered: "answered", denied: "denied", asked: `sent to @${item.from}`, read: "marked read" };
     setStatus({ ok: true, message: done[result.action ?? ""] ?? "sent" });
   };
 
@@ -270,20 +273,22 @@ function InboxDetail({
               {KIND_LABEL[item.kind]} / {new Date(item.created_at).toLocaleString([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" })}
             </p>
             <h2 className="break-words font-headline text-xl font-semibold text-on-surface">@{item.from}</h2>
-            {onOpenConversation && (
-              <button
-                onClick={onOpenConversation}
-                className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-primary hover:underline"
-              >
-                <MessageSquare className="h-3 w-3" /> open in conversation
-              </button>
-            )}
-            {agents.length > 0 && !forwarding && <ForwardButton excerpt={item.text} onClick={() => setForwarding(true)} />}
+            <div className="flex flex-wrap items-center gap-x-4">
+              {onOpenConversation && (
+                <button
+                  onClick={onOpenConversation}
+                  className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-primary hover:underline"
+                >
+                  <MessageSquare className="h-3 w-3" /> open in conversation
+                </button>
+              )}
+              {agents.length > 0 && !forwarding && <ForwardButton excerpt={item.text} onClick={() => setForwarding(true)} />}
+            </div>
           </div>
           <span className={cn("shrink-0 border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.14em]", kindTone(item.kind))}>
             {openAsk
               ? "needs you"
-              : resolutionLabel(item) ?? (item.replied ? repliedLabel(item) : KIND_LABEL[item.kind])}
+              : resolutionLabel(item, humanPeerId) ?? (item.replied ? repliedLabel(item) : KIND_LABEL[item.kind])}
           </span>
         </div>
         <div className="prose prose-sm max-w-none break-words font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere] [&_pre]:overflow-x-auto">
@@ -291,10 +296,10 @@ function InboxDetail({
         </div>
         <AttachmentChips attachments={item.attachments} apiBase={apiBase} />
         {forwarding && <ForwardPanel itemId={item.id} fromPeer={item.from_peer_id} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />}
-        {resolutionLabel(item) && (
+        {resolutionLabel(item, humanPeerId) && (
           <p role="status" data-testid="inbox-resolution" className="mt-3 border-l-2 border-outline/50 pl-2 font-mono text-[11px] leading-5 text-outline">
-            {resolutionLabel(item)}
-            {item.resolution_reason ? `: ${item.resolution_reason}` : ""}.
+            {resolutionLabel(item, humanPeerId)}
+            {item.resolution_reason ? `: ${item.resolution_reason}` : ""}
           </p>
         )}
       </section>
@@ -324,7 +329,7 @@ function InboxDetail({
             disabled={pending}
             rows={2}
             aria-label={`Reply to @${item.from}`}
-            placeholder={openAsk ? `reply to @${item.from}; this closes their ask` : `reply to @${item.from}; this asks them back`}
+            placeholder={openAsk ? `Reply to @${item.from}; this closes their ask` : `Reply to @${item.from}; this asks them back`}
             className="max-h-40 min-h-8 flex-1 resize-y rounded border border-border-faint bg-surface-container-lowest px-2.5 py-1.5 font-mono text-xs text-on-surface outline-none placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-50"
           />
           <button

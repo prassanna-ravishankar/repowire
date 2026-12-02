@@ -86,7 +86,7 @@ export function CommandPalette({ commands, onRun, onClose }: { commands: Command
             ref={input}
             aria-label="Search commands"
             value={query}
-            placeholder="Type a command or a peer"
+            placeholder="Type a command or an agent"
             onChange={(e) => {
               setQuery(e.target.value);
               setActive(0);

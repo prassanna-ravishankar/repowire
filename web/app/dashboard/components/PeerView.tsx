@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AlertCircle, ArrowLeft, Bell, Check, ChevronDown, Clock, Copy, CornerUpLeft, Info, Link2, Paperclip, Plus, Reply, Play, RefreshCw, RotateCcw, RotateCw, Search, Send, TerminalSquare, Trash2, X } from "lucide-react";
-import { cn, shortPath, statusDot } from "../lib/utils";
+import { cn, shortPath, statusDot, timeAgo } from "../lib/utils";
 import { sendConversation } from "../lib/conversation";
 import { registerSnapshotProvider, useFrozenThread, useIsPeerProtected } from "../lib/protection";
 import { clearDraft, setDraftFile, setDraftText, useDraftFile, useDraftText } from "../lib/drafts";
@@ -12,6 +12,7 @@ import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReply
 import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
+import { When } from "./When";
 import { ForwardButton, ForwardPanel, type ForwardTarget } from "./Forward";
 import { peerLabel } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
@@ -198,6 +199,7 @@ export function PeerView({
   inboxItems = [],
   onInboxReply,
   forwardTargets = [],
+  humanPeerId,
   focusAsk = null,
 }: {
   peer: Peer;
@@ -212,6 +214,8 @@ export function PeerView({
   onInboxReply?: InboxReplyFn;
   /** Who an item can be forwarded to. */
   forwardTargets?: ForwardTarget[];
+  /** The human's peer id, to say "by you" when the human closed an item. */
+  humanPeerId?: string;
   /** The banner's jump: show this ask in the thread (seq repeats a jump). */
   focusAsk?: { correlationId: string; seq: number } | null;
 }) {
@@ -638,10 +642,10 @@ export function PeerView({
           <ArrowLeft className="h-4 w-4" />
         </button>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate font-headline text-lg font-semibold text-on-surface">{peerLabel(peer)}</h1>
+          <h1 className="truncate font-headline text-lg font-semibold text-on-surface">@{peerLabel(peer)}</h1>
           <p className="truncate font-mono text-[11px] text-outline">
             <span className={cn("mr-1.5 inline-block h-2 w-2 rounded-full align-middle", statusDot(peer.status))} />
-            {peer.status === "offline" && peer.last_seen ? `last seen ${formatTime(peer.last_seen)}` : activityLabel(peer).toLowerCase()}
+            {peer.status === "offline" && peer.last_seen ? `Last seen ${timeAgo(peer.last_seen)}` : activityLabel(peer)}
           </p>
         </div>
         <button
@@ -671,7 +675,7 @@ export function PeerView({
           <div className="min-h-0 flex-1 px-4 py-4 md:overflow-y-auto md:px-6">
             {activeSessionId && timelineNextBefore && (
               <div ref={timelineTopSentinelRef} className="py-2 text-center font-mono text-[10px] text-outline">
-                {timelineLoading ? "loading older..." : "scroll up for older"}
+                {timelineLoading ? "loading older…" : "scroll up for older"}
               </div>
             )}
             {timelineError && (
@@ -695,10 +699,10 @@ export function PeerView({
             {thread.length === 0 ? (
               <div className="py-10 font-mono text-xs leading-6 text-outline">
                 {timelineLoading && !timelineInitialized ? (
-                  <>&gt; loading...</>
+                  <>&gt; loading…</>
                 ) : (
                   <>
-                    &gt; no messages with {peerLabel(peer)}.<br />
+                    &gt; no messages with @{peerLabel(peer)}.<br />
                     <span>send one to begin a query.</span>
                   </>
                 )}
@@ -722,7 +726,7 @@ export function PeerView({
                     )}
                   >
                     {event.type === "inbox_entry" ? (
-                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} onPickReply={onInboxReply ? pickReply : undefined} agents={forwardTargets} />
+                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} onPickReply={onInboxReply ? pickReply : undefined} agents={forwardTargets} humanPeerId={humanPeerId} />
                     ) : event.type === "inbox_reply" ? (
                       <HumanReplyItem item={event.item} onJump={jumpToAsk} />
                     ) : event.type === "chat_turn_delta_group" ? (
@@ -945,7 +949,7 @@ function AgentInfo({
       onChanged();
       onUnregistered();
     } catch (error) {
-      setUnregisterError(error instanceof Error ? error.message : "Failed to unregister peer");
+      setUnregisterError(error instanceof Error ? error.message : "Failed to unregister agent");
     } finally {
       setUnregistering(false);
     }
@@ -1011,8 +1015,8 @@ function AgentInfo({
               <button
                 onClick={() => void unregister()}
                 disabled={unregistering}
-                aria-label="Unregister peer"
-                title="Unregister peer"
+                aria-label="Unregister agent"
+                title="Unregister agent"
                 className="flex h-8 w-8 items-center justify-center rounded border border-border text-outline transition-colors hover:border-error/50 hover:bg-error/10 hover:text-error disabled:cursor-wait disabled:opacity-50"
               >
                 {unregistering ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
@@ -1064,7 +1068,7 @@ function TimelineSearch({
         <input
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
-          placeholder="search conversation..."
+          placeholder="Search conversation…"
           aria-label="Search conversation"
           className="min-w-0 flex-1 bg-transparent font-mono text-xs text-on-surface outline-none placeholder:text-outline"
         />
@@ -1106,17 +1110,14 @@ function TimelineSearch({
 }
 
 /** A tag over an agent's message: what it needs from you, or what it was. */
-function inboxTag(item: InboxItem): { text: string; tone: string } {
-  const resolved = resolutionLabel(item);
+function inboxTag(item: InboxItem, humanPeerId?: string): { text: string; tone: string } {
+  const resolved = resolutionLabel(item, humanPeerId);
   if (resolved) return { text: resolved, tone: "text-outline" };
-  if (isOpenAsk(item)) {
-    return isApproval(item)
-      ? { text: "Needs you", tone: "text-warning" }
-      : { text: "Needs you", tone: "text-primary" };
-  }
+  // What needs you is amber on every view.
+  if (isOpenAsk(item)) return { text: "Needs you", tone: "text-warning" };
   if (item.kind === "ask") return { text: "Answered", tone: "text-outline" };
-  if (item.kind === "answer") return { text: "Reply to you", tone: "text-primary" };
-  return { text: "Note to you", tone: "text-primary" };
+  if (item.kind === "answer") return { text: "Reply", tone: "text-primary" };
+  return { text: "Message", tone: "text-primary" };
 }
 
 /** The first words of a message, for a reply's hint row. */
@@ -1177,7 +1178,7 @@ function HumanReplyItem({ item, onJump }: { item: InboxItem; onJump: (correlatio
   return (
     <div className="mb-4 flex flex-col items-end" data-inbox-reply={item.id}>
       <div className="mb-1 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
-        you{via} · {formatTime(item.replied_at ?? item.created_at)}
+        you{via} · <When at={item.replied_at ?? item.created_at} />
       </div>
       <div className="max-w-[82%] min-w-0 rounded border-r-2 border-primary/40 bg-primary/5 p-3 font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere]">
         {item.correlation_id ? (
@@ -1209,6 +1210,7 @@ function InboxThreadItem({
   onReply,
   onPickReply,
   agents = [],
+  humanPeerId,
 }: {
   item: InboxItem;
   peer: Peer;
@@ -1216,6 +1218,7 @@ function InboxThreadItem({
   onReply?: InboxReplyFn;
   onPickReply?: (target: ReplyTarget) => void;
   agents?: ForwardTarget[];
+  humanPeerId?: string;
 }) {
   const [pending, setPending] = useState(false);
   const [forwarding, setForwarding] = useState(false);
@@ -1224,7 +1227,7 @@ function InboxThreadItem({
   // not update, so the chips go as soon as an answer lands.
   const [answered, setAnswered] = useState(false);
   const open = isOpenAsk(item) && !answered;
-  const tag = answered ? { text: "Answered", tone: "text-outline" } : inboxTag(item);
+  const tag = answered ? { text: "Answered", tone: "text-outline" } : inboxTag(item, humanPeerId);
   const options = item.question?.options ?? [];
 
   const run = async (act: () => Promise<{ error?: string }>) => {
@@ -1254,7 +1257,7 @@ function InboxThreadItem({
       <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
         <span className={cn("font-semibold", tag.tone)}>{tag.text}</span>
         <span>
-          {peerLabel(peer)} · {formatTime(item.created_at)}
+          @{peerLabel(peer)} · <When at={item.created_at} />
         </span>
         {/* An open choice (an approval included) is answered by its chips; text can't answer it. */}
         {onPickReply && !(open && item.question?.kind === "choice") && (
@@ -1265,7 +1268,7 @@ function InboxThreadItem({
       <div
         className={cn(
           "max-w-[82%] min-w-0 rounded border-l-2 bg-surface-container-high p-3 font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere]",
-          open ? "border-primary" : "border-primary/40",
+          open ? "border-warning" : "border-primary/40",
         )}
       >
         <div className="prose prose-sm max-w-none break-words [&_pre]:overflow-x-auto">
@@ -1308,7 +1311,7 @@ function ThreadItem({
       <div className={cn("group mb-4 flex flex-col", isUser ? "items-end" : "items-start")}>
         <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
           <span>
-            {isUser ? "@user" : peerLabel(peer)} · {formatTime(event.timestamp)}
+            {isUser ? "@user" : `@${peerLabel(peer)}`} · <When at={event.timestamp} />
           </span>
           {!isUser && turnId && onPickReply && (
             <ReplyButton
@@ -1341,20 +1344,21 @@ function ThreadItem({
     );
   }
 
+  // The item kinds as the Inbox names them, and names as @name.
   const label =
     event.type === "query"
-      ? `query ${event.from} -> ${event.to}`
+      ? `query @${event.from} → @${event.to}`
       : event.type === "ask"
-      ? `ask ${event.from} -> ${event.to}`
+      ? `ask @${event.from} → @${event.to}`
       : event.type === "response"
-      ? `response ${event.from} -> ${event.to}`
+      ? `reply @${event.from} → @${event.to}`
       : event.type === "notification"
-      ? `notify ${event.from} -> ${event.to}`
-      : `broadcast from ${event.from}`;
+      ? `message @${event.from} → @${event.to}`
+      : `broadcast from @${event.from}`;
 
   return (
     <div className="mb-2 flex items-start gap-2 font-mono text-xs text-outline">
-      <span className="shrink-0 tabular-nums">{formatTime(event.timestamp)}</span>
+      <span className="shrink-0 tabular-nums"><When at={event.timestamp} /></span>
       <span className="text-on-surface-variant">{label}</span>
       <span className="truncate">{event.text}</span>
       <AttachmentChips attachments={event.attachments} apiBase={apiBase} compact />
@@ -1450,8 +1454,8 @@ function HistoryPane({ peer, apiBase }: { peer: Peer; apiBase: string }) {
       )}
       {turns.length === 0 && initialized && !loading && (
         <div className="py-10 font-mono text-xs leading-6 text-outline">
-          &gt; no transcript history for {peerLabel(peer)}.<br />
-          <span>{peer.backend === "claude-code" ? "this peer has no on-disk sessions yet." : "history is claude-code only in v1."}</span>
+          &gt; no transcript history for @{peerLabel(peer)}.<br />
+          <span>{peer.backend === "claude-code" ? "this agent has no on-disk sessions yet." : "history is claude-code only in v1."}</span>
         </div>
       )}
       {turns.length === 0 && !initialized && loading && (
@@ -1488,7 +1492,7 @@ function HistoryTurn({
 }) {
   const isUser = turn.role === "user";
   const view = isUser ? userTurnView(turn) : null;
-  const when = turn.timestamp ? formatTime(turn.timestamp) : "—";
+  const when = <When at={turn.timestamp} />;
   if (view?.tone === "system") {
     return (
       <div className="mb-3 flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-outline" data-testid="system-turn">
@@ -1504,7 +1508,7 @@ function HistoryTurn({
     <div className={cn("group mb-4 flex flex-col", isUser && !inbound ? "items-end" : "items-start")}>
       <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
         <span>
-          {view ? view.label : peerLabel(peer)}
+          {view ? view.label : `@${peerLabel(peer)}`}
           {view?.unverified ? <span className="text-error"> · unverified</span> : null} · {when}
         </span>
         {!isUser && turn.turn_id && onPickReply && (
@@ -1614,7 +1618,7 @@ function SessionCommandPanel({
   const canNotifySession = Boolean(controlSessionId && resumeState?.capability === "active_executor");
   const canResumeSession = Boolean(controlSessionId && resumeState?.capability === "supported");
   const resumeLabel = loadingCapability
-    ? "checking session..."
+    ? "checking session…"
     : resumeState?.capability === "active_executor"
     ? "running agent"
     : resumeState?.capability === "supported"
@@ -1788,7 +1792,7 @@ function SessionCommandPanel({
             onChange={(event) => setNotifyText(event.target.value)}
             disabled={!canNotifySession || notifyPending}
             rows={1}
-            placeholder={canNotifySession ? `nudge ${peerLabel(peer)}'s running agent...` : "nudges need a running agent"}
+            placeholder={canNotifySession ? `Nudge @${peerLabel(peer)}'s running agent…` : "Nudges need a running agent"}
             className="max-h-20 min-h-8 flex-1 resize-none rounded border border-border-faint bg-surface-container-lowest px-2.5 py-1.5 font-mono text-xs text-on-surface outline-none placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-50"
           />
           <button
@@ -2032,7 +2036,7 @@ function ComposeBar({
         clearDraft(sentTo);
         if (sentPick) onClearReplyPick?.(sentTo, sentPick);
         if (composerPeer.current === sentTo) {
-          setNotifyStatus({ ok: true, text: result.action === "asked" ? "replied" : "replied, ask closed" });
+          setNotifyStatus({ ok: true, text: result.action === "asked" ? `sent to @${peerLabel(peer)}` : "answered" });
           historyIdx.current = null;
           setHistoryTick((t) => t + 1);
         }
@@ -2114,7 +2118,7 @@ function ComposeBar({
       } else {
         if (data.answered) {
           // The reply answered the peer's open ask instead of opening one.
-          setNotifyStatus({ ok: true, text: "replied, ask closed" });
+          setNotifyStatus({ ok: true, text: "answered" });
         } else if (data.correlation_id) {
           const preview = msg.length > 60 ? msg.slice(0, 60) + "…" : msg;
           const cid = data.correlation_id;
@@ -2302,8 +2306,8 @@ function ComposeBar({
           onKeyDown={onKeyDown}
           placeholder={
             replying
-              ? replying.closesAsk ? `reply to ${peerLabel(peer)}; this closes their ask` : `reply to ${peerLabel(peer)}`
-              : `Message ${peerLabel(peer)}`
+              ? replying.closesAsk ? `Reply to @${peerLabel(peer)}; this closes their ask` : `Reply to @${peerLabel(peer)}`
+              : `Message @${peerLabel(peer)}`
           }
           rows={1}
           className={cn(
@@ -2362,11 +2366,14 @@ function ComposeBar({
                 </span>
                 <span className="hidden flex-1 truncate text-on-surface-variant md:inline">{a.preview}</span>
                 <span className="ml-auto shrink-0 text-[10px] text-outline md:ml-0">
+                  {/* Conversation's words for your sends. */}
                   {a.state === "pending"
-                    ? "pending"
+                    ? "waiting for a reply"
                     : a.state === "delivered"
-                    ? `reply from @${a.reply_from}`
-                    : "acked (no reply)"}
+                    ? a.reply_from && a.reply_from !== peer.display_name && a.reply_from !== peer.name
+                      ? `answered by @${a.reply_from}`
+                      : "answered"
+                    : "Got it"}
                 </span>
                 <button
                   onClick={() => dismissAsk(a.correlation_id)}
@@ -2657,7 +2664,7 @@ function McpPanel({ peer, apiBase }: { peer: Peer; apiBase: string }) {
       )}
 
       {servers === null ? (
-        <div className="font-mono text-xs text-outline">loading...</div>
+        <div className="font-mono text-xs text-outline">loading…</div>
       ) : servers.length === 0 ? (
         <div className="py-6 font-mono text-xs text-outline">
           no MCP servers configured.
@@ -2803,7 +2810,7 @@ function AddMcpForm({
         editing {configScope.label}
       </div>
       <input
-        placeholder="name"
+        placeholder="Name"
         value={name}
         onChange={(e) => setName(e.target.value)}
         className="w-full border border-border-faint bg-surface px-2 py-1 text-on-surface"
@@ -2836,13 +2843,13 @@ function AddMcpForm({
       {type === "stdio" ? (
         <>
           <input
-            placeholder="command"
+            placeholder="Command"
             value={command}
             onChange={(e) => setCommand(e.target.value)}
             className="w-full border border-border-faint bg-surface px-2 py-1 text-on-surface"
           />
           <input
-            placeholder="args (space separated)"
+            placeholder="Args (space separated)"
             value={argsText}
             onChange={(e) => setArgsText(e.target.value)}
             className="w-full border border-border-faint bg-surface px-2 py-1 text-on-surface"
@@ -2850,14 +2857,14 @@ function AddMcpForm({
         </>
       ) : (
         <input
-          placeholder="url"
+          placeholder="URL"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
           className="w-full border border-border-faint bg-surface px-2 py-1 text-on-surface"
         />
       )}
       <textarea
-        placeholder="env (one KEY=value per line)"
+        placeholder="Env (one KEY=value per line)"
         value={envText}
         onChange={(e) => setEnvText(e.target.value)}
         rows={3}
@@ -2869,7 +2876,7 @@ function AddMcpForm({
           disabled={submitting}
           className="border border-primary/40 bg-primary/10 px-3 py-1 uppercase tracking-[0.14em] text-on-surface hover:bg-primary/20 disabled:opacity-50"
         >
-          {submitting ? "adding..." : "add"}
+          {submitting ? "adding…" : "add"}
         </button>
         <button
           onClick={onCancel}
@@ -2907,7 +2914,7 @@ function OpenInEditorButton({ path }: { path: string }) {
         type="button"
         onClick={() => setOpen((v) => !v)}
         title={`Open ${path} in editor`}
-        aria-label="Open peer cwd in editor"
+        aria-label="Open agent cwd in editor"
         aria-haspopup="menu"
         aria-expanded={open}
         data-testid="open-in-editor"
@@ -3037,7 +3044,7 @@ function ForkBackendControl({
         disabled={busy}
         defaultValue=""
         onChange={onChange}
-        title="Start a sibling in the same project and circle. The current peer stays alive; conversation history is not copied."
+        title="Start a sibling in the same project and circle. The current agent stays alive; conversation history is not copied."
         className={cn(
           "h-8 max-w-[140px] truncate rounded border bg-surface-container-low px-2 font-mono text-[11px] uppercase tracking-[0.14em] text-on-surface-variant",
           error ? "border-error/60" : "border-border",
@@ -3221,7 +3228,7 @@ function StreamingTurnItem({ group, peer }: { group: ChatTurnDeltaGroup; peer: P
   return (
     <div className="mb-4 flex flex-col items-start">
       <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
-        <span>{peerLabel(peer)} · {formatTime(group.timestamp)}</span>
+        <span>@{peerLabel(peer)} · <When at={group.timestamp} /></span>
         <span className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-1.5 py-px text-[9px] text-primary">
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
           streaming
@@ -3251,7 +3258,7 @@ function PathCopyButton({ path, parent, folder }: { path: string; parent: string
       type="button"
       onClick={handleCopy}
       title={copied ? "Copied" : `Copy ${path}`}
-      aria-label={`Copy peer cwd ${path}`}
+      aria-label={`Copy agent cwd ${path}`}
       data-testid="copy-peer-cwd"
       className="cursor-pointer rounded px-0.5 transition-colors hover:bg-surface-container-high hover:text-on-surface focus:outline focus:outline-1 focus:outline-primary"
     >
@@ -3273,8 +3280,8 @@ function CopyPeerName({ peer }: { peer: Peer }) {
         setCopied(true);
         setTimeout(() => setCopied(false), 1500);
       }}
-      title="Copy peer name"
-      aria-label="Copy peer name"
+      title="Copy agent name"
+      aria-label="Copy agent name"
       className="hidden h-8 w-8 items-center justify-center rounded border border-border text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface sm:inline-flex"
     >
       {copied ? <Check className="h-3.5 w-3.5 text-secondary" /> : <Copy className="h-3.5 w-3.5" />}
@@ -3354,8 +3361,8 @@ function RestartPeerControl({ peer, apiBase, onRestarted }: { peer: Peer; apiBas
       <button
         onClick={restart}
         disabled={busy}
-        aria-label="Restart peer"
-        title="Restart peer with resume"
+        aria-label="Restart agent"
+        title="Restart agent with resume"
         className="flex h-8 w-8 items-center justify-center rounded border border-border text-outline transition-colors hover:border-primary/50 hover:bg-primary/10 hover:text-primary disabled:cursor-wait disabled:opacity-50"
       >
         <RotateCw className={cn("h-4 w-4", busy && "animate-spin")} />

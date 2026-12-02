@@ -47,7 +47,7 @@ export function TopBar({
           >
             {place.label}
             {place.id === "inbox" && needsYou > 0 && (
-              <span className="ml-1.5 rounded-full bg-primary px-1.5 font-mono text-[10px] font-bold text-on-primary">{needsYou}</span>
+              <span className="ml-1.5 rounded-full bg-warning px-1.5 font-mono text-[10px] font-bold text-surface">{needsYou}</span>
             )}
           </button>
         ))}

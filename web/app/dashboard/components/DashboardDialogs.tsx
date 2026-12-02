@@ -77,7 +77,7 @@ export function SpawnDialog({ apiBase, onClose, onSpawned }: { apiBase: string; 
   };
 
   return (
-    <Modal title="Spawn new peer" onClose={onClose}>
+    <Modal title="Spawn an agent" onClose={onClose}>
       {loading ? (
         <div className="flex items-center justify-center py-8 font-mono text-sm text-outline">
           <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> Loading config...

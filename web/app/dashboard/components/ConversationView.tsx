@@ -94,7 +94,7 @@ export function ConversationView({
           {needsYou > 0 && (
             <button
               onClick={onNeedsYou}
-              className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3 py-1 font-mono text-[11px] font-bold text-on-primary"
+              className="inline-flex items-center gap-1.5 rounded-full bg-warning px-3 py-1 font-mono text-[11px] font-bold text-surface"
               data-testid="needs-you-pill"
             >
               <HelpCircle className="h-3.5 w-3.5" />
@@ -135,7 +135,7 @@ export function ConversationView({
           key={peer}
           apiBase={apiBase}
           peer={peer}
-          peerName={peer === ALL_PEERS ? "Orchestrator" : (row?.display_name ?? peer)}
+          peerName={peer === ALL_PEERS ? "the orchestrator" : `@${row?.display_name ?? peer}`}
           openAsk={peer === ALL_PEERS ? null : newestOpenAsk(conv.openAsks, peer)}
           replyTo={replyTo}
           onClearReply={() => setReplyTo(null)}
@@ -215,7 +215,7 @@ function TalkingTo({ rows, peer, onPick }: { rows: ConversationRow[]; peer: stri
                   {r.peer === ALL_PEERS ? <Users className="h-4 w-4 shrink-0 text-outline" /> : <span className={cn("h-2 w-2 shrink-0 rounded-full", r.online ? "bg-success" : "bg-outline/50")} />}
                   <span className="min-w-0 flex-1">
                     <span className={cn("block truncate text-sm text-on-surface", r.unread_count > 0 ? "font-semibold" : "font-normal")}>
-                      {r.peer === ALL_PEERS ? "Every agent" : r.display_name}
+                      {r.peer === ALL_PEERS ? "Every agent" : `@${r.display_name}`}
                     </span>
                     <span className="block truncate font-mono text-[11px] text-outline">
                       {r.peer === ALL_PEERS ? "Everything to and from you, all agents" : (r.description || r.role || (r.last_item_at ? `last ${timeAgo(r.last_item_at)}` : ""))}
@@ -228,7 +228,7 @@ function TalkingTo({ rows, peer, onPick }: { rows: ConversationRow[]; peer: stri
           </ul>
           <div className="flex items-center gap-4 border-t border-border-faint px-3 py-2 font-mono text-[10px] text-outline">
             <span className="inline-flex items-center gap-1">
-              <span className="inline-flex items-center gap-0.5 rounded-full bg-primary px-1.5 text-on-primary">? 1</span> questions for you
+              <span className="inline-flex items-center gap-0.5 rounded-full bg-warning px-1.5 text-surface">? 1</span> need you
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="rounded-full border border-primary px-1.5 text-primary">1</span> unread
@@ -244,7 +244,7 @@ function Counts({ asks, unread }: { asks: number; unread: number }) {
   return (
     <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] font-bold">
       {asks > 0 && (
-        <span className="rounded-full bg-primary px-1.5 py-0.5 text-on-primary" title={`${asks} question${asks === 1 ? "" : "s"} for you`}>
+        <span className="rounded-full bg-warning px-1.5 py-0.5 text-surface" title={`${asks} need${asks === 1 ? "s" : ""} you`}>
           ? {asks}
         </span>
       )}
@@ -601,13 +601,13 @@ function MessageRow({
   );
 }
 
-/** How the human answered an ask, in a word or their own. */
+/** How the human answered an ask, in a word or their own; an empty answer is "Got it". */
 function answerText(item: ConvItem): string {
   const a = item.answer;
   if (!a) return "";
   if (a.text) return a.text;
   if (a.option_id) return item.options?.find((o) => o.id === a.option_id)?.title ?? a.option_id;
-  return "acknowledged";
+  return "Got it";
 }
 
 /** How an item closed, when that needs saying. */
@@ -620,7 +620,9 @@ function resolutionText(item: ConvItem): string {
   const verb = { withdrawn: "Withdrawn", resolved: "Resolved", declined: "Declined", expired: "Expired", closed: "Closed", lost: "Lost" }[r.state] ?? "Closed";
   if (r.by === "daemon") return verb;
   if (r.by === "operator") return `${verb} by the operator`;
-  if (r.by_name === "human") return `${verb} by you`;
+  // The human by id (the item's own human party), never by name: the human peer can be renamed.
+  const human = [item.from, item.to].find((p) => p?.role === "human")?.peer_id;
+  if (human && r.by === human) return `${verb} by you`;
   return r.by_name ? `${verb} by @${r.by_name}` : verb;
 }
 

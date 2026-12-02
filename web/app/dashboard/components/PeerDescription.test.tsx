@@ -22,7 +22,7 @@ describe("PeerDescription", () => {
     const onSaved = vi.fn();
     render(<PeerDescription peer={PEER} apiBase="" onSaved={onSaved} />);
     expect(screen.getByText("fixing #12")).toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText("Edit peer description"));
+    fireEvent.click(screen.getByLabelText("Edit agent description"));
     const input = screen.getByLabelText("Peer description");
     expect(input).toHaveValue("fixing #12");
     fireEvent.change(input, { target: { value: "  reviewing #13  " } });
@@ -38,7 +38,7 @@ describe("PeerDescription", () => {
     const calls = stubFetch(404, { detail: "Peer not found: peer-1" });
     const onSaved = vi.fn();
     render(<PeerDescription peer={PEER} apiBase="" onSaved={onSaved} />);
-    fireEvent.click(screen.getByLabelText("Edit peer description"));
+    fireEvent.click(screen.getByLabelText("Edit agent description"));
     fireEvent.click(screen.getByText("save"));
     expect(await screen.findByText("Peer not found: peer-1")).toBeInTheDocument();
     expect(onSaved).not.toHaveBeenCalled();
