@@ -42,6 +42,9 @@ type eventBuffer struct {
 // push appends a fully-formed event map, evicting the oldest beyond capacity,
 // then wakes every live SSE subscriber with a non-blocking send.
 func (b *eventBuffer) push(ev map[string]any) {
+	// Every event that names a peer on another machine also says it in its
+	// parts (remote, from_remote, to_remote), so clients never parse ids.
+	proto.AddRemoteRefs(ev)
 	b.mu.Lock()
 	b.events = append(b.events, ev)
 	if over := len(b.events) - eventsBufferCapacity; over > 0 {

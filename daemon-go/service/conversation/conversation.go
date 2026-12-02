@@ -8,9 +8,11 @@
 package conversation
 
 import (
+	"encoding/json"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
@@ -87,6 +89,34 @@ type Item struct {
 	// Delivery is the human's own item's delivery (trace) id, shared with
 	// its peer-message copy; it links replies to that copy (Linked.Copies).
 	Delivery string `json:"-"`
+}
+
+// An item, an open ask and a party that name a peer on another machine by
+// its remote: id also carry `remote`, that id in its parts (proto.Remote),
+// so clients match an agent by machine and peer id without parsing ids.
+
+func (it Item) MarshalJSON() ([]byte, error) {
+	type plain Item
+	return json.Marshal(struct {
+		plain
+		Remote *proto.RemoteRef `json:"remote,omitempty"`
+	}{plain(it), proto.Remote(it.Peer)})
+}
+
+func (p Party) MarshalJSON() ([]byte, error) {
+	type plain Party
+	return json.Marshal(struct {
+		plain
+		Remote *proto.RemoteRef `json:"remote,omitempty"`
+	}{plain(p), proto.Remote(p.PeerID)})
+}
+
+func (a OpenAsk) MarshalJSON() ([]byte, error) {
+	type plain OpenAsk
+	return json.Marshal(struct {
+		plain
+		Remote *proto.RemoteRef `json:"remote,omitempty"`
+	}{plain(a), proto.Remote(a.Peer)})
 }
 
 // OpenAsk is one entry of open_asks: an ask waiting on the human.

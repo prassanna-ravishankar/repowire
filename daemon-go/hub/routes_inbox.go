@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/service/conversation"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -433,6 +434,7 @@ func inboxItemJSON(item *state.InboxItem) map[string]any {
 	if len(item.Attachments) > 0 {
 		out["attachments"] = item.Attachments
 	}
+	proto.AddRemoteRefs(out)
 	if item.Question != nil {
 		out["question"] = item.Question
 	}
