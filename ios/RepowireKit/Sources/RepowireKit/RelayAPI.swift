@@ -69,7 +69,8 @@ public struct RelayAPI: MeshService {
         case 401, 403: throw MeshError.unauthorized
         case 502 where String(decoding: data, as: UTF8.self).contains("No daemon"): throw MeshError.noDaemon
         case 503 where (try? Self.decoder.decode(HomeOfflineWire.self, from: data))?.error == "home_offline":
-            throw HomeOffline(machines: (try? Self.decoder.decode(HomeOfflineWire.self, from: data))?.machines?.elements ?? [])
+            throw HomeOffline(
+                machines: ((try? Self.decoder.decode(HomeOfflineWire.self, from: data))?.machines ?? []).map { Machine(id: $0) })
         default:
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = (object?["detail"] ?? object?["error"]) as? String ?? ""
@@ -91,10 +92,12 @@ public struct RelayAPI: MeshService {
         let list: [Machine]
         do {
             let data = try await data(for: on(nil).request("api/v1/machines"))
-            if let wrapped = try? Self.decoder.decode(MachinesWire.self, from: data) {
-                list = wrapped.machines.elements
-            } else {
-                list = try Self.decoder.decode(Lossy<Machine>.self, from: data).elements
+            let wire = try Self.decoder.decode(MachinesWire.self, from: data)
+            // `home_id` is the relay's answer; a row's own flag agrees with it.
+            list = wire.machines.elements.map { machine in
+                var machine = machine
+                if let home = wire.homeId { machine.home = machine.id == home }
+                return machine
             }
         } catch MeshError.server(status: 404, _) {
             let data = try await data(for: on(nil).request("api/v1/daemons"))

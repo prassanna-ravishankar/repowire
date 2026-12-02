@@ -286,7 +286,7 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
 
     @Test func `machines list home first, and an older relay's daemons count`() async throws {
         let current = StubProtocol.api("machines-new.test") { _ in
-            (200, json(#"{"machines":[{"id":"build-box","capabilities":{"spawn":true}},{"id":"studio","home":true}]}"#))
+            (200, json(#"{"machines":[{"id":"build-box","capabilities":["spawn"]},{"id":"studio","capabilities":[]}],"home_id":"studio"}"#))
         }
         let list = try await current.machines()
         #expect(list.map(\.id) == ["studio", "build-box"] && list[1].canSpawn)
@@ -309,8 +309,10 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
     }
 
     @Test func `home offline names the machines that are on`() async throws {
-        let api = StubProtocol.api("home-off.test") { _ in (503, json(#"{"error":"home_offline","machines":[{"id":"build-box"}]}"#)) }
-        await #expect(throws: HomeOffline(machines: [Machine(id: "build-box", kind: nil)])) { _ = try await api.peers() }
+        let api = StubProtocol.api("home-off.test") { _ in
+            (503, json(#"{"error":"home_offline","home_id":"studio","machines":["build-box"],"detail":"home is offline"}"#))
+        }
+        await #expect(throws: HomeOffline(machines: [Machine(id: "build-box")])) { _ = try await api.peers() }
     }
 
     @Test func `a reply that answered an ask says so`() async throws {

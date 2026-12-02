@@ -443,10 +443,10 @@ public actor FixtureMesh: MeshService {
     public static let machineList = [
         Machine(
             id: "studio", backends: ["claude-code", "codex"],
-            capabilities: ["spawn": true, "inbox": true, "conversation": true, "remote": true],
+            capabilities: ["conversation", "inbox", "remote", "spawn"],
             version: "0.22.0", schema: 24, home: true),
         Machine(
-            id: "build-box", backends: ["claude-code", "pi"], capabilities: ["spawn": true, "conversation": true, "remote": true],
+            id: "build-box", backends: ["claude-code", "pi"], capabilities: ["conversation", "remote", "spawn"],
             version: "0.22.0", schema: 24),
     ]
 
