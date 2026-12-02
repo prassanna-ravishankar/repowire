@@ -57,6 +57,8 @@ type InboxStore interface {
 	RecordInboxPush(ctx context.Context, itemID string, push state.InboxPush) error
 	InboxItemBySurfaceRef(ctx context.Context, surface, ref string) (*state.InboxItem, error)
 	AllUnrepliedInboxAsks(ctx context.Context) ([]state.InboxItem, error)
+	UnresolvedOutboundAsks(ctx context.Context, cid string) ([]state.InboxItem, error)
+	HasInboxAnswer(ctx context.Context, cid string) (bool, error)
 	InboxThreadRef(ctx context.Context, cid, surface string) (string, error)
 	MarkInboxRead(ctx context.Context, id, surface string) (bool, error)
 	MarkInboxReplied(ctx context.Context, id string, reply state.InboxReply) (bool, error)
@@ -416,6 +418,92 @@ const (
 	ResolutionLost    = "lost"    // the daemon no longer holds it (closed while down, or before #718)
 )
 
+// Outcomes of the human's own sends (#762 item 5), recorded in the same
+// fields; withdrawn, expired, closed and lost read as they do for an ask the
+// human was sent.
+const (
+	OutcomeAnswered = "answered" // the agent acked, with or without words, or answered
+	OutcomeDeclined = "declined" // the agent declined it
+)
+
+// SendOutcome is how the human's own send reads once its ask closed with
+// reason, and why. A cancel reads withdrawn (the human took it back); a
+// cancel by anyone else is recorded as closed by RecordSendCancelled first.
+func SendOutcome(ask *Ask, reason string) (outcome, why string) {
+	switch reason {
+	case "ack", "ack_with_msg":
+		return OutcomeAnswered, ""
+	case "answered":
+		if answeredByDefault(ask) {
+			return ResolutionExpired, "no answer before it timed out"
+		}
+		return OutcomeAnswered, ""
+	case "declined":
+		why := ""
+		if ask.ReplyText != nil {
+			why = strings.TrimSpace(*ask.ReplyText)
+		}
+		return OutcomeDeclined, why
+	case "cancelled":
+		return ResolutionWithdrawn, ""
+	case "evicted", "expired":
+		return ResolutionExpired, "no answer before it expired, or its holder left the mesh"
+	case "reply_to":
+		return ResolutionClosed, "superseded by a follow-up"
+	case "send_failed", "not_delivered":
+		return ResolutionClosed, "could not be delivered"
+	}
+	return ResolutionClosed, reason
+}
+
+// recordSendClosed records the outcome on the human's own item once the ask
+// it sent closed, so every surface can show it (#762 item 5). The settle
+// drainer calls it for every close, in the tracker's order, so evictions and
+// failed sends are recorded too. The first outcome recorded stays. Live
+// clients hear it as inbox_updated; nothing is posted to a surface.
+func (i *Inbox) recordSendClosed(ctx context.Context, ask *Ask, reason string) {
+	outcome, why := SendOutcome(ask, reason)
+	by, byName := daemonResolver, ""
+	switch outcome {
+	case OutcomeAnswered, OutcomeDeclined:
+		by, byName = string(ask.ToPeerID), string(ask.ToPeerName)
+	case ResolutionWithdrawn:
+		by = string(ask.FromPeerID)
+	}
+	i.resolveSend(ctx, ask.CorrelationID, outcome, by, byName, why)
+}
+
+// RecordSendCancelled records that someone other than the human (the
+// operator, an orchestrator) cancelled the human's send: closed, by them,
+// with their reason. Called before the cancel closes the ask, so it is the
+// outcome that stays.
+func (i *Inbox) RecordSendCancelled(ctx context.Context, ask *Ask, by, byName, reason string) {
+	if i == nil || ask == nil {
+		return
+	}
+	if human, _ := i.Human(); human == "" || ask.FromPeerID != human {
+		return
+	}
+	why := "cancelled by " + byName
+	if reason != "" {
+		why += ": " + reason
+	}
+	i.resolveSend(ctx, ask.CorrelationID, ResolutionClosed, by, byName, why)
+}
+
+func (i *Inbox) resolveSend(ctx context.Context, cid, outcome, by, byName, why string) {
+	items, err := i.store.UnresolvedOutboundAsks(ctx, cid)
+	if err != nil {
+		log.Printf("inbox: outcome of %s: %v", cid, err)
+		return
+	}
+	for idx := range items {
+		if _, err := i.resolve(ctx, &items[idx], outcome, by, byName, why, false); err != nil {
+			log.Printf("inbox: outcome of %s: %v", cid, err)
+		}
+	}
+}
+
 // daemonResolver is who closed an item when no one did: the daemon.
 const daemonResolver = "daemon"
 
@@ -566,6 +654,30 @@ func (i *Inbox) SweepLost(ctx context.Context) (int, error) {
 			lost++
 		}
 	}
+	// The human's own sends that closed with no outcome recorded (before
+	// #762 item 5, or while the daemon was down): answered when the agent's
+	// answer reached the inbox, else lost. Quiet, like the asks above.
+	sends, err := i.store.UnresolvedOutboundAsks(ctx, "")
+	if err != nil {
+		return lost, err
+	}
+	for idx := range sends {
+		item := &sends[idx]
+		if i.asks != nil {
+			if ask, ok := i.asks.Get(item.CorrelationID); ok && !ask.Closed {
+				continue // still waiting for its agent
+			}
+		}
+		outcome, why := ResolutionLost, "no longer open when the daemon started"
+		if answered, err := i.store.HasInboxAnswer(ctx, item.CorrelationID); err != nil {
+			return lost, err
+		} else if answered {
+			outcome, why = OutcomeAnswered, ""
+		}
+		if _, err := i.resolve(ctx, item, outcome, daemonResolver, "", why, false); err != nil {
+			return lost, err
+		}
+	}
 	return lost, nil
 }
 
@@ -700,7 +812,13 @@ func (i *Inbox) Answerable(item *state.InboxItem) bool {
 // event left, so the last update for an item tells the truth.
 func (i *Inbox) AskSettled(ev AskSettled) {
 	human, _ := i.Human()
-	if human == "" || ev.Ask == nil || (ev.Ask.ToPeerID != human && ev.MovedFrom != human && !(ev.Ask.Closed && ev.Ask.HeldBefore(human))) {
+	if human == "" || ev.Ask == nil {
+		return
+	}
+	held := ev.Ask.ToPeerID == human || ev.MovedFrom == human || (ev.Ask.Closed && ev.Ask.HeldBefore(human))
+	// The human's own send closing, however it closed (#762 item 5).
+	sent := ev.Ask.Closed && ev.Ask.FromPeerID == human
+	if !held && !sent {
 		return
 	}
 	i.settleMu.Lock()
@@ -790,6 +908,9 @@ func (i *Inbox) drainSettles() {
 					log.Printf("inbox: settle %s as %s: %v", item.ID, resolution, err)
 				}
 			}
+		}
+		if ev.Ask.Closed && ev.Ask.FromPeerID == human {
+			i.recordSendClosed(ctx, ev.Ask, ev.Reason)
 		}
 	}
 }

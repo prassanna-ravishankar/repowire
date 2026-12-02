@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -353,5 +354,163 @@ func TestConversationChatterFollowsDeliveredID(t *testing.T) {
 		if !found {
 			t.Fatalf("%s: no sub-work linked from %s", zoom, delivered)
 		}
+	}
+}
+
+// #762 item 5: the human's own sends carry their state on every surface:
+// open while the agent holds them, then how they ended, with the closer and
+// the reason. GET /conversations says the daemon supports it.
+func TestHumanSendsCarryTheirState(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	send := func(key, text string) (cid, item string) {
+		t.Helper()
+		body := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"text": text, "to": string(alpha.id), "idempotency_key": key}))
+		return body["correlation_id"].(string), body["id"].(string)
+	}
+	stateOf := func(id string) map[string]any {
+		t.Helper()
+		for _, raw := range anyList(s.conversation(t, "peer="+string(alpha.id))["items"]) {
+			if item := raw.(map[string]any); item["id"] == id {
+				return item
+			}
+		}
+		t.Fatalf("item %s is not in the conversation", id)
+		return nil
+	}
+	waitState := func(id, want string) map[string]any {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			item := stateOf(id)
+			// A closed send's state shows from the tracker at once; wait
+			// for its recorded outcome too.
+			recorded := want == "open" || item["resolution"] != nil
+			if (item["state"] == want && recorded) || time.Now().After(deadline) {
+				if item["state"] != want {
+					t.Fatalf("item %s state = %v, want %s: %+v", id, item["state"], want, item)
+				}
+				return item
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
+	acked, ackedItem := send("s1", "rebase please")
+	waitState(ackedItem, "open")
+	if resp := postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": acked, "from_peer": string(alpha.id), "message": "done"}); resp.StatusCode != 200 {
+		t.Fatalf("ack %d", resp.StatusCode)
+	}
+	if res, _ := waitState(ackedItem, "answered")["resolution"].(map[string]any); res["by"] != string(alpha.id) {
+		t.Fatalf("answered by = %+v", res)
+	}
+
+	declined, declinedItem := send("s2", "delete prod")
+	if resp := postJSON(t, s.srv.URL+"/decline", map[string]any{"correlation_id": declined, "from_peer": string(alpha.id), "reason": "not my repo"}); resp.StatusCode != 200 {
+		t.Fatalf("decline %d", resp.StatusCode)
+	}
+	if res, _ := waitState(declinedItem, "declined")["resolution"].(map[string]any); res["reason"] != "not my repo" {
+		t.Fatalf("declined resolution = %+v", res)
+	}
+
+	withdrawn, withdrawnItem := send("s3", "never mind")
+	if resp := postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": withdrawn, "from_peer": "prass"}); resp.StatusCode != 200 {
+		t.Fatalf("the human's own ack %d", resp.StatusCode)
+	}
+	waitState(withdrawnItem, "withdrawn")
+
+	caps, _ := decodeBody(t, httpGet(t, s.srv.URL+"/conversations"))["capabilities"].(map[string]any)
+	if caps["forward"] != true || caps["outbound_state"] != true {
+		t.Fatalf("capabilities = %+v", caps)
+	}
+
+	// A close inside the tracker (eviction, expiry) is recorded too.
+	quiet, quietItem := send("s4", "status?")
+	if _, ok := s.asks.Close(context.Background(), quiet, "expired"); !ok {
+		t.Fatal("could not close")
+	}
+	waitState(quietItem, "expired")
+
+	// Cancelled by the operator: closed, by them, with their reason, not
+	// "withdrawn" (the human did not take it back).
+	cancelled, cancelledItem := send("s5", "long job")
+	if _, err := s.h.cancelAsk(context.Background(), operator, cancelled, "superseded by the plan"); err != nil {
+		t.Fatal(err)
+	}
+	res, _ := waitState(cancelledItem, "closed")["resolution"].(map[string]any)
+	if why, _ := res["reason"].(string); !strings.Contains(why, "superseded by the plan") || res["by"] == string(alpha.id) {
+		t.Fatalf("operator cancel resolution = %+v", res)
+	}
+
+	// Sends from before outcomes were recorded: the startup sweep records
+	// answered when the agent's answer reached the human, else lost, and
+	// leaves a send that is still open alone.
+	ctx := context.Background()
+	human, _ := s.h.inbox.Human()
+	legacy := func(id, cid string) {
+		t.Helper()
+		if err := s.store.InsertInboxItem(ctx, &state.InboxItem{
+			ID: id, Direction: state.InboxOut, Kind: "ask", TraceID: cid, TraceKind: "ask", CorrelationID: cid,
+			FromPeerID: string(human), FromName: "human", ToPeerID: string(alpha.id), ToName: "alpha-claude-code",
+			Text: "legacy " + id, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy("inb-legacy-a", "ask-legacy-a")
+	legacy("inb-legacy-b", "ask-legacy-b")
+	if err := s.store.InsertInboxItem(ctx, &state.InboxItem{
+		ID: "inb-legacy-answer", Direction: state.InboxIn, Kind: "answer", TraceID: "ask-legacy-a", CorrelationID: "ask-legacy-a",
+		FromPeerID: string(alpha.id), FromName: "alpha-claude-code", ToPeerID: string(human), Text: "done",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, stillOpen := send("s6", "still working on it?")
+	if _, err := s.h.inbox.SweepLost(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitState("inb-legacy-a", "answered")
+	waitState("inb-legacy-b", "lost")
+	waitState(stillOpen, "open")
+}
+
+// A denied approval reads "Denied" on every surface, recorded with the
+// surface it was denied from, not as a bare acknowledgement from "api".
+func TestDeniedApprovalReadsDenied(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{
+		"from_peer": string(alpha.id), "to_peer": "prass", "text": "run rm -rf build?",
+		"question": map[string]any{"kind": "choice", "scope": "tool_permission", "options": []any{
+			map[string]any{"id": "allow", "title": "Allow"},
+		}},
+	}))
+	cid := asked["correlation_id"].(string)
+	item := s.itemFor(t, cid)
+	if resp := postJSON(t, s.srv.URL+"/answer", map[string]any{"correlation_id": cid, "outcome": "denied", "surface": "dashboard"}); resp.StatusCode != 200 {
+		t.Fatalf("deny = %d %+v", resp.StatusCode, decodeBody(t, resp))
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		for _, raw := range anyList(s.conversation(t, "peer="+string(alpha.id))["items"]) {
+			it := raw.(map[string]any)
+			if it["id"] != item.ID {
+				continue
+			}
+			if it["question_scope"] != "tool_permission" {
+				t.Fatalf("question_scope = %v", it["question_scope"])
+			}
+			if answer, _ := it["answer"].(map[string]any); answer != nil {
+				if answer["text"] != "Denied" || answer["surface"] != "web" {
+					t.Fatalf("answer = %+v, want Denied from web", answer)
+				}
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no answer recorded")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

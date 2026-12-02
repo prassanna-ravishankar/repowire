@@ -440,6 +440,43 @@ func (s *Store) AllUnrepliedInboxAsks(ctx context.Context) ([]InboxItem, error) 
 	return s.unrepliedInboxAsks(ctx, ` AND resolved_at IS NULL`)
 }
 
+// UnresolvedOutboundAsks returns the human's own sends (tracked as asks) that
+// have no outcome recorded yet, newest first; cid "" means every one.
+func (s *Store) UnresolvedOutboundAsks(ctx context.Context, cid string) ([]InboxItem, error) {
+	where, args := ` AND correlation_id != ''`, []any{InboxOut}
+	if cid != "" {
+		where, args = ` AND correlation_id = ?`, append(args, cid)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxColumns+` FROM inbox_items
+		WHERE direction = ? AND kind = 'ask' AND resolved_at IS NULL`+where+`
+		ORDER BY created_at DESC, rowid DESC`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("unresolved outbound asks %q: %w", cid, err)
+	}
+	defer rows.Close()
+	var out []InboxItem
+	for rows.Next() {
+		item, err := scanInboxItem(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *item)
+	}
+	return out, rows.Err()
+}
+
+// HasInboxAnswer reports whether an agent's answer to ask cid reached the
+// human's inbox.
+func (s *Store) HasInboxAnswer(ctx context.Context, cid string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM inbox_items
+		WHERE direction = ? AND kind = 'answer' AND correlation_id = ?`, InboxIn, cid).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("inbox answer %s: %w", cid, err)
+	}
+	return n > 0, nil
+}
+
 func (s *Store) unrepliedInboxAsks(ctx context.Context, where string, args ...any) ([]InboxItem, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxColumns+` FROM inbox_items
 		WHERE direction = ? AND kind = 'ask' AND replied_at IS NULL`+where+`
