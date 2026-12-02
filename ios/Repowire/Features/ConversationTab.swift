@@ -520,7 +520,20 @@ struct ItemRow: View {
     /// Where your message went, in the every agent view; how it fared.
     private var humanCaption: String? {
         let to = labelled ? item.to.map { "to \(model.name(id: $0.peerId, fallback: $0.name))" } : nil
-        let state = item.state == "failed" ? "Not delivered" : item.state == "queued" ? "Queued" : nil
+        let state: String? =
+            switch item.state {
+            case "failed": "Not delivered"
+            case "queued": "Queued"
+            // Where your own send stands (daemon #767, outbound state).
+            case "open": "Waiting for a reply"
+            case "answered": "Answered"
+            case "declined": "Declined"
+            case "withdrawn": "Withdrawn"
+            case "expired": "Expired"
+            case "lost": "Lost"
+            case "closed": "Closed"
+            default: nil
+            }
         return [to, state].compactMap(\.self).joined(separator: " · ").nilIfEmpty
     }
 
