@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { AgentsView, agentSections, circleTitle } from "./AgentsView";
+import { AgentsView, agentSections, circleTitle, machinesOf } from "./AgentsView";
 import type { InboxItem, Peer } from "../types";
 
 const peer = (over: Partial<Peer>): Peer => ({
@@ -61,6 +61,61 @@ describe("agentSections", () => {
     expect(sections.map((s) => s.title)).toEqual(["research", "Session 1"]);
     expect(sections.every((s) => s.collapsible)).toBe(true);
     expect(circleTitle("")).toBe("Default");
+  });
+});
+
+describe("agentSections by machine", () => {
+  const LAPTOP = peer({ name: "a", machine: "laptop", circle: "team" });
+  const DESK = peer({ name: "b", machine: "desk", circle: "team" });
+  const DESK2 = peer({ name: "c", machine: "desk", circle: "1" });
+
+  it("groups by machine, the orchestrator still pinned", () => {
+    const sections = agentSections([ORCH, LAPTOP, DESK, DESK2], "machine");
+    expect(sections.map((s) => s.title)).toEqual(["Orchestrator", "desk", "laptop"]);
+    expect(sections[1].peers.map((p) => p.name).sort()).toEqual(["b", "c"]);
+    expect(sections[1].key).toBe("machine:desk");
+  });
+
+  it("lists the machines once, sorted", () => {
+    expect(machinesOf([LAPTOP, DESK, DESK2])).toEqual(["desk", "laptop"]);
+  });
+});
+
+describe("AgentsView across machines", () => {
+  const LAPTOP = peer({ name: "a", machine: "laptop", circle: "team" });
+  const DESK = peer({ name: "b", machine: "desk", circle: "team" });
+
+  it("on one machine: no grouping choice and no machine on rows", () => {
+    window.localStorage.clear();
+    view([IDLE, BUSY]);
+    expect(screen.queryByRole("radiogroup", { name: "Group agents by" })).toBeNull();
+    expect(screen.queryByTestId("row-machine")).toBeNull();
+  });
+
+  it("across machines: each row says where it runs, and By machine regroups (and is remembered)", () => {
+    window.localStorage.clear();
+    const { unmount } = view([LAPTOP, DESK]);
+    expect(screen.getByRole("button", { name: /^Open @a@laptop:/ })).toBeTruthy();
+    expect(screen.getAllByTestId("row-machine").map((e) => e.textContent).sort()).toEqual(["@desk", "@laptop"]);
+    expect(screen.getByRole("region", { name: "All agents" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("radio", { name: "By machine" }));
+    expect(screen.getByRole("region", { name: "desk" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "laptop" })).toBeTruthy();
+    // The section names the machine, so the rows don't repeat it.
+    expect(screen.queryByTestId("row-machine")).toBeNull();
+
+    unmount();
+    view([LAPTOP, DESK]);
+    expect(screen.getByRole("radio", { name: "By machine" }).getAttribute("aria-checked")).toBe("true");
+    window.localStorage.clear();
+  });
+
+  it("search finds an agent by its machine", () => {
+    view([LAPTOP, DESK]);
+    fireEvent.change(screen.getByLabelText("Search agents"), { target: { value: "laptop" } });
+    expect(screen.queryByRole("button", { name: /^Open @b/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Open @a/ })).toBeTruthy();
   });
 });
 

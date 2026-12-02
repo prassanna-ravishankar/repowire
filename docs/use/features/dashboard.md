@@ -57,12 +57,14 @@ When no orchestrator is online, a quiet line under the header says so: messages 
 
 The **Agents** list matches the app's. The orchestrator is pinned on top, then one section per circle (a bare-number circle reads "Session N"; with only one circle the section reads "All agents" and does not collapse). Within a section, agents that are working come first, then those awaiting input, online, busy and offline.
 
+When the list spans more than one machine, each row adds where the agent runs, as its address does (`@name@machine`), and **By circle** / **By machine** above the list regroups the sections by machine; the choice is remembered in this browser. A circle is the team and a machine is where an agent runs (see `rfcs/machines.md`). With one machine the list looks as above.
+
 Each row shows:
 - the agent's initials, with a pulsing dot while it works, **?** when it needs you (a raised hand for an approval), and a green dot when it is online;
 - its name and backend;
 - one status line: **Needs you:** and the question, else what it is doing and its description, else when it was last seen.
 
-Search filters by name, description and circle.
+Search filters by name, description, circle and machine.
 
 Selecting an agent opens its own thread: its turns, its asks to you with their quick answers, and a composer. The thread header has:
 - **Terminal**: the agent's tmux pane, read-only and live while open (`GET /peers/{id}/pane`, `/pane/stream`). It says why when there is none.
