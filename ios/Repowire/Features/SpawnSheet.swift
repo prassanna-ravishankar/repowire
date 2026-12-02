@@ -19,7 +19,12 @@ struct SpawnSheet: View {
     @State private var error: String?
 
     private var machine: Machine? { model.spawnMachines.first { $0.id == machineId } }
-    private var canStart: Bool { machine != nil && !backend.isEmpty && !path.trimmingCharacters(in: .whitespaces).isEmpty && !starting }
+    private var trimmedCircle: String { circle.trimmingCharacters(in: .whitespaces) }
+    /// The daemon needs a folder and a circle; it suggests the circle, and
+    /// when it can't, you name one.
+    private var canStart: Bool {
+        machine != nil && !backend.isEmpty && !path.trimmingCharacters(in: .whitespaces).isEmpty && !trimmedCircle.isEmpty && !starting
+    }
 
     var body: some View {
         NavigationStack {
@@ -104,11 +109,15 @@ struct SpawnSheet: View {
             } footer: {
                 if let allowed = config.allowedPaths, !allowed.isEmpty { Text("This machine allows folders under these.") }
             }
-            Section("Circle") {
-                TextField(config.defaultCircle ?? "Circle", text: $circle)
+            Section {
+                TextField("Circle, for example team", text: $circle)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("spawn.circle")
+            } header: {
+                Text("Circle")
+            } footer: {
+                if config.defaultCircle?.isEmpty != false { Text("Name the circle its team works in.") }
             }
         }
     }
@@ -122,7 +131,7 @@ struct SpawnSheet: View {
             config = loaded
             if !loaded.backends.contains(backend) { backend = loaded.backends.first ?? "" }
             // The machine's own default circle, which you can change.
-            if circle.isEmpty, let suggested = loaded.defaultCircle { circle = suggested }
+            if circle.isEmpty, let suggested = loaded.defaultCircle, !suggested.isEmpty { circle = suggested }
             profile = ""
             error = nil
         } catch {
@@ -138,11 +147,7 @@ struct SpawnSheet: View {
         do {
             let request = SpawnRequest(
                 path: path.trimmingCharacters(in: .whitespaces), backend: backend, profile: profile.isEmpty ? nil : profile,
-                // The daemon requires a circle (422 without one). An empty field
-                // means the machine's default; "default" is only for a daemon
-                // that does not name one yet. TODO(before merge): drop it once
-                // spawn/config returns default_circle.
-                circle: circle.trimmingCharacters(in: .whitespaces).nilIfEmpty ?? config?.defaultCircle ?? "default")
+                circle: trimmedCircle)
             let name = try await model.spawn(request, on: machine)
             started = "Started \(name ?? "an agent") on \(machine.id). It shows in Agents once it connects."
             error = nil

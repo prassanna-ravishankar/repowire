@@ -593,7 +593,9 @@ if wanted.contains("machines") {
         let config = try await api.spawnConfig(machine: other.id)
         guard other.canSpawn, !config.backends.isEmpty else { throw Failure("\(other.id) offers no spawn") }
         let started = try await api.spawn(
-            SpawnRequest(path: config.allowedPaths?.first ?? "/tmp", backend: config.backends[0], circle: "default"), machine: other.id)
+            SpawnRequest(
+                path: config.allowedPaths?.first ?? "/tmp", backend: config.backends[0], circle: config.defaultCircle?.nilIfBlank ?? "e2e"),
+            machine: other.id)
         // A remote agent's pane is read on its machine: a reason, not machine_offline.
         var pane = "read"
         do { _ = try await api.pane(peerId: agent.peerId, machine: other.id) } catch let error as PaneUnavailable { pane = error.code }
@@ -703,3 +705,8 @@ if wanted.contains("conversation") {
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
+
+extension String {
+    /// Nil for an empty string: the daemon's "no suggestion".
+    var nilIfBlank: String? { isEmpty ? nil : self }
+}
