@@ -188,7 +188,7 @@ export function AgentsView({
         .toLowerCase()
         .includes(term),
     );
-  }, [peers, query]);
+  }, [peers, query, selfId]);
   // Machines matter only once there are several: one machine shows as before.
   const multiMachine = machinesOf(peers, selfId).length > 1;
   const groupBy: GroupBy = multiMachine ? groupChoice : "circle";

@@ -151,6 +151,17 @@ describe("AgentsView across machines", () => {
     window.localStorage.clear();
   });
 
+  it("a machine search finds home's agents once /machines names home", () => {
+    const props = { inboxItems: [], onOpen: () => {}, onJobs: () => {}, onSettings: () => {}, onSpawn: () => {}, onBroadcast: () => {} };
+    // The same peers throughout: only the machine answering becomes known.
+    const peers = [LAPTOP, DESK];
+    const { rerender } = render(<AgentsView {...props} peers={peers} />);
+    fireEvent.change(screen.getByLabelText("Search agents"), { target: { value: "laptop" } });
+    expect(screen.queryByRole("button", { name: /^Open @a/ })).toBeNull();
+    rerender(<AgentsView {...props} peers={peers} selfId="laptop" />);
+    expect(screen.getByRole("button", { name: /^Open @a/ })).toBeTruthy();
+  });
+
   it("search finds an agent by its machine", () => {
     view([LAPTOP, DESK]);
     fireEvent.change(screen.getByLabelText("Search agents"), { target: { value: "laptop" } });
