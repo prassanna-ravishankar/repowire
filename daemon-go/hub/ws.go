@@ -415,6 +415,17 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 				"text":        d.Text,
 			}
 		case state.DeliveryAsk:
+			// Only an ask still open with this peer goes out: one that closed
+			// or moved while the peer was away is settled, and its copy is
+			// dropped here rather than raised as an open ask.
+			if d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {
+				if ask, ok := h.ask.asks.Get(*d.CorrelationID); !ok || ask.Closed || ask.ToPeerID != id {
+					if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
+						log.Printf("ws: drop settled ask copy %s for %s failed: %v", d.DeliveryID, id, err)
+					}
+					continue
+				}
+			}
 			frame = map[string]any{
 				"type":        string(proto.FrameAsk),
 				"delivery_id": d.DeliveryID,

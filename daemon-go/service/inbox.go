@@ -480,6 +480,64 @@ func closeResolution(ask *Ask, reason string, held bool) (resolution, why string
 	return ResolutionClosed, reason
 }
 
+// ccAnswer is the answer a human who forwarded ask should see: its reply
+// text (or chosen option) when it closed answered by someone the human
+// delegated it to. "" when the human did not forward it or it closed
+// without an answer.
+func ccAnswer(ask *Ask, reason string, human proto.PeerID) string {
+	if ask == nil || !ask.Closed || ask.ToPeerID == human {
+		return ""
+	}
+	forwarded := false
+	for _, d := range ask.Delegations {
+		// The human handed it on themselves (a reassign by the operator or
+		// an orchestrator sets By and is no forward).
+		if d.FromPeerID == human && d.By == "" {
+			forwarded = true
+			break
+		}
+	}
+	if !forwarded {
+		return ""
+	}
+	switch reason {
+	case "ack_with_msg":
+		if ask.ReplyText != nil {
+			return strings.TrimSpace(*ask.ReplyText)
+		}
+	case "answered":
+		if ask.Answer == nil || answeredByDefault(ask) {
+			return "" // a timer's default is nobody's answer
+		}
+		for _, v := range []*string{ask.Answer.Text, ask.Answer.Message, ask.Answer.OptionID} {
+			if v != nil && strings.TrimSpace(*v) != "" {
+				return strings.TrimSpace(*v)
+			}
+		}
+	}
+	return ""
+}
+
+// ccForwarded records the answer to an ask the human forwarded as a note to
+// them, linked under the item they forwarded: a note, never an ask, so it
+// does not need them. (The ask has closed, so it is not threaded by
+// correlation id; in_reply_to places it.)
+func (i *Inbox) ccForwarded(ctx context.Context, ask *Ask, forwarded *state.InboxItem, text string) {
+	if _, err := i.Store(ctx, InboxStoreParams{
+		Kind:          InboxNotify,
+		TraceID:       ask.CorrelationID,
+		TraceKind:     "ask",
+		FromPeerID:    string(ask.ToPeerID),
+		FromName:      string(ask.ToPeerName),
+		CorrelationID: ask.CorrelationID,
+		Text:          text,
+		Attachments:   ask.ReplyAttachments,
+		InReplyTo:     forwarded.ID,
+	}); err != nil {
+		log.Printf("inbox: cc the answer to forwarded %s: %v", ask.CorrelationID, err)
+	}
+}
+
 // SweepLost marks lost every unanswered ask item whose ask the tracker no
 // longer holds: it closed while the daemon was down, or before open asks
 // survived a restart (#718). Run once at startup, after asks are restored
@@ -713,6 +771,13 @@ func (i *Inbox) drainSettles() {
 		resolution, why := "", ""
 		if ev.Ask.Closed {
 			resolution, why = closeResolution(ev.Ask, ev.Reason, ev.Ask.ToPeerID == human)
+		}
+		// The human forwarded this ask (delegated it) and it was answered:
+		// the answer went to its asker, and the human, kept on the thread like
+		// a cc, gets it too, under the item they forwarded. Not an ask, so it
+		// never counts as needing them.
+		if cc := ccAnswer(ev.Ask, ev.Reason, human); cc != "" && len(items) > 0 {
+			i.ccForwarded(ctx, ev.Ask, &items[0], cc)
 		}
 		for idx := range items {
 			item := &items[idx]

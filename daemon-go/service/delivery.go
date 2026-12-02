@@ -294,6 +294,12 @@ type DeliverAskParams struct {
 	OnACPComplete func(ctx context.Context, cid string, reply, errMsg *string)
 	// Scheduled marks an ask a schedule or job fired: no orchestrator recall.
 	Scheduled bool
+	// DeferUnreachable keeps the ask open when its recipient has no live
+	// connection, instead of failing it: the open AskTracker row is the
+	// queue, as for a busy recipient, and the recipient's Stop hook surfaces
+	// it after its next turn. Set for the human's sends, which used to be
+	// queued notifies.
+	DeferUnreachable bool
 }
 
 // ----------------------------------------------------------------------------
@@ -515,6 +521,40 @@ func inboxHookDelivery(receipt InboxReceipt) map[string]any {
 		surfaces = []string{}
 	}
 	return map[string]any{"status": "inbox_stored", "item_id": receipt.ItemID, "surfaces": surfaces}
+}
+
+// queueAsk puts a deferred ask in the durable queue for its recipient, as
+// queueNotify does a notify. Best effort: the open ask still reaches the
+// recipient through its Stop hook if nothing could be queued.
+func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, from *proto.Peer, target *proto.Peer, msg *state.PeerMessage) {
+	if d.store == nil {
+		return
+	}
+	var fromID *string
+	fromName := params.FromPeer
+	if from != nil {
+		id := string(from.PeerID)
+		fromID, fromName = &id, string(from.DisplayName)
+	}
+	attachments := params.Attachments
+	if attachments == nil {
+		attachments = []map[string]any{}
+	}
+	cid := params.CorrelationID
+	if _, err := d.store.EnqueueDelivery(ctx, state.QueuedDelivery{
+		PeerID:            string(target.PeerID),
+		RepowireSessionID: d.sessionIDForPeer(ctx, &target.PeerID),
+		Kind:              state.DeliveryAsk,
+		FromPeerID:        fromID,
+		FromPeerName:      fromName,
+		ToPeerName:        string(target.DisplayName),
+		CorrelationID:     &cid,
+		Text:              params.Text,
+		Attachments:       attachments,
+		Metadata:          messageMetadata(msg),
+	}, d.queueTTLSeconds, d.queueMax, time.Time{}); err != nil {
+		log.Printf("delivery: queue deferred ask %s for %s: %v", cid, target.PeerID, err)
+	}
 }
 
 // queueNotify is the no-live-transport fallback: mark the peer offline, enqueue
@@ -753,6 +793,13 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		}
 		if errors.Is(err, ErrNotConnected) || errors.Is(err, ErrTransportUnavailable) {
 			d.markTransportUnreachable(ctx, target, "ask", err)
+			if params.DeferUnreachable {
+				// The open ask waits, and a copy waits in the durable queue,
+				// replayed in full (text, attachments, message id) when the
+				// recipient reconnects; closing the ask drops it.
+				d.queueAsk(ctx, params, from, target, msg)
+				return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil
+			}
 		}
 		return AskResult{}, err
 	}

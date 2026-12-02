@@ -131,6 +131,9 @@ func (h *Hub) traceAskClosed(ctx context.Context, ask *service.Ask, reason, repl
 // event and the terminal trace stages. The hub's ack, decline and answer paths
 // and the service's runtime completions all come through here.
 func (h *Hub) recordAskClosed(ctx context.Context, ask *service.Ask, reason, reply string, delivered, hasAttachments bool) {
+	// A copy still queued for its holder (a deferred send) is settled now:
+	// it must not reach the holder as an open ask later.
+	h.dropQueuedCopies(ctx, ask.CorrelationID, ask.ToPeerID, "closed")
 	h.emitAckEvent(ctx, ask, reason, delivered, reply != "", hasAttachments)
 	if reason == "send_failed" {
 		h.traceSendFailed(ctx, ask, reply)
@@ -439,6 +442,10 @@ type AskRequest struct {
 	// turn id. Stored and returned with the message, never resolved. Unlike
 	// ReplyTo it closes nothing.
 	InReplyTo string `json:"in_reply_to,omitempty"`
+	// deferUnreachable keeps the ask open for an agent with no live
+	// connection (service.DeliverAskParams.DeferUnreachable). Internal: the
+	// human's sends through POST /conversation set it.
+	deferUnreachable bool
 }
 
 // AskOrigin is where the human typed an ask.
@@ -731,6 +738,8 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		Question:      req.Question,
 		InReplyTo:     req.InReplyTo,
 		Surface:       surface,
+		// The human's send waits for an unreachable agent (POST /conversation).
+		DeferUnreachable: req.deferUnreachable,
 	})
 	if err != nil {
 		if di, ok := service.AsDeliveryInjection(err); ok {
