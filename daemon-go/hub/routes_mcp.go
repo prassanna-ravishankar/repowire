@@ -342,7 +342,19 @@ func (h *Hub) mcpListPeers(ctx context.Context, args mcpListPeersArgs, caller st
 		_, from, _ := h.remoteCaller(caller, false, false)
 		text += remotePeerTSV(h.discoverRemote(ctx, from))
 	}
+	text += reservedCircleNote(h.remote != nil, effectiveCircle)
 	return textResult(text)
+}
+
+// reservedCircleNote says, under a listing of a reserved circle while
+// circles span machines, why no other machine's agents are in it
+// (rfcs/machines.md). It follows the rows, as # partial does, so readers
+// that take the first line as the header keep working.
+func reservedCircleNote(crossMachine bool, circle string) string {
+	if !crossMachine || circle == "" || circle == "*" || proto.SharedCircle(circle) {
+		return ""
+	}
+	return "\n# circle " + circle + " is local only: its agents don't share it with your other machines. Name the tmux session to share it (tmux rename-session team)."
 }
 
 // remotePeerTSV renders remote peers in mcpPeerTSV's columns, addressed as

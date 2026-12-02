@@ -297,6 +297,23 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		result, err := h.openAsk(ctx, AskRequest{FromPeer: caller, ToPeer: a.PeerName, ToPeerOmitted: omitted, Text: a.Query, ReplyTo: strPtr(a.ReplyTo), Circle: h.mcpSendCircle(caller, a.Circle), Attachments: a.Attachments, FallbackTo: a.FallbackTo, InReplyTo: a.InReplyTo})
 		return askToolResult(result), err
 	})
+	addMCPTool(srv, "list_machines", "List the owner's online Repowire machines: what each can spawn and do, and which is home (the machine whose inbox is the human's). Address an agent on another machine as name@machine.", func(ctx context.Context, _ string, _ struct{}) (string, error) {
+		answer, ok := h.machinesAnswer(ctx)
+		if !ok {
+			return "", fmt.Errorf("machines not configured")
+		}
+		rows := []map[string]any{}
+		for _, desc := range machineMaps(answer["machines"]) {
+			row := proto.MachineToolRow(desc)
+			if desc["self"] == true {
+				row["self"] = true
+			}
+			rows = append(rows, row)
+		}
+		answer["machines"] = rows
+		delete(answer, "self")
+		return jsonResult(answer), nil
+	})
 	addMCPTool(srv, "wait_on_ack", "Wait for a tracked ask to resolve.", func(ctx context.Context, caller string, a mcpWaitArgs) (string, error) {
 		if err := required("correlation_id", a.CorrelationID); err != nil {
 			return "", err

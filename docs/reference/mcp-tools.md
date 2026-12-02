@@ -368,7 +368,7 @@ Returns a TSV with columns: `peer_id`, `name`, `project`, `circle`, `role`, `sta
 
 `source` is how the peer reached the mesh: `hook` (a runtime hook in a tmux pane), `codex-app-server` (a thread the codex bridge registered from the Codex App Server, whether ChatGPT desktop, VS Code, or codex CLI), or `unknown` (registered before provenance existed). `initiator` is who opened the session: `user`, `agent` (spawned by another agent, e.g. a Codex sub-agent), `system` (runtime machinery such as helper threads the desktop app spins up), or empty when the runtime did not say. `addressable` is the runtime's own verdict on whether the peer can receive direct input; Codex multi-agent v2 sub-agent threads report `false` (`addressable_reason=subagent_direct_input_denied` on the HTTP record). `parent_peer_id` is the registered parent of a sub-agent thread, empty when the parent is not on the mesh. `nickname` is the runtime's human-readable name for a sub-agent (for example `Pasteur`); it is the only handle such threads have beyond the generated display name.
 
-With the relay connected and the caller in a shared circle, remote peers in that circle follow the local rows, addressed as `name@machine` in `name` and `peer_id@machine` in `peer_id`, with `source=remote`. A final `# partial: m1, m2` line names machines that did not answer within 2s or past the 16-machine cap. `circle="*"` stays local. See [circles across machines](../concepts/peers-and-circles.md#circles-across-machines).
+With the relay connected and the caller in a shared circle, remote peers in that circle follow the local rows, addressed as `name@machine` in `name` and `peer_id@machine` in `peer_id`, with `source=remote`. A final `# partial: m1, m2` line names machines that did not answer within 2s or past the 16-machine cap. `circle="*"` stays local. While circles span machines, listing a reserved circle (an all-digit tmux session, `default`) ends with a note that it is local only and how to share it (name the tmux session). See [circles across machines](../concepts/peers-and-circles.md#circles-across-machines).
 
 `ask`, `ask_many`, and `notify_peer` refuse a peer with `addressable=false` with `peer_not_addressable` (the JSON carries `peer_id` and `parent_peer_id`); nothing is queued, so re-send to the parent or another listed peer. `broadcast` skips such peers.
 
@@ -382,6 +382,14 @@ empty when unknown; Repowire does not infer it from spawn command strings.
 By default returns online + busy peers in the **caller's circle** and hides the caller. Peers whose role bypasses circles (`orchestrator`, `service`) are always visible regardless of the filter. The human's surfaces (Telegram, Slack) are never listed: address the human as `human`. Callers with `role=orchestrator` default to mesh-wide (`circle="*"`).
 
 Pass `circle="*"` to widen to the whole mesh, `circle="<name>"` to scope to a different circle, `show_offline=True` to include offline peers, or `include_self=True` to include the caller's own row.
+
+### `list_machines`
+
+```text
+list_machines() -> str
+```
+
+Returns JSON `{machines: [...], home_id, home_seen_at?}`: the owner's online machines ([Machines](http-api.md#machines)). Each row has `id` (the `@machine` part of an address), `daemon_id` (the same id, the name the relay's tools take), `kind`, `backends`, `capabilities`, `version`, `schema`, `home` and `connected_at`. It is the relay MCP's `list_machines`, row for row; this daemon's own row adds `self: true`. With the relay off it is this machine alone, as home.
 
 ### `whoami`
 

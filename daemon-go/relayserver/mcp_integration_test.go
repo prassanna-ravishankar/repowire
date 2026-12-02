@@ -1,17 +1,20 @@
 package relayserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/hub"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -188,4 +191,116 @@ func TestRelayMCPAgentRoundTrip(t *testing.T) {
 	if result["result"].(map[string]any)["isError"] != true {
 		t.Fatal("offline machine did not fail loudly")
 	}
+}
+
+// list_machines is one tool under one name: the daemon's MCP tool answers
+// what the relay's does, row for row, and adds only self on its own row.
+func TestListMachinesSameInDaemonAndRelay(t *testing.T) {
+	f := newAuthFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "daemon.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	transport := service.NewWebSocketTransport()
+	registry, err := peer.NewRegistry(ctx, store, noProcesses{}, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemonHub := hub.NewHubWithTransport(registry, transport, "local-secret")
+	delivery := service.NewPeerDelivery(registry, daemonHub.Router(), transport, service.NewAskTracker(0), nil)
+	defer delivery.Close()
+	daemonHub.WithMCP(config.MCPHTTPConfig{Enabled: true, AllowUnauthenticatedLocalhost: true}, delivery)
+	mux := http.NewServeMux()
+	daemonHub.Routes(mux)
+	local := httptest.NewServer(mux)
+	defer local.Close()
+	hello := func() map[string]any {
+		return map[string]any{"kind": "daemon", "backends": []any{"claude-code", "pi"}, "version": "0.22.0", "schema": 24,
+			"capabilities": map[string]any{"inbox": true, "spawn": true}}
+	}
+	connector := relay.NewClient("ws"+strings.TrimPrefix(f.http.URL, "http"), f.key, "real-machine", local.URL).WithAuthToken("local-secret").WithMachine("inst-real", hello)
+	self := func() map[string]any { out := hello(); out["id"] = "real-machine"; return out }
+	daemonHub.WithMachines(self, connector)
+	connector.Start(ctx)
+	defer connector.Stop()
+	waitForDaemon(t, f.http.URL, f.key, "real-machine")
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if known, _, _ := connector.Home(); known {
+			break
+		}
+	}
+
+	tokens := f.tokens(t, oauthRead)
+	status, result := f.rpc(t, tokens["access_token"].(string), "tools/call", map[string]any{"name": "list_machines", "arguments": map[string]any{}})
+	if status != 200 || result["error"] != nil {
+		t.Fatalf("relay list_machines = %d %v", status, result)
+	}
+	relayOut, _ := result["result"].(map[string]any)["structuredContent"].(map[string]any)
+
+	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "list_machines", "arguments": map[string]any{}}})
+	req, _ := http.NewRequest(http.MethodPost, local.URL+"/mcp", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var envelope struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil || len(envelope.Result.Content) != 1 {
+		t.Fatalf("daemon list_machines = %d %+v %v", resp.StatusCode, envelope, err)
+	}
+	var daemonOut map[string]any
+	if err := json.Unmarshal([]byte(envelope.Result.Content[0].Text), &daemonOut); err != nil {
+		t.Fatal(err)
+	}
+
+	byID := func(out map[string]any) map[string]map[string]any {
+		rows := map[string]map[string]any{}
+		for _, raw := range out["machines"].([]any) {
+			row := raw.(map[string]any)
+			rows[row["id"].(string)] = row
+		}
+		return rows
+	}
+	relayRows, daemonRows := byID(relayOut), byID(daemonOut)
+	if len(relayRows) < 2 || len(relayRows) != len(daemonRows) {
+		t.Fatalf("relay rows %v, daemon rows %v", relayRows, daemonRows)
+	}
+	for id, want := range relayRows {
+		got := daemonRows[id]
+		if id == "real-machine" {
+			if got["self"] != true {
+				t.Fatalf("the daemon's own row has no self: %v", got)
+			}
+			got = cloneRow(got)
+			delete(got, "self")
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("row %s: daemon %v, relay %v", id, got, want)
+		}
+	}
+	if daemonOut["home_id"] != relayOut["home_id"] || daemonOut["home_id"] != "real-machine" {
+		t.Fatalf("home: daemon %v, relay %v", daemonOut["home_id"], relayOut["home_id"])
+	}
+	if _, ok := daemonOut["self"]; ok {
+		t.Fatalf("the daemon tool answers top-level self: %v", daemonOut)
+	}
+}
+
+func cloneRow(in map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }

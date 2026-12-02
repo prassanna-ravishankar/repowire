@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"text/tabwriter"
 
 	"golang.org/x/term"
 )
@@ -152,4 +153,29 @@ func peerProject(p map[string]any) string {
 		return stringValue(meta, "project")
 	}
 	return ""
+}
+
+// renderMachinePeers is `peer list --all-machines`: every machine's agents,
+// MACHINE first with the ids `repowire machines` prints, and another
+// machine's agents by name@machine (their display_name). Machines that could not be read are
+// named after the rows, in the web's words.
+func renderMachinePeers(w io.Writer, result map[string]any) {
+	peers := anySlice(result["peers"])
+	if len(peers) == 0 {
+		fmt.Fprintln(w, "no peers")
+	} else {
+		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "MACHINE\tNAME\tSTATUS\tROLE\tBACKEND\tCIRCLE\tPEER_ID")
+		for _, raw := range peers {
+			p, _ := raw.(map[string]any)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", peerField(p, "machine"), peerName(p), peerField(p, "status"), peerRole(p), peerField(p, "backend"), peerField(p, "circle")+peerOriginTag(p), peerField(p, "peer_id"))
+		}
+		_ = tw.Flush()
+	}
+	if partial := stringList(result["partial"]); len(partial) > 0 {
+		fmt.Fprintf(w, "\nCould not read the agents on %s just now.\n", strings.Join(partial, ", "))
+	}
+	if why := stringValue(result, "relay_error"); why != "" {
+		fmt.Fprintf(w, "\nthe relay is not answering (%s): only this machine is listed\n", why)
+	}
 }
