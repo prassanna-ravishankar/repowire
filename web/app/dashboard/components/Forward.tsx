@@ -79,8 +79,8 @@ export function ForwardPanel({
       message: result.kept_ask
         ? `Copy sent to @${name}; still yours to answer`
         : result.forwarded === "delegated"
-          ? `handed to @${name}; you'll get a copy of the answer`
-          : `forwarded to @${name}`,
+          ? `Handed to @${name}; you'll get a copy of the answer`
+          : `Forwarded to @${name}`,
     });
   };
   return (

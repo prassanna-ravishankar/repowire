@@ -807,7 +807,7 @@ export function PeerView({
           apiBase={apiBase}
           machine={machines?.find((m) => (target ? m.id === target : m.self))}
           remote={Boolean(target)}
-          onMachine={target}
+          onMachine={target ?? machines?.find((m) => m.self)?.id}
           onBack={() => {
             setDescribing(false);
             setActiveTab("chat");
@@ -895,7 +895,8 @@ function AgentInfo({
 }: {
   peer: Peer;
   apiBase: string;
-  /** The machine it was read from (its id), when that is not the one answering. */
+  /** The machine it runs on, by id: the one it was read from, else the one
+   *  answering. Absent without /machines: then no machine is named. */
   onMachine?: string;
   /** The agent runs on another machine: what acts on its machine isn't offered from here. */
   remote?: boolean;
@@ -1026,7 +1027,7 @@ function AgentInfo({
           <InfoRow label="Status">{activityLabel(peer)}</InfoRow>
           <InfoRow label="Focus">{peer.description}</InfoRow>
           <InfoRow label="Machine">
-            {onMachine ?? peer.machine}
+            {onMachine}
             {machine && (
               <span className="ml-2 text-xs text-outline" data-testid="info-machine">
                 {[machine.kind || "daemon", machine.version, machine.home ? "home" : null].filter(Boolean).join(" · ")}
@@ -2736,8 +2737,7 @@ function McpPanel({ peer, apiBase }: { peer: Peer; apiBase: string }) {
         {configScope && <McpScopeBanner scope={configScope} />}
         <div className="rounded border border-border-faint bg-surface-container-low p-4 font-mono text-xs text-outline">
           <div className="mb-1 font-semibold text-on-surface-variant">remote host</div>
-          Per-peer MCP config is same-host only in v1. Peer runs on{" "}
-          <span className="text-on-surface">{peer.machine}</span>; ACP transport is required to reach it.
+          Per-peer MCP config is same-host only in v1. This peer runs on another host; ACP transport is required to reach it.
         </div>
       </div>
     );

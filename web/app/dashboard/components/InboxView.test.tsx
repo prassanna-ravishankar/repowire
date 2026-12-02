@@ -191,7 +191,7 @@ describe("InboxView", () => {
     fireEvent.click(screen.getByRole("button", { name: /Forward: merge #12\?/ }));
     fireEvent.change(screen.getByRole("combobox", { name: "Forward to" }), { target: { value: "repow-o" } });
     fireEvent.click(screen.getByRole("button", { name: "Forward" }));
-    expect(await screen.findByText(/handed to @orchestrator/)).toBeInTheDocument();
+    expect(await screen.findByText("Handed to @orchestrator; you'll get a copy of the answer")).toBeInTheDocument();
     const sent = calls.filter((c) => c.url === "/conversation");
     expect(sent).toHaveLength(1);
     expect(JSON.parse(String(sent[0].init?.body))).toMatchObject({ forward: ASK.id, to: "repow-o", surface: "dashboard" });

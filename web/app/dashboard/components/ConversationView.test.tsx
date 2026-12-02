@@ -353,7 +353,7 @@ describe("ConversationView forward", () => {
     await inThread("merge #12?");
     fireEvent.click(screen.getByRole("button", { name: /Forward: merge #12\?/ }));
     fireEvent.click(screen.getByRole("button", { name: "Forward" }));
-    await screen.findByText(/forwarded to @orchestrator|handed to @orchestrator/);
+    await screen.findByText(/^(Forwarded to @orchestrator|Handed to @orchestrator; you'll get a copy of the answer)$/);
     const again = screen.getByRole("button", { name: "Forward" }) as HTMLButtonElement;
     expect(again.disabled).toBe(true);
     fireEvent.click(again);

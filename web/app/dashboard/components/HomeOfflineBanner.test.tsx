@@ -10,9 +10,8 @@ describe("HomeOfflineBanner", () => {
     );
   });
 
-  it("says when nothing else is online", () => {
+  it("with nothing else online, the sentence stands alone", () => {
     render(<HomeOfflineBanner offline={{ homeId: "", online: [] }} />);
-    expect(screen.getByTestId("home-offline").textContent).toContain("Your home machine is offline.");
-    expect(screen.getByTestId("home-offline").textContent).toContain("No other machine is online.");
+    expect(screen.getByTestId("home-offline").textContent).toBe("Your home machine is offline. Your inbox and messages wait there until it is back.");
   });
 });

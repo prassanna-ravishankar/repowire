@@ -63,7 +63,12 @@ describe("MachinesView", () => {
 
   it("says when the relay isn't answering", () => {
     render(<MachinesView apiBase="" state={state({ relayError: "timeout", homeId: "" })} />);
-    expect(screen.getByTestId("machines-relay-error").textContent).toContain("only this machine is listed: timeout");
+    const note = screen.getByTestId("machines-relay-error");
+    expect(note.querySelector("p")?.textContent).toBe("The relay isn't answering, so only this machine is listed.");
+    // The relay's own words, behind a disclosure.
+    const details = note.querySelector("details")!;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toBe("Detailstimeout");
     // With home unknown, nothing offers to move it.
     expect(screen.queryByText(/Make home/)).toBeNull();
   });

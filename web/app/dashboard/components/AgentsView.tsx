@@ -61,15 +61,16 @@ export interface AgentSection {
 
 export type GroupBy = "circle" | "machine";
 
-/** Where an agent runs, as the dashboard knows it: the machine its row was
- *  read from (another machine's id), else its own host's name. */
-export function machineOf(p: Peer): string {
-  return p.readOn ?? p.machine;
+/** Where an agent runs, as a machine id: the machine its row was read from,
+ *  else the one answering (selfId; "" when /machines is missing: none). Never
+ *  the row's machine field, which is its host's name. */
+export function machineOf(p: Peer, selfId = ""): string {
+  return p.readOn ?? selfId;
 }
 
 /** The machines a list of agents runs on, sorted. */
-export function machinesOf(peers: Peer[]): string[] {
-  return [...new Set(peers.map(machineOf).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+export function machinesOf(peers: Peer[], selfId = ""): string[] {
+  return [...new Set(peers.map((p) => machineOf(p, selfId)).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 }
 
 /**
@@ -77,10 +78,10 @@ export function machinesOf(peers: Peer[]): string[] {
  * single section reads "All agents". A circle is the team, a machine is where
  * an agent runs (rfcs/machines.md).
  */
-export function agentSections(peers: Peer[], by: GroupBy = "circle"): AgentSection[] {
+export function agentSections(peers: Peer[], by: GroupBy = "circle", selfId = ""): AgentSection[] {
   const orchestrators = peers.filter((p) => p.role === "orchestrator").sort(byRank);
   const rest = peers.filter((p) => p.role !== "orchestrator");
-  const keyOf = (p: Peer) => (by === "machine" ? machineOf(p) || "unknown" : p.circle || "default");
+  const keyOf = (p: Peer) => (by === "machine" ? machineOf(p, selfId) || "unknown" : p.circle || "default");
   const titleOf = (key: string) => (by === "machine" ? key : circleTitle(key));
   const groups = new Map<string, Peer[]>();
   for (const p of rest) {
@@ -124,8 +125,11 @@ export function AgentsView({
   onSettings,
   onSpawn,
   onBroadcast,
+  selfId = "",
 }: {
   peers: Peer[];
+  /** The machine answering (GET /machines self): home's agents run there. "" without /machines. */
+  selfId?: string;
   inboxItems: InboxItem[];
   onOpen: (peer: Peer) => void;
   onJobs: () => void;
@@ -174,8 +178,7 @@ export function AgentsView({
         p.description ?? "",
         p.circle,
         circleTitle(p.circle),
-        p.machine,
-        p.readOn ?? "",
+        machineOf(p, selfId),
         p.backend ?? "",
         p.model ?? "",
         p.path,
@@ -185,11 +188,11 @@ export function AgentsView({
         .toLowerCase()
         .includes(term),
     );
-  }, [peers, query]);
+  }, [peers, query, selfId]);
   // Machines matter only once there are several: one machine shows as before.
-  const multiMachine = machinesOf(peers).length > 1;
+  const multiMachine = machinesOf(peers, selfId).length > 1;
   const groupBy: GroupBy = multiMachine ? groupChoice : "circle";
-  const sections = agentSections(shown, groupBy);
+  const sections = agentSections(shown, groupBy, selfId);
 
   const toggle = (key: string) =>
     setCollapsed((prev) => {
@@ -279,7 +282,7 @@ export function AgentsView({
                           // Several orchestrators look alike: name their circle.
                           circle={section.key === "orchestrator" && section.peers.length > 1 ? circleTitle(peer.circle) : null}
                           // Where it runs, as its address says (name@machine), unless the section's title names it.
-                          machine={multiMachine && section.machine !== machineOf(peer) ? machineOf(peer) : null}
+                          machine={multiMachine && section.machine !== machineOf(peer, selfId) ? machineOf(peer, selfId) : null}
                           onOpen={() => onOpen(peer)}
                         />
                       </li>

@@ -1610,7 +1610,7 @@ describe("PeerView asks to the human (#706, app parity)", () => {
     // The agent that sent it is not the default target.
     expect((screen.getByRole("combobox", { name: "Forward to" }) as HTMLSelectElement).value).toBe("repow-x-other");
     fireEvent.click(screen.getByRole("button", { name: "Forward" }));
-    expect(await screen.findByText(/handed to @reviewer/)).toBeInTheDocument();
+    expect(await screen.findByText("Handed to @reviewer; you'll get a copy of the answer")).toBeInTheDocument();
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe("/conversation");
     expect(calls[0].body).toMatchObject({ forward: ask.id, to: "repow-x-other", surface: "dashboard" });
@@ -2392,11 +2392,12 @@ describe("PeerView agent info (app parity)", () => {
     expect(within(screen.getByTestId("agent-info")).getByTestId("local-only")).toBeTruthy();
   });
 
-  it("without machines or circle_shared (an older daemon) it shows the machine alone and no badge", () => {
+  it("without machines or circle_shared (an older daemon) it names no machine, not even the host, and no badge", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
-    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    render(<PeerView peer={{ ...PEER, machine: "my-laptop.local" }} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "Agent info" }));
     expect(screen.queryByTestId("info-machine")).toBeNull();
+    expect(screen.getByTestId("agent-info").textContent).not.toContain("my-laptop.local");
     expect(screen.queryByTestId("local-only")).toBeNull();
   });
 

@@ -395,6 +395,7 @@ function DashboardInner() {
           ) : (
             <AgentsView
               peers={visiblePeers}
+              selfId={machines.selfId}
               inboxItems={inbox.needsYou}
               onOpen={openAgent}
               onJobs={openJobs}

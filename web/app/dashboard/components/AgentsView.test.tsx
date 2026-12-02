@@ -44,6 +44,7 @@ function view(peers: Peer[], items: InboxItem[] = [], handlers: Partial<Record<"
       onSettings={handlers.onSettings ?? (() => {})}
       onSpawn={handlers.onSpawn ?? (() => {})}
       onBroadcast={handlers.onBroadcast ?? (() => {})}
+      selfId="laptop"
     />,
   );
 }
@@ -67,8 +68,8 @@ describe("agentSections", () => {
 describe("AgentsView: an agent on another machine that needs you", () => {
   it("shows its open ask, matched by from_remote (the id is opaque)", () => {
     // Remote because it was read from desk, not because its host's name differs.
-    const far = peer({ name: "far", machine: "desk", readOn: "desk" });
-    const near = peer({ name: "near", machine: "laptop" });
+    const far = peer({ name: "far", machine: "desk.local", readOn: "desk" });
+    const near = peer({ name: "near", machine: "laptop.local" });
     const ask: InboxItem = { ...ASK, id: "inb-far", from: "far", from_peer_id: "opaque-7f3", from_remote: { machine: "desk", peer_id: far.peer_id }, text: "ship desk?" };
     view([far, near], [ask]);
     const row = (name: string) => screen.getByRole("button", { name: new RegExp(`^Open @${name}@`) });
@@ -78,25 +79,38 @@ describe("AgentsView: an agent on another machine that needs you", () => {
 });
 
 describe("agentSections by machine", () => {
-  const LAPTOP = peer({ name: "a", machine: "laptop", circle: "team" });
-  const DESK = peer({ name: "b", machine: "desk", circle: "team" });
-  const DESK2 = peer({ name: "c", machine: "desk", circle: "1" });
+  const LAPTOP = peer({ name: "a", machine: "laptop.local", circle: "team" });
+  const DESK = peer({ name: "b", machine: "desk.local", readOn: "desk", circle: "team" });
+  const DESK2 = peer({ name: "c", machine: "desk.local", readOn: "desk", circle: "1" });
 
   it("groups by machine, the orchestrator still pinned", () => {
-    const sections = agentSections([ORCH, LAPTOP, DESK, DESK2], "machine");
+    const sections = agentSections([ORCH, LAPTOP, DESK, DESK2], "machine", "laptop");
     expect(sections.map((s) => s.title)).toEqual(["Orchestrator", "desk", "laptop"]);
     expect(sections[1].peers.map((p) => p.name).sort()).toEqual(["b", "c"]);
     expect(sections[1].key).toBe("machine:desk");
   });
 
   it("lists the machines once, sorted", () => {
-    expect(machinesOf([LAPTOP, DESK, DESK2])).toEqual(["desk", "laptop"]);
+    expect(machinesOf([LAPTOP, DESK, DESK2], "laptop")).toEqual(["desk", "laptop"]);
+    // Without /machines nothing names home's machine, so home's agents have none.
+    expect(machinesOf([LAPTOP, DESK, DESK2])).toEqual(["desk"]);
+  });
+});
+
+describe("AgentsView without /machines (an older daemon)", () => {
+  it("names no machine, not even the host's: no grouping choice, no row machine", () => {
+    window.localStorage.setItem("repowire.agents.groupBy", "machine");
+    render(<AgentsView peers={[peer({ name: "a", machine: "my-laptop.local" }), peer({ name: "b", machine: "3f9c2a1b7d0e" })]} inboxItems={[]} onOpen={() => {}} onJobs={() => {}} onSettings={() => {}} onSpawn={() => {}} onBroadcast={() => {}} />);
+    expect(screen.queryByRole("radiogroup", { name: "Group agents by" })).toBeNull();
+    expect(screen.queryByTestId("row-machine")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/my-laptop\.local|3f9c2a1b7d0e/);
+    window.localStorage.clear();
   });
 });
 
 describe("AgentsView across machines", () => {
-  const LAPTOP = peer({ name: "a", machine: "laptop", circle: "team" });
-  const DESK = peer({ name: "b", machine: "desk", circle: "team" });
+  const LAPTOP = peer({ name: "a", machine: "laptop.local", circle: "team" });
+  const DESK = peer({ name: "b", machine: "desk.local", readOn: "desk", circle: "team" });
 
   it("on one machine: no grouping choice and no machine on rows", () => {
     window.localStorage.clear();
@@ -126,8 +140,8 @@ describe("AgentsView across machines", () => {
 
   it("by machine, a row keeps its machine where the section doesn't name one (the orchestrator, a lone group)", () => {
     window.localStorage.setItem("repowire.agents.groupBy", "machine");
-    const O1 = peer({ name: "orch", peer_id: "repow-o1", role: "orchestrator", machine: "laptop" });
-    const O2 = peer({ name: "orch", peer_id: "repow-o2", role: "orchestrator", machine: "desk" });
+    const O1 = peer({ name: "orch", peer_id: "repow-o1", role: "orchestrator", machine: "laptop.local" });
+    const O2 = peer({ name: "orch", peer_id: "repow-o2", role: "orchestrator", machine: "desk.local", readOn: "desk" });
     view([O1, O2, LAPTOP, DESK]);
     expect(within(screen.getByRole("region", { name: "Orchestrator" })).getAllByTestId("row-machine").map((e) => e.textContent).sort()).toEqual(["@desk", "@laptop"]);
     expect(within(screen.getByRole("region", { name: "desk" })).queryByTestId("row-machine")).toBeNull();
@@ -135,6 +149,17 @@ describe("AgentsView across machines", () => {
     fireEvent.change(screen.getByLabelText("Search agents"), { target: { value: "laptop" } });
     expect(within(screen.getByRole("region", { name: "All agents" })).getByTestId("row-machine").textContent).toBe("@laptop");
     window.localStorage.clear();
+  });
+
+  it("a machine search finds home's agents once /machines names home", () => {
+    const props = { inboxItems: [], onOpen: () => {}, onJobs: () => {}, onSettings: () => {}, onSpawn: () => {}, onBroadcast: () => {} };
+    // The same peers throughout: only the machine answering becomes known.
+    const peers = [LAPTOP, DESK];
+    const { rerender } = render(<AgentsView {...props} peers={peers} />);
+    fireEvent.change(screen.getByLabelText("Search agents"), { target: { value: "laptop" } });
+    expect(screen.queryByRole("button", { name: /^Open @a/ })).toBeNull();
+    rerender(<AgentsView {...props} peers={peers} selfId="laptop" />);
+    expect(screen.getByRole("button", { name: /^Open @a/ })).toBeTruthy();
   });
 
   it("search finds an agent by its machine", () => {

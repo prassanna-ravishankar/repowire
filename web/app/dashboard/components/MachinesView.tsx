@@ -42,9 +42,13 @@ export function MachinesView({ apiBase, state }: { apiBase: string; state: Machi
           Where your agents run. Home holds your inbox: agents on every machine reach you there.
         </p>
         {state.relayError && (
-          <p className="mt-2 text-xs text-warning" data-testid="machines-relay-error">
-            The relay isn&apos;t answering, so only this machine is listed: {state.relayError}
-          </p>
+          <div className="mt-2 text-xs text-warning" data-testid="machines-relay-error">
+            <p>The relay isn&apos;t answering, so only this machine is listed.</p>
+            <details className="mt-1 text-outline">
+              <summary className="cursor-pointer">Details</summary>
+              <p className="mt-1 break-words font-mono">{state.relayError}</p>
+            </details>
+          </div>
         )}
         {state.error && <p className="mt-2 text-xs text-error">{state.error}</p>}
       </div>
