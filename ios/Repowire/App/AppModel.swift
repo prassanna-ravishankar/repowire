@@ -316,13 +316,13 @@ final class AppModel {
 
     func pane(for peer: Peer) async throws -> PaneSnapshot {
         guard let service else { throw MeshError.noDaemon }
-        return try await service.pane(peerId: peer.peerId)
+        return try await service.pane(peerId: peer.peerId, machine: peer.machineId)
     }
 
     /// The pane as it changes, while someone is looking.
     func paneStream(for peer: Peer) -> AsyncThrowingStream<PaneSnapshot, Error> {
         guard let service else { return AsyncThrowingStream { $0.finish(throwing: MeshError.noDaemon) } }
-        return service.paneStream(peerId: peer.peerId)
+        return service.paneStream(peerId: peer.peerId, machine: peer.machineId)
     }
 
     /// Reminds the agent of an open ask (the daemon's wire nudge).
@@ -480,7 +480,7 @@ final class AppModel {
     /// never looks like "nothing here"; `lastError` says what went wrong.
     func refresh() async {
         guard let service else { return }
-        async let peers = service.peers()
+        async let peers = loadPeers(service)
         async let events = service.events(since: nil)
         async let jobs: Void = loadJobsIfVisible()
         async let inbox = service.inbox()
@@ -558,7 +558,8 @@ final class AppModel {
     func forward(_ itemId: String, to peerId: String, note: String, key: String) async throws -> ConversationSent {
         guard let service else { throw MeshError.server(status: 0, message: "Not connected") }
         let post = ConversationPost(
-            text: note.trimmingCharacters(in: .whitespacesAndNewlines), to: peerId, forward: itemId, idempotencyKey: key)
+            text: note.trimmingCharacters(in: .whitespacesAndNewlines), to: self.peer(id: peerId).map(address) ?? peerId, forward: itemId,
+            idempotencyKey: key)
         let sent = try await Blip.ride { try await service.postConversation(post) }
         activity[peerId, default: 0] += 1
         await reloadInbox()
@@ -583,7 +584,70 @@ final class AppModel {
     }
 
     private func reloadPeers() async {
-        if let peers = try? await service?.peers() { self.peers = peers }
+        guard let service else { return }
+        if let peers = try? await loadPeers(service) { self.peers = peers }
+    }
+
+    // MARK: Machines (rfcs/machines.md)
+
+    /// The owner's online machines, home first.
+    private(set) var machines: [Machine] = []
+    /// Set while the home machine is offline: the online ones, to show instead.
+    private(set) var homeOffline: HomeOffline?
+
+    var homeMachine: Machine? { machines.first(where: \.isHome) }
+    /// Rows name their machine only when there is more than one.
+    var showsMachines: Bool { machines.count > 1 }
+    var spawnMachines: [Machine] { machines.filter(\.canSpawn) }
+
+    /// Where an agent runs: its machine, else home.
+    func machineName(_ peer: Peer) -> String? { peer.machineId ?? homeMachine?.id ?? peer.machine }
+
+    /// How the front door addresses an agent: its id at home, `name@machine`
+    /// elsewhere (the daemon routes it as a cross-machine send).
+    func address(_ peer: Peer) -> String {
+        guard let machine = peer.machineId, machine != homeMachine?.id else { return peer.peerId }
+        return "\(peer.name)@\(machine)"
+    }
+
+    /// Every online machine's agents: home's, then each other machine's, read
+    /// through the tunnel with its name. A relay without the registry names no
+    /// home, and its tunnel picks any daemon, so only home is read then.
+    private func loadPeers(_ service: any MeshService) async throws -> [Peer] {
+        if let list = try? await service.machines() { machines = list }
+        var all: [Peer] = []
+        do {
+            all = try await service.peers()
+            homeOffline = nil
+        } catch let offline as HomeOffline {
+            homeOffline = offline
+            if machines.isEmpty { machines = offline.machines }
+        }
+        if homeMachine != nil || homeOffline != nil {
+            for machine in machines where !machine.isHome {
+                if let theirs = try? await service.peers(machine: machine.id) { all += theirs }
+            }
+        }
+        if all.isEmpty, let homeOffline { throw homeOffline }
+        var seen = Set<String>()
+        return all.filter { seen.insert($0.peerId).inserted }
+    }
+
+    /// What a machine lets you spawn.
+    func spawnConfig(_ machine: Machine) async throws -> SpawnConfig {
+        guard let service else { throw MeshError.noDaemon }
+        return try await service.spawnConfig(machine: machine.isHome ? nil : machine.id)
+    }
+
+    /// Starts an agent on a machine; it appears in Agents once it registers.
+    func spawn(_ request: SpawnRequest, on machine: Machine) async throws -> String? {
+        guard let service else { throw MeshError.noDaemon }
+        let name = try await service.spawn(request, machine: machine.isHome ? nil : machine.id)
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            await reloadPeers()
+        }
+        return name
     }
 
     func reloadJobs() async {
@@ -769,7 +833,7 @@ final class AppModel {
             // The front door, as the human on this phone (surface "ios"). The
             // local id is the idempotency key, so a retry never sends twice.
             let post = ConversationPost(
-                text: text, to: peer.peerId, inReplyTo: pending.inReplyTo, idempotencyKey: localId, attachments: refs)
+                text: text, to: address(peer), inReplyTo: pending.inReplyTo, idempotencyKey: localId, attachments: refs)
             let result: SendResult
             do {
                 let sent = try await Blip.ride { try await service.postConversation(post) }
@@ -861,7 +925,7 @@ final class AppModel {
     /// A page of a peer's conversation by peer_id; `before` pages back.
     func transcript(for peer: Peer, before: String? = nil) async throws -> TranscriptPage {
         guard let service else { return TranscriptPage(turns: [], nextBefore: nil, repowireSessionId: nil) }
-        return try await service.transcript(peerId: peer.peerId, limit: 50, before: before)
+        return try await service.transcript(peerId: peer.peerId, limit: 50, before: before, machine: peer.machineId)
     }
 
     /// Answers the relay's possession challenge for this device's token.

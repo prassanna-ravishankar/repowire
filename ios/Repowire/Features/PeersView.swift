@@ -32,12 +32,18 @@ struct PeersView: View {
                     $0.localizedCaseInsensitiveContains(query)
                 }
         }
-        return Dictionary(grouping: matches) { $0.circle ?? "global" }
-            .map { (name: $0.key, peers: $0.value) }
-            .sorted { $0.name < $1.name }
+        // A local-only circle is its machine's own: "1" on two machines is
+        // two circles (rfcs/machines.md).
+        return Dictionary(grouping: matches) { peer in
+            let circle = peer.circle ?? "global"
+            return peer.circleShared == false && model.showsMachines ? "\(circle)@\(model.machineName(peer) ?? "")" : circle
+        }
+        .map { (name: $0.key, peers: $0.value) }
+        .sorted { $0.name < $1.name }
     }
 
     @State private var showSettings = false
+    @State private var spawning = false
 
     private func rows(_ peers: [Peer]) -> some View {
         ForEach(peers) { peer in
@@ -94,6 +100,13 @@ struct PeersView: View {
             .refreshable { await model.refresh() }
             .navigationTitle("Agents")
             .toolbar {
+                // A machine that can spawn: start an agent there.
+                if !model.spawnMachines.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("New agent", systemImage: "plus") { spawning = true }
+                            .accessibilityIdentifier("agents.spawn")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink(value: AgentsDestination.jobs) { Label("Jobs", systemImage: "checklist") }
                         .accessibilityIdentifier("agents.jobs")
@@ -104,6 +117,7 @@ struct PeersView: View {
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(isPresented: $spawning) { SpawnSheet() }
             .navigationDestination(for: ConversationLink.self) { ConversationView(peerId: $0.peerId) }
             .navigationDestination(for: AgentsDestination.self) { _ in JobsView() }
         }
@@ -116,17 +130,26 @@ struct CircleHeader: View {
     let title: String
     let peers: [Peer]
 
-    /// A circle named by a bare number is a tmux session ("1"): say so.
+    /// A circle named by a bare number is a tmux session ("1"): say so. A
+    /// local-only circle shown per machine reads "Session 1 on build-box".
     static func title(_ name: String) -> String {
-        !name.isEmpty && name.allSatisfy(\.isNumber) ? "Session \(name)" : name
+        let parts = name.split(separator: "@", maxSplits: 1).map(String.init)
+        let circle = parts.first ?? name
+        let named = !circle.isEmpty && circle.allSatisfy(\.isNumber) ? "Session \(circle)" : circle
+        return parts.count == 2 ? "\(named) on \(parts[1])" : named
     }
 
     private var working: Int { peers.filter(\.isWorking).count }
+    /// The daemon's word that this circle never leaves its machine.
+    private var localOnly: Bool { peers.contains { $0.circleShared == false } }
 
     var body: some View {
         // Stacks at accessibility sizes, so a circle's name never breaks mid-word.
         HeaderRow {
-            Text(title).foregroundStyle(Theme.Palette.muted)
+            HStack(spacing: Theme.Space.s) {
+                Text(title).foregroundStyle(Theme.Palette.muted)
+                if localOnly { Badge(text: "Local only").accessibilityIdentifier("circle.localOnly") }
+            }
         } trailing: {
             HStack(spacing: Theme.Space.s) {
                 if working > 0 { Text("\(working) working").foregroundStyle(Theme.Palette.muted) }
@@ -159,8 +182,12 @@ struct PeerRow: View {
                         .font(.body.weight(.semibold))
                         .foregroundStyle(peer.status == .offline ? Theme.Palette.muted : Theme.Palette.foreground)
                 } trailing: {
-                    if let backend = peer.backend {
-                        Badge(text: backend)
+                    HStack(spacing: Theme.Space.xs) {
+                        // Where it runs, once there is more than one machine.
+                        if model.showsMachines, let machine = model.machineName(peer) {
+                            Badge(text: machine).accessibilityIdentifier("peer.machine")
+                        }
+                        if let backend = peer.backend { Badge(text: backend) }
                     }
                 }
                 Text(line)

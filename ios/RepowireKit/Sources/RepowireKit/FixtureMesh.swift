@@ -10,6 +10,8 @@ public actor FixtureMesh: MeshService {
     private var inboxItems: [InboxItem]
     private var continuations: [UUID: AsyncThrowingStream<MeshEvent, Error>.Continuation] = [:]
     private var sequence = 0
+    /// The second machine's agents (rfcs/machines.md); home's are `peerList`.
+    private var remotePeers: [Peer] = [FixtureMesh.remote()]
     /// Each idempotency key's first result, as the daemon keeps them.
     private var posted: [String: ConversationSent] = [:]
     public private(set) var registeredDevices: [String] = []
@@ -435,6 +437,68 @@ public actor FixtureMesh: MeshService {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.string(from: date)
+    }
+
+    /// The owner's two machines: home, and a build box that can spawn.
+    public static let machineList = [
+        Machine(
+            id: "studio", backends: ["claude-code", "codex"],
+            capabilities: ["spawn": true, "inbox": true, "conversation": true, "remote": true],
+            version: "0.22.0", schema: 24, home: true),
+        Machine(
+            id: "build-box", backends: ["claude-code", "pi"], capabilities: ["spawn": true, "conversation": true, "remote": true],
+            version: "0.22.0", schema: 24),
+    ]
+
+    /// An agent on the build box, in a tmux session's circle, which never
+    /// leaves its machine.
+    static func remote() -> Peer {
+        var peer = peer("p-gpu", "gpu-runner", .online, "1", "Benchmarks the relay", backend: "claude-code", model: "sonnet", turn: "idle")
+        peer.machine = "build-box"
+        peer.machineId = "build-box"
+        peer.circleShared = false
+        peer.path = "~/bench"
+        return peer
+    }
+
+    public func machines() async throws -> [Machine] { Self.machineList }
+
+    public func peers(machine: String?) async throws -> [Peer] {
+        machine == nil || machine == "studio" ? peerList : machine == "build-box" ? remotePeers : []
+    }
+
+    public func transcript(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TranscriptPage {
+        try await transcript(peerId: peerId, limit: limit, before: before)
+    }
+
+    public func pane(peerId: String, machine: String?) async throws -> PaneSnapshot { try await pane(peerId: peerId) }
+
+    public nonisolated func paneStream(peerId: String, machine: String?) -> AsyncThrowingStream<PaneSnapshot, Error> {
+        paneStream(peerId: peerId)
+    }
+
+    public func spawnConfig(machine: String?) async throws -> SpawnConfig {
+        let backends = Self.machineList.first { $0.id == (machine ?? "studio") }?.backends ?? []
+        return SpawnConfig(
+            commands: Dictionary(uniqueKeysWithValues: backends.map { ($0, $0) }),
+            profiles: ["claude-code": ["review": SpawnProfile(description: "Read-only reviewer")]],
+            allowedPaths: ["~/src/repowire", "~/bench"])
+    }
+
+    public func spawn(_ spawn: SpawnRequest, machine: String?) async throws -> String? {
+        let name = (spawn.path.split(separator: "/").last.map(String.init) ?? "agent") + "-" + spawn.backend
+        var peer = Self.peer(
+            nextID(), name, .online, spawn.circle ?? "default", "Just started", backend: spawn.backend, model: nil, turn: "idle")
+        peer.path = spawn.path
+        if let machine, machine != "studio" {
+            peer.machine = machine
+            peer.machineId = machine
+            remotePeers.append(peer)
+        } else {
+            peerList.append(peer)
+        }
+        append(MeshEvent(id: nextID(), type: "peer_connected", timestamp: FixtureMesh.iso(.now), from: name))
+        return name
     }
 
     static func peer(

@@ -23,6 +23,12 @@ public struct Peer: Codable, Identifiable, Hashable, Sendable {
     public var initiator: String?
     public var parentRuntimeId: String?
     public var lastSeen: String?
+    /// False for a circle that never leaves its machine (a reserved name such
+    /// as a tmux session number); the daemon decides (`circle_shared`).
+    public var circleShared: Bool?
+    /// The machine it was read from, when that is not home (rfcs/machines.md).
+    /// Set by the client, not sent by the daemon.
+    public var machineId: String?
     public var lastSeenDate: Date? { lastSeen.flatMap(MeshEvent.parseDate) }
 
     public var id: String { peerId }

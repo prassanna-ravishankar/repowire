@@ -59,11 +59,21 @@ struct ConnectionBanner: View {
 
     private var text: String? {
         switch model.connection {
-        case .live: model.lastError
+        case .live: homeOffline ?? model.lastError
         case .connecting: model.lastUpdated == nil ? "Connecting to the relay" : nil
         case .reconnecting: "Reconnecting…"
         case .failed(let message): message
         }
+    }
+
+    /// Home is off, and the relay names what is on: say so, never pretend
+    /// another machine's inbox is yours (rfcs/machines.md).
+    private var homeOffline: String? {
+        guard let offline = model.homeOffline else { return nil }
+        let online = offline.machines.map(\.id)
+        return online.isEmpty
+            ? "Your home computer is offline."
+            : "Your home computer is offline. Online: \(online.formatted(.list(type: .and)))."
     }
 
     private var icon: String {

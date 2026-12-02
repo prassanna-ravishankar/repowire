@@ -64,6 +64,19 @@ public protocol MeshService: Sendable {
     /// Echoes the nonce the relay sent this device in a background push, which
     /// proves the app holds the token it registered.
     func verifyDevice(token: String, nonce: String) async throws
+
+    // Machines (rfcs/machines.md). A nil machine is the owner's home machine.
+    /// The owner's online machines, home first.
+    func machines() async throws -> [Machine]
+    /// One machine's agents, each marked with that machine.
+    func peers(machine: String?) async throws -> [Peer]
+    func transcript(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TranscriptPage
+    func pane(peerId: String, machine: String?) async throws -> PaneSnapshot
+    func paneStream(peerId: String, machine: String?) -> AsyncThrowingStream<PaneSnapshot, Error>
+    /// What that machine lets you spawn.
+    func spawnConfig(machine: String?) async throws -> SpawnConfig
+    /// Starts an agent there; its display name when the daemon gives one.
+    func spawn(_ spawn: SpawnRequest, machine: String?) async throws -> String?
 }
 
 public enum MeshError: LocalizedError, Equatable {

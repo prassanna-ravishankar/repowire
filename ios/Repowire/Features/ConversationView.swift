@@ -1293,15 +1293,28 @@ struct AgentInfo: View {
                     }
                 }
                 Section {
-                    if let machine = peer.machine { LabeledContent("Machine", value: machine) }
+                    // Where it runs (rfcs/machines.md): the machine, its kind and version.
+                    if let id = model.machineName(peer) {
+                        let machine = model.machines.first { $0.id == id }
+                        LabeledContent("Machine", value: machine?.isHome == true ? "\(id) (home)" : id)
+                            .accessibilityIdentifier("info.machine")
+                        if let kind = machine?.kind, kind != "daemon" { LabeledContent("Kind", value: kind) }
+                        if let version = machine?.version { LabeledContent("Repowire", value: version) }
+                    }
                     if let path = peer.path {
                         LabeledContent("Folder") { Text(path).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                     }
-                    if let circle = peer.circle { LabeledContent("Circle", value: circle) }
+                    if let circle = peer.circle {
+                        LabeledContent("Circle", value: peer.circleShared == false ? "\(CircleHeader.title(circle)), local only" : circle)
+                    }
                 }
                 Section {
                     // The name agents and the CLI address it by.
-                    LabeledContent("Address") { Text("@\(peer.label)").font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+                    LabeledContent("Address") {
+                        Text("@\(model.address(peer) == peer.peerId ? peer.label : model.address(peer))").font(
+                            Theme.Typeface.mono(.footnote)
+                        ).textSelection(.enabled)
+                    }
                     if let backend = peer.backend { LabeledContent("Runtime", value: backend) }
                     if let runtimeModel = peer.model { LabeledContent("Model", value: runtimeModel) }
                     LabeledContent("Peer ID") { Text(peer.peerId).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }

@@ -277,6 +277,35 @@ final class FlowTests: XCTestCase {
         app.bubble("Are you there?").waitToAppear()
     }
 
+    /// Machines (rfcs/machines.md): each row says where its agent runs; a
+    /// tmux session's circle is its machine's own and says "Local only".
+    func testAgentsShowTheirMachineAndLocalOnlyCircles() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        let circle = app.reveal(app.element("circle.1@build-box"))
+        XCTAssertTrue(circle.label.contains("Session 1 on build-box"), "The local circle names its machine: \(circle.label)")
+        app.element("circle.localOnly").firstMatch.waitToAppear()
+        let row = app.reveal(app.buttons["peer.gpu-runner"])
+        XCTAssertTrue(row.label.contains("build-box"), "The row names its machine: \(row.label)")
+    }
+
+    /// Spawn picks the machine, then a runtime it has, then a folder.
+    func testSpawningOnAnotherMachine() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.buttons["agents.spawn"].waitToAppear().tap()
+        app.element("spawn.sheet").waitToAppear()
+        app.buttons["spawn.machine"].firstMatch.tap()
+        app.buttons["build-box"].firstMatch.waitToAppear().tap()
+        app.buttons["~/bench"].firstMatch.waitToAppear().tap()
+        app.buttons["spawn.start"].firstMatch.tap()
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Started'")).firstMatch.waitToAppear(10)
+        app.buttons["Done"].firstMatch.tap()
+        app.reveal(app.buttons["peer.bench-claude-code"]).waitToAppear(10)
+    }
+
     func testCollapsingACircleHidesItsPeers() {
         let app = XCUIApplication.fixtures()
         app.launch()

@@ -284,6 +284,35 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(body["in_reply_to"] == nil && body["surface"] as? String == "ios")
     }
 
+    @Test func `machines list home first, and an older relay's daemons count`() async throws {
+        let current = StubProtocol.api("machines-new.test") { _ in
+            (200, json(#"{"machines":[{"id":"build-box","capabilities":{"spawn":true}},{"id":"studio","home":true}]}"#))
+        }
+        let list = try await current.machines()
+        #expect(list.map(\.id) == ["studio", "build-box"] && list[1].canSpawn)
+        let older = StubProtocol.api("machines-old.test") { request in
+            request.url?.path() == "/api/v1/machines"
+                ? (404, json(#"{"error":"not found"}"#)) : (200, json(#"[{"daemon_id":"studio","connected_at":"2026-12-02T10:00:00Z"}]"#))
+        }
+        #expect(try await older.machines().map(\.id) == ["studio"])
+    }
+
+    @Test func `a machine is named on every request to it, home on none`() async throws {
+        let api = StubProtocol.api("machine-header.test") { _ in (200, json(#"{"peers":[{"peer_id":"p1","name":"a","status":"online"}]}"#))
+        }
+        let remote = try await api.peers(machine: "build-box")
+        #expect(remote.first?.machineId == "build-box")
+        _ = try await api.peers()
+        let sent = StubProtocol.requests("machine-header.test")
+        #expect(sent.first?.value(forHTTPHeaderField: "X-Repowire-Machine") == "build-box")
+        #expect(sent.last?.value(forHTTPHeaderField: "X-Repowire-Machine") == nil)
+    }
+
+    @Test func `home offline names the machines that are on`() async throws {
+        let api = StubProtocol.api("home-off.test") { _ in (503, json(#"{"error":"home_offline","machines":[{"id":"build-box"}]}"#)) }
+        await #expect(throws: HomeOffline(machines: [Machine(id: "build-box", kind: nil)])) { _ = try await api.peers() }
+    }
+
     @Test func `a reply that answered an ask says so`() async throws {
         let api = StubProtocol.api("answered.test") { _ in (200, json(#"{"correlation_id":"ask-7","answered":"acked"}"#)) }
         let sent = try await api.send("yes", to: "p1", mode: .ask, attachments: [], inReplyTo: "msg-1")
