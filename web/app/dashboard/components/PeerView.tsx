@@ -366,7 +366,7 @@ export function PeerView({
     } finally {
       setSearchLoading(false);
     }
-  }, [apiBase, peer.name, searchLoading, searchQuery]);
+  }, [apiBase, peer.name, searchLoading, searchQuery, target]);
 
   // A reply's hint: back to the question it answers, ringed, as the banner does.
   const jumpTo = useCallback((key: string) => {
@@ -474,7 +474,7 @@ export function PeerView({
         if (sessionId) setTimelineLoadedFor(sessionId);
       }
     },
-    [apiBase, peer.name, peer.peer_id],
+    [apiBase, peer.name, peer.peer_id, target],
   );
 
   useEffect(() => {
@@ -1498,7 +1498,7 @@ function HistoryPane({ peer, apiBase, target }: { peer: Peer; apiBase: string; t
     setInitialized(false);
     fetchPage(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [peer.peer_id]);
+  }, [peer.peer_id, target]);
 
   useEffect(() => {
     const el = topSentinelRef.current;

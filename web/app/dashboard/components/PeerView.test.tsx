@@ -2263,6 +2263,21 @@ describe("PeerView for an agent on another machine", () => {
     expect(urls.filter((u) => !u.includes("/transcript") && !u.includes("/timeline")).every((u) => aimed[u] === null && !u.includes("machine="))).toBe(true);
   });
 
+  it("reads again on the agent's machine when the target changes (home moved, machines arrived)", async () => {
+    const reads: (string | null)[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/transcript")) {
+        reads.push(new Headers(init?.headers).get("X-Repowire-Machine"));
+        return new Response(JSON.stringify({ turns: [], next_before: null }), { status: 200 });
+      }
+      return new Promise<Response>(() => {});
+    }));
+    const { rerender } = render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    await waitFor(() => expect(reads).toContain(null));
+    rerender(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);
+    await waitFor(() => expect(reads).toContain("desk"));
+  });
+
   it("no schedule for another machine's agent", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
     render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);

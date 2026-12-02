@@ -110,10 +110,14 @@ function DashboardInner() {
     setPeersLoaded(true);
   }, []);
   const othersKey = machines.others.join(",");
+  const lastOthersKey = useRef("");
   useEffect(() => {
-    // A new set of machines: read their agents now (the ref first, for every later read).
+    // A new set of machines: read again now (the ref first, for every later
+    // read), also when the last other machine went, so its rows go with it.
     othersRef.current = othersKey ? othersKey.split(",") : [];
-    if (othersKey) void fetchPeers();
+    if (othersKey === lastOthersKey.current) return;
+    lastOthersKey.current = othersKey;
+    void fetchPeers();
   }, [othersKey, fetchPeers]);
 
   const fetchEvents = useCallback(async () => {
