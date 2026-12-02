@@ -99,7 +99,10 @@ func TestReplyContextOnlyForTheRecipientsOwnItems(t *testing.T) {
 	for _, ref := range []string{cid, s.itemFor(t, cid).ID} {
 		resp := postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": string(alpha.id), "text": "probe " + ref, "in_reply_to": ref})
 		decodeBody(t, resp)
-		f := alpha.waitFrame(func(f map[string]any) bool { text, _ := f["text"].(string); return strings.Contains(text, "probe "+ref) })
+		f := alpha.waitFrame(func(f map[string]any) bool {
+			text, _ := f["text"].(string)
+			return strings.Contains(text, "probe "+ref)
+		})
 		if text, _ := f["text"].(string); strings.Contains(text, "secret plan") || strings.Contains(text, "(replying to") {
 			t.Fatalf("in_reply_to %s leaked: %q", ref, text)
 		}
