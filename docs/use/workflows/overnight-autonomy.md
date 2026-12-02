@@ -16,7 +16,7 @@ Before walking away:
 
 ```text
 @orchestrator: run the v1 → v2 migration on project-a overnight.
-  Notify @telegram at each major step. Notify @telegram on completion
+  Notify @human at each major step. Notify @human on completion
   or any blocker. Don't push to main without my sign-off.
 ```
 
@@ -48,7 +48,7 @@ schedule_cron(
 
 ## Failure modes to plan for
 
-- **Auth tokens expire.** Long-running sessions that depend on cloud credentials may hit a token refresh window. Confirm tokens before you walk away; or have the peer surface a clear `notify_peer("telegram", "auth failed")` when it can't proceed.
+- **Auth tokens expire.** Long-running sessions that depend on cloud credentials may hit a token refresh window. Confirm tokens before you walk away; or have the peer surface a clear `notify_peer("human", "auth failed")` when it can't proceed.
 - **Rate limits.** A peer hitting a credit cap or a per-minute limit will stall. Cross-runtime pairing (claude-code orchestrator with a codex worker) sidesteps this for some workloads.
 - **`turn_state=awaiting_input`.** A peer mid-permission-prompt is stuck waiting for a human. Either pre-approve the tools it will need, or accept that you'll see a Telegram push and respond.
 - **Network blips.** The daemon's relay client auto-reconnects, but you'll see brief offline windows. Telegram delivery resumes when the relay does.

@@ -12,6 +12,7 @@ import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReply
 import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
+import { ForwardButton, ForwardPanel, type ForwardTarget } from "./Forward";
 import { peerLabel } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
 import { PeerDescription } from "./PeerDescription";
@@ -196,6 +197,7 @@ export function PeerView({
   editDescriptionSignal = 0,
   inboxItems = [],
   onInboxReply,
+  forwardTargets = [],
   focusAsk = null,
 }: {
   peer: Peer;
@@ -208,6 +210,8 @@ export function PeerView({
   /** The human's inbox: the peer's asks, replies and notes sit in its thread. */
   inboxItems?: InboxItem[];
   onInboxReply?: InboxReplyFn;
+  /** Who an item can be forwarded to. */
+  forwardTargets?: ForwardTarget[];
   /** The banner's jump: show this ask in the thread (seq repeats a jump). */
   focusAsk?: { correlationId: string; seq: number } | null;
 }) {
@@ -718,7 +722,7 @@ export function PeerView({
                     )}
                   >
                     {event.type === "inbox_entry" ? (
-                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} onPickReply={onInboxReply ? pickReply : undefined} />
+                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} onPickReply={onInboxReply ? pickReply : undefined} agents={forwardTargets} />
                     ) : event.type === "inbox_reply" ? (
                       <HumanReplyItem item={event.item} onJump={jumpToAsk} />
                     ) : event.type === "chat_turn_delta_group" ? (
@@ -1204,14 +1208,17 @@ function InboxThreadItem({
   apiBase,
   onReply,
   onPickReply,
+  agents = [],
 }: {
   item: InboxItem;
   peer: Peer;
   apiBase: string;
   onReply?: InboxReplyFn;
   onPickReply?: (target: ReplyTarget) => void;
+  agents?: ForwardTarget[];
 }) {
   const [pending, setPending] = useState(false);
+  const [forwarding, setForwarding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Answered here: the item may sit in a frozen thread (a draft is unsent) and
   // not update, so the chips go as soon as an answer lands.
@@ -1253,6 +1260,7 @@ function InboxThreadItem({
         {onPickReply && !(open && item.question?.kind === "choice") && (
           <ReplyButton label={`${peerLabel(peer)}: ${excerpt(item.text)}`} onClick={() => onPickReply(replyTargetFromInbox(item))} />
         )}
+        {agents.length > 0 && !forwarding && <ForwardButton excerpt={item.text} onClick={() => setForwarding(true)} />}
       </div>
       <div
         className={cn(
@@ -1267,6 +1275,11 @@ function InboxThreadItem({
       </div>
       {open && onReply && (
         <AskAnswers className="mt-2 max-w-[82%]" ask={{ approval: isApproval(item), options }} pending={pending} onAnswer={(a) => void answer(a)} />
+      )}
+      {forwarding && (
+        <div className="w-full max-w-[82%]">
+          <ForwardPanel itemId={item.id} fromPeer={peer.peer_id} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />
+        </div>
       )}
       {error && (
         <p role="status" className="mt-1 font-mono text-xs text-error">
