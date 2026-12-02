@@ -115,3 +115,30 @@ func TestApplyNativeNameNeverTakesAHumanSurfaceName(t *testing.T) {
 		}
 	}
 }
+
+// "human" and the human peer's own name are reserved like the surfaces, for
+// a runtime's session name and for an explicit rename (#743).
+func TestNoRenameTakesTheHumansName(t *testing.T) {
+	ctx := context.Background()
+	r, _ := newRegistry(t)
+	path := "/prass"
+	human, _, err := r.AllocateAndRegister(ctx, AllocateParams{Circle: "default", Backend: proto.AgentHuman, Role: proto.RoleHuman, Path: &path, PreferredDisplayName: ptrName("prass")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.SetHumanPeer(human)
+	id := registerAt(t, r, "/work/a", proto.AgentClaudeCode)
+	if name, _ := r.ApplyNativeName(ctx, id, "Human"); name != "human-2" {
+		t.Errorf("native name Human renamed the peer to %q, want human-2", name)
+	}
+	for _, name := range []proto.DisplayName{"human", "prass", "dashboard", "telegram", "slack"} {
+		if ok, _ := r.UpdateDisplayName(ctx, id, name); ok {
+			t.Errorf("rename to %q was allowed", name)
+		}
+	}
+	if ok, _ := r.UpdateDisplayName(ctx, id, "worker"); !ok || nameOf(t, r, id) != "worker" {
+		t.Errorf("an ordinary rename failed: ok=%v name=%q", ok, nameOf(t, r, id))
+	}
+}
+
+func ptrName(s string) *proto.DisplayName { n := proto.DisplayName(s); return &n }

@@ -62,6 +62,9 @@ type askRoutesRegistry interface {
 	// by /query's pre-check and /ask's sender/target resolution. err is the
 	// ambiguous-name (ValueError) rejection.
 	GetPeerByName(name string, circle *string) (*proto.Peer, error)
+	// ResolvePeer resolves a peer_id or display_name strictly: never a
+	// surface alias for the human. For a peer's own settings.
+	ResolvePeer(identifier string, circle *string) (*proto.Peer, error)
 	// AddEvent records a journal event (query/response audit). Best-effort.
 	AddEvent(ctx context.Context, typ string, payload map[string]any) (eventID string)
 	// GetAllPeers snapshots every registered peer: the routing candidate set.
@@ -614,7 +617,7 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	}
 	// The human replying to their open ask, or to its asker's message about
 	// it, answers that ask (#734, reply_answers.go).
-	if req.InReplyTo != "" && req.Text != "" && req.Question == nil && req.ReplyTo == nil && h.fromHuman(req.FromPeer) {
+	if req.InReplyTo != "" && (req.Text != "" || len(req.Attachments) > 0) && req.Question == nil && req.ReplyTo == nil && h.fromHuman(req.FromPeer) {
 		if item := h.askAnsweredBy(ctx, req.InReplyTo); item != nil && h.addressesAsker(req, item) {
 			surface, ref := "", ""
 			if req.Origin != nil {

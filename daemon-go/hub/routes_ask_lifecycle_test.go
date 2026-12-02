@@ -616,3 +616,7 @@ func TestRuntimeClosesAreJournaledLikeAcks(t *testing.T) {
 		t.Fatalf("ack events = %+v", reg.events)
 	}
 }
+
+func (r *askFakeRegistry) ResolvePeer(identifier string, circle *string) (*proto.Peer, error) {
+	return r.GetPeerByName(identifier, circle)
+}

@@ -1520,7 +1520,8 @@ func (r *Registry) UpdateTmuxSession(ctx context.Context, id proto.PeerID, tmuxS
 
 // UpdateDisplayName renames a peer in place, preserving PeerID and keeping the
 // mapping in sync. Evicts Offline ghosts holding the same name in the circle;
-// returns false if a live peer already holds the name.
+// returns false if a live peer already holds the name or it is reserved for
+// the human.
 func (r *Registry) UpdateDisplayName(ctx context.Context, id proto.PeerID, name proto.DisplayName) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1536,12 +1537,27 @@ func (r *Registry) UpdateDisplayName(ctx context.Context, id proto.PeerID, name 
 const nativeNameKey = "native_name"
 
 // humanSurfaceNames are the addresses agents are told speak for the human
-// (@dashboard, @telegram, @slack). A runtime session renamed to one of them is
-// suffixed instead, so it can never read as the human.
+// (@dashboard, @telegram, @slack). No peer is renamed to one of them, nor to
+// "human" or the human peer's own name (see reservedNameLocked), so an agent
+// can never read as the human or shadow its alias.
 var humanSurfaceNames = map[proto.DisplayName]bool{"dashboard": true, "telegram": true, "slack": true}
 
+// reservedNameLocked reports whether name speaks for the human: a surface
+// alias, "human", or the human peer's own name. The bridges and the human
+// peer register under these names; nothing is renamed to one. Must hold r.mu.
+func (r *Registry) reservedNameLocked(name proto.DisplayName) bool {
+	if humanSurfaceNames[name] || name == "human" {
+		return true
+	}
+	if ps, ok := r.peers[r.human]; ok && r.human != "" && ps.peer.DisplayName == name {
+		return true
+	}
+	return false
+}
+
 // ApplyNativeName makes the runtime's own session name the peer's address: it
-// is normalized, suffixed -2, -3, ... past a live holder in the circle, and
+// is normalized, suffixed -2, -3, ... past a live holder in the circle or a
+// name reserved for the human, and
 // renamed in place (peer_id kept). It acts only when the native name differs
 // from the last one seen, so runtimes may report it on every turn, and a
 // suffixed name is not re-derived. Returns the peer's display name; ok is false
@@ -1563,17 +1579,21 @@ func (r *Registry) ApplyNativeName(ctx context.Context, id proto.PeerID, native 
 	ps.peer.Metadata[nativeNameKey] = native
 	base := NormalizeDisplayName(native)
 	name := base
-	for suffix := 2; humanSurfaceNames[name] || !r.renameLocked(ctx, ps, name); suffix++ {
+	for suffix := 2; !r.renameLocked(ctx, ps, name); suffix++ {
 		name = proto.DisplayName(fmt.Sprintf("%s-%d", base, suffix))
 	}
 	return name, true
 }
 
-// renameLocked renames ps in place unless a live peer in its circle holds the
-// name; offline ghosts holding it are evicted. MUST be called with r.mu held.
+// renameLocked renames ps in place unless the name is reserved for the human
+// or a live peer in its circle holds it; offline ghosts holding it are
+// evicted. MUST be called with r.mu held.
 func (r *Registry) renameLocked(ctx context.Context, ps *peerState, name proto.DisplayName) bool {
 	if ps.peer.DisplayName == name {
 		return true
+	}
+	if r.reservedNameLocked(name) {
+		return false
 	}
 	id := ps.peer.PeerID
 	var toEvict []proto.PeerID

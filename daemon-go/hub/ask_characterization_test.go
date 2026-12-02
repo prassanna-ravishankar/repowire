@@ -602,3 +602,7 @@ func charDiff(want, got string) string {
 	}
 	return "(identical lines, different bytes)"
 }
+
+func (r *charRegistry) ResolvePeer(identifier string, circle *string) (*proto.Peer, error) {
+	return r.GetPeerByName(identifier, circle)
+}
