@@ -3,8 +3,8 @@ name: Deploy Relay
 # A relay deploy is a short outage for every daemon and phone, so it happens on
 # purpose (rfcs/relay-deploys.md):
 # - a push to main deploys at once the changes that alter the hosted relay or
-#   its runtime security, and the hosted dashboard (web/), which this image
-#   serves;
+#   its runtime security (the hosted dashboard is repowire-web's, web.yml,
+#   and never restarts the relay: #768);
 # - everything else in the image (the CLI, config and daemon packages) is
 #   batched: a release tag, a manual dispatch, or the daily run, which deploys
 #   only when the image inputs changed since the live commit.
@@ -18,7 +18,6 @@ on:
       - "daemon-go/main.go"
       # The hosted dashboard is served from this image (repowire.io/dashboard
       # hands off to the relay), so a dashboard change deploys it.
-      - "web/**"
       - "daemon-go/go.mod"
       - "daemon-go/go.sum"
       - "Dockerfile"
@@ -94,7 +93,7 @@ jobs:
             echo "::error::candidate $CANDIDATE is not newer than live $live; refusing to roll back"
             exit 1
           fi
-          if [ "$EVENT" = "schedule" ] && git diff --quiet "$live" "$CANDIDATE" -- daemon-go web Dockerfile .dockerignore charts/repowire-relay; then
+          if [ "$EVENT" = "schedule" ] && git diff --quiet "$live" "$CANDIDATE" -- daemon-go Dockerfile .dockerignore charts/repowire-relay; then
             echo "deploy=false" >> "$GITHUB_OUTPUT"; echo "no image change since the live commit"
             exit 0
           fi

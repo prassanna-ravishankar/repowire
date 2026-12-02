@@ -39,7 +39,8 @@ httpRoute:
   enabled: true
   hostnames:
     - relay.repowire.io
-  # The hosted dashboard's page and static files, served by the landing
+  # The hosted dashboard's page and static files (/dashboard, /_next,
+  # /brand, /favicon.ico), served by the landing
   # site's nginx (repowire-web) so web merges never restart the relay (#768).
   dashboard:
     enabled: true

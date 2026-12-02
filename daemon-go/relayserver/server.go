@@ -410,7 +410,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	path := filepath.Join(s.webOut, "dashboard.html")
 	if stat, err := os.Stat(path); s.webOut == "" || err != nil || stat.IsDir() {
-		http.Error(w, "Dashboard not built. Rebuild relay image.", http.StatusServiceUnavailable)
+		http.Error(w, "The hosted dashboard is served by repowire-web, not this relay (#768).", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-cache, must-revalidate")
