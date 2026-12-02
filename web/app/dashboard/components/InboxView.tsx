@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { ArrowLeft, Inbox, RefreshCw, Send, XCircle } from "lucide-react";
+import { ArrowLeft, Inbox, MessageSquare, RefreshCw, Send, XCircle } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
 import { isOpenAsk, resolutionLabel } from "../lib/peerAsks";
 import type { InboxState } from "../lib/useInbox";
@@ -26,8 +26,22 @@ function preview(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-export function InboxView({ inbox, apiBase }: { inbox: InboxState; apiBase: string }) {
+export function InboxView({
+  inbox,
+  apiBase,
+  needsYou = false,
+  onOpenConversation,
+}: {
+  inbox: InboxState;
+  apiBase: string;
+  /** Start at what needs the human: their open asks only. */
+  needsYou?: boolean;
+  /** Open an item in its home conversation. */
+  onOpenConversation?: (id: string) => void;
+}) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [onlyNeedsYou, setOnlyNeedsYou] = useState(needsYou);
+  const shown = onlyNeedsYou ? inbox.items.filter(isOpenAsk) : inbox.items;
   const selected = inbox.items.find((item) => item.id === selectedId) ?? null;
 
   const open = (item: InboxItem) => {
@@ -41,6 +55,14 @@ export function InboxView({ inbox, apiBase }: { inbox: InboxState; apiBase: stri
         <div>
           <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.22em] text-primary">INBOX / to you</div>
           <h1 className="mt-1 font-headline text-2xl font-semibold text-on-surface">inbox</h1>
+        </div>
+        <div className="ml-auto flex overflow-hidden rounded border border-border font-mono text-[10px] font-bold uppercase tracking-[0.12em]" role="radiogroup" aria-label="Show">
+          <button role="radio" aria-checked={!onlyNeedsYou} onClick={() => setOnlyNeedsYou(false)} className={cn("h-7 px-2.5", !onlyNeedsYou ? "bg-surface-container-high text-on-surface" : "text-outline")}>
+            All
+          </button>
+          <button role="radio" aria-checked={onlyNeedsYou} onClick={() => setOnlyNeedsYou(true)} className={cn("h-7 border-l border-border px-2.5", onlyNeedsYou ? "bg-surface-container-high text-on-surface" : "text-outline")}>
+            Needs you
+          </button>
         </div>
         <div className="border border-border-faint bg-surface-container-low px-2.5 py-1 text-right font-mono">
           <div className="text-sm font-bold tabular-nums text-primary-fixed">{inbox.unread}</div>
@@ -56,11 +78,15 @@ export function InboxView({ inbox, apiBase }: { inbox: InboxState; apiBase: stri
             <EmptyState icon={<XCircle className="h-5 w-5" />} title="inbox unavailable">this daemon has no human peer; check the daemon log</EmptyState>
           ) : inbox.error ? (
             <EmptyState icon={<XCircle className="h-5 w-5" />} title="inbox unavailable">{inbox.error}</EmptyState>
-          ) : inbox.items.length === 0 ? (
-            <EmptyState icon={<Inbox className="h-5 w-5" />} title="inbox empty">messages and asks agents send you land here</EmptyState>
+          ) : shown.length === 0 ? (
+            onlyNeedsYou ? (
+              <EmptyState icon={<Inbox className="h-5 w-5" />} title="nothing needs you">no agent is waiting on an answer</EmptyState>
+            ) : (
+              <EmptyState icon={<Inbox className="h-5 w-5" />} title="inbox empty">messages and asks agents send you land here</EmptyState>
+            )
           ) : (
             <ul aria-label="Inbox">
-              {inbox.items.map((item) => (
+              {shown.map((item) => (
                 <li key={item.id}>
                   <InboxRow item={item} active={item.id === selectedId} onClick={() => open(item)} />
                 </li>
@@ -82,7 +108,14 @@ export function InboxView({ inbox, apiBase }: { inbox: InboxState; apiBase: stri
 
         <div className={cn("min-h-0 md:block md:overflow-y-auto", selected ? "block" : "hidden")}>
           {selected ? (
-            <InboxDetail key={selected.id} item={selected} apiBase={apiBase} onBack={() => setSelectedId(null)} onReply={(body) => inbox.reply(selected.id, body)} />
+            <InboxDetail
+              key={selected.id}
+              item={selected}
+              apiBase={apiBase}
+              onBack={() => setSelectedId(null)}
+              onReply={(body) => inbox.reply(selected.id, body)}
+              onOpenConversation={onOpenConversation ? () => onOpenConversation(selected.id) : undefined}
+            />
           ) : (
             <EmptyState icon={<Inbox className="h-5 w-5" />} title="select a message">opening a message marks it read on every surface</EmptyState>
           )}
@@ -137,11 +170,13 @@ function InboxDetail({
   apiBase,
   onBack,
   onReply,
+  onOpenConversation,
 }: {
   item: InboxItem;
   apiBase: string;
   onBack: () => void;
   onReply: (body: InboxReply) => Promise<{ action?: string; error?: string }>;
+  onOpenConversation?: () => void;
 }) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState(false);
@@ -175,6 +210,14 @@ function InboxDetail({
               {KIND_LABEL[item.kind]} / {new Date(item.created_at).toLocaleString([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" })}
             </p>
             <h2 className="break-words font-headline text-xl font-semibold text-on-surface">@{item.from}</h2>
+            {onOpenConversation && (
+              <button
+                onClick={onOpenConversation}
+                className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-primary hover:underline"
+              >
+                <MessageSquare className="h-3 w-3" /> open in conversation
+              </button>
+            )}
           </div>
           <span className={cn("shrink-0 border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.14em]", kindTone(item.kind))}>
             {openAsk

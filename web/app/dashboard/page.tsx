@@ -6,6 +6,7 @@ import { useEventStream } from "./lib/useEventStream";
 import { useInbox } from "./lib/useInbox";
 import { activeRuntimeCircles } from "./lib/orchestrators";
 import { BroadcastDialog } from "./components/BroadcastDialog";
+import { ConversationView, INITIAL_TALK, talkAt, type TalkState } from "./components/ConversationView";
 import { SettingsDialog, SpawnDialog } from "./components/DashboardDialogs";
 import { InboxView } from "./components/InboxView";
 import { JobsView } from "./components/JobsView";
@@ -22,7 +23,7 @@ import { CommandPalette, useCommandShortcut, type Command } from "./components/C
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
 
-type MainView = "mesh" | "inbox" | "jobs";
+type MainView = "talk" | "mesh" | "inbox" | "jobs";
 
 const RELAY_DASHBOARD_URL = "https://relay.repowire.io/dashboard";
 
@@ -50,8 +51,22 @@ function DashboardInner() {
   // Set only by the banner's jump; any other peer selection clears it.
   const [focusAsk, setFocusAsk] = useState<{ correlationId: string; seq: number } | null>(null);
   const [filter, setFilter] = useState("");
-  const [mobileTab, setMobileTab] = useState<MobileTab>("peers");
-  const [mainView, setMainView] = useState<MainView>("mesh");
+  const [mobileTab, setMobileTab] = useState<MobileTab>("talk");
+  const [mainView, setMainView] = useState<MainView>("talk");
+  // Conversation signals, coalesced: a burst (an answer, its read, its
+  // resolution) rereads the conversation once.
+  const [convSignal, setConvSignal] = useState(0);
+  const convTimerRef = useRef<number | null>(null);
+  const bumpConversation = useCallback(() => {
+    if (convTimerRef.current !== null) return;
+    convTimerRef.current = window.setTimeout(() => {
+      convTimerRef.current = null;
+      setConvSignal((value) => value + 1);
+    }, 250);
+  }, []);
+  // The Talk view (conversation, zoom, filters, anchor), kept across tabs.
+  const [talk, setTalk] = useState<TalkState>(INITIAL_TALK);
+  const [inboxNeedsYou, setInboxNeedsYou] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [inboxSignal, setInboxSignal] = useState(0);
   const inbox = useInbox(API_BASE, inboxSignal + refreshSignal);
@@ -142,17 +157,23 @@ function DashboardInner() {
       if (eventIdsRef.current.has(event.id)) return;
       eventIdsRef.current.add(event.id);
       lastSeenIdRef.current = event.id;
-      // Conversation signals (#740) say an item changed; the dashboard's
-      // views do not read them yet, and they must not crowd the feed's window.
-      if (isConversationEvent(event)) return;
+      // Conversation signals (#740) say an item changed: the conversation
+      // view rereads. They must not crowd the feed's window.
+      if (isConversationEvent(event)) {
+        bumpConversation();
+        return;
+      }
       setEvents((prev) => {
         const next = [...prev, event];
         return next.length > 500 ? next.slice(-500) : next;
       });
-      if (isLifecycleEvent(event)) void fetchPeers();
+      if (isLifecycleEvent(event)) {
+        void fetchPeers();
+        bumpConversation();
+      }
       if (isInboxEvent(event)) setInboxSignal((value) => value + 1);
     },
-    [fetchPeers],
+    [fetchPeers, bumpConversation],
   );
 
   const connection = useEventStream({
@@ -161,7 +182,10 @@ function DashboardInner() {
     // Gap recovery replays only the event window; a read or reply made on
     // another surface during the outage may have fallen out of it, so the
     // inbox is always reread after a reconnect.
-    onReconnected: useCallback(() => setInboxSignal((value) => value + 1), []),
+    onReconnected: useCallback(() => {
+      setInboxSignal((value) => value + 1);
+      setConvSignal((value) => value + 1);
+    }, []),
     getLastSeenId: useCallback(() => lastSeenIdRef.current, []),
   });
 
@@ -184,7 +208,8 @@ function DashboardInner() {
   );
 
   const visiblePeers = useMemo(
-    () => peers.filter((peer) => peer.role !== "service"),
+    // The human is who the dashboard speaks for, not an agent in the mesh.
+    () => peers.filter((peer) => peer.role !== "service" && peer.role !== "human"),
     [peers]
   );
 
@@ -263,8 +288,31 @@ function DashboardInner() {
 
   const openInbox = useCallback(() => {
     setSelectedPeerId(null);
+    setInboxNeedsYou(false);
     setMainView("inbox");
     setMobileTab("inbox");
+  }, []);
+
+  // The pill: the Inbox at what needs the human.
+  const openNeedsYou = useCallback(() => {
+    setSelectedPeerId(null);
+    setInboxNeedsYou(true);
+    setMainView("inbox");
+    setMobileTab("inbox");
+  }, []);
+
+  const openTalk = useCallback(() => {
+    setSelectedPeerId(null);
+    setMainView("talk");
+    setMobileTab("talk");
+  }, []);
+
+  // An Inbox item's home: the Every agent view, centred on it.
+  const openInConversation = useCallback((id: string) => {
+    setSelectedPeerId(null);
+    setTalk((prev) => talkAt(prev, id));
+    setMainView("talk");
+    setMobileTab("talk");
   }, []);
 
   const openMesh = useCallback(() => {
@@ -280,6 +328,7 @@ function DashboardInner() {
     const list: Command[] = [
       { id: "broadcast", label: "Broadcast to the mesh…" },
       { id: "spawn", label: "Spawn a peer…" },
+      { id: "talk", label: "Go to conversations" },
       { id: "inbox", label: "Go to inbox", hint: inbox.unread ? `${inbox.unread} unread` : undefined },
       { id: "jobs", label: "Go to jobs" },
       { id: "mesh", label: "Go to mesh feed" },
@@ -307,6 +356,9 @@ function DashboardInner() {
         case "spawn":
           setShowSpawn(true);
           break;
+        case "talk":
+          openTalk();
+          break;
         case "inbox":
           openInbox();
           break;
@@ -327,13 +379,14 @@ function DashboardInner() {
           break;
       }
     },
-    [visiblePeers, selectPeer, openInbox, openJobs, openMesh, refreshData],
+    [visiblePeers, selectPeer, openTalk, openInbox, openJobs, openMesh, refreshData],
   );
 
   const handleMobileTab = useCallback((tab: MobileTab) => {
     setMobileTab(tab);
-    if (tab === "mesh" || tab === "jobs" || tab === "inbox") {
+    if (tab === "talk" || tab === "mesh" || tab === "jobs" || tab === "inbox") {
       setSelectedPeerId(null);
+      if (tab === "inbox") setInboxNeedsYou(false);
       setMainView(tab);
     }
   }, []);
@@ -348,6 +401,7 @@ function DashboardInner() {
           activeView={mainView}
           unread={inbox.unread}
           onRefresh={refreshData}
+          onTalk={openTalk}
           onMesh={openMesh}
           onInbox={openInbox}
           onJobs={openJobs}
@@ -404,8 +458,23 @@ function DashboardInner() {
               onInboxReply={inbox.reply}
               focusAsk={focusAsk}
             />
+          ) : mainView === "talk" ? (
+            <ConversationView
+              apiBase={API_BASE}
+              signal={convSignal + refreshSignal}
+              talk={talk}
+              onTalk={setTalk}
+              onNeedsYou={openNeedsYou}
+              onMarkRead={inbox.markRead}
+            />
           ) : mainView === "inbox" ? (
-            <InboxView inbox={inbox} apiBase={API_BASE} />
+            <InboxView
+              key={inboxNeedsYou ? "needs-you" : "all"}
+              inbox={inbox}
+              apiBase={API_BASE}
+              needsYou={inboxNeedsYou}
+              onOpenConversation={openInConversation}
+            />
           ) : mainView === "jobs" ? (
             <JobsView
               apiBase={API_BASE}

@@ -11,6 +11,7 @@ export function TopBar({
   activeView,
   unread,
   onRefresh,
+  onTalk,
   onMesh,
   onInbox,
   onJobs,
@@ -21,9 +22,10 @@ export function TopBar({
   counts: Record<"online" | "busy" | "offline", number>;
   connection: ConnectionState;
   isRefreshing: boolean;
-  activeView: "mesh" | "inbox" | "jobs";
+  activeView: "talk" | "mesh" | "inbox" | "jobs";
   unread: number;
   onRefresh: () => void;
+  onTalk: () => void;
   onMesh: () => void;
   onInbox: () => void;
   onJobs: () => void;
@@ -64,10 +66,20 @@ export function TopBar({
 
       <div className="hidden shrink-0 overflow-hidden rounded border border-border md:flex">
         <button
+          onClick={onTalk}
+          aria-pressed={activeView === "talk"}
+          className={cn(
+            "h-8 whitespace-nowrap px-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.12em] transition-colors",
+            activeView === "talk" ? "bg-surface-container-high text-on-surface" : "text-outline hover:bg-surface-container-high hover:text-on-surface",
+          )}
+        >
+          Talk
+        </button>
+        <button
           onClick={onMesh}
           aria-pressed={activeView === "mesh"}
           className={cn(
-            "h-8 whitespace-nowrap px-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.12em] transition-colors",
+            "h-8 whitespace-nowrap border-l border-border px-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.12em] transition-colors",
             activeView === "mesh" ? "bg-surface-container-high text-on-surface" : "text-outline hover:bg-surface-container-high hover:text-on-surface",
           )}
         >

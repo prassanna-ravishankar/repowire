@@ -1,0 +1,292 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConversationView, INITIAL_TALK, newestOpenAsk, talkAt, type TalkState } from "./ConversationView";
+import type { ConvItem, OpenAsk } from "../lib/conversation";
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+const HUMAN = { peer_id: "repow-default-h", name: "human", role: "human" };
+const ORCH = { peer_id: "repow-1-orch", name: "orchestrator", role: "orchestrator" };
+const ALPHA = { peer_id: "repow-1-alpha", name: "alpha", role: "agent" };
+
+const ASK: ConvItem = {
+  id: "inb-ask",
+  source: "inbox",
+  kind: "ask",
+  type: "message",
+  peer: ALPHA.peer_id,
+  peer_name: "alpha",
+  from: ALPHA,
+  to: HUMAN,
+  excerpt: "merge #12?",
+  created_at: "2026-12-02T03:00:00Z",
+  unread: true,
+  state: "open",
+  correlation_id: "ask-12",
+};
+
+const MINE: ConvItem = {
+  id: "inb-mine",
+  source: "inbox",
+  kind: "message",
+  type: "message",
+  peer: ORCH.peer_id,
+  peer_name: "orchestrator",
+  from: HUMAN,
+  to: ORCH,
+  excerpt: "status?",
+  created_at: "2026-12-02T02:59:00Z",
+  unread: true,
+};
+
+const OPEN: OpenAsk = { id: "inb-ask", peer: ALPHA.peer_id, peer_name: "alpha", correlation_id: "ask-12", excerpt: "merge #12?", created_at: ASK.created_at };
+const NEWER: OpenAsk = { id: "inb-drop", peer: ALPHA.peer_id, peer_name: "alpha", correlation_id: "ask-13", excerpt: "drop the staging DB?", created_at: "2026-12-02T03:05:00Z" };
+
+const ROWS = {
+  conversations: [
+    { peer: "*", display_name: "Every agent", unread_count: 1, open_asks_count: 1 },
+    { peer: ORCH.peer_id, display_name: "orchestrator", role: "orchestrator", online: true, unread_count: 0, open_asks_count: 0 },
+    { peer: ALPHA.peer_id, display_name: "alpha", role: "agent", online: true, unread_count: 1, open_asks_count: 1 },
+  ],
+};
+
+type Call = { url: string; init?: RequestInit };
+
+/** The daemon as the stub answers it; tests change it between reloads. */
+interface Daemon {
+  items: ConvItem[];
+  openAsks: OpenAsk[];
+  aroundHit: boolean;
+  /** The page before items (a `before=` read), when there is one. */
+  olderItems?: ConvItem[];
+}
+
+function stubFetch(daemon: Partial<Daemon> = {}) {
+  const state: Daemon = { items: [MINE, ASK], openAsks: [OPEN], aroundHit: true, ...daemon };
+  const calls: Call[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.startsWith("/conversations")) return jsonResponse(ROWS);
+      if (url.startsWith("/conversation?")) {
+        const q = new URLSearchParams(url.split("?")[1]);
+        if (q.get("around") && !state.aroundHit) return jsonResponse({ detail: "not here", code: "not_in_zoom" }, 404);
+        if (q.get("before")) return jsonResponse({ items: state.olderItems ?? [], older: null, newer: null, open_asks: state.openAsks });
+        const older = state.olderItems?.length ? "c1" : null;
+        return jsonResponse({ peer: q.get("peer"), zoom: q.get("zoom"), items: state.items, older, newer: null, open_asks: state.openAsks });
+      }
+      if (url === "/conversation" && init?.method === "POST") return jsonResponse({ ok: true, id: "inb-new", peer: ORCH.peer_id, duplicate: false });
+      return jsonResponse({ ok: true });
+    }),
+  );
+  return { calls, state };
+}
+
+/** IntersectionObserver that reports every observed row as on screen. */
+class SeeAll {
+  constructor(private cb: IntersectionObserverCallback) {}
+  observe(el: Element) {
+    this.cb([{ isIntersecting: true, target: el } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+  }
+  disconnect() {}
+  unobserve() {}
+  takeRecords() {
+    return [];
+  }
+}
+
+let latestTalk: TalkState = INITIAL_TALK;
+let bump: () => void = () => {};
+let jump: (id: string) => void = () => {};
+
+function Harness({ initial = INITIAL_TALK, onNeedsYou = () => {}, onMarkRead = () => {} }: { initial?: TalkState; onNeedsYou?: () => void; onMarkRead?: (id: string) => void }) {
+  const [talk, setTalk] = useState<TalkState>(initial);
+  const [signal, setSignal] = useState(0);
+  latestTalk = talk;
+  bump = () => setSignal((n) => n + 1);
+  jump = (id) => setTalk((prev) => talkAt(prev, id));
+  return <ConversationView apiBase="" signal={signal} talk={talk} onTalk={setTalk} onNeedsYou={onNeedsYou} onMarkRead={onMarkRead} />;
+}
+
+/** The thread shows text (the Replying-to chip may repeat it). */
+async function inThread(text: string) {
+  return within(await screen.findByTestId("conversation-thread")).findByText(text);
+}
+
+const reads = (calls: Call[]) => calls.filter((c) => c.url.startsWith("/conversation?")).map((c) => new URLSearchParams(c.url.split("?")[1]));
+const posts = (calls: Call[]) => calls.filter((c) => c.init?.method === "POST" && c.url === "/conversation").map((c) => JSON.parse(String(c.init?.body)));
+const alphaView: TalkState = { ...INITIAL_TALK, peer: ALPHA.peer_id };
+
+beforeEach(() => {
+  latestTalk = INITIAL_TALK;
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("ConversationView", () => {
+  it("opens on Every agent at Direct, with the pill and the picker's counts", async () => {
+    const { calls } = stubFetch();
+    const onNeedsYou = vi.fn();
+    render(<Harness onNeedsYou={onNeedsYou} />);
+    expect(await inThread("merge #12?")).toBeTruthy();
+    const first = reads(calls)[0];
+    expect(first.get("peer")).toBe("*");
+    expect(first.get("zoom")).toBe("direct");
+    fireEvent.click(screen.getByTestId("needs-you-pill"));
+    expect(onNeedsYou).toHaveBeenCalled();
+    expect(screen.getByTestId("talking-to").textContent).toContain("Every agent");
+    fireEvent.click(screen.getByTestId("talking-to"));
+    const options = await screen.findAllByRole("option");
+    expect(options[0].textContent).toContain("Every agent");
+    expect(options[2].textContent).toContain("alpha");
+    expect(options[2].textContent).toContain("? 1");
+  });
+
+  it("marks an item read only once it has been on screen, never the human's own", async () => {
+    stubFetch();
+    const onMarkRead = vi.fn();
+    const first = render(<Harness onMarkRead={onMarkRead} />);
+    await inThread("merge #12?");
+    expect(onMarkRead).not.toHaveBeenCalled(); // no IntersectionObserver: nothing is seen
+    first.unmount();
+
+    vi.stubGlobal("IntersectionObserver", SeeAll);
+    render(<Harness onMarkRead={onMarkRead} />);
+    await waitFor(() => expect(onMarkRead).toHaveBeenCalledWith("inb-ask"));
+    expect(onMarkRead).toHaveBeenCalledTimes(1);
+    expect(onMarkRead).not.toHaveBeenCalledWith("inb-mine");
+  });
+
+  it("in Every agent a new message goes to the orchestrator, never answering an ask on its own", async () => {
+    const { calls } = stubFetch();
+    render(<Harness />);
+    await inThread("merge #12?");
+    expect(screen.queryByTestId("replying-to")).toBeNull();
+    const box = screen.getByLabelText("Message Orchestrator");
+    fireEvent.change(box, { target: { value: "status?" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(posts(calls)[0]).toMatchObject({ text: "status?", surface: "dashboard" });
+    expect(posts(calls)[0].to).toBeUndefined();
+    expect(posts(calls)[0].in_reply_to).toBeUndefined();
+    expect(posts(calls)[0].idempotency_key).toBeTruthy();
+  });
+
+  it("in an agent's view the chip answers the ask shown when typing began, even if a newer one arrives", async () => {
+    const { calls, state } = stubFetch();
+    render(<Harness initial={alphaView} />);
+    await inThread("merge #12?");
+    expect(screen.getByTestId("replying-to").textContent).toContain("merge #12?");
+    const box = screen.getByLabelText("Message alpha");
+    fireEvent.change(box, { target: { value: "yes" } });
+
+    state.openAsks = [OPEN, NEWER];
+    act(() => bump());
+    await waitFor(() => expect(reads(calls).length).toBeGreaterThan(1));
+    expect(screen.getByTestId("replying-to").textContent).toContain("merge #12?");
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(posts(calls)[0]).toMatchObject({ text: "yes", in_reply_to: "inb-ask" });
+    expect(posts(calls)[0].to).toBeUndefined();
+  });
+
+  it("dismissing the chip while typing sends a new message to the agent", async () => {
+    const { calls } = stubFetch();
+    render(<Harness initial={alphaView} />);
+    await inThread("merge #12?");
+    const box = screen.getByLabelText("Message alpha");
+    fireEvent.change(box, { target: { value: "new topic" } });
+    fireEvent.click(screen.getByLabelText("Send as a new message instead"));
+    expect(screen.queryByTestId("replying-to")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Send"));
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(posts(calls)[0]).toMatchObject({ text: "new topic", to: ALPHA.peer_id });
+    expect(posts(calls)[0].in_reply_to).toBeUndefined();
+  });
+
+  it("talks to the picked peer, and is read-only at All with type toggles", async () => {
+    const { calls } = stubFetch({ openAsks: [] });
+    render(<Harness />);
+    await inThread("merge #12?");
+    fireEvent.click(screen.getByTestId("talking-to"));
+    fireEvent.click((await screen.findAllByRole("option"))[2]);
+    await waitFor(() => expect(reads(calls).some((q) => q.get("peer") === ALPHA.peer_id)).toBe(true));
+    const box = await screen.findByLabelText("Message alpha");
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(posts(calls)[0]).toMatchObject({ text: "hi", to: ALPHA.peer_id });
+
+    fireEvent.click(screen.getByRole("radio", { name: "All" }));
+    await waitFor(() => expect(reads(calls).some((q) => q.get("zoom") === "all")).toBe(true));
+    expect(screen.queryByLabelText("Message alpha")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Delivery" }));
+    await waitFor(() => expect(reads(calls).some((q) => q.get("types") === "delivery")).toBe(true));
+  });
+
+  it("an explicit Reply goes to the item's own peer", async () => {
+    const { calls } = stubFetch({ openAsks: [] });
+    render(<Harness />);
+    await inThread("merge #12?");
+    fireEvent.click(screen.getByRole("button", { name: /reply to @alpha/i }));
+    fireEvent.change(screen.getByLabelText("Message Orchestrator"), { target: { value: "on it" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(posts(calls)[0]).toMatchObject({ in_reply_to: "inb-ask" });
+    expect(posts(calls)[0].to).toBeUndefined();
+  });
+
+  it("a jump holds the view at its item across live reloads until the reader lets go", async () => {
+    const { calls } = stubFetch();
+    render(<Harness initial={alphaView} />);
+    await inThread("merge #12?");
+    act(() => jump("inb-ask"));
+    expect(latestTalk.peer).toBe("*");
+    await waitFor(() => expect(reads(calls).at(-1)?.get("around")).toBe("inb-ask"));
+    act(() => bump());
+    await waitFor(() => expect(reads(calls).filter((q) => q.get("around") === "inb-ask").length).toBe(2));
+
+    fireEvent.click(await screen.findByRole("button", { name: "jump to latest" }));
+    expect(latestTalk.anchor).toBeNull();
+    await waitFor(() => expect(reads(calls).at(-1)?.get("around")).toBeNull());
+  });
+
+  it("an anchored reload keeps the older pages the reader loaded", async () => {
+    const olderItems = Array.from({ length: 60 }, (_, i): ConvItem => ({ ...MINE, id: `inb-o${i}`, excerpt: `old ${i}`, unread: false }));
+    const { calls } = stubFetch({ olderItems });
+    render(<Harness initial={talkAt(INITIAL_TALK, "inb-ask")} />);
+    await inThread("merge #12?");
+    fireEvent.click(await screen.findByRole("button", { name: "load older" }));
+    await inThread("old 0");
+    act(() => bump());
+    // 61 loaded items are older than the anchor (60 plus MINE): a centred
+    // reread needs 2 * 61 + 1.
+    await waitFor(() => expect(reads(calls).at(-1)?.get("limit")).toBe("123"));
+    expect(reads(calls).at(-1)?.get("around")).toBe("inb-ask");
+  });
+
+  it("a jump to an item not at this zoom shows the newest page and lets go", async () => {
+    const { calls } = stubFetch({ aroundHit: false });
+    render(<Harness initial={talkAt(INITIAL_TALK, "inb-gone")} />);
+    expect(await inThread("merge #12?")).toBeTruthy();
+    const q = reads(calls);
+    expect(q[0].get("around")).toBe("inb-gone");
+    expect(q[1].get("around")).toBeNull();
+    await waitFor(() => expect(latestTalk.anchor).toBeNull());
+  });
+});
+
+describe("newestOpenAsk", () => {
+  const older: OpenAsk = { ...OPEN, id: "inb-old", created_at: "2026-12-01T00:00:00Z", peer: ORCH.peer_id };
+  it("is the newest in view: any peer at Every agent, else that peer's", () => {
+    expect(newestOpenAsk([older, OPEN], "*")?.id).toBe("inb-ask");
+    expect(newestOpenAsk([older, OPEN], ORCH.peer_id)?.id).toBe("inb-old");
+    expect(newestOpenAsk([older], ALPHA.peer_id)).toBeNull();
+  });
+});
