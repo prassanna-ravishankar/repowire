@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/relay"
@@ -35,10 +36,21 @@ type meshLink struct {
 	// lose, when it returns true for a path, drops the request before the
 	// target runs it and reports an unknown outcome.
 	lose func(path string) bool
+	// home is the owner's home machine as the relay would answer it
+	// (rfcs/machines.md); "" is not known yet.
+	home *string
 }
 
 func (l *meshLink) from(self string) *meshLink {
-	return &meshLink{self: self, daemons: l.daemons, extra: l.extra, lose: l.lose}
+	return &meshLink{self: self, daemons: l.daemons, extra: l.extra, lose: l.lose, home: l.home}
+}
+
+// Home is the relay client's answer to machine_hello.
+func (l *meshLink) Home() (known, isHome bool, homeID string) {
+	if l.home == nil || *l.home == "" {
+		return false, false, ""
+	}
+	return true, *l.home == l.self, *l.home
 }
 
 func (l *meshLink) MachineRequest(ctx context.Context, machine, method, path string, body []byte) (int, []byte, error) {
@@ -86,7 +98,7 @@ func newRemoteDaemon(t *testing.T, mesh *meshLink, id, dbPath string) *remoteDae
 // daemonStart picks how a test daemon starts: restore puts back the asks the
 // last run persisted and writes through from then on (as main does before
 // anything else); relay joins the mesh (WithRemote), else the run is local.
-type daemonStart struct{ restore, relay bool }
+type daemonStart struct{ restore, relay, inbox bool }
 
 func startDaemon(t *testing.T, mesh *meshLink, id, dbPath string, start daemonStart) *remoteDaemon {
 	t.Helper()
@@ -110,6 +122,19 @@ func startDaemon(t *testing.T, mesh *meshLink, id, dbPath string, start daemonSt
 		}
 	}
 	h.WithReadDeps(asks, store).WithAskLifecycle(asks, delivery, reg).WithMessaging(delivery, store)
+	if start.inbox {
+		// The owner's human here, with an inbox, as main wires it.
+		inbox := service.NewInbox(store, reg, transport, asks, config.HumanConfig{})
+		asks.SetOnSettled(inbox.AskSettled)
+		humanID, humanName, err := service.RegisterHumanPeer(ctx, reg, "prass", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inbox.SetHuman(humanID, humanName)
+		delivery.WithInbox(inbox)
+		h.WithInbox(inbox)
+		t.Cleanup(inbox.Close)
+	}
 	h.GuardRemoteCloses()
 	if start.relay {
 		if err := h.WithRemote(ctx, mesh.from(id), id); err != nil {
@@ -223,7 +248,7 @@ func (a *testAgent) quiet(t *testing.T, within time.Duration) {
 	}
 }
 
-func newMesh() *meshLink { return &meshLink{daemons: map[string]*remoteDaemon{}} }
+func newMesh() *meshLink { return &meshLink{daemons: map[string]*remoteDaemon{}, home: new(string)} }
 
 func twoMachines(t *testing.T) (*meshLink, *remoteDaemon, *remoteDaemon) {
 	mesh := newMesh()

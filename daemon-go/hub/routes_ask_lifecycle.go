@@ -600,6 +600,11 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		return AskResponse{}, routeErr(http.StatusUnprocessableEntity, "reply_delivery must be push or pull")
 	}
 	if !req.ToPeerOmitted {
+		// The owner's human lives on the home machine; from any other
+		// machine an ask to the human goes there (rfcs/machines.md).
+		if home := h.homeElsewhere(req.ToPeer); home != "" && !h.fromHuman(req.FromPeer) {
+			return h.openRemoteAsk(ctx, req, remoteHumanName, home)
+		}
 		name, machine, err := h.remoteAddress(ctx, req.ToPeer)
 		if err == nil {
 			return h.openRemoteAsk(ctx, req, name, machine)

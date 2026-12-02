@@ -167,20 +167,39 @@ func (m *remoteMesh) receipt(r state.RemoteInbound, responder string) remoteRece
 
 // remoteTarget is a local peer a remote principal may reach: in the
 // principal's shared circle, addressable, and with no circle-bypassing role.
+// remoteTarget is whether from may reach p here. The owner's human, on
+// this machine or another, is reached by any of the owner's agents; the
+// human principal reaches any agent, whatever its circle (it is the
+// owner); an agent reaches only its own shared circle (rfcs/machines.md).
 func (h *Hub) remoteTarget(from state.RemotePrincipal, p *proto.Peer) bool {
-	return p != nil && p.Circle == from.Circle && !p.Role.BypassesCircles() &&
-		proto.RequireAddressable(nil, p) == nil && h.listedByDefault(p) &&
-		(p.Status == proto.StatusOnline || p.Status == proto.StatusBusy)
+	if p == nil {
+		return false
+	}
+	if human, _ := h.humanPeer(); human != "" && p.PeerID == human {
+		return !from.IsHuman()
+	}
+	if p.Role.BypassesCircles() || proto.RequireAddressable(nil, p) != nil || !h.listedByDefault(p) ||
+		(p.Status != proto.StatusOnline && p.Status != proto.StatusBusy) {
+		return false
+	}
+	return from.IsHuman() || (proto.SharedCircle(from.Circle) && p.Circle == from.Circle)
 }
 
 func validPrincipal(from state.RemotePrincipal) error {
 	if from.PeerID == "" || from.DisplayName == "" {
 		return errors.New("from must name the sending peer")
 	}
-	if !proto.SharedCircle(from.Circle) {
-		return fmt.Errorf("circle %q is local to its machine", from.Circle)
-	}
 	return nil
+}
+
+// remoteNameMatches is whether a lookup by name finds p: its display name
+// or peer_id, or "human" for the owner's human whatever it is called here.
+func (h *Hub) remoteNameMatches(name string, p *proto.Peer) bool {
+	if name == "" || string(p.DisplayName) == name || string(p.PeerID) == name {
+		return true
+	}
+	human, _ := h.humanPeer()
+	return name == remoteHumanName && human != "" && p.PeerID == human
 }
 
 func (h *Hub) remotePeers(w http.ResponseWriter, r *http.Request) {
@@ -194,7 +213,7 @@ func (h *Hub) remotePeers(w http.ResponseWriter, r *http.Request) {
 	}
 	peers := []remotePeer{}
 	for _, p := range h.reg.GetAllPeers() {
-		if !h.remoteTarget(req.From, p) || (req.Name != "" && string(p.DisplayName) != req.Name && string(p.PeerID) != req.Name) {
+		if !h.remoteTarget(req.From, p) || !h.remoteNameMatches(req.Name, p) {
 			continue
 		}
 		project, _ := p.Metadata["project"].(string)
@@ -269,7 +288,7 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 		}
 		target, found := h.reg.GetPeer(proto.PeerID(req.ToPeer))
 		if !found || !h.remoteTarget(req.From, target) {
-			writeJSONError(w, http.StatusNotFound, "no reachable peer "+req.ToPeer+" in circle "+req.From.Circle)
+			writeJSONError(w, http.StatusNotFound, "no reachable peer "+req.ToPeer+" for "+req.From.DisplayName)
 			return
 		}
 		record, fresh, err := h.store.CreateInbound(ctx, state.RemoteInbound{
@@ -301,6 +320,17 @@ func remoteSender(from state.RemotePrincipal, machine string) string {
 	return from.DisplayName + "@" + machine
 }
 
+// deliverySender is who a remote request is delivered as: the owner's
+// human as this machine's human (the agent sees @human, and the answer
+// still settles back to the source through the registered ask), anyone
+// else as name@machine.
+func deliverySender(from state.RemotePrincipal, machine string) string {
+	if from.IsHuman() {
+		return remoteHumanName
+	}
+	return remoteSender(from, machine)
+}
+
 // dispatchRemote hands a freshly recorded request to the local transport,
 // once, and returns the record as committed afterwards. A definite refusal
 // settles it not_delivered; a send that may have landed never does: an ask
@@ -311,7 +341,7 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 	// Inside the relay's own deadline, so the source hears the outcome.
 	ctx, cancel := context.WithTimeout(ctx, remoteWaitCap)
 	defer cancel()
-	sender := remoteSender(record.From, record.FromMachine)
+	sender := deliverySender(record.From, record.FromMachine)
 	if record.Kind == "notify" {
 		res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: sender, ToPeer: string(target.PeerID), Text: record.Text, BypassCircle: true, DeliveryID: record.ID, NoFallbackQueue: true})
 		switch {

@@ -426,8 +426,10 @@ func (h *Hub) sentItem(ctx context.Context, traceID string) (id, peer string) {
 // addressed to someone else is a message to them.
 func (h *Hub) conversationTarget(ctx context.Context, ix convIndex, req ConversationPostRequest) (string, error) {
 	if req.To != "" {
+		// An agent on another machine (name@machine): the send goes there
+		// as the human's cross-machine ask (rfcs/machines.md).
 		if _, _, err := h.remoteAddress(ctx, req.To); err == nil {
-			return "", routeErr(http.StatusUnprocessableEntity, "a peer on another machine is not a conversation here; use POST /notify")
+			return req.To, nil
 		}
 		to := req.To
 		if p := h.senderPeer(&to); p != nil {
