@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 type grantContextKey struct{}
@@ -71,8 +72,7 @@ func (s *Server) registerRelayMCP() {
 		descriptors, home, _ := s.machines(g.UserID)
 		rows := []map[string]any{}
 		for _, d := range descriptors {
-			rows = append(rows, map[string]any{"daemon_id": d.ID, "id": d.ID, "kind": d.Kind, "backends": d.Backends, "capabilities": d.Capabilities,
-				"version": d.Version, "home": d.Home, "connected_at": d.ConnectedAt})
+			rows = append(rows, proto.MachineToolRow(d.wire()))
 		}
 		return toolResult(struct {
 			Machines []map[string]any `json:"machines"`

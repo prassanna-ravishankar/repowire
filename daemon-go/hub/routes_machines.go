@@ -80,14 +80,24 @@ func (h *Hub) handleSetHome(w http.ResponseWriter, r *http.Request) {
 // with this machine's row marked self. With the relay off (or not answering)
 // it is this machine alone, which is then home.
 func (h *Hub) handleMachines(w http.ResponseWriter, r *http.Request) {
-	if h.machines == nil || h.machines.self == nil {
+	answer, ok := h.machinesAnswer(r.Context())
+	if !ok {
 		writeJSONError(w, http.StatusServiceUnavailable, "machines not configured")
 		return
+	}
+	writeJSON(w, http.StatusOK, answer)
+}
+
+// machinesAnswer is GET /machines' answer, and the MCP list_machines tool's
+// before its rows are projected; ok is false when machines are not wired.
+func (h *Hub) machinesAnswer(ctx context.Context) (map[string]any, bool) {
+	if h.machines == nil || h.machines.self == nil {
+		return nil, false
 	}
 	self := h.machines.self()
 	id, _ := self["id"].(string)
 	if h.machines.relay != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		rows, home, seen, err := h.machines.relay.MachineDescriptors(ctx)
 		if err == nil {
@@ -106,19 +116,17 @@ func (h *Hub) handleMachines(w http.ResponseWriter, r *http.Request) {
 			if seen != "" {
 				answer["home_seen_at"] = seen
 			}
-			writeJSON(w, http.StatusOK, answer)
-			return
+			return answer, true
 		}
 		// The relay is configured but not answering: this machine alone,
 		// and nothing is claimed about home.
 		row := cloneMap(self)
 		row["self"] = true
-		writeJSON(w, http.StatusOK, map[string]any{"machines": []map[string]any{row}, "home_id": "", "self": id, "relay_error": err.Error()})
-		return
+		return map[string]any{"machines": []map[string]any{row}, "home_id": "", "self": id, "relay_error": err.Error()}, true
 	}
 	row := cloneMap(self)
 	row["self"], row["home"] = true, true
-	writeJSON(w, http.StatusOK, map[string]any{"machines": []map[string]any{row}, "home_id": id, "self": id})
+	return map[string]any{"machines": []map[string]any{row}, "home_id": id, "self": id}, true
 }
 
 func cloneMap(in map[string]any) map[string]any {
@@ -127,4 +135,11 @@ func cloneMap(in map[string]any) map[string]any {
 		out[k] = v
 	}
 	return out
+}
+
+// machineMaps reads machinesAnswer's rows, which are maps from the relay or
+// this machine's own descriptor.
+func machineMaps(value any) []map[string]any {
+	rows, _ := value.([]map[string]any)
+	return rows
 }

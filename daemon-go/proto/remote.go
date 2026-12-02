@@ -102,3 +102,20 @@ func HomeOfflineDetail(home, seenAt string) string {
 	}
 	return "Home machine " + home + " is offline (last seen " + seenAt + ")."
 }
+
+// machineToolKeys are a list_machines row's keys, the same in the daemon's
+// and the relay's MCP tools (rfcs/machines.md); daemon_id repeats id under
+// the name the relay's other tools take.
+var machineToolKeys = []string{"id", "kind", "backends", "capabilities", "version", "schema", "home", "connected_at"}
+
+// MachineToolRow is a machine descriptor as both list_machines tools show
+// it. The daemon's tool adds self on its own row, and nothing else.
+func MachineToolRow(desc map[string]any) map[string]any {
+	row := map[string]any{"daemon_id": desc["id"]}
+	for _, key := range machineToolKeys {
+		if value, ok := desc[key]; ok {
+			row[key] = value
+		}
+	}
+	return row
+}

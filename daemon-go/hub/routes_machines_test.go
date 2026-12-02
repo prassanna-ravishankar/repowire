@@ -106,3 +106,23 @@ func TestSetHomeForwardsToTheRelay(t *testing.T) {
 		t.Fatalf("relay off = %v %v", resp, err)
 	}
 }
+
+// list_peers says why a reserved circle has no other machine's agents, only
+// while circles span machines, after the rows.
+func TestReservedCircleNote(t *testing.T) {
+	want := "\n# circle 1 is local only: its agents don't share it with your other machines. Name the tmux session to share it (tmux rename-session team)."
+	if got := reservedCircleNote(true, "1"); got != want {
+		t.Fatalf("note = %q", got)
+	}
+	for _, c := range []struct {
+		cross  bool
+		circle string
+	}{{false, "1"}, {true, "team"}, {true, "*"}, {true, ""}} {
+		if got := reservedCircleNote(c.cross, c.circle); got != "" {
+			t.Fatalf("note(%v, %q) = %q, want none", c.cross, c.circle, got)
+		}
+	}
+	if got := reservedCircleNote(true, "default"); !strings.HasPrefix(got, "\n# circle default is local only") {
+		t.Fatalf("default = %q", got)
+	}
+}

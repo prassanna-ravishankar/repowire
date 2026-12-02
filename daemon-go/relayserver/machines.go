@@ -3,6 +3,7 @@ package relayserver
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -41,6 +42,14 @@ type MachineDescriptor struct {
 	Schema       int             `json:"schema,omitempty"`
 	Home         bool            `json:"home"`
 	ConnectedAt  string          `json:"connected_at"`
+}
+
+// wire is the descriptor as its JSON object, the shape every answer sends.
+func (d MachineDescriptor) wire() map[string]any {
+	raw, _ := json.Marshal(d)
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return out
 }
 
 // machineHeader names the machine a client request is for. EventSource
