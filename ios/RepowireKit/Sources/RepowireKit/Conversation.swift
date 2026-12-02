@@ -257,6 +257,24 @@ struct ConversationPageWire: Decodable {
 
 struct ConversationsWire: Decodable {
     var conversations: Lossy<ConversationSummary>
+    var capabilities: [String: Bool]?
+}
+
+/// The Talking to picker's rows, and what the daemon's front door can do.
+public struct ConversationList: Sendable, Equatable {
+    public var conversations: [ConversationSummary]
+    /// `POST /conversation` takes `forward` (daemon #753). Absent from an
+    /// older daemon, whose front door would send a forward's note as a plain
+    /// message, so Forward stays hidden until the daemon says it can.
+    public var canForward: Bool
+    /// The human's own items carry `state` (open, answered, ...).
+    public var hasOutboundState: Bool
+
+    public init(conversations: [ConversationSummary], canForward: Bool = false, hasOutboundState: Bool = false) {
+        self.conversations = conversations
+        self.canForward = canForward
+        self.hasOutboundState = hasOutboundState
+    }
 }
 
 /// The daemon has no conversations projection yet (before gateway step 1): its
@@ -266,14 +284,56 @@ public struct ConversationUnsupported: LocalizedError, Hashable, Sendable {
     public var errorDescription: String? { "Needs a laptop update" }
 }
 
-/// What `POST /conversation` (gateway step 2) did with a message: answered an
-/// open ask, or sent a notify; a repeat of the same key sends nothing again.
+/// A message for `POST /conversation`, the human's front door: Send, Reply
+/// (`inReplyTo`) or Forward (`forward`, with `text` as the note). `to` is the
+/// agent, or nil in the every agent view (the orchestrator). Reuse
+/// `idempotencyKey` on a retry: the daemon returns the first result.
+public struct ConversationPost: Sendable, Equatable {
+    public var text: String
+    public var to: String?
+    public var inReplyTo: String?
+    /// An item (inb- or msg-) to pass to `to`.
+    public var forward: String?
+    public var idempotencyKey: String
+    public var attachments: [AttachmentRef]
+
+    public init(
+        text: String, to: String?, inReplyTo: String? = nil, forward: String? = nil, idempotencyKey: String,
+        attachments: [AttachmentRef] = []
+    ) {
+        self.text = text
+        self.to = to
+        self.inReplyTo = inReplyTo
+        self.forward = forward
+        self.idempotencyKey = idempotencyKey
+        self.attachments = attachments
+    }
+}
+
+/// What `POST /conversation` did with a message: answered an open ask, sent a
+/// tracked ask (daemon #753), or forwarded an item. A repeat of the same key
+/// sends nothing again.
 public struct ConversationSent: Codable, Hashable, Sendable {
-    /// The ask's item when it answered one, else your new inb- item.
+    /// The ask's item when it answered or forwarded one, else your new inb- item.
     public var id: String?
     public var peer: String?
     /// `acked` or `answered` when the message answered an open ask.
     public var answered: String?
+    /// How a forward went: `delegated` (an open ask you held moved, and you
+    /// get a copy of its answer) or `sent` (a new send quoting the item).
+    public var forwarded: String?
     public var correlationId: String?
     public var duplicate: Bool?
+
+    public init(
+        id: String? = nil, peer: String? = nil, answered: String? = nil, forwarded: String? = nil, correlationId: String? = nil,
+        duplicate: Bool? = nil
+    ) {
+        self.id = id
+        self.peer = peer
+        self.answered = answered
+        self.forwarded = forwarded
+        self.correlationId = correlationId
+        self.duplicate = duplicate
+    }
 }

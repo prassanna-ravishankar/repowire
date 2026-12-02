@@ -76,6 +76,7 @@ struct ConversationView<Top: View>: View {
         }
         .toolbarVisibility(isHome ? .automatic : .hidden, for: .tabBar)
         .sheet(item: $replies.sheetText) { ReadTextSheet(item: $0) }
+        .forwardSheet($replies)
         .sheet(isPresented: $replies.sharing) { if let peer { ShareConversationSheet(peer: peer) } }
         .sheet(item: $replies.replyTarget) { target in if let peer { ReplySheet(peer: peer, target: target) } }
     }
@@ -496,7 +497,7 @@ struct ConversationView<Top: View>: View {
             bringIntoView(ask.correlationId)
         } label: {
             Label(
-                count == 1 ? "Waiting for you" : "\(count) waiting for you",
+                count == 1 ? "Needs you" : "\(count) need you",
                 systemImage: ask.isApproval ? "hand.raised" : "questionmark.bubble"
             )
             .font(.subheadline.weight(.medium))
@@ -989,6 +990,9 @@ extension InboxItem {
         case nil, .open: return nil
         case .answered: return .init(text: "Answered", symbol: "checkmark", tint: Theme.Palette.muted)
         case .withdrawn(let by): return .init(text: "Withdrawn by \(who(by))", symbol: "arrow.uturn.backward", tint: Theme.Palette.muted)
+        // The same words as the web and Telegram.
+        case .expired: return .init(text: "Expired", symbol: "clock", tint: Theme.Palette.muted)
+        case .lost: return .init(text: "Lost", symbol: "minus.circle", tint: Theme.Palette.muted)
         case .closed: return .init(text: "Closed without your reply", symbol: "minus.circle", tint: Theme.Palette.muted)
         }
     }
@@ -997,7 +1001,7 @@ extension InboxItem {
 struct Bubble: View {
     enum Style { case mine, agent, toYou }
 
-    /// A small label over an agent's bubble: "Needs your reply", "Answered".
+    /// A small label over an agent's bubble: "Needs you", "Answered".
     struct Tag {
         var text: String
         var symbol: String

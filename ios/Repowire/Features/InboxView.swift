@@ -97,6 +97,7 @@ struct InboxView: View {
             .sheet(isPresented: $showSettings) { SettingsView() }
             .environment(replies)
             .sheet(item: $replies.sheetText) { ReadTextSheet(item: $0) }
+            .forwardSheet($replies)
             .sheet(isPresented: $replies.sharing) {
                 if let peer = replies.peerId.flatMap(model.peer(id:)) { ShareConversationSheet(peer: peer) }
             }

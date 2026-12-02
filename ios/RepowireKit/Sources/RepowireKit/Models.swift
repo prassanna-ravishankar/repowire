@@ -213,15 +213,23 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
         case answered
         /// Its sender (or the operator) took it back (#732).
         case withdrawn(by: String?)
-        /// Closed without a reply from you and without a recorded reason: lost
-        /// in a daemon restart, or acked on a surface the daemon did not
-        /// record as a reply.
+        /// No answer before it timed out, or its asker left the mesh (#733).
+        case expired
+        /// The daemon no longer holds it: closed while it was down (#733).
+        case lost
+        /// Closed without a reply from you some other way: superseded, not
+        /// delivered, settled by whoever you handed it to.
         case closed
     }
 
     public var askState: AskState? {
         guard kind == "ask" else { return nil }
-        if resolution == "withdrawn" { return .withdrawn(by: resolvedBy) }
+        switch resolution {
+        case "withdrawn": return .withdrawn(by: resolvedBy)
+        case "expired": return .expired
+        case "lost": return .lost
+        default: break
+        }
         if needsReply { return .open }
         return replied || replyText != nil ? .answered : .closed
     }

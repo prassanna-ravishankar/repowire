@@ -115,7 +115,6 @@ final class FlowTests: XCTestCase {
     /// #755: after a send, a tap outside keeps the keyboard. Records whether it
     /// never leaves or leaves and comes back.
     func testATapOutsideAThreadAfterASendPutsTheKeyboardAway() {
-        XCTExpectFailure("#755: after a send, a tap outside the composer in an agent's thread keeps the keyboard")
         let app = XCUIApplication.fixtures()
         app.launch()
         app.openOrchestrator()
@@ -129,7 +128,9 @@ final class FlowTests: XCTestCase {
         var seen: [String] = []
         let start = Date.now
         while Date.now.timeIntervalSince(start) < 4 {
-            let state = keyboard.exists ? "up" : "down"
+            // The keyboard, and whether the composer holds focus (#755 evidence).
+            let focus = (field.value(forKey: "hasKeyboardFocus") as? Bool) == true ? "field" : "none"
+            let state = "\(keyboard.exists ? "up" : "down")/\(focus)"
             if seen.last?.hasPrefix(state) != true { seen.append("\(state)@\(String(format: "%.1f", Date.now.timeIntervalSince(start)))s") }
         }
         XCTAssertFalse(keyboard.exists, "keyboard after a tap on the title: \(seen.joined(separator: " -> "))")
@@ -169,7 +170,7 @@ final class FlowTests: XCTestCase {
         // The Agents list says who is waiting on you.
         app.tab("Agents")
         let docs = app.reveal(app.buttons["peer.docs"])
-        XCTAssertTrue(docs.label.contains("Waiting for you"), "The row names the open question: \(docs.label)")
+        XCTAssertTrue(docs.label.contains("Needs you"), "The row names the open question: \(docs.label)")
         docs.tap()
         app.buttons["question.option.hosted"].waitToAppear()
         XCTAssertFalse(app.buttons["conversation.waiting.jump"].exists, "The question is on screen")
@@ -296,6 +297,25 @@ final class FlowTests: XCTestCase {
         app.navigationBars["Nightly dependency audit"].waitToAppear()
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Flaky test triage"].waitToAppear().exists)
+    }
+
+    /// Forward, as in email (#754): an open ask you hold goes to another agent
+    /// with a note, and the sheet says it was handed on.
+    func testForwardingAnOpenAskHandsItOn() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Inbox")
+        let question = app.reveal(app.staticTexts["Can I tear down the old staging relay tonight?"])
+        question.press(forDuration: 1)
+        app.buttons["Forward"].waitToAppear().tap()
+        app.element("forward.original").waitToAppear()
+        let note = app.textFields["forward.note"].firstMatch
+        note.tap()
+        note.typeText("Can you check with infra?")
+        app.buttons["forward.send"].firstMatch.tap()
+        // An open ask you hold is handed on, not quoted.
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Handed to'")).firstMatch.waitToAppear(10)
+        app.buttons["Done"].firstMatch.tap()
     }
 
     func testReplyOpensASheetOnTheMessage() {

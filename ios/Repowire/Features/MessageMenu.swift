@@ -13,6 +13,8 @@ import SwiftUI
     var sheetText: ReadText?
     /// The message the reply sheet is open on (Reply on its menu).
     var replyTarget: ReplyTarget?
+    /// The item the Forward sheet is open on.
+    var forwarding: ForwardTarget?
     /// Bumped on every Reply, so the Inbox can hand it to the conversation.
     var replyRequests = 0
     /// An ask chosen from its menu, over the newest open one.
@@ -63,6 +65,13 @@ nonisolated struct ReplyTarget: Identifiable, Hashable {
     var id: String { messageId ?? text }
 }
 
+extension View {
+    /// The Forward sheet, for a screen whose messages carry the menu.
+    func forwardSheet(_ replies: Binding<ThreadReplies>) -> some View {
+        sheet(item: replies.forwarding) { ForwardSheet(target: $0) }
+    }
+}
+
 /// Text shown in a sheet: "Select text" in the body font, "Original" in mono.
 nonisolated struct ReadText: Identifiable {
     var title: String
@@ -103,6 +112,10 @@ struct MessageMenu: View {
                 Button("Reply", systemImage: "arrowshape.turn.up.left") {
                     replies?.reply(text, ask: ask, peerId: peerId, messageId: messageId, date: date)
                 }
+            }
+            // Forward, as in email: to another agent, with a note (daemon #753).
+            if model.canForward, let target = ForwardTarget.make(itemId: ask?.itemId ?? messageId, text: text, from: ask?.from) {
+                Button("Forward", systemImage: "arrowshape.turn.up.right") { replies?.forwarding = target }
             }
             // Repowire's own link to the conversation, as `repowire share`
             // makes it; the text alone goes through the share sheet.

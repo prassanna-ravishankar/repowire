@@ -56,7 +56,7 @@ import Testing
 
     @Test func `the fixture serves the contract's shapes`() async throws {
         let mesh = FixtureMesh()
-        let rows = try await mesh.conversations()
+        let rows = try await mesh.conversations().conversations
         #expect(rows.first?.isEveryAgent == true)
         let everyone = try await mesh.conversation(peer: "*", zoom: .direct, types: [], cursor: .newest, limit: 50)
         #expect(everyone.openAsks.count == rows.first?.openAsksCount)

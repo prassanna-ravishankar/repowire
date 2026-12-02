@@ -15,7 +15,11 @@ public protocol MeshService: Sendable {
     func eventStream(since: String?) -> AsyncThrowingStream<MeshEvent, Error>
     /// A page of a peer's conversation, newest last; `before` is a page's `nextBefore`.
     func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage
-    /// Sends as the human; `attachments` come from `upload`.
+    /// Sends, replies or forwards as the human through `POST /conversation`;
+    /// throws `ConversationUnsupported` on a daemon that predates it.
+    func postConversation(_ post: ConversationPost) async throws -> ConversationSent
+    /// Sends as the human the old way (`/ask`, `/notify`), for a daemon
+    /// without `POST /conversation` and for the app's own crash reports.
     func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef], inReplyTo: String?) async throws
         -> SendResult
     /// Messages the peer received, newest first, without bodies. Empty from a
@@ -48,7 +52,7 @@ public protocol MeshService: Sendable {
     func conversation(peer: String, zoom: Zoom, types: [ActivityType], cursor: ConversationCursor, limit: Int) async throws
         -> ConversationPage
     /// The Talking to picker: Every agent first, then each conversation with its counts.
-    func conversations() async throws -> [ConversationSummary]
+    func conversations() async throws -> ConversationList
     /// Marks an item read on every surface.
     func markRead(itemId: String) async throws
     /// Replies to an item: acks or answers its open ask, or asks its sender back.

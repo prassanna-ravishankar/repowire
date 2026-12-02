@@ -542,10 +542,27 @@ final class AppModel {
 
     /// The Talking to picker's rows (Every agent first), from the daemon.
     private(set) var conversations: [ConversationSummary] = []
+    /// The daemon takes Forward on its front door (it says so on GET /conversations).
+    private(set) var canForward = false
 
     func reloadConversations() async {
-        guard let rows = try? await service?.conversations() else { return }
-        conversations = rows
+        guard let list = try? await service?.conversations() else { return }
+        // Only on a change: every message's menu reads these, and an
+        // @Observable set redraws its readers even when the value is the same.
+        if conversations != list.conversations { conversations = list.conversations }
+        if canForward != list.canForward { canForward = list.canForward }
+    }
+
+    /// Forwards an item to an agent with a note (daemon #753). Reuse `key`
+    /// on a retry. An open ask you held leaves Needs you: it is theirs now.
+    func forward(_ itemId: String, to peerId: String, note: String, key: String) async throws -> ConversationSent {
+        guard let service else { throw MeshError.server(status: 0, message: "Not connected") }
+        let post = ConversationPost(
+            text: note.trimmingCharacters(in: .whitespacesAndNewlines), to: peerId, forward: itemId, idempotencyKey: key)
+        let sent = try await Blip.ride { try await service.postConversation(post) }
+        activity[peerId, default: 0] += 1
+        await reloadInbox()
+        return sent
     }
 
     /// A page of a conversation at a zoom, straight from the daemon's projection.
@@ -707,21 +724,21 @@ final class AppModel {
     }
 
     /// What a send needs to be tried again, kept while the app runs.
-    private var outbox: [String: (text: String, mode: SendMode, attachments: [PendingAttachment], inReplyTo: String?)] = [:]
+    private var outbox: [String: (text: String, attachments: [PendingAttachment], inReplyTo: String?)] = [:]
 
     /// Sends as the human. The message shows in the thread at once and is
     /// delivered in the background, riding through a relay blip; if it still
-    /// cannot get through it says so, with a retry. An ask is remembered
-    /// until its reply arrives.
-    func send(_ text: String, to peer: Peer, mode: SendMode, attachments: [PendingAttachment] = [], inReplyTo: String? = nil) {
+    /// cannot get through it says so, with a retry. Every send is an ask
+    /// (daemon #753), remembered until its reply arrives.
+    func send(_ text: String, to peer: Peer, attachments: [PendingAttachment] = [], inReplyTo: String? = nil) {
         let localId = UUID().uuidString
         let shown = ([text] + attachments.map { "[Attachment: \($0.filename)]" }).filter { !$0.isEmpty }.joined(separator: "\n")
         sentAsks.append(
             SentAsk(
                 correlationId: "local-\(localId)", peerId: peer.peerId, text: shown, sentAt: .now,
-                notify: mode == .notify ? true : nil, localId: localId, delivery: .sending, inReplyTo: inReplyTo))
+                localId: localId, delivery: .sending, inReplyTo: inReplyTo))
         saveSent()
-        outbox[localId] = (text, mode, attachments, inReplyTo)
+        outbox[localId] = (text, attachments, inReplyTo)
         activity[peer.peerId, default: 0] += 1
         Task { await deliver(localId, to: peer) }
     }
@@ -729,7 +746,7 @@ final class AppModel {
     /// Tries a message that did not get through again.
     func retry(_ sent: SentAsk) {
         guard let localId = sent.localId, let peer = peer(id: sent.peerId) else { return }
-        if outbox[localId] == nil { outbox[localId] = (sent.text, sent.notify == true ? .notify : .ask, [], sent.inReplyTo) }
+        if outbox[localId] == nil { outbox[localId] = (sent.text, [], sent.inReplyTo) }
         update(localId) { $0.delivery = .sending }
         Task { await deliver(localId, to: peer) }
     }
@@ -749,8 +766,19 @@ final class AppModel {
                 // The daemon's convention: the agent reads the path.
                 if let path = ref.path { text = text.isEmpty ? "[Attachment: \(path)]" : "\(text)\n[Attachment: \(path)]" }
             }
-            let result = try await Blip.ride {
-                try await service.send(text, to: peer.peerId, mode: pending.mode, attachments: refs, inReplyTo: pending.inReplyTo)
+            // The front door, as the human on this phone (surface "ios"). The
+            // local id is the idempotency key, so a retry never sends twice.
+            let post = ConversationPost(
+                text: text, to: peer.peerId, inReplyTo: pending.inReplyTo, idempotencyKey: localId, attachments: refs)
+            let result: SendResult
+            do {
+                let sent = try await Blip.ride { try await service.postConversation(post) }
+                result = SendResult(correlationId: sent.correlationId, answered: sent.answered)
+            } catch is ConversationUnsupported {
+                // A daemon from before the front door.
+                result = try await Blip.ride {
+                    try await service.send(text, to: peer.peerId, mode: .ask, attachments: refs, inReplyTo: pending.inReplyTo)
+                }
             }
             outbox[localId] = nil
             // A reply to one of its open asks answered that ask (daemon #734):
@@ -771,7 +799,7 @@ final class AppModel {
             sent += 1
             // One look once the daemon has had a moment to hand it over; after
             // that, the peer's own status events move it along.
-            if pending.mode == .ask, answered == nil {
+            if answered == nil {
                 try? await Task.sleep(for: .seconds(2))
                 await reconcileSentAsks()
             }

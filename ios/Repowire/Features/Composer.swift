@@ -280,7 +280,7 @@ struct Composer: View {
             // so a quoted prefix would land in the answer. The quote is only
             // spelled out when there is no id to link by.
             let words = quoteId == nil ? quote.map { Self.quoting($0, message) } ?? message : message
-            model.send(words, to: peer, mode: .ask, attachments: attachments, inReplyTo: quoteId)
+            model.send(words, to: peer, attachments: attachments, inReplyTo: quoteId)
         }
         text = ""
         attachments = []

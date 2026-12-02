@@ -127,6 +127,7 @@ struct ConversationTab: View {
                 .navigationDestination(for: ConversationLink.self) { ConversationView(peerId: $0.peerId) }
                 .sheet(isPresented: $showInfo) { if let peer = model.peer(id: feed.peer) { AgentInfo(peer: peer) } }
                 .sheet(item: $replies.sheetText) { ReadTextSheet(item: $0) }
+                .forwardSheet($replies)
                 .sheet(item: $replies.replyTarget) { target in
                     if let peer = replyPeer(target) { ReplySheet(peer: peer, target: target) }
                 }
@@ -519,7 +520,20 @@ struct ItemRow: View {
     /// Where your message went, in the every agent view; how it fared.
     private var humanCaption: String? {
         let to = labelled ? item.to.map { "to \(model.name(id: $0.peerId, fallback: $0.name))" } : nil
-        let state = item.state == "failed" ? "Not delivered" : item.state == "queued" ? "Queued" : nil
+        let state: String? =
+            switch item.state {
+            case "failed": "Not delivered"
+            case "queued": "Queued"
+            // Where your own send stands (daemon #767, outbound state).
+            case "open": "Waiting for a reply"
+            case "answered": "Answered"
+            case "declined": "Declined"
+            case "withdrawn": "Withdrawn"
+            case "expired": "Expired"
+            case "lost": "Lost"
+            case "closed": "Closed"
+            default: nil
+            }
         return [to, state].compactMap(\.self).joined(separator: " · ").nilIfEmpty
     }
 
@@ -561,7 +575,8 @@ struct ItemRow: View {
         switch item.state {
         case "answered": return .init(text: "Answered", symbol: "checkmark", tint: Theme.Palette.muted)
         case "expired": return .init(text: "Expired", symbol: "clock", tint: Theme.Palette.muted)
-        case "closed", "lost": return .init(text: "Closed without your reply", symbol: "minus.circle", tint: Theme.Palette.muted)
+        case "lost": return .init(text: "Lost", symbol: "minus.circle", tint: Theme.Palette.muted)
+        case "closed": return .init(text: "Closed without your reply", symbol: "minus.circle", tint: Theme.Palette.muted)
         default: return nil
         }
     }

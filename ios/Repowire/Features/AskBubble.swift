@@ -2,7 +2,7 @@ import RepowireKit
 import SwiftUI
 
 /// An open ask in its thread: the agent's message like any other, at the time
-/// it was asked, marked "Needs your reply", with its quick answers as chips
+/// it was asked, marked "Needs you", with its quick answers as chips
 /// under it. A written reply goes through the composer ("Replying to ...").
 /// The Inbox keeps the full QuestionCard.
 struct AskBubble: View {
@@ -16,9 +16,11 @@ struct AskBubble: View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             Bubble(
                 text: item.text, style: .agent, sender: sender,
+                // One word for an open ask on every surface (consistency audit 14);
+                // the symbol tells an approval from a question.
                 tag: item.isApproval
-                    ? .init(text: "Needs your approval", symbol: "hand.raised.fill", tint: Theme.Palette.warning)
-                    : .init(text: "Needs your reply", symbol: "arrowshape.turn.up.left.fill", tint: Theme.Palette.accent),
+                    ? .init(text: "Needs you", symbol: "hand.raised.fill", tint: Theme.Palette.warning)
+                    : .init(text: "Needs you", symbol: "arrowshape.turn.up.left.fill", tint: Theme.Palette.accent),
                 date: item.askedAt, menu: MessageMenu(text: item.text, date: item.askedAt, ask: item))
             if item.isApproval, let prompt = item.question?.prompt, prompt != item.text {
                 Text(prompt)
