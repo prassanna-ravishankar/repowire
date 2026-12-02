@@ -1441,6 +1441,44 @@ describe("PeerView composer modes (ask | notify)", () => {
     vi.useRealTimers();
   });
 
+  it("a send with an item id is read by that id, however old it is (around=)", async () => {
+    const reads: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/conversation" && init?.method === "POST") return new Response(JSON.stringify({ ok: true, id: "inb-old", correlation_id: "ask-99" }), { status: 200 });
+      if (url.startsWith("/conversation?")) {
+        reads.push(url);
+        const mine = { id: "inb-old", kind: "message", from: { name: "human", role: "human" }, correlation_id: "ask-99", excerpt: "x", created_at: "2026-12-02T10:00:00Z", state: "expired" };
+        return new Response(JSON.stringify({ items: [mine] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }));
+    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} conversationSignal={0} />);
+    fireEvent.change(textarea(), { target: { value: "x" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    await waitFor(() => expect(screen.getByTestId("send-state")).toHaveTextContent("expired"));
+    expect(reads.every((u) => u.includes("around=inb-old") && u.includes("limit=1"))).toBe(true);
+  });
+
+  it("a reply frame that lands after the daemon said answered still shows the reply", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/conversation" && init?.method === "POST") return new Response(JSON.stringify({ ok: true, id: "inb-a", correlation_id: "ask-55" }), { status: 200 });
+      if (url.startsWith("/conversation?")) {
+        const mine = { id: "inb-a", kind: "message", from: { name: "human", role: "human" }, correlation_id: "ask-55", excerpt: "q", created_at: "2026-12-02T10:00:00Z", state: "answered" };
+        return new Response(JSON.stringify({ items: [mine] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }));
+    const { rerender } = render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} conversationSignal={0} />);
+    fireEvent.change(textarea(), { target: { value: "q" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    await waitFor(() => expect(screen.getByTestId("send-state")).toHaveTextContent(/^answered$/));
+    const frame = { id: "ev-1", type: "notification", text: `[ack #ask-55 from @${PEER.display_name}] the cache is warm`, timestamp: "2026-12-02T10:00:05Z" } as unknown as Event;
+    rerender(<PeerView peer={PEER} events={[frame]} apiBase="" onClose={() => {}} onSent={() => {}} conversationSignal={0} />);
+    expect(await screen.findByText("the cache is warm")).toBeInTheDocument();
+  });
+
   it("a declined send says so, with the agent's reason", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);

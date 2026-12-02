@@ -113,22 +113,21 @@ export function stateLabel(state: string, mine: boolean): string {
 }
 
 /**
- * Where the human's sends to one agent stand, by correlation id, as the daemon
- * records them (#767): read from that agent's Direct conversation. A send the
- * page does not hold (older than it) is absent; a failed read is null.
+ * Where one of the human's sends stands, as the daemon records it (#767): the
+ * send's own item in its agent's Direct conversation. By item id when the send
+ * returned one (`around` names it, however old); else by correlation id in
+ * the newest page, which a just-made send is in. null when it can't be read.
  */
-export async function sendStates(apiBase: string, peer: string, ids: string[]): Promise<Record<string, ConvItem> | null> {
-  if (ids.length === 0) return {};
+export async function sendState(apiBase: string, peer: string, send: { id?: string; correlation_id: string }): Promise<ConvItem | null> {
+  const base = `${apiBase}/conversation?peer=${encodeURIComponent(peer)}&zoom=direct`;
   try {
-    const res = await fetch(`${apiBase}/conversation?peer=${encodeURIComponent(peer)}&zoom=direct&limit=${RELOAD_MAX}`);
+    const res = await fetch(send.id ? `${base}&around=${encodeURIComponent(send.id)}&limit=1` : `${base}&limit=${PAGE}`);
     if (!res.ok) return null;
     const data = (await res.json()) as { items?: ConvItem[] };
-    const wanted = new Set(ids);
-    const out: Record<string, ConvItem> = {};
-    for (const item of data.items ?? []) {
-      if (fromHuman(item) && item.correlation_id && wanted.has(item.correlation_id)) out[item.correlation_id] = item;
-    }
-    return out;
+    const items = data.items ?? [];
+    return send.id
+      ? items.find((item) => item.id === send.id) ?? null
+      : items.find((item) => fromHuman(item) && item.correlation_id === send.correlation_id) ?? null;
   } catch {
     return null;
   }
