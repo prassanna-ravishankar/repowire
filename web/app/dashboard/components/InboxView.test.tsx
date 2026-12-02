@@ -102,6 +102,43 @@ describe("InboxView", () => {
     expect(screen.getAllByText(/PR is up/).length).toBeGreaterThan(0);
   });
 
+  it("an opened ask that left every list is re-read, so one answered elsewhere loses its answers", async () => {
+    let answered = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("needs_reply=1")) return jsonResponse({ items: answered ? [] : [ASK] });
+      if (url === `/inbox/${ASK.id}`) return jsonResponse({ ...ASK, read: true, replied: true, answerable: false });
+      // Older than the loaded All page: never in it.
+      if (url.startsWith("/inbox?")) return jsonResponse({ items: [] });
+      return jsonResponse({ ok: true });
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    fireEvent.click(await screen.findByRole("radio", { name: "Needs you" }));
+    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    expect(await screen.findByRole("group", { name: "Quick answers" })).toBeInTheDocument();
+    // Answered on another surface; the inbox event reloads.
+    answered = true;
+    rerender(<Harness signal={1} />);
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Quick answers" })).toBeNull());
+    expect(screen.getAllByText("merge #12?").length).toBeGreaterThan(0);
+  });
+
+  it("an opened item the daemon can no longer confirm closes", async () => {
+    let gone = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("needs_reply=1")) return jsonResponse({ items: gone ? [] : [ASK] });
+      if (url === `/inbox/${ASK.id}`) return jsonResponse({ detail: "not found" }, 404);
+      if (url.startsWith("/inbox?")) return jsonResponse({ items: [] });
+      return jsonResponse({ ok: true });
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    fireEvent.click(await screen.findByRole("radio", { name: "Needs you" }));
+    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    await screen.findByRole("group", { name: "Quick answers" });
+    gone = true;
+    rerender(<Harness signal={1} />);
+    await waitFor(() => expect(screen.queryByText("merge #12?")).toBeNull());
+  });
+
   it("stops reading the unread list once the Inbox is left", async () => {
     const fetchMock = vi.fn(async (_url: string) => jsonResponse({ items: [] }));
     vi.stubGlobal("fetch", fetchMock);

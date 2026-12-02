@@ -67,6 +67,21 @@ export function InboxView({
   const selected =
     // The freshest copy of the opened item, or the one opened when no list holds it now.
     [shown, inbox.items, inbox.needsYou, inbox.unread.items].map((list) => list.find((item) => item.id === selectedId)).find(Boolean) ?? opened;
+  // Out of every list, the opened item is read from the daemon each time the
+  // inbox changes, so an ask closed elsewhere never stays answerable here. One
+  // the daemon can't confirm closes.
+  const listed = [inbox.items, inbox.needsYou, inbox.unread.items].some((list) => list.some((item) => item.id === selectedId));
+  const { readItem } = inbox;
+  useEffect(() => {
+    if (!selectedId || listed) return;
+    let live = true;
+    void readItem(selectedId).then((fresh) => {
+      if (live) setOpened((current) => (current?.id === selectedId ? fresh : current));
+    });
+    return () => {
+      live = false;
+    };
+  }, [selectedId, listed, readItem, inbox.items, inbox.needsYou, inbox.unread.items]);
 
   const open = (item: InboxItem) => {
     setOpened(item);

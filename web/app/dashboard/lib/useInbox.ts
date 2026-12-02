@@ -26,6 +26,8 @@ export interface InboxState extends InboxList {
   /** null when the inbox loaded; "unavailable" when the daemon has no human inbox. */
   error: string | null;
   markRead: (id: string) => void;
+  /** One item as the daemon has it now (GET /inbox/{id}); null when it can't say. */
+  readItem: (id: string) => Promise<InboxItem | null>;
   reply: (id: string, body: InboxReply) => Promise<{ action?: string; error?: string }>;
   /** Answers an open ask with one of its quick answers (Deny included). */
   answer: (item: InboxItem, answer: AskAnswer) => Promise<{ action?: string; error?: string }>;
@@ -185,6 +187,18 @@ export function useInbox(apiBase: string, signal: number): InboxState {
     [apiBase, all, unread],
   );
 
+  const readItem = useCallback(
+    async (id: string) => {
+      try {
+        const res = await fetch(`${apiBase}/inbox/${encodeURIComponent(id)}`);
+        return res.ok ? ((await res.json()) as InboxItem) : null;
+      } catch {
+        return null;
+      }
+    },
+    [apiBase],
+  );
+
   const answer = useCallback(
     async (item: Pick<InboxItem, "id" | "correlation_id">, a: AskAnswer) => {
       const result = await answerAsk(apiBase, item, a);
@@ -205,6 +219,7 @@ export function useInbox(apiBase: string, signal: number): InboxState {
     wantUnread: setUnreadOn,
     error: listError ?? needsError ?? (unreadOn ? unreadError : null),
     markRead,
+    readItem,
     reply,
     answer,
   };
