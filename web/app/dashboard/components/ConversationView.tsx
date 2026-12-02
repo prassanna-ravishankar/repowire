@@ -462,9 +462,12 @@ function SeenItem({ id, onSeen, className, children }: { id: string; onSeen?: (i
   );
 }
 
+// One word per state, as the app shows them. "open" reads by direction: an
+// agent's ask needs you; your own send waits for the agent's reply (#767).
 const STATE_LABEL: Record<string, string> = {
   open: "needs you",
   answered: "answered",
+  declined: "declined",
   withdrawn: "withdrawn",
   expired: "expired",
   closed: "closed",
@@ -516,7 +519,7 @@ function MessageRow({
     setExpanding(false);
   };
   const state = item.resolution?.state ?? item.state;
-  const label = state && state !== "delivered" ? STATE_LABEL[state] ?? state : null;
+  const label = state && state !== "delivered" ? (mine && state === "open" ? "waiting for a reply" : STATE_LABEL[state] ?? state) : null;
   return (
     <div className={cn("flex", mine ? "justify-end" : "justify-start")}>
       <div
@@ -548,10 +551,10 @@ function MessageRow({
             {item.answer.text || (item.answer.option_id ? item.options?.find((o) => o.id === item.answer?.option_id)?.title ?? item.answer.option_id : "acknowledged")}
           </div>
         )}
-        {item.resolution && (
+        {resolutionText(item) && (
           <p className="mt-1 font-mono text-[10px] text-outline">
             {resolutionText(item)}
-            {item.resolution.reason ? `: ${item.resolution.reason}` : ""}
+            {item.resolution?.reason ? `: ${item.resolution.reason}` : ""}
           </p>
         )}
         <div className="flex gap-3">
@@ -644,12 +647,14 @@ function ForwardPanel({ item, apiBase, agents, onDone }: { item: ConvItem; apiBa
   );
 }
 
+/** How an item closed, when that needs saying: an answer is its own label. */
 function resolutionText(item: ConvItem): string {
   const r = item.resolution;
-  if (!r) return "";
-  const verb = { withdrawn: "Withdrawn", resolved: "Resolved", expired: "Expired", closed: "Closed", lost: "Lost" }[r.state] ?? "Closed";
+  if (!r || r.state === "answered") return "";
+  const verb = { withdrawn: "Withdrawn", resolved: "Resolved", declined: "Declined", expired: "Expired", closed: "Closed", lost: "Lost" }[r.state] ?? "Closed";
   if (r.by === "daemon") return verb;
   if (r.by === "operator") return `${verb} by the operator`;
+  if (r.by_name === "human") return `${verb} by you`;
   return r.by_name ? `${verb} by @${r.by_name}` : verb;
 }
 

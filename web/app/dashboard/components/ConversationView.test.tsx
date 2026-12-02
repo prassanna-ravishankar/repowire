@@ -330,6 +330,38 @@ describe("ConversationView forward", () => {
   });
 });
 
+describe("ConversationView your sends", () => {
+  it("says where your send stands: waiting, answered, declined with the reason", async () => {
+    stubFetch({
+      items: [
+        { ...MINE, id: "inb-w", excerpt: "status?", state: "open" },
+        { ...MINE, id: "inb-a", excerpt: "ship it", state: "answered", resolution: { state: "answered", by: ORCH.peer_id, by_name: "orchestrator" } },
+        { ...MINE, id: "inb-d", excerpt: "drop prod", state: "declined", resolution: { state: "declined", by: ORCH.peer_id, by_name: "orchestrator", reason: "not safe" } },
+        { ...ASK },
+      ],
+    });
+    render(<Harness />);
+    const thread = await screen.findByTestId("conversation-thread");
+    const row = (text: string) => within(thread).getByText(text).closest("li")!;
+    await within(thread).findByText("status?");
+    expect(row("status?").textContent).toMatch(/waiting for a reply/i);
+    expect(row("ship it").textContent).toMatch(/answered/i);
+    expect(row("ship it").textContent).not.toMatch(/closed/i);
+    expect(row("drop prod").textContent).toContain("Declined by @orchestrator: not safe");
+    // An agent's open ask still needs you.
+    expect(row("merge #12?").textContent).toMatch(/needs you/i);
+    expect(row("merge #12?").textContent).not.toMatch(/waiting for a reply/i);
+  });
+
+  it("shows nothing extra for a send from an older daemon (no state)", async () => {
+    stubFetch({ items: [MINE] });
+    render(<Harness />);
+    const thread = await screen.findByTestId("conversation-thread");
+    const li = (await within(thread).findByText("status?")).closest("li")!;
+    expect(li.textContent).not.toMatch(/waiting|answered|declined|closed/i);
+  });
+});
+
 describe("ConversationView notice", () => {
   it("shows a quiet line under the header when given one", async () => {
     stubFetch();
