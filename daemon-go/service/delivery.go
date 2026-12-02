@@ -402,7 +402,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	var pull bool
 	// The spawn seed starts the session, before the peer could choose a mode
 	// or act on a nudge: it is always pushed.
-	params.Text, pull = wireText(msg, params.Text, !params.SkipSeedGate && d.MessageMode(ctx, target) == MessageDeliveryPull)
+	params.Text, pull = wireText(msg, d.ReplyContext(ctx, params.InReplyTo, target.PeerID)+params.Text, !params.SkipSeedGate && d.MessageMode(ctx, target) == MessageDeliveryPull)
 	if pull {
 		params.Attachments = nil
 	}
@@ -728,7 +728,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		}
 	}()
 	var pull bool
-	params.Text, pull = wireText(msg, params.Text, d.MessageMode(ctx, target) == MessageDeliveryPull)
+	params.Text, pull = wireText(msg, d.ReplyContext(ctx, params.InReplyTo, target.PeerID)+params.Text, d.MessageMode(ctx, target) == MessageDeliveryPull)
 	if pull {
 		params.Attachments = nil
 	}

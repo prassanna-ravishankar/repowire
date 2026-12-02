@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/repowire/repowire/daemon-go/hooks"
@@ -52,6 +53,9 @@ type MessageView struct {
 	ToPeerID      string `json:"to_peer_id"`
 	CorrelationID string `json:"correlation_id,omitempty"`
 	InReplyTo     string `json:"in_reply_to,omitempty"`
+	// ReplyingTo says what in_reply_to names, as the delivered text did
+	// (read_message only).
+	ReplyingTo string `json:"replying_to,omitempty"`
 	// Surface is where the human sent it from, as recorded (schema 23).
 	Surface     string           `json:"surface,omitempty"`
 	Preview     string           `json:"preview"`
@@ -272,7 +276,11 @@ func (h *Hub) readMessage(ctx context.Context, id string, reader proto.PeerID, p
 			msg = fresh
 		}
 	}
-	return h.messageView(msg, true), nil
+	view := h.messageView(msg, true)
+	if h.ask != nil && h.ask.delivery != nil {
+		view.ReplyingTo = strings.TrimSpace(h.ask.delivery.ReplyContext(ctx, msg.InReplyTo, proto.PeerID(msg.PeerID)))
+	}
+	return view, nil
 }
 
 // setMessageDelivery records a peer's delivery mode.
@@ -296,6 +304,9 @@ func formatMessage(view MessageView) string {
 	body := ""
 	if view.Text != nil {
 		body = *view.Text
+	}
+	if view.ReplyingTo != "" {
+		body = view.ReplyingTo + "\n" + body
 	}
 	return hooks.FormatInboundMessage(view.From, view.FromRole, view.To, view.Kind, view.CorrelationID, view.MessageID, body+hooks.FormatAttachments(attachmentsAny(view.Attachments)))
 }

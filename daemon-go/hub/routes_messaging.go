@@ -237,7 +237,11 @@ func (mr *MessagingRoutes) handleNotify(w http.ResponseWriter, r *http.Request) 
 func (mr *MessagingRoutes) notifyTraced(ctx context.Context, params service.NotifyParams) (service.NotifyResult, string, error) {
 	deliveryID := service.NewNotifyDeliveryID()
 	params.DeliveryID = deliveryID
-	mr.trace(ctx, deliveryID, "notify", "created", "", deliveryID, "", "", map[string]any{"to_peer": params.ToPeer})
+	created := map[string]any{"to_peer": params.ToPeer}
+	if params.InReplyTo != "" {
+		created["in_reply_to"] = params.InReplyTo
+	}
+	mr.trace(ctx, deliveryID, "notify", "created", "", deliveryID, "", "", created)
 
 	result, err := mr.delivery.Notify(ctx, params)
 	if err != nil {
