@@ -20,10 +20,13 @@ struct SpawnSheet: View {
 
     private var machine: Machine? { model.spawnMachines.first { $0.id == machineId } }
     private var trimmedCircle: String { circle.trimmingCharacters(in: .whitespaces) }
-    /// The daemon needs a folder and a circle; it suggests the circle, and
-    /// when it can't, you name one.
+    /// A daemon that says `default_circle` needs a circle: it suggests one,
+    /// and when it can't (empty), you name one. One too old to say decides
+    /// itself, so the field may stay empty and no circle is sent.
+    private var needsCircle: Bool { config?.defaultCircle != nil }
     private var canStart: Bool {
-        machine != nil && !backend.isEmpty && !path.trimmingCharacters(in: .whitespaces).isEmpty && !trimmedCircle.isEmpty && !starting
+        machine != nil && !backend.isEmpty && !path.trimmingCharacters(in: .whitespaces).isEmpty
+            && (!needsCircle || !trimmedCircle.isEmpty) && !starting
     }
 
     var body: some View {
@@ -117,7 +120,11 @@ struct SpawnSheet: View {
             } header: {
                 Text("Circle")
             } footer: {
-                if config.defaultCircle?.isEmpty != false { Text("Name the circle its team works in.") }
+                if config.defaultCircle == nil {
+                    Text("Leave it empty and the machine picks one.")
+                } else if config.defaultCircle?.isEmpty == true {
+                    Text("Name the circle its team works in.")
+                }
             }
         }
     }
@@ -147,7 +154,7 @@ struct SpawnSheet: View {
         do {
             let request = SpawnRequest(
                 path: path.trimmingCharacters(in: .whitespaces), backend: backend, profile: profile.isEmpty ? nil : profile,
-                circle: trimmedCircle)
+                circle: trimmedCircle.isEmpty ? nil : trimmedCircle)
             let name = try await model.spawn(request, on: machine)
             started = "Started \(name ?? "an agent") on \(machine.id). It shows in Agents once it connects."
             error = nil

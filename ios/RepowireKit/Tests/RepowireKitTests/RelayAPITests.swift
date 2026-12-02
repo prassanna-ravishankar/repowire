@@ -316,6 +316,34 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(sent.last?.value(forHTTPHeaderField: "X-Repowire-Machine") == nil)
     }
 
+    @Test func `home's remote ids name the machine and the bare peer id`() {
+        let id = RemotePeerID.make(machine: "build-box", peerId: "p-gpu")
+        #expect(id == "remote:build-box:p-gpu")
+        #expect(RemotePeerID.parse(id)?.machine == "build-box" && RemotePeerID.parse(id)?.peerId == "p-gpu")
+        for bare in ["p-gpu", "remote:build-box", "remote::p"] { #expect(RemotePeerID.parse(bare) == nil) }
+    }
+
+    @Test func `another machine's stream goes there by header`() async throws {
+        let line = #"data: {"id":"1","type":"chat_turn","timestamp":"2026-12-02T10:00:00Z","peer_id":"p-gpu"}"#
+        let api = StubProtocol.api("machine-stream.test") { _ in (200, Data("\(line)\n\n".utf8)) }
+        var seen: [MeshEvent] = []
+        for try await event in api.eventStream(since: nil, machine: "build-box") { seen.append(event) }
+        #expect(seen.map(\.peerId) == ["p-gpu"])
+        let sent = StubProtocol.requests("machine-stream.test")
+        #expect(sent.first?.value(forHTTPHeaderField: "X-Repowire-Machine") == "build-box")
+        #expect(sent.first?.url?.query?.contains("machine=") != true)
+    }
+
+    @Test func `a spawn with no circle sends none, for the daemon to decide`() async throws {
+        let api = StubProtocol.api("spawn-nocircle.test") { _ in
+            (200, json(#"{"ok":true,"display_name":"bench-claude-code"}"#))
+        }
+        _ = try await api.spawn(SpawnRequest(path: "~/bench", backend: "claude-code"), machine: "build-box")
+        let request = try #require(StubProtocol.requests("spawn-nocircle.test").first)
+        let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        #expect(body["circle"] == nil && body["path"] as? String == "~/bench")
+    }
+
     @Test func `an offline machine says which`() async throws {
         let api = StubProtocol.api("machine-off.test") { _ in
             (404, json(#"{"error":"machine_offline","machine":"build-box","detail":"Machine build-box is not connected"}"#))
@@ -399,6 +427,22 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
 }
 
 @Suite struct FixtureMeshTests {
+    @Test func `an agent on another machine answers under home's remote id, its chat on its own stream`() async throws {
+        let mesh = FixtureMesh()
+        let home = mesh.eventStream(since: nil)
+        let buildBox = mesh.eventStream(since: nil, machine: "build-box")
+        try await Task.sleep(for: .milliseconds(20))
+        let sent = try await mesh.postConversation(ConversationPost(text: "How fast?", to: "p-gpu@build-box", idempotencyKey: "k-gpu"))
+        #expect(sent.peer == "remote:build-box:p-gpu")
+        var remote = buildBox.makeAsyncIterator()
+        #expect(try await remote.next()?.type == "chat_turn")
+        var local = home.makeAsyncIterator()
+        #expect(try await local.next()?.toPeerId == "remote:build-box:p-gpu")
+        try await Task.sleep(for: .milliseconds(1400))
+        #expect(try await mesh.inbox().first?.fromPeerId == "remote:build-box:p-gpu")
+        #expect(try await mesh.events(since: nil).allSatisfy { $0.type != "chat_turn" })
+    }
+
     @Test func `answering closes the question and streams the ack`() async throws {
         let mesh = FixtureMesh()
         let stream = mesh.eventStream(since: nil)

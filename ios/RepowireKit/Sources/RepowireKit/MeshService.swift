@@ -73,6 +73,9 @@ public protocol MeshService: Sendable {
     func transcript(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TranscriptPage
     func pane(peerId: String, machine: String?) async throws -> PaneSnapshot
     func paneStream(peerId: String, machine: String?) -> AsyncThrowingStream<PaneSnapshot, Error>
+    /// That machine's own event stream. Home's stream does not carry another
+    /// machine's chat, so an open thread with an agent there follows this.
+    func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error>
     /// What that machine lets you spawn.
     func spawnConfig(machine: String?) async throws -> SpawnConfig
     /// Starts an agent there; its display name when the daemon gives one.

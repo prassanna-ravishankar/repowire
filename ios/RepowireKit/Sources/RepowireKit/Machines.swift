@@ -133,3 +133,23 @@ public struct HomeOffline: LocalizedError, Hashable, Sendable {
         return "\(home) is offline\(seen). Your inbox and messages wait there until it is back."
     }
 }
+
+/// How home's records (inbox, asks, conversations, events) name an agent on
+/// another machine, as the daemon's `proto.RemotePeerID` does:
+/// `remote:<machine>:<peer_id>`. That machine's own reads and events use the
+/// bare peer id.
+public enum RemotePeerID {
+    static let prefix = "remote:"
+
+    public static func make(machine: String, peerId: String) -> String { "\(prefix)\(machine):\(peerId)" }
+
+    /// The machine and the bare peer id, when `id` is a remote one.
+    public static func parse(_ id: String) -> (machine: String, peerId: String)? {
+        guard id.hasPrefix(prefix) else { return nil }
+        let rest = id.dropFirst(prefix.count)
+        guard let colon = rest.firstIndex(of: ":") else { return nil }
+        let machine = String(rest[..<colon])
+        let peerId = String(rest[rest.index(after: colon)...])
+        return machine.isEmpty || peerId.isEmpty ? nil : (machine, peerId)
+    }
+}

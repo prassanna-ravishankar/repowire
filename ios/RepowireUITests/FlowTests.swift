@@ -306,6 +306,23 @@ final class FlowTests: XCTestCase {
         app.reveal(app.buttons["peer.bench-claude-code"]).waitToAppear(10)
     }
 
+    /// An agent on another machine: home files its answer under
+    /// `remote:build-box:p-gpu`, and its later chat is only on the build box's
+    /// stream. Both land in its thread.
+    func testAnAgentOnAnotherMachineAnswersInItsThread() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.gpu-runner"]).tap()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("How fast is the relay?")
+        app.buttons["composer.send"].tap()
+        app.bubble("How fast is the relay?").waitToAppear()
+        app.bubble("Looking now").waitToAppear(10)
+        app.bubble("Benchmarks done").waitToAppear(10)
+    }
+
     func testCollapsingACircleHidesItsPeers() {
         let app = XCUIApplication.fixtures()
         app.launch()

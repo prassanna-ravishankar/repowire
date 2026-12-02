@@ -137,6 +137,12 @@ public struct RelayAPI: MeshService {
         on(machine).paneStream(peerId: peerId)
     }
 
+    /// Through the tunnel with the header: the app's stream is URLSession, not
+    /// EventSource, so it never needs `?machine=`.
+    public func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error> {
+        on(machine).eventStream(since: since)
+    }
+
     public func spawnConfig(machine: String?) async throws -> SpawnConfig {
         try Self.decoder.decode(SpawnConfig.self, from: await on(machine).data(for: on(machine).request("spawn/config")))
     }

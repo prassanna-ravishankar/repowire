@@ -59,7 +59,7 @@ struct ConversationView<Top: View>: View {
     /// in a long thread one scrolls away and is hard to find (Prass, build 18).
     private func unseenAsks(_ peer: Peer) -> [AppModel.NeedsYou] {
         guard !loading else { return [] }
-        return model.needsYou.filter { $0.fromPeerId == peer.peerId && !visibleAsks.contains(Entry.questionId($0.correlationId)) }
+        return model.needsYou(from: peer).filter { !visibleAsks.contains(Entry.questionId($0.correlationId)) }
     }
 
     var body: some View {
@@ -158,10 +158,10 @@ struct ConversationView<Top: View>: View {
             // Only a new last row animates (a send, an arrival): not the first
             // load, not older pages above. None under Reduce Motion.
             .animation(reduceMotion || loading ? nil : Theme.Motion.standard, value: rows.last?.id)
-            .sensoryFeedback(.success, trigger: model.needsYou.filter { $0.fromPeerId == peer.peerId }.count) { old, new in new < old }
+            .sensoryFeedback(.success, trigger: model.needsYou(from: peer).count) { old, new in new < old }
             // A reply begun from the Inbox's long-press menu continues here.
             .task {
-                guard let handoff = model.replyHandoff, handoff.peerId == peerId else { return }
+                guard let handoff = model.replyHandoff, model.peer(id: handoff.peerId)?.peerId == peer.peerId else { return }
                 model.replyHandoff = nil
                 replies.dismissedReply = nil
                 if let target = handoff.target {
@@ -175,6 +175,8 @@ struct ConversationView<Top: View>: View {
                 await load(peer)
                 await model.markRead(from: peer)
             }
+            // An agent on another machine: its chat is on that machine's stream.
+            .task(id: peer.peerId) { await model.follow(peer) }
             .task {
                 guard Self.tourScrollsToTop else { return }
                 try? await Task.sleep(for: .seconds(1))
@@ -225,7 +227,7 @@ struct ConversationView<Top: View>: View {
     /// The newest open ask from this agent that takes a written answer
     /// (approvals take their chips), unless you dismissed it.
     private func replyTarget(_ peer: Peer) -> AppModel.NeedsYou? {
-        let open = model.needsYou.filter { $0.fromPeerId == peer.peerId && !$0.isApproval && $0.correlationId != replies.dismissedReply }
+        let open = model.needsYou(from: peer).filter { !$0.isApproval && $0.correlationId != replies.dismissedReply }
         return open.first { $0.correlationId == replies.chosenReply } ?? open.first
     }
 
@@ -394,7 +396,7 @@ struct ConversationView<Top: View>: View {
         let yourWords = Set(
             model.sent(to: peer).map { normalized($0.text) } + fromDaemon.compactMap { $0.text.map(normalized) })
         let answers = model.inboxItems
-            .filter { $0.fromPeerId == peer.peerId && $0.kind == "ask" && $0.replyText != nil }
+            .filter { $0.fromPeerId == model.recordId(peer) && $0.kind == "ask" && $0.replyText != nil }
             .compactMap { item -> Entry? in
                 guard let cid = item.correlationId, !answeredHere.contains(cid), !carried.contains(cid), let text = item.replyText,
                     !yourWords.contains(normalized(text))
@@ -404,7 +406,7 @@ struct ConversationView<Top: View>: View {
                         correlationId: "answer-\(cid)", peerId: peer.peerId, text: text,
                         sentAt: item.repliedDate ?? item.date ?? .now, closed: true, answers: cid, question: item.text))
             }
-        let questions = model.needsYou.filter { $0.fromPeerId == peer.peerId }.map { Entry.question($0) }
+        let questions = model.needsYou(from: peer).map { Entry.question($0) }
         // One ordering rule: every kind of entry sorts by its own time.
         // The daemon's record of an answer the thread already shows.
         let received = fromDaemon.filter { !($0.correlationId.map(carried.contains) ?? false) }.map { Entry.received($0) }

@@ -201,7 +201,7 @@ struct PeerRow: View {
 
     /// Its newest open question for you, so a thread with one is findable
     /// from the list (Prass, build 18).
-    private var question: AppModel.NeedsYou? { model.needsYou.first { $0.fromPeerId == peer.peerId } }
+    private var question: AppModel.NeedsYou? { model.needsYou(from: peer).first }
 
     private var waitsOnYou: Bool { question != nil || peer.turnState == "awaiting_input" }
 

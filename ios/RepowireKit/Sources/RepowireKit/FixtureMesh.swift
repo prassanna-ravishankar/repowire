@@ -8,7 +8,8 @@ public actor FixtureMesh: MeshService {
     private var transcripts: [String: [TranscriptTurn]]
     private var jobList: [Job]
     private var inboxItems: [InboxItem]
-    private var continuations: [UUID: AsyncThrowingStream<MeshEvent, Error>.Continuation] = [:]
+    /// Each stream and the machine it follows (nil: home).
+    private var continuations: [UUID: (machine: String?, continuation: AsyncThrowingStream<MeshEvent, Error>.Continuation)] = [:]
     private var sequence = 0
     /// The second machine's agents (rfcs/machines.md); home's are `peerList`.
     private var remotePeers: [Peer] = [FixtureMesh.remote()]
@@ -157,15 +158,22 @@ public actor FixtureMesh: MeshService {
     }
 
     public nonisolated func eventStream(since: String?) -> AsyncThrowingStream<MeshEvent, Error> {
-        AsyncThrowingStream { continuation in
+        eventStream(since: since, machine: nil)
+    }
+
+    /// Home's log, or another machine's live events (its chat), which home's
+    /// stream never carries.
+    public nonisolated func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error> {
+        let machine = machine == "studio" ? nil : machine
+        return AsyncThrowingStream { continuation in
             let id = UUID()
-            Task { await self.subscribe(id, continuation) }
+            Task { await self.subscribe(id, machine, continuation) }
             continuation.onTermination = { _ in Task { await self.unsubscribe(id) } }
         }
     }
 
     public func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage {
-        let name = peerList.first { $0.peerId == peerId }?.name ?? peerId
+        let name = (peerList + remotePeers).first { $0.peerId == peerId }?.name ?? peerId
         return TranscriptPage(turns: Array((transcripts[name] ?? []).suffix(limit)), nextBefore: nil, repowireSessionId: nil)
     }
 
@@ -274,7 +282,9 @@ public actor FixtureMesh: MeshService {
         }
         let to = post.to ?? peerList.first(where: \.isOrchestrator)?.peerId ?? ""
         var result: ConversationSent
-        if let forward = post.forward {
+        if post.forward == nil, let remote = remotePeer(to) {
+            result = sendAcross(post.text, to: remote)
+        } else if let forward = post.forward {
             guard let item = inboxItems.first(where: { $0.id == forward }), peerList.contains(where: { $0.peerId == to }) else {
                 throw MeshError.server(status: 404, message: "no item \(forward) to forward")
             }
@@ -298,14 +308,53 @@ public actor FixtureMesh: MeshService {
         return result
     }
 
+    /// `peer_id@machine`, or a bare id, naming an agent on the build box.
+    private func remotePeer(_ to: String) -> Peer? {
+        let parts = to.split(separator: "@", maxSplits: 1).map(String.init)
+        guard parts.count == 1 || parts.last == "build-box" else { return nil }
+        return remotePeers.first { $0.peerId == parts.first }
+    }
+
+    /// A send to an agent on the build box, as home relays it (daemon #804):
+    /// home records it under `remote:build-box:<peer_id>`, and the agent's
+    /// chat is on the build box's stream alone. Its answer comes to home's
+    /// inbox under the same remote id; later it says more, on its own machine.
+    private func sendAcross(_ text: String, to peer: Peer) -> ConversationSent {
+        let cid = "ask-\(nextID())"
+        let remoteId = RemotePeerID.make(machine: "build-box", peerId: peer.peerId)
+        chat(peer, "user", "@\(RelayAPI.senderName) → @\(peer.name): \(text)")
+        var query = MeshEvent(
+            id: nextID(), type: "query", timestamp: FixtureMesh.iso(.now), from: RelayAPI.senderName, to: peer.name, text: text,
+            correlationId: cid)
+        query.toPeerId = remoteId
+        append(query)
+        Task {
+            await self.answerLater(cid, from: peer, as: remoteId)
+            try? await Task.sleep(for: .milliseconds(1500))
+            self.chat(peer, "assistant", "Benchmarks done: relay p50 is 41 ms.")
+        }
+        return ConversationSent(peer: remoteId, correlationId: cid)
+    }
+
+    /// A turn in a build-box agent's transcript, and its `chat_turn` on that
+    /// machine's stream only.
+    private func chat(_ peer: Peer, _ role: String, _ text: String) {
+        var turns = transcripts[peer.name] ?? []
+        turns.append(FixtureMesh.turn(peer.name, turns.count + 1, role, text, FixtureMesh.iso(.now)))
+        transcripts[peer.name] = turns
+        var event = MeshEvent(id: nextID(), type: "chat_turn", timestamp: FixtureMesh.iso(.now), from: peer.name, text: text)
+        event.peerId = peer.peerId
+        append(event, on: "build-box")
+    }
+
     /// An online peer acks a fixture ask with a reply a moment later, the way a
     /// real agent's `ack(cid, message)` lands in the human's inbox.
-    private func answerLater(_ cid: String, from peer: Peer) async {
+    private func answerLater(_ cid: String, from peer: Peer, as senderId: String? = nil) async {
         try? await Task.sleep(for: .milliseconds(1200))
         inboxItems.append(
             InboxItem(
                 id: nextID(), kind: "answer", from: peer.name, text: "Got it. Looking now; I'll report back here.",
-                createdAt: FixtureMesh.iso(.now), correlationId: cid, fromPeerId: peer.peerId))
+                createdAt: FixtureMesh.iso(.now), correlationId: cid, fromPeerId: senderId ?? peer.peerId))
         append(MeshEvent(id: nextID(), type: "ack", timestamp: FixtureMesh.iso(.now), from: peer.name, correlationId: cid))
         append(MeshEvent(id: nextID(), type: "inbox_item", timestamp: FixtureMesh.iso(.now)))
     }
@@ -418,17 +467,19 @@ public actor FixtureMesh: MeshService {
 
     public func verifyDevice(token: String, nonce: String) async throws {}
 
-    private func subscribe(_ id: UUID, _ continuation: AsyncThrowingStream<MeshEvent, Error>.Continuation) {
-        continuations[id] = continuation
+    private func subscribe(_ id: UUID, _ machine: String?, _ continuation: AsyncThrowingStream<MeshEvent, Error>.Continuation) {
+        continuations[id] = (machine, continuation)
     }
 
     private func unsubscribe(_ id: UUID) {
         continuations[id] = nil
     }
 
-    private func append(_ event: MeshEvent) {
-        log.append(event)
-        for continuation in continuations.values { continuation.yield(event) }
+    /// Home's events are logged for `/events`; another machine's only reach
+    /// its own streams.
+    private func append(_ event: MeshEvent, on machine: String? = nil) {
+        if machine == nil { log.append(event) }
+        for stream in continuations.values where stream.machine == machine { stream.continuation.yield(event) }
     }
 
     private func nextID() -> String {

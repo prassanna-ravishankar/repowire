@@ -211,17 +211,37 @@ final class AppModel {
 
     var workingPeers: [Peer] { listedPeers.filter { $0.isWorking && !$0.isOrchestrator } }
 
-    func peer(id: String) -> Peer? { peers.first { $0.peerId == id } }
+    /// By id, including home's `remote:<machine>:<peer_id>` for an agent on
+    /// another machine.
+    func peer(id: String) -> Peer? {
+        if let remote = RemotePeerID.parse(id) {
+            return peers.first { $0.peerId == remote.peerId && $0.machineId == remote.machine }
+        }
+        return peers.first { $0.peerId == id }
+    }
+
+    /// The id home's records (inbox, asks, events) give an agent: its own at
+    /// home, `remote:<machine>:<peer_id>` for one on another machine.
+    func recordId(_ peer: Peer) -> String {
+        guard isRemote(peer), let machine = peer.machineId else { return peer.peerId }
+        return RemotePeerID.make(machine: machine, peerId: peer.peerId)
+    }
 
     /// Falls back to a name only for items that predate `from_peer_id`.
     func peer(for item: InboxItem) -> Peer? {
         item.fromPeerId.flatMap(peer(id:)) ?? peers.first { $0.name == item.from || $0.label == item.from }
     }
 
+    /// The agent's open questions for you, under the id home files them by.
+    func needsYou(from peer: Peer) -> [NeedsYou] {
+        let id = recordId(peer)
+        return needsYou.filter { $0.fromPeerId == id }
+    }
+
     /// Replies and notes a peer sent the human, oldest first, for its thread.
     func messages(from peer: Peer) -> [InboxItem] {
         // A question you answered stays where it was asked, collapsed to text.
-        inboxItems.filter { ["answer", "notify", "ask"].contains($0.kind) && !$0.needsReply && $0.fromPeerId == peer.peerId }
+        inboxItems.filter { ["answer", "notify", "ask"].contains($0.kind) && !$0.needsReply && $0.fromPeerId == recordId(peer) }
             .sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
     }
 
@@ -510,7 +530,7 @@ final class AppModel {
         if events.count > Self.eventWindow { events.removeFirst(events.count - Self.eventWindow) }
         lastUpdated = .now
         for event in fresh {
-            for id in [event.peerId, event.fromPeerId, event.toPeerId].compactMap(\.self) { activity[id, default: 0] += 1 }
+            for id in [event.peerId, event.fromPeerId, event.toPeerId].compactMap(\.self) { bump(id) }
         }
         if fresh.contains(where: \.isLifecycle) { Task { await reloadPeers() } }
         if jobsVisible, fresh.contains(where: { $0.type == "job_state_changed" }) { Task { await reloadJobs() } }
@@ -524,6 +544,11 @@ final class AppModel {
                 await reloadConversations()
             }
         }
+    }
+
+    /// Keyed by the bare id: home names an agent elsewhere by its remote one.
+    private func bump(_ id: String) {
+        activity[RemotePeerID.parse(id)?.peerId ?? id, default: 0] += 1
     }
 
     private func bumpAll() {
@@ -579,7 +604,7 @@ final class AppModel {
         let before = Set(inboxItems.map(\.id))
         inboxItems = items
         for item in items where !before.contains(item.id) {
-            if let id = item.fromPeerId { activity[id, default: 0] += 1 }
+            if let id = item.fromPeerId { bump(id) }
         }
     }
 
@@ -613,6 +638,30 @@ final class AppModel {
     func address(_ peer: Peer) -> String {
         guard let machine = peer.machineId, machine != homeMachine?.id else { return peer.peerId }
         return "\(peer.peerId)@\(machine)"
+    }
+
+    /// Home's stream does not carry chat from another machine: while an
+    /// agent there is open, follow that machine's stream for its events, as the
+    /// web does. Each (re)open counts as activity, so a gap is re-read.
+    func follow(_ peer: Peer) async {
+        guard isRemote(peer), let machine = peer.machineId else { return }
+        var backoff: Double = 1
+        while !Task.isCancelled, let service {
+            do {
+                activity[peer.peerId, default: 0] += 1
+                for try await event in service.eventStream(since: nil, machine: machine)
+                where [event.peerId, event.fromPeerId, event.toPeerId].contains(peer.peerId) {
+                    activity[peer.peerId, default: 0] += 1
+                    backoff = 1
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                log.error("\(machine, privacy: .public) stream dropped: \(error.localizedDescription, privacy: .public)")
+            }
+            try? await Task.sleep(for: .seconds(backoff))
+            backoff = min(backoff * 2, 8)
+        }
     }
 
     /// Every online machine's agents: home's, then each other machine's, read
@@ -716,7 +765,8 @@ final class AppModel {
 
     /// Your answer as your own message in the agent's thread, linked to its question.
     private func record(answer item: NeedsYou, text: String?, optionId: String?, outcome: String?) {
-        guard let peerId = item.fromPeerId else { return }
+        // Sent rows are keyed by the bare id, as `send` keys them.
+        guard let peerId = item.fromPeerId.map({ RemotePeerID.parse($0)?.peerId ?? $0 }) else { return }
         let shown =
             text
             ?? item.options.first { $0.id == optionId }?.title
