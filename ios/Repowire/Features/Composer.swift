@@ -83,7 +83,6 @@ struct Composer: View {
     var dismissReply: () -> Void = {}
     let didSend: () -> Void
     @State private var text = ""
-    @State private var mode: SendMode = .ask
     @State private var error: String?
     @State private var sent = 0
     @State private var failed = 0
@@ -138,12 +137,6 @@ struct Composer: View {
                     Menu {
                         Button("Photo library", systemImage: "photo.on.rectangle") { pickingPhoto = true }
                         Button("Files", systemImage: "folder") { pickingFile = true }
-                        Section("Send as") {
-                            Picker("Send as", selection: $mode) {
-                                Label("Ask, expect a reply", systemImage: "arrow.up").tag(SendMode.ask)
-                                Label("Notify, no reply needed", systemImage: "bell").tag(SendMode.notify)
-                            }
-                        }
                     } label: {
                         Image(systemName: "plus")
                             .font(.title3.weight(.regular))
@@ -151,7 +144,7 @@ struct Composer: View {
                             .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
                             .contentShape(.circle)
                     }
-                    .accessibilityLabel("Attach, or send as \(mode == .ask ? "ask" : "notify")")
+                    .accessibilityLabel("Attach")
                     .accessibilityIdentifier("composer.attach")
 
                     MessageField(text: $text, focused: $focused, placeholder: placeholder) { data, name, type in
@@ -198,7 +191,7 @@ struct Composer: View {
     /// Accent when there is something to send, quiet grey when not.
     private var sendButton: some View {
         Button(action: send) {
-            Image(systemName: mode == .ask || replying ? "arrow.up" : "bell.fill")
+            Image(systemName: "arrow.up")
                 .font(.body.weight(.bold))
                 .contentTransition(.symbolEffect(.replace))
                 .foregroundStyle(canSend ? Theme.Palette.onBubble : Theme.Palette.muted)
@@ -208,14 +201,7 @@ struct Composer: View {
         }
         .buttonStyle(.plain)
         .disabled(!canSend)
-        // Touch and hold to choose how it goes, as Messages offers send options.
-        .contextMenu {
-            Picker("Send as", selection: $mode) {
-                Label("Ask, expect a reply", systemImage: "arrow.up").tag(SendMode.ask)
-                Label("Notify, no reply needed", systemImage: "bell").tag(SendMode.notify)
-            }
-        }
-        .accessibilityLabel(replying ? "Send reply" : mode == .ask ? "Send ask" : "Send notification")
+        .accessibilityLabel(replying ? "Send reply" : "Send")
         .accessibilityIdentifier("composer.send")
     }
 
@@ -241,7 +227,7 @@ struct Composer: View {
         if peer.status == .offline { return "\(model.name(peer)) is offline" }
         if replying { return "Reply to \(model.name(peer))" }
         if quote != nil { return "Reply" }
-        return mode == .ask ? "Message \(model.name(peer))" : "Notify \(model.name(peer)), no reply needed"
+        return "Message \(model.name(peer))"
     }
 
     /// The picked photos, in the order they were picked.
@@ -294,7 +280,7 @@ struct Composer: View {
             // so a quoted prefix would land in the answer. The quote is only
             // spelled out when there is no id to link by.
             let words = quoteId == nil ? quote.map { Self.quoting($0, message) } ?? message : message
-            model.send(words, to: peer, mode: mode, attachments: attachments, inReplyTo: quoteId)
+            model.send(words, to: peer, mode: .ask, attachments: attachments, inReplyTo: quoteId)
         }
         text = ""
         attachments = []

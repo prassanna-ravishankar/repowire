@@ -92,8 +92,9 @@ final class FlowTests: XCTestCase {
         app.bubble("Status of the relay fix?").waitToAppear()
         XCTAssertTrue(keyboard.exists, "Sending keeps the keyboard up")
 
-        // Higher up the thread: the newest bubble sits against the composer's bar.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
+        // The title, outside the thread: a tap in the thread can land on a
+        // question's chip, which brings the composer up to answer it.
+        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         keyboard.waitToDisappear()
     }
 
