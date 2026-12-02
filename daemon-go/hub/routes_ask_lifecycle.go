@@ -526,8 +526,9 @@ type AskResponse struct {
 	Inbox *InboxReceipt `json:"inbox,omitempty"`
 	// MessageID names the agent recipient's message record.
 	MessageID string `json:"message_id,omitempty"`
-	// Deferred is true when the agent has no live connection: the ask is
-	// open and waits for it (a human's send, #762 item 2).
+	// Deferred is true when the ask was not delivered yet and waits: for the
+	// target's next turn (a busy agent) or its reconnect (a human's send to
+	// an agent with no live connection, #762 item 2). The ask is open.
 	Deferred bool `json:"deferred,omitempty"`
 }
 
