@@ -313,7 +313,7 @@ func (b *Telegram) replyInbox(ctx context.Context, id string, payload map[string
 // rendered. handled is false when the message is not an inbox item (or the
 // daemon has no inbox), so the caller treats the text as an ordinary message.
 func (b *Telegram) onReply(ctx context.Context, replyTo int64, text string, messageID int64) (handled bool, err error) {
-	return b.replyOn(ctx, replyTo, text, messageID, false)
+	return b.replyOn(ctx, replyTo, text, messageID, false, nil)
 }
 
 // onPlainAnswer answers the ask the human just read: plain text answers an
@@ -325,16 +325,19 @@ func (b *Telegram) onPlainAnswer(ctx context.Context, text string, messageID int
 	if messageID <= 1 {
 		return false, nil
 	}
-	return b.replyOn(ctx, messageID-1, text, messageID, true)
+	return b.replyOn(ctx, messageID-1, text, messageID, true, nil)
 }
 
-func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, messageID int64, answerOnly bool) (handled bool, err error) {
+func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, messageID int64, answerOnly bool, attachments []map[string]any) (handled bool, err error) {
 	if replyTo == 0 {
 		return false, nil
 	}
 	payload := map[string]any{
 		"surface": "telegram", "surface_ref": strconv.FormatInt(replyTo, 10),
 		"ref": strconv.FormatInt(messageID, 10), "text": text,
+	}
+	if len(attachments) > 0 {
+		payload["attachments"] = attachments
 	}
 	if messageID != 0 {
 		// A redelivered update (after a timeout here) gets the first outcome

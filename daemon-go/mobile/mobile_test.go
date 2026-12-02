@@ -217,7 +217,7 @@ func TestSlackRefusesNotify(t *testing.T) {
 	bot := NewSlack("xoxb", "xapp", "C1", NewDaemonPeer(daemonServer.URL, "secret", "slack", "/slack", "default"))
 	bot.apiBase = slackAPI.URL
 	bot.setTarget("worker")
-	for _, text := range []string{"notify @alpha hi", "fyi done"} {
+	for _, text := range []string{"notify @alpha hi", "fyi", "fyi @alpha done"} {
 		if err := bot.onEvent(context.Background(), map[string]any{"type": "message", "channel": "C1", "text": text}); err != nil {
 			t.Fatal(err)
 		}
@@ -226,5 +226,13 @@ func TestSlackRefusesNotify(t *testing.T) {
 	case req := <-requests:
 		t.Fatalf("notify was sent: %+v", req)
 	default:
+	}
+}
+
+// Text that merely starts with "fyi" is an ordinary message, not the old
+// command.
+func TestSlackFYIWordIsAMessage(t *testing.T) {
+	if retiredSlackNotify("fyi the deploy is green") || !retiredSlackNotify("fyi @alpha done") || !retiredSlackNotify("notify") {
+		t.Fatal("retiredSlackNotify matches the wrong text")
 	}
 }

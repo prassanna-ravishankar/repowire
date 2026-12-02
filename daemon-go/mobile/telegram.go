@@ -523,30 +523,10 @@ func (b *Telegram) onPhoto(ctx context.Context, fileID, caption string, messageI
 	if err != nil {
 		return err
 	}
-	if replyTo != 0 {
-		payload := map[string]any{
-			"surface": "telegram", "surface_ref": strconv.FormatInt(replyTo, 10), "text": strings.TrimSpace(caption),
-			"attachments": []map[string]any{attachment},
-		}
-		if messageID != 0 {
-			payload["ref"] = strconv.FormatInt(messageID, 10)
-			payload["message_ref"] = strconv.FormatInt(messageID, 10)
-		}
-		var result map[string]any
-		resp, err := b.daemon.JSON(ctx, http.MethodPost, "/inbox/reply", payload, &result)
-		if err != nil {
-			return err
-		}
-		if resp.StatusCode < 300 {
-			if messageID != 0 {
-				_ = b.react(ctx, messageID)
-			}
-			return nil
-		}
-		if resp.StatusCode != http.StatusNotFound {
-			return b.send(ctx, "✗ Reply failed: "+daemonDetail(result, resp, nil), nil)
-		}
-		// Not a message the bot rendered: a new message, as text would be.
+	// A swipe-reply with a photo replies on that item, as text does; one the
+	// bot did not render goes on as a new message.
+	if handled, err := b.replyOn(ctx, replyTo, strings.TrimSpace(caption), messageID, false, []map[string]any{attachment}); handled || err != nil {
+		return err
 	}
 	// A photo is a message like any other: to the orchestrator, or to @name
 	// in its caption.

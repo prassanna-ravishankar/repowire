@@ -46,7 +46,7 @@ Telegram gives bots no read receipts, so read state is implicit: whenever you se
 
 To pass something on, swipe-reply to it with `/fwd @name` and an optional note. An open ask you hold moves to that agent (its answer still goes to the asker, and you get a copy that does not need you); anything else is sent on, quoted, as a new message.
 
-Send a photo when an agent should inspect it: it goes to the orchestrator, or to `@name` at the start of its caption. The bot uploads it to the daemon and includes it in the message. Attachments sent by agents are uploaded back to Telegram as photos or documents.
+Send a photo when an agent should inspect it: it goes to the orchestrator, or to `@name` at the start of its caption. Swipe-reply with a photo to answer that message with it, as text would. The bot uploads it to the daemon and includes it in the message. Attachments sent by agents are uploaded back to Telegram as photos or documents.
 
 ## Commands and API
 

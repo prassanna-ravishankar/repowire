@@ -188,3 +188,72 @@ func TestTelegramLongCommandRepliesAreSplit(t *testing.T) {
 		}
 	}
 }
+
+// A photo swipe-replied onto a message answers it with the photo; one onto a
+// message the bot did not render goes on as a new message.
+func TestTelegramPhotoReplies(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		replyStatus int
+		wantPaths   []string
+	}{
+		{"answers the item", http.StatusOK, []string{"/attachments", "/inbox/reply"}},
+		{"unknown message: a new message", http.StatusNotFound, []string{"/attachments", "/inbox/reply", "/conversation"}},
+		{"inbox not ready: a new message", http.StatusServiceUnavailable, []string{"/attachments", "/inbox/reply", "/conversation"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var paths []string
+			var replyBody map[string]any
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/inbox" { // the read sweep every message makes
+					mu.Lock()
+					paths = append(paths, r.URL.Path)
+					mu.Unlock()
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/attachments":
+					_, _ = w.Write([]byte(`{"id":"att-1","filename":"shot.jpg"}`))
+				case "/inbox/reply":
+					_ = json.NewDecoder(r.Body).Decode(&replyBody)
+					w.WriteHeader(tc.replyStatus)
+					_, _ = w.Write([]byte(`{"ok":true,"action":"acked"}`))
+				default:
+					_, _ = w.Write([]byte(`{"ok":true,"id":"inb-1"}`))
+				}
+			}))
+			t.Cleanup(daemon.Close)
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/getFile") {
+					_, _ = w.Write([]byte(`{"ok":true,"result":{"file_path":"photos/shot.jpg"}}`))
+					return
+				}
+				if strings.Contains(r.URL.Path, "/file/") {
+					_, _ = w.Write([]byte("jpeg bytes"))
+					return
+				}
+				_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+			}))
+			t.Cleanup(api.Close)
+			bot := NewTelegram("token", "42", NewDaemonPeer(daemon.URL, "", "telegram", "/telegram", "default"))
+			bot.apiBase = api.URL
+			update := map[string]any{"update_id": float64(5), "message": map[string]any{
+				"message_id": float64(630), "caption": "here", "chat": map[string]any{"id": float64(42)},
+				"photo":            []any{map[string]any{"file_id": "f1"}},
+				"reply_to_message": map[string]any{"message_id": float64(600)},
+			}}
+			if err := bot.onUpdate(context.Background(), update); err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if strings.Join(paths, ",") != strings.Join(tc.wantPaths, ",") {
+				t.Fatalf("daemon calls = %v, want %v", paths, tc.wantPaths)
+			}
+			if atts, _ := replyBody["attachments"].([]any); replyBody["surface_ref"] != "600" || len(atts) != 1 || replyBody["text"] != "here" {
+				t.Fatalf("reply = %+v", replyBody)
+			}
+		})
+	}
+}
