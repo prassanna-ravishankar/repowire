@@ -109,11 +109,24 @@ export function capabilitiesOf(machine: Machine): string[] {
   return CAPABILITIES.filter((c) => machine.capabilities?.[c]);
 }
 
+/** The header that aims a request at a machine through the relay's tunnel. */
+export const MACHINE_HEADER = "X-Repowire-Machine";
+
 /**
- * `path` aimed at `machine` through the relay's tunnel (`?machine=`, which
- * the relay strips; EventSource can't send a header, so the web uses the
- * parameter everywhere). No machine: the path as is, for the machine that
- * answers untargeted requests.
+ * fetch, aimed at `machine` with the X-Repowire-Machine header, as every
+ * client sends it. No machine: as is, for the machine that answers untargeted
+ * requests.
+ */
+export function fetchOn(url: string, machine?: string | null, init?: RequestInit): Promise<Response> {
+  if (!machine) return init ? fetch(url, init) : fetch(url);
+  const headers = new Headers(init?.headers);
+  headers.set(MACHINE_HEADER, machine);
+  return fetch(url, { ...init, headers });
+}
+
+/**
+ * `path` aimed at `machine` with `?machine=` (the relay strips it). Only for
+ * EventSource, which can't send a header; every other request uses fetchOn.
  */
 export function onMachine(path: string, machine?: string | null): string {
   if (!machine) return path;
@@ -146,7 +159,7 @@ export function mergePeers(home: Peer[], elsewhere: Peer[][]): Peer[] {
  */
 export async function peersOn(apiBase: string, machine: string): Promise<Peer[]> {
   try {
-    const res = await fetch(onMachine(`${apiBase}/peers`, machine));
+    const res = await fetchOn(`${apiBase}/peers`, machine);
     if (!res.ok) return [];
     const data = (await res.json()) as { peers?: Peer[] } | Peer[];
     const rows = Array.isArray(data) ? data : data.peers ?? [];

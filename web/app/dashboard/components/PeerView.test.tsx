@@ -2235,10 +2235,12 @@ describe("PeerView for an agent on another machine", () => {
 
   it("reads its transcript there, sends to name@machine through home, and offers no schedule or session controls", async () => {
     const urls: string[] = [];
+    const aimed: Record<string, string | null> = {};
     const posts: unknown[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       urls.push(url);
+      aimed[url] = new Headers(init?.headers).get("X-Repowire-Machine");
       if (url === "/conversation" && init?.method === "POST") {
         posts.push(JSON.parse(String(init.body)));
         return new Response(JSON.stringify({ ok: true, correlation_id: "ask-9" }), { status: 200 });
@@ -2248,7 +2250,8 @@ describe("PeerView for an agent on another machine", () => {
     }));
     render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);
     await waitFor(() => expect(urls.some((u) => u.startsWith("/peers/alice/transcript"))).toBe(true));
-    expect(urls.filter((u) => u.includes("/transcript")).every((u) => u.includes("machine=desk"))).toBe(true);
+    // Aimed with the header, as every client sends it; never the query parameter.
+    expect(urls.filter((u) => u.includes("/transcript")).every((u) => aimed[u] === "desk" && !u.includes("machine="))).toBe(true);
     // Session controls act on the agent's own machine: not offered from here.
     expect(screen.queryByText(/Nudges need|Nudge @/)).toBeNull();
 
@@ -2257,7 +2260,7 @@ describe("PeerView for an agent on another machine", () => {
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toMatchObject({ to: "alice@desk", text: "status?" });
     // Nothing else (inbox, messages, sends) was aimed at the machine.
-    expect(urls.filter((u) => !u.includes("/transcript") && !u.includes("/timeline")).every((u) => !u.includes("machine="))).toBe(true);
+    expect(urls.filter((u) => !u.includes("/transcript") && !u.includes("/timeline")).every((u) => aimed[u] === null && !u.includes("machine="))).toBe(true);
   });
 
   it("no schedule for another machine's agent", () => {

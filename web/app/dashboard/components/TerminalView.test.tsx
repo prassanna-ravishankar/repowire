@@ -36,7 +36,7 @@ describe("TerminalView on an older daemon", () => {
 });
 
 describe("TerminalView on another machine", () => {
-  it("reads the pane and its stream there (?machine=, as EventSource needs)", async () => {
+  it("reads the pane there with the header, and its stream with ?machine= (EventSource can't send one)", async () => {
     const streams: string[] = [];
     class FakeSource {
       onopen: (() => void) | null = null;
@@ -51,7 +51,9 @@ describe("TerminalView on another machine", () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ pane_id: "%3", cols: 80, rows: 1, captured_at: "2026-12-02T04:00:00Z", text: "ok" })));
     render(<TerminalView peer={PEER} apiBase="" machine="desk" onBack={() => {}} />);
     await screen.findByLabelText("Terminal output");
-    expect(vi.mocked(fetch)).toHaveBeenCalledWith("/peers/repow-1-a/pane?machine=desk");
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(url).toBe("/peers/repow-1-a/pane");
+    expect(new Headers(init?.headers).get("X-Repowire-Machine")).toBe("desk");
     expect(streams).toEqual(["/peers/repow-1-a/pane/stream?machine=desk"]);
   });
 

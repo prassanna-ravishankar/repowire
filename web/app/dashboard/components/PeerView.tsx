@@ -22,6 +22,7 @@ import { activityLabel, LocalOnly } from "./AgentsView";
 import { TerminalView } from "./TerminalView";
 import { AttachmentChips } from "./AttachmentChips";
 import { formatTime } from "./status";
+import { fetchOn } from "../lib/machines";
 
 interface TranscriptTurn {
   role: "user" | "assistant";
@@ -229,7 +230,7 @@ export function PeerView({
   machines?: Machine[];
   /**
    * The machine this agent runs on, when it is not the one answering the
-   * dashboard: its transcript, search and pane are read there (?machine=),
+   * dashboard: its transcript, search and pane are read there (X-Repowire-Machine),
    * while sends, the inbox and messages stay on home (rfcs/machines.md).
    */
   target?: string;
@@ -349,8 +350,7 @@ export function PeerView({
       );
       url.searchParams.set("q", q);
       url.searchParams.set("limit", "20");
-      if (target) url.searchParams.set("machine", target);
-      const res = await fetch(url.toString().replace(window.location.origin, ""), {
+      const res = await fetchOn(url.toString().replace(window.location.origin, ""), target, {
         credentials: "include",
       });
       if (!res.ok) {
@@ -428,8 +428,7 @@ export function PeerView({
         url.searchParams.set("limit", sessionId ? "50" : "1");
         if (sessionId) url.searchParams.set("session_id", sessionId);
         if (before) url.searchParams.set("before", before);
-        if (target) url.searchParams.set("machine", target);
-        const res = await fetch(url.toString().replace(window.location.origin, ""), {
+        const res = await fetchOn(url.toString().replace(window.location.origin, ""), target, {
           credentials: "include",
         });
         if (!res.ok) {
@@ -1475,8 +1474,7 @@ function HistoryPane({ peer, apiBase, target }: { peer: Peer; apiBase: string; t
       const url = new URL(`${apiBase}/peers/${encodeURIComponent(peer.name)}/transcript`, window.location.origin);
       url.searchParams.set("limit", "50");
       if (before) url.searchParams.set("before", before);
-      if (target) url.searchParams.set("machine", target);
-      const res = await fetch(url.toString().replace(window.location.origin, ""), {
+      const res = await fetchOn(url.toString().replace(window.location.origin, ""), target, {
         credentials: "include",
       });
       if (!res.ok) {

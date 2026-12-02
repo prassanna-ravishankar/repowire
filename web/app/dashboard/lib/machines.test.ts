@@ -1,7 +1,7 @@
 import type { Peer } from "../types";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { capabilitiesOf, mergePeers, onMachine, peersOn, setHome, targetOf, useMachines } from "./machines";
+import { capabilitiesOf, fetchOn, mergePeers, onMachine, peersOn, setHome, targetOf, useMachines } from "./machines";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -71,8 +71,8 @@ describe("aiming reads at a machine", () => {
 describe("peersOn", () => {
   it("reads a machine's /peers and keeps only rows from that machine (or none named: an older daemon)", async () => {
     const urls: string[] = [];
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      urls.push(url);
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      urls.push(`${url} ${new Headers(init?.headers).get("X-Repowire-Machine")}`);
       return new Response(JSON.stringify({ peers: [
         { peer_id: "a", name: "a", machine: "desk" },
         { peer_id: "b", name: "b", machine: "laptop" },
@@ -80,7 +80,7 @@ describe("peersOn", () => {
       ] }), { status: 200 });
     }));
     const rows = await peersOn("", "desk");
-    expect(urls).toEqual(["/peers?machine=desk"]);
+    expect(urls).toEqual(["/peers desk"]);
     expect(rows.map((p) => [p.peer_id, p.machine])).toEqual([["a", "desk"], ["c", "desk"]]);
   });
 
@@ -117,5 +117,19 @@ describe("mergePeers", () => {
     expect(merged.map((p) => [p.peer_id, p.machine])).toEqual([["a", "home"], ["b", "desk"], ["c", "box"]]);
     // A machine that went away contributes nothing, whatever it showed before.
     expect(mergePeers([row("a", "home")], []).map((p) => p.peer_id)).toEqual(["a"]);
+  });
+});
+
+describe("fetchOn", () => {
+  it("aims a request with the X-Repowire-Machine header, keeping the caller's headers; nothing without a machine", async () => {
+    const seen: [string, string | null, string | null][] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const h = new Headers(init?.headers);
+      seen.push([url, h.get("X-Repowire-Machine"), h.get("Content-Type")]);
+      return new Response("{}", { status: 200 });
+    }));
+    await fetchOn("/spawn", "desk", { method: "POST", headers: { "Content-Type": "application/json" } });
+    await fetchOn("/peers", undefined);
+    expect(seen).toEqual([["/spawn", "desk", "application/json"], ["/peers", null, null]]);
   });
 });

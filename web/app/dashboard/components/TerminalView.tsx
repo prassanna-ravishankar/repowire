@@ -7,7 +7,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Loader2, TerminalSquare } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
-import { onMachine } from "../lib/machines";
+import { fetchOn, onMachine } from "../lib/machines";
 import { EmptyState } from "../../ui";
 import type { Peer } from "../types";
 import { peerLabel } from "../types";
@@ -41,7 +41,7 @@ export function TerminalView({
 }: {
   peer: Peer;
   apiBase: string;
-  /** The agent's machine, when not the one answering: the pane is read there (?machine=, as EventSource needs). */
+  /** The agent's machine, when not the one answering: the pane is read there (the header; its stream with ?machine=, as EventSource can't send one). */
   machine?: string;
   onBack: () => void;
 }) {
@@ -64,7 +64,7 @@ export function TerminalView({
       }
     };
     // A snapshot at once, then the stream while the view is open.
-    void fetch(onMachine(url, machine))
+    void fetchOn(url, machine)
       .then(async (res) => {
         const body = await res.json().catch(() => null);
         if (closed) return;
