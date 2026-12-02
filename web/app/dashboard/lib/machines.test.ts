@@ -82,12 +82,21 @@ describe("peersOn", () => {
     }));
     const rows = await peersOn("", "desk");
     expect(urls).toEqual(["/peers desk"]);
-    expect(rows.map((p) => [p.peer_id, p.machine])).toEqual([["a", "desk"], ["c", "desk"]]);
+    expect(rows?.map((p) => [p.peer_id, p.machine])).toEqual([["a", "desk"], ["c", "desk"]]);
   });
 
   it("an offline machine (404 machine_offline) gives no rows", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "machine_offline" }), { status: 404 })));
     expect(await peersOn("", "desk")).toEqual([]);
+  });
+
+  it("a read that fails any other way gives null, not an empty machine", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 })));
+    expect(await peersOn("", "desk")).toBeNull();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("bad gateway", { status: 502 })));
+    expect(await peersOn("", "desk")).toBeNull();
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("network"); }));
+    expect(await peersOn("", "desk")).toBeNull();
   });
 });
 

@@ -23,3 +23,14 @@ export function HomeOfflineBanner({ offline }: { offline: HomeOffline }) {
     </div>
   );
 }
+
+/** A machine still online whose agents could not be read just now: its rows
+ *  stay as last read, and this says so rather than dropping them. */
+export function UnreadMachinesNotice({ machines }: { machines: string[] }) {
+  return (
+    <div role="status" data-testid="machines-unread" className="flex items-start gap-2 border-b border-warning/40 bg-warning/10 px-4 py-2 text-sm text-on-surface md:px-6">
+      <CloudOff className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+      <p>{`Could not read the agents on ${list(machines)} just now; they show as last read.`}</p>
+    </div>
+  );
+}

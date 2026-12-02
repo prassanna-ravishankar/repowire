@@ -11,7 +11,7 @@ import { InboxView } from "./components/InboxView";
 import { JobsView } from "./components/JobsView";
 import { MachinesView } from "./components/MachinesView";
 import { mergePeers, peersOn, targetOf, useMachines } from "./lib/machines";
-import { HomeOfflineBanner } from "./components/HomeOfflineBanner";
+import { HomeOfflineBanner, UnreadMachinesNotice } from "./components/HomeOfflineBanner";
 import { MobileTabs, type MobileTab } from "./components/MobileTabs";
 import { PeerView } from "./components/PeerView";
 import { TopBar } from "./components/TopBar";
@@ -86,6 +86,10 @@ function DashboardInner() {
   // Home's rows as last read: what stays listed while home is unreachable.
   // Only home's: another machine's rows go as soon as it does.
   const homePeersRef = useRef<Peer[]>([]);
+  // Each other machine's rows as last read: kept, with a notice, when a read
+  // fails while the machine is still online (not when it goes offline).
+  const elsewhereRef = useRef(new Map<string, Peer[]>());
+  const [unread, setUnread] = useState<string[]>([]);
   const fetchPeers = useCallback(async () => {
     const mine = ++peersGen.current;
     const others = othersRef.current;
@@ -103,9 +107,13 @@ function DashboardInner() {
     const [home, ...elsewhere] = await Promise.all([homeRows, ...others.map((m) => peersOn(API_BASE, m))]);
     if (mine !== peersGen.current) return;
     if (home !== null) homePeersRef.current = home;
-    // Home unreachable: its rows stay as last read (the banner says why), and
-    // only its: a machine no longer online takes its rows with it.
-    setPeers(mergePeers(home ?? homePeersRef.current, elsewhere));
+    const last = elsewhereRef.current;
+    const rows = others.map((m, i) => elsewhere[i] ?? last.get(m) ?? []);
+    elsewhereRef.current = new Map(others.map((m, i) => [m, rows[i]]));
+    setUnread(others.filter((_, i) => elsewhere[i] === null));
+    // Home unreachable: its rows stay as last read (the banner says why); a
+    // machine no longer online takes its rows with it.
+    setPeers(mergePeers(home ?? homePeersRef.current, rows));
     if (home !== null || others.length > 0) setPeersLoaded(true);
   }, []);
   const othersKey = machines.others.join(",");
@@ -192,6 +200,9 @@ function DashboardInner() {
     () => peers.filter((peer) => peer.role !== "service" && peer.role !== "human"),
     [peers]
   );
+  // POST /broadcast reaches the answering daemon's agents only, so the
+  // dialog counts those, not the agents read from other machines.
+  const localPeers = useMemo(() => peers.filter((peer) => !targetOf(peer, machines.selfId)), [peers, machines.selfId]);
 
   // Who an item can be forwarded to: every agent that takes input.
   const forwardTargets = useMemo(
@@ -330,6 +341,7 @@ function DashboardInner() {
       <div className="flex min-h-dvh flex-col md:h-full md:min-h-0">
         <TopBar connection={connection} activeView={mainView} needsYou={inbox.needsYou.length} onChange={(view) => go(view as MainView)} />
         {machines.homeOffline && <HomeOfflineBanner offline={machines.homeOffline} />}
+        {unread.length > 0 && <UnreadMachinesNotice machines={unread} />}
 
         <main className="relative flex min-h-0 flex-1 flex-col bg-surface-dim md:overflow-hidden">
           {mainView === "talk" ? (
@@ -396,7 +408,7 @@ function DashboardInner() {
       </div>
 
       {showPalette && <CommandPalette commands={commands} onRun={runCommand} onClose={() => setShowPalette(false)} />}
-      {showBroadcast && <BroadcastDialog apiBase={API_BASE} peers={peers} onClose={() => setShowBroadcast(false)} />}
+      {showBroadcast && <BroadcastDialog apiBase={API_BASE} peers={localPeers} onClose={() => setShowBroadcast(false)} />}
       {showSpawn && (
         <SpawnDialog
           apiBase={API_BASE}

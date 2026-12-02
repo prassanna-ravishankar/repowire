@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Dashboard from "./page";
 
@@ -67,3 +67,65 @@ describe("Dashboard inbox", () => {
     expect(within(places).getByRole("button", { name: "Conversation" })).toHaveAttribute("aria-current", "page");
   });
 });
+
+describe("Dashboard across machines", () => {
+  afterEach(() => {
+    FakeEventSource.instances = [];
+    vi.unstubAllGlobals();
+  });
+
+  const MACHINES = {
+    machines: [
+      { id: "laptop", kind: "daemon", backends: [], capabilities: {}, home: true, self: true },
+      { id: "desk", kind: "daemon", backends: [], capabilities: {} },
+    ],
+    home_id: "laptop",
+    self: "laptop",
+  };
+  const agent = (peer_id: string, machine: string) =>
+    ({ peer_id, name: peer_id, display_name: peer_id, machine, status: "online", role: "agent", circle: "default" });
+
+  function stubMesh(desk: () => Response) {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const aimed = new Headers(init?.headers).get("X-Repowire-Machine");
+        if (url === "/machines") return jsonResponse(MACHINES);
+        if (url === "/peers") return aimed === "desk" ? desk() : jsonResponse({ peers: [agent("here-1", "laptop")] });
+        if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
+        if (url.startsWith("/events")) return jsonResponse([]);
+        return jsonResponse({});
+      }),
+    );
+  }
+
+  it("says when a machine still online could not be read, instead of dropping it silently", async () => {
+    stubMesh(() => new Response(JSON.stringify({ error: "boom" }), { status: 500 }));
+    render(<Dashboard />);
+    expect((await screen.findByTestId("machines-unread")).textContent).toBe(
+      "Could not read the agents on desk just now; they show as last read.",
+    );
+  });
+
+  it("a machine reported offline gives no rows and no notice", async () => {
+    stubMesh(() => new Response(JSON.stringify({ error: "machine_offline" }), { status: 404 }));
+    render(<Dashboard />);
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => new Headers(init?.headers).get("X-Repowire-Machine") === "desk")).toBe(true));
+    expect(screen.queryByTestId("machines-unread")).toBeNull();
+  });
+
+  it("the broadcast counts only this machine's agents, the ones /broadcast reaches", async () => {
+    stubMesh(() => jsonResponse({ peers: [agent("far-1", "desk")] }));
+    render(<Dashboard />);
+    const places = (await screen.findAllByRole("navigation", { name: "Places" }))[0];
+    fireEvent.click(within(places).getByRole("button", { name: "Agents" }));
+    expect((await screen.findAllByText(/far-1/)).length).toBeGreaterThan(0);
+    fireEvent.click(await screen.findByRole("button", { name: "More" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Broadcast to the mesh…" }));
+    const audience = await screen.findByRole("list", { name: "broadcast audience" });
+    expect(audience.textContent).toContain("here-1");
+    expect(audience.textContent).not.toContain("far-1");
+  });
+});
+

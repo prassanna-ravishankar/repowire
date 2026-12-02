@@ -166,16 +166,20 @@ export function mergePeers(home: Peer[], elsewhere: Peer[][]): Peer[] {
  * Another machine's agents (GET /peers through the tunnel). Kept only when
  * a row says it is from that machine (or says nothing: an older daemon), so a
  * daemon that ignores the parameter can't pass its own rows off as another's.
- * An offline machine (404 machine_offline) gives none.
+ * An offline machine (404 machine_offline) gives none; a read that fails any
+ * other way gives null, so the caller can keep what it last read and say so.
  */
-export async function peersOn(apiBase: string, machine: string): Promise<Peer[]> {
+export async function peersOn(apiBase: string, machine: string): Promise<Peer[] | null> {
   try {
     const res = await fetchOn(`${apiBase}/peers`, machine);
-    if (!res.ok) return [];
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      return res.status === 404 && body.error === "machine_offline" ? [] : null;
+    }
     const data = (await res.json()) as { peers?: Peer[] } | Peer[];
     const rows = Array.isArray(data) ? data : data.peers ?? [];
     return rows.filter((p) => !p.machine || p.machine === machine).map((p) => ({ ...p, machine: p.machine || machine }));
   } catch {
-    return [];
+    return null;
   }
 }
