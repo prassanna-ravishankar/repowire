@@ -32,11 +32,7 @@ The orchestrator picks it up, decides which project peer to assign, dispatches, 
 
 ## Push notifications
 
-<<<<<<< HEAD
 The Telegram bot is a real Telegram bot, so push notifications work out of the box on iOS and Android. Agents calling `notify_peer("human", "deploy finished")` reach your phone: `human` is you on every surface, and Telegram is one of them.
-=======
-The Telegram bot is a real Telegram bot, so push notifications work out of the box on iOS and Android. Agents calling `notify_peer("human", "deploy finished")` reach your phone.
->>>>>>> f211be63 (telegram: the chat is the Direct view on POST /conversation; /fwd, /inbox, /all; no sticky target or notify (#762 items 1, 3, 4))
 
 ## Attachments
 

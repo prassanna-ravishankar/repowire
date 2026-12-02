@@ -10,8 +10,8 @@ const VERBS = [
     name: "notify",
     gist: "Fire and forget.",
     body: "A status update, a heads-up, a note to your phone. Delivered now, or queued for the peer's next turn if it is busy.",
-    call: 'notify_peer("telegram", "Deploy finished, CI green.")',
-    reply: "delivered · @telegram",
+    call: 'notify_peer("human", "Deploy finished, CI green.")',
+    reply: "delivered · @human",
   },
   {
     name: "broadcast",

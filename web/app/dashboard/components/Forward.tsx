@@ -1,0 +1,107 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { Forward } from "lucide-react";
+import { cn } from "../lib/utils";
+import { sendConversation } from "../lib/conversation";
+
+/** An agent an item can be forwarded to. */
+export interface ForwardTarget {
+  peer_id: string;
+  name: string;
+}
+
+/** The "forward" action under an item, the same in every view. */
+export function ForwardButton({ excerpt, onClick }: { excerpt: string; onClick: () => void }) {
+  return (
+    <button onClick={onClick} aria-label={`Forward: ${excerpt.slice(0, 40)}`} className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] text-outline hover:text-on-surface">
+      <Forward className="h-3 w-3" /> forward
+    </button>
+  );
+}
+
+/**
+ * Forward, as in email: pick an agent and add a note. An open ask you hold is
+ * handed to them (its answer still goes to whoever asked, and you get a
+ * copy); anything else is sent on, quoted, as a new message.
+ */
+export function ForwardPanel({
+  itemId,
+  fromPeer,
+  apiBase,
+  agents,
+  onDone,
+}: {
+  /** The item to forward: an inbox (inb-) or message (msg-) id. */
+  itemId: string;
+  /** The agent it came from, offered last: forwarding back is rare. */
+  fromPeer?: string;
+  apiBase: string;
+  agents: ForwardTarget[];
+  onDone: () => void;
+}) {
+  const others = agents.filter((a) => a.peer_id !== fromPeer);
+  const [to, setTo] = useState(others[0]?.peer_id ?? agents[0]?.peer_id ?? "");
+  const [note, setNote] = useState("");
+  const [sending, setSending] = useState(false);
+  const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
+  // Once forwarded, the panel is spent: a second click would send it again.
+  const done = status?.ok === true;
+  const close = useRef(onDone);
+  useEffect(() => {
+    close.current = onDone;
+  }, [onDone]);
+  useEffect(() => {
+    if (!done) return;
+    const timer = window.setTimeout(() => close.current(), 1200);
+    return () => window.clearTimeout(timer);
+  }, [done]);
+  const send = async () => {
+    if (!to || sending || done) return;
+    setSending(true);
+    setStatus(null);
+    const result = await sendConversation(apiBase, { text: note.trim(), to, forward: itemId });
+    setSending(false);
+    if (!result.ok) {
+      setStatus({ ok: false, message: result.error ?? "forward failed" });
+      return;
+    }
+    const name = agents.find((a) => a.peer_id === to)?.name ?? to;
+    setStatus({ ok: true, message: result.forwarded === "delegated" ? `handed to @${name}; you'll get a copy of the answer` : `forwarded to @${name}` });
+  };
+  return (
+    <div role="group" aria-label="Forward" className="mt-2 space-y-2 rounded border border-border-faint bg-surface p-2">
+      <label className="flex items-center gap-2 font-mono text-[11px] text-outline">
+        to
+        <select value={to} onChange={(e) => setTo(e.target.value)} aria-label="Forward to" className="min-w-0 flex-1 rounded border border-border bg-surface px-2 py-1 text-sm text-on-surface">
+          {agents.map((a) => (
+            <option key={a.peer_id} value={a.peer_id}>
+              @{a.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <textarea
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        rows={2}
+        placeholder="Add a note (optional)"
+        aria-label="Forward note"
+        className="w-full resize-y rounded border border-border bg-surface px-2 py-1 text-sm text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
+      />
+      <div className="flex items-center gap-2">
+        <button onClick={() => void send()} disabled={!to || sending || done} className="rounded bg-primary px-3 py-1 text-xs font-semibold text-on-primary disabled:opacity-40">
+          {sending ? "Forwarding…" : "Forward"}
+        </button>
+        <button onClick={onDone} className="text-xs text-outline hover:text-on-surface">
+          Cancel
+        </button>
+        {status && (
+          <span role="status" className={cn("text-xs", status.ok ? "text-outline" : "text-danger")}>
+            {status.message}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}

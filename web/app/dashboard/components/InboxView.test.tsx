@@ -90,6 +90,7 @@ describe("InboxView", () => {
       }
       if (url.includes("needs_reply=1")) return jsonResponse({ items: [] });
       if (url.includes("unread=1")) return jsonResponse({ items: read ? [] : [NOTIFY] });
+      if (url === `/inbox/${NOTIFY.id}`) return jsonResponse({ ...NOTIFY, read: true });
       return jsonResponse({ items: [] });
     }));
     const { rerender } = render(<Harness signal={0} />);
@@ -99,6 +100,9 @@ describe("InboxView", () => {
     // The inbox event for the read reloads Unread without the item.
     rerender(<Harness signal={1} />);
     expect(await screen.findByText("all read")).toBeInTheDocument();
+    // Out of every list now, it is re-read from the daemon, and stays open.
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => url === `/inbox/${NOTIFY.id}`)).toBe(true));
+    await act(async () => {});
     expect(screen.getAllByText(/PR is up/).length).toBeGreaterThan(0);
   });
 
@@ -174,6 +178,31 @@ describe("InboxView", () => {
     rerender(<Page signal={1} show={false} />);
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes("needs_reply=1"))).toBe(true));
     expect(unreadReads()).toBe(1);
+  });
+
+  it("forwards the opened item, as Conversation does", async () => {
+    const calls = stubFetch([ASK], { ok: true, forwarded: "delegated" });
+    function WithAgents() {
+      const inbox = useInbox("", 0);
+      return <InboxView inbox={inbox} apiBase="" agents={[{ peer_id: "repow-r", name: "reviewer" }, { peer_id: "repow-o", name: "orchestrator" }]} />;
+    }
+    render(<WithAgents />);
+    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Forward: merge #12\?/ }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Forward to" }), { target: { value: "repow-o" } });
+    fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    expect(await screen.findByText(/handed to @orchestrator/)).toBeInTheDocument();
+    const sent = calls.filter((c) => c.url === "/conversation");
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(String(sent[0].init?.body))).toMatchObject({ forward: ASK.id, to: "repow-o", surface: "dashboard" });
+  });
+
+  it("an answered ask reads Answered via the surface", async () => {
+    stubFetch([{ ...ASK, read: true, replied: true, answerable: false, reply_surface: "app" }]);
+    render(<Harness />);
+    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    expect(await screen.findByText("Answered via app")).toBeInTheDocument();
+    expect(screen.queryByText(/replied via/i)).toBeNull();
   });
 
   it("a slow, superseded Needs you read never overwrites a newer one", async () => {

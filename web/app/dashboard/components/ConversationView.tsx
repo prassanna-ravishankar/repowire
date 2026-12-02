@@ -7,7 +7,7 @@
 // but the view (which conversation, which zoom) and the draft.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ChevronDown, CornerDownRight, Forward, HelpCircle, Loader2, MessageSquare, Send, Users, X } from "lucide-react";
+import { ChevronDown, CornerDownRight, HelpCircle, Loader2, MessageSquare, Send, Users, X } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
 import {
   ACTIVITY_TYPES,
@@ -28,6 +28,7 @@ import {
 import { EmptyState } from "../../ui";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
+import { ForwardButton, ForwardPanel, type ForwardTarget } from "./Forward";
 
 /** What the Talk view shows. The page keeps it, so it survives tab switches. */
 export interface TalkState {
@@ -38,11 +39,7 @@ export interface TalkState {
   anchor: Anchor | null;
 }
 
-/** An agent an item can be forwarded to. */
-export interface ForwardTarget {
-  peer_id: string;
-  name: string;
-}
+export type { ForwardTarget } from "./Forward";
 
 export const INITIAL_TALK: TalkState = { peer: ALL_PEERS, zoom: "direct", types: [], anchor: null };
 
@@ -596,85 +593,9 @@ function MessageRow({
               <CornerDownRight className="h-3 w-3" /> reply
             </button>
           )}
-          {agents.length > 0 && !forwarding && (
-            <button onClick={() => setForwarding(true)} aria-label={`Forward: ${item.excerpt.slice(0, 40)}`} className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] text-outline hover:text-on-surface">
-              <Forward className="h-3 w-3" /> forward
-            </button>
-          )}
+          {agents.length > 0 && !forwarding && <ForwardButton excerpt={item.excerpt} onClick={() => setForwarding(true)} />}
         </div>
-        {forwarding && <ForwardPanel item={item} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />}
-      </div>
-    </div>
-  );
-}
-
-/**
- * Forward, as in email: pick an agent and add a note. An open ask you hold is
- * handed to them (its answer still goes to whoever asked, and you get a
- * copy); anything else is sent on, quoted, as a new message.
- */
-function ForwardPanel({ item, apiBase, agents, onDone }: { item: ConvItem; apiBase: string; agents: ForwardTarget[]; onDone: () => void }) {
-  const others = agents.filter((a) => a.peer_id !== item.peer);
-  const [to, setTo] = useState(others[0]?.peer_id ?? agents[0]?.peer_id ?? "");
-  const [note, setNote] = useState("");
-  const [sending, setSending] = useState(false);
-  const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
-  // Once forwarded, the panel is spent: a second click would send it again.
-  const done = status?.ok === true;
-  const close = useRef(onDone);
-  useEffect(() => {
-    close.current = onDone;
-  }, [onDone]);
-  useEffect(() => {
-    if (!done) return;
-    const timer = window.setTimeout(() => close.current(), 1200);
-    return () => window.clearTimeout(timer);
-  }, [done]);
-  const send = async () => {
-    if (!to || sending || done) return;
-    setSending(true);
-    setStatus(null);
-    const result = await sendConversation(apiBase, { text: note.trim(), to, forward: item.id });
-    setSending(false);
-    if (!result.ok) {
-      setStatus({ ok: false, message: result.error ?? "forward failed" });
-      return;
-    }
-    const name = agents.find((a) => a.peer_id === to)?.name ?? to;
-    setStatus({ ok: true, message: result.forwarded === "delegated" ? `handed to @${name}; you'll get a copy of the answer` : `forwarded to @${name}` });
-  };
-  return (
-    <div role="group" aria-label="Forward" className="mt-2 space-y-2 rounded border border-border-faint bg-surface p-2">
-      <label className="flex items-center gap-2 font-mono text-[11px] text-outline">
-        to
-        <select value={to} onChange={(e) => setTo(e.target.value)} aria-label="Forward to" className="min-w-0 flex-1 rounded border border-border bg-surface px-2 py-1 text-sm text-on-surface">
-          {agents.map((a) => (
-            <option key={a.peer_id} value={a.peer_id}>
-              @{a.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      <textarea
-        value={note}
-        onChange={(e) => setNote(e.target.value)}
-        rows={2}
-        placeholder="Add a note (optional)"
-        aria-label="Forward note"
-        className="w-full resize-y rounded border border-border bg-surface px-2 py-1 text-sm text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
-      />
-      <div className="flex items-center gap-2">
-        <button onClick={() => void send()} disabled={!to || sending || done} className="rounded bg-primary px-3 py-1 text-xs font-semibold text-on-primary disabled:opacity-40">
-          {sending ? "Forwarding…" : "Forward"}
-        </button>
-        <button onClick={onDone} className="text-xs text-outline hover:text-on-surface">
-          Cancel
-        </button>
-        {status && (
-          <span role="status" className={cn("text-xs", status.ok ? "text-outline" : "text-danger")}>
-            {status.message}
-          </span>
-        )}
+        {forwarding && <ForwardPanel itemId={item.id} fromPeer={item.peer} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />}
       </div>
     </div>
   );

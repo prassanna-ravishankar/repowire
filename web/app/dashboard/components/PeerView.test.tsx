@@ -1508,6 +1508,26 @@ describe("PeerView asks to the human (#706, app parity)", () => {
     await waitFor(() => expect(reply).toHaveBeenCalledWith("1", { option_id: "yes" }));
   });
 
+  it("forwards an item in the agent's thread, as Conversation does", async () => {
+    const calls: { url: string; body: Record<string, unknown> }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") calls.push({ url, body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ ok: true, forwarded: "delegated" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
+    const ask = inboxItem("1", { text: "ship it?" });
+    const targets = [{ peer_id: PEER.peer_id, name: PEER.name }, { peer_id: "repow-x-other", name: "reviewer" }];
+    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask]} onInboxReply={vi.fn()} forwardTargets={targets} />);
+    fireEvent.click(screen.getByRole("button", { name: /Forward: ship it\?/ }));
+    // The agent that sent it is not the default target.
+    expect((screen.getByRole("combobox", { name: "Forward to" }) as HTMLSelectElement).value).toBe("repow-x-other");
+    fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    expect(await screen.findByText(/handed to @reviewer/)).toBeInTheDocument();
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("/conversation");
+    expect(calls[0].body).toMatchObject({ forward: ask.id, to: "repow-x-other", surface: "dashboard" });
+    vi.unstubAllGlobals();
+  });
+
   it("closes a plain ask with Got it, and keeps an answered ask in place", async () => {
     const reply = vi.fn(async () => ({ action: "acked" }));
     const open = inboxItem("1", { text: "deployed, fyi" });

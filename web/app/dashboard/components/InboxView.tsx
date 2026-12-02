@@ -7,6 +7,7 @@ import { isApproval, isOpenAsk, resolutionLabel } from "../lib/peerAsks";
 import type { AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
 import type { InboxList, InboxState } from "../lib/useInbox";
+import { ForwardButton, ForwardPanel, type ForwardTarget } from "./Forward";
 
 type Filter = "all" | "needsYou" | "unread";
 const FILTERS: { id: Filter; label: string }[] = [
@@ -40,9 +41,12 @@ export function InboxView({
   apiBase,
   needsYou = false,
   onOpenConversation,
+  agents = [],
 }: {
   inbox: InboxState;
   apiBase: string;
+  /** Who an item can be forwarded to. */
+  agents?: ForwardTarget[];
   /** Start at what needs the human: their open asks only. */
   needsYou?: boolean;
   /** Open an item in its home conversation. */
@@ -76,7 +80,8 @@ export function InboxView({
     if (!selectedId || listed) return;
     let live = true;
     void readItem(selectedId).then((fresh) => {
-      if (live) setOpened((current) => (current?.id === selectedId ? fresh : current));
+      // Only the same item replaces it; anything else means the daemon can't confirm it.
+      if (live) setOpened((current) => (current?.id === selectedId ? (fresh?.id === selectedId ? fresh : null) : current));
     });
     return () => {
       live = false;
@@ -158,6 +163,7 @@ export function InboxView({
               onReply={(body) => inbox.reply(selected.id, body)}
               onAnswer={(a) => inbox.answer(selected, a)}
               onOpenConversation={onOpenConversation ? () => onOpenConversation(selected.id) : undefined}
+              agents={agents}
             />
           ) : (
             <EmptyState icon={<Inbox className="h-5 w-5" />} title="select a message">opening a message marks it read on every surface</EmptyState>
@@ -208,6 +214,12 @@ function InboxRow({ item, active, onClick }: { item: InboxItem; active: boolean;
   );
 }
 
+/** An item the human replied to: an ask reads "Answered", as on every surface. */
+function repliedLabel(item: InboxItem): string {
+  const via = item.reply_surface ? ` via ${item.reply_surface}` : "";
+  return `${item.kind === "ask" ? "Answered" : "Replied"}${via}`;
+}
+
 function InboxDetail({
   item,
   apiBase,
@@ -215,15 +227,18 @@ function InboxDetail({
   onReply,
   onAnswer,
   onOpenConversation,
+  agents,
 }: {
   item: InboxItem;
   apiBase: string;
+  agents: ForwardTarget[];
   onBack: () => void;
   onReply: (body: InboxReply) => Promise<{ action?: string; error?: string }>;
   onAnswer: (answer: AskAnswer) => Promise<{ action?: string; error?: string }>;
   onOpenConversation?: () => void;
 }) {
   const [text, setText] = useState("");
+  const [forwarding, setForwarding] = useState(false);
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const openAsk = isOpenAsk(item);
@@ -263,17 +278,19 @@ function InboxDetail({
                 <MessageSquare className="h-3 w-3" /> open in conversation
               </button>
             )}
+            {agents.length > 0 && !forwarding && <ForwardButton excerpt={item.text} onClick={() => setForwarding(true)} />}
           </div>
           <span className={cn("shrink-0 border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.14em]", kindTone(item.kind))}>
             {openAsk
               ? "needs you"
-              : resolutionLabel(item) ?? (item.replied ? `replied${item.reply_surface ? ` via ${item.reply_surface}` : ""}` : KIND_LABEL[item.kind])}
+              : resolutionLabel(item) ?? (item.replied ? repliedLabel(item) : KIND_LABEL[item.kind])}
           </span>
         </div>
         <div className="prose prose-sm max-w-none break-words font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere] [&_pre]:overflow-x-auto">
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown>
         </div>
         <AttachmentChips attachments={item.attachments} apiBase={apiBase} />
+        {forwarding && <ForwardPanel itemId={item.id} fromPeer={item.from_peer_id} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />}
         {resolutionLabel(item) && (
           <p role="status" data-testid="inbox-resolution" className="mt-3 border-l-2 border-outline/50 pl-2 font-mono text-[11px] leading-5 text-outline">
             {resolutionLabel(item)}

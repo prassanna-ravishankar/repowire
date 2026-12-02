@@ -297,6 +297,7 @@ function DashboardInner() {
               apiBase={API_BASE}
               needsYou={inboxNeedsYou}
               onOpenConversation={openInConversation}
+              agents={forwardTargets}
             />
           ) : mainView === "agents" && selectedPeer ? (
             <PeerView
@@ -308,6 +309,7 @@ function DashboardInner() {
               editDescriptionSignal={descriptionSignal}
               inboxItems={inbox.items}
               onInboxReply={inbox.reply}
+              forwardTargets={forwardTargets}
             />
           ) : agentsPage === "jobs" ? (
             <>
