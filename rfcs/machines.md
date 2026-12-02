@@ -1,7 +1,7 @@
 # Machines
 
-Status: draft for review (orchestrator and repowire-3), then Prass decides.
-Phase 1 ships in v0.22.0. Builds on `rfcs/cross-machine-circles.md`, and
+Status: approved by Prass (2026-12-02). Phase 1 ships in v0.22.0.
+Builds on `rfcs/cross-machine-circles.md`, and
 folds in #798 (the human front door across machines).
 
 ## Problem
