@@ -161,6 +161,12 @@ function DashboardInner() {
     [peers]
   );
 
+  // Who an item can be forwarded to: every agent that takes input.
+  const forwardTargets = useMemo(
+    () => visiblePeers.filter((peer) => peer.addressable !== false).map((peer) => ({ peer_id: peer.peer_id, name: peerLabel(peer) })),
+    [visiblePeers],
+  );
+
   // Every agent sends to an orchestrator: a live one, else a known one (the
   // message waits for it), else none at all (the send is refused). Say so
   // only when none is live.
@@ -282,6 +288,7 @@ function DashboardInner() {
                 onNeedsYou={openNeedsYou}
                 onMarkRead={inbox.markRead}
                 notice={orchestratorNotice}
+                agents={forwardTargets}
               />
           ) : mainView === "inbox" ? (
             <InboxView
