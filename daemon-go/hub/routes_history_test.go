@@ -104,6 +104,12 @@ func TestHistoryReadsOnlyThePeersOwnSession(t *testing.T) {
 		t.Fatalf("the echo peer's history = %+v", got.Turns)
 	}
 
+	// A bridge-registered peer reports runtime_session_id, not a hook's id.
+	bridged := &proto.Peer{PeerID: "repow-1-bridge", Backend: proto.AgentClaudeCode, Path: cwd, Metadata: map[string]any{"runtime_session_id": "sess-main"}}
+	if got := loadHistory(bridged, nil, ""); len(got.Turns) != 1 || got.Turns[0].Text != "the main session's work" {
+		t.Fatalf("the bridge peer's history = %+v", got.Turns)
+	}
+
 	unknown := &proto.Peer{PeerID: "repow-1-new", Backend: proto.AgentClaudeCode, Path: cwd}
 	if got := loadHistory(unknown, nil, ""); len(got.Turns) != 0 || got.Status != "unavailable" {
 		t.Fatalf("a peer with no known session read %d turns (%s)", len(got.Turns), got.Status)

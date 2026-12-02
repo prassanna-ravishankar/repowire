@@ -79,9 +79,9 @@ func (h *Hub) historyPeer(w http.ResponseWriter, r *http.Request) (*proto.Peer, 
 			}
 			if len(usable) == 1 {
 				binding = usable[0]
-			} else if hookID, _ := peer.Metadata["hook_session_id"].(string); hookID != "" {
+			} else if own := runtimeSessionIDFromMetadata(peer.Metadata); own != nil {
 				for _, item := range usable {
-					if item.RuntimeSessionID != nil && *item.RuntimeSessionID == hookID {
+					if item.RuntimeSessionID != nil && *item.RuntimeSessionID == *own {
 						binding = item
 						break
 					}
@@ -102,17 +102,21 @@ func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID stri
 		return historyResult{Turns: []historyTurn{}, Status: "unsupported", Backend: historyBackend, Message: historyBackend + " local history is not supported."}
 	}
 	paths := []string{}
-	if binding != nil && binding.RuntimeSourceURI != nil {
-		if path := historySourcePath(*binding.RuntimeSourceURI, backend); path != "" {
-			paths = append(paths, path)
+	if binding != nil {
+		if binding.RuntimeSourceURI != nil {
+			if path := historySourcePath(*binding.RuntimeSourceURI, backend); path != "" {
+				paths = append(paths, path)
+			}
 		}
 		if sessionID == "" && binding.RuntimeSessionID != nil {
 			sessionID = *binding.RuntimeSessionID
 		}
 	}
-	if sessionID == "" && peer.Metadata != nil {
-		// The peer's own runtime session, as its hook reported it.
-		sessionID, _ = peer.Metadata["hook_session_id"].(string)
+	if sessionID == "" {
+		// The peer's own runtime session, as its hook or bridge reported it.
+		if own := runtimeSessionIDFromMetadata(peer.Metadata); own != nil {
+			sessionID = *own
+		}
 	}
 	if sessionID == "" && len(paths) == 0 {
 		// A peer is its own runtime session, never its path: another session
