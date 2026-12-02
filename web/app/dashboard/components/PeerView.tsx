@@ -9,6 +9,8 @@ import { getHistory, pushHistory } from "../lib/history";
 import { askTargetKey, resolutionLabel, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
 import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReplyRef, timelineKey, type ReplyableTurn, type ReplyLink, type ReplyTarget } from "../lib/replyLinks";
 import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
+import { answerAsk, type AskAnswer } from "../lib/askAnswers";
+import { AskAnswers } from "./AskAnswers";
 import { peerLabel } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
 import { PeerDescription } from "./PeerDescription";
@@ -1230,17 +1232,14 @@ function InboxThreadItem({
       setPending(false);
     }
   };
-  const reply = (body: InboxReply) => run(() => onReply ? onReply(item.id, body) : Promise.resolve({}));
-  // Deny has no option to name; it answers the ask with its outcome.
-  const deny = () =>
-    run(async () => {
-      const res = await fetch(`${apiBase}/answer`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ correlation_id: item.correlation_id, outcome: "denied" }),
-      });
-      return res.ok ? {} : { error: `Error ${res.status}` };
-    });
+  // A chip that names an option or a text goes through the Inbox's reply (it
+  // reloads the Inbox); Deny names no option and answers with its outcome.
+  const answer = (a: AskAnswer) =>
+    run(() =>
+      a.outcome || !onReply
+        ? answerAsk(apiBase, item, a)
+        : onReply(item.id, a.option_id ? { option_id: a.option_id } : { text: a.text ?? "" }),
+    );
 
   return (
     <div className="group mb-4 flex flex-col items-start" data-inbox-item={item.id}>
@@ -1266,29 +1265,7 @@ function InboxThreadItem({
         <AttachmentChips attachments={item.attachments} apiBase={apiBase} />
       </div>
       {open && onReply && (
-        <div role="group" aria-label="Quick answers" className="mt-2 flex max-w-[82%] flex-wrap gap-2">
-          {isApproval(item) && (
-            <QuickAnswer disabled={pending} danger onClick={() => void deny()}>
-              Deny
-            </QuickAnswer>
-          )}
-          {options.map((option) => (
-            <QuickAnswer
-              key={option.id}
-              disabled={pending}
-              title={option.description ?? undefined}
-              onClick={() => void reply({ option_id: option.id })}
-            >
-              {option.title}
-            </QuickAnswer>
-          ))}
-          {options.length === 0 && !isApproval(item) && (
-            // Many asks are updates that only need closing: one tap acks them.
-            <QuickAnswer disabled={pending} title='Replies "Got it." and closes the ask' onClick={() => void reply({ text: "Got it." })}>
-              Got it
-            </QuickAnswer>
-          )}
-        </div>
+        <AskAnswers className="mt-2 max-w-[82%]" ask={{ approval: isApproval(item), options }} pending={pending} onAnswer={(a) => void answer(a)} />
       )}
       {error && (
         <p role="status" className="mt-1 font-mono text-xs text-error">
@@ -1296,36 +1273,6 @@ function InboxThreadItem({
         </p>
       )}
     </div>
-  );
-}
-
-/** A quick answer under an ask: an outlined chip, as quick replies under a message. */
-function QuickAnswer({
-  children,
-  disabled,
-  danger = false,
-  title,
-  onClick,
-}: {
-  children: React.ReactNode;
-  disabled: boolean;
-  danger?: boolean;
-  title?: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      title={title}
-      onClick={onClick}
-      className={cn(
-        "rounded-full border px-3 py-1 font-mono text-[11px] font-semibold transition-colors disabled:opacity-50",
-        danger ? "border-danger/50 text-danger hover:bg-danger/10" : "border-outline/50 text-on-surface hover:bg-surface-container-high",
-      )}
-    >
-      {children}
-    </button>
   );
 }
 

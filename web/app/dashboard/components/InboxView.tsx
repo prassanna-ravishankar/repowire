@@ -1,9 +1,11 @@
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, Inbox, MessageSquare, RefreshCw, Send, XCircle } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
-import { isOpenAsk, resolutionLabel } from "../lib/peerAsks";
+import { isApproval, isOpenAsk, resolutionLabel } from "../lib/peerAsks";
+import type { AskAnswer } from "../lib/askAnswers";
+import { AskAnswers } from "./AskAnswers";
 import type { InboxState } from "../lib/useInbox";
 import type { InboxItem, InboxReply } from "../types";
 import { EmptyState } from "../../ui";
@@ -114,6 +116,7 @@ export function InboxView({
               apiBase={apiBase}
               onBack={() => setSelectedId(null)}
               onReply={(body) => inbox.reply(selected.id, body)}
+              onAnswer={(a) => inbox.answer(selected, a)}
               onOpenConversation={onOpenConversation ? () => onOpenConversation(selected.id) : undefined}
             />
           ) : (
@@ -170,31 +173,33 @@ function InboxDetail({
   apiBase,
   onBack,
   onReply,
+  onAnswer,
   onOpenConversation,
 }: {
   item: InboxItem;
   apiBase: string;
   onBack: () => void;
   onReply: (body: InboxReply) => Promise<{ action?: string; error?: string }>;
+  onAnswer: (answer: AskAnswer) => Promise<{ action?: string; error?: string }>;
   onOpenConversation?: () => void;
 }) {
   const [text, setText] = useState("");
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const openAsk = isOpenAsk(item);
-  const options = openAsk && item.question?.kind === "choice" ? item.question.options ?? [] : [];
 
-  const send = async (body: InboxReply) => {
+  const send = async (body: InboxReply) => settle(() => onReply(body));
+  const settle = async (act: () => Promise<{ action?: string; error?: string }>) => {
     setPending(true);
     setStatus(null);
-    const result = await onReply(body);
+    const result = await act();
     setPending(false);
     if (result.error) {
       setStatus({ ok: false, message: result.error });
       return;
     }
     setText("");
-    const done: Record<string, string> = { acked: "replied, ask closed", answered: "answered", asked: `sent to @${item.from}`, read: "marked read" };
+    const done: Record<string, string> = { acked: "replied, ask closed", answered: "answered", denied: "denied", asked: `sent to @${item.from}`, read: "marked read" };
     setStatus({ ok: true, message: done[result.action ?? ""] ?? "sent" });
   };
 
@@ -238,19 +243,13 @@ function InboxDetail({
       </section>
 
       <section className="border border-border-faint bg-surface-container-low p-4">
-        {options.length > 0 && (
-          <div className="mb-3 flex flex-wrap gap-2">
-            {options.map((option) => (
-              <ChoiceButton key={option.id} disabled={pending} title={option.description ?? undefined} onClick={() => void send({ option_id: option.id })}>
-                {option.title}
-              </ChoiceButton>
-            ))}
-          </div>
-        )}
-        {openAsk && item.question?.kind === "acknowledge" && (
-          <div className="mb-3">
-            <ChoiceButton disabled={pending} onClick={() => void send({ text: "" })}>✓ Acknowledge</ChoiceButton>
-          </div>
+        {openAsk && (
+          <AskAnswers
+            className="mb-3"
+            ask={{ approval: isApproval(item), options: item.question?.options ?? [] }}
+            pending={pending}
+            onAnswer={(a) => void settle(() => onAnswer(a))}
+          />
         )}
         <form
           className="flex items-end gap-2"
@@ -291,19 +290,5 @@ function InboxDetail({
         )}
       </section>
     </div>
-  );
-}
-
-function ChoiceButton({ children, disabled, title, onClick }: { children: ReactNode; disabled: boolean; title?: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      title={title}
-      onClick={onClick}
-      className="rounded border border-tertiary/40 bg-tertiary/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-on-surface hover:bg-tertiary/25 disabled:opacity-50"
-    >
-      {children}
-    </button>
   );
 }

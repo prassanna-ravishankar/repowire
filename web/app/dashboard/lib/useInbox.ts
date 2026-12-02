@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { InboxItem, InboxReply } from "../types";
 import { isOpenAsk } from "./peerAsks";
+import { answerAsk, type AskAnswer } from "./askAnswers";
+import { DASHBOARD_SURFACE } from "./utils";
 
-/** The dashboard's name as an inbox surface. */
-export const DASHBOARD_SURFACE = "dashboard";
 
 export interface InboxState {
   items: InboxItem[];
@@ -17,6 +17,8 @@ export interface InboxState {
   error: string | null;
   markRead: (id: string) => void;
   reply: (id: string, body: InboxReply) => Promise<{ action?: string; error?: string }>;
+  /** Answers an open ask with one of its quick answers (Deny included). */
+  answer: (item: InboxItem, answer: AskAnswer) => Promise<{ action?: string; error?: string }>;
   /** True while the daemon has older items than those loaded. */
   hasOlder: boolean;
   loadingOlder: boolean;
@@ -130,27 +132,19 @@ export function useInbox(apiBase: string, signal: number): InboxState {
     [apiBase],
   );
 
-  const reply = useCallback(
-    async (id: string, body: InboxReply) => {
-      try {
-        const res = await fetch(`${apiBase}/inbox/${encodeURIComponent(id)}/reply`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ surface: DASHBOARD_SURFACE, ...body }),
-        });
-        const data = await res.json().catch(() => null);
-        if (!res.ok) {
-          return { error: typeof data?.detail === "string" ? data.detail : `Error ${res.status}` };
-        }
-        await load();
-        return { action: typeof data?.action === "string" ? data.action : undefined };
-      } catch (err) {
-        return { error: err instanceof Error ? err.message : "Reply failed" };
-      }
+  const answer = useCallback(
+    async (item: Pick<InboxItem, "id" | "correlation_id">, a: AskAnswer) => {
+      const result = await answerAsk(apiBase, item, a);
+      if (!result.error) await load();
+      return result;
     },
     [apiBase, load],
   );
+  const reply = useCallback(
+    (id: string, body: InboxReply) => answer({ id }, { title: "", ..."option_id" in body ? { option_id: body.option_id } : { text: body.text } }),
+    [answer],
+  );
 
   const unread = items.filter((item) => !item.read).length;
-  return { items, unread, needsYou, loading, error, markRead, reply, hasOlder: list.cursor !== null, loadingOlder, loadOlder };
+  return { items, unread, needsYou, loading, error, markRead, reply, answer, hasOlder: list.cursor !== null, loadingOlder, loadOlder };
 }

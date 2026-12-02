@@ -1,5 +1,8 @@
 export { cn } from "../../ui/cn";
 
+/** The dashboard's name as an inbox surface. */
+export const DASHBOARD_SURFACE = "dashboard";
+
 export function timeAgo(dateStr?: string | null): string | null {
   if (!dateStr) return null;
   const diffMs = Date.now() - new Date(dateStr).getTime();

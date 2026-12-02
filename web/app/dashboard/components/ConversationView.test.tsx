@@ -330,6 +330,54 @@ describe("ConversationView forward", () => {
   });
 });
 
+describe("ConversationView answers", () => {
+  const CHOICE_ASK: ConvItem = {
+    ...ASK,
+    id: "inb-choice",
+    correlation_id: "ask-choice",
+    excerpt: "which DB?",
+    question_kind: "choice",
+    options: [{ id: "pg", title: "Postgres" }, { id: "sqlite", title: "SQLite" }],
+  };
+
+  it("answers an open choice with its chips, and offers no text reply to it", async () => {
+    const { calls } = stubFetch({ items: [CHOICE_ASK] });
+    render(<Harness />);
+    await inThread("which DB?");
+    expect(screen.queryByRole("button", { name: /Reply to @alpha: which DB/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "SQLite" }));
+    await waitFor(() => expect(calls.some((c) => c.url === "/inbox/inb-choice/reply")).toBe(true));
+    const reply = calls.find((c) => c.url === "/inbox/inb-choice/reply")!;
+    expect(JSON.parse(String(reply.init?.body))).toEqual({ surface: "dashboard", option_id: "sqlite" });
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Quick answers" })).toBeNull());
+  });
+
+  it("offers Deny on an approval only when the daemon names its scope", async () => {
+    stubFetch({ items: [{ ...CHOICE_ASK, question_scope: "tool_permission" }] });
+    render(<Harness />);
+    await inThread("which DB?");
+    const chips = within(screen.getByRole("group", { name: "Quick answers" })).getAllByRole("button");
+    expect(chips.map((b) => b.textContent)).toEqual(["Deny", "Postgres", "SQLite"]);
+  });
+
+  it("reads a denied approval as Denied", async () => {
+    stubFetch({ items: [{ ...CHOICE_ASK, state: "answered", question_scope: "tool_permission", answer: { text: "Denied", option_id: null } }], openAsks: [] });
+    render(<Harness />);
+    await inThread("which DB?");
+    expect(screen.getByText("Denied")).toBeInTheDocument();
+  });
+
+  it("offers Got it on a text ask, and no chips at All", async () => {
+    stubFetch();
+    render(<Harness />);
+    await inThread("merge #12?");
+    expect(within(screen.getByRole("group", { name: "Quick answers" })).getByRole("button", { name: "Got it" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "All" }));
+    await inThread("merge #12?");
+    expect(screen.queryByRole("group", { name: "Quick answers" })).toBeNull();
+  });
+});
+
 describe("ConversationView notice", () => {
   it("shows a quiet line under the header when given one", async () => {
     stubFetch();
@@ -343,6 +391,8 @@ describe("newestOpenAsk", () => {
   it("is the newest in view: any peer at Every agent, else that peer's", () => {
     expect(newestOpenAsk([older, OPEN], "*")?.id).toBe("inb-ask");
     expect(newestOpenAsk([older, OPEN], ORCH.peer_id)?.id).toBe("inb-old");
+    // A choice is answered by its chips, never by typed text.
+    expect(newestOpenAsk([older, { ...OPEN, question_kind: "choice" }], "*")?.id).toBe("inb-old");
     expect(newestOpenAsk([older], ALPHA.peer_id)).toBeNull();
   });
 });

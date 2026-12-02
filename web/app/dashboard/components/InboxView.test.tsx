@@ -142,6 +142,35 @@ describe("InboxView", () => {
     expect(JSON.parse(String(reply.init?.body))).toEqual({ surface: "dashboard", option_id: "no" });
   });
 
+  it("denies an approval through /answer, with Deny first among its chips", async () => {
+    const approval: InboxItem = {
+      ...CHOICE,
+      id: "inb-perm",
+      correlation_id: "ask-perm",
+      text: "run rm -rf build/?",
+      question: { kind: "choice", scope: "tool_permission", options: [{ id: "allow", title: "Allow once" }] },
+    };
+    const calls = stubFetch([approval]);
+    render(<Harness />);
+    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    const chips = within(await screen.findByRole("group", { name: "Quick answers" })).getAllByRole("button");
+    expect(chips.map((b) => b.textContent)).toEqual(["Deny", "Allow once"]);
+    fireEvent.click(chips[0]);
+    await waitFor(() => expect(calls.some((c) => c.url === "/answer")).toBe(true));
+    const deny = calls.find((c) => c.url === "/answer")!;
+    expect(JSON.parse(String(deny.init?.body))).toEqual({ correlation_id: "ask-perm", outcome: "denied", surface: "dashboard" });
+  });
+
+  it("closes an ask with no options in one tap: Got it", async () => {
+    const calls = stubFetch([ASK], { ok: true, action: "acked" });
+    render(<Harness />);
+    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
+    await screen.findByText(/ask closed/);
+    const reply = calls.find((c) => c.url === "/inbox/inb-2/reply")!;
+    expect(JSON.parse(String(reply.init?.body))).toEqual({ surface: "dashboard", text: "Got it." });
+  });
+
   it("shows the daemon's refusal instead of claiming the reply went out", async () => {
     const fetchMock = vi.fn(async (url: string) =>
       url.startsWith("/inbox?") ? jsonResponse({ items: [ASK] }) : jsonResponse({ detail: "ask already closed" }, 409),
