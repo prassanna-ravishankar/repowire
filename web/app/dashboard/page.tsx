@@ -129,7 +129,8 @@ function DashboardInner() {
         const data: Event[] = await res.json();
         eventIdsRef.current = new Set(data.map((event) => event.id));
         if (data.length > 0) lastSeenIdRef.current = data[data.length - 1].id;
-        setEvents(data);
+        // As in ingestEvent: conversation signals stay out of the feed's window.
+        setEvents(data.filter((event) => !isConversationEvent(event)));
       }
     } catch (error) {
       console.error("Failed to fetch events:", error);

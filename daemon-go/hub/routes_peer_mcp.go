@@ -21,7 +21,8 @@ func (h *Hub) resolveLocalMCPPeer(w http.ResponseWriter, r *http.Request) (*prot
 	if value := r.URL.Query().Get("circle"); value != "" {
 		circle = &value
 	}
-	peer, err := h.reg.GetPeerByName(r.PathValue("name"), circle)
+	// The peer's own config: strict, never the human's surface alias.
+	peer, err := h.reg.ResolvePeer(r.PathValue("name"), circle)
 	if err != nil {
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return nil, nil, false

@@ -194,8 +194,9 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 	if err != nil {
 		return ConversationPostResponse{}, err
 	}
-	// A reply to an open ask the human holds answers it (#734).
-	if req.InReplyTo != "" && strings.TrimSpace(req.Text) != "" {
+	// A reply to an open ask the human holds answers it (#734), a photo
+	// alone included.
+	if req.InReplyTo != "" && (strings.TrimSpace(req.Text) != "" || len(req.Attachments) > 0) {
 		if item := h.askAnsweredBy(ctx, req.InReplyTo); item != nil && h.addressesAsker(AskRequest{ToPeer: req.To}, item) {
 			result, err := h.replyToInboxItem(ctx, item, InboxReplyRequest{Surface: req.Surface, Text: req.Text, Attachments: req.Attachments})
 			if err != nil {

@@ -147,6 +147,12 @@ func TestConversationPostTargets(t *testing.T) {
 	}
 	beta.waitFrame(func(f map[string]any) bool { return f["from_role"] == "human" })
 
+	// A photo alone answers too (#745).
+	cid3, item3 := ask("a picture?")
+	if code, got := post(map[string]any{"in_reply_to": item3, "attachments": []map[string]any{{"name": "a.png"}}, "idempotency_key": "photo"}); code != 200 || got["answered"] != "acked" || got["correlation_id"] != cid3 {
+		t.Fatalf("an attachment-only reply = %d %+v", code, got)
+	}
+
 	for _, to := range []string{"human", "prass"} {
 		if code, _ := post(map[string]any{"text": "me", "to": to, "idempotency_key": "self-" + to}); code != http.StatusUnprocessableEntity {
 			t.Fatalf("to %q = %d, want 422", to, code)

@@ -149,6 +149,34 @@ func (h *Hub) handleMessageDelivery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"peer": string(p.DisplayName), "peer_id": string(p.PeerID), "delivery": req.Mode})
 }
 
+// settingsPeer resolves the peer whose own settings a request changes. Unlike
+// an address, it never reads a surface alias as the human: "slack" names a
+// peer called slack, or no one.
+func (h *Hub) settingsPeer(identifier string) (*proto.Peer, error) {
+	if identifier == "" {
+		return nil, routeErr(http.StatusUnprocessableEntity, "peer is required")
+	}
+	var reg interface {
+		ResolvePeer(string, *string) (*proto.Peer, error)
+	}
+	switch {
+	case h.reg != nil:
+		reg = h.reg
+	case h.ask != nil && h.ask.reg != nil:
+		reg = h.ask.reg
+	default:
+		return nil, routeErr(http.StatusServiceUnavailable, "the registry is not available on this daemon")
+	}
+	p, err := reg.ResolvePeer(identifier, nil)
+	if err != nil {
+		return nil, routeErr(http.StatusConflict, err.Error())
+	}
+	if p == nil {
+		return nil, routeErr(http.StatusNotFound, "Unknown peer: "+identifier)
+	}
+	return p, nil
+}
+
 // messagePeer resolves the peer whose messages are asked for.
 func (h *Hub) messagePeer(identifier string) (*proto.Peer, error) {
 	if identifier == "" {
@@ -252,7 +280,7 @@ func (h *Hub) setMessageDelivery(ctx context.Context, identifier, mode string) (
 	if err := h.messagesReady(); err != nil {
 		return nil, err
 	}
-	p, err := h.messagePeer(identifier)
+	p, err := h.settingsPeer(identifier)
 	if err != nil {
 		return nil, err
 	}

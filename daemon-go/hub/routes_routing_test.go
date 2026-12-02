@@ -1099,3 +1099,7 @@ func TestHistoryLoaderStopsPromptlyDuringBackoff(t *testing.T) {
 		t.Fatal("a failed load must report counts unavailable")
 	}
 }
+
+func (r *trickyRegistry) ResolvePeer(identifier string, circle *string) (*proto.Peer, error) {
+	return r.GetPeerByName(identifier, circle)
+}

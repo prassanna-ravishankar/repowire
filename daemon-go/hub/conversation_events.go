@@ -43,9 +43,14 @@ type convAnnouncer struct {
 	hooked *service.Messages
 	// last is each item's last announced state, so one change reported
 	// twice (two inbox_updated for one answer) is announced once. Touched
-	// only by the worker.
+	// only by the worker. Duplicates arrive together, so it only needs the
+	// recent items: it is cleared when it reaches lastCap.
 	last map[string]string
 }
+
+// lastCap bounds convAnnouncer.last. Clearing it costs at most one repeated
+// signal per item, which clients already tolerate (they pull the item).
+const lastCap = 1024
 
 func (a *convAnnouncer) enqueue(f func(context.Context)) {
 	a.mu.Lock()
@@ -140,7 +145,7 @@ func (h *Hub) announceItem(ctx context.Context, id, op string) {
 	}
 	sig := it.Peer + "|" + it.Kind + "|" + it.State + "|" + it.ThreadID + "|" + fmt.Sprint(it.Unread)
 	if a := h.convEvents; a != nil {
-		if a.last == nil {
+		if a.last == nil || len(a.last) >= lastCap {
 			a.last = map[string]string{}
 		}
 		if a.last[it.ID] == sig && op == "updated" {

@@ -8,7 +8,7 @@ There is one human. The dashboard, the app, Telegram and Slack are doors to it, 
 
 Everything sent to the human is one inbox item, shown on every surface, and reading it on one surface reads it everywhere. Only the push is routed: an answer to the human's ask, or a reply in a thread the human started, is pushed only to the surface that message came from (the dashboard serves both the web and the app). When that surface is not live, it is pushed to every surface as usual, so an answer is never stranded. Everything else is pushed per `human.surfaces`. A surface that reconnects catches up on the unread items it missed, so it can still receive a narrowed answer that was never read elsewhere.
 
-The aliases are addresses only: they resolve when a message is sent to or from them, never for a lifecycle or identity change. `repowire peer unregister slack` with no Slack bridge registered is a 404, not the human.
+The aliases are addresses only: they resolve when a message is sent to or from them, never for a lifecycle, identity or settings change. `repowire peer unregister slack` with no Slack bridge registered is a 404, not the human, and so is setting `slack`'s message delivery, wire visibility or MCP servers. The names are reserved: no agent is renamed to `dashboard`, `telegram`, `slack`, `human` or the human peer's own name (a runtime session name is suffixed `-2`; an explicit rename is refused).
 
 Human surfaces have the `human` role. That role bypasses circle filtering so the human can see and address the mesh without being trapped in one project circle.
 
