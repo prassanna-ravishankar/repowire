@@ -439,6 +439,10 @@ type AskRequest struct {
 	// turn id. Stored and returned with the message, never resolved. Unlike
 	// ReplyTo it closes nothing.
 	InReplyTo string `json:"in_reply_to,omitempty"`
+	// deferUnreachable keeps the ask open for an agent with no live
+	// connection (service.DeliverAskParams.DeferUnreachable). Internal: the
+	// human's sends through POST /conversation set it.
+	deferUnreachable bool
 }
 
 // AskOrigin is where the human typed an ask.
@@ -731,6 +735,8 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		Question:      req.Question,
 		InReplyTo:     req.InReplyTo,
 		Surface:       surface,
+		// The human's send waits for an unreachable agent (POST /conversation).
+		DeferUnreachable: req.deferUnreachable,
 	})
 	if err != nil {
 		if di, ok := service.AsDeliveryInjection(err); ok {

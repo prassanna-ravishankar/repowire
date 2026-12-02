@@ -246,11 +246,14 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 }
 
 // humanSend sends the human's message to an agent as an ask: tracked until
-// the agent replies or acks, which is what "needs a reply" means to it.
+// the agent replies or acks, which is what "needs a reply" means to it. An
+// agent with no live connection gets it when it is back (deferred), as the
+// queued notify it replaces did.
 func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface string) (ConversationPostResponse, error) {
 	opened, err := h.openAsk(ctx, AskRequest{
 		FromPeer: string(human), ToPeer: to, Text: text, Attachments: attachments,
 		InReplyTo: inReplyTo, BypassCircle: true, Origin: &AskOrigin{Surface: surface},
+		deferUnreachable: true,
 	})
 	if err != nil {
 		return ConversationPostResponse{}, err
@@ -271,13 +274,16 @@ func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string
 // that quotes it and links back to it.
 func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto.PeerID, req ConversationPostRequest) (ConversationPostResponse, error) {
 	to := req.To
+	if _, _, err := h.remoteAddress(ctx, to); err == nil {
+		return ConversationPostResponse{}, routeErr(http.StatusUnprocessableEntity, "a peer on another machine is not a conversation here; use POST /notify")
+	}
 	if p := h.senderPeer(&to); p != nil {
 		if p.PeerID == human {
 			return ConversationPostResponse{}, routeErr(http.StatusUnprocessableEntity, "forward to an agent, not to yourself")
 		}
 		to = string(p.PeerID)
 	}
-	if item := h.askAnsweredBy(ctx, req.Forward); item != nil && item.ID == req.Forward {
+	if item := h.heldAsk(ctx, req.Forward, human); item != nil {
 		from := string(human)
 		if _, err := h.delegateAsk(ctx, item.CorrelationID, DelegateRequest{ToPeer: to, Note: strings.TrimSpace(req.Text), FromPeer: &from}); err != nil {
 			return ConversationPostResponse{}, err
@@ -292,14 +298,15 @@ func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto
 	if err != nil {
 		return ConversationPostResponse{}, err
 	}
-	text := "Forwarded from @" + from + ":\n" + quoteLines(body)
+	head := "Forwarded from @" + from + ":\n"
 	if note := strings.TrimSpace(req.Text); note != "" {
-		text = note + "\n\n" + text
+		head = note + "\n\n" + head
 	}
-	if err := service.CheckMessage(text); err != nil {
-		return ConversationPostResponse{}, err
-	}
-	resp, err := h.humanSend(ctx, human, to, text, req.Attachments, req.Forward, req.Surface)
+	text := head + quoteLines(clipForQuote(body, service.MessageTextLimit-len(head)))
+	// Like an email Fwd, it starts a new thread in the recipient's
+	// conversation: no in_reply_to, so it neither sits under the original nor
+	// answers an ask the original points at.
+	resp, err := h.humanSend(ctx, human, to, text, req.Attachments, "", req.Surface)
 	if err != nil {
 		return ConversationPostResponse{}, err
 	}
@@ -333,6 +340,36 @@ func (h *Hub) forwardedBody(ctx context.Context, id string) (from, body string, 
 		}
 	}
 	return "", "", routeErr(http.StatusNotFound, "no item "+id+" to forward")
+}
+
+// heldAsk is the inbox item named id when it is an ask the human holds now
+// (any kind: text, choice or acknowledge), else nil.
+func (h *Hub) heldAsk(ctx context.Context, id string, human proto.PeerID) *state.InboxItem {
+	if !strings.HasPrefix(id, "inb-") {
+		return nil
+	}
+	item, err := h.inbox.Get(ctx, id)
+	if err != nil || item == nil || item.Direction != state.InboxIn || item.Kind != "ask" || item.CorrelationID == "" {
+		return nil
+	}
+	if ask, ok := h.ask.asks.Get(item.CorrelationID); !ok || ask.Closed || ask.ToPeerID != human {
+		return nil
+	}
+	return item
+}
+
+// clipForQuote cuts text so its quoted form ("> " per line) fits in limit
+// bytes, marking the cut.
+func clipForQuote(text string, limit int) string {
+	quoted := func(t string) int { return len(t) + 2*(strings.Count(t, "\n")+1) }
+	if limit <= 0 || quoted(text) <= limit {
+		return text
+	}
+	const mark = "\n[… cut]"
+	for len(text) > 0 && quoted(text)+len(mark)+2 > limit {
+		text = text[:len(text)*9/10]
+	}
+	return strings.ToValidUTF8(text, "") + mark
 }
 
 // quoteLines prefixes each line with "> ".

@@ -294,6 +294,12 @@ type DeliverAskParams struct {
 	OnACPComplete func(ctx context.Context, cid string, reply, errMsg *string)
 	// Scheduled marks an ask a schedule or job fired: no orchestrator recall.
 	Scheduled bool
+	// DeferUnreachable keeps the ask open when its recipient has no live
+	// connection, instead of failing it: the open AskTracker row is the
+	// queue, as for a busy recipient, and the recipient's Stop hook surfaces
+	// it after its next turn. Set for the human's sends, which used to be
+	// queued notifies.
+	DeferUnreachable bool
 }
 
 // ----------------------------------------------------------------------------
@@ -753,6 +759,9 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		}
 		if errors.Is(err, ErrNotConnected) || errors.Is(err, ErrTransportUnavailable) {
 			d.markTransportUnreachable(ctx, target, "ask", err)
+			if params.DeferUnreachable {
+				return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil
+			}
 		}
 		return AskResult{}, err
 	}

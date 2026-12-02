@@ -449,61 +449,6 @@ func (i *Inbox) resolve(ctx context.Context, item *state.InboxItem, resolution, 
 // closed without them, and why, in words; "" when the close is recorded
 // elsewhere: the human's own answer (as the reply) or a cancel (WithdrawAsk,
 // with its actor). held reports whether the human still held the ask.
-// ccAnswer is the answer a human who forwarded ask should see: its reply
-// text (or chosen option) when it closed answered by someone the human
-// delegated it to. "" when the human did not forward it or it closed
-// without an answer.
-func ccAnswer(ask *Ask, reason string, human proto.PeerID) string {
-	if ask == nil || !ask.Closed || ask.ToPeerID == human {
-		return ""
-	}
-	forwarded := false
-	for _, d := range ask.Delegations {
-		if d.FromPeerID == human {
-			forwarded = true
-			break
-		}
-	}
-	if !forwarded {
-		return ""
-	}
-	switch reason {
-	case "ack_with_msg":
-		if ask.ReplyText != nil {
-			return strings.TrimSpace(*ask.ReplyText)
-		}
-	case "answered":
-		if ask.Answer == nil {
-			return ""
-		}
-		for _, v := range []*string{ask.Answer.Text, ask.Answer.Message, ask.Answer.OptionID} {
-			if v != nil && strings.TrimSpace(*v) != "" {
-				return strings.TrimSpace(*v)
-			}
-		}
-	}
-	return ""
-}
-
-// ccForwarded records the answer to an ask the human forwarded as their own
-// item, threaded under the one they forwarded. The ask has closed, so Store
-// keeps it as a note (never an ask: it does not need the human).
-func (i *Inbox) ccForwarded(ctx context.Context, ask *Ask, forwarded *state.InboxItem, text string) {
-	if _, err := i.Store(ctx, InboxStoreParams{
-		Kind:          InboxAnswer,
-		TraceID:       ask.CorrelationID,
-		TraceKind:     "ask",
-		FromPeerID:    string(ask.ToPeerID),
-		FromName:      string(ask.ToPeerName),
-		CorrelationID: ask.CorrelationID,
-		Text:          text,
-		Attachments:   ask.ReplyAttachments,
-		InReplyTo:     forwarded.ID,
-	}); err != nil {
-		log.Printf("inbox: cc the answer to forwarded %s: %v", ask.CorrelationID, err)
-	}
-}
-
 func closeResolution(ask *Ask, reason string, held bool) (resolution, why string) {
 	if !held {
 		// They handed it on, and it closed with its new holder.
@@ -533,6 +478,64 @@ func closeResolution(ask *Ask, reason string, held bool) (resolution, why string
 		return ResolutionClosed, "could not be delivered"
 	}
 	return ResolutionClosed, reason
+}
+
+// ccAnswer is the answer a human who forwarded ask should see: its reply
+// text (or chosen option) when it closed answered by someone the human
+// delegated it to. "" when the human did not forward it or it closed
+// without an answer.
+func ccAnswer(ask *Ask, reason string, human proto.PeerID) string {
+	if ask == nil || !ask.Closed || ask.ToPeerID == human {
+		return ""
+	}
+	forwarded := false
+	for _, d := range ask.Delegations {
+		// The human handed it on themselves (a reassign by the operator or
+		// an orchestrator sets By and is no forward).
+		if d.FromPeerID == human && d.By == "" {
+			forwarded = true
+			break
+		}
+	}
+	if !forwarded {
+		return ""
+	}
+	switch reason {
+	case "ack_with_msg":
+		if ask.ReplyText != nil {
+			return strings.TrimSpace(*ask.ReplyText)
+		}
+	case "answered":
+		if ask.Answer == nil || answeredByDefault(ask) {
+			return "" // a timer's default is nobody's answer
+		}
+		for _, v := range []*string{ask.Answer.Text, ask.Answer.Message, ask.Answer.OptionID} {
+			if v != nil && strings.TrimSpace(*v) != "" {
+				return strings.TrimSpace(*v)
+			}
+		}
+	}
+	return ""
+}
+
+// ccForwarded records the answer to an ask the human forwarded as a note to
+// them, linked under the item they forwarded: a note, never an ask, so it
+// does not need them. (The ask has closed, so it is not threaded by
+// correlation id; in_reply_to places it.)
+func (i *Inbox) ccForwarded(ctx context.Context, ask *Ask, forwarded *state.InboxItem, text string) {
+	if _, err := i.Store(ctx, InboxStoreParams{
+		Kind:          InboxNotify,
+		TraceID:       ask.CorrelationID,
+		TraceKind:     "ask",
+		FromPeerID:    string(ask.ToPeerID),
+		FromName:      string(ask.ToPeerName),
+		CorrelationID: ask.CorrelationID,
+		Text:          text,
+		Attachments:   ask.ReplyAttachments,
+		InReplyTo:     forwarded.ID,
+	}); err != nil {
+		log.Printf("inbox: cc the answer to forwarded %s: %v", ask.CorrelationID, err)
+	}
 }
 
 // SweepLost marks lost every unanswered ask item whose ask the tracker no

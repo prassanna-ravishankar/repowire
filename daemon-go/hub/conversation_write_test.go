@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -287,6 +289,9 @@ func TestConversationSendForward(t *testing.T) {
 	if code != 200 || quoted["forwarded"] != "sent" {
 		t.Fatalf("forward of a note = %d %+v", code, quoted)
 	}
+	if quoted["peer"] != string(beta.id) {
+		t.Fatalf("a forward starts a thread with its recipient, got peer %v", quoted["peer"])
+	}
 	frame := beta.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == quoted["correlation_id"] })
 	if text := fmt.Sprint(frame["text"]); !strings.Contains(text, "Forwarded from @alpha") || !strings.Contains(text, "> build is red\n> on main") {
 		t.Fatalf("the forwarded text = %q", text)
@@ -303,5 +308,75 @@ func TestConversationSendForward(t *testing.T) {
 	}
 	if code, _ := post(map[string]any{"forward": "inb-nope", "to": string(beta.id), "idempotency_key": "b4"}); code != 404 {
 		t.Fatalf("forward of an unknown item = %d, want 404", code)
+	}
+}
+
+// Review of #753: a send to an agent with no connection waits for it; a
+// reassign is no forward (no copy); forwarding the asker's note back to the
+// asker never answers the asker's ask.
+func TestConversationSendForwardEdges(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	gone := s.connect(t, map[string]any{"display_name": "gone", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/gone"}, nil)
+	post := func(body map[string]any) (int, map[string]any) {
+		t.Helper()
+		resp := postJSON(t, s.srv.URL+"/conversation", body)
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	ctx := context.Background()
+
+	// No connection: accepted, open, and nothing failed.
+	_ = gone.conn.Close(websocket.StatusNormalClosure, "")
+	deadline := time.Now().Add(3 * time.Second)
+	for s.h.transport.IsConnected(gone.id) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	code, sent := post(map[string]any{"text": "when you are back: rebase", "to": string(gone.id), "idempotency_key": "g1"})
+	cid, _ := sent["correlation_id"].(string)
+	if code != 200 || cid == "" {
+		t.Fatalf("a send to an agent with no connection = %d %+v", code, sent)
+	}
+	if ask, ok := s.asks.Get(cid); !ok || ask.Closed {
+		t.Fatalf("the send to an unreachable agent is not open: %+v", ask)
+	}
+
+	// A reassign (operator) is no forward: no copy for the human.
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "human", "text": "port?"}))
+	rcid := asked["correlation_id"].(string)
+	held := s.itemFor(t, rcid)
+	if _, err := s.asks.Claim(rcid); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.asks.Reassign(ctx, rcid, service.ReassignParams{By: "operator", To: beta.id, ToName: "beta-claude-code", Reason: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	s.asks.Release(rcid)
+	decodeBody(t, postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": rcid, "from_peer": string(beta.id), "message": "8080"}))
+	s.waitStage(t, rcid, "inbox_resolved")
+	items, _ := s.store.ListInbox(ctx, state.InboxFilter{})
+	for _, it := range items {
+		if it.InReplyTo == held.ID && it.Direction == state.InboxIn {
+			t.Fatalf("a reassign copied its answer to the human: %+v", it)
+		}
+	}
+
+	// The asker's note about its ask, forwarded back to the asker: a new
+	// send, never the answer.
+	open := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "human", "text": "ship?"}))
+	ocid := open["correlation_id"].(string)
+	note := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "human", "text": "still waiting on ship?", "correlation_id": ocid}))
+	code, fwd := post(map[string]any{"forward": note["inbox_item_id"], "to": string(alpha.id), "idempotency_key": "f9"})
+	if code != 200 || fwd["forwarded"] != "sent" || fwd["answered"] != nil {
+		t.Fatalf("forwarding the asker's note back = %d %+v", code, fwd)
+	}
+	if ask, ok := s.asks.Get(ocid); !ok || ask.Closed {
+		t.Fatalf("forwarding the note answered the ask: %+v", ask)
 	}
 }
