@@ -92,8 +92,9 @@ struct Composer: View {
 
     private var draftKey: String { "draft.\(peer.peerId)" }
     private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
-    /// The daemon refuses a message to an offline agent rather than holding it.
-    private var canSend: Bool { hasContent && peer.status != .offline }
+    /// An offline agent gets the message when it is back: the daemon holds
+    /// every human send (re-audit N1), so there is nothing to refuse here.
+    private var canSend: Bool { hasContent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
@@ -156,6 +157,13 @@ struct Composer: View {
             .padding(.horizontal, Theme.Space.xs)
             .padding(.vertical, Theme.Space.xxs)
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.pill, style: .continuous))
+            if peer.status == .offline {
+                Text("Waits until \(model.name(peer)) is back")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.Palette.muted)
+                    .padding(.horizontal, Theme.Space.m)
+                    .accessibilityIdentifier("composer.waits")
+            }
         }
         .padding(.horizontal, Theme.Space.m)
         .padding(.vertical, Theme.Space.s)
@@ -224,7 +232,6 @@ struct Composer: View {
     }
 
     private var placeholder: String {
-        if peer.status == .offline { return "\(model.name(peer)) is offline" }
         if replying { return "Reply to \(model.name(peer))" }
         if quote != nil { return "Reply" }
         return "Message \(model.name(peer))"

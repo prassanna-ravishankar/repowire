@@ -282,8 +282,8 @@ final class AppModel {
         case working
         /// Delivered, the agent is idle, and the ask is still open.
         case unanswered(since: Date)
-        /// The agent went offline with the ask open (the daemon does not hold
-        /// asks for an offline agent, so it may never see it).
+        /// The agent is offline with the ask open: the daemon holds it and
+        /// delivers it when the agent is back.
         case offline
         /// The daemon gave up delivering it.
         case failed

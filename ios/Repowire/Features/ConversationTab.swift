@@ -576,7 +576,7 @@ struct ItemRow: View {
         case "answered": return .init(text: "Answered", symbol: "checkmark", tint: Theme.Palette.muted)
         case "expired": return .init(text: "Expired", symbol: "clock", tint: Theme.Palette.muted)
         case "lost": return .init(text: "Lost", symbol: "minus.circle", tint: Theme.Palette.muted)
-        case "closed": return .init(text: "Closed without your reply", symbol: "minus.circle", tint: Theme.Palette.muted)
+        case "closed": return .init(text: "Closed", symbol: "minus.circle", tint: Theme.Palette.muted)
         default: return nil
         }
     }

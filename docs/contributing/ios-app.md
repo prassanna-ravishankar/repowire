@@ -1,6 +1,6 @@
 # iOS app
 
-The native client lives in `ios/`. It is a SwiftUI app that reaches a daemon through the relay, sends as `@dashboard`, and renders the human inbox as the `ios` surface, plus a Swift package with everything that does not need UIKit.
+The native client lives in `ios/`. It is a SwiftUI app that reaches a daemon through the relay, sends as the human through `POST /conversation`, and renders the human inbox as the `ios` surface, plus a Swift package with everything that does not need UIKit.
 
 | Path | Contents |
 | --- | --- |
@@ -55,7 +55,8 @@ All traffic goes through the relay tunnel with `Authorization: Bearer <relay key
 | --- | --- |
 | Roster, transcript, jobs | `GET /peers`, `GET /peers/{name}/transcript`, `GET /jobs` |
 | Live updates | `GET /events/stream` (SSE), with `GET /events?since=<id>` to recover gaps after a reconnect |
-| Send | `POST /ask` or `POST /notify` with `from_peer: "dashboard"` |
+| Send, reply, forward | `POST /conversation` with `surface: "ios"` and an idempotency key (`forward` names the item; Forward shows only when `GET /conversations` has `capabilities.forward`); a daemon without the route gets `POST /ask`. Crash reports go to the orchestrator as `POST /notify` |
+| Conversation | `GET /conversation` and `GET /conversations` |
 | Answer a question | `POST /answer` with `option_id`, `outcome`, or `text` |
 | Inbox | `GET /inbox`, `POST /inbox/{id}/read` and `POST /inbox/{id}/reply` with `surface: "ios"`; reloaded on `inbox_item` and `inbox_updated` events |
 | Push registration | `POST /push/devices` (tunneled to the daemon), then `POST /push/devices/verify` (answered by the relay) with the nonce from the relay's background push |
