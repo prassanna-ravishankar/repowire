@@ -80,7 +80,7 @@ Dashboard spawn and backend controls use the same spawn configuration as CLI and
 - CLI: `repowire peer new`, `repowire peer restart`.
 - MCP: `spawn_peer`, `kill_peer`, `restart_peer`.
 - HTTP: `POST /spawn`, `POST /peers/{peer_id}/fork-backend`, and session-control routes exposed by the daemon.
-- Dashboard: spawn dialog, backend/profile controls, non-destructive `Fork to…`, and **Restart peer** beside **Unregister peer** in a peer header.
+- Dashboard: spawn dialog, backend/profile controls, non-destructive `Fork to…`, and **Restart peer** and **Unregister peer** under an agent's **i** → Advanced.
 
 ## Limits
 

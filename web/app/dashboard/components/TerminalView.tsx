@@ -28,6 +28,7 @@ const REFUSAL_TITLE: Record<string, string> = {
   missing_pane: "No terminal",
   too_many_viewers: "Too many viewers",
   too_large: "Too large to show",
+  unsupported: "Update Repowire",
 };
 
 export function TerminalView({ peer, apiBase, onBack }: { peer: Peer; apiBase: string; onBack: () => void }) {
@@ -53,7 +54,12 @@ export function TerminalView({ peer, apiBase, onBack }: { peer: Peer; apiBase: s
     void fetch(url)
       .then(async (res) => {
         const body = await res.json().catch(() => null);
-        if (closed || !body) return;
+        if (closed) return;
+        if (!body || (!res.ok && typeof body.error !== "string")) {
+          // A daemon from before the pane view answers with plain text.
+          take({ error: "unsupported", hint: "This laptop's Repowire has no terminal view yet. Update it to see the pane." });
+          return;
+        }
         take(body);
         if (!res.ok || typeof EventSource === "undefined") return;
         source = new EventSource(`${url}/stream`);
@@ -78,7 +84,7 @@ export function TerminalView({ peer, apiBase, onBack }: { peer: Peer; apiBase: s
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="terminal-view">
-      <div className="flex items-center gap-3 border-b border-border-faint bg-surface-dim px-4 py-3 md:px-6">
+      <div className="sticky top-[var(--topbar-offset)] z-10 flex items-center gap-3 border-b border-border-faint bg-surface-dim px-4 py-3 md:static md:px-6">
         <button onClick={onBack} aria-label="Back to the thread" className="flex h-8 w-8 items-center justify-center rounded-full text-outline hover:bg-surface-container-high hover:text-on-surface">
           <ArrowLeft className="h-4 w-4" />
         </button>

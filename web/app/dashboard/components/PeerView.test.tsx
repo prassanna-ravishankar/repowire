@@ -4,7 +4,6 @@ import { PeerView, userTurnView, type Provenance } from "./PeerView";
 import { __resetProtectionForTests, getFrozenThread, isProtected } from "../lib/protection";
 import { __resetDraftsForTests, getDraftText, setDraftFile, setDraftText } from "../lib/drafts";
 import { __resetHistoryForTests, getHistory, pushHistory } from "../lib/history";
-import { __resetTemplatesForTests, listTemplates, saveTemplate } from "../lib/templates";
 import type { Event, InboxItem, Peer } from "../types";
 
 /** The "i" view's Advanced section, where the web-only actions are. */
@@ -90,7 +89,6 @@ beforeEach(() => {
   __resetProtectionForTests();
   __resetDraftsForTests();
   __resetHistoryForTests();
-  __resetTemplatesForTests();
   vi.stubGlobal(
     "fetch",
     vi.fn(() => new Promise<Response>(() => {})),
@@ -101,7 +99,6 @@ afterEach(() => {
   __resetProtectionForTests();
   __resetDraftsForTests();
   __resetHistoryForTests();
-  __resetTemplatesForTests();
   vi.unstubAllGlobals();
 });
 
@@ -2239,11 +2236,43 @@ describe("PeerView agent info (app parity)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Share a link/ }));
     expect(await screen.findByText("https://relay.example/s/abc")).toBeTruthy();
-    expect(JSON.parse(String(calls.find((c) => c.url === "/shares")!.init!.body))).toEqual({ peer_name: PEER.peer_id, permissions: "ro" });
+    expect(JSON.parse(String(calls.find((c) => c.url === "/shares" && c.init?.method === "POST")!.init!.body))).toEqual({ peer_name: PEER.peer_id, permissions: "ro" });
     fireEvent.click(screen.getByRole("button", { name: "stop sharing" }));
     await waitFor(() => expect(calls.some((c) => c.url === "/shares/sh-1" && c.init?.method === "DELETE")).toBe(true));
 
     fireEvent.click(screen.getByRole("button", { name: "Back to the thread" }));
     expect(screen.queryByTestId("agent-info")).toBeNull();
+  });
+});
+
+describe("PeerView agent info: review fixes", () => {
+  it("the palette's Set description opens the editor on the first run, and only for that visit", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const { rerender } = render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} editDescriptionSignal={0} />);
+    rerender(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} editDescriptionSignal={1} />);
+    expect(screen.getByLabelText("Peer description")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back to the thread" }));
+    fireEvent.click(screen.getByRole("button", { name: "Agent info" }));
+    expect(screen.getByTestId("agent-info").querySelector("details")?.open).toBe(false);
+    expect(screen.queryByLabelText("Peer description")).toBeNull();
+  });
+
+  it("finds a live link made earlier, and says so when stopping it fails", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === "/shares" && !init?.method) {
+          return new Response(JSON.stringify([{ share_id: "sh-old", peer_id: PEER.peer_id, url: "https://relay.example/s/old" }]), { status: 200 });
+        }
+        if (String(input) === "/shares/sh-old") return new Response(JSON.stringify({ detail: "relay unreachable" }), { status: 502 });
+        return new Promise<Response>(() => {});
+      }),
+    );
+    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent info" }));
+    expect(await screen.findByText("https://relay.example/s/old")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "stop sharing" }));
+    expect(await screen.findByText(/Not stopped: relay unreachable/)).toBeTruthy();
+    expect(screen.getByText("https://relay.example/s/old")).toBeTruthy();
   });
 });

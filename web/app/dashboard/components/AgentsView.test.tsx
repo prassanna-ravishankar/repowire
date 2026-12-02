@@ -67,7 +67,7 @@ describe("agentSections", () => {
 describe("AgentsView", () => {
   it("shows each agent's state and status line, the waiting ask first", () => {
     view([ORCH, BUSY, IDLE, GONE, ASKER], [ASK]);
-    const row = (name: string) => screen.getByRole("button", { name: `Open @${name}` });
+    const row = (name: string) => screen.getByRole("button", { name: new RegExp(`^Open @${name}:`) });
     expect(within(row("builder")).getByTestId("badge-working")).toBeTruthy();
     expect(row("builder").textContent).toContain("Working · rebasing #749");
     expect(within(row("asker")).getByTestId("badge-asking")).toBeTruthy();
@@ -82,8 +82,8 @@ describe("AgentsView", () => {
     const onOpen = vi.fn();
     view([ORCH, BUSY, IDLE], [], { onOpen });
     fireEvent.change(screen.getByLabelText("Search agents"), { target: { value: "rebasing" } });
-    expect(screen.queryByRole("button", { name: "Open @idle" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Open @builder" }));
+    expect(screen.queryByRole("button", { name: /^Open @idle:/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Open @builder:/ }));
     expect(onOpen).toHaveBeenCalledWith(BUSY);
   });
 
@@ -105,7 +105,7 @@ describe("AgentsView", () => {
   it("collapses a circle", () => {
     view([IDLE, peer({ name: "other", circle: "research" })]);
     fireEvent.click(screen.getByRole("button", { name: /Session 1/ }));
-    expect(screen.queryByRole("button", { name: "Open @idle" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Open @other" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Open @idle:/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Open @other:/ })).toBeTruthy();
   });
 });

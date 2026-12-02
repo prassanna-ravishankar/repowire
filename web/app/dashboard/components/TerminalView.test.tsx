@@ -26,3 +26,11 @@ describe("TerminalView", () => {
     expect(screen.getByText("This agent runs without a terminal pane.")).toBeTruthy();
   });
 });
+
+describe("TerminalView on an older daemon", () => {
+  it("says to update rather than loading forever", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("404 page not found", { status: 404 })));
+    render(<TerminalView peer={PEER} apiBase="" onBack={() => {}} />);
+    expect(await screen.findByText("Update Repowire")).toBeTruthy();
+  });
+});

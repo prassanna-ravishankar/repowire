@@ -59,9 +59,10 @@ export function agentSections(peers: Peer[]): AgentSection[] {
   const rest = peers.filter((p) => p.role !== "orchestrator");
   const circles = new Map<string, Peer[]>();
   for (const p of rest) {
-    const list = circles.get(p.circle) ?? [];
+    const key = p.circle || "default";
+    const list = circles.get(key) ?? [];
     list.push(p);
-    circles.set(p.circle, list);
+    circles.set(key, list);
   }
   const sections: AgentSection[] = [];
   if (orchestrators.length > 0) sections.push({ key: "orchestrator", title: "Orchestrator", peers: orchestrators, collapsible: false });
@@ -112,7 +113,21 @@ export function AgentsView({
     const term = query.trim().toLowerCase();
     if (!term) return peers;
     return peers.filter((p) =>
-      [p.name, p.display_name, p.metadata?.agent_nickname ?? "", p.description ?? "", p.circle, circleTitle(p.circle)].join(" ").toLowerCase().includes(term),
+      [
+        p.name,
+        p.display_name,
+        p.metadata?.agent_nickname ?? "",
+        p.description ?? "",
+        p.circle,
+        circleTitle(p.circle),
+        p.backend ?? "",
+        p.model ?? "",
+        p.path,
+        String(p.metadata?.branch ?? ""),
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(term),
     );
   }, [peers, query]);
   const sections = agentSections(shown);
@@ -176,7 +191,13 @@ export function AgentsView({
                   <ul>
                     {section.peers.map((peer) => (
                       <li key={peer.peer_id}>
-                        <AgentRow peer={peer} waiting={waiting.get(peer.peer_id) ?? null} onOpen={() => onOpen(peer)} />
+                        <AgentRow
+                          peer={peer}
+                          waiting={waiting.get(peer.peer_id) ?? null}
+                          // Several orchestrators look alike: name their circle.
+                          circle={section.key === "orchestrator" && section.peers.length > 1 ? circleTitle(peer.circle) : null}
+                          onOpen={() => onOpen(peer)}
+                        />
                       </li>
                     ))}
                   </ul>
@@ -190,11 +211,13 @@ export function AgentsView({
   );
 }
 
-function HeaderButton({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+function HeaderButton({ label, onClick, expanded, children }: { label: string; onClick: () => void; expanded?: boolean; children: React.ReactNode }) {
   return (
     <button
       onClick={onClick}
       aria-label={label}
+      aria-haspopup={expanded === undefined ? undefined : "menu"}
+      aria-expanded={expanded}
       title={label}
       className="flex h-8 w-8 items-center justify-center rounded-full border border-border text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface"
     >
@@ -235,7 +258,7 @@ function MoreMenu({ onSpawn, onBroadcast }: { onSpawn: () => void; onBroadcast: 
   );
   return (
     <div ref={ref} className="relative">
-      <HeaderButton label="More" onClick={() => setOpen((v) => !v)}>
+      <HeaderButton label="More" expanded={open} onClick={() => setOpen((v) => !v)}>
         <MoreHorizontal className="h-4 w-4" />
       </HeaderButton>
       {open && (
@@ -253,7 +276,7 @@ function initials(name: string): string {
   return ((parts[0]?.[0] ?? "?") + (parts[1]?.[0] ?? "")).toUpperCase();
 }
 
-function AgentRow({ peer, waiting, onOpen }: { peer: Peer; waiting: InboxItem | null; onOpen: () => void }) {
+function AgentRow({ peer, waiting, circle, onOpen }: { peer: Peer; waiting: InboxItem | null; circle: string | null; onOpen: () => void }) {
   const name = peerLabel(peer);
   const offline = peer.status === "offline";
   const working = !offline && peer.turn_state === "working";
@@ -263,17 +286,20 @@ function AgentRow({ peer, waiting, onOpen }: { peer: Peer; waiting: InboxItem | 
   if (waiting) {
     line = `Waiting for you: ${waiting.text.replace(/\s+/g, " ").trim()}`;
     accent = true;
-  } else if (working || peer.turn_state === "awaiting_input") {
+  } else if (peer.addressable === false) {
+    line = `Can't take messages${peer.addressable_reason ? `: ${peer.addressable_reason}` : ""}`;
+  } else if (working || (!offline && peer.turn_state === "awaiting_input")) {
     line = [activityLabel(peer), peer.description].filter(Boolean).join(" · ");
   } else if (offline) {
     line = peer.last_seen ? `Last seen ${timeAgo(peer.last_seen)}` : "Offline";
   } else {
     line = peer.description || activityLabel(peer);
   }
+  if (circle) line = `${circle} · ${line}`;
   return (
     <button
       onClick={onOpen}
-      aria-label={`Open @${name}`}
+      aria-label={`Open @${name}: ${line}`}
       className="flex w-full items-center gap-3 border-b border-border-faint px-4 py-2.5 text-left transition-colors hover:bg-surface-container-high md:px-6"
     >
       <span className="relative shrink-0">

@@ -602,11 +602,15 @@ export function PeerView({
   useEffect(() => {
     setActiveTab("chat");
     setShowSearch(false);
+    setDescribing(false);
   }, [peer.peer_id]);
-  // The palette's "Set description" opens the info view, where it is edited.
+  // The palette's "Set description" opens the info view with the editor
+  // showing, for that visit only.
   const [seenDescribe, setSeenDescribe] = useState(editDescriptionSignal);
+  const [describing, setDescribing] = useState(false);
   if (editDescriptionSignal !== seenDescribe) {
     setSeenDescribe(editDescriptionSignal);
+    setDescribing(true);
     setActiveTab("info");
   }
 
@@ -639,7 +643,10 @@ export function PeerView({
           <TerminalSquare className="h-4 w-4" />
         </button>
         <button
-          onClick={() => setActiveTab("info")}
+          onClick={() => {
+            setDescribing(false);
+            setActiveTab("info");
+          }}
           aria-label="Agent info"
           title="Agent info"
           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface"
@@ -748,9 +755,13 @@ export function PeerView({
         <TerminalView peer={peer} apiBase={apiBase} onBack={() => setActiveTab("chat")} />
       ) : activeTab === "info" ? (
         <AgentInfo
+          key={`${peer.peer_id}:${describing}`}
           peer={peer}
           apiBase={apiBase}
-          onBack={() => setActiveTab("chat")}
+          onBack={() => {
+            setDescribing(false);
+            setActiveTab("chat");
+          }}
           onOpen={setActiveTab}
           onSearch={() => {
             setShowSearch(true);
@@ -758,7 +769,7 @@ export function PeerView({
           }}
           onChanged={onSent}
           onUnregistered={onClose}
-          editDescriptionSignal={editDescriptionSignal}
+          describing={describing}
         />
       ) : (
         <SubPage title={activeTab === "history" ? "History" : activeTab === "messages" ? "Messages" : "MCP servers"} onBack={() => setActiveTab("info")}>
@@ -813,7 +824,7 @@ function AgentInfo({
   onSearch,
   onChanged,
   onUnregistered,
-  editDescriptionSignal,
+  describing,
 }: {
   peer: Peer;
   apiBase: string;
@@ -822,7 +833,8 @@ function AgentInfo({
   onSearch: () => void;
   onChanged: () => void;
   onUnregistered: () => void;
-  editDescriptionSignal: number;
+  /** Opened by the palette's "Set description": Advanced open, editing. */
+  describing: boolean;
 }) {
   const [share, setShare] = useState<{ id: string; url: string } | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
@@ -831,6 +843,25 @@ function AgentInfo({
   const [unregistering, setUnregistering] = useState(false);
   const [unregisterError, setUnregisterError] = useState<string | null>(null);
   const { folder, parent } = peer.path ? shortPath(peer.path) : { folder: "", parent: "" };
+
+  // A link made earlier (from here, the app or the CLI) is shown, so it can
+  // be stopped: the relay lists every live link.
+  useEffect(() => {
+    let live = true;
+    void fetch(`${apiBase}/shares`)
+      .then(async (res) => (res.ok ? res.json() : []))
+      .then((links: Record<string, unknown>[]) => {
+        if (!live || !Array.isArray(links)) return;
+        const mine = links.find(
+          (l) => (l.peer_id === peer.peer_id || l.peer_name === peer.peer_id || l.peer_name === peerLabel(peer)) && typeof l.url === "string" && !l.revoked,
+        );
+        if (mine) setShare((cur) => cur ?? { id: String(mine.share_id ?? ""), url: String(mine.url) });
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [apiBase, peer]);
 
   const createShare = async () => {
     setSharing(true);
@@ -852,8 +883,19 @@ function AgentInfo({
   };
   const stopSharing = async () => {
     if (!share) return;
-    await fetch(`${apiBase}/shares/${encodeURIComponent(share.id)}`, { method: "DELETE" }).catch(() => undefined);
-    setShare(null);
+    setShareError(null);
+    try {
+      if (!share.id) throw new Error("this link has no id to stop it by; revoke it with repowire share list / revoke");
+      const res = await fetch(`${apiBase}/shares/${encodeURIComponent(share.id)}`, { method: "DELETE" });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(typeof body.detail === "string" ? body.detail : `Error ${res.status}`);
+      }
+      setShare(null);
+    } catch (error) {
+      // The link is still live: say so, and keep offering to stop it.
+      setShareError(`Not stopped: ${error instanceof Error ? error.message : "the daemon did not answer"}`);
+    }
   };
   const copyShare = async () => {
     if (!share) return;
@@ -882,12 +924,10 @@ function AgentInfo({
     }
   };
 
-  // The palette's "Set description" opens Advanced with the editor.
-  const advancedOpen = editDescriptionSignal > 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-info">
-      <div className="flex items-center gap-3 border-b border-border-faint bg-surface-dim px-4 py-3 md:px-6">
+      <div className="sticky top-[var(--topbar-offset)] z-10 flex items-center gap-3 border-b border-border-faint bg-surface-dim px-4 py-3 md:static md:px-6">
         <button onClick={onBack} aria-label="Back to the thread" className="flex h-8 w-8 items-center justify-center rounded-full text-outline hover:bg-surface-container-high hover:text-on-surface">
           <ArrowLeft className="h-4 w-4" />
         </button>
@@ -926,12 +966,12 @@ function AgentInfo({
           {shareError && <p role="alert" className="text-xs text-error">{shareError}</p>}
         </div>
 
-        <details key={advancedOpen ? "open" : "closed"} open={advancedOpen} className="group mt-6 rounded-md border border-border-faint">
+        <details open={describing || undefined} className="group mt-6 rounded-md border border-border-faint">
           <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm text-outline hover:text-on-surface">
             <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" /> Advanced
           </summary>
           <div className="space-y-3 border-t border-border-faint px-3 py-3">
-            <PeerDescription key={peer.peer_id} peer={peer} apiBase={apiBase} onSaved={onChanged} editSignal={editDescriptionSignal} />
+            <PeerDescription key={peer.peer_id} peer={peer} apiBase={apiBase} onSaved={onChanged} startEditing={describing} />
             <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-outline">
               {peer.path ? <PathCopyButton path={peer.path} parent={parent} folder={folder} /> : null}
               <GitStatusBadge status={peer.metadata?.git_status} />

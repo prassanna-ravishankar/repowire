@@ -170,15 +170,23 @@ function DashboardInner() {
       : "No orchestrator is running: start one with repowire orchestrator start, or pick an agent.";
   }, [peers]);
 
-  const go = useCallback((view: MainView) => {
-    setSelectedPeerId(null);
-    setAgentsPage("list");
-    if (view === "inbox") setInboxNeedsYou(false);
-    setMainView(view);
-  }, []);
+  // Each place keeps where it was, as the app's tabs do; choosing Agents
+  // again while on it goes back to the list.
+  const go = useCallback(
+    (view: MainView) => {
+      if (view === "agents" && mainView === "agents") {
+        setSelectedPeerId(null);
+        setAgentsPage("list");
+      }
+      if (view === "inbox") setInboxNeedsYou(false);
+      setMainView(view);
+    },
+    [mainView],
+  );
 
   const openAgent = useCallback((peer: Peer) => {
     setSelectedPeerId(peer.peer_id);
+    setAgentsPage("list");
     setMainView("agents");
   }, []);
 
@@ -215,12 +223,12 @@ function DashboardInner() {
       { id: "broadcast", label: "Broadcast to the mesh…" },
       { id: "refresh", label: "Refresh" },
     ];
-    if (selectedPeer) list.unshift({ id: "describe", label: `Set description of @${peerLabel(selectedPeer)}…` });
+    if (selectedPeer && mainView === "agents") list.unshift({ id: "describe", label: `Set description of @${peerLabel(selectedPeer)}…` });
     for (const peer of visiblePeers) {
       list.push({ id: "peer:" + peer.peer_id, label: `Open @${peerLabel(peer)}`, hint: `${peer.circle || "default"} · ${peer.status}` });
     }
     return list;
-  }, [selectedPeer, visiblePeers, inbox.unread]);
+  }, [selectedPeer, mainView, visiblePeers, inbox.unread]);
 
   const runCommand = useCallback(
     (id: string) => {
@@ -282,7 +290,7 @@ function DashboardInner() {
               needsYou={inboxNeedsYou}
               onOpenConversation={openInConversation}
             />
-          ) : selectedPeer ? (
+          ) : mainView === "agents" && selectedPeer ? (
             <PeerView
               peer={selectedPeer}
               events={events}
