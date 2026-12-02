@@ -31,6 +31,8 @@ type Hub struct {
 	transport *service.WebSocketTransport
 	router    *service.MessageRouter
 	authToken string
+	// replyOnce makes inbox replies idempotent by the surface's message ref (#725).
+	replyOnce replyOnce
 	// beforeConnect, when set by a test, runs between a peer's registration
 	// and the attach of its socket.
 	beforeConnect func(proto.PeerID)

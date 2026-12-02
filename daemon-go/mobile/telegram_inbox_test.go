@@ -268,7 +268,7 @@ func TestTelegramReplyToAnInboxMessageRepliesThroughTheInbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := nextAction(requests)
-	if req.path != "/inbox/reply" || req.payload["surface_ref"] != "301" || req.payload["ref"] != "500" || req.payload["text"] != "yes, merge" {
+	if req.path != "/inbox/reply" || req.payload["surface_ref"] != "301" || req.payload["ref"] != "500" || req.payload["message_ref"] != "500" || req.payload["text"] != "yes, merge" {
 		t.Fatalf("reply request = %+v", req)
 	}
 	for len(requests) > 0 {
