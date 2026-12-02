@@ -28,10 +28,10 @@ For remote access without inbound ports, enable [Relay access](relay-access.md) 
 
 ## Layout
 
-The dashboard has three places, as the app does: **Conversation**, **Inbox** and **Agents**. A dot beside them shows the connection to the daemon (hover for its state). On a phone they are tabs at the bottom.
+The dashboard has three places, as the app does: **Inbox**, **Conversation** and **Agents**. It opens on Conversation. A dot beside them shows the connection to the daemon (hover for its state). On a phone they are tabs at the bottom.
 
+- **Inbox**: everything agents sent you, below. Its badge is the number of open asks waiting on you, the same count as the **N need you** pill and the app's badge.
 - **Conversation** (the home): your conversations with the mesh, below.
-- **Inbox**: everything agents sent you, below.
 - **Agents**: every agent, and each agent's own thread. Its header holds **Jobs**, **Settings** (configuration, theme, integrations) and a **⋯** menu with **Spawn an agent** and **Broadcast to the mesh**.
 
 Everything else is in **Cmd-K**.
@@ -40,11 +40,13 @@ Everything else is in **Cmd-K**.
 
 The **Conversation** view is where the dashboard opens. It shows your conversations with the mesh the way the iOS app does, read from the daemon's [conversation projection](../../reference/http-api.md) (`GET /conversation`), so every surface shows the same items in the same places.
 
-- **Talking to** picks the conversation. **Every agent** comes first and is the default: everything to and from you, across all agents. Then there is one row per agent you have talked with (the orchestrator is always listed). Each row shows its open questions for you (**? N**) and its unread items. Picking a row only changes this view; nothing is stored or shared.
+- **Talking to** picks the conversation. **Every agent** comes first and is the default: everything to and from you, across all agents. Then there is one row per agent you have talked with (the orchestrator is always listed). Each row shows its open questions for you (**? N**) and its unread items; the picker itself carries no count. Picking a row only changes this view; nothing is stored or shared.
 - **Direct | Chatter | All** is the zoom. **Direct** is your asks, answers and messages with the agent. **Chatter** adds the mesh activity they set off (delegations, the asker's ask closing, follow-up asks that set `in_reply_to`). **All** is everything about that agent, with filters for Messages, Asks, Delivery, Peers, System and Turns. At All the view is read-only.
 - The **N need you** pill counts the open asks waiting on you, from every agent. It opens the Inbox at **Needs you**.
-- The composer talks to what you're viewing: **Message alpha** in an agent's conversation, **Message Orchestrator** in Every agent. While an agent's question is open, **Replying to** shows what your next message answers; dismiss it to send a new message instead. **Reply** on an item answers that item, and the message goes to that item's agent. Sends go through `POST /conversation` with an idempotency key, so a retry after a dropped connection sends once.
-- Answers fold under their ask. An item the agent or the daemon closed is labelled (withdrawn, expired, closed, lost).
+- An open ask to you is marked **Needs you** and carries its quick answers as chips, the same set the app and the agent's thread show: an approval offers **Deny** and its options, a choice its options, and any other ask **Got it** (which replies "Got it." and closes it). Deny goes through `POST /answer`; the other chips through `POST /inbox/{id}/reply`. A choice is answered only by its chips, so it has no **Reply**.
+- The composer talks to what you're viewing: **Message alpha** in an agent's conversation, **Message Orchestrator** in Every agent. While an agent's question that takes a written answer is open, **Replying to** shows what your next message answers; dismiss it to send a new message instead. **Reply** on an item answers that item, and the message goes to that item's agent. Sends go through `POST /conversation` with an idempotency key, so a retry after a dropped connection sends once.
+- Answers fold under their ask (a Deny reads **Denied**). An item the agent or the daemon closed is labelled (withdrawn, expired, closed, lost).
+- Your own messages say where they stand, as in the app: **waiting for a reply**, then **answered**, **declined** (with the agent's reason), **withdrawn**, **expired**, **closed** or **lost**; **queued** or **not delivered** when it hasn't reached the agent. When a delegate answered for the agent you wrote to, it reads **Answered by @x**.
 - Items you see in this view while the tab is in front are marked read on every surface. Long messages show their first 200 characters; **show all** loads the rest.
 - In the Inbox, **open in conversation** opens an item in Every agent, centred on it.
 - **Forward** on an item passes it to an agent you pick, with an optional note, like forwarding an email. An open ask you hold is handed to them: its answer still goes to whoever asked, and you get a copy under the item. Anything else is sent on, quoted, as a new message in that agent's conversation (`POST /conversation` with `forward`).
@@ -58,7 +60,7 @@ The **Agents** list matches the app's. The orchestrator is pinned on top, then o
 Each row shows:
 - the agent's initials, with a pulsing dot while it works, **?** when it is waiting for you (a raised hand for an approval), and a green dot when it is online;
 - its name and backend;
-- one status line: **Waiting for you:** and the question, else what it is doing and its description, else when it was last seen.
+- one status line: **Needs you:** and the question, else what it is doing and its description, else when it was last seen.
 
 Search filters by name, description and circle.
 
@@ -67,18 +69,18 @@ Selecting an agent opens its own thread: its turns, its asks to you with their q
 - **i**: who and where the agent is (status, focus, machine, folder, circle, address, runtime, model, peer id) and **Share a link to this conversation**, a read-only share link you can stop (`POST /shares`, `DELETE /shares/{id}`).
   - **Advanced**, collapsed, holds what only the web does: edit the description, copy the name and path, open in an editor, git status, fork to another backend, restart, unregister, and the History, Messages and MCP servers pages.
 
-The composer's **+** offers **Attach a file or photo** and **Schedule…**. What you send is always tracked: the agent sees it as needing a reply, as an ask, until it answers or acks. There is no ask/notify choice where you type. The up and down arrows recall what you sent before.
+The composer's **+** offers **Attach a file or photo** and **Schedule…**. **Send** goes through `POST /conversation` with `surface: "dashboard"`, the same front door as the Conversation view, the app and Telegram: the agent gets your text as you typed it, from `human`. What you send is always tracked: the agent sees it as needing a reply, as an ask, until it answers or acks. An agent that is offline gets it when it is back. There is no ask/notify choice where you type. The up and down arrows recall what you sent before.
 
 ## Inbox
 
-The dashboard is a surface of your [human inbox](../../concepts/human-inbox.md). The **Inbox** tab lists everything agents sent you, newest first, with the sender and kind (message, ask, reply, broadcast); the nav shows the unread count. Items arrive live while the dashboard is open.
+The dashboard is a surface of your [human inbox](../../concepts/human-inbox.md). The **Inbox** tab lists everything agents sent you, newest first, with the sender and kind (message, ask, reply, broadcast). **All | Needs you** switches between everything and the open asks waiting on you; **Needs you** reads every open ask from the daemon (`GET /inbox?needs_reply=1`), not only the loaded page. Items arrive live while the dashboard is open.
 
 - Opening an item marks it read on every surface, Telegram included.
-- The reply box under an item answers it, exactly as `repowire inbox reply` does: on an open ask it closes the ask with your text; on anything else it sends the sender a new ask. A choice question also shows its options.
+- The reply box under an item answers it, exactly as `repowire inbox reply` does: on an open ask it closes the ask with your text; on anything else it sends the sender a new ask. An open ask also shows its quick answers, as in Conversation: **Deny** and the options on an approval, the options on a choice, else **Got it**.
 - Reads and replies made on Telegram or the CLI show up here as they happen, and the inbox is reread whenever the dashboard reconnects to the daemon.
-- An agent's asks, replies and notes to you also sit in that agent's chat thread, in time order with its turns, as in the iOS app. An open ask is marked **Needs your reply** (or **Needs your approval** for a tool permission) with its quick answers as chips: its options, Deny for an approval, or **Got it** for a plain ask. An answered ask stays where it was asked, marked **Answered**. Your answer follows it as your own message, at the time you answered and from whichever surface (the app, Telegram, Slack or the dashboard), under a hint naming the question; the hint jumps back to it. Answers given before the daemon stored them (schema 21) show only the **Answered** mark. The **N need you** pill and the Inbox's **open in conversation** take you to an ask; the view stays there as new messages arrive until you choose **jump to latest**.
-- While an agent has an open ask that takes a written answer, its composer shows **Replying to @agent**: what you type answers its newest such ask and closes it (`POST /inbox/{id}/reply`, text only). Choice questions and approvals are answered by their chips instead. The target is fixed when you start typing, so an ask that arrives meanwhile does not take your answer. Dismiss the chip to send a new ask or notify instead; it stays hidden for that agent until a newer ask arrives.
-- **Reply** on any of the agent's messages (shown on hover) makes the composer answer that message instead. On a note or an answered ask, the reply goes through the inbox: it opens a new ask that links back to the item (`in_reply_to`), and it closes the ask when the ask is still open. On one of the agent's turns, the reply is an ordinary ask or notify with `in_reply_to` set to the turn id. A reply can't be scheduled. Dismissing the chip drops the pick and goes back to the newest open ask, if there is one.
+- An agent's asks, replies and notes to you also sit in that agent's chat thread, in time order with its turns, as in the iOS app. An open ask is marked **Needs you** with its quick answers as chips: Deny and its options for an approval, its options for a choice, or **Got it** for a plain ask. An answered ask stays where it was asked, marked **Answered**. Your answer follows it as your own message, at the time you answered and from whichever surface (the app, Telegram, Slack or the dashboard), under a hint naming the question; the hint jumps back to it. Answers given before the daemon stored them (schema 21) show only the **Answered** mark. The **N need you** pill and the Inbox's **open in conversation** take you to an ask; the view stays there as new messages arrive until you choose **jump to latest**.
+- While an agent has an open ask that takes a written answer, its composer shows **Replying to @agent**: what you type answers its newest such ask and closes it (`POST /inbox/{id}/reply`, text only). Choice questions and approvals are answered by their chips instead. The target is fixed when you start typing, so an ask that arrives meanwhile does not take your answer. Dismiss the chip to send a new message instead; it stays hidden for that agent until a newer ask arrives.
+- **Reply** on any of the agent's messages (shown on hover) makes the composer answer that message instead. On a note or an answered ask, the reply goes through the inbox: it opens a new ask that links back to the item (`in_reply_to`), and it closes the ask when the ask is still open. On one of the agent's turns, the reply is an ordinary send with `in_reply_to` set to the turn id. A reply can't be scheduled. Dismissing the chip drops the pick and goes back to the newest open ask, if there is one.
 - An item its sender closed (#732: an agent acked its own ask or notice, or an operator cancelled the ask) reads **Withdrawn by @x** or **Resolved by @x** ("an orchestrator" when one withdrew it), with the reason. Its answer buttons go; replying asks the sender anew. It no longer counts as unread or waiting on you.
 - A message of yours that replies to something shows a hint row with that message's first words, and the hint jumps back to it. When the thread doesn't show the original, the hint only says it's a reply.
 
@@ -98,7 +100,7 @@ The dashboard uses daemon HTTP and SSE routes directly:
 - `GET /conversation`, `GET /conversations` and `POST /conversation` (with `surface: "dashboard"`) for the Conversation view. It rereads on the `conversation_item` and `activity_item` events.
 - `GET /inbox`, `POST /inbox/{id}/read`, and `POST /inbox/{id}/reply` (with `surface: "dashboard"`) for the inbox.
 - Peer timeline, transcript, and search routes for chat history.
-- `POST /ask` and `POST /notify` for compose sends.
+- `POST /conversation` (with `surface: "dashboard"`) for an agent's composer, and `POST /answer` for Deny.
 - `POST /attachments` for uploads.
 - `POST /sessions/{repowire_session_id}/controls/notify` for nudging an active executor attached to a captured session.
 - `POST /sessions/{repowire_session_id}/controls/resume` for backend-native resume when a detached session binding is resumable.

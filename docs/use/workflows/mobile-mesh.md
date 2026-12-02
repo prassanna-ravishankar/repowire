@@ -25,7 +25,7 @@ The bot registers as the `telegram` peer. Agents on the receiving side see your 
 
 ## Dashboard
 
-If you have the relay enabled, open `https://repowire.io/dashboard` on your phone browser. Same UI as desktop, hamburger menu for peer list, compose bar at the bottom. Works well for one-shots; for ongoing back-and-forth, Telegram is faster.
+If you have the relay enabled, open `https://repowire.io/dashboard` on your phone browser. It has the app's tabs at the bottom, **Inbox | Conversation | Agents**, and opens on Conversation; the Inbox badge counts the asks waiting on you. See [Dashboard](../features/dashboard.md).
 
 ## The orchestrator hop
 
@@ -39,7 +39,7 @@ The orchestrator picks it up, decides which project peer to assign, dispatches, 
 
 ## Push notifications
 
-The Telegram bot is a real Telegram bot, so push notifications work out of the box on iOS and Android. Agents calling `notify_peer("telegram", "deploy finished")` reach your phone.
+The Telegram bot is a real Telegram bot, so push notifications work out of the box on iOS and Android. Agents calling `notify_peer("human", "deploy finished")` reach your phone: `human` is you on every surface, and Telegram is one of them.
 
 ## Attachments
 
