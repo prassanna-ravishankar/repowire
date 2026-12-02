@@ -239,7 +239,7 @@ func (b *Slack) inboxBlocks(id string, item map[string]any, text string) []any {
 		}
 		b.rememberOptions(id, ids)
 		if textField(question, "scope") == "tool_permission" {
-			button("✕ Deny", "deny:"+textField(item, "correlation_id"))
+			button("✗ Deny", "deny:"+textField(item, "correlation_id"))
 		}
 	}
 	if len(buttons) == 0 {
@@ -273,9 +273,9 @@ func (b *Slack) onInboxAction(ctx context.Context, value, threadTS string) (hand
 		var result map[string]any
 		resp, err := b.daemon.JSON(ctx, http.MethodPost, "/answer", map[string]any{"correlation_id": cid, "outcome": "denied"}, &result)
 		if err != nil || resp.StatusCode >= 300 {
-			return true, b.sendThread(ctx, threadTS, ":x: Deny failed: "+escapeSlack(daemonDetail(result, resp, err)))
+			return true, b.sendThread(ctx, threadTS, "✗ Deny failed: "+escapeSlack(daemonDetail(result, resp, err)))
 		}
-		return true, b.sendThread(ctx, threadTS, ":no_entry_sign: Denied")
+		return true, b.sendThread(ctx, threadTS, "✗ Denied")
 	case !strings.HasPrefix(value, "ix:"):
 		return false, nil
 	}
@@ -286,7 +286,7 @@ func (b *Slack) onInboxAction(ctx context.Context, value, threadTS string) (hand
 	action, id := parts[0], parts[1]
 	switch action {
 	case "a":
-		return true, b.replyInbox(ctx, id, threadTS, map[string]any{"surface": "slack", "text": ""}, ":white_check_mark: Got it")
+		return true, b.replyInbox(ctx, id, threadTS, map[string]any{"surface": "slack", "text": ""}, "✓ Got it")
 	case "o":
 		if len(parts) != 3 {
 			return true, nil
@@ -301,7 +301,7 @@ func (b *Slack) onInboxAction(ctx context.Context, value, threadTS string) (hand
 		if index < 0 || index >= len(ids) {
 			return true, b.sendThread(ctx, threadTS, "That choice is no longer available.")
 		}
-		return true, b.replyInbox(ctx, id, threadTS, map[string]any{"surface": "slack", "option_id": ids[index]}, ":white_check_mark: Answered")
+		return true, b.replyInbox(ctx, id, threadTS, map[string]any{"surface": "slack", "option_id": ids[index]}, "✓ Answered")
 	}
 	return true, nil
 }
@@ -310,7 +310,7 @@ func (b *Slack) replyInbox(ctx context.Context, id, threadTS string, payload map
 	var result map[string]any
 	resp, err := b.daemon.JSON(ctx, http.MethodPost, "/inbox/"+id+"/reply", payload, &result)
 	if err != nil || resp.StatusCode >= 300 {
-		return b.sendThread(ctx, threadTS, ":x: Reply failed: "+escapeSlack(daemonDetail(result, resp, err)))
+		return b.sendThread(ctx, threadTS, "✗ Reply failed: "+escapeSlack(daemonDetail(result, resp, err)))
 	}
 	return b.sendThread(ctx, threadTS, done)
 }
@@ -338,7 +338,7 @@ func (b *Slack) onThreadReply(ctx context.Context, threadTS, ts, text string) (h
 		return false, nil
 	}
 	if resp.StatusCode >= 300 {
-		return true, b.sendThread(ctx, threadTS, ":x: Reply failed: "+escapeSlack(daemonDetail(result, resp, nil)))
+		return true, b.sendThread(ctx, threadTS, "✗ Reply failed: "+escapeSlack(daemonDetail(result, resp, nil)))
 	}
 	return true, nil
 }

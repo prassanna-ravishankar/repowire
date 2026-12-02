@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/service/conversation"
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
@@ -179,6 +180,11 @@ func (h *Hub) handleInboxGet(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) inboxItemView(item *state.InboxItem) map[string]any {
 	out := inboxItemJSON(item)
 	out["answerable"] = h.inbox.Answerable(item)
+	// Who closed it, by name (the conversation projection's by_name), so a
+	// surface can say "Withdrawn by @x" for a closer other than the sender.
+	if name := conversation.ResolverName(item, convLookup{h}); name != "" {
+		out["resolved_by_name"] = name
+	}
 	return out
 }
 

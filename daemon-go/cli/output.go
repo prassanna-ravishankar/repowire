@@ -30,7 +30,7 @@ func renderPeers(w io.Writer, result map[string]any, width int) {
 		return
 	}
 	if len(peers) == 0 {
-		fmt.Fprintln(w, "No peers.")
+		fmt.Fprintln(w, "no peers")
 		return
 	}
 

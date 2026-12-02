@@ -50,7 +50,7 @@ In the configured channel:
 | `fwd @peer [note]` in an item's thread | Forward that item to another agent: an open ask you hold moves to it, anything else is sent on, quoted |
 | `inbox` | What needs you (open asks, oldest first), then what is unread |
 | `all [n]` | A digest of the last `n` items (default 10, at most 50) across every agent |
-| `peers` | Who is online |
+| `agents` (or `peers`) | Who is online |
 | `help` | What the channel does |
 
 Each message you send gets a 👍 once it is in (or a short confirmation in its thread without `reactions:write`), and the agent's answer is posted in its thread. The old `select`, `switch`, `clear`, `notify` and `fyi` commands, and the peer buttons, are gone; the bot says so instead of sending them.
