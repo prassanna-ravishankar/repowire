@@ -81,6 +81,32 @@ describe("InboxView", () => {
     expect(screen.queryByText("unread")).toBeNull();
   });
 
+  it("a slow, superseded Needs you read never overwrites a newer one", async () => {
+    let releaseFirst: () => void = () => {};
+    let needsCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("needs_reply=1")) {
+        needsCalls += 1;
+        // The first read is slow and stale (the ask is still open in it).
+        if (needsCalls === 1) {
+          await new Promise<void>((resolve) => (releaseFirst = resolve));
+          return jsonResponse({ items: [ASK] });
+        }
+        return jsonResponse({ items: [] });
+      }
+      return jsonResponse({ items: [] });
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    await waitFor(() => expect(needsCalls).toBe(1));
+    rerender(<Harness signal={1} />);
+    await waitFor(() => expect(needsCalls).toBe(2));
+    fireEvent.click(screen.getByRole("radio", { name: "Needs you" }));
+    expect(await screen.findByText("nothing needs you")).toBeInTheDocument();
+    await act(async () => releaseFirst());
+    expect(screen.getByText("nothing needs you")).toBeInTheDocument();
+    expect(screen.queryByText(/@reviewer/)).toBeNull();
+  });
+
   it("Unread shows the daemon's unread list, not a filter over the loaded page", async () => {
     const BURIED: InboxItem = { ...NOTIFY, id: "inb-buried", text: "buried unread note", created_at: "2026-09-01T10:00:00Z" };
     const fetchMock = vi.fn(async (url: string) => {

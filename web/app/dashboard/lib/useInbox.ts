@@ -138,21 +138,27 @@ export function useInbox(apiBase: string, signal: number): InboxState {
   // What needs the human: read whole from the daemon, never from the loaded
   // page, so an old open ask can't fall off it.
   const [needsYou, setNeedsYou] = useState<InboxItem[]>([]);
+  // Only the latest read writes, so a slow older response can't bring back
+  // an ask already answered.
+  const needsGen = useRef(0);
 
   const loadNeeds = useCallback(async () => {
+    const gen = ++needsGen.current;
     try {
       const res = await fetch(`${apiBase}/inbox?needs_reply=1`);
+      if (gen !== needsGen.current) return;
       // What needs the human is never guessed: a failed read says so.
       if (!res.ok) {
         if (res.status !== 503) setNeedsError(`Error ${res.status} reading what needs you`);
         return;
       }
       const data = (await res.json()) as { items?: InboxItem[] };
+      if (gen !== needsGen.current) return;
       // An older daemon ignores needs_reply and sends the plain list.
       setNeedsYou((data.items ?? []).filter(isOpenAsk));
       setNeedsError(null);
     } catch (err) {
-      setNeedsError(err instanceof Error ? err.message : "Failed to read what needs you");
+      if (gen === needsGen.current) setNeedsError(err instanceof Error ? err.message : "Failed to read what needs you");
     }
   }, [apiBase]);
 
