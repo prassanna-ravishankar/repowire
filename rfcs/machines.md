@@ -33,6 +33,12 @@ per owner by the relay.
 
 A circle can span several machines, and a machine can run several circles.
 
+**One human, one inbox: the home machine.** Each owner has one home
+machine, and its inbox is the human's inbox. Agents on any machine address
+plain `human`, and the message routes to home. The human's surfaces attach
+to home: the tunnel default, iOS, and the Telegram and Slack bots. The
+inboxes on other daemons are not used for the human.
+
 ## Descriptor
 
 | Field | Meaning |
@@ -43,6 +49,7 @@ A circle can span several machines, and a machine can run several circles.
 | `backends` | The backends it can spawn: the keys of the daemon's `spawn.commands`. |
 | `capabilities` | Flags: `spawn`, `inbox`, `push`, `schedules`, `conversation`. Same shape as the `/conversations` capabilities. |
 | `version`, `schema` | `cli.Version` and `state.SchemaVersion`, as `/health` reports them. |
+| `home` | True on the owner's home machine. Set by the relay, never by the machine. |
 | `connected_at` | From the relay. The registry lists online machines only. |
 
 Capabilities are advice for surfaces. The machine still enforces each
@@ -53,8 +60,13 @@ request, so a stale descriptor can only produce a refusal.
 - **The machine advertises it.** A daemon sends a `machine_hello` frame
   right after connecting, and again when its config changes.
 - **The relay holds it, in memory.** The descriptor is attached to the live
-  connection the relay already keeps, and dropped on disconnect. The relay
-  stores nothing new.
+  connection the relay already keeps, and dropped on disconnect.
+- **Home is the relay's one stored value.** It is an owner setting kept in
+  the relay's existing state database, next to share links. It defaults to
+  the first machine with `inbox` that connects, and is then pinned, so a
+  reconnect or a laptop restart never moves it. The human changes it on
+  purpose (`PUT /api/v1/machines/home`). The relay stores nothing else
+  about machines.
 - **One read API.** The relay serves `GET /api/v1/machines`, and
   `/api/v1/daemons` stays as an alias for one release. The daemon serves
   `GET /machines`: its own descriptor plus the relay's list, or itself alone
@@ -67,8 +79,8 @@ request, so a stale descriptor can only produce a refusal.
    registry, `GET /api/v1/machines` and `GET /machines`.
 2. **Tunnel targeting.** The relay tunnel takes `X-Repowire-Machine: <id>`
    and routes to that machine, answering 404 if it is offline. Without the
-   header it picks the earliest-connected machine, so the choice is stable,
-   not random. Surfaces send the header for the machine they show.
+   header it routes to the home machine, so the choice is stable, not
+   random. Surfaces send the header for the machine they show.
 3. **Spawn by machine and backend.** A surface lists the machines with
    `spawn`, and that machine's `backends`. It calls that machine's existing
    `POST /spawn` through the tunnel with the header. This adds no new
@@ -80,8 +92,19 @@ request, so a stale descriptor can only produce a refusal.
    - On the target, a principal with role `human` from a same-owner machine
      is not held to circles; it is the owner. Agents still never bypass
      circles remotely.
-   - A same-owner remote ask may target `human@machine`. It lands in that
-     machine's Needs you, and settles back through `/remote/settled`.
+   - An agent on a machine that is not home addresses plain `human`. Its
+     daemon sends the ask to home as a cross-machine ask, where it lands in
+     Needs you and settles back through `/remote/settled`. If home is
+     offline, the ask fails at once with `machine offline`, as any remote
+     ask does. There is no `human@machine` address.
+   - **Trust.** The `human` principal from another machine is vouched for by
+     its daemon, under the owner trust model of
+     `rfcs/cross-machine-circles.md`. Any holder of the owner's key can
+     connect a daemon and claim it. This is accepted because all of an
+     owner's daemons are equally trusted. The guard: the relay carries
+     `machine_request` only between daemons on the same owner key, never
+     across owners. The target also accepts `human` only from such a
+     request.
 5. **Surfaces.**
 
    | Surface | Shows |
@@ -90,7 +113,7 @@ request, so a stale descriptor can only produce a refusal.
    | iOS | The same rows, info sheet and spawn picker, through the tunnel header. |
    | CLI | `repowire machines`, and a MACHINE column in `repowire peer list`. |
    | MCP | `list_machines` (daemon and relay) returns descriptors. `list_peers` rows keep `name@machine`. |
-   | Telegram, Slack | `/machines`. Sends to `name@machine` work through the conversation route. |
+   | Telegram, Slack | No new commands. They are the Direct view, and sends to `name@machine` work through the conversation route. They run on home. |
 
    Agents rows for other machines come from each machine's `/peers`
    through the tunnel, which is how a relay surface reads a machine today.
@@ -126,12 +149,11 @@ reaches agents in `1` on any machine either way.
 
 - Managed as `kind: managed`. The relay builds its descriptor from the
   Worker configuration: backend `pi`, `spawn`, and no `inbox`. Its agents
-  reach the human through a daemon's inbox; a default target is an open
-  question.
+  reach the human through home, like any machine's.
 - Agent-initiated remote spawn (`spawn_peer` with `machine`), as
   `/remote/spawn` under the owner trust model.
 - `daemon.machine_id`, to rename a machine without renaming the host.
-- Offline machines and "last seen". These would make the relay stateful,
+- Offline machines and "last seen". These would make the relay store more,
   so they are out unless a surface needs them.
 
 ## Migration
@@ -140,16 +162,17 @@ reaches agents in `1` on any machine either way.
 - A daemon without `machine_hello` (an older version) is listed with
   `kind: daemon` and empty backends and capabilities. Surfaces treat it as
   they treat every machine today.
-- A tunnel request without the header keeps working, now on a stable
-  machine.
+- A tunnel request without the header keeps working, now on home.
+- Home is pinned on first connect after the upgrade, to the first machine
+  with `inbox`. An owner with one machine sees no change.
 
 ## Slices and owners
 
 | PR | Contents | Lane |
 | --- | --- | --- |
-| 1 | `machine_hello`, relay registry, `GET /api/v1/machines`, tunnel header, `GET /machines` | repowire-3 (daemon, relay) |
-| 2 | `/conversation` to `name@machine`, human principal across machines, remote ask to `human@machine`, update `rfcs/cross-machine-circles.md` | repowire-3 (daemon) |
-| 3 | CLI `repowire machines`, MACHINE column, MCP `list_machines`, Telegram and Slack `/machines` | repowire-3 |
+| 1 | `machine_hello`, relay registry, home (pin, `PUT`, tunnel default), `GET /api/v1/machines`, tunnel header, `GET /machines` | repowire-3 (daemon, relay) |
+| 2 | `/conversation` to `name@machine`, human principal across machines, plain `human` routed to home, update `rfcs/cross-machine-circles.md` | repowire-3 (daemon) |
+| 3 | CLI `repowire machines`, MACHINE column, MCP `list_machines` | repowire-3 |
 | 4 | Web: Machines list, machine per row and grouping, info sheet, spawn picker, local-only badge | repowire-web-consistency-43 |
 | 5 | iOS: the same, with the tunnel header | repowire-feat-mobile-5c |
 | 6 | This RFC, the docs (`peers-and-circles.md`, reserved circles), and keeping the Managed fit in #517 | repowire.managed-machine |
