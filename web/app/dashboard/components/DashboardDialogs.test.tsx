@@ -204,6 +204,7 @@ describe("SpawnDialog across machines", () => {
     await waitFor(() => expect([...(screen.getByLabelText("Backend") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["codex", "claude-code"]));
     // desk suggests no circle: the sheet asks, and won't spawn without one.
     expect((screen.getByLabelText("Circle") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Circle") as HTMLInputElement).placeholder).toBe("name a circle");
     fireEvent.change(screen.getByLabelText("Project path"), { target: { value: "/srv/app" } });
     expect((screen.getByRole("button", { name: "Spawn" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Circle"), { target: { value: "ops" } });
