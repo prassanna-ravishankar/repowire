@@ -65,7 +65,7 @@ func machinesCommand(c *client, argv []string) int {
 	_ = w.Flush()
 	if home := stringValue(result, "home_id"); home != "" && !anyHome(rows) {
 		// The human-facing sentence the web and the app show.
-		fmt.Printf("\nYour home computer, %s, is offline. Your inbox and messages wait there until it is back; `repowire machines home MACHINE_ID` moves home.\n", home)
+		fmt.Printf("\nYour home machine, %s, is offline. Your inbox and messages wait there until it is back; `repowire machines home MACHINE_ID` moves home.\n", home)
 	}
 	if why := stringValue(result, "relay_error"); why != "" {
 		fmt.Printf("\nthe relay is not answering (%s): only this machine is listed\n", why)
