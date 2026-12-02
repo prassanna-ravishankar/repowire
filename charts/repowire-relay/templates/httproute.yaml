@@ -29,6 +29,12 @@ spec:
     - path:
         type: PathPrefix
         value: /_next
+    - path:
+        type: PathPrefix
+        value: /brand
+    - path:
+        type: Exact
+        value: /favicon.ico
     backendRefs:
     - name: {{ .service }}
       namespace: {{ $.Release.Namespace }}
