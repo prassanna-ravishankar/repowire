@@ -552,3 +552,26 @@ func TestDestructivePaneProof_VerifiedByPaneMetadata(t *testing.T) {
 		t.Fatalf("mismatched pane metadata must NOT prove ownership")
 	}
 }
+
+// default_circle is where a spawn sheet prefills a new agent: the live
+// orchestrator's circle, else the circle most live agents share, else "".
+func TestDefaultSpawnCircle(t *testing.T) {
+	h := newTestHub(t)
+	if got := h.defaultSpawnCircle(); got != "" {
+		t.Fatalf("no peers = %q, want empty", got)
+	}
+	add := func(circle string, role proto.PeerRole) {
+		path := "/work/" + circle + string(role)
+		registerTestPeer(t, h, peer.AllocateParams{Circle: circle, Backend: proto.AgentClaudeCode, Role: role, Path: &path, Metadata: map[string]any{"in_process": true}})
+	}
+	add("team", proto.RoleAgent)
+	add("ops", proto.RoleAgent)
+	add("ops", proto.RoleAgent)
+	if got := h.defaultSpawnCircle(); got != "ops" {
+		t.Fatalf("agents only = %q, want the busiest circle", got)
+	}
+	add("lead", proto.RoleOrchestrator)
+	if got := h.defaultSpawnCircle(); got != "lead" {
+		t.Fatalf("with an orchestrator = %q, want its circle", got)
+	}
+}
