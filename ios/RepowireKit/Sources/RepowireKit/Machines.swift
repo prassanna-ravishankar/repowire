@@ -134,22 +134,15 @@ public struct HomeOffline: LocalizedError, Hashable, Sendable {
     }
 }
 
-/// How home's records (inbox, asks, conversations, events) name an agent on
-/// another machine, as the daemon's `proto.RemotePeerID` does:
-/// `remote:<machine>:<peer_id>`. That machine's own reads and events use the
-/// bare peer id.
-public enum RemotePeerID {
-    static let prefix = "remote:"
+/// An agent on another machine, as home's records name it beside its
+/// `remote:` id (daemon #804 and after): `remote`, `from_remote`, `to_remote`.
+/// The id itself is an opaque key; this says which agent it is.
+public struct RemoteRef: Codable, Hashable, Sendable {
+    public var machine: String
+    public var peerId: String
 
-    public static func make(machine: String, peerId: String) -> String { "\(prefix)\(machine):\(peerId)" }
-
-    /// The machine and the bare peer id, when `id` is a remote one.
-    public static func parse(_ id: String) -> (machine: String, peerId: String)? {
-        guard id.hasPrefix(prefix) else { return nil }
-        let rest = id.dropFirst(prefix.count)
-        guard let colon = rest.firstIndex(of: ":") else { return nil }
-        let machine = String(rest[..<colon])
-        let peerId = String(rest[rest.index(after: colon)...])
-        return machine.isEmpty || peerId.isEmpty ? nil : (machine, peerId)
+    public init(machine: String, peerId: String) {
+        self.machine = machine
+        self.peerId = peerId
     }
 }

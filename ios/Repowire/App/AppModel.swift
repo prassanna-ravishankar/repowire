@@ -211,20 +211,26 @@ final class AppModel {
 
     var workingPeers: [Peer] { listedPeers.filter { $0.isWorking && !$0.isOrchestrator } }
 
-    /// By id, including home's `remote:<machine>:<peer_id>` for an agent on
-    /// another machine.
+    /// Home's ids for agents on other machines (`remote:…`), as opaque keys,
+    /// and the agent each names: the daemon says so beside every one
+    /// (`remote`, `from_remote`, `to_remote`), and this keeps what it said.
+    private(set) var remoteKeys: [String: RemoteRef] = [:]
+
+    private func learn(_ pairs: [(String?, RemoteRef?)]) {
+        for case (let id?, let ref?) in pairs where remoteKeys[id] != ref { remoteKeys[id] = ref }
+    }
+
+    /// By id: an agent's own, or home's key for one on another machine.
     func peer(id: String) -> Peer? {
-        if let remote = RemotePeerID.parse(id) {
-            return peers.first { $0.peerId == remote.peerId && $0.machineId == remote.machine }
-        }
+        if let ref = remoteKeys[id] { return peers.first { $0.peerId == ref.peerId && $0.machineId == ref.machine } }
         return peers.first { $0.peerId == id }
     }
 
-    /// The id home's records (inbox, asks, events) give an agent: its own at
-    /// home, `remote:<machine>:<peer_id>` for one on another machine.
-    func recordId(_ peer: Peer) -> String {
-        guard isRemote(peer), let machine = peer.machineId else { return peer.peerId }
-        return RemotePeerID.make(machine: machine, peerId: peer.peerId)
+    /// Whether an id in home's records names this agent.
+    func names(_ id: String?, _ peer: Peer) -> Bool {
+        guard let id else { return false }
+        if let ref = remoteKeys[id] { return ref.peerId == peer.peerId && ref.machine == peer.machineId }
+        return id == peer.peerId && !isRemote(peer)
     }
 
     /// Falls back to a name only for items that predate `from_peer_id`.
@@ -234,14 +240,13 @@ final class AppModel {
 
     /// The agent's open questions for you, under the id home files them by.
     func needsYou(from peer: Peer) -> [NeedsYou] {
-        let id = recordId(peer)
-        return needsYou.filter { $0.fromPeerId == id }
+        needsYou.filter { names($0.fromPeerId, peer) }
     }
 
     /// Replies and notes a peer sent the human, oldest first, for its thread.
     func messages(from peer: Peer) -> [InboxItem] {
         // A question you answered stays where it was asked, collapsed to text.
-        inboxItems.filter { ["answer", "notify", "ask"].contains($0.kind) && !$0.needsReply && $0.fromPeerId == recordId(peer) }
+        inboxItems.filter { ["answer", "notify", "ask"].contains($0.kind) && !$0.needsReply && names($0.fromPeerId, peer) }
             .sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
     }
 
@@ -529,6 +534,7 @@ final class AppModel {
         events.append(contentsOf: fresh)
         if events.count > Self.eventWindow { events.removeFirst(events.count - Self.eventWindow) }
         lastUpdated = .now
+        learn(fresh.flatMap { [($0.peerId, $0.remote), ($0.fromPeerId, $0.fromRemote), ($0.toPeerId, $0.toRemote)] })
         for event in fresh {
             for id in [event.peerId, event.fromPeerId, event.toPeerId].compactMap(\.self) { bump(id) }
         }
@@ -548,7 +554,7 @@ final class AppModel {
 
     /// Keyed by the bare id: home names an agent elsewhere by its remote one.
     private func bump(_ id: String) {
-        activity[RemotePeerID.parse(id)?.peerId ?? id, default: 0] += 1
+        activity[remoteKeys[id]?.peerId ?? id, default: 0] += 1
     }
 
     private func bumpAll() {
@@ -574,6 +580,7 @@ final class AppModel {
         guard let list = try? await service?.conversations() else { return }
         // Only on a change: every message's menu reads these, and an
         // @Observable set redraws its readers even when the value is the same.
+        learn(list.conversations.map { ($0.peer, $0.remote) })
         if conversations != list.conversations { conversations = list.conversations }
         if canForward != list.canForward { canForward = list.canForward }
     }
@@ -596,12 +603,17 @@ final class AppModel {
         -> ConversationPage
     {
         guard let service else { throw MeshError.server(status: 0, message: "Not connected") }
-        return try await service.conversation(peer: peer, zoom: zoom, types: types, cursor: cursor, limit: 50)
+        let page = try await service.conversation(peer: peer, zoom: zoom, types: types, cursor: cursor, limit: 50)
+        learn(
+            page.items.flatMap { [($0.peer, $0.remote), ($0.from.peerId, $0.from.remote), ($0.to?.peerId, $0.to?.remote)] }
+                + page.openAsks.map { ($0.peer, $0.remote) })
+        return page
     }
 
     func reloadInbox() async {
         guard let items = try? await service?.inbox() else { return }
         let before = Set(inboxItems.map(\.id))
+        learn(items.map { ($0.fromPeerId, $0.fromRemote) })
         inboxItems = items
         for item in items where !before.contains(item.id) {
             if let id = item.fromPeerId { bump(id) }
@@ -766,7 +778,7 @@ final class AppModel {
     /// Your answer as your own message in the agent's thread, linked to its question.
     private func record(answer item: NeedsYou, text: String?, optionId: String?, outcome: String?) {
         // Sent rows are keyed by the bare id, as `send` keys them.
-        guard let peerId = item.fromPeerId.map({ RemotePeerID.parse($0)?.peerId ?? $0 }) else { return }
+        guard let peerId = item.fromPeerId.map({ remoteKeys[$0]?.peerId ?? $0 }) else { return }
         let shown =
             text
             ?? item.options.first { $0.id == optionId }?.title

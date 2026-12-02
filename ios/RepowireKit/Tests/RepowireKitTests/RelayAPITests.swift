@@ -316,11 +316,27 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(sent.last?.value(forHTTPHeaderField: "X-Repowire-Machine") == nil)
     }
 
-    @Test func `home's remote ids name the machine and the bare peer id`() {
-        let id = RemotePeerID.make(machine: "build-box", peerId: "p-gpu")
-        #expect(id == "remote:build-box:p-gpu")
-        #expect(RemotePeerID.parse(id)?.machine == "build-box" && RemotePeerID.parse(id)?.peerId == "p-gpu")
-        for bare in ["p-gpu", "remote:build-box", "remote::p"] { #expect(RemotePeerID.parse(bare) == nil) }
+    @Test func `home's remote ids come with the agent they name`() throws {
+        let item = try RelayAPI.decoder.decode(
+            InboxItem.self,
+            from: Data(
+                #"{"id":"inb-1","kind":"answer","from":"gpu-runner","from_peer_id":"remote:build-box:p-gpu","#
+                    .appending(#""from_remote":{"machine":"build-box","peer_id":"p-gpu"},"text":"hi","created_at":"","#)
+                    .appending(#""read":false,"replied":false}"#)
+                    .utf8))
+        #expect(item.fromRemote == RemoteRef(machine: "build-box", peerId: "p-gpu"))
+        let event = try RelayAPI.decoder.decode(
+            MeshEvent.self,
+            from: Data(
+                #"{"id":"1","type":"query","timestamp":"","peer_id":"remote:a:p1","remote":{"machine":"a","peer_id":"p1"},"#
+                    .appending(#""to_peer_id":"remote:b:p2","to_remote":{"machine":"b","peer_id":"p2"}}"#).utf8))
+        #expect(event.remote?.peerId == "p1" && event.toRemote?.machine == "b" && event.fromRemote == nil)
+        let row = try RelayAPI.decoder.decode(
+            ConversationSummary.self,
+            from: Data(
+                #"{"peer":"remote:a:p1","remote":{"machine":"a","peer_id":"p1"},"display_name":"x","unread_count":0,"open_asks_count":0}"#
+                    .utf8))
+        #expect(row.remote == RemoteRef(machine: "a", peerId: "p1"))
     }
 
     @Test func `another machine's stream goes there by header`() async throws {
@@ -439,7 +455,7 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         var local = home.makeAsyncIterator()
         #expect(try await local.next()?.toPeerId == "remote:build-box:p-gpu")
         try await Task.sleep(for: .milliseconds(1400))
-        #expect(try await mesh.inbox().first?.fromPeerId == "remote:build-box:p-gpu")
+        #expect(try await mesh.inbox().first?.fromRemote == RemoteRef(machine: "build-box", peerId: "p-gpu"))
         #expect(try await mesh.events(since: nil).allSatisfy { $0.type != "chat_turn" })
     }
 

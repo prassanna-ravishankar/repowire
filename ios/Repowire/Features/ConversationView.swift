@@ -396,7 +396,7 @@ struct ConversationView<Top: View>: View {
         let yourWords = Set(
             model.sent(to: peer).map { normalized($0.text) } + fromDaemon.compactMap { $0.text.map(normalized) })
         let answers = model.inboxItems
-            .filter { $0.fromPeerId == model.recordId(peer) && $0.kind == "ask" && $0.replyText != nil }
+            .filter { model.names($0.fromPeerId, peer) && $0.kind == "ask" && $0.replyText != nil }
             .compactMap { item -> Entry? in
                 guard let cid = item.correlationId, !answeredHere.contains(cid), !carried.contains(cid), let text = item.replyText,
                     !yourWords.contains(normalized(text))

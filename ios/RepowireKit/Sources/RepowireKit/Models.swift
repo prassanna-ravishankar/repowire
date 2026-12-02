@@ -96,6 +96,11 @@ public struct MeshEvent: Codable, Identifiable, Hashable, Sendable {
     public var to: String?
     public var fromPeerId: String?
     public var toPeerId: String?
+    /// Which agent `peer_id`, `from_peer_id` and `to_peer_id` name when they
+    /// are home's `remote:` ids.
+    public var remote: RemoteRef?
+    public var fromRemote: RemoteRef?
+    public var toRemote: RemoteRef?
     public var text: String?
     public var correlationId: String?
     public var question: AskQuestion?
@@ -165,6 +170,8 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
     public var kind: String
     public var from: String
     public var fromPeerId: String?
+    /// Which agent `from_peer_id` names when it is home's `remote:` id.
+    public var fromRemote: RemoteRef?
     public var correlationId: String?
     public var text: String
     public var createdAt: String

@@ -321,15 +321,17 @@ public actor FixtureMesh: MeshService {
     /// inbox under the same remote id; later it says more, on its own machine.
     private func sendAcross(_ text: String, to peer: Peer) -> ConversationSent {
         let cid = "ask-\(nextID())"
-        let remoteId = RemotePeerID.make(machine: "build-box", peerId: peer.peerId)
+        let remoteId = "remote:build-box:\(peer.peerId)"
+        let ref = RemoteRef(machine: "build-box", peerId: peer.peerId)
         chat(peer, "user", "@\(RelayAPI.senderName) → @\(peer.name): \(text)")
         var query = MeshEvent(
             id: nextID(), type: "query", timestamp: FixtureMesh.iso(.now), from: RelayAPI.senderName, to: peer.name, text: text,
             correlationId: cid)
         query.toPeerId = remoteId
+        query.toRemote = ref
         append(query)
         Task {
-            await self.answerLater(cid, from: peer, as: remoteId)
+            await self.answerLater(cid, from: peer, as: (remoteId, ref))
             try? await Task.sleep(for: .milliseconds(1500))
             self.chat(peer, "assistant", "Benchmarks done: relay p50 is 41 ms.")
         }
@@ -349,12 +351,13 @@ public actor FixtureMesh: MeshService {
 
     /// An online peer acks a fixture ask with a reply a moment later, the way a
     /// real agent's `ack(cid, message)` lands in the human's inbox.
-    private func answerLater(_ cid: String, from peer: Peer, as senderId: String? = nil) async {
+    private func answerLater(_ cid: String, from peer: Peer, as remote: (id: String, ref: RemoteRef)? = nil) async {
         try? await Task.sleep(for: .milliseconds(1200))
-        inboxItems.append(
-            InboxItem(
-                id: nextID(), kind: "answer", from: peer.name, text: "Got it. Looking now; I'll report back here.",
-                createdAt: FixtureMesh.iso(.now), correlationId: cid, fromPeerId: senderId ?? peer.peerId))
+        var item = InboxItem(
+            id: nextID(), kind: "answer", from: peer.name, text: "Got it. Looking now; I'll report back here.",
+            createdAt: FixtureMesh.iso(.now), correlationId: cid, fromPeerId: remote?.id ?? peer.peerId)
+        item.fromRemote = remote?.ref
+        inboxItems.append(item)
         append(MeshEvent(id: nextID(), type: "ack", timestamp: FixtureMesh.iso(.now), from: peer.name, correlationId: cid))
         append(MeshEvent(id: nextID(), type: "inbox_item", timestamp: FixtureMesh.iso(.now)))
     }
@@ -383,13 +386,17 @@ public actor FixtureMesh: MeshService {
                 case .closed: "closed"
                 case nil: nil
                 }
-            return ConversationItem(
+            var from = Party(peerId: peerId, name: item.from, role: "agent")
+            from.remote = item.fromRemote
+            var projected = ConversationItem(
                 id: item.id, source: "inbox", kind: item.kind == "ask" ? .ask : .message, peer: peerId, peerName: item.from,
-                from: Party(peerId: peerId, name: item.from, role: "agent"), to: human, excerpt: item.text, createdAt: item.createdAt,
+                from: from, to: human, excerpt: item.text, createdAt: item.createdAt,
                 unread: !item.read, state: state, correlationId: item.correlationId, threadId: item.correlationId,
                 questionKind: item.question.map { $0.kind },
                 options: item.question?.options.map { $0.map { ItemOption(id: $0.id, title: $0.title) } },
                 answer: item.replyText.map { ItemAnswer(text: $0) })
+            projected.remote = item.fromRemote
+            return projected
         }
         .sorted { $0.createdAt < $1.createdAt }
         return ConversationPage(peer: peer, zoom: zoom, items: Array(items.suffix(limit)), older: nil, openAsks: openAsks())
@@ -409,15 +416,27 @@ public actor FixtureMesh: MeshService {
                     unreadCount: unread.filter { $0.fromPeerId == peer.peerId }.count,
                     openAsksCount: asks.filter { $0.peer == peer.peerId }.count))
         }
+        // An agent on another machine you have heard from, under home's remote: id.
+        var listed = Set<String>()
+        for item in inboxItems {
+            guard let ref = item.fromRemote, let id = item.fromPeerId, listed.insert(id).inserted else { continue }
+            var row = ConversationSummary(
+                peer: id, displayName: item.from, online: true, unreadCount: unread.filter { $0.fromPeerId == id }.count,
+                openAsksCount: asks.filter { $0.peer == id }.count)
+            row.remote = ref
+            rows.append(row)
+        }
         return ConversationList(conversations: rows, canForward: true, hasOutboundState: true)
     }
 
     private func openAsks() -> [OpenAsk] {
         inboxItems.filter(\.needsReply).compactMap { item in
             guard let peerId = item.fromPeerId else { return nil }
-            return OpenAsk(
+            var ask = OpenAsk(
                 id: item.id, peer: peerId, peerName: item.from, correlationId: item.correlationId, excerpt: item.text,
                 createdAt: item.createdAt, questionKind: item.question?.kind)
+            ask.remote = item.fromRemote
+            return ask
         }
     }
 
