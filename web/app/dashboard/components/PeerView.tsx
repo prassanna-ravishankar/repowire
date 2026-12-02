@@ -850,6 +850,9 @@ function AgentInfo({
   const [unregisterError, setUnregisterError] = useState<string | null>(null);
   const { folder, parent } = peer.path ? shortPath(peer.path) : { folder: "", parent: "" };
   const label = peerLabel(peer);
+  // Read once: the palette's run opens Advanced for this mount only, and it
+  // stays open after the flag is cleared.
+  const [openOnMount] = useState(describing);
   // Shown once, by the mount the palette asked for (see describeSeq).
   useEffect(() => {
     if (describing) onDescribeShown();
@@ -983,12 +986,12 @@ function AgentInfo({
           {shareError && <p role="alert" className="text-xs text-error">{shareError}</p>}
         </div>
 
-        <details open={describing || undefined} className="group mt-6 rounded-md border border-border-faint">
+        <details open={openOnMount || undefined} className="group mt-6 rounded-md border border-border-faint">
           <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm text-outline hover:text-on-surface">
             <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" /> Advanced
           </summary>
           <div className="space-y-3 border-t border-border-faint px-3 py-3">
-            <PeerDescription key={peer.peer_id} peer={peer} apiBase={apiBase} onSaved={onChanged} startEditing={describing} />
+            <PeerDescription key={peer.peer_id} peer={peer} apiBase={apiBase} onSaved={onChanged} startEditing={openOnMount} />
             <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-outline">
               {peer.path ? <PathCopyButton path={peer.path} parent={parent} folder={folder} /> : null}
               <GitStatusBadge status={peer.metadata?.git_status} />

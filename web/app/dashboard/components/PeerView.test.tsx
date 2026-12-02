@@ -2158,6 +2158,7 @@ describe("PeerView agent info: review fixes", () => {
     const { rerender } = render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} editDescriptionSignal={0} />);
     rerender(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} editDescriptionSignal={1} />);
     expect(screen.getByLabelText("Peer description")).toBeTruthy();
+    expect(screen.getByTestId("agent-info").querySelector("details")?.open).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Back to the thread" }));
     fireEvent.click(screen.getByRole("button", { name: "Agent info" }));
     expect(screen.getByTestId("agent-info").querySelector("details")?.open).toBe(false);
