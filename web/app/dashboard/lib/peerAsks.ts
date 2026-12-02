@@ -1,4 +1,5 @@
 import type { Event, InboxItem } from "../types";
+import { isAgent } from "./machines";
 
 /** An inbox item from the viewed peer, placed in its thread at the time it was sent. */
 export interface InboxThreadEntry {
@@ -59,9 +60,9 @@ export function askTargetKey(correlationId: string): string {
  * app's rule: what an agent sends you sits in its own thread). Broadcasts stay
  * in the Inbox.
  */
-export function peerInboxEntries(items: InboxItem[], peerId: string): InboxThreadEntry[] {
+export function peerInboxEntries(items: InboxItem[], peerId: string, machine?: string): InboxThreadEntry[] {
   return items
-    .filter((item) => item.from_peer_id === peerId && item.kind !== "broadcast")
+    .filter((item) => isAgent(item.from_peer_id, item.from_remote, peerId, machine) && item.kind !== "broadcast")
     .map((item) => ({ type: "inbox_entry", id: `inbox-${item.id}`, timestamp: item.created_at, item }));
 }
 

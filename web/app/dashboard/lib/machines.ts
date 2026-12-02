@@ -2,7 +2,7 @@
 // dashboard talks to, and PUT /machines/home to move home on purpose.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Machine, MachinesResponse, Peer } from "../types";
+import type { Machine, MachinesResponse, Peer, RemoteRef } from "../types";
 import { timeAgo } from "./utils";
 
 /**
@@ -149,11 +149,21 @@ export function targetOf(peer: { machine?: string }, selfId: string): string | u
   return peer.machine && peer.machine !== selfId ? peer.machine : undefined;
 }
 
-/** How home's records (inbox, asks, events) name an agent on another
- *  machine, as the daemon's proto.RemotePeerID does. Requests to that
- *  machine, and its own events, use the bare peer_id. */
-export function remotePeerId(machine: string, peerId: string): string {
-  return `remote:${machine}:${peerId}`;
+/**
+ * Whether a party in one of home's records (inbox items, asks, events) is
+ * this agent. Home names an agent on another machine by an opaque remote id
+ * and says it in parts beside it (remote, from_remote, to_remote): that agent
+ * is matched by those parts, never by reading or building the id. A local
+ * agent is its peer_id.
+ */
+/** How the human addresses an agent: peer_id@machine for one on another
+ *  machine (from the parts home says beside its opaque id), else the id. */
+export function agentAddress(id: string, ref?: RemoteRef): string {
+  return ref ? `${ref.peer_id}@${ref.machine}` : id;
+}
+
+export function isAgent(id: string | undefined, ref: RemoteRef | undefined, peerId: string, machine?: string): boolean {
+  return machine ? ref?.machine === machine && ref.peer_id === peerId : id === peerId;
 }
 
 /** One list from home's rows and each other machine's: home's first, then

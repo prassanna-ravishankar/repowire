@@ -2,7 +2,7 @@ import type { Peer } from "../types";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sendConversation } from "./conversation";
-import { capabilitiesOf, fetchOn, homeOfflineText, mergePeers, onMachine, peersOn, setHome, targetOf, useMachines } from "./machines";
+import { agentAddress, capabilitiesOf, fetchOn, isAgent, homeOfflineText, mergePeers, onMachine, peersOn, setHome, targetOf, useMachines } from "./machines";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -159,3 +159,22 @@ describe("home offline, said once", () => {
     expect(result.error).toMatch(/^Your home machine, laptop, is offline \(last seen .+\)\. Your inbox and messages wait there until it is back\.$/);
   });
 });
+
+describe("an agent on another machine in home's records", () => {
+  const ref = { machine: "desk", peer_id: "peer-1" };
+  it("is matched by its parts, never by the opaque id", () => {
+    expect(isAgent("opaque-7f3", ref, "peer-1", "desk")).toBe(true);
+    expect(isAgent("opaque-7f3", { machine: "box", peer_id: "peer-1" }, "peer-1", "desk")).toBe(false);
+    // No parts: not another machine's agent, whatever the id looks like.
+    expect(isAgent("remote:desk:peer-1", undefined, "peer-1", "desk")).toBe(false);
+    // A local agent is its peer_id.
+    expect(isAgent("peer-1", undefined, "peer-1")).toBe(true);
+    expect(isAgent("opaque-7f3", ref, "peer-1")).toBe(false);
+  });
+
+  it("is addressed peer_id@machine from its parts; a local agent by its id", () => {
+    expect(agentAddress("opaque-7f3", ref)).toBe("peer-1@desk");
+    expect(agentAddress("peer-1")).toBe("peer-1");
+  });
+});
+

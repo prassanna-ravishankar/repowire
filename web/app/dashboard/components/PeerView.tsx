@@ -9,7 +9,7 @@ import { clearDraft, setDraftFile, setDraftText, useDraftFile, useDraftText } fr
 import { getHistory, pushHistory } from "../lib/history";
 import { askTargetKey, resolutionLabel, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
 import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReplyRef, timelineKey, type ReplyableTurn, type ReplyLink, type ReplyTarget } from "../lib/replyLinks";
-import type { AttachmentRef, Event, InboxItem, InboxReply, Machine, Peer } from "../types";
+import type { AttachmentRef, Event, InboxItem, InboxReply, Machine, Peer, RemoteRef } from "../types";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
 import { When } from "./When";
@@ -22,7 +22,7 @@ import { activityLabel, LocalOnly } from "./AgentsView";
 import { TerminalView } from "./TerminalView";
 import { AttachmentChips } from "./AttachmentChips";
 import { formatTime } from "./status";
-import { fetchOn, remotePeerId } from "../lib/machines";
+import { fetchOn, isAgent } from "../lib/machines";
 import { useMachineChat } from "../lib/useEventStream";
 
 interface TranscriptTurn {
@@ -239,10 +239,14 @@ export function PeerView({
   focusAsk?: { correlationId: string; seq: number } | null;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
-  // Home's records (inbox, asks, message events) name an agent on another
-  // machine remote:<machine>:<peer_id>; its own machine's chat events, read
-  // from that machine's stream, use the bare id.
-  const homeId = target ? remotePeerId(target, peer.peer_id) : peer.peer_id;
+  // Home's records (inbox, asks, message events) say an agent on another
+  // machine in parts (remote, from_remote, to_remote) beside an opaque id;
+  // its own machine's chat events, read from that machine's stream, use the
+  // bare id.
+  const isThisAgent = useCallback(
+    (id: string | undefined, ref: RemoteRef | undefined) => isAgent(id, ref, peer.peer_id, target),
+    [peer.peer_id, target],
+  );
   const machineChat = useMachineChat(apiBase, target, peer.peer_id);
   const threadEvents = useMemo(() => (machineChat.length ? [...events, ...machineChat] : events), [events, machineChat]);
   const [activeTab, setActiveTab] = useState<PeerTab>("chat");
@@ -307,9 +311,9 @@ export function PeerView({
   const replyAsks = useMemo(
     () =>
       inboxItems
-        .filter((item) => item.from_peer_id === homeId && isOpenAsk(item) && item.question?.kind !== "choice")
+        .filter((item) => isThisAgent(item.from_peer_id, item.from_remote) && isOpenAsk(item) && item.question?.kind !== "choice")
         .sort((a, b) => byTime({ timestamp: b.created_at }, { timestamp: a.created_at })),
-    [inboxItems, homeId],
+    [inboxItems, isThisAgent],
   );
   const liveThread = useMemo(() => {
     const scopedEvents = threadEvents
@@ -319,12 +323,12 @@ export function PeerView({
           if (activeSessionId) return event.session_id === activeSessionId;
           return !event.session_id;
         }
-        return event.from_peer_id === homeId || event.to_peer_id === homeId;
+        return isThisAgent(event.from_peer_id, event.from_remote) || isThisAgent(event.to_peer_id, event.to_remote);
       })
       .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
     const turns = pinnedSearchTurn ? [...timelineTurns, pinnedSearchTurn] : timelineTurns;
     const merged = mergeTimeline(turns, scopedEvents, activeSessionId);
-    const asks = peerInboxEntries(inboxItems, homeId);
+    const asks = peerInboxEntries(inboxItems, peer.peer_id, target);
     if (asks.length === 0) return merged;
     // An answer the agent's thread already shows as a turn stays there: a
     // transcript turn by its provenance, a live turn by the reply's frame.
@@ -341,7 +345,7 @@ export function PeerView({
     const replies = humanReplyEntries(asks, answeredInTranscript);
     // One ordering rule, as in the app: every entry sorts by its own time.
     return [...merged.filter((entry) => !shownAsInboxEntry(entry as Event, asks)), ...asks, ...replies].sort(byTime);
-  }, [activeSessionId, threadEvents, homeId, inboxItems, peer.peer_id, pinnedSearchTurn, timelineTurns]);
+  }, [activeSessionId, threadEvents, isThisAgent, inboxItems, peer.peer_id, target, pinnedSearchTurn, timelineTurns]);
 
   const runSearch = useCallback(async () => {
     const q = searchQuery.trim();
@@ -2070,7 +2074,10 @@ function ComposeBar({
     let live = true;
     const open = pendingAsks.filter((a) => a.state === "open" && a.to_peer_id === peer.peer_id);
     for (const a of open) {
-      void sendState(apiBase, target ? remotePeerId(target, peer.peer_id) : peer.peer_id, { id: a.item_id, correlation_id: a.correlation_id }).then((item) => {
+      // Another machine's agent is keyed on home by an opaque id the web
+      // never builds: its send is found among every agent's (peer=*), by
+      // its own id or correlation id.
+      void sendState(apiBase, target ? "*" : peer.peer_id, { id: a.item_id, correlation_id: a.correlation_id }).then((item) => {
         if (!live || !item) return;
         setPendingAsks((prev) =>
           prev.map((p) => {
