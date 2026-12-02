@@ -73,6 +73,8 @@ struct InboxView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            // A drag pulls the keyboard down from a question's reply field.
+            .scrollDismissesKeyboard(.interactively)
             .headerProminence(.increased)
             .pageBackground()
             .animation(Theme.Motion.standard, value: model.needsYou)

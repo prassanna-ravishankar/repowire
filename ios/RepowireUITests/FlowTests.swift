@@ -58,6 +58,44 @@ final class FlowTests: XCTestCase {
         app.textViews["composer.text"].waitToAppear()
     }
 
+    /// Prass, build 20: the keyboard was hard to put away in the Inbox. A tap
+    /// outside the field does it, and so does dragging the list.
+    func testTheKeyboardGoesAwayFromTheInbox() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Inbox")
+        let field = app.reveal(app.element("question.reply"))
+        let keyboard = app.keyboards.firstMatch
+
+        field.tap()
+        keyboard.waitToAppear()
+        app.staticTexts["Can I tear down the old staging relay tonight?"].tap()
+        keyboard.waitToDisappear()
+
+        field.tap()
+        keyboard.waitToAppear()
+        app.collectionViews.firstMatch.swipeDown()
+        keyboard.waitToDisappear()
+    }
+
+    /// The same in a conversation, while sending keeps the keyboard up.
+    func testTheKeyboardGoesAwayFromAConversation() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.openOrchestrator()
+        let field = app.textViews["composer.text"].waitToAppear()
+        let keyboard = app.keyboards.firstMatch
+
+        field.tap()
+        field.typeText("Status of the relay fix?")
+        app.buttons["composer.send"].tap()
+        app.bubble("Status of the relay fix?").waitToAppear()
+        XCTAssertTrue(keyboard.exists, "Sending keeps the keyboard up")
+
+        app.bubble("Status of the relay fix?").tap()
+        keyboard.waitToDisappear()
+    }
+
     func testAnAskWaitsForItsReply() {
         let app = XCUIApplication.fixtures()
         app.launch()

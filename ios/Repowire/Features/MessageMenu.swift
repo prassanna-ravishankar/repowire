@@ -291,6 +291,7 @@ struct ReplySheet: View {
                 .padding(Theme.Space.l)
             }
             .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
             .safeAreaBar(edge: .bottom) {
                 Composer(
                     peer: peer, focused: $focused, attachments: $attachments, quote: target.text, quoteId: target.messageId

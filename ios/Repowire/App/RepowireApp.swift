@@ -66,6 +66,7 @@ struct RootView: View {
             }
         }
         .animation(Theme.Motion.standard, value: model.phase)
+        .background(KeyboardDismissal())
     }
 }
 
