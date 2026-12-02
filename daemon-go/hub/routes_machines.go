@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 // machinesRelay is the relay client's view of the owner's machines
@@ -152,7 +154,9 @@ func machineMaps(value any) []map[string]any {
 // other online machine's GET /peers through the relay, as the web and the
 // app read them (X-Repowire-Machine, the owner's key). Every row's machine
 // is the relay's id for the machine it came from, the id `repowire machines`
-// prints; rows from another machine also carry address, name@machine. A
+// prints; every row carries address (peer_id@machine, from this machine's
+// own rows while the relay is on), and another machine's rows show their
+// display_name as name@machine, as #818's conversation rows do. A
 // machine that went offline meanwhile (machine_offline) gives no rows and
 // no error; one online but unreadable is named in partial.
 func (h *Hub) peersEverywhere(ctx context.Context, local []PeerInfo, query url.Values) map[string]any {
@@ -208,8 +212,12 @@ func (h *Hub) peersEverywhere(ctx context.Context, local []PeerInfo, query url.V
 			continue
 		}
 		for _, row := range read[i] {
+			peerID, name := stringOf(row["peer_id"]), stringOf(row["display_name"])
 			row["machine"] = id
-			row["address"] = stringOf(row["display_name"]) + "@" + id
+			row["address"] = proto.Address(peerID, id)
+			if name != "" {
+				row["display_name"], row["name"] = name+"@"+id, name+"@"+id
+			}
 			rows = append(rows, row)
 		}
 	}

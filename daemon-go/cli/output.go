@@ -157,7 +157,7 @@ func peerProject(p map[string]any) string {
 
 // renderMachinePeers is `peer list --all-machines`: every machine's agents,
 // MACHINE first with the ids `repowire machines` prints, and another
-// machine's agents by name@machine. Machines that could not be read are
+// machine's agents by name@machine (their display_name). Machines that could not be read are
 // named after the rows, in the web's words.
 func renderMachinePeers(w io.Writer, result map[string]any) {
 	peers := anySlice(result["peers"])
@@ -168,7 +168,7 @@ func renderMachinePeers(w io.Writer, result map[string]any) {
 		fmt.Fprintln(tw, "MACHINE\tNAME\tSTATUS\tROLE\tBACKEND\tCIRCLE\tPEER_ID")
 		for _, raw := range peers {
 			p, _ := raw.(map[string]any)
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", peerField(p, "machine"), first(peerField(p, "address"), peerName(p)), peerField(p, "status"), peerRole(p), peerField(p, "backend"), peerField(p, "circle")+peerOriginTag(p), peerField(p, "peer_id"))
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", peerField(p, "machine"), peerName(p), peerField(p, "status"), peerRole(p), peerField(p, "backend"), peerField(p, "circle")+peerOriginTag(p), peerField(p, "peer_id"))
 		}
 		_ = tw.Flush()
 	}

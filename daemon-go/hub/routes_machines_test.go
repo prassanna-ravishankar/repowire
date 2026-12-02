@@ -175,10 +175,10 @@ func TestPeersOnEveryMachine(t *testing.T) {
 	}
 	mine, _ := rows[0].(map[string]any)
 	theirs, _ := rows[1].(map[string]any)
-	if mine["machine"] != "laptop" || mine["address"] != nil {
-		t.Fatalf("this machine's row = %+v, want machine laptop and no address", mine)
+	if mine["machine"] != "laptop" {
+		t.Fatalf("this machine's row = %+v, want machine laptop", mine)
 	}
-	if theirs["machine"] != "vm" || theirs["address"] != "trainer@vm" || theirs["peer_id"] != "p-gpu" {
+	if theirs["machine"] != "vm" || theirs["address"] != "p-gpu@vm" || theirs["display_name"] != "trainer@vm" || theirs["peer_id"] != "p-gpu" {
 		t.Fatalf("vm's row = %+v", theirs)
 	}
 	if partial := anyList(out["partial"]); len(partial) != 1 || partial[0] != "broken" {
