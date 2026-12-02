@@ -393,7 +393,8 @@ final class FlowTests: XCTestCase {
         // Rows read as one element; match the name inside.
         let named = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'an agent on spare-box'")).firstMatch
         app.reveal(named).waitToAppear()
-        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'p-old'")).firstMatch.exists, "Never its id")
+        let id = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'p-old'")).firstMatch
+        XCTAssertFalse(id.exists, "Never its id")
     }
 
     func testCollapsingACircleHidesItsPeers() {
