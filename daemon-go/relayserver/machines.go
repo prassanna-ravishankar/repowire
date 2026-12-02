@@ -227,7 +227,7 @@ func (s *Server) target(userID, named string) (*daemonConn, int, any) {
 		seen = row.SeenAt.Format(time.RFC3339)
 	}
 	body := map[string]any{"error": "home_offline", "home_id": home, "machines": online,
-		"detail": proto.HomeOfflineDetail(home, seen) + " Name one of the online machines, or move home (repowire machines home ID)."}
+		"detail": proto.HomeOfflineDetail(home, seen) + " Name one of the online machines, or move home (repowire machines home MACHINE_ID)."}
 	if seen != "" {
 		body["home_seen_at"] = seen
 	}

@@ -389,7 +389,7 @@ Pass `circle="*"` to widen to the whole mesh, `circle="<name>"` to scope to a di
 list_machines() -> str
 ```
 
-Returns JSON `{machines: [...], home_id, home_seen_at?}`: the owner's online machines ([Machines](http-api.md#machines)). Each row has `id` (the `@machine` part of an address), `daemon_id` (the same id, the name the relay's tools take), `kind`, `backends`, `capabilities`, `version`, `schema`, `home` and `connected_at`. It is the relay MCP's `list_machines`, row for row; this daemon's own row adds `self: true`. With the relay off it is this machine alone, as home.
+Returns JSON `{machines: [...], home_id, home_seen_at?}`: the owner's online machines ([Machines](http-api.md#machines)). Each row has `id` (the `@machine` part of an address), `daemon_id` (the same id, the name the relay's tools take), `kind`, `backends`, `capabilities`, `version`, `schema`, `home` and `connected_at`. It is the relay MCP's `list_machines`, row for row; this daemon's own row adds `self: true`. With the relay off it is this machine alone, as home. With the relay configured but not answering it is this machine alone, `home_id` is empty, and `relay_error` says why.
 
 ### `whoami`
 

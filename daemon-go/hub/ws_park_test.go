@@ -96,6 +96,10 @@ func connectAndCollect(t *testing.T, h *Hub, id proto.PeerID, want int) []string
 		}
 		var frame map[string]any
 		if err := wsjson.Read(readCtx, c, &frame); err != nil {
+			if want > 0 {
+				// Short of want: name why the read ended (#825).
+				t.Logf("connectAndCollect: read ended after %v: %v", got, err)
+			}
 			return got
 		}
 		if frame["type"] == string(proto.FrameNotify) {

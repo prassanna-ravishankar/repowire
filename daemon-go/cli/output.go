@@ -31,7 +31,7 @@ func renderPeers(w io.Writer, result map[string]any, width int) {
 		return
 	}
 	if len(peers) == 0 {
-		fmt.Fprintln(w, "no peers")
+		fmt.Fprintln(w, "No peers.")
 		return
 	}
 
@@ -162,7 +162,7 @@ func peerProject(p map[string]any) string {
 func renderMachinePeers(w io.Writer, result map[string]any) {
 	peers := anySlice(result["peers"])
 	if len(peers) == 0 {
-		fmt.Fprintln(w, "no peers")
+		fmt.Fprintln(w, "No peers.")
 	} else {
 		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(tw, "MACHINE\tNAME\tSTATUS\tROLE\tBACKEND\tCIRCLE\tPEER_ID")
@@ -175,7 +175,7 @@ func renderMachinePeers(w io.Writer, result map[string]any) {
 	if partial := stringList(result["partial"]); len(partial) > 0 {
 		fmt.Fprintf(w, "\nCould not read the agents on %s just now.\n", strings.Join(partial, ", "))
 	}
-	if why := stringValue(result, "relay_error"); why != "" {
-		fmt.Fprintf(w, "\nthe relay is not answering (%s): only this machine is listed\n", why)
+	if stringValue(result, "relay_error") != "" {
+		fmt.Fprintln(w, "\n"+relayNotAnswering)
 	}
 }
