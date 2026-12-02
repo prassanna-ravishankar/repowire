@@ -77,7 +77,27 @@ describe("InboxView", () => {
     expect(rows[1]).toHaveTextContent("message");
     expect(rows[0]).toHaveAttribute("data-unread", "true");
     expect(rows[2]).not.toHaveAttribute("data-unread");
-    expect(screen.getByText("2")).toBeInTheDocument();
+    // No page-counted number in the header: the badge carries what needs you.
+    expect(screen.queryByText("unread")).toBeNull();
+  });
+
+  it("Unread shows the daemon's unread list, not a filter over the loaded page", async () => {
+    const BURIED: InboxItem = { ...NOTIFY, id: "inb-buried", text: "buried unread note", created_at: "2026-09-01T10:00:00Z" };
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("needs_reply=1")) return jsonResponse({ items: [] });
+      if (url.includes("unread=1")) return jsonResponse({ items: [NOTIFY, BURIED], next_cursor: null });
+      return jsonResponse({ items: [NOTIFY, OLD_READ], next_cursor: "c1" });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<Harness />);
+    await screen.findByRole("list", { name: "Inbox" });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("unread=1"))).toBe(false);
+    fireEvent.click(screen.getByRole("radio", { name: "Unread" }));
+    const list = await screen.findByRole("list", { name: "Inbox" });
+    expect(await within(list).findByText(/buried unread note/)).toBeInTheDocument();
+    expect(within(list).queryByText(/old news/)).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("unread=1&limit="))).toBe(true);
+    expect(screen.queryByRole("button", { name: /load older/ })).toBeNull();
   });
 
   it("marks a progress message with the ask it was threaded under", async () => {

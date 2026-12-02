@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, Inbox, MessageSquare, RefreshCw, Send, XCircle } from "lucide-react";
@@ -6,7 +6,14 @@ import { cn, timeAgo } from "../lib/utils";
 import { isApproval, isOpenAsk, resolutionLabel } from "../lib/peerAsks";
 import type { AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
-import type { InboxState } from "../lib/useInbox";
+import type { InboxList, InboxState } from "../lib/useInbox";
+
+type Filter = "all" | "needsYou" | "unread";
+const FILTERS: { id: Filter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "needsYou", label: "Needs you" },
+  { id: "unread", label: "Unread" },
+];
 import type { InboxItem, InboxReply } from "../types";
 import { EmptyState } from "../../ui";
 import { AttachmentChips } from "./AttachmentChips";
@@ -42,9 +49,18 @@ export function InboxView({
   onOpenConversation?: (id: string) => void;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [onlyNeedsYou, setOnlyNeedsYou] = useState(needsYou);
-  const shown = onlyNeedsYou ? inbox.needsYou : inbox.items;
-  const selected = shown.find((item) => item.id === selectedId) ?? inbox.items.find((item) => item.id === selectedId) ?? inbox.needsYou.find((item) => item.id === selectedId) ?? null;
+  // All | Needs you | Unread, as the app filters it. Each list is the
+  // daemon's own, never a filter over the loaded page.
+  const [filter, setFilter] = useState<Filter>(needsYou ? "needsYou" : "all");
+  const { wantUnread } = inbox;
+  useEffect(() => {
+    wantUnread(filter === "unread");
+  }, [filter, wantUnread]);
+  // The paged list in view (Needs you is unpaged).
+  const paged: InboxList = filter === "unread" ? inbox.unread : inbox;
+  const shown = filter === "needsYou" ? inbox.needsYou : paged.items;
+  const selected =
+    [shown, inbox.items, inbox.needsYou, inbox.unread.items].map((list) => list.find((item) => item.id === selectedId)).find(Boolean) ?? null;
 
   const open = (item: InboxItem) => {
     setSelectedId(item.id);
@@ -59,30 +75,33 @@ export function InboxView({
           <h1 className="mt-1 font-headline text-2xl font-semibold text-on-surface">inbox</h1>
         </div>
         <div className="ml-auto flex overflow-hidden rounded border border-border font-mono text-[10px] font-bold uppercase tracking-[0.12em]" role="radiogroup" aria-label="Show">
-          <button role="radio" aria-checked={!onlyNeedsYou} onClick={() => setOnlyNeedsYou(false)} className={cn("h-7 px-2.5", !onlyNeedsYou ? "bg-surface-container-high text-on-surface" : "text-outline")}>
-            All
-          </button>
-          <button role="radio" aria-checked={onlyNeedsYou} onClick={() => setOnlyNeedsYou(true)} className={cn("h-7 border-l border-border px-2.5", onlyNeedsYou ? "bg-surface-container-high text-on-surface" : "text-outline")}>
-            Needs you
-          </button>
-        </div>
-        <div className="border border-border-faint bg-surface-container-low px-2.5 py-1 text-right font-mono">
-          <div className="text-sm font-bold tabular-nums text-primary-fixed">{inbox.unread}</div>
-          <div className="text-[9px] uppercase tracking-[0.16em] text-outline">unread</div>
+          {FILTERS.map((f, i) => (
+            <button
+              key={f.id}
+              role="radio"
+              aria-checked={filter === f.id}
+              onClick={() => setFilter(f.id)}
+              className={cn("h-7 px-2.5", i > 0 && "border-l border-border", filter === f.id ? "bg-surface-container-high text-on-surface" : "text-outline")}
+            >
+              {f.label}
+            </button>
+          ))}
         </div>
       </div>
 
       <div className="grid min-h-0 flex-1 bg-surface-dim md:grid-cols-[minmax(300px,420px)_1fr] md:overflow-hidden">
         <div className={cn("min-h-0 border-r border-border-faint md:block md:overflow-y-auto", selected ? "hidden" : "block")}>
-          {inbox.loading && inbox.items.length === 0 ? (
+          {paged.loading && shown.length === 0 ? (
             <EmptyState icon={<RefreshCw className="h-5 w-5 animate-spin" />} title="loading inbox">reading your inbox from the daemon</EmptyState>
           ) : inbox.error === "unavailable" ? (
             <EmptyState icon={<XCircle className="h-5 w-5" />} title="inbox unavailable">this daemon has no human peer; check the daemon log</EmptyState>
           ) : inbox.error ? (
             <EmptyState icon={<XCircle className="h-5 w-5" />} title="inbox unavailable">{inbox.error}</EmptyState>
           ) : shown.length === 0 ? (
-            onlyNeedsYou ? (
+            filter === "needsYou" ? (
               <EmptyState icon={<Inbox className="h-5 w-5" />} title="nothing needs you">no agent is waiting on an answer</EmptyState>
+            ) : filter === "unread" ? (
+              <EmptyState icon={<Inbox className="h-5 w-5" />} title="all read">nothing unread on any surface</EmptyState>
             ) : (
               <EmptyState icon={<Inbox className="h-5 w-5" />} title="inbox empty">messages and asks agents send you land here</EmptyState>
             )
@@ -93,14 +112,14 @@ export function InboxView({
                   <InboxRow item={item} active={item.id === selectedId} onClick={() => open(item)} />
                 </li>
               ))}
-              {inbox.hasOlder && !onlyNeedsYou && (
+              {filter !== "needsYou" && paged.hasOlder && (
                 <li className="px-4 py-3">
                   <button
-                    onClick={() => void inbox.loadOlder()}
-                    disabled={inbox.loadingOlder}
+                    onClick={() => void paged.loadOlder()}
+                    disabled={paged.loadingOlder}
                     className="w-full rounded border border-border px-3 py-2 font-mono text-[11px] uppercase tracking-[0.16em] text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface disabled:opacity-50"
                   >
-                    {inbox.loadingOlder ? "loading older items" : "load older items"}
+                    {paged.loadingOlder ? "loading older items" : "load older items"}
                   </button>
                 </li>
               )}

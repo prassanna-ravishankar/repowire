@@ -6,23 +6,29 @@ import { isOpenAsk } from "./peerAsks";
 import { answerAsk, type AskAnswer } from "./askAnswers";
 import { DASHBOARD_SURFACE } from "./utils";
 
-
-export interface InboxState {
+/** One paged list of the inbox, newest first, as the daemon reads it. */
+export interface InboxList {
   items: InboxItem[];
-  unread: number;
+  loading: boolean;
+  /** True while the daemon has older items than those loaded. */
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  loadOlder: () => Promise<void>;
+}
+
+export interface InboxState extends InboxList {
   /** Every open ask to the human (GET /inbox?needs_reply=1), unpaged. */
   needsYou: InboxItem[];
-  loading: boolean;
+  /** The unread items (GET /inbox?unread=1), read only while wanted. */
+  unread: InboxList;
+  /** Show or stop reading the unread list (the Inbox's Unread filter). */
+  wantUnread: (want: boolean) => void;
   /** null when the inbox loaded; "unavailable" when the daemon has no human inbox. */
   error: string | null;
   markRead: (id: string) => void;
   reply: (id: string, body: InboxReply) => Promise<{ action?: string; error?: string }>;
   /** Answers an open ask with one of its quick answers (Deny included). */
   answer: (item: InboxItem, answer: AskAnswer) => Promise<{ action?: string; error?: string }>;
-  /** True while the daemon has older items than those loaded. */
-  hasOlder: boolean;
-  loadingOlder: boolean;
-  loadOlder: () => Promise<void>;
 }
 
 /** Items per page, and the most a reload reads back (the daemon's page cap). */
@@ -30,63 +36,55 @@ const INBOX_PAGE = 100;
 const INBOX_RELOAD_MAX = 500;
 
 /**
- * The human's inbox, newest first. It is read once and again whenever
- * `signal` changes; the page bumps it on every inbox event from the event
- * stream, so the list follows every surface without polling.
+ * A paged inbox list (`query` is added to every read, e.g. "unread=1"). It is
+ * read again whenever `signal` changes, as deep as it was paged, so every
+ * loaded item is fresh and the list has no gaps. Off, it reads nothing.
  */
-export function useInbox(apiBase: string, signal: number): InboxState {
+function useInboxList(apiBase: string, signal: number, query: string, on: boolean, onError: (error: string | null) => void) {
   // The loaded list and the cursor for the items older than it (null at the
   // end, or from a daemon that does not page: it sends no next_cursor).
   // gen is the load that produced the list: its cursor continues that list only.
   const [list, setList] = useState<{ items: InboxItem[]; cursor: string | null; gen: number }>({ items: [], cursor: null, gen: 0 });
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(on);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // What needs the human: read whole from the daemon, never from the loaded
-  // page, so an old open ask can't fall off it.
-  const [needsYou, setNeedsYou] = useState<InboxItem[]>([]);
   // Every load starts a generation; a response writes only while its
   // generation is current, so a reload overtakes a slower Load older.
   const genRef = useRef(0);
-  // How many items are loaded. A reload reads that many again in one page,
-  // so every loaded item is fresh and the list has no gaps.
+  // How many items are loaded: a reload reads that many again in one page.
   const depthRef = useRef(INBOX_PAGE);
-  const items = list.items;
+  const errorRef = useRef(onError);
+  useEffect(() => {
+    errorRef.current = onError;
+  }, [onError]);
+  const prefix = query ? `${query}&` : "";
 
   const load = useCallback(async () => {
     const gen = ++genRef.current;
+    setLoading(true);
     try {
       const limit = Math.min(Math.max(depthRef.current, INBOX_PAGE), INBOX_RELOAD_MAX);
-      const [res, open] = await Promise.all([fetch(`${apiBase}/inbox?limit=${limit}`), fetch(`${apiBase}/inbox?needs_reply=1`)]);
+      const res = await fetch(`${apiBase}/inbox?${prefix}limit=${limit}`);
       if (gen !== genRef.current) return;
       if (res.status === 503) {
-        setError("unavailable");
+        errorRef.current("unavailable");
         return;
       }
       if (!res.ok) {
-        setError(`Error ${res.status}`);
-        return;
-      }
-      // What needs the human is never guessed: a failed read is a failed load.
-      if (!open.ok) {
-        setError(`Error ${open.status} reading what needs you`);
+        errorRef.current(`Error ${res.status}`);
         return;
       }
       const data = (await res.json()) as { items?: InboxItem[]; next_cursor?: string | null };
-      const openData = (await open.json()) as { items?: InboxItem[] };
       if (gen !== genRef.current) return;
-      // An older daemon ignores needs_reply and sends the plain list.
-      setNeedsYou((openData.items ?? []).filter(isOpenAsk));
       const fresh = data.items ?? [];
       depthRef.current = fresh.length;
       setList({ items: fresh, cursor: data.next_cursor ?? null, gen });
-      setError(null);
+      errorRef.current(null);
     } catch (err) {
-      if (gen === genRef.current) setError(err instanceof Error ? err.message : "Failed to load inbox");
+      if (gen === genRef.current) errorRef.current(err instanceof Error ? err.message : "Failed to load inbox");
     } finally {
       if (gen === genRef.current) setLoading(false);
     }
-  }, [apiBase]);
+  }, [apiBase, prefix]);
 
   const loadOlder = useCallback(async () => {
     const cursor = list.cursor;
@@ -96,7 +94,7 @@ export function useInbox(apiBase: string, signal: number): InboxState {
     if (!cursor || gen !== genRef.current) return;
     setLoadingOlder(true);
     try {
-      const res = await fetch(`${apiBase}/inbox?limit=${INBOX_PAGE}&cursor=${encodeURIComponent(cursor)}`);
+      const res = await fetch(`${apiBase}/inbox?${prefix}limit=${INBOX_PAGE}&cursor=${encodeURIComponent(cursor)}`);
       if (!res.ok) throw new Error(`Error ${res.status}`);
       const data = (await res.json()) as { items?: InboxItem[]; next_cursor?: string | null };
       if (gen !== genRef.current) return;
@@ -108,20 +106,69 @@ export function useInbox(apiBase: string, signal: number): InboxState {
         return { items: merged, cursor: data.next_cursor ?? null, gen };
       });
     } catch (err) {
-      if (gen === genRef.current) setError(err instanceof Error ? err.message : "Failed to load older items");
+      if (gen === genRef.current) errorRef.current(err instanceof Error ? err.message : "Failed to load older items");
     } finally {
       setLoadingOlder(false);
     }
-  }, [apiBase, list.cursor, list.gen]);
+  }, [apiBase, prefix, list.cursor, list.gen]);
 
   useEffect(() => {
-    void load();
-  }, [load, signal]);
+    if (on) void load();
+  }, [load, signal, on]);
+
+  const patch = useCallback((change: (item: InboxItem) => InboxItem) => setList((current) => ({ ...current, items: current.items.map(change) })), []);
+
+  const state: InboxList = { items: list.items, loading, hasOlder: list.cursor !== null, loadingOlder, loadOlder };
+  return { state, load, patch };
+}
+
+/**
+ * The human's inbox. Everything is read from the daemon whenever `signal`
+ * changes (the page bumps it on every inbox event), so it follows every
+ * surface without polling: the whole list, what needs the human, and, while
+ * the Unread filter shows, the unread items.
+ */
+export function useInbox(apiBase: string, signal: number): InboxState {
+  const [listError, setListError] = useState<string | null>(null);
+  const [unreadError, setUnreadError] = useState<string | null>(null);
+  const [needsError, setNeedsError] = useState<string | null>(null);
+  const [unreadOn, setUnreadOn] = useState(false);
+  const all = useInboxList(apiBase, signal, "", true, setListError);
+  const unread = useInboxList(apiBase, signal, "unread=1", unreadOn, setUnreadError);
+  // What needs the human: read whole from the daemon, never from the loaded
+  // page, so an old open ask can't fall off it.
+  const [needsYou, setNeedsYou] = useState<InboxItem[]>([]);
+
+  const loadNeeds = useCallback(async () => {
+    try {
+      const res = await fetch(`${apiBase}/inbox?needs_reply=1`);
+      // What needs the human is never guessed: a failed read says so.
+      if (!res.ok) {
+        if (res.status !== 503) setNeedsError(`Error ${res.status} reading what needs you`);
+        return;
+      }
+      const data = (await res.json()) as { items?: InboxItem[] };
+      // An older daemon ignores needs_reply and sends the plain list.
+      setNeedsYou((data.items ?? []).filter(isOpenAsk));
+      setNeedsError(null);
+    } catch (err) {
+      setNeedsError(err instanceof Error ? err.message : "Failed to read what needs you");
+    }
+  }, [apiBase]);
+
+  useEffect(() => {
+    void loadNeeds();
+  }, [loadNeeds, signal]);
+
+  const reload = useCallback(async () => {
+    await Promise.all([all.load(), loadNeeds(), unreadOn ? unread.load() : null]);
+  }, [all, unread, loadNeeds, unreadOn]);
 
   const markRead = useCallback(
     (id: string) => {
       const read = (item: InboxItem) => (item.id === id ? { ...item, read: true } : item);
-      setList((current) => ({ ...current, items: current.items.map(read) }));
+      all.patch(read);
+      unread.patch(read);
       setNeedsYou((current) => current.map(read));
       void fetch(`${apiBase}/inbox/${encodeURIComponent(id)}/read`, {
         method: "POST",
@@ -129,22 +176,30 @@ export function useInbox(apiBase: string, signal: number): InboxState {
         body: JSON.stringify({ surface: DASHBOARD_SURFACE }),
       }).catch((err) => console.error("Failed to mark inbox item read:", err));
     },
-    [apiBase],
+    [apiBase, all, unread],
   );
 
   const answer = useCallback(
     async (item: Pick<InboxItem, "id" | "correlation_id">, a: AskAnswer) => {
       const result = await answerAsk(apiBase, item, a);
-      if (!result.error) await load();
+      if (!result.error) await reload();
       return result;
     },
-    [apiBase, load],
+    [apiBase, reload],
   );
   const reply = useCallback(
     (id: string, body: InboxReply) => answer({ id }, { title: "", ..."option_id" in body ? { option_id: body.option_id } : { text: body.text } }),
     [answer],
   );
 
-  const unread = items.filter((item) => !item.read).length;
-  return { items, unread, needsYou, loading, error, markRead, reply, answer, hasOlder: list.cursor !== null, loadingOlder, loadOlder };
+  return {
+    ...all.state,
+    needsYou,
+    unread: unread.state,
+    wantUnread: setUnreadOn,
+    error: listError ?? needsError ?? (unreadOn ? unreadError : null),
+    markRead,
+    reply,
+    answer,
+  };
 }
