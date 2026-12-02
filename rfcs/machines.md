@@ -72,8 +72,9 @@ request, so a stale descriptor can only produce a refusal.
   connection the relay already keeps, and dropped on disconnect.
 - **Home is the relay's one stored value.** It is an owner setting kept in
   the relay's existing state database, next to share links. It defaults to
-  the first machine with `inbox` that connects, and is then pinned, so a
-  reconnect or a laptop restart never moves it. The human changes it on
+  the first machine with `inbox` that connects, and is then pinned to that
+  machine's install, so a reconnect, a laptop restart or a host rename
+  never moves it. Home never moves to another machine by itself. The human changes it on
   purpose (`PUT /api/v1/machines/home`). The relay stores nothing else
   about machines.
 - **One read API.** The relay serves `GET /api/v1/machines`, and
@@ -92,10 +93,10 @@ request, so a stale descriptor can only produce a refusal.
    the header wins if both are present. An offline machine answers 404.
    Without either, the request goes to home. If home is offline, the relay
    answers 503 `{error: "home_offline", machines: [...]}`, so a surface can
-   offer the online ones. It never falls back silently to another machine:
-   a write to `/conversation` or `/inbox` there would land in an inbox that
-   is not the human's. Share links are already bound to their daemon and
-   do not change.
+   offer the online ones (with `home_seen_at`). It never falls back
+   silently to another machine: a write to `/conversation` or `/inbox`
+   there would land in an inbox that is not the human's. A share link goes
+   to the machine that made it.
 3. **Spawn by machine and backend.** A surface lists the machines with
    `spawn`, and that machine's `backends`. It calls that machine's existing
    `POST /spawn` through the tunnel with the header. This adds no new

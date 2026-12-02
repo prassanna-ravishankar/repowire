@@ -26,6 +26,8 @@ Use circles to keep work-domain peers from talking to home-project peers when yo
 
 When several daemons connect to the relay with the same key, a named circle spans all of them: peers on different machines in the same circle can list and message each other. A circle the machine named for itself stays local: `default`, an all-digit name (an unnamed tmux session such as `1`), and `window-<n>`. The rule is on the name alone, so a circle deliberately named `7` is local too. Name the tmux session (`tmux new -s repowire`) to share it.
 
+A numbered tmux session is local only on purpose. Its number is assigned on each machine and means nothing on another, so sharing `1` would merge unrelated sessions. Each `/peers` row carries `circle_shared`, so surfaces can mark a local-only circle. Where each agent runs is its [machine](machines.md), which is separate from its circle: one circle can span several machines.
+
 - `list_peers` adds remote peers in the caller's own circle as `name@machine` and `peer_id@machine`, with source `remote`. A final `# partial: ...` line names machines that did not answer in time.
 - `ask`, `notify_peer` and `wait_on_ack` accept those addresses, and replies arrive the way local replies do. `broadcast` also reaches remote peers in the circle and reports them separately. The HTTP routes OpenCode and Pi use (`POST /ask`, `/notify`, `/broadcast`) behave the same.
 - Cross-machine messages carry text only: no attachments, structured questions or `reply_to`.

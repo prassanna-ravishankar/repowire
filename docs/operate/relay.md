@@ -56,7 +56,9 @@ of starting. The daemon log shows `relay: relay restarting, reconnecting in …`
 **Share links survive a restart.** They are stored in a `relay_shares` table, in
 the file named by `REPOWIRE_RELAY_STATE_DB`, or else in the OAuth database
 (`REPOWIRE_RELAY_OAUTH_DB`). With neither set, they are kept in memory and end
-with the process, and the relay logs that when it starts.
+with the process, and the relay logs that when it starts. Each owner's
+[home machine](../concepts/machines.md#home) is kept in the same place, in
+a `relay_homes` table.
 
 ### Tunneled frame size
 
