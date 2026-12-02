@@ -408,12 +408,9 @@ func peerName(peer string, item *state.InboxItem, look Lookup) string {
 	case item.ToPeerID:
 		return item.ToName
 	}
-	// An agent on another machine with no name recorded has none: never
-	// its remote: id. Surfaces name it from remote.machine.
-	if proto.Remote(peer) != nil {
-		return ""
-	}
-	return peer
+	// An agent with no name recorded has none, never its id: surfaces say
+	// "an agent" (on remote.machine for one on another machine).
+	return ""
 }
 
 // ResolverName is how surfaces name who closed an item: the operator, its
