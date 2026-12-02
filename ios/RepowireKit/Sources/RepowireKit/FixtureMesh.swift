@@ -281,24 +281,34 @@ public actor FixtureMesh: MeshService {
             return first
         }
         let to = post.to ?? peerList.first(where: \.isOrchestrator)?.peerId ?? ""
+        // As home does: a remote: id is a record key, never an address.
+        if to.hasPrefix("remote:") { throw MeshError.server(status: 404, message: "no peer \(to)") }
         var result: ConversationSent
         if post.forward == nil, let remote = remotePeer(to) {
             result = sendAcross(post.text, to: remote)
         } else if let forward = post.forward {
-            guard let item = inboxItems.first(where: { $0.id == forward }), peerList.contains(where: { $0.peerId == to }) else {
+            let remote = remotePeer(to)
+            guard let item = inboxItems.first(where: { $0.id == forward }), remote != nil || peerList.contains(where: { $0.peerId == to })
+            else {
                 throw MeshError.server(status: 404, message: "no item \(forward) to forward")
             }
-            if item.needsReply, post.to?.hasSuffix("@build-box") == true || remotePeers.contains(where: { $0.peerId == to }) {
+            let shownAs = remote.map { "remote:build-box:\($0.peerId)" } ?? to
+            if item.needsReply, remote != nil || item.fromRemote != nil {
                 // Across machines an open ask is copied, and stays yours.
-                result = ConversationSent(peer: to, forwarded: "sent", keptAsk: item.correlationId, correlationId: "ask-\(nextID())")
+                result = ConversationSent(peer: shownAs, forwarded: "sent", keptAsk: item.correlationId, correlationId: "ask-\(nextID())")
             } else if item.needsReply {
                 markReplied(item.id)
                 result = ConversationSent(id: item.id, peer: item.fromPeerId, forwarded: "delegated", correlationId: item.correlationId)
             } else {
                 let note = post.text.isEmpty ? "" : "\(post.text)\n\n"
-                let sent = try await send(
-                    "\(note)Forwarded from @\(item.from):\n> \(item.text)", to: to, mode: .ask, attachments: [], inReplyTo: nil)
-                result = ConversationSent(peer: to, forwarded: "sent", correlationId: sent.correlationId)
+                let quoted = "\(note)Forwarded from @\(item.from):\n> \(item.text)"
+                if let remote {
+                    result = sendAcross(quoted, to: remote)
+                    result.forwarded = "sent"
+                } else {
+                    let sent = try await send(quoted, to: to, mode: .ask, attachments: [], inReplyTo: nil)
+                    result = ConversationSent(peer: to, forwarded: "sent", correlationId: sent.correlationId)
+                }
             }
         } else {
             let sent = try await send(post.text, to: to, mode: .ask, attachments: post.attachments, inReplyTo: post.inReplyTo)
@@ -308,11 +318,11 @@ public actor FixtureMesh: MeshService {
         return result
     }
 
-    /// `peer_id@machine`, or a bare id, naming an agent on the build box.
+    /// `peer_id@build-box`, the only way home addresses an agent there.
     private func remotePeer(_ to: String) -> Peer? {
         let parts = to.split(separator: "@", maxSplits: 1).map(String.init)
-        guard parts.count == 1 || parts.last == "build-box" else { return nil }
-        return remotePeers.first { $0.peerId == parts.first }
+        guard parts.count == 2, parts[1] == "build-box" else { return nil }
+        return remotePeers.first { $0.peerId == parts[0] }
     }
 
     /// A send to an agent on the build box, as home relays it (daemon #804):
@@ -322,7 +332,7 @@ public actor FixtureMesh: MeshService {
     private func sendAcross(_ text: String, to peer: Peer) -> ConversationSent {
         let cid = "ask-\(nextID())"
         let remoteId = "remote:build-box:\(peer.peerId)"
-        let ref = RemoteRef(machine: "build-box", peerId: peer.peerId)
+        let ref = RemoteRef(machine: "build-box", peerId: peer.peerId, address: "\(peer.peerId)@build-box")
         chat(peer, "user", "@\(RelayAPI.senderName) → @\(peer.name): \(text)")
         var query = MeshEvent(
             id: nextID(), type: "query", timestamp: FixtureMesh.iso(.now), from: RelayAPI.senderName, to: peer.name, text: text,

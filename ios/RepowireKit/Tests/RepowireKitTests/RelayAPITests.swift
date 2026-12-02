@@ -325,6 +325,9 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
                     .appending(#""read":false,"replied":false}"#)
                     .utf8))
         #expect(item.fromRemote == RemoteRef(machine: "build-box", peerId: "p-gpu"))
+        let addressed = try RelayAPI.decoder.decode(
+            RemoteRef.self, from: Data(#"{"machine":"build-box","peer_id":"p-gpu","address":"p-gpu@build-box"}"#.utf8))
+        #expect(addressed.sendTo == "p-gpu@build-box" && RemoteRef(machine: "a", peerId: "p1").sendTo == "p1@a")
         let event = try RelayAPI.decoder.decode(
             MeshEvent.self,
             from: Data(
@@ -455,8 +458,25 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         var local = home.makeAsyncIterator()
         #expect(try await local.next()?.toPeerId == "remote:build-box:p-gpu")
         try await Task.sleep(for: .milliseconds(1400))
-        #expect(try await mesh.inbox().first?.fromRemote == RemoteRef(machine: "build-box", peerId: "p-gpu"))
+        #expect(try await mesh.inbox().first?.fromRemote == RemoteRef(machine: "build-box", peerId: "p-gpu", address: "p-gpu@build-box"))
         #expect(try await mesh.events(since: nil).allSatisfy { $0.type != "chat_turn" })
+    }
+
+    @Test func `an agent on another machine is sent to at its address, never home's remote: key`() async throws {
+        let mesh = FixtureMesh()
+        await #expect(throws: MeshError.self) {
+            _ = try await mesh.postConversation(ConversationPost(text: "hi", to: "remote:build-box:p-gpu", idempotencyKey: "k-key"))
+        }
+        let sent = try await mesh.postConversation(ConversationPost(text: "hi", to: "p-gpu@build-box", idempotencyKey: "k-addr"))
+        #expect(sent.peer == "remote:build-box:p-gpu")
+        try await Task.sleep(for: .milliseconds(1400))
+        let answer = try #require(try await mesh.inbox().first)
+        #expect(answer.fromRemote?.sendTo == "p-gpu@build-box")
+        // Forwarding to it: an open ask is copied, and stays yours.
+        let ask = try #require(try await mesh.inbox().first(where: \.needsReply))
+        let copied = try await mesh.postConversation(
+            ConversationPost(text: "", to: answer.fromRemote?.sendTo, forward: ask.id, idempotencyKey: "k-fwd"))
+        #expect(copied.keptAsk == ask.correlationId && copied.forwarded == "sent")
     }
 
     @Test func `answering closes the question and streams the ack`() async throws {

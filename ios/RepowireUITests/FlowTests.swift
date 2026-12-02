@@ -323,6 +323,28 @@ final class FlowTests: XCTestCase {
         app.bubble("Benchmarks done").waitToAppear(10)
     }
 
+    /// Replying to an agent on another machine goes to `peer_id@machine`
+    /// (the fixture, like home, refuses its `remote:` key as the target).
+    func testReplyingToAnAgentOnAnotherMachine() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.gpu-runner"]).tap()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("Start the benchmark")
+        app.buttons["composer.send"].tap()
+        let answer = app.bubble("Looking now").waitToAppear(10)
+        answer.press(forDuration: 1)
+        app.buttons["Reply"].waitToAppear().tap()
+        app.element("reply.original").waitToAppear()
+        app.keyboards.firstMatch.waitToAppear()
+        app.textViews["composer.text"].firstMatch.typeText("Thanks, post the numbers")
+        app.buttons["composer.send"].firstMatch.tap()
+        app.bubble("Thanks, post the numbers").waitToAppear(10)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'no peer'")).firstMatch.exists, "Sent to its address")
+    }
+
     func testCollapsingACircleHidesItsPeers() {
         let app = XCUIApplication.fixtures()
         app.launch()
@@ -365,6 +387,23 @@ final class FlowTests: XCTestCase {
         app.buttons["forward.send"].firstMatch.tap()
         // An open ask you hold is handed on, not quoted.
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Handed to'")).firstMatch.waitToAppear(10)
+        app.buttons["Done"].firstMatch.tap()
+    }
+
+    /// Forwarding an open ask to an agent on another machine copies it, and
+    /// the ask stays yours.
+    func testForwardingToAnotherMachineKeepsTheAsk() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Inbox")
+        let question = app.reveal(app.staticTexts["Can I tear down the old staging relay tonight?"])
+        question.press(forDuration: 1)
+        app.buttons["Forward"].waitToAppear().tap()
+        app.element("forward.original").waitToAppear()
+        app.buttons["forward.to"].firstMatch.tap()
+        app.buttons["gpu-runner"].firstMatch.waitToAppear().tap()
+        app.buttons["forward.send"].firstMatch.tap()
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Copy sent to @gpu-runner'")).firstMatch.waitToAppear(10)
         app.buttons["Done"].firstMatch.tap()
     }
 

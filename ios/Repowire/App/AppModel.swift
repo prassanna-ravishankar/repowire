@@ -590,7 +590,7 @@ final class AppModel {
     func forward(_ itemId: String, to peerId: String, note: String, key: String) async throws -> ConversationSent {
         guard let service else { throw MeshError.server(status: 0, message: "Not connected") }
         let post = ConversationPost(
-            text: note.trimmingCharacters(in: .whitespacesAndNewlines), to: self.peer(id: peerId).map(address) ?? peerId, forward: itemId,
+            text: note.trimmingCharacters(in: .whitespacesAndNewlines), to: address(id: peerId), forward: itemId,
             idempotencyKey: key)
         let sent = try await Blip.ride { try await service.postConversation(post) }
         activity[peerId, default: 0] += 1
@@ -674,6 +674,12 @@ final class AppModel {
             try? await Task.sleep(for: .seconds(backoff))
             backoff = min(backoff * 2, 8)
         }
+    }
+
+    /// What to send to for an id from any record: never home's `remote:`
+    /// key, which home refuses as `to`, but the address it stands for.
+    func address(id: String) -> String {
+        peer(id: id).map(address) ?? remoteKeys[id]?.sendTo ?? id
     }
 
     /// Every online machine's agents: home's, then each other machine's, read

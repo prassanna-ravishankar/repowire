@@ -140,9 +140,15 @@ public struct HomeOffline: LocalizedError, Hashable, Sendable {
 public struct RemoteRef: Codable, Hashable, Sendable {
     public var machine: String
     public var peerId: String
+    /// What to send to: `peer_id@machine`. Home refuses the `remote:` id as `to`.
+    public var address: String?
 
-    public init(machine: String, peerId: String) {
+    public init(machine: String, peerId: String, address: String? = nil) {
         self.machine = machine
         self.peerId = peerId
+        self.address = address
     }
+
+    /// The daemon's address, else the same built from the parts.
+    public var sendTo: String { address ?? "\(peerId)@\(machine)" }
 }
