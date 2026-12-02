@@ -183,6 +183,16 @@ describe("InboxView", () => {
     expect(await screen.findByText("needs you")).toBeInTheDocument();
   });
 
+  it("fails loud when what needs you can't be read", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/inbox?needs_reply=1") return jsonResponse({ detail: "boom" }, 500);
+      if (url.startsWith("/inbox?")) return jsonResponse({ items: [NOTIFY] });
+      return jsonResponse({ ok: true });
+    }));
+    render(<Harness />);
+    expect(await screen.findByText("Error 500 reading what needs you")).toBeInTheDocument();
+  });
+
   it("says so when the daemon has no inbox", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ detail: "human inbox not configured" }, 503)));
     render(<Harness />);

@@ -65,11 +65,16 @@ export function useInbox(apiBase: string, signal: number): InboxState {
         setError(`Error ${res.status}`);
         return;
       }
+      // What needs the human is never guessed: a failed read is a failed load.
+      if (!open.ok) {
+        setError(`Error ${open.status} reading what needs you`);
+        return;
+      }
       const data = (await res.json()) as { items?: InboxItem[]; next_cursor?: string | null };
-      const openData = open.ok ? ((await open.json()) as { items?: InboxItem[] }) : null;
+      const openData = (await open.json()) as { items?: InboxItem[] };
       if (gen !== genRef.current) return;
       // An older daemon ignores needs_reply and sends the plain list.
-      if (openData) setNeedsYou((openData.items ?? []).filter(isOpenAsk));
+      setNeedsYou((openData.items ?? []).filter(isOpenAsk));
       const fresh = data.items ?? [];
       depthRef.current = fresh.length;
       setList({ items: fresh, cursor: data.next_cursor ?? null, gen });
