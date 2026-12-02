@@ -5,7 +5,7 @@ and the per-agent stdio identity shim. The Go daemon owns the schema-v12
 SQLite database, including bootstrap and migrations; Python is not required on
 the daemon, CLI, hook, or MCP request path once the binary is running.
 
-The hosted relay server, Telegram/Slack bot peers, dashboard, and experimental
+The hosted relay server, Telegram/Slack bots, dashboard, and experimental
 Claude channel server remain separate clients/deployments. They speak the same
 HTTP/WebSocket protocol to this daemon.
 

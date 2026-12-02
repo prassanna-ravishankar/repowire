@@ -2,7 +2,7 @@
 
 ## What it is
 
-The Slack bot is a human control surface that registers as the `slack` peer and connects to Slack over Socket Mode. No public URL or webhook is required.
+The Slack bot is one of your surfaces: a way for you, the `human` peer, to reach the mesh from Slack. It is not a peer of its own, and connects to Slack over Socket Mode. No public URL or webhook is required.
 
 ## When to use it
 
@@ -62,7 +62,7 @@ Run:
 repowire slack start
 ```
 
-The bot uses the daemon's normal peer registration, ask, notify, and event routes. Messages sent from Slack are the human's (agents see `@human`) and are framed as human input to the receiving agent, and every message from Slack is tracked until it is answered. `slack` resolves to the [human inbox](../../concepts/human-inbox.md), so a message to `slack` is stored there even when the bot is down, and Slack is one of its surfaces (see below).
+The bot uses the daemon's normal ask, notify, and event routes. Messages sent from Slack are the human's (agents see `@human`) and are framed as human input to the receiving agent, and every message from Slack is tracked until it is answered. `slack` resolves to the [human inbox](../../concepts/human-inbox.md), so a message to `slack` is stored there even when the bot is down, and Slack is one of its surfaces (see below).
 
 ## Slack as an inbox surface
 

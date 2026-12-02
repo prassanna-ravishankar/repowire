@@ -58,7 +58,7 @@ When no orchestrator is online, a quiet line under the header says so: messages 
 The **Agents** list matches the app's. The orchestrator is pinned on top, then one section per circle (a bare-number circle reads "Session N"; with only one circle the section reads "All agents" and does not collapse). Within a section, agents that are working come first, then those awaiting input, online, busy and offline.
 
 Each row shows:
-- the agent's initials, with a pulsing dot while it works, **?** when it is waiting for you (a raised hand for an approval), and a green dot when it is online;
+- the agent's initials, with a pulsing dot while it works, **?** when it needs you (a raised hand for an approval), and a green dot when it is online;
 - its name and backend;
 - one status line: **Needs you:** and the question, else what it is doing and its description, else when it was last seen.
 

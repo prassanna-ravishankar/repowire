@@ -572,7 +572,7 @@ Build the Next.js dashboard into the static export served by the daemon at `/das
 repowire telegram start
 ```
 
-Run the Telegram bot peer manually. Reads `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` from the environment or `~/.repowire/config.yaml`. When both values are configured, setup installs Telegram as an OS-managed user service alongside the daemon; this command is for an intentionally separate bot process. The bot registers as the canonical `telegram` peer and renders the [human inbox](../concepts/human-inbox.md); `telegram` resolves to the human peer, and messages from it are framed as human input.
+Run the Telegram bot manually. Reads `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` from the environment or `~/.repowire/config.yaml`. When both values are configured, setup installs Telegram as an OS-managed user service alongside the daemon; this command is for an intentionally separate bot process. The bot is a surface of the human, not a peer of its own: it renders the [human inbox](../concepts/human-inbox.md), `telegram` resolves to the human peer, and messages from it are framed as human input.
 
 ## `repowire slack start`
 
@@ -580,7 +580,7 @@ Run the Telegram bot peer manually. Reads `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHA
 repowire slack start
 ```
 
-Run the Slack bot peer manually over Socket Mode (no public URL needed). Reads `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, and `SLACK_CHANNEL_ID` from the environment or config. When all three values are configured, setup installs Slack as an OS-managed user service alongside the daemon.
+Run the Slack bot manually over Socket Mode (no public URL needed). Reads `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, and `SLACK_CHANNEL_ID` from the environment or config. When all three values are configured, setup installs Slack as an OS-managed user service alongside the daemon.
 
 ## `repowire update`
 
