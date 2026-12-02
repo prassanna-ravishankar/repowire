@@ -1,0 +1,59 @@
+// The quick answers to an open ask to the human, one rule for every surface
+// (the app's AskAnswer.all): an approval is Deny or one of its options; any
+// other question is one of its options, or "Got it" for an update that only
+// needs closing. A written answer is a reply, not a chip.
+
+import { DASHBOARD_SURFACE } from "./utils";
+
+export interface AskAnswer {
+  title: string;
+  option_id?: string;
+  /** Deny: the ask is answered with its outcome, naming no option. */
+  outcome?: "denied";
+  text?: string;
+  danger?: boolean;
+  hint?: string;
+}
+
+export interface AskShape {
+  /** A tool-permission approval (question scope "tool_permission"). */
+  approval: boolean;
+  options: { id: string; title: string; description?: string | null }[];
+}
+
+export const GOT_IT: AskAnswer = { title: "Got it", text: "Got it.", hint: 'Replies "Got it." and closes the ask' };
+
+export function askAnswers(ask: AskShape): AskAnswer[] {
+  const options = ask.options.map((o) => ({ title: o.title, option_id: o.id, hint: o.description ?? undefined }));
+  if (ask.approval) return [{ title: "Deny", outcome: "denied", danger: true }, ...options];
+  return options.length > 0 ? options : [GOT_IT];
+}
+
+/**
+ * Answers an open ask the human holds, as the dashboard surface. Deny goes
+ * through /answer with its outcome; anything else is a reply to the inbox item.
+ */
+export async function answerAsk(
+  apiBase: string,
+  ask: { id: string; correlation_id?: string },
+  answer: AskAnswer,
+): Promise<{ action?: string; error?: string }> {
+  try {
+    const res = answer.outcome
+      ? await fetch(`${apiBase}/answer`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ correlation_id: ask.correlation_id, outcome: answer.outcome, surface: DASHBOARD_SURFACE }),
+        })
+      : await fetch(`${apiBase}/inbox/${encodeURIComponent(ask.id)}/reply`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ surface: DASHBOARD_SURFACE, ...(answer.option_id ? { option_id: answer.option_id } : { text: answer.text ?? "" }) }),
+        });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return { error: typeof data?.detail === "string" ? data.detail : `Error ${res.status}` };
+    return { action: typeof data?.action === "string" ? data.action : answer.outcome };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Answer failed" };
+  }
+}
