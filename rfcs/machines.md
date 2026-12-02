@@ -176,6 +176,10 @@ reaches agents in `1` on any machine either way.
   reach the human through home, like any machine's.
 - Agent-initiated remote spawn (`spawn_peer` with `machine`), as
   `/remote/spawn` under the owner trust model.
+- Hold for home's return. Today an agent's ask to `human` fails at once
+  (`machine_offline`) while home is offline, whereas the human's sends to an
+  offline agent wait. Phase 1 accepts that asymmetry, because the agent
+  learns immediately; Phase 2 may hold the ask until home is back.
 - `daemon.machine_id`, to rename a machine without renaming the host.
 - Offline machines and "last seen". These would make the relay store more,
   so they are out unless a surface needs them.
