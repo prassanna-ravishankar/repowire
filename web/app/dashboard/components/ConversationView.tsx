@@ -26,7 +26,7 @@ import {
   type OpenAsk,
   type Zoom,
 } from "../lib/conversation";
-import { agentAddress } from "../lib/machines";
+import { noAddressText, sendAddress } from "../lib/machines";
 import { EmptyState } from "../../ui";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
@@ -137,7 +137,7 @@ export function ConversationView({
           key={peer}
           apiBase={apiBase}
           peer={peer}
-          to={row ? agentAddress(row.peer, row.remote) : peer}
+          to={row ? sendAddress(row.peer, { remote: row.remote }) : peer}
           peerName={peer === ALL_PEERS ? "the orchestrator" : `@${row?.display_name ?? peer}`}
           openAsk={peer === ALL_PEERS ? null : newestOpenAsk(conv.openAsks, peer)}
           replyTo={replyTo}
@@ -584,7 +584,7 @@ function MessageRow({
           )}
           {agents.length > 0 && !forwarding && <ForwardButton excerpt={item.excerpt} onClick={() => setForwarding(true)} />}
         </div>
-        {forwarding && <ForwardPanel itemId={item.id} fromPeer={agentAddress(item.peer, item.remote)} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />}
+        {forwarding && <ForwardPanel itemId={item.id} fromPeer={item.remote?.peer_id ?? item.peer} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />}
       </div>
     </div>
   );
@@ -638,8 +638,9 @@ function Composer({
 }: {
   apiBase: string;
   peer: string;
-  /** Where a new message goes: name@machine for an agent on another machine. */
-  to: string;
+  /** Where a new message goes: the address the agent's daemon gives; null
+   *  for an agent on another machine whose machine gave none. */
+  to: string | null;
   peerName: string;
   openAsk: OpenAsk | null;
   replyTo: ConvItem | null;
@@ -679,12 +680,16 @@ function Composer({
   const send = async () => {
     const body = text.trim();
     if (!body || sending) return;
+    if (!target && peer !== ALL_PEERS && to === null) {
+      setStatus({ ok: false, message: noAddressText(peerName) });
+      return;
+    }
     setSending(true);
     setStatus(null);
     // A reply goes to its item's own peer: to is left out.
     const result = await sendConversation(apiBase, {
       text: body,
-      to: target || peer === ALL_PEERS ? undefined : to,
+      to: target || peer === ALL_PEERS ? undefined : (to ?? undefined),
       in_reply_to: target?.id,
     });
     setSending(false);

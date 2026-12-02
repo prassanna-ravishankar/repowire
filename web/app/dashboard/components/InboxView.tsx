@@ -16,7 +16,6 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: "unread", label: "Unread" },
 ];
 import type { InboxItem, InboxReply } from "../types";
-import { agentAddress } from "../lib/machines";
 import { EmptyState } from "../../ui";
 import { AttachmentChips } from "./AttachmentChips";
 
@@ -296,7 +295,7 @@ function InboxDetail({
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown>
         </div>
         <AttachmentChips attachments={item.attachments} apiBase={apiBase} />
-        {forwarding && <ForwardPanel itemId={item.id} fromPeer={item.from_peer_id && agentAddress(item.from_peer_id, item.from_remote)} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />}
+        {forwarding && <ForwardPanel itemId={item.id} fromPeer={item.from_remote?.peer_id ?? item.from_peer_id} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />}
         {resolutionLabel(item, humanPeerId) && (
           <p role="status" data-testid="inbox-resolution" className="mt-3 border-l-2 border-outline/50 pl-2 font-mono text-[11px] leading-5 text-outline">
             {resolutionLabel(item, humanPeerId)}

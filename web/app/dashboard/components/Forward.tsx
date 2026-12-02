@@ -4,11 +4,15 @@ import { useEffect, useRef, useState } from "react";
 import { Forward } from "lucide-react";
 import { cn } from "../lib/utils";
 import { sendConversation } from "../lib/conversation";
+import { noAddressText } from "../lib/machines";
 
 /** An agent an item can be forwarded to. */
 export interface ForwardTarget {
   peer_id: string;
   name: string;
+  /** Where the forward goes, as its daemon gives it (sendAddress); null: an
+   *  agent on another machine whose machine gave no address. Listed, not offered. */
+  to: string | null;
 }
 
 /** The "forward" action under an item, the same in every view. */
@@ -34,14 +38,17 @@ export function ForwardPanel({
 }: {
   /** The item to forward: an inbox (inb-) or message (msg-) id. */
   itemId: string;
-  /** The agent it came from, offered last: forwarding back is rare. */
+  /** The agent it came from (its peer_id), not the default: forwarding back is rare. */
   fromPeer?: string;
   apiBase: string;
   agents: ForwardTarget[];
   onDone: () => void;
 }) {
-  const others = agents.filter((a) => a.peer_id !== fromPeer);
-  const [to, setTo] = useState(others[0]?.peer_id ?? agents[0]?.peer_id ?? "");
+  const sendable = agents.filter((a) => a.to !== null);
+  const others = sendable.filter((a) => a.peer_id !== fromPeer);
+  const [pick, setPick] = useState(others[0]?.peer_id ?? sendable[0]?.peer_id ?? "");
+  const target = sendable.find((a) => a.peer_id === pick);
+  const to = target?.to ?? null;
   const [note, setNote] = useState("");
   const [sending, setSending] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
@@ -66,7 +73,7 @@ export function ForwardPanel({
       setStatus({ ok: false, message: result.error ?? "forward failed" });
       return;
     }
-    const name = agents.find((a) => a.peer_id === to)?.name ?? to;
+    const name = target?.name ?? to;
     setStatus({
       ok: true,
       message: result.kept_ask
@@ -80,10 +87,10 @@ export function ForwardPanel({
     <div role="group" aria-label="Forward" className="mt-2 space-y-2 rounded border border-border-faint bg-surface p-2">
       <label className="flex items-center gap-2 font-mono text-[11px] text-outline">
         to
-        <select value={to} onChange={(e) => setTo(e.target.value)} aria-label="Forward to" className="min-w-0 flex-1 rounded border border-border bg-surface px-2 py-1 text-sm text-on-surface">
+        <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Forward to" className="min-w-0 flex-1 rounded border border-border bg-surface px-2 py-1 text-sm text-on-surface">
           {agents.map((a) => (
-            <option key={a.peer_id} value={a.peer_id}>
-              @{a.name}
+            <option key={a.peer_id} value={a.peer_id} disabled={a.to === null}>
+              {a.to === null ? noAddressText(`@${a.name}`) : `@${a.name}`}
             </option>
           ))}
         </select>

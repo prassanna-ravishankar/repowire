@@ -22,7 +22,7 @@ import { activityLabel, LocalOnly } from "./AgentsView";
 import { TerminalView } from "./TerminalView";
 import { AttachmentChips } from "./AttachmentChips";
 import { formatTime } from "./status";
-import { fetchOn, isAgent } from "../lib/machines";
+import { fetchOn, isAgent, noAddressText, sendAddress } from "../lib/machines";
 import { useMachineChat } from "../lib/useEventStream";
 
 interface TranscriptTurn {
@@ -754,7 +754,7 @@ export function PeerView({
                     )}
                   >
                     {event.type === "inbox_entry" ? (
-                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} onPickReply={onInboxReply ? pickReply : undefined} agents={forwardTargets} forwardFrom={target ? `${peer.peer_id}@${target}` : peer.peer_id} humanPeerId={humanPeerId} />
+                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} onPickReply={onInboxReply ? pickReply : undefined} agents={forwardTargets} humanPeerId={humanPeerId} />
                     ) : event.type === "inbox_reply" ? (
                       <HumanReplyItem item={event.item} onJump={jumpToAsk} />
                     ) : event.type === "chat_turn_delta_group" ? (
@@ -805,8 +805,9 @@ export function PeerView({
           key={`${peer.peer_id}:${describeSeq}`}
           peer={peer}
           apiBase={apiBase}
-          machine={machines?.find((m) => m.id === peer.machine)}
+          machine={machines?.find((m) => (target ? m.id === target : m.self))}
           remote={Boolean(target)}
+          onMachine={target}
           onBack={() => {
             setDescribing(false);
             setActiveTab("chat");
@@ -890,9 +891,12 @@ function AgentInfo({
   onDescribeShown,
   machine,
   remote = false,
+  onMachine,
 }: {
   peer: Peer;
   apiBase: string;
+  /** The machine it was read from (its id), when that is not the one answering. */
+  onMachine?: string;
   /** The agent runs on another machine: what acts on its machine isn't offered from here. */
   remote?: boolean;
   /** The agent's machine as GET /machines describes it, when known. */
@@ -1022,7 +1026,7 @@ function AgentInfo({
           <InfoRow label="Status">{activityLabel(peer)}</InfoRow>
           <InfoRow label="Focus">{peer.description}</InfoRow>
           <InfoRow label="Machine">
-            {peer.machine}
+            {onMachine ?? peer.machine}
             {machine && (
               <span className="ml-2 text-xs text-outline" data-testid="info-machine">
                 {[machine.kind || "daemon", machine.version, machine.home ? "home" : null].filter(Boolean).join(" · ")}
@@ -1038,8 +1042,8 @@ function AgentInfo({
               </span>
             )}
           </InfoRow>
-          {/* Another machine's agent is addressed name@machine. */}
-          <InfoRow label="Address">@{peerLabel(peer)}{remote ? `@${peer.machine}` : ""}</InfoRow>
+          {/* Where a send goes, as its daemon gives it (none: by name here). */}
+          <InfoRow label="Address">{peer.address ?? `@${peerLabel(peer)}`}</InfoRow>
           <InfoRow label="Runtime">{peer.backend}</InfoRow>
           <InfoRow label="Model">{peer.model}</InfoRow>
           <InfoRow label="Peer ID">{peer.peer_id}</InfoRow>
@@ -1047,8 +1051,8 @@ function AgentInfo({
 
         {remote && (
           <p className="mt-4 text-xs text-outline" data-testid="remote-note">
-            @{peerLabel(peer)} runs on {peer.machine}. You can read and message it from here; to share, restart, fork or
-            change it, use the dashboard on {peer.machine}.
+            @{peerLabel(peer)} runs on {onMachine}. You can read and message it from here; to share, restart, fork or
+            change it, use the dashboard on {onMachine}.
           </p>
         )}
         <div className={cn("mt-4 space-y-2", remote && "hidden")}>
@@ -1291,7 +1295,6 @@ function InboxThreadItem({
   onReply,
   onPickReply,
   agents = [],
-  forwardFrom,
   humanPeerId,
 }: {
   item: InboxItem;
@@ -1300,8 +1303,6 @@ function InboxThreadItem({
   onReply?: InboxReplyFn;
   onPickReply?: (target: ReplyTarget) => void;
   agents?: ForwardTarget[];
-  /** The agent as the forward list names it (name@machine for another machine), left out of it. */
-  forwardFrom?: string;
   humanPeerId?: string;
 }) {
   const [pending, setPending] = useState(false);
@@ -1365,7 +1366,7 @@ function InboxThreadItem({
       )}
       {forwarding && (
         <div className="w-full max-w-[82%]">
-          <ForwardPanel itemId={item.id} fromPeer={forwardFrom ?? peer.peer_id} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />
+          <ForwardPanel itemId={item.id} fromPeer={peer.peer_id} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />
         </div>
       )}
       {error && (
@@ -2193,6 +2194,13 @@ function ComposeBar({
         onSent?.();
         return;
       }
+      // Where it goes is the address the agent's daemon gives; an agent on
+      // another machine without one can't be sent to (the web never builds one).
+      const to = sendAddress(peer.peer_id, { address: peer.address, elsewhere: Boolean(target) });
+      if (to === null) {
+        setError(noAddressText(`@${peerLabel(peer)}@${target}`));
+        return;
+      }
       if (file) {
         const attachment = await uploadFile(file);
         if (!attachment) {
@@ -2212,8 +2220,8 @@ function ComposeBar({
       // ask when it replies to it (#734).
       const data = await sendConversation(apiBase, {
         text: msg,
-        // Another machine's agent is addressed as name@machine; home carries it there.
-        to: target ? `${peer.peer_id}@${target}` : peer.peer_id,
+        // Home carries a send to another machine's agent there.
+        to,
         in_reply_to: inReplyTo,
         attachments: attachments as unknown as Record<string, unknown>[],
       });

@@ -147,15 +147,13 @@ export function onMachine(path: string, machine?: string | null): string {
 }
 
 /**
- * The machine to aim an agent's own reads at: none when it runs where
- * untargeted requests land. With the answering machine unknown (a daemon
- * without GET /machines, or machines not read yet) there is one machine as
- * far as the dashboard knows, so none: every agent's row still names its
- * host in machine, and that is not another machine.
+ * The machine to aim an agent's own reads at: the one its row was read from
+ * through the tunnel (peersOn), none for home's rows. Never the row's own
+ * machine field: that is the host's name, not a machine id (a container
+ * reports its own), and every row has one.
  */
-export function targetOf(peer: { machine?: string }, selfId: string): string | undefined {
-  if (!selfId) return undefined;
-  return peer.machine && peer.machine !== selfId ? peer.machine : undefined;
+export function targetOf(peer: { readOn?: string }): string | undefined {
+  return peer.readOn;
 }
 
 /**
@@ -165,10 +163,22 @@ export function targetOf(peer: { machine?: string }, selfId: string): string | u
  * is matched by those parts, never by reading or building the id. A local
  * agent is its peer_id.
  */
-/** How the human addresses an agent: peer_id@machine for one on another
- *  machine (from the parts home says beside its opaque id), else the id. */
-export function agentAddress(id: string, ref?: RemoteRef): string {
-  return ref ? `${ref.peer_id}@${ref.machine}` : id;
+/**
+ * Where a send to an agent goes: the address its daemon gives (a /peers
+ * row's address, else a record's remote.address), as given. A local agent
+ * without one (relay off, an older daemon) is its id. An agent on another
+ * machine without one gets null: the web never builds an address, so that
+ * send can't go (noAddressText says why).
+ */
+export function sendAddress(id: string, opts: { address?: string; remote?: RemoteRef; elsewhere?: boolean } = {}): string | null {
+  const given = opts.address || opts.remote?.address;
+  if (given) return given;
+  return opts.remote || opts.elsewhere ? null : id;
+}
+
+/** Why a send to an agent on another machine can't go: its machine gave no address (as the app says it). */
+export function noAddressText(name: string): string {
+  return `Can't send to ${name}: its machine didn't say where. Update Repowire there.`;
 }
 
 export function isAgent(id: string | undefined, ref: RemoteRef | undefined, peerId: string, machine?: string): boolean {
@@ -189,22 +199,24 @@ export function mergePeers(home: Peer[], elsewhere: Peer[][]): Peer[] {
 }
 
 /**
- * Another machine's agents (GET /peers through the tunnel). Kept only when
- * a row says it is from that machine (or says nothing: an older daemon), so a
- * daemon that ignores the parameter can't pass its own rows off as another's.
- * An offline machine (404 machine_offline) gives none; a read that fails any
- * other way gives null, so the caller can keep what it last read and say so.
+ * Another machine's agents (GET /peers through the tunnel), each marked with
+ * the machine it was read from (readOn), which is what makes it remote. An
+ * offline machine (404 machine_offline) gives none, and so does a daemon
+ * reached directly that refuses another machine (421 machine_mismatch); an
+ * older one that answers as itself gives its own rows, which mergePeers drops
+ * as home's. A read that fails any other way gives null, so the caller can
+ * keep what it last read and say so.
  */
 export async function peersOn(apiBase: string, machine: string): Promise<Peer[] | null> {
   try {
     const res = await fetchOn(`${apiBase}/peers`, machine);
     if (!res.ok) {
       const body = (await res.json().catch(() => ({}))) as { error?: string };
-      return res.status === 404 && body.error === "machine_offline" ? [] : null;
+      return body.error === "machine_offline" || body.error === "machine_mismatch" ? [] : null;
     }
     const data = (await res.json()) as { peers?: Peer[] } | Peer[];
     const rows = Array.isArray(data) ? data : data.peers ?? [];
-    return rows.filter((p) => !p.machine || p.machine === machine).map((p) => ({ ...p, machine: p.machine || machine }));
+    return rows.map((p) => ({ ...p, readOn: machine }));
   } catch {
     return null;
   }

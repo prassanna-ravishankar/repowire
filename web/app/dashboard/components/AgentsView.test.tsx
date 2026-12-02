@@ -66,7 +66,8 @@ describe("agentSections", () => {
 
 describe("AgentsView: an agent on another machine that needs you", () => {
   it("shows its open ask, matched by from_remote (the id is opaque)", () => {
-    const far = peer({ name: "far", machine: "desk" });
+    // Remote because it was read from desk, not because its host's name differs.
+    const far = peer({ name: "far", machine: "desk", readOn: "desk" });
     const near = peer({ name: "near", machine: "laptop" });
     const ask: InboxItem = { ...ASK, id: "inb-far", from: "far", from_peer_id: "opaque-7f3", from_remote: { machine: "desk", peer_id: far.peer_id }, text: "ship desk?" };
     view([far, near], [ask]);

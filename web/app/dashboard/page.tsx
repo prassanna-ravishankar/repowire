@@ -10,7 +10,7 @@ import { AgentsView } from "./components/AgentsView";
 import { InboxView } from "./components/InboxView";
 import { JobsView } from "./components/JobsView";
 import { MachinesView } from "./components/MachinesView";
-import { mergePeers, peersOn, targetOf, useMachines } from "./lib/machines";
+import { mergePeers, peersOn, sendAddress, targetOf, useMachines } from "./lib/machines";
 import { HomeOfflineBanner, UnreadMachinesNotice } from "./components/HomeOfflineBanner";
 import { MobileTabs, type MobileTab } from "./components/MobileTabs";
 import { PeerView } from "./components/PeerView";
@@ -202,22 +202,24 @@ function DashboardInner() {
   );
   // POST /broadcast reaches the answering daemon's agents only, so the
   // dialog counts those, not the agents read from other machines.
-  const localPeers = useMemo(() => peers.filter((peer) => !targetOf(peer, machines.selfId)), [peers, machines.selfId]);
+  const localPeers = useMemo(() => peers.filter((peer) => !targetOf(peer)), [peers]);
 
   // Who an item can be forwarded to: every agent that takes input.
   const forwardTargets = useMemo(
-    // An agent on another machine is forwarded to as peer_id@machine, through
-    // home's /conversation (#804), and shown as name@machine.
+    // A forward goes to the address the agent's daemon gives, through home's
+    // /conversation (#804); an agent on another machine is shown as name@machine.
     () =>
       visiblePeers
         .filter((peer) => peer.addressable !== false)
         .map((peer) => {
-          const far = targetOf(peer, machines.selfId);
-          return far
-            ? { peer_id: `${peer.peer_id}@${far}`, name: `${peerLabel(peer)}@${far}` }
-            : { peer_id: peer.peer_id, name: peerLabel(peer) };
+          const far = targetOf(peer);
+          return {
+            peer_id: peer.peer_id,
+            name: far ? `${peerLabel(peer)}@${far}` : peerLabel(peer),
+            to: sendAddress(peer.peer_id, { address: peer.address, elsewhere: Boolean(far) }),
+          };
         }),
-    [visiblePeers, machines.selfId],
+    [visiblePeers],
   );
 
   // Every agent sends to an orchestrator: a live one, else a known one (the
@@ -378,7 +380,7 @@ function DashboardInner() {
               humanPeerId={inbox.humanPeerId}
               conversationSignal={convSignal}
               machines={machines.machines}
-              target={targetOf(selectedPeer, machines.selfId)}
+              target={targetOf(selectedPeer)}
             />
           ) : agentsPage === "machines" && machines.available ? (
             <>
