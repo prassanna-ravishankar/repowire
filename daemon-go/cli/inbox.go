@@ -74,7 +74,7 @@ func inboxCommand(c *client, argv []string) int {
 			}
 			return 0
 		}
-		unread, err := c.request(http.MethodGet, "/inbox?unread=1", nil)
+		unread, err := c.request(http.MethodGet, "/inbox?unread=1&limit=50", nil)
 		if err != nil {
 			return fatal(err)
 		}
@@ -229,16 +229,29 @@ func inboxLine(item map[string]any) string {
 	return line
 }
 
-// closingLabel names how an item closed without the human: "Withdrawn by
-// @x", "Expired", ... ("" when it is open or the human answered it).
+// closingLabel names how an item closed without the human, in the words
+// every surface uses (the web's resolutionLabel): "Withdrawn by @sender",
+// "Closed by the operator", "Withdrawn by an orchestrator", or the bare verb
+// for the daemon's own closes ("Expired", "Lost"); "" when it is open or the
+// human answered it. The reason follows.
 func closingLabel(item map[string]any) string {
+	verbs := map[string]string{"withdrawn": "Withdrawn", "resolved": "Resolved", "expired": "Expired", "closed": "Closed", "lost": "Lost"}
 	resolution := stringValue(item, "resolution")
 	if resolution == "" {
 		return ""
 	}
-	label := strings.ToUpper(resolution[:1]) + resolution[1:]
-	if by := stringValue(item, "resolved_by"); by != "" && by != "daemon" && (resolution == "withdrawn" || resolution == "resolved") {
-		label += " by @" + by
+	label := verbs[resolution]
+	if label == "" {
+		label = "Closed"
+	}
+	switch by := stringValue(item, "resolved_by"); {
+	case by == "daemon":
+	case by == "operator":
+		label += " by the operator"
+	case by == "" || by == stringValue(item, "from_peer_id"):
+		label += " by @" + stringValue(item, "from")
+	default:
+		label += " by an orchestrator"
 	}
 	if why := stringValue(item, "resolution_reason"); why != "" {
 		label += ": " + why

@@ -75,14 +75,31 @@ func TestInboxVerbsCallTheDaemon(t *testing.T) {
 }
 
 func TestInboxLineSaysHowAnItemClosed(t *testing.T) {
-	for item, want := range map[*map[string]any]string{
-		{"resolution": "withdrawn", "resolved_by": "alpha", "resolution_reason": "done myself"}: "[Withdrawn by @alpha: done myself]",
-		{"resolution": "expired", "resolved_by": "daemon"}:                                      "[Expired]",
-		{"replied": true}: "",
+	sender := map[string]any{"from": "alpha", "from_peer_id": "repow-1-alpha"}
+	with := func(fields map[string]any) map[string]any {
+		out := map[string]any{}
+		for k, v := range sender {
+			out[k] = v
+		}
+		for k, v := range fields {
+			out[k] = v
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		item map[string]any
+		want string
+	}{
+		{with(map[string]any{"resolution": "withdrawn", "resolved_by": "repow-1-alpha", "resolution_reason": "done myself"}), "[Withdrawn by @alpha: done myself]"},
+		{with(map[string]any{"resolution": "resolved"}), "[Resolved by @alpha]"},
+		{with(map[string]any{"resolution": "withdrawn", "resolved_by": "operator"}), "[Withdrawn by the operator]"},
+		{with(map[string]any{"resolution": "withdrawn", "resolved_by": "repow-1-orch"}), "[Withdrawn by an orchestrator]"},
+		{with(map[string]any{"resolution": "expired", "resolved_by": "daemon"}), "[Expired]"},
+		{with(map[string]any{"replied": true}), ""},
 	} {
-		line := inboxLine(*item)
-		if want == "" && strings.Contains(line, "[") || want != "" && !strings.HasSuffix(line, want) {
-			t.Fatalf("inboxLine(%v) = %q, want suffix %q", *item, line, want)
+		line := inboxLine(tc.item)
+		if tc.want == "" && strings.Contains(line, "[") || tc.want != "" && !strings.HasSuffix(line, tc.want) {
+			t.Fatalf("inboxLine(%v) = %q, want suffix %q", tc.item, line, tc.want)
 		}
 	}
 }
