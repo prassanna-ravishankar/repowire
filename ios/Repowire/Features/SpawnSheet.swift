@@ -105,7 +105,7 @@ struct SpawnSheet: View {
                 if let allowed = config.allowedPaths, !allowed.isEmpty { Text("This machine allows folders under these.") }
             }
             Section("Circle") {
-                TextField("default", text: $circle)
+                TextField(config.defaultCircle ?? "Circle", text: $circle)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("spawn.circle")
@@ -121,6 +121,8 @@ struct SpawnSheet: View {
             let loaded = try await model.spawnConfig(machine)
             config = loaded
             if !loaded.backends.contains(backend) { backend = loaded.backends.first ?? "" }
+            // The machine's own default circle, which you can change.
+            if circle.isEmpty, let suggested = loaded.defaultCircle { circle = suggested }
             profile = ""
             error = nil
         } catch {
@@ -136,9 +138,11 @@ struct SpawnSheet: View {
         do {
             let request = SpawnRequest(
                 path: path.trimmingCharacters(in: .whitespaces), backend: backend, profile: profile.isEmpty ? nil : profile,
-                // The daemon requires a circle (422 without one); the field's
-                // placeholder is what an empty field means.
-                circle: circle.trimmingCharacters(in: .whitespaces).nilIfEmpty ?? "default")
+                // The daemon requires a circle (422 without one). An empty field
+                // means the machine's default; "default" is only for a daemon
+                // that does not name one yet. TODO(before merge): drop it once
+                // spawn/config returns default_circle.
+                circle: circle.trimmingCharacters(in: .whitespaces).nilIfEmpty ?? config?.defaultCircle ?? "default")
             let name = try await model.spawn(request, on: machine)
             started = "Started \(name ?? "an agent") on \(machine.id). It shows in Agents once it connects."
             error = nil

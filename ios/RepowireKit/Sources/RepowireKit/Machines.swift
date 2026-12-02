@@ -63,15 +63,19 @@ public struct SpawnConfig: Decodable, Hashable, Sendable {
     public var commands: [String: String]?
     public var profiles: [String: [String: SpawnProfile]]?
     public var allowedPaths: [String]?
+    /// The circle a spawn goes to unless you name one: the daemon's rule,
+    /// which the field starts from.
+    public var defaultCircle: String?
 
     public init(
         enabled: Bool? = true, commands: [String: String]? = nil, profiles: [String: [String: SpawnProfile]]? = nil,
-        allowedPaths: [String]? = nil
+        allowedPaths: [String]? = nil, defaultCircle: String? = nil
     ) {
         self.enabled = enabled
         self.commands = commands
         self.profiles = profiles
         self.allowedPaths = allowedPaths
+        self.defaultCircle = defaultCircle
     }
 
     public var backends: [String] { (commands ?? [:]).keys.sorted() }
