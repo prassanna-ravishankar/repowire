@@ -164,6 +164,21 @@ describe("home offline, said once", () => {
   });
 });
 
+describe("a send another machine can't take, in the daemon's words", () => {
+  it("shows the daemon's sentence (a miss names the machine), not a generic fallback", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "Unknown peer: nosuch on desk" }), { status: 404 })));
+    expect(await sendConversation("", { text: "hi", to: "nosuch@desk" })).toEqual({ ok: false, error: "Unknown peer: nosuch on desk" });
+    const words = "Peer bravo@desk has no live connection: hub: peer not connected: repow-b";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: words }), { status: 503 })));
+    expect((await sendConversation("", { text: "hi", to: "repow-b@desk" })).error).toBe(words);
+  });
+
+  it("a send held for an offline agent there is a send like any other", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true, id: "inb-9", correlation_id: "ask-9" }), { status: 200 })));
+    expect(await sendConversation("", { text: "hi", to: "repow-b@desk" })).toMatchObject({ ok: true, correlation_id: "ask-9" });
+  });
+});
+
 describe("an agent on another machine in home's records", () => {
   const ref = { machine: "desk", peer_id: "peer-1" };
   it("is matched by its parts, never by the opaque id", () => {
