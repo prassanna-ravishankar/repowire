@@ -195,13 +195,17 @@ function DashboardInner() {
 
   // Who an item can be forwarded to: every agent that takes input.
   const forwardTargets = useMemo(
-    // Forwarding goes through home's /conversation, which can't forward to
-    // another machine yet: only agents where requests land are offered.
-    // TODO(#811): offer every agent, as peer_id@machine, once forward crosses machines.
+    // An agent on another machine is forwarded to as peer_id@machine, through
+    // home's /conversation (#804), and shown as name@machine.
     () =>
       visiblePeers
-        .filter((peer) => peer.addressable !== false && !targetOf(peer, machines.selfId))
-        .map((peer) => ({ peer_id: peer.peer_id, name: peerLabel(peer) })),
+        .filter((peer) => peer.addressable !== false)
+        .map((peer) => {
+          const far = targetOf(peer, machines.selfId);
+          return far
+            ? { peer_id: `${peer.peer_id}@${far}`, name: `${peerLabel(peer)}@${far}` }
+            : { peer_id: peer.peer_id, name: peerLabel(peer) };
+        }),
     [visiblePeers, machines.selfId],
   );
 

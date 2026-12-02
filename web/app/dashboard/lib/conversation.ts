@@ -360,6 +360,8 @@ export interface SendResult {
   correlation_id?: string;
   /** How a forward went: "delegated" (an open ask moved) or "sent". */
   forwarded?: string;
+  /** An open ask the human holds, forwarded to another machine: a copy went, the ask stays theirs. */
+  kept_ask?: string;
   error?: string;
 }
 
@@ -413,6 +415,7 @@ export async function sendConversation(apiBase: string, body: SendBody): Promise
       answered: typeof data.answered === "string" ? data.answered : undefined,
       correlation_id: typeof data.correlation_id === "string" ? data.correlation_id : undefined,
       forwarded: typeof data.forwarded === "string" ? data.forwarded : undefined,
+      kept_ask: typeof data.kept_ask === "string" ? data.kept_ask : undefined,
     };
   }
   return { ok: false, error: "send failed" };
