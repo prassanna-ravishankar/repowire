@@ -73,7 +73,7 @@ The composer's **+** offers **Attach a file or photo** and **Schedule…**. **Se
 
 ## Inbox
 
-The dashboard is a surface of your [human inbox](../../concepts/human-inbox.md). The **Inbox** tab lists everything agents sent you, newest first, with the sender and kind (message, ask, reply, broadcast). **All | Needs you** switches between everything and the open asks waiting on you; **Needs you** reads every open ask from the daemon (`GET /inbox?needs_reply=1`), not only the loaded page. Items arrive live while the dashboard is open.
+The dashboard is a surface of your [human inbox](../../concepts/human-inbox.md). The **Inbox** tab lists everything agents sent you, newest first, with the sender and kind (message, ask, reply, broadcast). **All | Needs you | Unread** switches between everything, the open asks waiting on you, and what you haven't opened. Both filters read the daemon's own list (`GET /inbox?needs_reply=1`, `GET /inbox?unread=1`), never only the loaded page. The header carries no count; the tab badge counts what needs you. Items arrive live while the dashboard is open.
 
 - Opening an item marks it read on every surface, Telegram included.
 - The reply box under an item answers it, exactly as `repowire inbox reply` does: on an open ask it closes the ask with your text; on anything else it sends the sender a new ask. An open ask also shows its quick answers, as in Conversation: **Deny** and the options on an approval, the options on a choice, else **Got it**.
