@@ -1,0 +1,73 @@
+import XCTest
+
+extension XCUIApplication {
+    /// The app on `FixtureMesh`: deterministic data, no network.
+    static func fixtures(onboarding: Bool = false, appearance: String = "light", textSize: String? = nil) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fixtures", "-appearance", appearance]
+        if onboarding { app.launchArguments.append("-onboarding") }
+        if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
+        return app
+    }
+
+    func element(_ identifier: String) -> XCUIElement {
+        descendants(matching: .any)[identifier]
+    }
+
+    /// Taps a tab. After scrolling, iOS 26 minimizes the tab bar to the current
+    /// tab only; scrolling back up brings the others back.
+    /// The orchestrator's own thread (the transcript view), from the Agents tab.
+    func openOrchestrator() {
+        tab("Agents")
+        reveal(buttons["peer.orchestrator"]).tap()
+        buttons["conversation.info"].waitToAppear()
+    }
+
+    func tab(_ name: String) {
+        let button = tabBars.buttons[name]
+        if !button.waitForExistence(timeout: 1) { swipeDown() }
+        button.waitToAppear().tap()
+    }
+
+    /// A message bubble: VoiceOver reads it as "You: <text>", so match the text inside.
+    func bubble(_ text: String) -> XCUIElement {
+        staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// Scrolls the list until the element is on screen and clear of the bottom
+    /// chrome (tab bar, composer), where a row reports hittable but the chrome
+    /// takes the tap. Rows sit below the fold at large text sizes.
+    @discardableResult
+    /// `container` is what to swipe, by default the whole app (other tabs stay
+    /// alive off screen, so "the first list" may not be this screen's).
+    func reveal(_ element: XCUIElement, in container: XCUIElement? = nil, swipes: Int = 6) -> XCUIElement {
+        var left = swipes
+        let list = container ?? self
+        func clear() -> Bool { element.frame.maxY < frame.maxY - 120 }
+        while !element.waitForExistence(timeout: 2) || !element.isHittable || !clear(), left > 0 {
+            list.swipeUp()
+            left -= 1
+        }
+        // A tap while the list still coasts only stops it: wait until it is still.
+        var last = element.frame
+        for _ in 0..<10 {
+            Thread.sleep(forTimeInterval: 0.3)
+            if element.frame == last { break }
+            last = element.frame
+        }
+        return element
+    }
+}
+
+extension XCUIElement {
+    @discardableResult
+    func waitToAppear(_ timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        XCTAssertTrue(waitForExistence(timeout: timeout), "\(self) did not appear", file: file, line: line)
+        return self
+    }
+
+    func waitToDisappear(_ timeout: TimeInterval = 5, file: StaticString = #filePath, line: UInt = #line) {
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: self)
+        XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: timeout), .completed, "\(self) did not disappear", file: file, line: line)
+    }
+}

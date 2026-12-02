@@ -1,0 +1,882 @@
+import Foundation
+import OSLog
+import Observation
+import RepowireKit
+
+/// App state. Owns the mesh service, mirrors the daemon's event log and the
+/// human's inbox, and derives what the screens show the way the web dashboard does.
+@Observable
+final class AppModel {
+    nonisolated enum Phase: Equatable {
+        case onboarding
+        case connected(host: String)
+    }
+
+    nonisolated enum Connection: Equatable {
+        case connecting
+        case live
+        case reconnecting
+        case failed(String)
+    }
+
+    /// Where the app should go next, set by notification taps and in-app links.
+    nonisolated enum Route: Equatable {
+        case inbox
+        case conversation(peerId: String)
+    }
+
+    /// Something the human is answering: an inbox ask and, when the daemon or the
+    /// event log carries it, the structured question behind it.
+    nonisolated struct NeedsYou: Identifiable, Hashable {
+        var correlationId: String
+        var itemId: String?
+        var from: String
+        var fromPeerId: String?
+        var text: String
+        var question: AskQuestion?
+        var askedAt: Date?
+
+        var id: String { correlationId }
+        var isApproval: Bool { question?.isApproval == true }
+        var options: [QuestionOption] { question?.options ?? [] }
+    }
+
+    /// An ask sent from this phone, kept until its reply arrives so the thread
+    /// can say it is waiting. Persisted, so a relaunch does not forget.
+    /// A message this phone sent, ask or notify. Kept so the thread shows it at
+    /// once and keeps showing it: a message that reaches a busy agent mid-turn
+    /// never becomes a turn in its transcript. `closed` marks an ask the daemon
+    /// has closed; only open asks show "Waiting for a reply".
+    nonisolated struct SentAsk: Codable, Hashable, Identifiable {
+        /// Where a message from this phone is before the daemon has it.
+        enum Delivery: String, Codable { case sending, failed }
+
+        var correlationId: String
+        var peerId: String
+        var text: String
+        var sentAt: Date
+        var notify: Bool? = nil
+        var closed: Bool? = nil
+        /// Set from the moment you tap send, so the bubble keeps its identity
+        /// when the daemon's correlation id arrives.
+        var localId: String? = nil
+        /// Nil once the daemon accepted it.
+        var delivery: Delivery? = nil
+        /// Your answer to an agent's ask: the ask's correlation id, and the
+        /// start of its question for the link row over your bubble. The agent
+        /// gets the answer as the ask's result, not as a turn in its thread,
+        /// so the thread would not show it otherwise.
+        var answers: String? = nil
+        var question: String? = nil
+        /// The message this one replies to (Reply on a message's menu).
+        var inReplyTo: String? = nil
+
+        var id: String { localId ?? correlationId }
+        var isOpenAsk: Bool { delivery == nil && notify != true && closed != true }
+    }
+
+    private(set) var phase: Phase = .onboarding
+    private(set) var connection: Connection = .connecting
+    private(set) var peers: [Peer] = [] {
+        didSet { names = PeerName.friendly(for: peers) }
+    }
+    /// Friendly names by peer id (`PeerName`), kept with the roster.
+    private(set) var names: [String: String] = [:]
+    private(set) var events: [MeshEvent] = []
+    /// Jobs by the daemon's own groups; Recent pages with `closedCursor`.
+    private(set) var jobGroups: [JobGroup: [Job]] = [:]
+    private(set) var closedCursor: String?
+    /// Bumps per job reload, so an older response never overwrites a newer one.
+    private var jobsGeneration = 0
+    private(set) var inboxItems: [InboxItem] = []
+    private(set) var answering: Set<String> = []
+    /// A reply begun in the Inbox, for that agent's conversation to take up.
+    struct ReplyHandoff {
+        var peerId: String
+        var target: ReplyTarget?
+        var chosenReply: String?
+    }
+    var replyHandoff: ReplyHandoff?
+    private(set) var sentAsks: [SentAsk] = []
+    /// The human's messages each peer received, from the daemon's record: what
+    /// Prass sent from any surface, including messages that reached the agent
+    /// mid-turn and so never became transcript turns.
+    private(set) var humanMessages: [String: [PeerMessage]] = [:]
+    private var messageBodies: [String: String] = [:]
+    /// When the screens last matched the daemon. Failures keep the old data and this date.
+    private(set) var lastUpdated: Date?
+    /// Bumps when a peer's conversation may have changed; threads reload on it.
+    private(set) var activity: [String: Int] = [:]
+    var route: Route?
+    /// Jobs load only while their tab is on screen: on a daemon that does not
+    /// page, the list is megabytes, and the relay is the phone's only link.
+    var jobsVisible = false {
+        didSet { if jobsVisible && !oldValue { Task { await reloadJobs() } } }
+    }
+    var lastError: String?
+    var chosenOrchestratorId: String? {
+        didSet { UserDefaults.standard.set(chosenOrchestratorId, forKey: Keys.orchestrator) }
+    }
+
+    private var service: (any MeshService)?
+    private var streamTask: Task<Void, Never>?
+    private var pushToken: String?
+    private let store: CredentialStore
+    private let fixtures: Bool
+    private let log = Logger(subsystem: "io.repowire.app", category: "mesh")
+    private static let eventWindow = 500
+
+    private enum Keys {
+        static let orchestrator = "orchestrator.peerId"
+        static let sentAsks = "sentAsks"
+    }
+
+    /// `fixtures` serves `FixtureMesh` instead of a relay (previews, UI tests,
+    /// design screenshots); `onboarding` starts at the connect screen.
+    init(store: CredentialStore = CredentialStore(), fixtures: Bool = false, onboarding: Bool = false) {
+        self.store = store
+        self.fixtures = fixtures
+        chosenOrchestratorId = UserDefaults.standard.string(forKey: Keys.orchestrator)
+        // Fixtures start clean each launch: one UI test's sends must not show
+        // in the next, nor in the design screenshots.
+        if !fixtures, let data = UserDefaults.standard.data(forKey: Keys.sentAsks),
+            let saved = try? JSONDecoder().decode([SentAsk].self, from: data)
+        {
+            // A send the app was killed during never finished: it can be retried.
+            sentAsks = saved.map { ask in
+                var ask = ask
+                if ask.delivery == .sending { ask.delivery = .failed }
+                return ask
+            }
+        }
+        if onboarding { return }
+        #if DEBUG
+            // `-relayURL <url> -relayKey <key>`: live end-to-end runs without the Keychain.
+            let defaults = UserDefaults.standard
+            if let raw = defaults.string(forKey: "relayURL"), let url = URL(string: raw), let key = defaults.string(forKey: "relayKey") {
+                attach(RelayAPI(baseURL: url, key: key), host: url.host() ?? "relay")
+                return
+            }
+        #endif
+        if fixtures {
+            attach(FixtureMesh(), host: "relay.repowire.io")
+        } else if let saved = store.load() {
+            attach(RelayAPI(baseURL: saved.relayURL, key: saved.key), host: saved.relayURL.host() ?? "relay")
+        }
+    }
+
+    // MARK: Derived state
+
+    /// Every peer with `role: orchestrator`; usually one.
+    var orchestratorCandidates: [Peer] { peers.filter(\.isOrchestrator).sorted(by: Self.rosterOrder) }
+
+    /// The human's main contact: the one they picked, else the only or the most
+    /// available orchestrator. Found by role and kept by peer_id, never by name.
+    var orchestrator: Peer? {
+        let candidates = orchestratorCandidates
+        if let id = chosenOrchestratorId, let chosen = candidates.first(where: { $0.peerId == id }) { return chosen }
+        return candidates.first
+    }
+
+    /// More than one orchestrator and no pick that still exists: ask, don't guess.
+    var orchestratorNeedsChoice: Bool {
+        orchestratorCandidates.count > 1 && !orchestratorCandidates.contains { $0.peerId == chosenOrchestratorId }
+    }
+
+    /// Open asks, newest first, from the daemon's inbox and nothing else: every
+    /// screen (Home, Inbox, the thread, the Agents list, the tab badge) reads
+    /// this one list, keyed by inbox item. The event log only fills in a
+    /// structured question the inbox item lacks; it no longer adds asks of its
+    /// own, which only an ack event closed and which disagreed with the inbox.
+    var needsYou: [NeedsYou] {
+        let questions = Dictionary(
+            PendingQuestion.derive(from: events).map { ($0.correlationId, $0.question) }, uniquingKeysWith: { _, last in last })
+        return inboxItems.filter(\.needsReply).compactMap { item -> NeedsYou? in
+            guard let cid = item.correlationId else { return nil }
+            return NeedsYou(
+                correlationId: cid, itemId: item.id, from: item.from, fromPeerId: item.fromPeerId, text: item.text,
+                question: item.question ?? questions[cid], askedAt: item.date)
+        }
+        .sorted { ($0.askedAt ?? .distantPast) > ($1.askedAt ?? .distantPast) }
+    }
+
+    /// Everything in the inbox that is not an open ask: replies, notes, closed asks.
+    var messages: [InboxItem] { inboxItems.filter { !$0.needsReply } }
+
+    var unreadCount: Int { messages.filter { !$0.read }.count }
+
+    var jobs: [Job] { JobGroup.allCases.flatMap { jobGroups[$0] ?? [] } }
+
+    var listedPeers: [Peer] { peers.filter(\.isListed).sorted(by: Self.rosterOrder) }
+
+    var workingPeers: [Peer] { listedPeers.filter { $0.isWorking && !$0.isOrchestrator } }
+
+    func peer(id: String) -> Peer? { peers.first { $0.peerId == id } }
+
+    /// Falls back to a name only for items that predate `from_peer_id`.
+    func peer(for item: InboxItem) -> Peer? {
+        item.fromPeerId.flatMap(peer(id:)) ?? peers.first { $0.name == item.from || $0.label == item.from }
+    }
+
+    /// Replies and notes a peer sent the human, oldest first, for its thread.
+    func messages(from peer: Peer) -> [InboxItem] {
+        // A question you answered stays where it was asked, collapsed to text.
+        inboxItems.filter { ["answer", "notify", "ask"].contains($0.kind) && !$0.needsReply && $0.fromPeerId == peer.peerId }
+            .sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
+    }
+
+    /// Asks this phone sent the peer that have no reply yet.
+    /// The latest ask this phone sent the peer that has no reply yet, if any.
+    /// One row, under the newest unanswered ask, as Messages shows one status.
+    func waiting(on peer: Peer) -> [SentAsk] {
+        let answered = Set(inboxItems.filter { $0.kind == "answer" }.compactMap(\.correlationId))
+            .union(events.filter { $0.type == "ack" }.compactMap(\.correlationId))
+        return Array(sentAsks.filter { $0.peerId == peer.peerId && $0.isOpenAsk && !answered.contains($0.correlationId) }.suffix(1))
+    }
+
+    /// Everything this phone sent the peer, oldest first, for its thread.
+    func sent(to peer: Peer) -> [SentAsk] {
+        sentAsks.filter { $0.peerId == peer.peerId }
+    }
+
+    /// Keeps the last 200 messages and nothing older than 30 days.
+    private func saveSent() {
+        sentAsks = Array(sentAsks.filter { $0.sentAt > .now.addingTimeInterval(-30 * 86_400) }.suffix(200))
+        guard !fixtures else { return }
+        UserDefaults.standard.set(try? JSONEncoder().encode(sentAsks), forKey: Keys.sentAsks)
+    }
+
+    /// Where each open ask stands, from the daemon's wire view. Not persisted:
+    /// it is re-read whenever the mesh changes.
+    private(set) var askThreads: [String: AskThread] = [:]
+
+    /// Reads where open asks stand and marks the ones the daemon closed. The
+    /// event window forgets old acks, so it cannot be the judge; the daemon is.
+    /// `all` checks every open ask; otherwise only each peer's latest, the one
+    /// its thread shows.
+    func reconcileSentAsks(all: Bool = false) async {
+        guard let service else { return }
+        var asks = sentAsks.filter(\.isOpenAsk)
+        if !all { asks = Dictionary(asks.map { ($0.peerId, $0) }, uniquingKeysWith: { $1 }).map(\.value) }
+        guard !asks.isEmpty else { return }
+        var closed: Set<String> = []
+        for ask in asks {
+            guard let thread = try? await service.thread(correlationId: ask.correlationId) else { continue }
+            askThreads[ask.correlationId] = thread
+            if !thread.open { closed.insert(ask.correlationId) }
+        }
+        guard !closed.isEmpty else { return }
+        for index in sentAsks.indices where closed.contains(sentAsks[index].correlationId) { sentAsks[index].closed = true }
+        saveSent()
+    }
+
+    /// What the human sees under an open ask. Each state is what the daemon
+    /// reports, never a guess: the breathing dot means the agent's turn is
+    /// running with the ask delivered, and nothing else.
+    nonisolated enum AskStatus: Equatable {
+        /// Accepted by the relay; not yet confirmed in the agent's session.
+        case sent
+        /// In the agent's session or queue, and the agent has not started on it.
+        case delivered
+        /// Delivered, and the agent's turn is running.
+        case working
+        /// Delivered, the agent is idle, and the ask is still open.
+        case unanswered(since: Date)
+        /// The agent went offline with the ask open (the daemon does not hold
+        /// asks for an offline agent, so it may never see it).
+        case offline
+        /// The daemon gave up delivering it.
+        case failed
+    }
+
+    func status(of ask: SentAsk, on peer: Peer) -> AskStatus {
+        let thread = askThreads[ask.correlationId]
+        if thread?.didFail == true { return .failed }
+        if peer.status == .offline { return .offline }
+        guard let thread else { return .sent }
+        guard thread.isDelivered else { return thread.state == "deferred" ? .delivered : .sent }
+        if peer.isWorking { return .working }
+        // An idle agent that has taken a turn since, or has had a while, read it
+        // and has not answered. Right after delivery it is still starting.
+        let started = (thread.holderTurns ?? 0) > 0 || ask.sentAt < .now.addingTimeInterval(-120)
+        return started ? .unanswered(since: ask.sentAt) : .delivered
+    }
+
+    /// The visible screen of a peer's pane.
+    /// A read-only repowire share link to this agent's conversation.
+    func share(_ peer: Peer) async throws -> MeshShare {
+        guard let service else { throw MeshError.noDaemon }
+        return try await service.share(peerName: peer.name)
+    }
+
+    func revokeShare(_ link: MeshShare) async throws {
+        guard let service else { throw MeshError.noDaemon }
+        try await service.revokeShare(id: link.id)
+    }
+
+    func pane(for peer: Peer) async throws -> PaneSnapshot {
+        guard let service else { throw MeshError.noDaemon }
+        return try await service.pane(peerId: peer.peerId)
+    }
+
+    /// The pane as it changes, while someone is looking.
+    func paneStream(for peer: Peer) -> AsyncThrowingStream<PaneSnapshot, Error> {
+        guard let service else { return AsyncThrowingStream { $0.finish(throwing: MeshError.noDaemon) } }
+        return service.paneStream(peerId: peer.peerId)
+    }
+
+    /// Reminds the agent of an open ask (the daemon's wire nudge).
+    func nudge(_ ask: SentAsk) async throws {
+        guard let service else { return }
+        try await service.nudge(correlationId: ask.correlationId)
+    }
+
+    /// The name a person reads for a peer.
+    func name(_ peer: Peer) -> String { names[peer.peerId] ?? peer.label }
+
+    /// The name for a sender known by id and by display name.
+    func name(id: String?, fallback: String) -> String {
+        id.flatMap(peer(id:)).map(name) ?? peers.first { $0.name == fallback || $0.label == fallback }.map(name) ?? fallback
+    }
+
+    /// The name for whoever sent an inbox item: the peer's, when it is known.
+    func name(from item: InboxItem) -> String { peer(for: item).map(name) ?? item.from }
+
+    /// By activity, as Linear lists what moves: working agents first, then
+    /// ones waiting for input, online, busy, offline; the most recently seen
+    /// first within each; then by name.
+    private static func rosterOrder(_ lhs: Peer, _ rhs: Peer) -> Bool {
+        if lhs.activityRank != rhs.activityRank { return lhs.activityRank < rhs.activityRank }
+        let seen = (lhs.lastSeenDate ?? .distantPast, rhs.lastSeenDate ?? .distantPast)
+        if seen.0 != seen.1 { return seen.0 > seen.1 }
+        return lhs.label < rhs.label
+    }
+
+    // MARK: Connection
+
+    /// Validates credentials against the relay before keeping them.
+    func connect(relay: URL, key: String) async throws {
+        if fixtures {
+            try await Task.sleep(for: .milliseconds(300))
+            guard key.hasSuffix("demo") else { throw MeshError.unauthorized }
+            attach(FixtureMesh(), host: relay.host() ?? "relay")
+            return
+        }
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let api = RelayAPI(baseURL: relay, key: key)
+        try await api.validate()
+        store.save(Credentials(relayURL: relay, key: key))
+        attach(api, host: relay.host() ?? "relay")
+    }
+
+    func signOut() {
+        streamTask?.cancel()
+        if !fixtures { store.clear() }
+        service = nil
+        peers = []
+        events = []
+        jobGroups = [:]
+        closedCursor = nil
+        inboxItems = []
+        lastUpdated = nil
+        phase = .onboarding
+    }
+
+    private func attach(_ service: any MeshService, host: String) {
+        self.service = service
+        phase = .connected(host: host)
+        streamTask?.cancel()
+        streamTask = Task { await run(service) }
+        if let pushToken { Task { await register(token: pushToken) } }
+        Task { await sendCrashReports() }
+    }
+
+    /// Hands MetricKit crash reports to the orchestrator: each file goes up as
+    /// an attachment on a notify, and leaves the phone once the daemon has it.
+    /// Not shown in the thread; a failed send waits for the next connect.
+    func sendCrashReports() async {
+        guard !fixtures, let service, let orchestrator else { return }
+        for url in CrashReports.pending() {
+            guard let data = try? Data(contentsOf: url) else { continue }
+            do {
+                let ref = try await service.upload(data, filename: url.lastPathComponent, contentType: "application/json")
+                let text =
+                    "[crash report] Repowire crashed on the phone: \(CrashReports.summary(of: data)). "
+                    + "MetricKit JSON (symbolicate with the build's dSYM).\n[Attachment: \(ref.path ?? url.lastPathComponent)]"
+                _ = try await service.send(text, to: orchestrator.peerId, mode: .notify, attachments: [ref], inReplyTo: nil)
+                try? FileManager.default.removeItem(at: url)
+            } catch {
+                log.error("crash report not sent: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+        }
+    }
+
+    /// Initial load, then the live stream. On a drop it backs off and recovers
+    /// the gap with `/events?since=`, mirroring the dashboard's `useEventStream`.
+    private func run(_ service: any MeshService) async {
+        var backoff: Double = 1
+        var dropped = false
+        connection = .connecting
+        await refresh()
+        while !Task.isCancelled {
+            // When the current stream opened; nil until it does.
+            var opened: ContinuousClock.Instant?
+            do {
+                if let last = events.last?.id {
+                    merge(try await service.events(since: last))
+                }
+                // Back after a real drop: everything reloads, so open threads
+                // catch up (turns merge by id, so nothing repeats or goes missing).
+                if dropped { await refresh() }
+                dropped = false
+                connection = .live
+                opened = .now
+                for try await event in service.eventStream(since: events.last?.id) {
+                    merge([event])
+                }
+                // The stream ended cleanly. Proxies in front of the relay close
+                // long responses on a timer (Google's load balancer at 30 s by
+                // default), so this is routine: reopen at once, quietly; the gap
+                // is recovered from the last event id above. A stream that ends
+                // as soon as it opens is a fault, and backs off.
+                if let opened, ContinuousClock.now - opened > .seconds(5) {
+                    backoff = 1
+                    continue
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                log.error("stream dropped: \(error.localizedDescription, privacy: .public)")
+                if case MeshError.unauthorized = error {
+                    connection = .failed(error.localizedDescription)
+                    return
+                }
+                // A stream that ran a while and then broke is the same timed cut,
+                // seen as an error: reopen at once. Failing to reopen is a drop.
+                if let opened, ContinuousClock.now - opened > .seconds(5) {
+                    backoff = 1
+                    continue
+                }
+                dropped = true
+                connection = .reconnecting
+            }
+            try? await Task.sleep(for: .seconds(backoff))
+            // A relay redeploy is about 10 s: keep the gaps short enough to be
+            // back within a few seconds of it.
+            backoff = min(backoff * 2, 8)
+        }
+    }
+
+    /// Back in the foreground: iOS may have closed the live stream while the
+    /// app was away, so a long absence reconnects, which also resyncs.
+    func resume(after away: TimeInterval) {
+        guard let service, case .connected = phase, away > 10 else { return }
+        streamTask?.cancel()
+        streamTask = Task { await run(service) }
+    }
+
+    /// Reloads everything. A part that fails keeps what it had, so a failure
+    /// never looks like "nothing here"; `lastError` says what went wrong.
+    func refresh() async {
+        guard let service else { return }
+        async let peers = service.peers()
+        async let events = service.events(since: nil)
+        async let jobs: Void = loadJobsIfVisible()
+        async let inbox = service.inbox()
+        var failure: Error?
+        do { self.peers = try await peers } catch { failure = error }
+        do { self.events = Array(try await events.suffix(Self.eventWindow)) } catch { failure = failure ?? error }
+        do { try await jobs } catch { failure = failure ?? error }
+        // A daemon without a human peer answers 503 here; the rest still works.
+        do { self.inboxItems = try await inbox } catch { log.error("inbox: \(error.localizedDescription, privacy: .public)") }
+        await reloadConversations()
+        if let failure {
+            lastError = failure.localizedDescription
+            if case MeshError.unauthorized = failure { connection = .failed(failure.localizedDescription) }
+        } else {
+            lastError = nil
+            lastUpdated = .now
+        }
+        bumpAll()
+        await reconcileSentAsks(all: true)
+    }
+
+    private func merge(_ incoming: [MeshEvent]) {
+        let known = Set(events.map(\.id))
+        let fresh = incoming.filter { !known.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        events.append(contentsOf: fresh)
+        if events.count > Self.eventWindow { events.removeFirst(events.count - Self.eventWindow) }
+        lastUpdated = .now
+        for event in fresh {
+            for id in [event.peerId, event.fromPeerId, event.toPeerId].compactMap(\.self) { activity[id, default: 0] += 1 }
+        }
+        if fresh.contains(where: \.isLifecycle) { Task { await reloadPeers() } }
+        if jobsVisible, fresh.contains(where: { $0.type == "job_state_changed" }) { Task { await reloadJobs() } }
+        // An ack closes an ask; a peer starting or ending a turn moves it along.
+        if fresh.contains(where: { $0.type == "ack" || $0.isLifecycle }) { Task { await reconcileSentAsks() } }
+        // Inbox events carry no text; the items are read from /inbox.
+        let projection: Set<String> = ["ack", "conversation_item", "activity_item"]
+        if fresh.contains(where: { $0.type.hasPrefix("inbox_") || projection.contains($0.type) }) {
+            Task {
+                await reloadInbox()
+                await reloadConversations()
+            }
+        }
+    }
+
+    private func bumpAll() {
+        for peer in peers { activity[peer.peerId, default: 0] += 1 }
+    }
+
+    /// Show an item in its one home conversation (an Inbox tap, a notification):
+    /// the Conversation tab switches to its peer and centres it.
+    nonisolated struct FocusRequest: Equatable {
+        /// Nil: the item's home is whatever conversation the daemon puts it in.
+        var peer: String?
+        var itemId: String?
+    }
+
+    var focusRequest: FocusRequest?
+
+    /// The Talking to picker's rows (Every agent first), from the daemon.
+    private(set) var conversations: [ConversationSummary] = []
+
+    func reloadConversations() async {
+        guard let rows = try? await service?.conversations() else { return }
+        conversations = rows
+    }
+
+    /// A page of a conversation at a zoom, straight from the daemon's projection.
+    func conversationPage(peer: String, zoom: Zoom, types: [ActivityType] = [], cursor: ConversationCursor) async throws
+        -> ConversationPage
+    {
+        guard let service else { throw MeshError.server(status: 0, message: "Not connected") }
+        return try await service.conversation(peer: peer, zoom: zoom, types: types, cursor: cursor, limit: 50)
+    }
+
+    func reloadInbox() async {
+        guard let items = try? await service?.inbox() else { return }
+        let before = Set(inboxItems.map(\.id))
+        inboxItems = items
+        for item in items where !before.contains(item.id) {
+            if let id = item.fromPeerId { activity[id, default: 0] += 1 }
+        }
+    }
+
+    private func reloadPeers() async {
+        if let peers = try? await service?.peers() { self.peers = peers }
+    }
+
+    func reloadJobs() async {
+        try? await loadJobs()
+    }
+
+    private func loadJobsIfVisible() async throws {
+        if jobsVisible { try await loadJobs() }
+    }
+
+    /// First pages of each group. An older daemon answers the first request with
+    /// the complete list, which is split locally the same way.
+    private func loadJobs() async throws {
+        guard let service else { return }
+        jobsGeneration += 1
+        let generation = jobsGeneration
+        let first = try await service.jobs(group: .active, cursor: nil)
+        guard first.paged else {
+            guard generation == jobsGeneration else { return }
+            jobGroups = Dictionary(uniqueKeysWithValues: JobGroup.allCases.map { ($0, first.work.filter($0.contains)) })
+            closedCursor = nil
+            return
+        }
+        async let attention = service.jobs(group: .attention, cursor: nil)
+        async let closed = service.jobs(group: .closed, cursor: nil)
+        let (needsLook, recent) = try await (attention, closed)
+        guard generation == jobsGeneration else { return }
+        jobGroups = [.active: first.work, .attention: needsLook.work, .closed: recent.work]
+        closedCursor = recent.nextCursor
+    }
+
+    /// The next page of recent jobs, merged by id.
+    func loadMoreClosedJobs() async {
+        guard let service, let cursor = closedCursor else { return }
+        let generation = jobsGeneration
+        guard let page = try? await service.jobs(group: .closed, cursor: cursor), generation == jobsGeneration else { return }
+        let known = Set((jobGroups[.closed] ?? []).map(\.id))
+        jobGroups[.closed, default: []] += page.work.filter { !known.contains($0.id) }
+        closedCursor = page.nextCursor
+    }
+
+    // MARK: Actions
+
+    func answer(_ item: NeedsYou, optionId: String? = nil, outcome: String? = nil, text: String? = nil) async {
+        guard let service else { return }
+        answering.insert(item.correlationId)
+        defer { answering.remove(item.correlationId) }
+        do {
+            if let itemId = item.itemId, item.question == nil, let text {
+                // A plain ask: the inbox reply acks it and marks it replied everywhere.
+                try await service.reply(itemId: itemId, text: text, optionId: nil)
+            } else {
+                try await service.answer(correlationId: item.correlationId, optionId: optionId, outcome: outcome, text: text)
+            }
+            close(item.correlationId)
+            record(answer: item, text: text, optionId: optionId, outcome: outcome)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// Your answer as your own message in the agent's thread, linked to its question.
+    private func record(answer item: NeedsYou, text: String?, optionId: String?, outcome: String?) {
+        guard let peerId = item.fromPeerId else { return }
+        let shown =
+            text
+            ?? item.options.first { $0.id == optionId }?.title
+            ?? (outcome == "denied" ? "Denied" : item.isApproval ? "Allowed" : nil)
+        guard let shown, !shown.isEmpty else { return }
+        sentAsks.append(
+            SentAsk(
+                correlationId: "answer-\(item.correlationId)", peerId: peerId, text: shown, sentAt: .now, closed: true,
+                // Its own id: two answers to one ask must not share a row id.
+                localId: UUID().uuidString, answers: item.correlationId, question: item.text))
+        saveSent()
+    }
+
+    /// Optimistically closes an ask; the ack event and the inbox reload confirm.
+    private func close(_ correlationId: String) {
+        for index in inboxItems.indices where inboxItems[index].correlationId == correlationId && inboxItems[index].kind == "ask" {
+            inboxItems[index].replied = true
+            inboxItems[index].read = true
+        }
+        merge([
+            MeshEvent(
+                id: "local-ack-\(correlationId)", type: "ack", timestamp: ISO8601DateFormatter().string(from: .now),
+                correlationId: correlationId)
+        ])
+    }
+
+    /// Answers by correlation id, for notification actions that arrive before
+    /// the inbox has loaded.
+    func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async {
+        let item = needsYou.first { $0.correlationId == correlationId } ?? NeedsYou(correlationId: correlationId, from: "", text: "")
+        await answer(item, optionId: optionId, outcome: outcome, text: text)
+    }
+
+    func markRead(_ item: InboxItem) async {
+        guard let service, !item.read else { return }
+        if let index = inboxItems.firstIndex(where: { $0.id == item.id }) { inboxItems[index].read = true }
+        do {
+            try await service.markRead(itemId: item.id)
+        } catch {
+            log.error("mark read failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Marks read the replies and notes a peer sent the human: they are in its
+    /// thread, so opening the thread reads them (on every surface).
+    func markRead(from peer: Peer) async {
+        let shown = inboxItems.filter {
+            !$0.read && ($0.kind == "answer" || $0.kind == "notify") && self.peer(for: $0)?.peerId == peer.peerId
+        }
+        for item in shown { await markRead(item) }
+    }
+
+    /// Replies through the inbox, for notification actions: the daemon acks or
+    /// answers the ask behind the item and marks it replied on every surface.
+    func reply(itemId: String, text: String, optionId: String? = nil) async {
+        guard let service else { return }
+        do {
+            try await service.reply(itemId: itemId, text: text, optionId: optionId)
+            await reloadInbox()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    /// A notification was opened: mark it read and go to the conversation it belongs to.
+    func open(itemId: String) async {
+        if !inboxItems.contains(where: { $0.id == itemId }) { await reloadInbox() }
+        guard let item = inboxItems.first(where: { $0.id == itemId }) else {
+            route = .inbox
+            return
+        }
+        await markRead(item)
+        route = item.needsReply ? .inbox : peer(for: item).map { .conversation(peerId: $0.peerId) } ?? .inbox
+    }
+
+    /// What a send needs to be tried again, kept while the app runs.
+    private var outbox: [String: (text: String, mode: SendMode, attachments: [PendingAttachment], inReplyTo: String?)] = [:]
+
+    /// Sends as the human. The message shows in the thread at once and is
+    /// delivered in the background, riding through a relay blip; if it still
+    /// cannot get through it says so, with a retry. An ask is remembered
+    /// until its reply arrives.
+    func send(_ text: String, to peer: Peer, mode: SendMode, attachments: [PendingAttachment] = [], inReplyTo: String? = nil) {
+        let localId = UUID().uuidString
+        let shown = ([text] + attachments.map { "[Attachment: \($0.filename)]" }).filter { !$0.isEmpty }.joined(separator: "\n")
+        sentAsks.append(
+            SentAsk(
+                correlationId: "local-\(localId)", peerId: peer.peerId, text: shown, sentAt: .now,
+                notify: mode == .notify ? true : nil, localId: localId, delivery: .sending, inReplyTo: inReplyTo))
+        saveSent()
+        outbox[localId] = (text, mode, attachments, inReplyTo)
+        activity[peer.peerId, default: 0] += 1
+        Task { await deliver(localId, to: peer) }
+    }
+
+    /// Tries a message that did not get through again.
+    func retry(_ sent: SentAsk) {
+        guard let localId = sent.localId, let peer = peer(id: sent.peerId) else { return }
+        if outbox[localId] == nil { outbox[localId] = (sent.text, sent.notify == true ? .notify : .ask, [], sent.inReplyTo) }
+        update(localId) { $0.delivery = .sending }
+        Task { await deliver(localId, to: peer) }
+    }
+
+    private func deliver(_ localId: String, to peer: Peer) async {
+        guard let service, let pending = outbox[localId] else { return }
+        do {
+            var text = pending.text
+            var refs: [AttachmentRef] = []
+            // Each file goes up on its own (the daemon's limit is per file),
+            // then one message carries them all, as the dashboard sends them.
+            for attachment in pending.attachments {
+                let ref = try await Blip.ride {
+                    try await service.upload(attachment.data, filename: attachment.filename, contentType: attachment.contentType)
+                }
+                refs.append(ref)
+                // The daemon's convention: the agent reads the path.
+                if let path = ref.path { text = text.isEmpty ? "[Attachment: \(path)]" : "\(text)\n[Attachment: \(path)]" }
+            }
+            let result = try await Blip.ride {
+                try await service.send(text, to: peer.peerId, mode: pending.mode, attachments: refs, inReplyTo: pending.inReplyTo)
+            }
+            outbox[localId] = nil
+            // A reply to one of its open asks answered that ask (daemon #734):
+            // it is your answer, linked to the question, not a new ask to wait on.
+            let answered = result.answered != nil ? result.correlationId : nil
+            update(localId) {
+                $0.delivery = nil
+                $0.text = text
+                if let answered {
+                    $0.closed = true
+                    $0.answers = answered
+                    $0.question = inboxItems.first { $0.correlationId == answered }?.text
+                } else if let cid = result.correlationId {
+                    $0.correlationId = cid
+                }
+            }
+            if let answered { close(answered) }
+            sent += 1
+            // One look once the daemon has had a moment to hand it over; after
+            // that, the peer's own status events move it along.
+            if pending.mode == .ask, answered == nil {
+                try? await Task.sleep(for: .seconds(2))
+                await reconcileSentAsks()
+            }
+        } catch {
+            log.error("send failed: \(error.localizedDescription, privacy: .public)")
+            update(localId) { $0.delivery = .failed }
+            failedSends += 1
+        }
+        activity[peer.peerId, default: 0] += 1
+    }
+
+    /// Bumps on each delivered and each failed send, for haptics.
+    private(set) var sent = 0
+    private(set) var failedSends = 0
+
+    private func update(_ localId: String, _ change: (inout SentAsk) -> Void) {
+        guard let index = sentAsks.firstIndex(where: { $0.localId == localId }) else { return }
+        change(&sentAsks[index])
+        saveSent()
+    }
+
+    /// The newest messages the human sent this peer, with bodies (cached).
+    func loadHumanMessages(for peer: Peer) async {
+        guard let service, let list = try? await service.messages(to: peer.peerId, limit: 30) else { return }
+        let human = list.filter(\.isFromHuman)
+        let missing = human.map(\.messageId).filter { messageBodies[$0] == nil }
+        let fetched = await withTaskGroup(of: (String, String?).self) { group in
+            for id in missing.prefix(30) {
+                group.addTask { (id, try? await service.messageBody(id: id, peerId: peer.peerId)) }
+            }
+            var out: [(String, String?)] = []
+            for await pair in group { out.append(pair) }
+            return out
+        }
+        for case (let id, let body?) in fetched { messageBodies[id] = body }
+        humanMessages[peer.peerId] = human.compactMap { message in
+            var message = message
+            message.body = messageBodies[message.messageId]
+            return message.body == nil ? nil : message
+        }
+    }
+
+    /// A message's own text by id, once read (`loadMessageTexts`).
+    func messageText(_ id: String) -> String? {
+        messageBodies[id].map { MessageEnvelope.make(sender: .terminal, kind: .message, body: $0).body }
+    }
+
+    /// Reads the text behind nudged turns: a pull delivery puts only a pointer
+    /// in the agent's session, and the daemon keeps the message by id.
+    func loadMessageTexts(for turns: [TranscriptTurn], peer: Peer) async {
+        guard let service else { return }
+        let ids = turns.compactMap(\.envelope).filter { $0.nudged && $0.verified }.compactMap(\.messageId)
+            .filter { messageBodies[$0] == nil }
+        for id in Set(ids).prefix(20) {
+            if let body = try? await service.messageBody(id: id, peerId: peer.peerId) { messageBodies[id] = body }
+        }
+    }
+
+    /// A page of a peer's conversation by peer_id; `before` pages back.
+    func transcript(for peer: Peer, before: String? = nil) async throws -> TranscriptPage {
+        guard let service else { return TranscriptPage(turns: [], nextBefore: nil, repowireSessionId: nil) }
+        return try await service.transcript(peerId: peer.peerId, limit: 50, before: before)
+    }
+
+    /// Answers the relay's possession challenge for this device's token.
+    func verifyDevice(nonce: String) async {
+        guard let service, let pushToken else { return }
+        do {
+            try await service.verifyDevice(token: pushToken, nonce: nonce)
+        } catch {
+            log.error("push verification failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func register(token: String) async {
+        pushToken = token
+        guard let service else { return }
+        #if DEBUG
+            let environment = "sandbox"
+        #else
+            let environment = "production"
+        #endif
+        do {
+            try await service.registerDevice(token: token, environment: environment, name: DeviceName.current)
+        } catch {
+            log.error("push registration failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+}
+
+extension Peer.Status {
+    fileprivate var rank: Int {
+        switch self {
+        case .online: 2
+        case .busy: 3
+        case .offline: 4
+        }
+    }
+}
+
+extension Peer {
+    /// 0 working, 1 waiting for input, then the status rank.
+    fileprivate var activityRank: Int {
+        if isWorking { return 0 }
+        if turnState == "awaiting_input" { return 1 }
+        return status.rank
+    }
+}

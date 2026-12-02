@@ -1,0 +1,150 @@
+import RepowireKit
+import SwiftUI
+
+@main
+struct RepowireApp: App {
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
+    @State private var model: AppModel
+    /// `-appearance light|dark` pins the scheme for screenshot runs.
+    private let scheme: ColorScheme?
+
+    init() {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-fixtures") {
+            // Fixture runs start from a clean slate so UI tests stay independent.
+            UserDefaults.standard.removeObject(forKey: "peers.collapsedCircles")
+        }
+        _model = State(initialValue: AppModel(fixtures: arguments.contains("-fixtures"), onboarding: arguments.contains("-onboarding")))
+        let appearance = UserDefaults.standard.string(forKey: "appearance")
+        scheme = appearance == "dark" ? .dark : appearance == "light" ? .light : nil
+    }
+
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var leftAt: Date?
+
+    var body: some Scene {
+        WindowGroup {
+            RootView()
+                .environment(model)
+                // Chrome is monochrome, as current iOS 26 chat apps draw it:
+                // toolbar glyphs and the selected tab take the text colour.
+                // The accent is kept for the primary action and for state.
+                .tint(Theme.Palette.foreground)
+                .preferredColorScheme(scheme)
+                .onAppear {
+                    delegate.model = model
+                    #if DEBUG
+                        DesignTour.captureWhenSettled()
+                    #endif
+                }
+        }
+        // Back from the background: reconnect and resync if the app was away long.
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background: leftAt = .now
+            case .active:
+                if let leftAt { model.resume(after: Date.now.timeIntervalSince(leftAt)) }
+                leftAt = nil
+            default: break
+            }
+        }
+    }
+}
+
+struct RootView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Group {
+            switch model.phase {
+            case .onboarding:
+                OnboardingView()
+                    .transition(.opacity)
+            case .connected:
+                MainView()
+                    .transition(.opacity)
+            }
+        }
+        .animation(Theme.Motion.standard, value: model.phase)
+    }
+}
+
+struct MainView: View {
+    @Environment(AppModel.self) private var model
+    @State private var tab: Tab = MainView.initialTab
+    @State private var agentsPath = NavigationPath()
+    @State private var inboxFilter: InboxView.Filter = .all
+
+    /// Inbox | Conversation | Agents (Prass's v2 design): what came to you,
+    /// the conversation you are in, and the agents themselves.
+    nonisolated enum Tab: Hashable { case inbox, conversation, agents }
+
+    var body: some View {
+        TabView(selection: $tab) {
+            SwiftUI.Tab("Inbox", systemImage: "tray", value: .inbox) {
+                InboxView(filter: $inboxFilter)
+            }
+            // What needs you, across every conversation.
+            .badge(model.needsYou.count)
+
+            SwiftUI.Tab("Conversation", systemImage: "bubble.left.and.bubble.right", value: .conversation) {
+                ConversationTab(tab: $tab, inboxFilter: $inboxFilter)
+            }
+
+            SwiftUI.Tab("Agents", systemImage: "point.3.connected.trianglepath.dotted", value: .agents) {
+                PeersView(path: $agentsPath)
+            }
+        }
+        .minimizingTabBarOnScroll()
+        .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
+        .onChange(of: model.route) { _, route in follow(route) }
+        .onAppear { follow(model.route) }
+        // An item shown in its conversation (an Inbox tap) brings that tab up.
+        .onChange(of: model.focusRequest) { _, request in if request != nil { tab = .conversation } }
+        #if DEBUG
+            .task {
+                guard DesignTour.screen == .peer || DesignTour.screen == .terminal else { return }
+                try? await Task.sleep(for: .milliseconds(600))
+                if let peer = model.peers.first(where: { $0.name == DesignTour.peerName }) {
+                    tab = .agents
+                    agentsPath.append(ConversationLink(peerId: peer.peerId))
+                }
+            }
+        #endif
+    }
+
+    /// Notification taps and in-app links land here.
+    private func follow(_ route: AppModel.Route?) {
+        guard let route else { return }
+        switch route {
+        case .inbox:
+            inboxFilter = .needsYou
+            tab = .inbox
+        case .conversation(let peerId):
+            model.focusRequest = .init(peer: peerId, itemId: nil)
+            tab = .conversation
+        }
+        model.route = nil
+    }
+
+    private static var initialTab: Tab {
+        #if DEBUG
+            switch DesignTour.screen {
+            case .inbox: return .inbox
+            case .peers, .peer, .terminal, .jobs: return .agents
+            default: return .conversation
+            }
+        #else
+            // The app opens on the conversation with every agent (Prass, v2).
+            return .conversation
+        #endif
+    }
+}
+
+extension View {
+    /// iOS 26 shrinks the tab bar while a conversation scrolls, giving the
+    /// composer room without hiding the way to the inbox.
+    fileprivate func minimizingTabBarOnScroll() -> some View {
+        tabBarMinimizeBehavior(.onScrollDown)
+    }
+}

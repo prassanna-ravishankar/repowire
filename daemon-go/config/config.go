@@ -159,6 +159,11 @@ type HumanConfig struct {
 type HumanSurfaceConfig struct {
 	// Broadcast pushes stored broadcasts to this surface (default off).
 	Broadcast bool `yaml:"broadcast"`
+	// Preview puts the message text in the surface's notification. Only the
+	// ios surface reads it: off, an APNs alert names the sender and kind but
+	// carries no text, so nothing an agent wrote reaches Apple or the lock
+	// screen.
+	Preview bool `yaml:"preview"`
 	// QuietHours holds pushes in a daily window (#476); nil pushes every
 	// item at once, as before. Only a bridge declaring inbox_hold is held.
 	QuietHours *QuietHours `yaml:"quiet_hours"`

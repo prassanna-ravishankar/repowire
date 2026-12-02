@@ -1,0 +1,7 @@
+build/
+*.xcuserstate
+xcuserdata/
+.build/
+.swiftpm/
+Config/Local.xcconfig
+Config/testflight.env

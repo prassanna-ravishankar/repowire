@@ -368,6 +368,13 @@ var migrationStatements = []string{
 		record TEXT NOT NULL,
 		updated_at TEXT NOT NULL
 	)`,
+	// APNs device tokens for the native app's inbox surface (v24).
+	`CREATE TABLE IF NOT EXISTS push_devices (
+		token TEXT PRIMARY KEY,
+		environment TEXT NOT NULL,
+		name TEXT NOT NULL DEFAULT '',
+		registered_at TEXT NOT NULL
+	)`,
 }
 
 // migrationLedger mirrors the schema_migrations rows database.py stamps, so a
@@ -400,6 +407,7 @@ var migrationLedger = []struct {
 	{21, "inbox items keep the human's reply text and chosen option"},
 	{22, "messages and inbox items record what they reply to"},
 	{23, "open asks survive a daemon restart; messages record the human's surface; inbox items record a sender's withdrawal"},
+	{24, "APNs device tokens for native app push"},
 }
 
 // migrate applies the idempotent schema and stamps user_version. Safe to run on

@@ -1,0 +1,279 @@
+import Foundation
+
+// The daemon's conversations projection (chat-activity-gateway.md, section 2a,
+// "API contract (v1)"): one conversation per (human, peer), read at a zoom.
+// The daemon decides what each view holds; the app renders it.
+
+/// How much of the mesh around your conversation shows.
+public enum Zoom: String, Sendable, CaseIterable, Codable {
+    /// Asks, acks and replies with the human.
+    case direct
+    /// `direct` plus the handoffs it set off.
+    case chatter
+    /// Everything about the peer, filterable by type.
+    case all
+}
+
+/// The `all` zoom's filter classes.
+public enum ActivityType: String, Sendable, CaseIterable, Codable {
+    case message
+    case askFlow = "ask_flow"
+    case delivery, peer, system, turn
+
+    /// A class a newer daemon adds reads as `system` rather than losing the item.
+    public init(from decoder: Decoder) throws {
+        self = ActivityType(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .system
+    }
+}
+
+/// One side of an item: a peer, or the human (always `name: "human"`).
+public struct Party: Codable, Hashable, Sendable {
+    public var peerId: String?
+    public var name: String
+    public var role: String?
+
+    public var isHuman: Bool { role == "human" || name == "human" }
+
+    public init(peerId: String?, name: String, role: String?) {
+        self.peerId = peerId
+        self.name = name
+        self.role = role
+    }
+}
+
+/// The human's answer, folded under its ask (never an item of its own).
+public struct ItemAnswer: Codable, Hashable, Sendable {
+    public var text: String?
+    public var optionId: String?
+    public var surface: String?
+    public var at: String?
+
+    public init(text: String?, optionId: String? = nil, surface: String? = nil, at: String? = nil) {
+        self.text = text
+        self.optionId = optionId
+        self.surface = surface
+        self.at = at
+    }
+}
+
+/// How an item closed without the human: withdrawn by its sender, resolved,
+/// or closed by the daemon (`by: "daemon"`, empty `byName`).
+public struct ItemResolution: Codable, Hashable, Sendable {
+    public var state: String
+    public var by: String?
+    public var byName: String?
+    public var reason: String?
+    public var at: String?
+
+    public init(state: String, by: String?, byName: String? = nil, reason: String? = nil, at: String? = nil) {
+        self.state = state
+        self.by = by
+        self.byName = byName
+        self.reason = reason
+        self.at = at
+    }
+}
+
+public struct ItemOption: Codable, Hashable, Sendable {
+    public var id: String
+    public var title: String
+
+    public init(id: String, title: String) {
+        self.id = id
+        self.title = title
+    }
+}
+
+/// One entry of a conversation at some zoom. Its `id` is the same at every
+/// zoom, so a zoom change can keep it in view.
+public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
+    public enum Kind: String, Codable, Sendable {
+        case message, ask, notice, activity
+
+        /// A kind a newer daemon adds reads as `activity` rather than losing the item.
+        public init(from decoder: Decoder) throws {
+            self = Kind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .activity
+        }
+    }
+
+    public var id: String
+    /// `inbox`, `message`, `event` or `turn`: where its body lives.
+    public var source: String
+    public var kind: Kind
+    public var type: ActivityType
+    /// The conversation it belongs to (its thread root's other party).
+    public var peer: String
+    public var peerName: String?
+    public var from: Party
+    public var to: Party?
+    public var excerpt: String
+    public var createdAt: String
+    public var unread: Bool?
+    /// An ask's `open | answered | withdrawn | expired | closed | lost`; a
+    /// notice's `resolved`; the human's own `delivered | queued | failed`.
+    public var state: String?
+    public var correlationId: String?
+    public var threadId: String?
+    public var inReplyTo: String?
+    public var questionKind: String?
+    public var options: [ItemOption]?
+    public var answer: ItemAnswer?
+    public var resolution: ItemResolution?
+    public var surface: String?
+    /// On a `chatter` or `all` item, the `direct` item it hangs off.
+    public var directAnchor: String?
+
+    public var date: Date? { MeshEvent.parseDate(createdAt) }
+    public var isFromHuman: Bool { from.isHuman }
+    /// An ask still waiting on the human.
+    public var isOpenAsk: Bool { kind == .ask && state == "open" }
+
+    public init(
+        id: String, source: String, kind: Kind, type: ActivityType = .message, peer: String, peerName: String?, from: Party,
+        to: Party?, excerpt: String, createdAt: String, unread: Bool? = nil, state: String? = nil, correlationId: String? = nil,
+        threadId: String? = nil, inReplyTo: String? = nil, questionKind: String? = nil, options: [ItemOption]? = nil,
+        answer: ItemAnswer? = nil, resolution: ItemResolution? = nil, surface: String? = nil, directAnchor: String? = nil
+    ) {
+        self.id = id
+        self.source = source
+        self.kind = kind
+        self.type = type
+        self.peer = peer
+        self.peerName = peerName
+        self.from = from
+        self.to = to
+        self.excerpt = excerpt
+        self.createdAt = createdAt
+        self.unread = unread
+        self.state = state
+        self.correlationId = correlationId
+        self.threadId = threadId
+        self.inReplyTo = inReplyTo
+        self.questionKind = questionKind
+        self.options = options
+        self.answer = answer
+        self.resolution = resolution
+        self.surface = surface
+        self.directAnchor = directAnchor
+    }
+}
+
+/// An ask waiting on the human, from any conversation (the Inbox's "needs you").
+public struct OpenAsk: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var peer: String
+    public var peerName: String?
+    public var correlationId: String?
+    public var excerpt: String
+    public var createdAt: String
+    public var questionKind: String?
+
+    public var date: Date? { MeshEvent.parseDate(createdAt) }
+
+    public init(
+        id: String, peer: String, peerName: String?, correlationId: String?, excerpt: String, createdAt: String, questionKind: String?
+    ) {
+        self.id = id
+        self.peer = peer
+        self.peerName = peerName
+        self.correlationId = correlationId
+        self.excerpt = excerpt
+        self.createdAt = createdAt
+        self.questionKind = questionKind
+    }
+}
+
+/// A page of a conversation: oldest first, `older` the cursor before it.
+public struct ConversationPage: Sendable {
+    public var peer: String
+    public var zoom: Zoom
+    public var items: [ConversationItem]
+    public var older: String?
+    /// The cursor for the page after it (`after=`; direct and chatter only),
+    /// or nil at the newest. A short page can still have one: page on until nil.
+    public var newer: String?
+    /// Every open ask to the human, all peers, whatever page was asked for.
+    public var openAsks: [OpenAsk]
+
+    public init(peer: String, zoom: Zoom, items: [ConversationItem], older: String?, newer: String? = nil, openAsks: [OpenAsk]) {
+        self.peer = peer
+        self.zoom = zoom
+        self.items = items
+        self.older = older
+        self.newer = newer
+        self.openAsks = openAsks
+    }
+}
+
+/// A row of the Talking to picker. The first is always Every agent (`*`).
+public struct ConversationSummary: Codable, Hashable, Sendable, Identifiable {
+    public var peer: String
+    public var displayName: String
+    public var role: String?
+    public var online: Bool?
+    public var lastItemAt: String?
+    public var unreadCount: Int
+    public var openAsksCount: Int
+
+    public var id: String { peer }
+    public var isEveryAgent: Bool { peer == ConversationSummary.everyAgent }
+    public static let everyAgent = "*"
+
+    public init(
+        peer: String, displayName: String, role: String? = nil, online: Bool? = nil, lastItemAt: String? = nil, unreadCount: Int,
+        openAsksCount: Int
+    ) {
+        self.peer = peer
+        self.displayName = displayName
+        self.role = role
+        self.online = online
+        self.lastItemAt = lastItemAt
+        self.unreadCount = unreadCount
+        self.openAsksCount = openAsksCount
+    }
+}
+
+/// Which page of a conversation to read.
+public enum ConversationCursor: Sendable, Equatable {
+    case newest
+    case before(String)
+    case after(String)
+    case around(String)
+}
+
+/// The wire shapes, decoded leniently: one malformed item never blanks a page.
+struct ConversationPageWire: Decodable {
+    var peer: String
+    var zoom: Zoom
+    var items: Lossy<ConversationItem>
+    var older: String?
+    var newer: String?
+    var openAsks: Lossy<OpenAsk>?
+
+    var page: ConversationPage {
+        ConversationPage(peer: peer, zoom: zoom, items: items.elements, older: older, newer: newer, openAsks: openAsks?.elements ?? [])
+    }
+}
+
+struct ConversationsWire: Decodable {
+    var conversations: Lossy<ConversationSummary>
+}
+
+/// The daemon has no conversations projection yet (before gateway step 1): its
+/// router answers a plain-text 404, not an error about a peer or an item.
+public struct ConversationUnsupported: LocalizedError, Hashable, Sendable {
+    public init() {}
+    public var errorDescription: String? { "Needs a laptop update" }
+}
+
+/// What `POST /conversation` (gateway step 2) did with a message: answered an
+/// open ask, or sent a notify; a repeat of the same key sends nothing again.
+public struct ConversationSent: Codable, Hashable, Sendable {
+    /// The ask's item when it answered one, else your new inb- item.
+    public var id: String?
+    public var peer: String?
+    /// `acked` or `answered` when the message answered an open ask.
+    public var answered: String?
+    public var correlationId: String?
+    public var duplicate: Bool?
+}

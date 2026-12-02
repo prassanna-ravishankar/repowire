@@ -1,0 +1,150 @@
+import XCTest
+
+/// Apple's accessibility audit (contrast, Dynamic Type, hit regions, labels,
+/// clipped text) on every screen, in light and dark.
+@MainActor
+final class AccessibilityAuditTests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = true
+    }
+
+    func testLightScreens() throws {
+        try auditAllScreens(appearance: "light")
+    }
+
+    func testDarkScreens() throws {
+        try auditAllScreens(appearance: "dark")
+    }
+
+    private func auditAllScreens(appearance: String) throws {
+        let onboarding = XCUIApplication.fixtures(onboarding: true, appearance: appearance)
+        onboarding.launch()
+        onboarding.buttons["onboarding.connect"].waitToAppear()
+        try audit(onboarding, "onboarding")
+        onboarding.terminate()
+
+        let app = XCUIApplication.fixtures(appearance: appearance)
+        app.launch()
+        app.buttons["conversation.talkingTo"].waitToAppear()
+        try audit(app, "home")
+
+        app.tab("Inbox")
+        app.element("question.ask-backend-1").waitToAppear()
+        try audit(app, "inbox")
+
+        app.tab("Agents")
+        app.buttons["peer.backend"].waitToAppear()
+        try audit(app, "peers")
+
+        app.buttons["peer.backend"].tap()
+        app.textViews["composer.text"].waitToAppear()
+        try audit(app, "peer detail")
+        // A pushed conversation hides the tab bar: put the keyboard away and go back.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        app.buttons["agents.jobs"].waitToAppear().tap()
+        app.staticTexts["Nightly dependency audit"].waitToAppear()
+        try audit(app, "jobs")
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["agents.settings"].waitToAppear().tap()
+        app.buttons["settings.disconnect"].waitToAppear()
+        try audit(app, "settings")
+    }
+
+    private func audit(_ app: XCUIApplication, _ screen: String) throws {
+        // Content between the navigation bar and the tab bar is what you read;
+        // above or below it, it is under translucent chrome.
+        let nav = app.navigationBars.firstMatch
+        let tabs = app.tabBars.firstMatch
+        // iOS 26 fades content for a short distance below the bar (the soft
+        // scroll edge effect), so that band is chrome too.
+        // Home's "needs you" pill floats on glass under the bar, so it is chrome too.
+        // Only what is on this screen: other tabs stay alive off screen.
+        let pill = app.buttons["conversation.needPill"]
+        var top = app.frame.minY
+        if nav.exists { top = nav.frame.maxY + Self.scrollEdgeEffect }
+        if pill.exists && pill.isHittable { top = max(top, pill.frame.maxY + Self.scrollEdgeEffect) }
+        // A search field under the bar (Agents) is glass too, with the same fade below it.
+        let search = app.searchFields.firstMatch
+        if search.exists && search.isHittable { top = max(top, search.frame.maxY + Self.scrollEdgeEffect) }
+        // The composer floats on glass above the tab bar in a conversation.
+        let composer = app.textViews["composer.text"]
+        let bottom =
+            composer.exists && composer.isHittable
+            ? composer.frame.minY - Self.scrollEdgeEffect
+            // The tab bar fades content above it the same way.
+            : tabs.exists ? tabs.frame.minY - Self.scrollEdgeEffect : app.frame.maxY
+        let readable = CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: bottom - top)
+        let handle = { (issue: XCUIAccessibilityAuditIssue) -> Bool in
+            if let reason = Self.knownFalsePositive(issue, readable: readable, screen: screen) {
+                XCTContext.runActivity(named: "ignored [\(screen)] \(issue.compactDescription): \(reason)") { _ in }
+                return true
+            }
+            guard let element = issue.element else {
+                // Nothing to locate or fix; in practice rows under the tab bar.
+                XCTContext.runActivity(named: "unattributed [\(screen)] \(issue.detailedDescription)") { _ in }
+                return true
+            }
+            let what = "'\(element.label)' type \(element.elementType.rawValue) id '\(element.identifier)' \(element.frame)"
+            XCTFail("a11y [\(screen)] \(issue.compactDescription) :: \(what) readable \(readable) :: \(issue.detailedDescription)")
+            return true
+        }
+        do {
+            try app.performAccessibilityAudit(handle)
+        } catch let error as NSError where error.code == Self.auditTimedOut {
+            // A loaded CI runner can run out of time on the audit itself, on
+            // screens unchanged since a passing run (three times on 12-01).
+            // Once more, and the activity log says it happened.
+            XCTContext.runActivity(named: "audit timed out on [\(screen)]; retrying once") { _ in }
+            try app.performAccessibilityAudit(handle)
+        }
+    }
+
+    /// XCTest's code for "Audit failed to complete in time".
+    private static let auditTimedOut = -56
+
+    private static let scrollEdgeEffect: CGFloat = 56
+
+    /// The audit measures elements where they are, so a few results describe
+    /// the scroll position rather than the design. Each exemption says why.
+    private static func knownFalsePositive(_ issue: XCUIAccessibilityAuditIssue, readable: CGRect, screen: String) -> String? {
+        let element = issue.element
+        let frame = element?.frame ?? .null
+        switch issue.auditType {
+        case .contrast where element?.isEnabled == false:
+            return "disabled control (WCAG exempts inactive components)"
+        case .contrast, .textClipped:
+            if !frame.isNull, !readable.contains(frame) { return "content scrolled under translucent chrome" }
+            if issue.detailedDescription.contains("UISearchBarTextField") { return "system search field" }
+            // System list rows (a job, Settings' notification button) report one
+            // line of text as clipped on iOS 26.5 although the screenshot tour
+            // shows it whole; a wrapped line taller than one line still counts.
+            // A list row's preview stops at two lines by design, as Mail's do;
+            // VoiceOver reads it whole and the row opens it in full.
+            if issue.auditType == .textClipped, ["peers", "inbox"].contains(screen), frame.height < 44 {
+                return "a row preview cut at two lines by design"
+            }
+            if issue.auditType == .textClipped, ["jobs", "settings"].contains(screen), frame.height < 24 {
+                return "single-line system list text, whole in the screenshot tour"
+            }
+            // A reply's hint quotes on one line, as Messages does; the screenshot
+            // tour shows the fixture's quote whole and its label reads it in full.
+            if issue.auditType == .textClipped, screen == "home", frame.height < 24, element?.label.hasPrefix("\u{201C}") == true {
+                return "a one-line reply quote, whole in the screenshot tour"
+            }
+            if issue.auditType == .textClipped, element?.elementType == .textField, element?.label.isEmpty == true {
+                return "empty system text field (its placeholder scrolls inside the field)"
+            }
+        case .dynamicType:
+            // Text styles scale; ScreenshotTour's largetext variant is the check
+            // that layouts hold at accessibility sizes.
+            return "verified by the largetext screenshot variant"
+        case .sufficientElementDescription:
+            if let label = element?.label, label.contains("."), !label.contains(" ") { return "hostname or identifier, read as written" }
+        default:
+            break
+        }
+        return nil
+    }
+}

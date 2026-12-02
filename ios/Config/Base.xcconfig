@@ -1,0 +1,14 @@
+// Signing and identity for the Repowire app target. Put personal values in
+// Config/Local.xcconfig (gitignored; copy Local.xcconfig.example), not here.
+
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = io.repowire.app
+CODE_SIGN_ENTITLEMENTS = Repowire.entitlements
+// Keys the generated Info.plist cannot express (background push modes).
+INFOPLIST_FILE = Config/Info.plist
+
+// The app's own code builds warning-free; set here rather than on the command
+// line, where it would also reach the packages Xcode builds with warnings off.
+SWIFT_TREAT_WARNINGS_AS_ERRORS = YES
+
+#include? "Local.xcconfig"

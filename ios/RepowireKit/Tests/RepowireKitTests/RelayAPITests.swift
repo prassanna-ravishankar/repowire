@@ -1,0 +1,336 @@
+import Foundation
+import Testing
+
+@testable import RepowireKit
+
+/// Serves canned responses and records requests, keyed per test via a header.
+final class StubProtocol: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var handlers: [String: (URLRequest) -> (Int, Data)] = [:]
+    nonisolated(unsafe) static var seen: [String: [URLRequest]] = [:]
+    static let lock = NSLock()
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let id = request.url?.host() ?? ""
+        var captured = request
+        if let stream = request.httpBodyStream {
+            stream.open()
+            var body = Data()
+            let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 4096)
+            while stream.hasBytesAvailable {
+                let n = stream.read(buffer, maxLength: 4096)
+                if n <= 0 { break }
+                body.append(buffer, count: n)
+            }
+            buffer.deallocate()
+            stream.close()
+            captured.httpBody = body
+        }
+        Self.lock.lock()
+        Self.seen[id, default: []].append(captured)
+        let handler = Self.handlers[id]
+        Self.lock.unlock()
+        let (status, data) = handler?(captured) ?? (404, Data())
+        guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+
+    static func api(_ host: String, _ handler: @escaping (URLRequest) -> (Int, Data)) -> RelayAPI {
+        lock.lock()
+        handlers[host] = handler
+        lock.unlock()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubProtocol.self]
+        let base = URL(string: "https://\(host)") ?? URL(fileURLWithPath: "/")
+        return RelayAPI(baseURL: base, key: "rw_test_key_123", session: URLSession(configuration: config))
+    }
+
+    static func requests(_ host: String) -> [URLRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return seen[host] ?? []
+    }
+}
+
+private func json(_ text: String) -> Data { Data(text.utf8) }
+
+@Suite struct RelayAPITests {
+    @Test func `validates the key against the relay's daemon list`() async throws {
+        let api = StubProtocol.api("auth.test") { _ in (200, json(#"[{"daemon_id":"studio"}]"#)) }
+        try await api.validate()
+        let request = try #require(StubProtocol.requests("auth.test").first)
+        #expect(request.value(forHTTPHeaderField: "X-API-Key") == "rw_test_key_123")
+        #expect(request.value(forHTTPHeaderField: "Cookie") == "rw_token=rw_test_key_123")
+        #expect(request.url?.path() == "/api/v1/daemons")
+        await #expect(throws: MeshError.noDaemon) {
+            try await StubProtocol.api("nodaemon.test") { _ in (200, json("[]")) }.validate()
+        }
+    }
+
+    @Test(arguments: [
+        #"[{"peer_id":"p1","name":"backend","status":"online"}]"#,
+        #"{"peers":[{"peer_id":"p1","name":"backend","status":"online"}]}"#,
+    ])
+    func `decodes peers bare or wrapped`(body: String) async throws {
+        let host = "peers\(body.count).test"
+        let peers = try await StubProtocol.api(host) { _ in (200, json(body)) }.peers()
+        #expect(peers.map(\.name) == ["backend"])
+    }
+
+    @Test func `skips malformed events instead of failing the feed`() async throws {
+        let api = StubProtocol.api("events.test") { _ in
+            (
+                200,
+                json(
+                    #"[{"id":"1","type":"ask","timestamp":"t","correlation_id":"c1"},{"bogus":true},{"id":"2","type":"ack","timestamp":"t","correlation_id":"c1"}]"#
+                )
+            )
+        }
+        let events = try await api.events(since: "0")
+        #expect(events.map(\.id) == ["1", "2"])
+        #expect(events.first?.correlationId == "c1")
+        #expect(StubProtocol.requests("events.test").first?.url?.query() == "since=0")
+    }
+
+    @Test func `posts ask as the dashboard surface and returns the correlation id`() async throws {
+        let api = StubProtocol.api("send.test") { _ in (200, json(#"{"correlation_id":"ask-9"}"#)) }
+        let sent = try await api.send("ship it", to: "p1", mode: .ask, attachments: [])
+        #expect(sent == SendResult(correlationId: "ask-9"))
+        let request = try #require(StubProtocol.requests("send.test").first)
+        let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        #expect(request.httpMethod == "POST")
+        #expect(request.url?.path() == "/ask")
+        #expect(body["from_peer"] as? String == "dashboard")
+        #expect(body["to_peer"] as? String == "p1")
+    }
+
+    @Test func `maps relay failures to readable errors`() async throws {
+        await #expect(throws: MeshError.unauthorized) {
+            try await StubProtocol.api("e401.test") { _ in (401, json(#"{"detail":"Invalid API key"}"#)) }.peers()
+        }
+        await #expect(throws: MeshError.noDaemon) {
+            try await StubProtocol.api("e502.test") { _ in (502, json(#"{"detail":"No daemon connected"}"#)) }.peers()
+        }
+        await #expect(throws: MeshError.server(status: 500, message: "boom")) {
+            try await StubProtocol.api("e500.test") { _ in (500, json(#"{"detail":"boom"}"#)) }.jobs(group: .active, cursor: nil)
+        }
+    }
+
+    @Test func `asks for a page of a job group in the summary view`() async throws {
+        let api = StubProtocol.api("jobs.test") { _ in (200, json(#"{"work":[{"job_id":"j1","state":"running"}],"next_cursor":"c2"}"#)) }
+        let page = try await api.jobs(group: .active, cursor: nil)
+        #expect(page.work.map(\.id) == ["j1"])
+        #expect(page.paged)
+        #expect(page.nextCursor == "c2")
+        let request = try #require(StubProtocol.requests("jobs.test").first)
+        #expect(request.url?.path() == "/jobs")
+        #expect(request.url?.query() == "view=summary&limit=100&group=active")
+    }
+
+    @Test func `a null cursor is the last page; a missing key is an older daemon`() async throws {
+        let last = try await StubProtocol.api("jobs-last.test") { _ in (200, json(#"{"work":[],"next_cursor":null}"#)) }
+            .jobs(group: .closed, cursor: "c2")
+        #expect(last.paged && last.nextCursor == nil)
+        #expect(StubProtocol.requests("jobs-last.test").first?.url?.query()?.hasSuffix("&cursor=c2") == true)
+        let complete = try await StubProtocol.api("jobs-old.test") { _ in (200, json(#"{"work":[{"job_id":"a","state":"failed"}]}"#)) }
+            .jobs(group: .active, cursor: nil)
+        #expect(!complete.paged)
+        #expect(JobGroup.attention.contains(complete.work[0]))
+    }
+
+    @Test func `uploads a file as multipart and sends its reference`() async throws {
+        let api = StubProtocol.api("upload.test") { request in
+            request.url?.path() == "/attachments"
+                ? (
+                    200,
+                    json(
+                        #"{"id":"a1","path":"/home/u/.repowire/attachments/a1.png","filename":"shot.png","size":3,"content_type":"image/png"}"#
+                    )
+                )
+                : (200, json(#"{"correlation_id":"ask-1"}"#))
+        }
+        let ref = try await api.upload(Data([1, 2, 3]), filename: "shot.png", contentType: "image/png")
+        #expect(ref.path == "/home/u/.repowire/attachments/a1.png")
+        _ = try await api.send("see this", to: "p1", mode: .ask, attachments: [ref])
+        let requests = StubProtocol.requests("upload.test")
+        let upload = try #require(requests.first)
+        #expect(upload.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
+        #expect(String(decoding: upload.httpBody ?? Data(), as: UTF8.self).contains(#"name="file"; filename="shot.png""#))
+        let body = try #require(try JSONSerialization.jsonObject(with: requests[1].httpBody ?? Data()) as? [String: Any])
+        let sent = try #require(body["attachments"] as? [[String: Any]])
+        #expect(sent.first?["path"] as? String == "/home/u/.repowire/attachments/a1.png")
+    }
+
+    @Test func `refuses a file over the daemon's limit before sending it`() async throws {
+        let api = StubProtocol.api("big.test") { _ in (200, json("{}")) }
+        await #expect(throws: MeshError.attachmentTooLarge(bytes: AttachmentRef.maxBytes + 1)) {
+            _ = try await api.upload(Data(count: AttachmentRef.maxBytes + 1), filename: "big.mov", contentType: "video/quicktime")
+        }
+        #expect(StubProtocol.requests("big.test").isEmpty)
+    }
+
+    @Test func `registers push devices with the daemon`() async throws {
+        let api = StubProtocol.api("push.test") { _ in (200, json(#"{"ok":true}"#)) }
+        try await api.registerDevice(token: "abc", environment: "sandbox", name: "phone")
+        let request = try #require(StubProtocol.requests("push.test").first)
+        #expect(request.url?.path() == "/push/devices")
+    }
+
+    @Test func `echoes the possession nonce to the relay`() async throws {
+        let api = StubProtocol.api("verify.test") { _ in (200, json(#"{"ok":true,"bound":true}"#)) }
+        try await api.verifyDevice(token: "abc", nonce: "pv_1")
+        let request = try #require(StubProtocol.requests("verify.test").first)
+        let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        #expect(request.url?.path() == "/push/devices/verify")
+        #expect(body["nonce"] as? String == "pv_1")
+    }
+
+    @Test func `reads the inbox and replies as the ios surface`() async throws {
+        let api = StubProtocol.api("inbox.test") { request in
+            if request.url?.path() == "/inbox" {
+                return (
+                    200,
+                    json(
+                        #"{"human":"human","items":[{"id":"inb-1","kind":"ask","from":"ci","text":"ship?","created_at":"2026-11-25T10:00:00.000Z","read":false,"replied":false,"correlation_id":"ask-1","pushes":[]},{"broken":true}]}"#
+                    )
+                )
+            }
+            return (200, json(#"{"ok":true,"action":"acked"}"#))
+        }
+        let items = try await api.inbox()
+        #expect(items.map(\.id) == ["inb-1"])
+        #expect(items.first?.correlationId == "ask-1")
+        try await api.markRead(itemId: "inb-1")
+        try await api.reply(itemId: "inb-1", text: "yes", optionId: nil)
+        let requests = StubProtocol.requests("inbox.test")
+        // The newest page and every open ask, concurrently, then read and reply.
+        #expect(requests.map { $0.url?.path() } == ["/inbox", "/inbox", "/inbox/inb-1/read", "/inbox/inb-1/reply"])
+        #expect(Set(requests.prefix(2).compactMap { $0.url?.query() }) == ["limit=100", "needs_reply=1"])
+        let reply = try #require(try JSONSerialization.jsonObject(with: requests[3].httpBody ?? Data()) as? [String: Any])
+        #expect(reply["surface"] as? String == "ios")
+        #expect(reply["text"] as? String == "yes")
+    }
+
+    @Test func `keeps an open ask older than the newest page`() async throws {
+        let api = StubProtocol.api("inbox-open.test") { request in
+            let item = { (id: String, replied: Bool) in
+                #"{"id":"\#(id)","kind":"ask","from":"ci","text":"q","created_at":"","read":true,"replied":\#(replied),"correlation_id":"c-\#(id)"}"#
+            }
+            if request.url?.query() == "needs_reply=1" {
+                return (200, json(#"{"items":[\#(item("old", false)),\#(item("closed", true))]}"#))
+            }
+            return (200, json(#"{"items":[\#(item("new", false))]}"#))
+        }
+        // The old open ask joins the page; a closed one from a daemon that
+        // ignores the filter does not.
+        #expect(try await api.inbox().map(\.id) == ["new", "old"])
+    }
+
+    @Test func `a daemon without conversations says it needs an update`() async throws {
+        let old = StubProtocol.api("conv-old.test") { _ in (404, Data("404 page not found\n".utf8)) }
+        await #expect(throws: ConversationUnsupported.self) {
+            _ = try await old.conversation(peer: "*", zoom: .direct, types: [], cursor: .newest, limit: 50)
+        }
+        await #expect(throws: ConversationUnsupported.self) { _ = try await old.conversations() }
+        // A JSON 404 is about the peer or item asked for, not the daemon's age.
+        let current = StubProtocol.api("conv-404.test") { _ in (404, json(#"{"error":"unknown peer"}"#)) }
+        await #expect(throws: MeshError.self) {
+            _ = try await current.conversation(peer: "nobody", zoom: .direct, types: [], cursor: .newest, limit: 50)
+        }
+    }
+
+    @Test func `the front door posts with a key and the ios surface`() async throws {
+        let api = StubProtocol.api("conv-post.test") { _ in
+            (200, json(#"{"ok":true,"id":"inb-1","peer":"p1","answered":"acked","correlation_id":"ask-1","duplicate":false}"#))
+        }
+        let sent = try await api.postConversation(text: "yes", to: nil, inReplyTo: "inb-1", idempotencyKey: "k1", attachments: [])
+        #expect(sent.answered == "acked" && sent.correlationId == "ask-1" && sent.duplicate == false)
+        let request = try #require(StubProtocol.requests("conv-post.test").first)
+        let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        #expect(request.httpMethod == "POST" && request.url?.path() == "/conversation")
+        #expect(body["idempotency_key"] as? String == "k1" && body["surface"] as? String == "ios" && body["to"] == nil)
+    }
+
+    @Test func `a reply that answered an ask says so`() async throws {
+        let api = StubProtocol.api("answered.test") { _ in (200, json(#"{"correlation_id":"ask-7","answered":"acked"}"#)) }
+        let sent = try await api.send("yes", to: "p1", mode: .ask, attachments: [], inReplyTo: "msg-1")
+        #expect(sent == SendResult(correlationId: "ask-7", answered: "acked"))
+    }
+
+    @Test(arguments: [("data: {\"id\":\"1\"}", "{\"id\":\"1\"}"), (": keepalive", nil), ("data:", nil)] as [(String, String?)])
+    func `extracts sse data payloads`(line: String, expected: String?) {
+        #expect(ServerSentEvents.payload(line) == expected)
+    }
+}
+
+@Suite struct ModelTests {
+    @Test func `derives open questions until acked`() {
+        let question = AskQuestion(
+            kind: "choice", prompt: "ok?", options: [QuestionOption(id: "y", title: "Yes")], blocking: true, scope: "tool_permission")
+        let events = [
+            MeshEvent(id: "1", type: "ask", from: "a", text: "first", correlationId: "c1", question: question),
+            MeshEvent(id: "2", type: "ask", from: "b", text: "second", correlationId: "c2", question: question),
+            MeshEvent(id: "3", type: "ask", from: "c", text: "no question", correlationId: "c3"),
+            MeshEvent(id: "4", type: "ack", correlationId: "c1"),
+        ]
+        let pending = PendingQuestion.derive(from: events)
+        #expect(pending.map(\.correlationId) == ["c2"])
+        #expect(pending.first?.question.isApproval == true)
+    }
+
+    @Test(arguments: [
+        ("repowire.io", "https://repowire.io"),
+        ("https://relay.example.com/", "https://relay.example.com"),
+        ("http://localhost:8080", "http://localhost:8080"),
+    ])
+    func `normalizes relay urls`(raw: String, expected: String) {
+        #expect(Credentials.normalizedRelayURL(raw)?.absoluteString == expected)
+    }
+
+    @Test func `rejects implausible relay keys`() {
+        #expect(Credentials.isPlausibleKey("rw_abcdefgh123"))
+        #expect(!Credentials.isPlausibleKey("abc"))
+        #expect(!Credentials.isPlausibleKey("rw_ has space"))
+    }
+}
+
+@Suite struct FixtureMeshTests {
+    @Test func `answering closes the question and streams the ack`() async throws {
+        let mesh = FixtureMesh()
+        let stream = mesh.eventStream(since: nil)
+        try await Task.sleep(for: .milliseconds(20))
+        let before = PendingQuestion.derive(from: try await mesh.events(since: nil))
+        #expect(before.count == 2)
+        try await mesh.answer(correlationId: "ask-backend-1", optionId: "allow", outcome: nil, text: nil)
+        var iterator = stream.makeAsyncIterator()
+        let streamed = try await iterator.next()
+        #expect(streamed?.type == "ack")
+        let after = PendingQuestion.derive(from: try await mesh.events(since: nil))
+        #expect(after.map(\.correlationId) == ["ask-docs-1"])
+    }
+}
+
+@Suite struct FixtureInboxTests {
+    @Test func `answering a question marks its inbox item replied`() async throws {
+        let mesh = FixtureMesh()
+        try await mesh.answer(correlationId: "ask-backend-1", optionId: "allow", outcome: nil, text: nil)
+        let item = try #require(try await mesh.inbox().first { $0.correlationId == "ask-backend-1" })
+        #expect(item.replied && item.read)
+    }
+
+    @Test func `reading an item is shared state`() async throws {
+        let mesh = FixtureMesh()
+        try await mesh.markRead(itemId: "inb-1")
+        #expect(try await mesh.inbox().first { $0.id == "inb-1" }?.read == true)
+    }
+}

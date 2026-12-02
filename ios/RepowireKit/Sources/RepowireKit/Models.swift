@@ -1,0 +1,545 @@
+import Foundation
+import Synchronization
+
+/// A mesh peer as returned by `GET /peers`.
+public struct Peer: Codable, Identifiable, Hashable, Sendable {
+    public enum Status: String, Codable, Sendable {
+        case online, busy, offline
+    }
+
+    public var peerId: String
+    public var name: String
+    public var displayName: String?
+    public var status: Status
+    public var turnState: String?
+    public var machine: String?
+    public var path: String?
+    public var backend: String?
+    public var model: String?
+    public var circle: String?
+    public var role: String?
+    public var description: String?
+    public var addressable: Bool?
+    public var initiator: String?
+    public var parentRuntimeId: String?
+    public var lastSeen: String?
+    public var lastSeenDate: Date? { lastSeen.flatMap(MeshEvent.parseDate) }
+
+    public var id: String { peerId }
+    public var label: String {
+        guard let displayName, !displayName.isEmpty else { return name }
+        return displayName
+    }
+
+    /// The mesh's coordinating agent (`role: orchestrator`), the human's main contact.
+    public var isOrchestrator: Bool { role == "orchestrator" }
+
+    /// Mirrors the dashboard's default roster rule: peers someone can send work to.
+    public var isListed: Bool {
+        addressable != false && initiator != "system" && role != "human" && role != "service"
+    }
+
+    public init(peerId: String, name: String, displayName: String? = nil, status: Status, circle: String? = nil, description: String? = nil)
+    {
+        self.peerId = peerId
+        self.name = name
+        self.displayName = displayName
+        self.status = status
+        self.circle = circle
+        self.description = description
+    }
+}
+
+public struct QuestionOption: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+    public var description: String?
+
+    public init(id: String, title: String, description: String? = nil) {
+        self.id = id
+        self.title = title
+        self.description = description
+    }
+}
+
+/// The structured question an `ask` event can carry.
+public struct AskQuestion: Codable, Hashable, Sendable {
+    public var kind: String
+    public var prompt: String?
+    public var options: [QuestionOption]?
+    public var blocking: Bool?
+    public var scope: String?
+
+    public var isApproval: Bool { scope == "tool_permission" }
+
+    public init(kind: String, prompt: String? = nil, options: [QuestionOption]? = nil, blocking: Bool? = nil, scope: String? = nil) {
+        self.kind = kind
+        self.prompt = prompt
+        self.options = options
+        self.blocking = blocking
+        self.scope = scope
+    }
+}
+
+/// One entry from the daemon's dashboard event log (`/events`, `/events/stream`).
+public struct MeshEvent: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var type: String
+    public var timestamp: String
+    public var from: String?
+    public var to: String?
+    public var fromPeerId: String?
+    public var toPeerId: String?
+    public var text: String?
+    public var correlationId: String?
+    public var question: AskQuestion?
+    public var peer: String?
+    public var peerId: String?
+    public var peerName: String?
+    public var role: String?
+    public var sessionId: String?
+    public var newStatus: String?
+
+    public init(
+        id: String, type: String, timestamp: String = "", from: String? = nil, to: String? = nil, text: String? = nil,
+        correlationId: String? = nil, question: AskQuestion? = nil
+    ) {
+        self.id = id
+        self.type = type
+        self.timestamp = timestamp
+        self.from = from
+        self.to = to
+        self.text = text
+        self.correlationId = correlationId
+        self.question = question
+    }
+
+    /// Registry lifecycle events describe one peer rather than a routed message.
+    public var isLifecycle: Bool {
+        type.hasPrefix("peer_") || type == "status_change" || type == "offline_peer_still_has_runtime_evidence"
+    }
+
+    public var date: Date? { MeshEvent.parseDate(timestamp) }
+
+    /// Parses each timestamp string once. Views sort by these dates on every
+    /// render, and a fresh `ISO8601DateFormatter` per call cost about a second
+    /// per Home render on a phone, enough for iOS to kill the app.
+    static func parseDate(_ value: String) -> Date? {
+        dateCache.withLock { $0.date(value) }
+    }
+
+    private static let dateCache = Mutex(DateCache())
+}
+
+/// Timestamp strings the app has parsed, with the two formatters the daemon's
+/// forms need (with and without fractional seconds). Bounded, so a long
+/// session cannot grow it without limit.
+struct DateCache: ~Copyable {
+    private var dates: [String: Date] = [:]
+    private let fractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private let whole = ISO8601DateFormatter()
+
+    mutating func date(_ value: String) -> Date? {
+        if let known = dates[value] { return known }
+        guard let parsed = fractional.date(from: value) ?? whole.date(from: value) else { return nil }
+        if dates.count > 10_000 { dates.removeAll(keepingCapacity: true) }
+        dates[value] = parsed
+        return parsed
+    }
+}
+
+/// One item in the human peer's durable inbox (`GET /inbox`). Read and replied
+/// state is shared by every surface: Telegram, the dashboard, and this app.
+public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var kind: String
+    public var from: String
+    public var fromPeerId: String?
+    public var correlationId: String?
+    public var text: String
+    public var createdAt: String
+    public var read: Bool
+    public var replied: Bool
+    /// The daemon's own word on whether the item's ask is still open.
+    public var answerable: Bool?
+    public var question: AskQuestion?
+    /// The human's answer to this ask, from any surface: their words, or the
+    /// chosen option's title (daemon schema 21; nil from older daemons).
+    public var replyText: String?
+    public var repliedAt: String?
+    /// The message this item replies to (daemon schema 22).
+    public var inReplyTo: String?
+    /// How its sender settled it (#732): "withdrawn" for an ask, "resolved"
+    /// for a note. Nil while open and from older daemons.
+    public var resolution: String?
+    public var resolvedBy: String?
+    public var resolvedAt: String?
+    public var resolutionReason: String?
+
+    public init(
+        id: String, kind: String, from: String, text: String, createdAt: String = "", correlationId: String? = nil,
+        question: AskQuestion? = nil, read: Bool = false, replied: Bool = false, answerable: Bool? = nil, fromPeerId: String? = nil
+    ) {
+        self.answerable = answerable
+        self.fromPeerId = fromPeerId
+        self.id = id
+        self.kind = kind
+        self.from = from
+        self.text = text
+        self.createdAt = createdAt
+        self.correlationId = correlationId
+        self.question = question
+        self.read = read
+        self.replied = replied
+    }
+
+    public var date: Date? { MeshEvent.parseDate(createdAt) }
+    public var repliedDate: Date? { repliedAt.flatMap(MeshEvent.parseDate) }
+
+    /// An ask still waiting on the human: the daemon calls it answerable and
+    /// nobody has replied on any surface.
+    public var needsReply: Bool { kind == "ask" && answerable != false && !replied }
+
+    /// Where an ask stands, the one word every screen uses for it (Prass:
+    /// "screens are contradicting each other"). Nil for anything but an ask.
+    public enum AskState: Sendable, Equatable {
+        /// Waiting on you.
+        case open
+        /// You replied, on any surface.
+        case answered
+        /// Its sender (or the operator) took it back (#732).
+        case withdrawn(by: String?)
+        /// Closed without a reply from you and without a recorded reason: lost
+        /// in a daemon restart, or acked on a surface the daemon did not
+        /// record as a reply.
+        case closed
+    }
+
+    public var askState: AskState? {
+        guard kind == "ask" else { return nil }
+        if resolution == "withdrawn" { return .withdrawn(by: resolvedBy) }
+        if needsReply { return .open }
+        return replied || replyText != nil ? .answered : .closed
+    }
+
+    /// A note its sender closed (#732), with who closed it.
+    public var resolvedNote: String?? { kind != "ask" && resolution == "resolved" ? .some(resolvedBy) : nil }
+}
+
+/// An open question for the human, derived from the event log.
+public struct PendingQuestion: Identifiable, Hashable, Sendable {
+    public var correlationId: String
+    public var from: String
+    public var text: String
+    public var question: AskQuestion
+    public var askedAt: Date?
+
+    public var id: String { correlationId }
+
+    public init(correlationId: String, from: String, text: String, question: AskQuestion, askedAt: Date? = nil) {
+        self.correlationId = correlationId
+        self.from = from
+        self.text = text
+        self.question = question
+        self.askedAt = askedAt
+    }
+
+    /// An `ask` carrying a question opens one; a later `ack` with the same
+    /// correlation id closes it. Same rule as the web dashboard.
+    public static func derive(from events: [MeshEvent]) -> [PendingQuestion] {
+        var open: [String: PendingQuestion] = [:]
+        var order: [String] = []
+        for event in events {
+            guard let cid = event.correlationId else { continue }
+            if event.type == "ask", let question = event.question, question.kind != "acknowledge" {
+                if open[cid] == nil { order.append(cid) }
+                open[cid] = PendingQuestion(
+                    correlationId: cid, from: event.from ?? "?", text: event.text ?? "", question: question, askedAt: event.date)
+            } else if event.type == "ack" {
+                open[cid] = nil
+            }
+        }
+        return order.compactMap { open[$0] }
+    }
+}
+
+public struct TranscriptTurn: Codable, Hashable, Sendable, Identifiable {
+    public struct ToolCall: Codable, Hashable, Sendable {
+        public var name: String
+        public var input: String
+    }
+
+    public var role: String
+    public var text: String
+    public var timestamp: String
+    public var sessionId: String
+    public var turnId: String
+    public var toolCalls: [ToolCall]?
+    /// Who wrote a user turn, as the daemon reads its own delivery envelope
+    /// back (docs/reference/http-api.md, "Who wrote a transcript turn"). Nil
+    /// on assistant turns and from a daemon older than #691.
+    public var provenance: Provenance?
+
+    public var id: String { "\(sessionId):\(turnId)" }
+    public var date: Date? { MeshEvent.parseDate(timestamp) }
+}
+
+public struct TranscriptPage: Codable, Sendable {
+    /// The daemon pages newest first (`pageHistory` in daemon-go/hub); the app
+    /// reads a conversation oldest first. A page already oldest first (a
+    /// fixture, an older daemon) is left as it is.
+    public static func oldestFirst(_ turns: [TranscriptTurn]) -> [TranscriptTurn] {
+        guard let first = turns.first?.date, let last = turns.last?.date, first > last else { return turns }
+        return turns.reversed()
+    }
+
+    public var turns: [TranscriptTurn]
+    public var nextBefore: String?
+    public var repowireSessionId: String?
+
+    public init(turns: [TranscriptTurn], nextBefore: String?, repowireSessionId: String?) {
+        self.turns = turns
+        self.nextBefore = nextBefore
+        self.repowireSessionId = repowireSessionId
+    }
+}
+
+public struct Job: Codable, Hashable, Sendable, Identifiable {
+    public var jobId: String?
+    public var workId: String?
+    public var title: String?
+    public var kind: String?
+    public var state: String?
+    public var phase: String?
+    public var resultSummary: String?
+    public var assignedPeerId: String?
+    public var createdAt: String?
+    public var updatedAt: String?
+
+    public var id: String { jobId ?? workId ?? UUID().uuidString }
+    public var isActive: Bool {
+        guard let state else { return false }
+        return !["completed", "failed", "cancelled", "expired", "unavailable"].contains(state)
+    }
+}
+
+/// One response from `GET /jobs`. A daemon that pages always sends
+/// `next_cursor` (null on the last page); an older one ignores `limit`, omits
+/// the key and returns the complete list. So the key's presence, not its value,
+/// says which (docs/reference/http-api.md#pages).
+public struct JobsPage: Decodable, Sendable {
+    public var work: [Job]
+    public var nextCursor: String?
+    /// The daemon paged this response; false means `work` is the complete list.
+    public var paged: Bool
+
+    public init(work: [Job], nextCursor: String?, paged: Bool) {
+        self.work = work
+        self.nextCursor = nextCursor
+        self.paged = paged
+    }
+
+    enum CodingKeys: String, CodingKey { case work, nextCursor }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        work = (try? container.decode(Lossy<Job>.self, forKey: .work).elements) ?? []
+        paged = container.contains(.nextCursor)
+        nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
+    }
+}
+
+/// The daemon's job list views, the same groups the dashboard's tabs use.
+public enum JobGroup: String, Sendable, CaseIterable {
+    /// Failed or runner unavailable.
+    case attention
+    /// Not finished.
+    case active
+    /// Completed, cancelled or expired.
+    case closed
+
+    /// The same split, for a daemon that returns the complete list.
+    public func contains(_ job: Job) -> Bool {
+        switch self {
+        case .attention: ["failed", "unavailable"].contains(job.state ?? "")
+        case .active: job.isActive && !JobGroup.attention.contains(job)
+        case .closed: ["completed", "cancelled", "expired"].contains(job.state ?? "")
+        }
+    }
+}
+
+/// A message a peer received, from the daemon's record (`GET /messages?peer=`).
+/// The list carries a preview; `body` comes from `GET /messages/{id}`.
+public struct PeerMessage: Decodable, Hashable, Sendable, Identifiable {
+    public var messageId: String
+    public var kind: String?
+    public var from: String?
+    public var fromPeerId: String?
+    public var fromRole: String?
+    public var correlationId: String?
+    public var preview: String?
+    public var createdAt: String?
+    public var body: String?
+    /// The message this one replies to: an id the daemon stores, never resolves.
+    public var inReplyTo: String?
+
+    public var id: String { messageId }
+    /// Sent by the human, from any surface (the app, Telegram, Slack, the dashboard).
+    public var isFromHuman: Bool {
+        fromRole == "human" || MessageEnvelope.humanSurfaces.contains((from ?? "").lowercased())
+    }
+    public var date: Date? { createdAt.flatMap(MeshEvent.parseDate) }
+
+    public init(
+        messageId: String, kind: String?, from: String?, fromPeerId: String?, correlationId: String?, createdAt: String?, body: String?
+    ) {
+        self.messageId = messageId
+        self.kind = kind
+        self.from = from
+        self.fromPeerId = fromPeerId
+        self.correlationId = correlationId
+        self.createdAt = createdAt
+        self.body = body
+    }
+
+    /// The text without a recall block the daemon put in front of it.
+    public var text: String? { body.map { MessageEnvelope.make(sender: .terminal, kind: .message, body: $0).body } }
+}
+
+/// A file the daemon stored from `POST /attachments`, sent along with a message.
+public struct AttachmentRef: Codable, Hashable, Sendable {
+    public var id: String?
+    public var path: String?
+    public var filename: String?
+    public var size: Int?
+    public var contentType: String?
+
+    public init(id: String?, path: String?, filename: String?, size: Int?, contentType: String?) {
+        self.id = id
+        self.path = path
+        self.filename = filename
+        self.size = size
+        self.contentType = contentType
+    }
+
+    /// The daemon refuses a larger file (`maxAttachmentFileSize`, 10 MB).
+    public static let maxBytes = 10 * 1024 * 1024
+
+    /// The JSON the daemon's send routes take in `attachments`.
+    var payload: [String: Any] {
+        var out: [String: Any] = [:]
+        if let id { out["id"] = id }
+        if let path { out["path"] = path }
+        if let filename { out["filename"] = filename }
+        if let size { out["size"] = size }
+        if let contentType { out["content_type"] = contentType }
+        return out
+    }
+}
+
+/// How a message to a peer is sent: `ask` expects an ack, `notify` does not.
+public enum SendMode: String, Sendable, CaseIterable {
+    case ask, notify
+}
+
+/// A decoding wrapper that keeps going when one element is malformed, so a new
+/// event type with an unexpected field never blanks the whole feed.
+struct Lossy<Element: Decodable>: Decodable {
+    var elements: [Element]
+
+    init(from decoder: Decoder) throws {
+        var container = try decoder.unkeyedContainer()
+        var elements: [Element] = []
+        while !container.isAtEnd {
+            if let element = try? container.decode(Element.self) {
+                elements.append(element)
+            } else {
+                _ = try? container.decode(Discard.self)
+            }
+        }
+        self.elements = elements
+    }
+
+    private struct Discard: Decodable {}
+}
+
+/// Where an ask stands, from the daemon's wire view (`GET /wire/threads/{id}`).
+public struct AskThread: Decodable, Hashable, Sendable {
+    /// `delivered` once the holder's runtime accepted it; `deferred` while a busy
+    /// holder has it queued; `pending`, `failed`, `queue_expired` and others otherwise.
+    public var state: String
+    public var open: Bool
+    /// The holder's assistant turns since it was handed the ask; -1 when not counted.
+    public var holderTurns: Int?
+
+    public init(state: String, open: Bool, holderTurns: Int? = nil) {
+        self.state = state
+        self.open = open
+        self.holderTurns = holderTurns
+    }
+
+    public var isDelivered: Bool { state == "delivered" }
+    public var didFail: Bool { state == "failed" || state.hasPrefix("queue_") }
+}
+
+/// The daemon's account of who wrote a user turn.
+public struct Provenance: Codable, Hashable, Sendable {
+    public struct Sender: Codable, Hashable, Sendable {
+        /// `peer`, `human`, `terminal`, `system` or `unknown`.
+        public var kind: String
+        public var name: String?
+        public var peerId: String?
+        public var surface: String?
+    }
+
+    public struct Attachment: Codable, Hashable, Sendable {
+        public var id: String?
+        public var filename: String?
+    }
+
+    public var sender: Sender
+    /// For a `system` sender: `compaction`, `task_notification`, `meta` or `recall`.
+    public var systemKind: String?
+    /// The daemon's record matched the envelope. When false the sender is
+    /// only what the envelope claims.
+    public var verified: Bool?
+    /// `ask`, `notify`, `broadcast`, `reply` or `message`.
+    public var messageKind: String?
+    public var messageId: String?
+    public var correlationId: String?
+    /// The message this turn replies to, when its sender linked one.
+    public var inReplyTo: String?
+    /// `push`, or `nudge` when `body` is only the pull pointer.
+    public var deliveredAs: String?
+    public var body: String?
+    public var attachments: [Attachment]?
+}
+
+/// A repowire share link: one agent's conversation, read-only, for anyone
+/// with the link until it expires or is revoked (`repowire share`, the
+/// daemon's `/shares`, made by the relay).
+public struct MeshShare: Sendable, Hashable, Identifiable {
+    public let id: String
+    public let url: URL
+    public let peerName: String
+    public let expiresAt: Date?
+
+    public init(id: String, url: URL, peerName: String, expiresAt: Date?) {
+        self.id = id
+        self.url = url
+        self.peerName = peerName
+        self.expiresAt = expiresAt
+    }
+
+    /// The daemon's answer to `POST /shares`: the relay's token plus its URL.
+    init?(json object: [String: Any]) {
+        guard let id = object["share_id"] as? String, let link = (object["url"] as? String).flatMap(URL.init(string:)) else { return nil }
+        self.init(
+            id: id, url: link, peerName: object["peer_name"] as? String ?? "",
+            expiresAt: (object["expires_at"] as? String).flatMap(MeshEvent.parseDate))
+    }
+}

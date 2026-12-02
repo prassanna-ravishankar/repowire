@@ -1,0 +1,79 @@
+# iOS app
+
+## What it is
+
+The Repowire iOS app is a native client for your mesh. It connects through the relay and sends as `@dashboard`, so agents treat what you send as direct user instructions. It is also a surface of the [human inbox](../../concepts/human-inbox.md), named `ios`: messages to the human reach your phone as notifications, and reading or replying in the app marks them on every surface.
+
+The app has four tabs:
+
+- **Home** is your orchestrator's conversation, with what needs you above it and the agents at work below that. The orchestrator is the peer with `role: orchestrator`; if more than one runs, pick yours from the top-left button or Settings, and the app remembers it by `peer_id`. Settings opens from the gear.
+- **Inbox** lists open asks first (answer, approve, deny, or close a plain ask with **Got it**), then replies and notes from agents, with read state shared with Telegram and the dashboard. Its badge counts only what needs you.
+- **Agents** lists peers by circle, the orchestrator pinned on top, the rest by activity: working, then waiting for input, online, busy, offline, the most recently seen first. Each row shows the agent's monogram with its state on the corner and one line of what it is doing. Each opens its conversation.
+
+Agents go by friendly names: the coordinating agent is **Orchestrator**, and others drop their runtime suffix and hyphens (`repowire-3-claude-code` reads **Repowire 3**). A name two agents would share is not used for either. The **i** sheet shows the address agents and the CLI use (`@repowire-3-claude-code`).
+- **Jobs** shows running jobs, the newest failures (folded to one line when none is from the past week), and recent jobs a page at a time. Tap a job for its details. It uses the daemon's job groups and pages (`GET /jobs?view=summary&group=…`, see [HTTP API](../../reference/http-api.md#pages)); against a daemon that does not page yet it loads the summary list once and groups it the same way.
+
+A conversation works like Messages. Messages from you (the app, Telegram, Slack or the dashboard) show as yours, in blue; the agent's replies show in grey, and messages from other agents show with their sender. Each agent reply folds the work before it under one line, **Worked for N min**, that opens to show the steps and the tools used. Memory the daemon recalls for an agent, and the agent runtime's own turns (compaction summaries, task notifications), stay out of the thread. With a daemon that reports who wrote each turn (`provenance`, see the [HTTP API](../../reference/http-api.md)), the app takes the sender from the daemon's record and marks a sender it could not confirm as unverified; with an older daemon it reads the delivery envelope itself. Replies and notes the agent sent you appear in the thread. Under an open ask you sent, the thread says where it stands, from the daemon's own record: **Sent**, then **Delivered** (in the agent's session or queue). A dot breathes where the reply will appear only while the agent's turn is running with the ask delivered; it holds still under Reduce Motion. If the agent is idle and has not answered, the thread says **Not answered yet** with how long, and **Nudge** reminds the agent (at most once every 10 minutes). If the agent goes offline before answering, the thread says so; an offline agent cannot be messaged. An answered ask shows nothing. An offline agent's title says when it was last seen. Time shows between bursts of messages, not under each one. The thread follows new messages while you are at the newest one, and stops when you scroll up. Swipe down on the thread or tap it to put the keyboard away. Send is an ask (expects a reply) by default; switch to a notification from the **+** menu or by touching and holding send. The **+** also attaches photos (each sent as a JPEG, at most 2048 px) or files from Files, several at once, each up to the daemon's 10 MB limit and up to 10 in one message. You can also paste several images, or drop photos and files on the message field or the thread (from Photos or Files, or another app beside Repowire on iPad). They show as thumbnails above the text, each with its own remove button, and go in one message. The **i** button shows where the agent runs. The terminal button shows the agent's tmux pane, read-only: its visible screen in its own grid and colours, pinch to zoom, following the bottom. It is live while the daemon can stream the pane; otherwise it is a snapshot refreshed when the agent does something and on pull, marked with its age. An agent without a pane, or one whose pane the daemon cannot prove is its own, says why. If the daemon on your computer is older than the terminal view, it says to update Repowire there. An agent's question is its message like any other, at the time it asked, marked **Needs your reply** (or **Needs your approval**), with its quick answers as chips under it. What you type in the composer answers the agent's newest open question while a **Replying to** chip shows above it; dismiss the chip to send a new message instead. A settled question stays in place with the same label in the thread and the Inbox: **Answered**, **Withdrawn by** its sender (daemons with #732), or **Closed without your reply** (closed with no recorded reason, for example lost in a daemon restart); a note its sender closed reads **Resolved by** them. Open questions come from the daemon's inbox alone, so Home, the Inbox, the thread, the Agents list and the tab badge always agree. An answered question stays in place, marked **Answered**, and your answer shows once, as your own message with a hint back to it (from any surface on daemons that keep `reply_text`), without the daemon's `[ack #…]` frame. On Home, tapping the banner brings the orchestrator's question into view. A draft is kept per agent. Whenever you are scrolled up from the newest message, a small chevron above the composer jumps back to it, with a dot if new ones arrived; at the newest message it hides. While one of the agent's questions for you is out of view, a **Waiting for you** chip beside it brings that question back and outlines it. The chips sit in their own row above the composer, never over a message. In the Agents list, an agent with an open question for you says **Waiting for you** with the question. Your message rises out of the composer as it sends and new messages fade in (neither under Reduce Motion); haptics mark only what you do (send, answer, nudge, an error), never what arrives. Long-press a message to lift it and copy it, select its text, reply (a sheet shows only that message and a composer, and your reply under it once sent; in the thread the reply carries a one-line hint that brings the message back into view; the reply sends just your words, linked by `in_reply_to`, and a reply to an agent's open question, or to its note about one, answers that question on daemons with #734), share its text, or see the original text. **Share link** makes a repowire share link to the agent's conversation, the same read-only link as `repowire share`, shows how long it works (30 days by default) and offers to revoke it; the agent's **i** sheet has it too; an open question's menu also carries its answers. The Inbox has the same menu; Reply there opens the agent's conversation with the reply under way. Tapping a notification opens its conversation, or the inbox for an open ask.
+
+The app rides through a short drop in the connection, such as a relay restart. It reconnects on its own and the open thread catches up, without repeating or losing messages; only a drop longer than about five seconds shows a quiet **Reconnecting…** line. Coming back to the app after a while reconnects and refreshes the same way. A message you send appears at once marked **Sending…**, and is retried for about 15 seconds while the relay or the daemon is away; only a request that never reached the daemon is retried, so nothing arrives twice. If it still cannot get through, it says **Not sent** with **Try again**.
+
+The app requires iOS 26.
+
+## Install
+
+The app is not on the App Store yet. Build it onto your iPhone from Xcode: see [Install on your iPhone](../../contributing/ios-app.md#install-on-your-iphone).
+
+## Setup
+
+1. Enable the relay on the machine running your agents:
+
+    ```bash
+    repowire setup --relay
+    ```
+
+2. Copy `relay.api_key` from `~/.repowire/config.yaml`.
+3. In the app, enter the relay host (`relay.repowire.io` for the hosted relay) and paste the key. The app checks the key against the relay before saving it to the Keychain.
+
+To receive notifications, open **Home → Settings (gear) → Turn on notifications**. The app asks for permission there, not at launch. Once permitted, it re-registers its device token on every launch, which keeps the relay's record of whose phone it is current.
+
+## Notifications
+
+Every item stored in the human inbox is pushed to each registered install, while the relay is connected:
+
+| Item | Notification | Actions with `preview: true` |
+| --- | --- | --- |
+| Tool permission request | `@peer needs approval` | Allow, Deny |
+| Ask or question | `@peer asks` | Reply |
+| Reply to an ask you sent | `@peer replied` | Opens the app |
+| Notify | `@peer` | Opens the app |
+
+By default a notification is content-free: it names the sender and the kind of item, and nothing an agent wrote leaves the mesh for Apple or your lock screen. Tapping it opens the app, which reads the item through the relay. You approve or answer from the app, where you can see what you are approving. To put up to 240 characters of the text in the notification and get the lock-screen actions above, set:
+
+```yaml
+human:
+  surfaces:
+    ios:
+      preview: true
+```
+
+Broadcasts reach the phone only with `human.broadcast: true` and `human.surfaces.ios.broadcast: true`. Each push's outcome is on the message's trace (`surface_pushed` or `surface_failed`, `surface: ios`).
+
+Push requires the relay to be configured for APNs; see [Relay](../../operate/relay.md#push-notifications). If it is not, each push records `surface_failed` and the app still works in the foreground.
+
+## Crash reports
+
+If the app crashes, iOS hands its MetricKit crash report to the app on the next launch. Once connected, the app sends it to the orchestrator as a notification beginning `[crash report]`, with the build, the exception and the signal, and Apple's JSON attached (saved under `~/.repowire/attachments/`). Symbolicate the call stack with that build's dSYM. A report that cannot be sent stays on the phone until the next connect. No third-party SDK is involved.
+
+## Disconnecting
+
+**Home → Settings → Disconnect** removes the key from the device. The daemon and agents keep running. The device's push token stays registered until APNs reports it invalid, which removes it automatically. To remove it sooner:
+
+```bash
+curl -s http://127.0.0.1:8377/push/devices
+curl -s -X DELETE http://127.0.0.1:8377/push/devices/<token>
+```
+
+## Related
+
+- [Relay access](relay-access.md)
+- [Dashboard](dashboard.md)

@@ -1,0 +1,125 @@
+import Foundation
+
+/// Everything the app needs from a Repowire mesh. `RelayAPI` talks to a real
+/// daemon through the relay; `FixtureMesh` serves deterministic data for
+/// previews, UI tests, and design screenshots.
+public protocol MeshService: Sendable {
+    /// Proves the key is accepted and a daemon is connected behind it.
+    func validate() async throws
+    func peers() async throws -> [Peer]
+    func events(since: String?) async throws -> [MeshEvent]
+    /// Live events after `since` (an event id), or the daemon's whole window
+    /// when nil. Ends when the connection drops; callers reconnect. A daemon
+    /// older than `?since` on the stream sends the whole window regardless, so
+    /// callers dedupe by id.
+    func eventStream(since: String?) -> AsyncThrowingStream<MeshEvent, Error>
+    /// A page of a peer's conversation, newest last; `before` is a page's `nextBefore`.
+    func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage
+    /// Sends as the human; `attachments` come from `upload`.
+    func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef], inReplyTo: String?) async throws
+        -> SendResult
+    /// Messages the peer received, newest first, without bodies. Empty from a
+    /// daemon or relay that does not expose `/messages`.
+    func messages(to peerId: String, limit: Int) async throws -> [PeerMessage]
+    /// One message's body, without marking it read.
+    func messageBody(id: String, peerId: String) async throws -> String
+    /// The stages the daemon recorded for an ask, oldest first.
+    func trace(correlationId: String) async throws -> [String]
+    /// Where an ask stands: delivered or queued, open or closed.
+    func thread(correlationId: String) async throws -> AskThread
+    /// The visible screen of a peer's pane; throws `PaneUnavailable` when the
+    /// daemon cannot show one.
+    func pane(peerId: String) async throws -> PaneSnapshot
+    /// The pane as it changes: a frame at once, then one per change of the
+    /// screen. Ends with `PaneUnavailable` when the daemon cannot show it.
+    func paneStream(peerId: String) -> AsyncThrowingStream<PaneSnapshot, Error>
+    /// Reminds the ask's holder; the daemon allows one per 10 minutes per ask.
+    func nudge(correlationId: String) async throws
+    /// A read-only share link to an agent's conversation (`POST /shares`).
+    func share(peerName: String) async throws -> MeshShare
+    /// Ends a share link before it expires (`DELETE /shares/{id}`).
+    func revokeShare(id: String) async throws
+    /// Stores a file on the daemon for a later send. Files over 10 MB are refused here.
+    func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef
+    func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws
+    /// The human's inbox, newest first.
+    func inbox() async throws -> [InboxItem]
+    /// A page of one conversation (a peer id, or `*` for every agent) at a zoom.
+    func conversation(peer: String, zoom: Zoom, types: [ActivityType], cursor: ConversationCursor, limit: Int) async throws
+        -> ConversationPage
+    /// The Talking to picker: Every agent first, then each conversation with its counts.
+    func conversations() async throws -> [ConversationSummary]
+    /// Marks an item read on every surface.
+    func markRead(itemId: String) async throws
+    /// Replies to an item: acks or answers its open ask, or asks its sender back.
+    func reply(itemId: String, text: String, optionId: String?) async throws
+    /// One page of a job group, newest first; `cursor` is a page's `nextCursor`.
+    /// An older daemon answers with the complete list (`paged == false`).
+    func jobs(group: JobGroup, cursor: String?) async throws -> JobsPage
+    func registerDevice(token: String, environment: String, name: String) async throws
+    /// Echoes the nonce the relay sent this device in a background push, which
+    /// proves the app holds the token it registered.
+    func verifyDevice(token: String, nonce: String) async throws
+}
+
+public enum MeshError: LocalizedError, Equatable {
+    case unauthorized
+    case noDaemon
+    case server(status: Int, message: String)
+    case invalidURL
+    case attachmentTooLarge(bytes: Int)
+
+    /// One plain sentence a person can act on. The relay's own text, when there
+    /// is any, stays in `detail`.
+    public var errorDescription: String? {
+        switch self {
+        case .unauthorized: "The relay didn't accept this key. Check it in Settings."
+        case .noDaemon: "Your computer isn't connected to the relay. Is the Repowire daemon running?"
+        case .invalidURL: "That relay address isn't valid."
+        case .attachmentTooLarge(let bytes):
+            "That file is \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)). Attachments can be up to 10 MB."
+        case .server(let status, let message):
+            switch status {
+            case 502 where message.contains("larger than the relay carries"): "That was too much to send to your phone at once."
+            case 502, 503: "Your computer didn't answer through the relay. Try again in a moment."
+            case 504: "Your computer took too long to answer."
+            case 404: "That isn't there any more."
+            case 413: "That file is too big to send. Attachments can be up to 10 MB."
+            case 507: "Your computer's attachment space is full. Old attachments clear out after a while."
+            case 409: "More than one agent has that name."
+            case 429: "Already nudged in the last 10 minutes."
+            case 500..<600: "Something went wrong on your computer's side."
+            default: message.isEmpty ? "The request failed." : message
+            }
+        }
+    }
+
+    /// The raw reason behind the sentence, for a "Details" disclosure.
+    public var detail: String? {
+        switch self {
+        case .server(let status, let message): message.isEmpty ? "HTTP \(status)" : "HTTP \(status): \(message)"
+        default: nil
+        }
+    }
+}
+
+extension MeshService {
+    /// A message that answers nothing in particular.
+    public func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> SendResult {
+        try await send(text, to: peerId, mode: mode, attachments: attachments, inReplyTo: nil)
+    }
+}
+
+/// What the daemon said about a send: the ask it opened, or, for a reply to
+/// one of the human's open asks (daemon #734), the ask it answered instead.
+public struct SendResult: Sendable, Equatable {
+    public var correlationId: String?
+    /// "acked" or "answered" when the send answered an open ask rather than
+    /// opening a new one; nil otherwise and from older daemons.
+    public var answered: String?
+
+    public init(correlationId: String?, answered: String? = nil) {
+        self.correlationId = correlationId
+        self.answered = answered
+    }
+}

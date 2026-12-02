@@ -1,0 +1,156 @@
+# iOS app
+
+The native client lives in `ios/`. It is a SwiftUI app that reaches a daemon through the relay, sends as `@dashboard`, and renders the human inbox as the `ios` surface, plus a Swift package with everything that does not need UIKit.
+
+| Path | Contents |
+| --- | --- |
+| `ios/RepowireKit/` | Swift package: models, `RelayAPI`, the SSE event stream, Keychain credentials, and `FixtureMesh` |
+| `ios/Repowire/` | App target: `App/` (model, push), `Design/` (tokens and shared components), `Features/` (screens) |
+| `ios/RepowireUITests/` | `FlowTests` (functional) and `ScreenshotTour` (design review captures) |
+| `ios/Config/` | `Base.xcconfig` (signing defaults) and your gitignored `Local.xcconfig` |
+| `ios/scripts/` | `check.sh`, `live-relay-e2e.sh`, `design-lint.py`, `contact-sheet.py`, `montage.swift`, `mark-dots.py`, `render-icon.swift` |
+
+Requirements: Xcode 26 or later with an iOS simulator runtime. The project uses folder-synchronized groups, so new Swift files under `ios/Repowire/` join the target without editing the project file.
+
+## Install on your iPhone
+
+1. In Xcode, add your Apple ID under **Settings → Accounts**. A free Apple ID works; push notifications need a paid Apple Developer account.
+2. Copy `ios/Config/Local.xcconfig.example` to `ios/Config/Local.xcconfig` and set `DEVELOPMENT_TEAM`. With a free Apple ID, also uncomment the two lines that drop the push entitlement and give the app a bundle id of your own.
+3. On the iPhone, turn on **Settings → Privacy & Security → Developer Mode**, then connect it to the Mac and trust the computer.
+4. Open `ios/Repowire.xcodeproj`, pick your iPhone as the run destination, and press Run. The first launch asks you to trust the developer under **Settings → General → VPN & Device Management**.
+
+Builds signed with a free Apple ID expire after 7 days; run again from Xcode to renew. For a build that lasts, use [TestFlight](#testflight) (paid account).
+
+## TestFlight
+
+`ios/scripts/testflight.sh` archives a Release build, signs it for distribution, and uploads it for internal TestFlight testing only (`testFlightInternalTestingOnly`: it cannot reach external testers or the App Store). App Store Connect assigns the next build number on upload. Internal testers in a group with access to all builds get it once processing finishes, usually within minutes.
+
+One-time setup, all free with a paid Apple Developer account:
+
+1. An App Store Connect team API key (App Manager role), its `.p8` in `~/.appstoreconnect/private_keys/`.
+2. The explicit bundle id `io.repowire.app` with Push Notifications, and an app record for it (Apps → + → New App). The API can register the bundle id but not create the app record.
+3. An Apple Distribution certificate whose private key lives in a dedicated keychain with codesign pre-approved in its partition list (`security set-key-partition-list -S apple-tool:,apple:,codesign:`), so signing never waits on a keychain prompt. The script adds that keychain to the search list for its own run only.
+4. An `IOS_APP_STORE` provisioning profile for the bundle id and that certificate.
+5. `ios/Config/testflight.env` from `testflight.env.example`, and `DEVELOPMENT_TEAM` in `Local.xcconfig` without the free-Apple-ID lines.
+
+The app declares `ITSAppUsesNonExemptEncryption = NO` (it uses only the system's HTTPS/WSS and the Keychain), so builds skip the export compliance question.
+
+## Run it
+
+Open `ios/Repowire.xcodeproj` and run the `Repowire` scheme. To work without a relay, enable the `-fixtures` launch argument in the scheme: the app then serves `FixtureMesh`, a deterministic in-memory mesh whose answers and sends behave like a daemon's. With `-fixtures -onboarding`, any key ending in `demo` connects.
+
+From a terminal:
+
+```bash
+ios/scripts/check.sh
+```
+
+`--fast` runs only the package tests and the lint. `IOS_SIM_DEVICE` picks the simulator (default `iPhone 18 Pro`).
+
+## How it talks to the mesh
+
+All traffic goes through the relay tunnel with `Authorization: Bearer <relay key>`. The relay strips the key before forwarding, so the daemon never sees it.
+
+| Need | Route |
+| --- | --- |
+| Roster, transcript, jobs | `GET /peers`, `GET /peers/{name}/transcript`, `GET /jobs` |
+| Live updates | `GET /events/stream` (SSE), with `GET /events?since=<id>` to recover gaps after a reconnect |
+| Send | `POST /ask` or `POST /notify` with `from_peer: "dashboard"` |
+| Answer a question | `POST /answer` with `option_id`, `outcome`, or `text` |
+| Inbox | `GET /inbox`, `POST /inbox/{id}/read` and `POST /inbox/{id}/reply` with `surface: "ios"`; reloaded on `inbox_item` and `inbox_updated` events |
+| Push registration | `POST /push/devices` (tunneled to the daemon), then `POST /push/devices/verify` (answered by the relay) with the nonce from the relay's background push |
+
+Open questions are derived from the event log with the same rule the web dashboard uses: an `ask` carrying a `question` opens one, an `ack` with the same correlation id closes it. The **Messages** list is the inbox minus those questions.
+
+Push is the daemon's `ios` inbox surface (`daemon-go/push`). When an item is stored, the inbox calls the surface, which sends one frame through the relay with the alert and the registered tokens. The relay signs the APNs request with its key and answers with the outcome, which becomes the push's trace stage. The alert's `repowire` payload carries `item_id`, `kind`, `from`, and, for an ask, `correlation_id` and the question's `options`; the notification actions use them.
+
+## Quality gates
+
+`check.sh` tests three things: whether the app works, whether it stays consistent, and whether it looks right.
+
+### Function
+
+- `RepowireKit` tests (Swift Testing) cover the relay client against a `URLProtocol` stub: auth header, request bodies, error mapping, lossy event decoding, SSE framing, question derivation, and fixture behavior.
+- `FlowTests` drive the app on `FixtureMesh`: onboarding rejects a bad key and connects with a good one, Allow and Deny clear an approval, choosing an option answers a question, a sent message appears in the conversation, offline peers cannot be messaged, jobs list, and Disconnect returns to onboarding.
+
+- `LiveRelayTests` run the app against a real relay and daemon. `ios/scripts/live-relay-e2e.sh` starts both under a temporary `HOME` (your own daemon, config, and bots are untouched), raises a blocking tool-permission question on the daemon, and checks that it streams to the app, that tapping Allow resolves it on the daemon, and that the daemon's push frame reaches the relay. Outside that script the test skips.
+
+```bash
+ios/scripts/live-relay-e2e.sh
+```
+
+### Consistency
+
+`swift format lint --strict` (the formatter in the Swift toolchain, configured by `ios/.swift-format`) enforces layout and safety rules: no force unwraps, no `try!`, no implicitly unwrapped optionals, ordered imports, early `guard` exits. Run `swift format format -i -r <paths>` to apply the layout. A deliberate exception is marked inline with `// swift-format-ignore: <Rule>` and a reason. Builds in `check.sh` also treat compiler warnings as errors.
+
+The app's code runs on the main actor by default. Types that SwiftUI uses for identity (`Identifiable`, `Hashable`, `Equatable`) are declared `nonisolated`: SwiftUI reads ids, hashes and equality while rendering off the main thread, and main-actor code inside them traps there (build 18 crashed in `Entry.id`). `design-lint.py` enforces it (`isolated-identity`).
+
+`scripts/design-lint.py` fails when feature code bypasses the design system:
+
+| Rule | Catches |
+| --- | --- |
+| `raw-color` | `Color(red:…)`, `UIColor(…)`, `Color.blue`, `.foregroundStyle(.red)` |
+| `raw-space` | numeric padding, spacing, radii, frame sizes, and stroke widths |
+| `raw-font` | `.font(.system(size:))`, custom fonts |
+| `raw-motion` | animations that are not `Theme.Motion` |
+| `emoji`, `exclamation`, `title-case` | copy that breaks the Repowire voice |
+| `isolated-identity` | an `Identifiable`, `Hashable` or `Equatable` type not declared `nonisolated` (whole app) |
+
+Tokens live in `ios/Repowire/Design/Theme.swift` and mirror [Design system](design-system.md): warm-paper neutrals, one cobalt accent, a 4pt grid, 10pt control and 14pt card radii, monospaced type for technical chrome (peer names, ids, timestamps, eyebrows). Add a token instead of a literal.
+
+`ScreenshotTour` also checks consistency across variants: it captures every screen in light, dark, and accessibility-large text, and `contact-sheet.py` lays them out as `ios/build/design-review/index.html` with screens as rows and variants as columns, so a screen that drifts in one variant stands out.
+
+`AccessibilityAuditTests` run Apple's accessibility audit on every screen in light and dark: contrast, hit regions, element descriptions, and clipped text. Exemptions are explicit in the test and each states its reason: text under translucent bars, disabled controls, the system search field, hostnames read as written, and Dynamic Type sizing, which the large-text screenshot variant checks instead.
+
+### Rendering screens without a simulator
+
+Debug builds take `-fixtures -tourScreen <screen> -tourOut <name>` (`home`, `inbox`, `peers`, `peer` with `-tourPeer <name>`, `jobs`, `settings`, `onboarding`; add `-onboarding` for the last, `-tourAnchor top` to open a conversation at its start). The app opens that screen, draws its own window, writes it to stdout as `TOUR <name> <base64 png>` and quits (`Repowire/App/DesignTour.swift`). On an Apple silicon Mac the app runs as "Designed for iPad", so a design review needs no simulator: build for `platform=macOS,variant=Designed for iPad` with a development profile that includes the Mac, wrap the product as `Repowire.app/Wrapper/Repowire.app` with a `WrappedBundle` link, register it with `lsregister`, then `open -g -n -W --stdout <file> Repowire.app --args …` and decode the line. Stdout rather than a file, because the app's sandbox container is not readable from outside without a privacy prompt.
+
+### Live client check
+
+`ios/scripts/live-client-e2e.sh <peer_id>` runs the app's own client code (RepowireKit, through `ios/LiveE2E`) against the live relay and daemon in `~/.repowire/config.yaml`, before every TestFlight build:
+
+- `image`: uploads a JPEG the app's way (`POST /attachments`, then the ask with `attachments` and an `[Attachment: path]` line) and waits for the daemon's trace to show it delivered;
+- `notify`: a notify is accepted;
+- `roundtrip`: an ask is delivered, acked by the recipient and closed in the daemon's trace, which is what clears "Waiting for a reply" in the app; it also reports whether the message reached the recipient's transcript (a message that arrives mid-turn never does, so the app shows what it sent from its own record);
+- `nudge`: an ask the echo peer leaves open (no `[e2e]` mark) shows open in the daemon's wire view, which the app reads for Sent, Delivered and Not answered yet; a nudge is accepted and a second one within 10 minutes is refused;
+- `resync`: the live stream is cut mid-thread and a message is sent while it is down; the gap is recovered from `/events?since=` the last seen id, and the thread re-fetched and merged by turn id has no repeated turns and stays in order;
+- `stream`: holds the app's live stream for 70 s (`E2E_STREAM_HOLD`) and reports how and when it ended, then checks a reopened stream delivers; a proxy in front of the relay may cut streams on a timer, which the app reopens quietly;
+- `since`: a stream resumed from the 5th-newest event id replays only what followed it, not the daemon's whole window;
+- `provenance`: every user turn in the target's transcript carries the daemon's `provenance`, with a count by sender kind and how many are verified;
+- `messages`: the daemon's record of what the human sent the peer lists, and bodies read back;
+- `paging`: transcript pages are each older than the last.
+- `frontdoor` (rehearsal daemons only, named explicitly): `POST /conversation` refuses a send in the every agent view while there is no orchestrator (409), sends to an agent as the human's item with surface `app`, returns the first result marked `duplicate` for a retry with the same key, sends from the every agent view to the orchestrator, and answers an agent's open ask with a reply from that view;
+- `conversation` (rehearsal daemons only, named explicitly): registers an agent of its own and holds its socket, has it ask the human, sends the human's notify and ask, answers the ask by a reply with `in_reply_to`, then reads `GET /conversation` at every zoom, `around`, `peer=*` and `GET /conversations`, checking placement, the answer folded under its ask, and that `open_asks` matches the inbox's `needs_reply`.
+- `pane`: the target's terminal snapshot reads (`/peers/{id}/pane`), or the daemon answers why not; a daemon from before the pane view reports as needing an update, which the app shows as "Needs a laptop update".
+- `reply`: a notify that replies to the target's newest message carries `in_reply_to`, and the daemon's record keeps the link (schema 22).
+- `share`: a read-only share link to the target's conversation through the daemon's `/shares` (as the app's Share link makes it), with its expiry, then revoked.
+
+Point it at a disposable echo peer: spawn a session told to `ack` every ask that starts with `[e2e]`, run the check, then retire the peer. With `E2E_SELF_ACK=1` the check acks on the target's behalf, for a target that is your own session. Before a daemon switch, it can run straight at a rehearsal daemon instead of the relay: `E2E_URL=http://127.0.0.1:<port> E2E_BEARER_FILE=<that daemon's auth token file>` sends the token as `Authorization: Bearer`. With a stand-in peer that never answers or writes a transcript, run `image images notify roundtrip nudge stream since messages reply` with `E2E_SELF_ACK=1`; `ask` and `resync` need a real agent, `provenance`, `dump`, `order` and `paging` its transcript, `pane` tmux, and `share` the relay.
+
+### Simulator screenshots in CI
+
+`.github/workflows/ios.yml` runs `ios/scripts/check.sh` on a GitHub macOS runner with the newest iPhone simulator: the RepowireKit tests, lint, the UI flows, the accessibility audit, and the screenshot tour in light, dark and a large text size. The `ios-screens` artifact holds the contact sheet; judge the look from it, since a "Designed for iPad" render on a Mac is not what an iPhone draws.
+
+### Taste
+
+Taste is reviewed against the contact sheet, not asserted in code. Score each screen 0 to 2 on every criterion. A screen passes at 14 of 16 with no zeros. Record scores and fixes in the PR.
+
+| Criterion | 2 means |
+| --- | --- |
+| Purpose | The screen's main job is the most prominent thing on it. In the Inbox, what needs you comes first. |
+| Hierarchy | Weight, size, and spacing make the reading order clear without help from color. |
+| Restraint | One accent, used only for primary actions, selection, and links. Status colors only for status. |
+| Rhythm | Spacing follows the 4pt grid. Related things are closer together than unrelated things. Edges line up. |
+| Type | System text for prose, mono for identifiers. Large text wraps instead of truncating the important parts. |
+| Feedback | Every action responds on press, shows progress while busy, and shows an inline error when it fails. |
+| Wayfinding | You can tell where you are, what is tappable, and how to get back. Empty states say what to do next. |
+| Platform | Native navigation, lists, search, and sheets. Nothing a native app would not do. Dark mode reads as warm dark, not inverted. |
+
+## Onboarding mark
+
+The onboarding screen shares the relay landing page's dotted R and its one-time orb-to-mark reveal (`Repowire/Design/RelayMark.swift`). The dots are generated from `daemon-go/relayserver/assets/landing.html`; after changing the landing mark, run `ios/scripts/mark-dots.py`.
+
+## Push notifications
+
+The daemon decides what deserves a push and the relay sends it. See [Relay](../operate/relay.md#push-notifications) for relay configuration. In the app, notifications are requested from Settings, not at launch, and APPROVAL and QUESTION notifications can be answered from the lock screen.
