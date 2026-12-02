@@ -161,6 +161,17 @@ extension ButtonStyle where Self == RWButtonStyle {
     static var rwDestructive: RWButtonStyle { RWButtonStyle(kind: .destructive) }
 }
 
+extension Date {
+    /// "5 min. ago": the one way the app says how long ago something was,
+    /// Timestamp's style, for text that also says what happened then.
+    func ago(relativeTo now: Date = .now) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.dateTimeStyle = .numeric
+        formatter.unitsStyle = .abbreviated
+        return formatter.localizedString(for: min(self, now), relativeTo: now)
+    }
+}
+
 /// "2 min ago" in grey, as Mail dates a row; refreshed by the system.
 struct Timestamp: View {
     let date: Date?

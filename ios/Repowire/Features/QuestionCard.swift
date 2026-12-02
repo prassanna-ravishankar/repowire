@@ -30,8 +30,9 @@ struct QuestionCard: View {
                         .lineLimit(1)
                         .layoutPriority(1)
                         .foregroundStyle(Theme.Palette.foreground)
+                    // The open-ask word every surface uses; the tint tells an approval.
                     Badge(
-                        text: item.isApproval ? "Approval" : "Question",
+                        text: "Needs you",
                         tint: item.isApproval ? Theme.Palette.warning : Theme.Palette.accent)
                 }
             } trailing: {
@@ -85,7 +86,7 @@ struct QuestionCard: View {
                         Button(option.title) { answer(optionId: option.id) }
                     }
                 } label: {
-                    Label("More options", systemImage: "ellipsis.circle")
+                    Label("More", systemImage: "ellipsis.circle")
                         .font(.subheadline.weight(.medium))
                         .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
                 }

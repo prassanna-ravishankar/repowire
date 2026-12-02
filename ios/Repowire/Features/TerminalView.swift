@@ -97,7 +97,7 @@ struct TerminalView: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             if let date = snapshot?.date {
                 let age = max(0, Int(context.date.timeIntervalSince(date)))
-                Text(live ? "Live" : age < 2 ? "Just now" : "As of \(Self.age(age)) ago")
+                Text(live ? "Live" : age < 2 ? "Just now" : "As of \(date.ago(relativeTo: context.date))")
             } else {
                 Text(" ")
             }
@@ -147,10 +147,6 @@ struct TerminalView: View {
         } catch {
             failure = (error as? MeshError)?.errorDescription ?? error.localizedDescription
         }
-    }
-
-    static func age(_ seconds: Int) -> String {
-        seconds < 60 ? "\(seconds)s" : seconds < 3600 ? "\(seconds / 60) min" : "\(seconds / 3600) h"
     }
 
     /// The screen as styled text: the daemon's rows, SGR colours mapped to the
