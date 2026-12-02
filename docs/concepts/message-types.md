@@ -70,7 +70,9 @@ Control-surface questions (tool permission) are stored against a virtual recipie
 
 When `experiments.remote_tool_approval.enabled` is set, `repowire setup` registers a `PreToolUse` hook scoped to the configured `gated_tools` (mutating/shell tools — `Bash`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit` — never read-only tools). Before a gated tool runs, the hook posts a blocking question to the daemon and waits; an allow from a human surface or peer returns `permissionDecision=allow`, and a deny, timeout, or daemon-unavailable returns `permissionDecision=deny`. Because the decision rides the hook rather than Claude's native approval, it still gates under `--dangerously-skip-permissions`.
 
-### OpenCode permission prompts
+### OpenCode and channel permission prompts
+
+In channel mode (`repowire setup --experimental-channels`), the channel server raises each Claude Code permission prompt it is relayed as a `tool_permission` question in the same way: the terminal prompt stays up, Claude Code applies whichever answer comes first, and an unanswered question times out after 55 seconds and decides nothing. An answer given in the terminal first leaves the question on the surfaces until it times out; a late answer to it is ignored.
 
 The OpenCode plugin raises each OpenCode permission prompt as the same `tool_permission` question, so the human can answer it from the app, the web or Telegram while OpenCode's own prompt stays up. The first answer wins: **Allow** approves it once, **Deny** rejects it, and an answer at OpenCode's prompt withdraws the question. A question nobody answers within 55 seconds closes and decides nothing; OpenCode's prompt is still waiting.
 

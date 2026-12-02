@@ -271,6 +271,13 @@ func (b *Slack) onInteraction(ctx context.Context, payload map[string]any) error
 	return nil
 }
 
+// slackHelp is Slack's wording of Telegram's /help.
+const slackHelp = "Write here to talk to your agents.\n" +
+	"• A message goes to the orchestrator. Start it with `@name` to send it to that agent.\n" +
+	"• Reply in a message's thread to answer it.\n" +
+	"• In a message's thread, `fwd @name [note]` passes it on to another agent.\n" +
+	"• `inbox` lists what needs you. `all [n]` shows the last n messages. `peers` lists the agents."
+
 // slackRetired answers the sticky-target and notify commands (#762).
 const slackRetired = "That command is gone. Every message goes to the orchestrator, or to an agent when it starts with `@name`, and is tracked until it is answered."
 
@@ -281,6 +288,8 @@ const slackRetired = "That command is gone. Every message goes to the orchestrat
 func (b *Slack) onText(ctx context.Context, text, root, ts string) error {
 	command, lower := strings.ToLower(strings.Fields(text + " ")[0]), strings.ToLower(text)
 	switch {
+	case lower == "help":
+		return b.sendThread(ctx, root, slackHelp)
 	case lower == "peers" || lower == "list":
 		return b.sendPeers(ctx)
 	case lower == "inbox":
@@ -313,6 +322,11 @@ func (b *Slack) sendConversation(ctx context.Context, payload map[string]any, ro
 	}
 	if failure != "" {
 		return b.sendThread(ctx, root, ":x: "+escapeSlack(failure))
+	}
+	// 👍 on the message means it is in, as on Telegram. The reaction needs
+	// the optional reactions:write scope; without it, say so in words.
+	if ts != "" && b.botAPI(ctx, "reactions.add", map[string]any{"channel": b.channel, "timestamp": ts, "name": "+1"}, nil) == nil {
+		return nil
 	}
 	who := "the orchestrator"
 	if to, _ := payload["to"].(string); to != "" {

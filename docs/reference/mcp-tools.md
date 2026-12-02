@@ -201,7 +201,7 @@ delegate("ask-c1a1c7dd", "parser-owner", note="owns the tokenizer")
 answer(correlation_id: str, option_id: str | None = None, text: str | None = None) -> str
 ```
 
-Answer a structured question carried on an ask. Pass `option_id` to select a choice, or `text` for a free-text answer. A bare `answer(cid)` records an acknowledged answer. Tool-permission questions also accept a denied outcome (**Deny** on the app, the dashboard and Telegram); ACP permission prompts deny by default on timeout.
+Answer a structured question carried on an ask. Pass `option_id` to select a choice, or `text` for a free-text answer. A bare `answer(cid)` records an acknowledged answer. Tool-permission questions also accept a denied outcome (**Deny** on the app, the dashboard, Telegram and Slack); ACP permission prompts deny by default on timeout.
 
 When the asker is the human, the answer (like any `ack` reply) is stored in the human inbox as an `answer` item and shows under the human's message on every surface (threaded under it on Telegram).
 

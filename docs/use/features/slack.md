@@ -14,7 +14,7 @@ Use Telegram for personal phone control and file uploads. Use the dashboard for 
 
 Create a Slack app with:
 
-- Bot token (`xoxb-...`) with `chat:write`, plus history scopes for the watched channel type.
+- Bot token (`xoxb-...`) with `chat:write`, plus history scopes for the watched channel type. Optional: `reactions:write`, so a message you send gets a 👍 once it is in, as on Telegram; without it the bot confirms in the message's thread.
 - App-level token (`xapp-...`) with `connections:write`.
 - Channel ID (`C...`) for the channel the bot watches.
 
@@ -51,8 +51,9 @@ In the configured channel:
 | `inbox` | What needs you (open asks, oldest first), then what is unread |
 | `all [n]` | A digest of the last `n` items (default 10, at most 50) across every agent |
 | `peers` | Who is online |
+| `help` | What the channel does |
 
-Each message you send gets a short confirmation in its thread, and the agent's answer is posted there. The old `select`, `switch`, `clear`, `notify` and `fyi` commands, and the peer buttons, are gone; the bot says so instead of sending them.
+Each message you send gets a 👍 once it is in (or a short confirmation in its thread without `reactions:write`), and the agent's answer is posted in its thread. The old `select`, `switch`, `clear`, `notify` and `fyi` commands, and the peer buttons, are gone; the bot says so instead of sending them.
 
 ## Commands and API
 

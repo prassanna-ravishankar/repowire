@@ -144,12 +144,21 @@ const PermissionRequestSchema = z.object({
 });
 
 mcp.setNotificationHandler(PermissionRequestSchema, async ({ params }) => {
-  // Forward permission prompt to daemon for relay to Telegram/dashboard
-  session.sendNotify(
-    `🔐 Permission request: ${params.tool_name}\n` +
-      `${params.description}\n\n` +
-      `Reply "yes ${params.request_id}" or "no ${params.request_id}"`
-  );
+  // The terminal prompt stays up; the human can also answer on any surface,
+  // and Claude Code applies whichever answer comes first. A late verdict for
+  // a prompt already answered in the terminal is ignored by Claude Code.
+  const verdict = await session.askPermission({
+    requestId: params.request_id,
+    toolName: params.tool_name,
+    description: params.description,
+    inputPreview: params.input_preview,
+  });
+  if (verdict) {
+    await mcp.notification({
+      method: "notifications/claude/channel/permission",
+      params: { request_id: params.request_id, behavior: verdict },
+    });
+  }
 });
 
 // -- Connect --

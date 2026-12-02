@@ -320,16 +320,24 @@ export class DaemonSession {
     return false;
   }
 
-  /** Send a fire-and-forget notify from this peer to the daemon. */
-  sendNotify(text: string): void {
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(
-        JSON.stringify({
-          type: "notify",
-          from_peer: this.displayName,
-          text,
-        })
-      );
+  /**
+   * Ask the human to allow a tool call: a tool_permission question on every
+   * human surface (app, web, Telegram, Slack). "allow" or "deny" is the
+   * human's answer; null is no decision (timed out, withdrawn, daemon down),
+   * which leaves Claude Code's own prompt to decide.
+   */
+  async askPermission(req: { requestId: string; toolName: string; description: string; inputPreview: string }): Promise<"allow" | "deny" | null> {
+    const httpUrl = this.daemonUrl.replace("ws://", "http://").replace("wss://", "https://");
+    try {
+      const resp = await fetch(`${httpUrl}/questions/ask-blocking`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(AUTH_TOKEN ? { Authorization: `Bearer ${AUTH_TOKEN}` } : {}) },
+        body: JSON.stringify(permissionQuestion(this.displayName, this.sessionId, req)),
+      });
+      if (!resp.ok) return null;
+      return permissionVerdict((await resp.json()) as PermissionAnswer);
+    } catch {
+      return null;
     }
   }
 
@@ -396,6 +404,41 @@ const escapeRecallTags = (value: string) =>
  * head with only recall tags escaped, so the daemon's own <repowire-recall>
  * block is the only one a transcript view can strip.
  */
+export interface PermissionAnswer {
+  outcome?: string;
+  option_id?: string | null;
+  message?: string | null;
+}
+
+/** The daemon's message when a blocking question times out unanswered. */
+const PERMISSION_TIMEOUT = "blocking question timed out";
+
+/** The blocking tool_permission question for one Claude Code permission prompt. */
+export function permissionQuestion(
+  from: string,
+  sessionId: string | null,
+  req: { requestId: string; toolName: string; description: string; inputPreview: string },
+): Record<string, unknown> {
+  return {
+    from_peer: from,
+    prompt: `Allow ${req.toolName}? ${req.description}`.trim(),
+    options: [{ id: "allow", title: `Allow ${req.toolName}` }],
+    scope: "tool_permission",
+    timeout_seconds: 55,
+    // request_id is five letters, unique only within this session.
+    correlation_id: `ch-perm-${sessionId ?? "new"}-${req.requestId}`,
+    origin: "channel_permission",
+    metadata: { tool_name: req.toolName, tool_input: req.inputPreview },
+  };
+}
+
+/** The verdict for Claude Code, or null when the human decided nothing. */
+export function permissionVerdict(answer: PermissionAnswer): "allow" | "deny" | null {
+  if (answer.outcome === "answered" && answer.option_id === "allow") return "allow";
+  if (answer.outcome === "denied" && answer.message !== PERMISSION_TIMEOUT) return "deny";
+  return null;
+}
+
 export function formatInboundContent(msg: InboundMessage): string {
   const from = msg.fromPeer.replace(/^@/, "");
   const to = (msg.toPeer ?? "").replace(/^@/, "");

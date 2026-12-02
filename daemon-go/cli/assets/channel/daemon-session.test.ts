@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterRefusal, attachmentText, connectFrame, formatInboundContent, type InboundMessage } from "./daemon-session";
+import { afterRefusal, attachmentText, connectFrame, formatInboundContent, permissionQuestion, permissionVerdict, type InboundMessage } from "./daemon-session";
 
 const placement = { circle: "1", circleSource: "tmux" as const, pane: "%3" };
 const opts = { proposedName: "channel", projectPath: "/work/app", authToken: "" };
@@ -61,5 +61,18 @@ describe("formatInboundContent", () => {
       });
       expect({ name: c.name, got }).toEqual({ name: c.name, got: c.want });
     }
+  });
+});
+
+describe("permission relay", () => {
+  test("a permission prompt is a tool_permission question to the human", () => {
+    const q = permissionQuestion("app-claude-code", "repow-1-abcd1234", { requestId: "abcde", toolName: "Bash", description: "run tests", inputPreview: "go test" });
+    expect(q).toMatchObject({ from_peer: "app-claude-code", scope: "tool_permission", correlation_id: "ch-perm-repow-1-abcd1234-abcde", options: [{ id: "allow" }] });
+  });
+  test("allow, deny, and a timeout that decides nothing", () => {
+    expect(permissionVerdict({ outcome: "answered", option_id: "allow" })).toBe("allow");
+    expect(permissionVerdict({ outcome: "denied", message: "no" })).toBe("deny");
+    expect(permissionVerdict({ outcome: "denied", message: "blocking question timed out" })).toBeNull();
+    expect(permissionVerdict({ outcome: "cancelled" })).toBeNull();
   });
 });
