@@ -22,6 +22,7 @@ import {
   useConversations,
   type Anchor,
   type ConvItem,
+  type ConvParty,
   type ConversationRow,
   type OpenAsk,
   type Zoom,
@@ -138,8 +139,7 @@ export function ConversationView({
           apiBase={apiBase}
           peer={peer}
           to={row ? sendAddress(row.peer, { remote: row.remote }) : peer}
-          peerName={peer === ALL_PEERS ? "the orchestrator" : `@${row?.display_name ?? peer}`}
-          unreachableAs={recordHandle(row?.display_name ?? peer, row?.remote)}
+          peerName={peer === ALL_PEERS ? "the orchestrator" : recordHandle(row?.display_name, row?.remote, peer)}
           openAsk={peer === ALL_PEERS ? null : newestOpenAsk(conv.openAsks, peer)}
           replyTo={replyTo}
           onClearReply={() => setReplyTo(null)}
@@ -181,7 +181,7 @@ function TalkingTo({ rows, peer, onPick }: { rows: ConversationRow[]; peer: stri
   }, [open]);
   const current = rows.find((r) => r.peer === peer);
   // An agent reads as @name here, as in the rows below it.
-  const name = peer === ALL_PEERS ? "Every agent" : `@${current?.display_name ?? peer}`;
+  const name = peer === ALL_PEERS ? "Every agent" : recordHandle(current?.display_name, current?.remote, peer);
   // Every agent always leads, even before the list loads.
   const list = rows.some((r) => r.peer === ALL_PEERS)
     ? rows
@@ -220,7 +220,7 @@ function TalkingTo({ rows, peer, onPick }: { rows: ConversationRow[]; peer: stri
                   {r.peer === ALL_PEERS ? <Users className="h-4 w-4 shrink-0 text-outline" /> : <span className={cn("h-2 w-2 shrink-0 rounded-full", r.online ? "bg-success" : "bg-outline/50")} />}
                   <span className="min-w-0 flex-1">
                     <span className={cn("block truncate text-sm text-on-surface", r.unread_count > 0 ? "font-semibold" : "font-normal")}>
-                      {r.peer === ALL_PEERS ? "Every agent" : `@${r.display_name}`}
+                      {r.peer === ALL_PEERS ? "Every agent" : recordHandle(r.display_name, r.remote, r.peer)}
                     </span>
                     <span className="block truncate font-mono text-[11px] text-outline">
                       {r.peer === ALL_PEERS ? "Everything to and from you, all agents" : (r.description || r.role || (r.last_item_at ? `last ${timeAgo(r.last_item_at)}` : ""))}
@@ -469,10 +469,10 @@ function SeenItem({ id, onSeen, className, children }: { id: string; onSeen?: (i
   );
 }
 
-function partyName(party?: { name: string; role?: string }): string {
+function partyName(party?: ConvParty): string {
   if (!party) return "";
   if (party.role === "human") return "You";
-  return party.name ? `@${party.name}` : "";
+  return party.name || party.remote ? recordHandle(party.name, party.remote) : "";
 }
 
 /** "@a → @b", either side left out when unnamed. */
@@ -633,7 +633,6 @@ function Composer({
   peer,
   to,
   peerName,
-  unreachableAs,
   openAsk,
   replyTo,
   onClearReply,
@@ -643,9 +642,8 @@ function Composer({
   /** Where a new message goes: the address the agent's daemon gives; null
    *  for an agent on another machine whose machine gave none. */
   to: string | null;
+  /** How it is named (recordHandle), here and in the no-address sentence. */
   peerName: string;
-  /** How the no-address sentence names it (recordHandle). */
-  unreachableAs: string;
   openAsk: OpenAsk | null;
   replyTo: ConvItem | null;
   onClearReply: () => void;
@@ -685,7 +683,7 @@ function Composer({
     const body = text.trim();
     if (!body || sending) return;
     if (!target && peer !== ALL_PEERS && to === null) {
-      setStatus({ ok: false, message: noAddressText(unreachableAs) });
+      setStatus({ ok: false, message: noAddressText(peerName) });
       return;
     }
     setSending(true);

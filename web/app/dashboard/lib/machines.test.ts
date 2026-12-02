@@ -202,11 +202,14 @@ describe("an agent on another machine in home's records", () => {
     expect(sendAddress("peer-1", { address: "peer-1@laptop" })).toBe("peer-1@laptop");
     expect(sendAddress("peer-1")).toBe("peer-1");
     expect(noAddressText("@bravo@desk")).toBe("Can't send to @bravo@desk: its machine didn't say where. Update Repowire there.");
-    // Known only from records without a name: "an agent on <machine>", as the app says it.
-    expect(recordHandle("bravo@desk", ref)).toBe("@bravo@desk");
-    expect(recordHandle("peer-1@desk", ref)).toBe("an agent on desk");
+    // Known only from records without a name (display_name empty): "an agent on <machine>", as the app says it.
+    expect(recordHandle("", ref)).toBe("an agent on desk");
     expect(recordHandle(undefined, ref)).toBe("an agent on desk");
+    // A name is taken as given, whatever it looks like: nothing is built from parts to compare.
+    expect(recordHandle("bravo@desk", ref)).toBe("@bravo@desk");
+    expect(recordHandle("peer-1@desk", ref)).toBe("@peer-1@desk");
     expect(recordHandle("alpha")).toBe("@alpha");
+    expect(recordHandle("", undefined, "repow-a")).toBe("@repow-a");
   });
 });
 

@@ -15,6 +15,7 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: "needsYou", label: "Needs you" },
   { id: "unread", label: "Unread" },
 ];
+import { recordHandle } from "../lib/machines";
 import type { InboxItem, InboxReply } from "../types";
 import { EmptyState } from "../../ui";
 import { AttachmentChips } from "./AttachmentChips";
@@ -34,6 +35,12 @@ function kindTone(kind: InboxItem["kind"]): string {
 
 function preview(text: string): string {
   return text.replace(/\s+/g, " ").trim();
+}
+
+/** Who sent it, as Conversation names it: an agent on another machine with no
+ *  recorded name reads "an agent on <machine>". */
+function senderOf(item: InboxItem): string {
+  return recordHandle(item.from, item.from_remote, item.from_peer_id ?? "");
 }
 
 export function InboxView({
@@ -192,7 +199,7 @@ function InboxRow({ item, active, onClick }: { item: InboxItem; active: boolean;
           className={cn("h-2 w-2 shrink-0 rounded-full", item.read ? "bg-transparent" : "bg-primary")}
         />
         <span className={cn("min-w-0 flex-1 truncate font-mono text-[13px]", item.read ? "text-on-surface-variant" : "font-semibold text-on-surface")}>
-          @{item.from}
+          {senderOf(item)}
         </span>
         <span className="shrink-0 font-mono text-[11px] text-outline">{timeAgo(item.created_at)}</span>
       </div>
@@ -257,7 +264,7 @@ function InboxDetail({
       return;
     }
     setText("");
-    const done: Record<string, string> = { acked: "answered", answered: "answered", denied: "denied", asked: `sent to @${item.from}`, read: "marked read" };
+    const done: Record<string, string> = { acked: "answered", answered: "answered", denied: "denied", asked: `sent to ${senderOf(item)}`, read: "marked read" };
     setStatus({ ok: true, message: done[result.action ?? ""] ?? "sent" });
   };
 
@@ -272,7 +279,7 @@ function InboxDetail({
             <p className="mb-1 font-mono text-[10px] uppercase tracking-[0.18em] text-outline">
               {KIND_LABEL[item.kind]} / {new Date(item.created_at).toLocaleString([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" })}
             </p>
-            <h2 className="break-words font-headline text-xl font-semibold text-on-surface">@{item.from}</h2>
+            <h2 className="break-words font-headline text-xl font-semibold text-on-surface">{senderOf(item)}</h2>
             <div className="flex flex-wrap items-center gap-x-4">
               {onOpenConversation && (
                 <button
@@ -328,8 +335,8 @@ function InboxDetail({
             }}
             disabled={pending}
             rows={2}
-            aria-label={`Reply to @${item.from}`}
-            placeholder={openAsk ? `Reply to @${item.from}; this closes their ask` : `Reply to @${item.from}; this asks them back`}
+            aria-label={`Reply to ${senderOf(item)}`}
+            placeholder={openAsk ? `Reply to ${senderOf(item)}; this closes their ask` : `Reply to ${senderOf(item)}; this asks them back`}
             className="max-h-40 min-h-8 flex-1 resize-y rounded border border-border-faint bg-surface-container-lowest px-2.5 py-1.5 font-mono text-xs text-on-surface outline-none placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-50"
           />
           <button

@@ -175,13 +175,14 @@ export function noAddressText(name: string): string {
 }
 
 /**
- * How that sentence names an agent known from home's records: its handle
- * (@name), or "an agent on <machine>" when the records give it no name (none,
- * or only the daemon's peer_id@machine fallback), as the app says it.
+ * How an agent known from home's records is named wherever a name shows: its
+ * handle (@name), or "an agent on <machine>" when the records give an agent on
+ * another machine no name (the daemon leaves display_name empty), as the app
+ * says it. Never a name built from parts. A local agent without one: its id.
  */
-export function recordHandle(name: string | undefined, remote?: RemoteRef): string {
-  if (remote && (!name || name === `${remote.peer_id}@${remote.machine}`)) return `an agent on ${remote.machine}`;
-  return `@${name ?? ""}`;
+export function recordHandle(name: string | undefined, remote?: RemoteRef, id = ""): string {
+  if (name) return `@${name}`;
+  return remote ? `an agent on ${remote.machine}` : `@${id}`;
 }
 
 /**

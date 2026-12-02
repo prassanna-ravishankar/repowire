@@ -239,18 +239,26 @@ describe("ConversationView", () => {
     expect(posts(calls)[0]).toMatchObject({ text: "status?", to: "peer-9@desk" });
   });
 
-  it("one known only from records, without a name: the sentence says an agent on its machine", async () => {
+  it("one known only from records, without a name, is an agent on its machine wherever it is named", async () => {
     const calls: Call[] = [];
-    // The daemon's fallback name for a row with none: peer_id@machine.
-    const far = { peer: "opaque-7f3", remote: { machine: "desk", peer_id: "peer-9" }, display_name: "peer-9@desk", role: "agent", online: true, unread_count: 0, open_asks_count: 0 };
+    // The daemon leaves display_name empty when it has no name for the agent.
+    const far = { peer: "opaque-7f3", remote: { machine: "desk", peer_id: "peer-9" }, display_name: "", role: "agent", online: true, unread_count: 0, open_asks_count: 0 };
+    const said: ConvItem = { ...ASK, id: "inb-far", peer: far.peer, peer_name: "", from: { peer_id: far.peer, name: "", role: "agent", remote: far.remote }, excerpt: "desk is green", state: undefined, correlation_id: undefined, unread: false };
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
       if (url.startsWith("/conversations")) return jsonResponse({ conversations: [...ROWS.conversations, far] });
-      if (url.startsWith("/conversation?")) return jsonResponse({ peer: far.peer, remote: far.remote, zoom: "direct", items: [], older: null, newer: null, open_asks: [] });
+      if (url.startsWith("/conversation?")) return jsonResponse({ peer: far.peer, remote: far.remote, zoom: "direct", items: [said], older: null, newer: null, open_asks: [] });
       return jsonResponse({ ok: true });
     }));
     render(<Harness initial={{ ...INITIAL_TALK, peer: far.peer }} />);
-    const box = await screen.findByLabelText("Message @peer-9@desk");
+    const box = await screen.findByLabelText("Message an agent on desk");
+    // The header, the row in its list and the item's sender say the same.
+    expect(screen.getByRole("button", { name: /TALKING TO/i }).textContent).toContain("an agent on desk");
+    expect((await screen.findByText("desk is green")).closest("li")?.textContent).toContain("an agent on desk");
+    fireEvent.click(screen.getByRole("button", { name: /TALKING TO/i }));
+    const option = within(await screen.findByRole("listbox", { name: "Talking to" })).getAllByRole("option").find((o) => o.getAttribute("aria-selected") === "true");
+    expect(option?.textContent).toContain("an agent on desk");
+    expect(document.body.textContent).not.toMatch(/opaque-7f3|peer-9/);
     fireEvent.change(box, { target: { value: "status?" } });
     fireEvent.click(screen.getByLabelText("Send"));
     expect((await screen.findByText(/^Can't send to/)).textContent).toBe("Can't send to an agent on desk: its machine didn't say where. Update Repowire there.");
