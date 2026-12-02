@@ -644,13 +644,15 @@ final class AppModel {
     /// Where an agent runs: its machine, else home.
     func machineName(_ peer: Peer) -> String? { peer.machineId ?? homeMachine?.id ?? peer.machine }
 
-    /// Where the front door sends to reach an agent: its id at home; on
-    /// another machine, the address the daemon gave, from its row or from a
-    /// record's `remote`. Never built here and never home's `remote:` key:
-    /// with neither, it is unknown (nil).
+    /// Where the front door sends to reach an agent, one path for all: the
+    /// address its row gives. A home agent from an older daemon's row (no
+    /// address) is sent to by its id; one on another machine falls back to a
+    /// record's `remote.address`. Never built here and never home's `remote:`
+    /// key: with neither, it is unknown (nil).
     func address(_ peer: Peer) -> String? {
+        if let address = peer.address { return address }
         guard isRemote(peer) else { return peer.peerId }
-        return peer.address ?? remoteKeys.values.first { $0.peerId == peer.peerId && $0.machine == peer.machineId }?.address
+        return remoteKeys.values.first { $0.peerId == peer.peerId && $0.machine == peer.machineId }?.address
     }
 
     /// Home's stream does not carry chat from another machine: while an
