@@ -503,13 +503,13 @@ func TestRemoteConversationRowsShowNameAtMachine(t *testing.T) {
 	}
 }
 
-// With no name recorded anywhere, a remote agent's row still never shows
-// its remote: id.
-func TestRemoteRowWithoutANameShowsPeerIDAtMachine(t *testing.T) {
+// With no name recorded anywhere, a remote agent's row has no display_name
+// (never its remote: id): surfaces say "an agent on <remote.machine>".
+func TestRemoteRowWithoutANameIsUnnamed(t *testing.T) {
 	_, alpha, _ := humanMesh(t)
 	h := alpha.h
 	id := string(proto.RemotePeerID("beta", "p-9"))
-	if row := h.conversationRow(id, "", convLookup{h}); row.DisplayName != "p-9@beta" {
+	if row := h.conversationRow(id, "", convLookup{h}); row.DisplayName != "" {
 		t.Fatalf("display_name = %q", row.DisplayName)
 	}
 	if row := h.conversationRow(id, "bob@beta", convLookup{h}); row.DisplayName != "bob@beta" {
