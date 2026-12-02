@@ -586,7 +586,8 @@ function Composer({
   }, [replyTo, auto]);
 
   const edit = (value: string) => {
-    if (!text && value) setLocked(chipAsk);
+    // An explicit Reply is the target; dismissing it then sends a new message.
+    if (!text && value) setLocked(replyTo ? null : chipAsk);
     if (!value) setLocked(undefined);
     setText(value);
   };

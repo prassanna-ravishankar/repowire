@@ -175,6 +175,9 @@ export function useConversation(
   const [error, setError] = useState<string | null>(null);
   const genRef = useRef(0);
   const depthRef = useRef(PAGE);
+  // How many loaded items are older than the anchor: an anchored reload is
+  // centred on it, so it reads enough to keep every one of them.
+  const olderThanAnchorRef = useRef(0);
   const missRef = useRef(onAnchorMiss);
   useEffect(() => {
     missRef.current = onAnchorMiss;
@@ -194,6 +197,7 @@ export function useConversation(
 
   useEffect(() => {
     depthRef.current = PAGE;
+    olderThanAnchorRef.current = 0;
   }, [viewKey]);
 
   useEffect(() => {
@@ -201,7 +205,8 @@ export function useConversation(
     const load = async () => {
       setLoading(true);
       const typeList = typeKey ? typeKey.split(",") : [];
-      const limit = String(Math.min(Math.max(depthRef.current, PAGE), RELOAD_MAX));
+      const depth = anchor ? Math.max(depthRef.current, 2 * olderThanAnchorRef.current + 1) : depthRef.current;
+      const limit = String(Math.min(Math.max(depth, PAGE), RELOAD_MAX));
       try {
         let data: ConversationPage;
         let centred: Anchor | null = null;
@@ -245,8 +250,10 @@ export function useConversation(
       setPage((prev) => {
         const seen = new Set(prev.items.map((it) => it.id));
         const older = (data.items ?? []).filter((it) => !seen.has(it.id));
-        depthRef.current = prev.items.length + older.length;
-        return { ...prev, items: [...older, ...prev.items], older: data.older ?? null };
+        const items = [...older, ...prev.items];
+        depthRef.current = items.length;
+        if (anchor) olderThanAnchorRef.current = Math.max(0, items.findIndex((it) => it.id === anchor.id));
+        return { ...prev, items, older: data.older ?? null };
       });
     } catch (err) {
       if (gen === genRef.current) setError(err instanceof Error ? err.message : "failed to load older items");
@@ -254,7 +261,7 @@ export function useConversation(
       setLoadingOlder(false);
       setLoading(false);
     }
-  }, [apiBase, peer, zoom, typeKey, page.older, loadingOlder]);
+  }, [apiBase, peer, zoom, typeKey, anchor, page.older, loadingOlder]);
 
   return {
     items: page.items,

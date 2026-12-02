@@ -60,6 +60,8 @@ interface Daemon {
   items: ConvItem[];
   openAsks: OpenAsk[];
   aroundHit: boolean;
+  /** The page before items (a `before=` read), when there is one. */
+  olderItems?: ConvItem[];
 }
 
 function stubFetch(daemon: Partial<Daemon> = {}) {
@@ -73,7 +75,9 @@ function stubFetch(daemon: Partial<Daemon> = {}) {
       if (url.startsWith("/conversation?")) {
         const q = new URLSearchParams(url.split("?")[1]);
         if (q.get("around") && !state.aroundHit) return jsonResponse({ detail: "not here", code: "not_in_zoom" }, 404);
-        return jsonResponse({ peer: q.get("peer"), zoom: q.get("zoom"), items: state.items, older: null, newer: null, open_asks: state.openAsks });
+        if (q.get("before")) return jsonResponse({ items: state.olderItems ?? [], older: null, newer: null, open_asks: state.openAsks });
+        const older = state.olderItems?.length ? "c1" : null;
+        return jsonResponse({ peer: q.get("peer"), zoom: q.get("zoom"), items: state.items, older, newer: null, open_asks: state.openAsks });
       }
       if (url === "/conversation" && init?.method === "POST") return jsonResponse({ ok: true, id: "inb-new", peer: ORCH.peer_id, duplicate: false });
       return jsonResponse({ ok: true });
@@ -251,6 +255,20 @@ describe("ConversationView", () => {
     fireEvent.click(await screen.findByRole("button", { name: "jump to latest" }));
     expect(latestTalk.anchor).toBeNull();
     await waitFor(() => expect(reads(calls).at(-1)?.get("around")).toBeNull());
+  });
+
+  it("an anchored reload keeps the older pages the reader loaded", async () => {
+    const olderItems = Array.from({ length: 60 }, (_, i): ConvItem => ({ ...MINE, id: `inb-o${i}`, excerpt: `old ${i}`, unread: false }));
+    const { calls } = stubFetch({ olderItems });
+    render(<Harness initial={talkAt(INITIAL_TALK, "inb-ask")} />);
+    await inThread("merge #12?");
+    fireEvent.click(await screen.findByRole("button", { name: "load older" }));
+    await inThread("old 0");
+    act(() => bump());
+    // 61 loaded items are older than the anchor (60 plus MINE): a centred
+    // reread needs 2 * 61 + 1.
+    await waitFor(() => expect(reads(calls).at(-1)?.get("limit")).toBe("123"));
+    expect(reads(calls).at(-1)?.get("around")).toBe("inb-ask");
   });
 
   it("a jump to an item not at this zoom shows the newest page and lets go", async () => {
