@@ -547,8 +547,10 @@ final class AppModel {
 
     func reloadConversations() async {
         guard let list = try? await service?.conversations() else { return }
-        conversations = list.conversations
-        canForward = list.canForward
+        // Only on a change: every message's menu reads these, and an
+        // @Observable set redraws its readers even when the value is the same.
+        if conversations != list.conversations { conversations = list.conversations }
+        if canForward != list.canForward { canForward = list.canForward }
     }
 
     /// Forwards an item to an agent with a note (daemon #753). Reuse `key`

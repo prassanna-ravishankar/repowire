@@ -37,6 +37,9 @@ struct MessageField: UIViewRepresentable {
     }
 
     func updateUIView(_ view: PastingTextView, context: Context) {
+        // The delegate writes focus back through the current binding, not the
+        // one the field was made with.
+        context.coordinator.parent = self
         if view.text != text { view.text = text }
         view.placeholderLabel.text = placeholder
         view.placeholderLabel.isHidden = !text.isEmpty
@@ -44,9 +47,11 @@ struct MessageField: UIViewRepresentable {
         view.attach = attach
         if !focused, view.isFirstResponder { view.resignFirstResponder() }
         // Asked to write (the reply sheet, Reply on an ask): bring the keyboard
-        // up, now or once the field is on screen.
-        view.wantsFocus = focused
-        if focused, !view.isFirstResponder, view.window != nil { DispatchQueue.main.async { view.becomeFirstResponder() } }
+        // up, now or once the field is on screen. The request is dropped when
+        // editing ends meanwhile, so a tap that put the keyboard away is not
+        // undone by a redraw that still saw the old focus (#755).
+        view.wantsFocus = focused && !view.isFirstResponder
+        if view.wantsFocus, view.window != nil { view.focusSoon(while: { context.coordinator.parent.focused }) }
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: PastingTextView, context: Context) -> CGSize? {
@@ -72,8 +77,15 @@ struct MessageField: UIViewRepresentable {
             DispatchQueue.main.async { textView.scrollRangeToVisible(textView.selectedRange) }
         }
 
-        func textViewDidBeginEditing(_ textView: UITextView) { parent.focused = true }
-        func textViewDidEndEditing(_ textView: UITextView) { parent.focused = false }
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            (textView as? PastingTextView)?.wantsFocus = false
+            if !parent.focused { parent.focused = true }
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            (textView as? PastingTextView)?.wantsFocus = false
+            if parent.focused { parent.focused = false }
+        }
     }
 }
 
@@ -85,7 +97,16 @@ final class PastingTextView: UITextView, UITextDropDelegate {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if wantsFocus, window != nil, !isFirstResponder { DispatchQueue.main.async { self.becomeFirstResponder() } }
+        if wantsFocus, window != nil { focusSoon(while: { true }) }
+    }
+
+    /// Takes the keyboard on the next turn of the run loop, if the request
+    /// still stands then: nothing ended editing and the composer still asks.
+    func focusSoon(while stillWanted: @escaping () -> Bool) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.wantsFocus, self.window != nil, !self.isFirstResponder, stillWanted() else { return }
+            self.becomeFirstResponder()
+        }
     }
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
