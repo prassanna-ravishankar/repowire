@@ -688,6 +688,14 @@ func runDaemon() {
 	case <-shutCtx.Done():
 		log.Printf("shutdown signal received, draining...")
 		h.StopRestarts(3 * time.Second) // before the drain: waiting restart handlers return
+		// Leave the relay before the HTTP server stops: otherwise, for the
+		// drain's few seconds, tunneled requests reach a closed port and
+		// surfaces see "connection refused" instead of the relay's
+		// machine_offline or home_offline. Stop is idempotent; it runs again
+		// below.
+		if relayClient != nil {
+			relayClient.Stop()
+		}
 		drainCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := srv.Shutdown(drainCtx); err != nil {
