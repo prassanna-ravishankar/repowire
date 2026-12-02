@@ -25,3 +25,22 @@ func TestRemotePeerIDRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestAddRemoteRefs(t *testing.T) {
+	m := map[string]any{"peer": "remote:desk:p1", "from_peer_id": "repow-x", "to_peer_id": "remote:vm:p2", "peer_name": "remote:x:y"}
+	AddRemoteRefs(m)
+	if r, _ := m["remote"].(*RemoteRef); r == nil || *r != (RemoteRef{Machine: "desk", PeerID: "p1"}) {
+		t.Fatalf("remote = %+v", m["remote"])
+	}
+	if r, _ := m["to_remote"].(*RemoteRef); r == nil || *r != (RemoteRef{Machine: "vm", PeerID: "p2"}) {
+		t.Fatalf("to_remote = %+v", m["to_remote"])
+	}
+	if _, ok := m["from_remote"]; ok {
+		t.Fatalf("a local id got from_remote: %+v", m)
+	}
+	for _, bad := range []string{"", "p1", "remote:desk", "remote::p"} {
+		if Remote(bad) != nil {
+			t.Fatalf("Remote(%q) is not nil", bad)
+		}
+	}
+}

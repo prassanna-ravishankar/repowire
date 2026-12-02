@@ -11,6 +11,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"sort"
 	"strconv"
@@ -155,6 +156,15 @@ type ConversationResponse struct {
 	Older    *string                `json:"older"`
 	Newer    *string                `json:"newer"`
 	OpenAsks []conversation.OpenAsk `json:"open_asks"`
+}
+
+// MarshalJSON adds remote when peer is an agent on another machine.
+func (r ConversationResponse) MarshalJSON() ([]byte, error) {
+	type plain ConversationResponse
+	return json.Marshal(struct {
+		plain
+		Remote *proto.RemoteRef `json:"remote,omitempty"`
+	}{plain(r), proto.Remote(r.Peer)})
 }
 
 // conversationQuery is GET /conversation's parameters.
@@ -587,6 +597,16 @@ type ConversationRow struct {
 	LastItemAt    *string `json:"last_item_at"`
 	UnreadCount   int     `json:"unread_count"`
 	OpenAsksCount int     `json:"open_asks_count"`
+}
+
+// MarshalJSON adds remote when the row's peer is an agent on another
+// machine, so a client turns the row back into its agent without parsing.
+func (r ConversationRow) MarshalJSON() ([]byte, error) {
+	type plain ConversationRow
+	return json.Marshal(struct {
+		plain
+		Remote *proto.RemoteRef `json:"remote,omitempty"`
+	}{plain(r), proto.Remote(r.Peer)})
 }
 
 // conversationCapabilities tells clients what this daemon's conversation API

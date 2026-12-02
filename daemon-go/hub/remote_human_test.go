@@ -295,3 +295,76 @@ func TestForwardToAnAgentOnAnotherMachine(t *testing.T) {
 		t.Fatalf("the ask left the human: %+v", ask)
 	}
 }
+
+// Home names an agent on another machine by its remote: id, and every item,
+// row, open ask, party and event that does also carries remote (or
+// from_remote / to_remote): the id in its parts, so clients never parse it.
+func TestRemoteAgentsAreNamedInParts(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	bob := beta.agent(t, "bob", "1", nil)
+	if status, out := beta.post(t, "/ask", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "which branch?"}); status != 200 {
+		t.Fatalf("ask = %d %+v", status, out)
+	}
+	item := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Direction == state.InboxIn && it.Text == "which branch?" })
+	remoteID := string(proto.RemotePeerID("beta", string(bob.id)))
+	want := fmt.Sprint(map[string]any{"machine": "beta", "peer_id": string(bob.id)})
+	same := func(where string, got any) {
+		t.Helper()
+		if fmt.Sprint(got) != want {
+			t.Fatalf("%s = %v, want %s", where, got, want)
+		}
+	}
+	if item.FromPeerID != remoteID {
+		t.Fatalf("home records the agent as %q, want %q", item.FromPeerID, remoteID)
+	}
+	for _, raw := range anyList(decodeBody(t, httpGet(t, alpha.srv.URL+"/inbox"))["items"]) {
+		if row, _ := raw.(map[string]any); row["id"] == item.ID {
+			same("inbox from_remote", row["from_remote"])
+			if row["to_remote"] != nil {
+				t.Fatalf("the human's side has to_remote: %+v", row)
+			}
+		}
+	}
+	found := false
+	for _, raw := range anyList(decodeBody(t, httpGet(t, alpha.srv.URL+"/conversations"))["conversations"]) {
+		if row, _ := raw.(map[string]any); row["peer"] == remoteID {
+			same("conversations row remote", row["remote"])
+			found = true
+		} else if row["remote"] != nil {
+			t.Fatalf("a local row has remote: %+v", row)
+		}
+	}
+	if !found {
+		t.Fatal("no conversations row for the remote agent")
+	}
+	conv := decodeBody(t, httpGet(t, alpha.srv.URL+"/conversation?peer="+remoteID))
+	same("conversation remote", conv["remote"])
+	items := anyList(conv["items"])
+	if len(items) == 0 {
+		t.Fatalf("conversation = %+v", conv)
+	}
+	first, _ := items[0].(map[string]any)
+	from, _ := first["from"].(map[string]any)
+	to, _ := first["to"].(map[string]any)
+	same("item remote", first["remote"])
+	same("item from.remote", from["remote"])
+	if to["remote"] != nil {
+		t.Fatalf("the human's party has remote: %+v", to)
+	}
+	asks := anyList(conv["open_asks"])
+	if len(asks) != 1 {
+		t.Fatalf("open_asks = %+v", conv["open_asks"])
+	}
+	ask, _ := asks[0].(map[string]any)
+	same("open ask remote", ask["remote"])
+	seen := false
+	for _, ev := range getEventsT(t, alpha.srv.URL+"/events") {
+		if ev["peer_id"] == remoteID || ev["peer"] == remoteID {
+			same("event "+fmt.Sprint(ev["type"])+" remote", ev["remote"])
+			seen = true
+		}
+	}
+	if !seen {
+		t.Fatal("no event names the remote agent")
+	}
+}

@@ -40,6 +40,38 @@ func ParseRemotePeerID(id PeerID) (machine, peerID string, ok bool) {
 	return machine, peerID, ok && machine != "" && peerID != ""
 }
 
+// RemoteRef names a peer on another machine in its parts, as every item that
+// carries a remote: id also says it (`remote`), so clients never parse ids.
+type RemoteRef struct {
+	Machine string `json:"machine"`
+	PeerID  string `json:"peer_id"`
+}
+
+// Remote is id's RemoteRef, nil when id is not a remote: id.
+func Remote(id string) *RemoteRef {
+	machine, peerID, ok := ParseRemotePeerID(PeerID(id))
+	if !ok {
+		return nil
+	}
+	return &RemoteRef{Machine: machine, PeerID: peerID}
+}
+
+// remoteKeys pairs each wire key that can hold a peer id with the key that
+// says it in its parts: peer and peer_id → remote, from_peer_id →
+// from_remote, to_peer_id → to_remote.
+var remoteKeys = [][2]string{{"peer", "remote"}, {"peer_id", "remote"}, {"from_peer_id", "from_remote"}, {"to_peer_id", "to_remote"}}
+
+// AddRemoteRefs adds, beside every peer id in m that is a remote: id, its
+// RemoteRef under the paired key (remoteKeys). Other keys are untouched.
+func AddRemoteRefs(m map[string]any) {
+	for _, pair := range remoteKeys {
+		id, _ := m[pair[0]].(string)
+		if ref := Remote(id); ref != nil {
+			m[pair[1]] = ref
+		}
+	}
+}
+
 // IsRemotePeerID reports whether id names a peer on another machine.
 func IsRemotePeerID(id PeerID) bool { return strings.HasPrefix(string(id), remotePrefix) }
 
