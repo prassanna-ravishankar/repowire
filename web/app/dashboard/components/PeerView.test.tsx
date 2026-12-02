@@ -1001,7 +1001,7 @@ describe("PeerView session controls", () => {
     expect(await screen.findByText("delivered to active session")).toBeInTheDocument();
   });
 
-  it("keeps the plain ask composer on /ask alongside session controls", async () => {
+  it("keeps the plain composer on POST /conversation alongside session controls", async () => {
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
       if (url.includes("/spawn/config")) return new Promise<Response>(() => {});
@@ -1026,7 +1026,7 @@ describe("PeerView session controls", () => {
           { status: 200 },
         );
       }
-      if (url === "/ask") {
+      if (url === "/conversation") {
         return new Response(JSON.stringify({ correlation_id: "ask-12345678" }), { status: 200 });
       }
       return new Promise<Response>(() => {});
@@ -1045,17 +1045,13 @@ describe("PeerView session controls", () => {
 
     const askComposer = screen.getByTestId("compose-textarea");
     fireEvent.change(askComposer, { target: { value: "normal ask" } });
-    fireEvent.click(screen.getByLabelText("Ask peer"));
+    fireEvent.click(screen.getByLabelText("Send"));
 
     await waitFor(() => {
-      expect(fetchMock.mock.calls.some((call) => String(call[0]) === "/ask")).toBe(true);
+      expect(fetchMock.mock.calls.some((call) => String(call[0]) === "/conversation")).toBe(true);
     });
-    const askCall = fetchMock.mock.calls.find((call) => String(call[0]) === "/ask");
-    expect(JSON.parse(String((askCall?.[1] as RequestInit).body))).toMatchObject({
-      from_peer: "dashboard",
-      to_peer: "peer-1",
-      bypass_circle: true,
-    });
+    const askCall = fetchMock.mock.calls.find((call) => String(call[0]) === "/conversation");
+    expect(JSON.parse(String((askCall?.[1] as RequestInit).body))).toMatchObject({ to: "peer-1", surface: "dashboard" });
   });
 
   it("shows legacy controls as disabled and hides no-session controls", async () => {
@@ -1323,7 +1319,7 @@ describe("PeerView composer modes (ask | notify)", () => {
       const url = String(input);
       const body = init?.body ? JSON.parse(String(init.body)) : null;
       calls.push({ url, body });
-      if (url === "/ask") {
+      if (url === "/conversation") {
         return new Response(JSON.stringify({ correlation_id: "ask-1" }), { status: 200 });
       }
       if (url === "/notify") {
@@ -1341,7 +1337,7 @@ describe("PeerView composer modes (ask | notify)", () => {
   }
 
   // A scheduled send (#433) goes to /schedules with the composer's mode as
-  // its kind, never to /notify or /ask, and the composer returns to "now".
+  // its kind, never to /notify or /conversation, and the composer returns to "now".
   it("a repeat schedules the send instead of sending it", async () => {
     const calls = mockEndpoints();
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
@@ -1349,12 +1345,12 @@ describe("PeerView composer modes (ask | notify)", () => {
     fireEvent.click(screen.getByTestId("when-repeat"));
     fireEvent.change(screen.getByLabelText("cron (UTC)"), { target: { value: "0 9 * * 1-5" } });
     fireEvent.change(textarea(), { target: { value: "standup reminder" } });
-    fireEvent.click(screen.getByLabelText("Schedule ask"));
+    fireEvent.click(screen.getByLabelText("Schedule send"));
 
     await waitFor(() => expect(calls.some((c) => c.url === "/schedules")).toBe(true));
     const scheduled = calls.find((c) => c.url === "/schedules")!.body as Record<string, unknown>;
-    expect(scheduled).toEqual({ from_peer: "dashboard", to_peer: PEER.peer_id, text: expect.stringContaining("standup reminder"), kind: "ask", cron: "0 9 * * 1-5" });
-    expect(calls.every((c) => c.url !== "/notify" && c.url !== "/ask")).toBe(true);
+    expect(scheduled).toEqual({ from_peer: "dashboard", to_peer: PEER.peer_id, text: "standup reminder", kind: "ask", cron: "0 9 * * 1-5" });
+    expect(calls.every((c) => c.url !== "/notify" && c.url !== "/conversation")).toBe(true);
     expect((await screen.findByTestId("notify-status")).textContent).toContain("scheduled");
     expect(screen.getByTestId("when-now").getAttribute("aria-pressed")).toBe("true");
   });
@@ -1376,7 +1372,7 @@ describe("PeerView composer modes (ask | notify)", () => {
     openSchedule();
     fireEvent.click(screen.getByTestId("when-repeat"));
     fireEvent.change(textarea(), { target: { value: "for A" } });
-    fireEvent.click(screen.getByLabelText("Schedule ask"));
+    fireEvent.click(screen.getByLabelText("Schedule send"));
     rerender(<PeerView peer={OTHER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
     if (!screen.queryByTestId("when-at")) openSchedule();
     fireEvent.click(screen.getByTestId("when-at"));
@@ -1394,17 +1390,21 @@ describe("PeerView composer modes (ask | notify)", () => {
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(input, { target: { files: [new File(["x"], "shot.png", { type: "image/png" })] } });
     fireEvent.change(textarea(), { target: { value: "see attached" } });
-    fireEvent.click(screen.getByLabelText("Schedule ask"));
+    fireEvent.click(screen.getByLabelText("Schedule send"));
     expect(await screen.findByText(/Attachments can't be scheduled/)).toBeInTheDocument();
     expect(calls.every((c) => c.url !== "/schedules" && c.url !== "/attachments")).toBe(true);
   });
 
-  it("a human send posts /ask", async () => {
+  it("a human send posts /conversation as the dashboard, with the text as typed", async () => {
     const calls = mockEndpoints();
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
     fireEvent.change(textarea(), { target: { value: "normal ask" } });
-    fireEvent.click(screen.getByLabelText("Ask peer"));
-    await waitFor(() => expect(calls.some((c) => c.url === "/ask")).toBe(true));
+    fireEvent.click(screen.getByLabelText("Send"));
+    await waitFor(() => expect(calls.some((c) => c.url === "/conversation")).toBe(true));
+    const sent = calls.find((c) => c.url === "/conversation")!.body as Record<string, unknown>;
+    expect(sent).toMatchObject({ text: "normal ask", to: PEER.peer_id, surface: "dashboard" });
+    expect(sent.idempotency_key).toBeTruthy();
+    expect(sent).not.toHaveProperty("from_peer");
     expect(screen.queryByTestId("notify-status")).not.toBeInTheDocument();
   });
 
@@ -1413,10 +1413,10 @@ describe("PeerView composer modes (ask | notify)", () => {
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
     fireEvent.change(textarea(), { target: { value: "line one" } });
     fireEvent.keyDown(textarea(), { key: "Enter", shiftKey: true });
-    expect(calls.every((c) => c.url !== "/ask")).toBe(true);
+    expect(calls.every((c) => c.url !== "/conversation")).toBe(true);
 
     fireEvent.keyDown(textarea(), { key: "Enter" });
-    await waitFor(() => expect(calls.some((c) => c.url === "/ask")).toBe(true));
+    await waitFor(() => expect(calls.some((c) => c.url === "/conversation")).toBe(true));
   });
 
 });
@@ -1762,7 +1762,7 @@ describe("PeerView composer answers the newest open ask (#710, app parity)", () 
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "yes, go ahead" } });
     fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
     await waitFor(() => expect(reply).toHaveBeenCalledWith("new", { text: "yes, go ahead" }));
-    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining("/ask"), expect.anything());
+    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining("/conversation"), expect.anything());
     await waitFor(() => expect(getDraftText(PEER.peer_id)).toBe(""));
   });
 
@@ -1779,7 +1779,7 @@ describe("PeerView composer answers the newest open ask (#710, app parity)", () 
 
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "unrelated" } });
     fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/ask", expect.anything()));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/conversation", expect.anything()));
     expect(reply).not.toHaveBeenCalled();
 
     rerender(<PeerView {...props} inboxItems={[...first, ask("b", "2025-01-01T00:00:07Z")]} />);
@@ -1829,7 +1829,7 @@ describe("PeerView composer answers the newest open ask (#710, app parity)", () 
     rerender(<PeerView {...props} inboxItems={[{ ...a, answerable: false }, b]} />);
     expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
     fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/ask", expect.anything()));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/conversation", expect.anything()));
     expect(reply).not.toHaveBeenCalled();
   });
 
@@ -2053,7 +2053,7 @@ describe("PeerView Reply on a message and reply hints (#717)", () => {
           { status: 200 },
         );
       }
-      if (url === "/ask") return new Response(JSON.stringify({ correlation_id: "ask-new" }), { status: 200 });
+      if (url === "/conversation") return new Response(JSON.stringify({ correlation_id: "ask-new" }), { status: 200 });
       return new Promise<Response>(() => {});
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -2063,9 +2063,9 @@ describe("PeerView Reply on a message and reply hints (#717)", () => {
     expect(screen.getByTestId("replying-to")).toHaveTextContent("PR #12 is up");
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "merge it" } });
     fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
-    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/ask", expect.anything()));
-    const call = fetchMock.mock.calls.find(([url]) => url === "/ask") as unknown as [string, RequestInit];
-    expect(JSON.parse(call[1].body as string)).toMatchObject({ to_peer: PEER.peer_id, in_reply_to: "t1" });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/conversation", expect.anything()));
+    const call = fetchMock.mock.calls.find(([url]) => url === "/conversation") as unknown as [string, RequestInit];
+    expect(JSON.parse(call[1].body as string)).toMatchObject({ to: PEER.peer_id, in_reply_to: "t1" });
     await waitFor(() => expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument());
   });
 
@@ -2106,7 +2106,7 @@ describe("PeerView reply that answers an open ask (#734)", () => {
           { status: 200 },
         );
       }
-      if (url === "/ask") return new Response(JSON.stringify({ correlation_id: "ask-open", answered: "acked" }), { status: 200 });
+      if (url === "/conversation") return new Response(JSON.stringify({ correlation_id: "ask-open", answered: "acked" }), { status: 200 });
       return new Promise<Response>(() => {});
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -2115,7 +2115,7 @@ describe("PeerView reply that answers an open ask (#734)", () => {
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "go" } });
     fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
     await waitFor(() => expect(screen.getByText("replied, ask closed")).toBeInTheDocument());
-    const call = fetchMock.mock.calls.find(([url]) => url === "/ask") as unknown as [string, RequestInit];
+    const call = fetchMock.mock.calls.find(([url]) => url === "/conversation") as unknown as [string, RequestInit];
     expect(JSON.parse(call[1].body as string).text).toBe("go");
     expect(screen.queryByText(/#ASK-OPEN/i)).not.toBeInTheDocument();
   });
