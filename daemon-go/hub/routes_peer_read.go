@@ -60,13 +60,16 @@ type PeerInfo struct {
 	// CircleShared is whether the circle spans the owner's machines
 	// (proto.SharedCircle): reserved names (all digits, default, ...) are
 	// local only. Surfaces badge it from this one rule (rfcs/machines.md).
-	CircleShared bool             `json:"circle_shared"`
-	Role         proto.PeerRole   `json:"role"`
-	Status       string           `json:"status"`
-	TurnState    *proto.TurnState `json:"turn_state"`
-	LastSeen     *string          `json:"last_seen"`
-	Metadata     map[string]any   `json:"metadata"`
-	Description  string           `json:"description"`
+	CircleShared bool `json:"circle_shared"`
+	// Address is how home routes to this peer across machines,
+	// peer_id@machine, with the relay on; clients send to it as given.
+	Address     string           `json:"address,omitempty"`
+	Role        proto.PeerRole   `json:"role"`
+	Status      string           `json:"status"`
+	TurnState   *proto.TurnState `json:"turn_state"`
+	LastSeen    *string          `json:"last_seen"`
+	Metadata    map[string]any   `json:"metadata"`
+	Description string           `json:"description"`
 
 	// Provenance is flattened: source, parent_runtime_id, ephemeral,
 	// addressable, addressable_reason. ParentPeerID is resolved at read time
@@ -380,6 +383,9 @@ func (h *Hub) injectionTimesFor(ctx context.Context, peers []*proto.Peer) map[[2
 func (h *Hub) peerToInfoWithHealth(ctx context.Context, p *proto.Peer, injectionTimes map[[2]string]string) PeerInfo {
 	info := peerToInfo(p)
 	info.ParentPeerID = h.parentPeerID(p)
+	if h.remote != nil && h.remote.self != "" {
+		info.Address = proto.Address(string(p.PeerID), h.remote.self)
+	}
 
 	wsConnected := h.transport != nil && h.transport.IsConnected(p.PeerID)
 

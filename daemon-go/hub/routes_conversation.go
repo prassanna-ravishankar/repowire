@@ -649,6 +649,16 @@ func (h *Hub) conversations(ctx context.Context) ([]ConversationRow, error) {
 	all := ConversationRow{Peer: conversation.AllPeers, DisplayName: "Every agent", OpenAsksCount: len(open)}
 	byPeer := map[string]*ConversationRow{}
 	var order []string
+	// The name each peer was recorded under in any item, for a row whose
+	// newest item does not name it (a reply placed by its thread).
+	named := map[string]string{}
+	for _, r := range ix.rows {
+		for id, name := range map[string]string{r.FromPeerID: r.FromName, r.ToPeerID: r.ToName} {
+			if id != "" && name != "" && name != id && named[id] == "" {
+				named[id] = name
+			}
+		}
+	}
 	for _, r := range ix.rows { // newest first
 		peer := ix.place[r.ID]
 		if peer == "" || peer == string(human) {
@@ -656,13 +666,7 @@ func (h *Hub) conversations(ctx context.Context) ([]ConversationRow, error) {
 		}
 		row := byPeer[peer]
 		if row == nil {
-			recorded := peer
-			switch peer {
-			case r.FromPeerID:
-				recorded = r.FromName
-			case r.ToPeerID:
-				recorded = r.ToName
-			}
+			recorded := named[peer]
 			built := h.conversationRow(peer, recorded, look)
 			last := r.CreatedAt
 			built.LastItemAt = &last
@@ -698,9 +702,17 @@ func (h *Hub) conversations(ctx context.Context) ([]ConversationRow, error) {
 }
 
 func (h *Hub) conversationRow(peer, recorded string, look convLookup) ConversationRow {
+	if recorded == "" {
+		recorded = peer
+	}
 	row := ConversationRow{Peer: peer, DisplayName: recorded}
 	if name, role, ok := look.Peer(peer); ok {
 		row.DisplayName, row.Role = name, role
+	}
+	// An agent on another machine is shown as name@machine, never by its
+	// remote: id; with no name recorded, by peer_id@machine.
+	if ref := proto.Remote(row.DisplayName); ref != nil {
+		row.DisplayName = ref.PeerID + "@" + ref.Machine
 	}
 	if p, ok := h.ask.reg.GetPeer(proto.PeerID(peer)); ok {
 		online := p.Status == proto.StatusOnline || p.Status == proto.StatusBusy

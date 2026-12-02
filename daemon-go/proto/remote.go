@@ -45,7 +45,15 @@ func ParseRemotePeerID(id PeerID) (machine, peerID string, ok bool) {
 type RemoteRef struct {
 	Machine string `json:"machine"`
 	PeerID  string `json:"peer_id"`
+	// Address is how to send to it: peer_id@machine, which every "to"
+	// takes, so clients never build an address either.
+	Address string `json:"address"`
 }
+
+// Address is how any machine's daemon addresses a peer on machine:
+// peer_id@machine. The daemon gives it to clients (a remote ref's address,
+// a /peers row's address) so they never build one.
+func Address(peerID, machine string) string { return peerID + "@" + machine }
 
 // Remote is id's RemoteRef, nil when id is not a remote: id.
 func Remote(id string) *RemoteRef {
@@ -53,7 +61,7 @@ func Remote(id string) *RemoteRef {
 	if !ok {
 		return nil
 	}
-	return &RemoteRef{Machine: machine, PeerID: peerID}
+	return &RemoteRef{Machine: machine, PeerID: peerID, Address: Address(peerID, machine)}
 }
 
 // remoteKeys pairs each wire key that can hold a peer id with the key that

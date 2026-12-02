@@ -169,6 +169,7 @@ func (h *Hub) dropQueuedCopies(ctx context.Context, cid string, holder proto.Pee
 
 // reassignAsk moves an open ask to another peer on a's authority.
 func (h *Hub) reassignAsk(ctx context.Context, a wireActor, cid, to, reason string) (WireActionResult, error) {
+	to = h.localAddress(to)
 	reason, err := actionText("reason", reason, true)
 	if err != nil {
 		return WireActionResult{}, err

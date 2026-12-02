@@ -266,9 +266,11 @@ type NotifyParams struct {
 	// machine (proto.RemotePeerID), so the human can reply to its item and
 	// it joins that peer's conversation (rfcs/machines.md).
 	SenderID proto.PeerID
-	// NoFallbackQueue makes a failed send an error instead of a queued
-	// retry, for callers that promise at most one dispatch (cross-machine
-	// notifies). A busy recipient is still queued, and reported Queued.
+	// NoFallbackQueue makes a send that may have left an error instead of
+	// a queued retry, for callers that promise at most one dispatch
+	// (cross-machine notifies). A recipient with no connection, which
+	// nothing reached, is still queued as any notify is, and a busy one;
+	// both are reported Queued.
 	NoFallbackQueue bool
 	// Scheduled marks a delivery a schedule fired or the daemon generated
 	// (a job completion): it gets no orchestrator recall
@@ -455,7 +457,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		proto.DisplayName(params.ToPeer), params.Text, params.Attachments, params.DeliveryID, messageID(msg), recall.Text,
 	)
 	if err != nil {
-		if !params.NoFallbackQueue && (errors.Is(err, ErrNotConnected) || errors.Is(err, ErrTransportUnavailable)) {
+		if errors.Is(err, ErrNotConnected) || (!params.NoFallbackQueue && errors.Is(err, ErrTransportUnavailable)) {
 			return d.queueNotify(ctx, params, fromID, fromName, target, msg, err, false)
 		}
 		return NotifyResult{}, err

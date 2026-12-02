@@ -129,6 +129,7 @@ func (h *Hub) handleConversationPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.IdempotencyKey = strings.TrimSpace(req.IdempotencyKey)
+	req.To = h.localAddress(req.To)
 	if req.ForwardRef != "" {
 		if req.Forward != "" || req.Surface == "" {
 			writeJSONError(w, http.StatusBadRequest, "forward_ref takes surface, and not forward")
@@ -309,7 +310,11 @@ func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string
 // conversationForward passes an item to another agent. An open ask the human
 // holds is delegated: it keeps its correlation id and its answer goes to its
 // asker, with a copy to the human. Anything else is sent on as a new send
-// that quotes it and links back to it.
+// that quotes it and links back to it. An ask is not delegated across
+// machines yet (#812), in either direction: forwarding a held ask to an
+// agent on another machine, or a held ask from an agent on another machine
+// to an agent here, sends a quoted copy and the ask stays the human's
+// (kept_ask).
 func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto.PeerID, req ConversationPostRequest) (ConversationPostResponse, error) {
 	to := req.To
 	// An agent on another machine: the forward is sent on, quoted, as the
@@ -324,7 +329,7 @@ func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto
 		to = string(p.PeerID)
 	}
 	held := h.heldAsk(ctx, req.Forward, human)
-	if item := held; item != nil && !remote {
+	if item := held; item != nil && !remote && !proto.IsRemotePeerID(proto.PeerID(item.FromPeerID)) {
 		from := string(human)
 		if _, err := h.delegateAsk(ctx, item.CorrelationID, DelegateRequest{ToPeer: to, Note: strings.TrimSpace(req.Text), FromPeer: &from}); err != nil {
 			return ConversationPostResponse{}, err

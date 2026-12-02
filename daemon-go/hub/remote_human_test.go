@@ -307,7 +307,7 @@ func TestRemoteAgentsAreNamedInParts(t *testing.T) {
 	}
 	item := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Direction == state.InboxIn && it.Text == "which branch?" })
 	remoteID := string(proto.RemotePeerID("beta", string(bob.id)))
-	want := fmt.Sprint(map[string]any{"machine": "beta", "peer_id": string(bob.id)})
+	want := fmt.Sprint(map[string]any{"machine": "beta", "peer_id": string(bob.id), "address": string(bob.id) + "@beta"})
 	same := func(where string, got any) {
 		t.Helper()
 		if fmt.Sprint(got) != want {
@@ -366,5 +366,231 @@ func TestRemoteAgentsAreNamedInParts(t *testing.T) {
 	}
 	if !seen {
 		t.Fatal("no event names the remote agent")
+	}
+}
+
+// offline closes a test agent's socket and waits until its daemon marks it
+// offline.
+func offline(t *testing.T, d *remoteDaemon, a *testAgent) {
+	t.Helper()
+	_ = a.conn.CloseNow()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if p, ok := d.h.reg.GetPeer(a.id); ok && p.Status == proto.StatusOffline {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s never went offline", a.name)
+}
+
+// A send to an offline agent on another (online) machine does what a send
+// to an offline agent here does: the human's waits for it, an agent's notify
+// is queued for its return, and an agent's ask fails in the same words.
+func TestSendToAnOfflineAgentOnAnotherMachine(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	carol := alpha.agent(t, "carol", "team", nil)
+	dave := alpha.agent(t, "dave", "team", nil)
+	bob := beta.agent(t, "bob", "team", nil)
+	offline(t, alpha, dave)
+	offline(t, beta, bob)
+
+	code, sent := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "when you're back: rebase", "idempotency_key": "off1", "surface": "dashboard"})
+	cid, _ := sent["correlation_id"].(string)
+	if code != 200 || cid == "" {
+		t.Fatalf("the human's send to an offline agent elsewhere = %d %+v, want it held", code, sent)
+	}
+	if ask, ok := alpha.asks.Get(cid); !ok || ask.Closed {
+		t.Fatalf("the human's send closed: %+v", ask)
+	}
+
+	code, local := alpha.post(t, "/ask", map[string]any{"from_peer": string(carol.id), "to_peer": dave.name, "text": "ping"})
+	localDetail := fmt.Sprint(local["detail"])
+	code2, far := alpha.post(t, "/ask", map[string]any{"from_peer": string(carol.id), "to_peer": bob.name + "@beta", "text": "ping"})
+	farDetail := fmt.Sprint(far["detail"])
+	if code != code2 || strings.NewReplacer(dave.name, bob.name+"@beta", string(dave.id), string(bob.id)).Replace(localDetail) != farDetail {
+		t.Fatalf("an agent's ask to an offline agent: here %d %q, elsewhere %d %q", code, localDetail, code2, farDetail)
+	}
+
+	code, note := alpha.post(t, "/notify", map[string]any{"from_peer": string(carol.id), "to_peer": bob.name + "@beta", "text": "fyi: main is green"})
+	if code != 200 || note["delivery_state"] != "queued" {
+		t.Fatalf("an agent's notify to an offline agent elsewhere = %d %+v, want queued", code, note)
+	}
+
+	remoteID := string(proto.RemotePeerID("beta", string(bob.id)))
+	for _, raw := range anyList(decodeBody(t, httpGet(t, alpha.srv.URL+"/conversations"))["conversations"]) {
+		if row, _ := raw.(map[string]any); row["peer"] == remoteID && row["display_name"] != bob.name+"@beta" {
+			t.Fatalf("the held send's row display_name = %v", row["display_name"])
+		}
+	}
+	if code, out := alpha.post(t, "/conversation", map[string]any{"to": "nobody@beta", "text": "hi", "idempotency_key": "off2", "surface": "dashboard"}); code != 404 || out["detail"] != "Unknown peer: nobody on beta" {
+		t.Fatalf("the human's send to no such agent = %d %+v", code, out)
+	}
+	back := beta.agent(t, "bob", "team", &bob.id)
+	back.next(t, "when you're back: rebase")
+	back.next(t, "fyi: main is green")
+}
+
+// Forwarding an ask the human holds from an agent on another machine to an
+// agent here mirrors the other direction: a quoted copy goes, and the ask
+// stays the human's (kept_ask). It is not refused.
+func TestForwardARemoteAgentsAskToAnAgentHere(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	carol := alpha.agent(t, "carol", "proj", nil)
+	bob := beta.agent(t, "bob", "1", nil)
+	if status, out := beta.post(t, "/ask", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "deploy now?"}); status != 200 {
+		t.Fatalf("ask = %d %+v", status, out)
+	}
+	held := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Direction == state.InboxIn && it.Text == "deploy now?" })
+	code, fwd := alpha.post(t, "/conversation", map[string]any{"forward": held.ID, "to": carol.name, "idempotency_key": "fh", "surface": "dashboard"})
+	if code != 200 || fwd["forwarded"] != "sent" || fwd["kept_ask"] != held.CorrelationID {
+		t.Fatalf("forward of a remote agent's ask here = %d %+v, want sent with kept_ask", code, fwd)
+	}
+	carol.next(t, "deploy now?")
+	if ask, ok := alpha.asks.Get(held.CorrelationID); !ok || ask.Closed {
+		t.Fatalf("the ask left the human: %+v", ask)
+	}
+}
+
+// A remote agent's conversation row is shown as name@machine, never by its
+// remote: id, whichever item is newest.
+func TestRemoteConversationRowsShowNameAtMachine(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	bob := beta.agent(t, "bob", "1", nil)
+	if status, out := beta.post(t, "/ask", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "which branch?"}); status != 200 {
+		t.Fatalf("ask = %d %+v", status, out)
+	}
+	item := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Direction == state.InboxIn && it.Text == "which branch?" })
+	remoteID := string(proto.RemotePeerID("beta", string(bob.id)))
+	check := func(when string) {
+		t.Helper()
+		for _, raw := range anyList(decodeBody(t, httpGet(t, alpha.srv.URL+"/conversations"))["conversations"]) {
+			if row, _ := raw.(map[string]any); row["peer"] == remoteID {
+				if row["display_name"] != bob.name+"@beta" {
+					t.Fatalf("%s: row display_name = %v, want %s@beta", when, row["display_name"], bob.name)
+				}
+				return
+			}
+		}
+		t.Fatalf("%s: no row for %s", when, remoteID)
+	}
+	check("after its ask")
+	if code, out := alpha.post(t, "/inbox/"+item.ID+"/reply", map[string]any{"surface": "dashboard", "text": "main"}); code != 200 {
+		t.Fatalf("reply = %d %+v", code, out)
+	}
+	bob.next(t, "main")
+	check("after the human's reply")
+	if code, out := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "and tag it", "idempotency_key": "r2", "surface": "dashboard"}); code != 200 {
+		t.Fatalf("send = %d %+v", code, out)
+	}
+	check("after the human's send")
+	if status, out := beta.post(t, "/notify", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "tagged v1"}); status != 200 {
+		t.Fatalf("notify = %d %+v", status, out)
+	}
+	waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Text == "tagged v1" })
+	check("after its notify")
+	conv := decodeBody(t, httpGet(t, alpha.srv.URL+"/conversation?peer="+remoteID))
+	for _, raw := range anyList(conv["items"]) {
+		it, _ := raw.(map[string]any)
+		if name := fmt.Sprint(it["peer_name"]); strings.HasPrefix(name, "remote:") {
+			t.Fatalf("item %v peer_name = %s", it["id"], name)
+		}
+		for _, side := range []string{"from", "to"} {
+			if party, _ := it[side].(map[string]any); strings.HasPrefix(fmt.Sprint(party["name"]), "remote:") {
+				t.Fatalf("item %v %s.name = %v", it["id"], side, party["name"])
+			}
+		}
+	}
+}
+
+// With no name recorded anywhere, a remote agent's row still never shows
+// its remote: id.
+func TestRemoteRowWithoutANameShowsPeerIDAtMachine(t *testing.T) {
+	_, alpha, _ := humanMesh(t)
+	h := alpha.h
+	id := string(proto.RemotePeerID("beta", "p-9"))
+	if row := h.conversationRow(id, "", convLookup{h}); row.DisplayName != "p-9@beta" {
+		t.Fatalf("display_name = %q", row.DisplayName)
+	}
+	if row := h.conversationRow(id, "bob@beta", convLookup{h}); row.DisplayName != "bob@beta" {
+		t.Fatalf("display_name = %q", row.DisplayName)
+	}
+}
+
+// Clients send to remote.address, as the daemon gives it: a send, a forward
+// (of a note and of an ask the human holds) and a reply all take it.
+func TestRemoteAddressIsAcceptedEverywhere(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	carol := alpha.agent(t, "carol", "proj", nil)
+	bob := beta.agent(t, "bob", "1", nil)
+	if status, out := beta.post(t, "/ask", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "which branch?"}); status != 200 {
+		t.Fatalf("ask = %d %+v", status, out)
+	}
+	asked := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Direction == state.InboxIn && it.Text == "which branch?" })
+	address := ""
+	for _, raw := range anyList(decodeBody(t, httpGet(t, alpha.srv.URL+"/conversations"))["conversations"]) {
+		if row, _ := raw.(map[string]any); row["remote"] != nil {
+			address, _ = row["remote"].(map[string]any)["address"].(string)
+		}
+	}
+	if address != string(bob.id)+"@beta" {
+		t.Fatalf("remote.address = %q", address)
+	}
+	if code, out := alpha.post(t, "/conversation", map[string]any{"to": address, "text": "send by address", "idempotency_key": "a1", "surface": "dashboard"}); code != 200 {
+		t.Fatalf("send = %d %+v", code, out)
+	}
+	bob.next(t, "send by address")
+	note := decodeBody(t, postJSON(t, alpha.srv.URL+"/notify", map[string]any{"from_peer": string(carol.id), "to_peer": "prass", "text": "note to pass on"}))
+	if code, out := alpha.post(t, "/conversation", map[string]any{"forward": note["inbox_item_id"], "to": address, "idempotency_key": "a2", "surface": "dashboard"}); code != 200 || out["forwarded"] != "sent" {
+		t.Fatalf("forward of a note = %d %+v", code, out)
+	}
+	bob.next(t, "note to pass on")
+	held := decodeBody(t, postJSON(t, alpha.srv.URL+"/ask", map[string]any{"from_peer": string(carol.id), "to_peer": "prass", "text": "held one"}))
+	heldItem := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.CorrelationID == held["correlation_id"] && it.Kind == "ask" })
+	if code, out := alpha.post(t, "/conversation", map[string]any{"forward": heldItem.ID, "to": address, "idempotency_key": "a3", "surface": "dashboard"}); code != 200 || out["kept_ask"] != held["correlation_id"] {
+		t.Fatalf("forward of a held ask = %d %+v", code, out)
+	}
+	bob.next(t, "held one")
+	if code, out := alpha.post(t, "/conversation", map[string]any{"to": address, "text": "main", "in_reply_to": asked.ID, "idempotency_key": "a4", "surface": "dashboard"}); code != 200 {
+		t.Fatalf("reply = %d %+v", code, out)
+	}
+	bob.next(t, "main")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if ask, ok := alpha.asks.Get(asked.CorrelationID); ok && ask.Closed {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("the reply by address did not answer the ask")
+}
+
+// Another machine's /peers rows carry address, peer_id@machine, as home
+// routes to them; sending to it works, and so does a machine's own address
+// for one of its own peers.
+func TestPeersRowsCarryTheirAddress(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	carol := alpha.agent(t, "carol", "proj", nil)
+	bob := beta.agent(t, "bob", "1", nil)
+	address := ""
+	for _, raw := range anyList(decodeBody(t, httpGet(t, beta.srv.URL+"/peers"))["peers"]) {
+		if row, _ := raw.(map[string]any); row["peer_id"] == string(bob.id) {
+			address, _ = row["address"].(string)
+		}
+	}
+	if address != proto.Address(string(bob.id), "beta") {
+		t.Fatalf("bob's row address = %q", address)
+	}
+	if code, out := alpha.post(t, "/conversation", map[string]any{"to": address, "text": "from the row", "idempotency_key": "row1", "surface": "dashboard"}); code != 200 {
+		t.Fatalf("send to a row's address = %d %+v", code, out)
+	}
+	bob.next(t, "from the row")
+	own := proto.Address(string(carol.id), "alpha")
+	if code, out := alpha.post(t, "/conversation", map[string]any{"to": own, "text": "to my own", "idempotency_key": "row2", "surface": "dashboard"}); code != 200 {
+		t.Fatalf("send to this machine's own address = %d %+v", code, out)
+	}
+	carol.next(t, "to my own")
+	if code, out := alpha.post(t, "/notify", map[string]any{"from_peer": string(carol.id), "to_peer": own, "text": "self by address"}); code != 200 {
+		t.Fatalf("notify to own address = %d %+v", code, out)
 	}
 }

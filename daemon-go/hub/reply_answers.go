@@ -9,6 +9,7 @@ package hub
 
 import (
 	"context"
+	"github.com/repowire/repowire/daemon-go/proto"
 	"strings"
 
 	"github.com/repowire/repowire/daemon-go/state"
@@ -97,6 +98,11 @@ func (h *Hub) addressesAsker(req AskRequest, item *state.InboxItem) bool {
 	}
 	if req.ToPeer == item.FromPeerID {
 		return true // the asker by id, even when it has left the registry
+	}
+	// An asker on another machine, by the address its remote ref gives
+	// (peer_id@machine) or by name@machine as it was recorded.
+	if ref := proto.Remote(item.FromPeerID); ref != nil {
+		return req.ToPeer == ref.Address || req.ToPeer == item.FromName
 	}
 	to := req.ToPeer
 	if p := h.senderPeer(&to); p != nil {

@@ -591,6 +591,7 @@ func (h *Hub) handleAsk(w http.ResponseWriter, r *http.Request) {
 
 // openAsk is the typed ask operation shared by HTTP and MCP callers.
 func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) {
+	req.ToPeer = h.localAddress(req.ToPeer)
 	if err := service.CheckMessage(req.Text, req.Question); err != nil {
 		return AskResponse{}, err
 	}
@@ -603,6 +604,11 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 
 	if req.ReplyDelivery != "" && req.ReplyDelivery != "push" && req.ReplyDelivery != "pull" {
 		return AskResponse{}, routeErr(http.StatusUnprocessableEntity, "reply_delivery must be push or pull")
+	}
+	// Before any routing, so a reply to an agent on another machine answers
+	// its ask as a reply to an agent here does.
+	if answered, ok, err := h.replyAnswersAsk(ctx, req); ok || err != nil {
+		return answered, err
 	}
 	if !req.ToPeerOmitted {
 		// The owner's human lives on the home machine; from any other
@@ -644,30 +650,6 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		case errors.Is(err, service.ErrAskNotFound), errors.Is(err, service.ErrAlreadyAnswered), errors.Is(err, service.ErrResultWaiting):
 		default:
 			return AskResponse{}, resolveClaimErr(*req.ReplyTo, err)
-		}
-	}
-	// The human replying to their open ask, or to its asker's message about
-	// it, answers that ask (#734, reply_answers.go).
-	if req.InReplyTo != "" && (req.Text != "" || len(req.Attachments) > 0) && req.Question == nil && req.ReplyTo == nil && h.fromHuman(req.FromPeer) {
-		if item := h.askAnsweredBy(ctx, req.InReplyTo); item != nil && h.addressesAsker(req, item) {
-			surface, ref := "", ""
-			if req.Origin != nil {
-				surface, ref = req.Origin.Surface, req.Origin.Ref
-			}
-			if surface == "" && req.FromPeer != "" && h.inbox.OwnerOf(req.FromPeer) != req.FromPeer {
-				surface = req.FromPeer // a surface speaking for the human (dashboard)
-			}
-			result, err := h.replyToInboxItem(ctx, item, InboxReplyRequest{Surface: surface, Ref: ref, Text: req.Text, Attachments: req.Attachments})
-			if err != nil {
-				return AskResponse{}, err
-			}
-			action, _ := result["action"].(string)
-			cid, _ := result["correlation_id"].(string)
-			if action == "asked" {
-				// The ask closed meanwhile: the reply went out as a new ask.
-				return AskResponse{CorrelationID: cid}, nil
-			}
-			return AskResponse{CorrelationID: cid, Answered: action}, nil
 		}
 	}
 	res, err := h.resolveAsk(ctx, req)
@@ -2062,4 +2044,35 @@ func (h *Hub) handleAskHistory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, AskHistoryResponse{
 		PeerID: string(resolved), RepowireSessionID: h.sessionIDForPeer(r.Context(), string(resolved)), Threads: threads,
 	})
+}
+
+// replyAnswersAsk is the human replying to their open ask, or to its
+// asker's message about it: that answers the ask (#734, reply_answers.go),
+// wherever its asker runs. ok is false when the send is not such a reply.
+func (h *Hub) replyAnswersAsk(ctx context.Context, req AskRequest) (AskResponse, bool, error) {
+	if req.InReplyTo == "" || (req.Text == "" && len(req.Attachments) == 0) || req.Question != nil || req.ReplyTo != nil || !h.fromHuman(req.FromPeer) {
+		return AskResponse{}, false, nil
+	}
+	item := h.askAnsweredBy(ctx, req.InReplyTo)
+	if item == nil || !h.addressesAsker(req, item) {
+		return AskResponse{}, false, nil
+	}
+	surface, ref := "", ""
+	if req.Origin != nil {
+		surface, ref = req.Origin.Surface, req.Origin.Ref
+	}
+	if surface == "" && req.FromPeer != "" && h.inbox.OwnerOf(req.FromPeer) != req.FromPeer {
+		surface = req.FromPeer // a surface speaking for the human (dashboard)
+	}
+	result, err := h.replyToInboxItem(ctx, item, InboxReplyRequest{Surface: surface, Ref: ref, Text: req.Text, Attachments: req.Attachments})
+	if err != nil {
+		return AskResponse{}, true, err
+	}
+	action, _ := result["action"].(string)
+	cid, _ := result["correlation_id"].(string)
+	if action == "asked" {
+		// The ask closed meanwhile: the reply went out as a new ask.
+		return AskResponse{CorrelationID: cid}, true, nil
+	}
+	return AskResponse{CorrelationID: cid, Answered: action}, true, nil
 }

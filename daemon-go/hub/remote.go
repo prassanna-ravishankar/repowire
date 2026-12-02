@@ -186,8 +186,7 @@ func (h *Hub) remoteTarget(from state.RemotePrincipal, p *proto.Peer) bool {
 	if human, _ := h.humanPeer(); human != "" && p.PeerID == human {
 		return !from.IsHuman()
 	}
-	if p.Role.BypassesCircles() || proto.RequireAddressable(nil, p) != nil || !h.listedByDefault(p) ||
-		(p.Status != proto.StatusOnline && p.Status != proto.StatusBusy) {
+	if p.Role.BypassesCircles() || proto.RequireAddressable(nil, p) != nil || !h.listedByDefault(p) {
 		return false
 	}
 	return from.IsHuman() || (proto.SharedCircle(from.Circle) && p.Circle == from.Circle)
@@ -224,6 +223,12 @@ func (h *Hub) remotePeers(w http.ResponseWriter, r *http.Request) {
 	peers := []remotePeer{}
 	for _, p := range h.reg.GetAllPeers() {
 		if !h.remoteTarget(req.From, p) || !h.remoteNameMatches(req.Name, p) {
+			continue
+		}
+		// A listing (discovery, a broadcast's fan-out) is of peers online
+		// now, as a local list is. A peer named is found offline too, so a
+		// send to it does what a local send to an offline peer does.
+		if req.Name == "" && p.Status != proto.StatusOnline && p.Status != proto.StatusBusy {
 			continue
 		}
 		project, _ := p.Metadata["project"].(string)
@@ -392,6 +397,9 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 	_, err := h.ask.delivery.DeliverAsk(ctx, service.DeliverAskParams{
 		FromPeer: sender, ToPeer: string(target.PeerID), Text: record.Text,
 		CorrelationID: record.ID, BypassCircle: true, InReplyTo: inReplyTo, SenderID: senderID,
+		// The human's send waits for an agent with no live connection, as
+		// a local one does (#762 item 2).
+		DeferUnreachable: record.From.IsHuman(),
 	})
 	if err != nil && !ambiguousSend(err) {
 		// The guard commits not_delivered as the ask closes.
