@@ -460,6 +460,16 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
 }
 
 @Suite struct FixtureMeshTests {
+    /// The build box's answer, which the fixture sends about a second after a
+    /// send: waited for, not slept for (CI runners are slower).
+    private func remoteAnswer(_ mesh: FixtureMesh) async throws -> InboxItem {
+        for _ in 0..<50 {
+            if let answer = try await mesh.inbox().first(where: { $0.fromRemote != nil }) { return answer }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw MeshError.server(status: 0, message: "no answer from the build box")
+    }
+
     @Test func `an agent on another machine answers under home's remote id, its chat on its own stream`() async throws {
         let mesh = FixtureMesh()
         let home = mesh.eventStream(since: nil)
@@ -471,8 +481,8 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(try await remote.next()?.type == "chat_turn")
         var local = home.makeAsyncIterator()
         #expect(try await local.next()?.toPeerId == "remote:build-box:p-gpu")
-        try await Task.sleep(for: .milliseconds(1400))
-        #expect(try await mesh.inbox().first?.fromRemote == RemoteRef(machine: "build-box", peerId: "p-gpu", address: "p-gpu@build-box"))
+        let reply = try await remoteAnswer(mesh)
+        #expect(reply.fromRemote == RemoteRef(machine: "build-box", peerId: "p-gpu", address: "p-gpu@build-box"))
         #expect(try await mesh.events(since: nil).allSatisfy { $0.type != "chat_turn" })
     }
 
@@ -483,8 +493,7 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         }
         let sent = try await mesh.postConversation(ConversationPost(text: "hi", to: "p-gpu@build-box", idempotencyKey: "k-addr"))
         #expect(sent.peer == "remote:build-box:p-gpu")
-        try await Task.sleep(for: .milliseconds(1400))
-        let answer = try #require(try await mesh.inbox().first)
+        let answer = try await remoteAnswer(mesh)
         #expect(answer.fromRemote?.address == "p-gpu@build-box")
         // Forwarding to it: an open ask is copied, and stays yours.
         let ask = try #require(try await mesh.inbox().first(where: \.needsReply))
