@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Event } from "../types";
+import { fetchOn, onMachine } from "./machines";
 
 /**
  * Connection state for the SSE event stream.
@@ -23,6 +24,11 @@ interface UseEventStreamOptions {
   onReconnected?: () => void;
   /** Last-seen event id getter (a ref-like accessor, so the manager always reads fresh). */
   getLastSeenId: () => string | null;
+  /** Another machine's stream (through the relay) instead of home's. It is
+   *  not the dashboard's inbox surface: that is home's stream alone. */
+  machine?: string;
+  /** False opens nothing (default true). */
+  enabled?: boolean;
 }
 
 const INITIAL_BACKOFF_MS = 1000;
@@ -56,6 +62,8 @@ export function useEventStream({
   onEvent,
   onReconnected,
   getLastSeenId,
+  machine,
+  enabled = true,
 }: UseEventStreamOptions): ConnectionState {
   const [state, setState] = useState<ConnectionState>({ status: "disconnected" });
   const onEventRef = useRef(onEvent);
@@ -75,6 +83,7 @@ export function useEventStream({
   }, [getLastSeenId]);
 
   useEffect(() => {
+    if (!enabled) return;
     let disposed = false;
     let source: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -97,7 +106,7 @@ export function useEventStream({
       const lastSeen = getLastSeenIdRef.current();
       if (!lastSeen) return;
       try {
-        const res = await fetch(`${apiBase}/events?since=${encodeURIComponent(lastSeen)}`);
+        const res = await fetchOn(`${apiBase}/events?since=${encodeURIComponent(lastSeen)}`, machine);
         if (!res.ok) return;
         const missed: unknown = await res.json();
         if (!Array.isArray(missed)) return;
@@ -113,8 +122,8 @@ export function useEventStream({
     const connect = () => {
       if (disposed) return;
       clearTimers();
-      // surface=dashboard makes this stream the dashboard's inbox surface.
-      source = new EventSource(`${apiBase}/events/stream?surface=dashboard`);
+      // surface=dashboard makes home's stream the dashboard's inbox surface.
+      source = new EventSource(machine ? onMachine(`${apiBase}/events/stream`, machine) : `${apiBase}/events/stream?surface=dashboard`);
 
       source.onopen = () => {
         backoffMs = INITIAL_BACKOFF_MS;
@@ -163,7 +172,42 @@ export function useEventStream({
       clearTimers();
       source?.close();
     };
-  }, [apiBase]);
+  }, [apiBase, machine, enabled]);
 
   return state;
 }
+
+const CHAT_TYPES = new Set(["chat_turn", "chat_turn_delta"]);
+
+/**
+ * One agent's chat events from its own machine's stream, for an agent on
+ * another machine: home's stream does not carry them. Nothing opens for a
+ * local agent (machine undefined); the events start over when the agent or
+ * its machine changes.
+ */
+export function useMachineChat(apiBase: string, machine: string | undefined, peerId: string): Event[] {
+  const [chat, setChat] = useState<{ key: string; events: Event[] }>({ key: "", events: [] });
+  const key = machine ? `${machine}\u0000${peerId}` : "";
+  // Ids seen on this machine's stream (the same machine for the next agent).
+  const seen = useRef({ ids: new Set<string>(), last: null as string | null });
+  const onEvent = useCallback(
+    (event: Event) => {
+      const mine = seen.current;
+      if (mine.ids.has(event.id)) return;
+      mine.ids.add(event.id);
+      mine.last = event.id;
+      if (!CHAT_TYPES.has(event.type) || event.peer_id !== peerId) return;
+      setChat((prev) => {
+        const events = prev.key === key ? [...prev.events, event] : [event];
+        return { key, events: events.length > 500 ? events.slice(-500) : events };
+      });
+    },
+    [key, peerId],
+  );
+  const getLastSeenId = useCallback(() => seen.current.last, []);
+  useEventStream({ apiBase, machine, enabled: Boolean(machine), onEvent, getLastSeenId });
+  return chat.key === key ? chat.events : NO_EVENTS;
+}
+
+const NO_EVENTS: Event[] = [];
+

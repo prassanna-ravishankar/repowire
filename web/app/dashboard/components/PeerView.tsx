@@ -22,6 +22,8 @@ import { activityLabel, LocalOnly } from "./AgentsView";
 import { TerminalView } from "./TerminalView";
 import { AttachmentChips } from "./AttachmentChips";
 import { formatTime } from "./status";
+import { fetchOn, remotePeerId } from "../lib/machines";
+import { useMachineChat } from "../lib/useEventStream";
 
 interface TranscriptTurn {
   role: "user" | "assistant";
@@ -206,6 +208,7 @@ export function PeerView({
   humanPeerId,
   conversationSignal = 0,
   machines,
+  target,
   focusAsk = null,
 }: {
   peer: Peer;
@@ -226,10 +229,22 @@ export function PeerView({
   conversationSignal?: number;
   /** The owner's machines (GET /machines), for the info sheet. */
   machines?: Machine[];
+  /**
+   * The machine this agent runs on, when it is not the one answering the
+   * dashboard: its transcript, search, pane, chat stream and messages are read there,
+   * while sends and the inbox stay on home (rfcs/machines.md).
+   */
+  target?: string;
   /** The banner's jump: show this ask in the thread (seq repeats a jump). */
   focusAsk?: { correlationId: string; seq: number } | null;
 }) {
   const bottomRef = useRef<HTMLDivElement>(null);
+  // Home's records (inbox, asks, message events) name an agent on another
+  // machine remote:<machine>:<peer_id>; its own machine's chat events, read
+  // from that machine's stream, use the bare id.
+  const homeId = target ? remotePeerId(target, peer.peer_id) : peer.peer_id;
+  const machineChat = useMachineChat(apiBase, target, peer.peer_id);
+  const threadEvents = useMemo(() => (machineChat.length ? [...events, ...machineChat] : events), [events, machineChat]);
   const [activeTab, setActiveTab] = useState<PeerTab>("chat");
   const metadataSession = typeof peer.metadata?.hook_session_id === "string"
     ? peer.metadata.hook_session_id
@@ -275,7 +290,7 @@ export function PeerView({
   }, [activeSessionState]);
   const realtimeSessionIds = useMemo(() => {
     const ids: string[] = [];
-    for (const event of events) {
+    for (const event of threadEvents) {
       if (
         (event.type === "chat_turn" || event.type === "chat_turn_delta") &&
         event.peer_id === peer.peer_id &&
@@ -285,32 +300,31 @@ export function PeerView({
       }
     }
     return ids;
-  }, [events, peer.peer_id]);
+  }, [threadEvents, peer.peer_id]);
   // The peer's open asks a typed answer can close, newest first: the composer
   // answers the newest ("Replying to"), as the app does. A choice question
   // (approvals included) needs an option, so it is answered by its chips.
   const replyAsks = useMemo(
     () =>
       inboxItems
-        .filter((item) => item.from_peer_id === peer.peer_id && isOpenAsk(item) && item.question?.kind !== "choice")
+        .filter((item) => item.from_peer_id === homeId && isOpenAsk(item) && item.question?.kind !== "choice")
         .sort((a, b) => byTime({ timestamp: b.created_at }, { timestamp: a.created_at })),
-    [inboxItems, peer.peer_id],
+    [inboxItems, homeId],
   );
   const liveThread = useMemo(() => {
-    const id = peer.peer_id;
-    const scopedEvents = events
+    const scopedEvents = threadEvents
       .filter((event) => {
         if (event.type === "chat_turn" || event.type === "chat_turn_delta") {
-          if (event.peer_id !== id) return false;
+          if (event.peer_id !== peer.peer_id) return false;
           if (activeSessionId) return event.session_id === activeSessionId;
           return !event.session_id;
         }
-        return event.from_peer_id === id || event.to_peer_id === id;
+        return event.from_peer_id === homeId || event.to_peer_id === homeId;
       })
       .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
     const turns = pinnedSearchTurn ? [...timelineTurns, pinnedSearchTurn] : timelineTurns;
     const merged = mergeTimeline(turns, scopedEvents, activeSessionId);
-    const asks = peerInboxEntries(inboxItems, id);
+    const asks = peerInboxEntries(inboxItems, homeId);
     if (asks.length === 0) return merged;
     // An answer the agent's thread already shows as a turn stays there: a
     // transcript turn by its provenance, a live turn by the reply's frame.
@@ -327,7 +341,7 @@ export function PeerView({
     const replies = humanReplyEntries(asks, answeredInTranscript);
     // One ordering rule, as in the app: every entry sorts by its own time.
     return [...merged.filter((entry) => !shownAsInboxEntry(entry as Event, asks)), ...asks, ...replies].sort(byTime);
-  }, [activeSessionId, events, inboxItems, peer.peer_id, pinnedSearchTurn, timelineTurns]);
+  }, [activeSessionId, threadEvents, homeId, inboxItems, peer.peer_id, pinnedSearchTurn, timelineTurns]);
 
   const runSearch = useCallback(async () => {
     const q = searchQuery.trim();
@@ -342,7 +356,7 @@ export function PeerView({
       );
       url.searchParams.set("q", q);
       url.searchParams.set("limit", "20");
-      const res = await fetch(url.toString().replace(window.location.origin, ""), {
+      const res = await fetchOn(url.toString().replace(window.location.origin, ""), target, {
         credentials: "include",
       });
       if (!res.ok) {
@@ -358,7 +372,7 @@ export function PeerView({
     } finally {
       setSearchLoading(false);
     }
-  }, [apiBase, peer.name, searchLoading, searchQuery]);
+  }, [apiBase, peer.name, searchLoading, searchQuery, target]);
 
   // A reply's hint: back to the question it answers, ringed, as the banner does.
   const jumpTo = useCallback((key: string) => {
@@ -420,11 +434,11 @@ export function PeerView({
         url.searchParams.set("limit", sessionId ? "50" : "1");
         if (sessionId) url.searchParams.set("session_id", sessionId);
         if (before) url.searchParams.set("before", before);
-        const res = await fetch(url.toString().replace(window.location.origin, ""), {
+        const res = await fetchOn(url.toString().replace(window.location.origin, ""), target, {
           credentials: "include",
         });
         if (!res.ok) {
-          setTimelineError(`Error ${res.status}`);
+          setTimelineError(await readError(res, target));
           return;
         }
         const data = (await res.json()) as TranscriptResponse;
@@ -466,7 +480,7 @@ export function PeerView({
         if (sessionId) setTimelineLoadedFor(sessionId);
       }
     },
-    [apiBase, peer.name, peer.peer_id],
+    [apiBase, peer.name, peer.peer_id, target],
   );
 
   useEffect(() => {
@@ -736,7 +750,7 @@ export function PeerView({
                     )}
                   >
                     {event.type === "inbox_entry" ? (
-                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} onPickReply={onInboxReply ? pickReply : undefined} agents={forwardTargets} humanPeerId={humanPeerId} />
+                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} onPickReply={onInboxReply ? pickReply : undefined} agents={forwardTargets} forwardFrom={target ? `${peer.peer_id}@${target}` : peer.peer_id} humanPeerId={humanPeerId} />
                     ) : event.type === "inbox_reply" ? (
                       <HumanReplyItem item={event.item} onJump={jumpToAsk} />
                     ) : event.type === "chat_turn_delta_group" ? (
@@ -758,14 +772,18 @@ export function PeerView({
             <div ref={bottomRef} />
           </div>
 
-          <SessionCommandPanel
-            peer={peer}
-            apiBase={apiBase}
-            repowireSessionId={activeRepowireSessionId}
-            onSent={onSent}
-          />
+          {/* Session controls act on the agent's own machine: home can't. */}
+          {!target && (
+            <SessionCommandPanel
+              peer={peer}
+              apiBase={apiBase}
+              repowireSessionId={activeRepowireSessionId}
+              onSent={onSent}
+            />
+          )}
           <ComposeBar
             peer={peer}
+            target={target}
             apiBase={apiBase}
             events={events}
             onSent={onSent}
@@ -777,13 +795,14 @@ export function PeerView({
           />
         </>
       ) : activeTab === "terminal" ? (
-        <TerminalView peer={peer} apiBase={apiBase} onBack={() => setActiveTab("chat")} />
+        <TerminalView peer={peer} apiBase={apiBase} machine={target} onBack={() => setActiveTab("chat")} />
       ) : activeTab === "info" ? (
         <AgentInfo
           key={`${peer.peer_id}:${describeSeq}`}
           peer={peer}
           apiBase={apiBase}
           machine={machines?.find((m) => m.id === peer.machine)}
+          remote={Boolean(target)}
           onBack={() => {
             setDescribing(false);
             setActiveTab("chat");
@@ -801,9 +820,9 @@ export function PeerView({
       ) : (
         <SubPage title={activeTab === "history" ? "History" : activeTab === "messages" ? "Messages" : "MCP servers"} onBack={() => setActiveTab("info")}>
           {activeTab === "history" ? (
-            <HistoryPane peer={peer} apiBase={apiBase} />
+            <HistoryPane peer={peer} apiBase={apiBase} target={target} />
           ) : activeTab === "messages" ? (
-            <PeerMessages key={peer.peer_id} peer={peer} apiBase={apiBase} />
+            <PeerMessages key={peer.peer_id} peer={peer} apiBase={apiBase} target={target} />
           ) : (
             <McpPanel peer={peer} apiBase={apiBase} />
           )}
@@ -826,6 +845,18 @@ function SubPage({ title, onBack, children }: { title: string; onBack: () => voi
       <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
     </div>
   );
+}
+
+/**
+ * A failed read in words. Another machine that went away answers 404
+ * machine_offline: say which machine is offline, as the app does.
+ */
+async function readError(res: Response, machine?: string): Promise<string> {
+  const body = (await res.json().catch(() => null)) as { error?: string } | null;
+  if (body?.error === "machine_offline") return `${machine ?? "That machine"} is offline`;
+  // A daemon reached directly (not through the relay) refuses a read aimed at another machine.
+  if (body?.error === "machine_mismatch") return `This dashboard talks to one machine directly; open it through the relay to read ${machine ?? "that machine"}`;
+  return `Error ${res.status}`;
 }
 
 function InfoRow({ label, children }: { label: string; children: React.ReactNode }) {
@@ -854,9 +885,12 @@ function AgentInfo({
   describing,
   onDescribeShown,
   machine,
+  remote = false,
 }: {
   peer: Peer;
   apiBase: string;
+  /** The agent runs on another machine: what acts on its machine isn't offered from here. */
+  remote?: boolean;
   /** The agent's machine as GET /machines describes it, when known. */
   machine?: Machine;
   onBack: () => void;
@@ -1000,13 +1034,20 @@ function AgentInfo({
               </span>
             )}
           </InfoRow>
-          <InfoRow label="Address">@{peerLabel(peer)}</InfoRow>
+          {/* Another machine's agent is addressed name@machine. */}
+          <InfoRow label="Address">@{peerLabel(peer)}{remote ? `@${peer.machine}` : ""}</InfoRow>
           <InfoRow label="Runtime">{peer.backend}</InfoRow>
           <InfoRow label="Model">{peer.model}</InfoRow>
           <InfoRow label="Peer ID">{peer.peer_id}</InfoRow>
         </dl>
 
-        <div className="mt-4 space-y-2">
+        {remote && (
+          <p className="mt-4 text-xs text-outline" data-testid="remote-note">
+            @{peerLabel(peer)} runs on {peer.machine}. You can read and message it from here; to share, restart, fork or
+            change it, use the dashboard on {peer.machine}.
+          </p>
+        )}
+        <div className={cn("mt-4 space-y-2", remote && "hidden")}>
           {share ? (
             <div className="rounded-md border border-border-faint bg-surface-container-low p-2 text-xs">
               <p className="mb-1 text-outline">Read-only link to this conversation:</p>
@@ -1031,17 +1072,22 @@ function AgentInfo({
             <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" /> Advanced
           </summary>
           <div className="space-y-3 border-t border-border-faint px-3 py-3">
-            <PeerDescription key={peer.peer_id} peer={peer} apiBase={apiBase} onSaved={onChanged} startEditing={openOnMount} />
+            {!remote && <PeerDescription key={peer.peer_id} peer={peer} apiBase={apiBase} onSaved={onChanged} startEditing={openOnMount} />}
             <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-outline">
               {peer.path ? <PathCopyButton path={peer.path} parent={parent} folder={folder} /> : null}
               <GitStatusBadge status={peer.metadata?.git_status} />
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <CopyPeerName peer={peer} />
-              {peer.path ? <OpenInEditorButton path={peer.path} /> : null}
-              <ForkBackendControl peer={peer} apiBase={apiBase} onForked={onChanged} />
-              <RestartPeerControl peer={peer} apiBase={apiBase} onRestarted={onChanged} />
+              {!remote && (
+                <>
+                  {peer.path ? <OpenInEditorButton path={peer.path} /> : null}
+                  <ForkBackendControl peer={peer} apiBase={apiBase} onForked={onChanged} />
+                  <RestartPeerControl peer={peer} apiBase={apiBase} onRestarted={onChanged} />
+                </>
+              )}
               <button
+                hidden={remote}
                 onClick={() => void unregister()}
                 disabled={unregistering}
                 aria-label="Unregister agent"
@@ -1056,7 +1102,9 @@ function AgentInfo({
               <button onClick={onSearch} className="px-3 py-2 text-left text-on-surface hover:bg-surface-container-high">Search the thread</button>
               <button onClick={() => onOpen("history")} className="px-3 py-2 text-left text-on-surface hover:bg-surface-container-high">History</button>
               <button onClick={() => onOpen("messages")} className="px-3 py-2 text-left text-on-surface hover:bg-surface-container-high">Messages</button>
-              <button onClick={() => onOpen("mcp")} className="px-3 py-2 text-left text-on-surface hover:bg-surface-container-high">MCP servers</button>
+              {!remote && (
+                <button onClick={() => onOpen("mcp")} className="px-3 py-2 text-left text-on-surface hover:bg-surface-container-high">MCP servers</button>
+              )}
             </nav>
           </div>
         </details>
@@ -1239,6 +1287,7 @@ function InboxThreadItem({
   onReply,
   onPickReply,
   agents = [],
+  forwardFrom,
   humanPeerId,
 }: {
   item: InboxItem;
@@ -1247,6 +1296,8 @@ function InboxThreadItem({
   onReply?: InboxReplyFn;
   onPickReply?: (target: ReplyTarget) => void;
   agents?: ForwardTarget[];
+  /** The agent as the forward list names it (name@machine for another machine), left out of it. */
+  forwardFrom?: string;
   humanPeerId?: string;
 }) {
   const [pending, setPending] = useState(false);
@@ -1310,7 +1361,7 @@ function InboxThreadItem({
       )}
       {forwarding && (
         <div className="w-full max-w-[82%]">
-          <ForwardPanel itemId={item.id} fromPeer={peer.peer_id} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />
+          <ForwardPanel itemId={item.id} fromPeer={forwardFrom ?? peer.peer_id} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />
         </div>
       )}
       {error && (
@@ -1419,7 +1470,7 @@ function ToolCallBlock({ toolCalls }: { toolCalls: { name: string; input: string
   );
 }
 
-function HistoryPane({ peer, apiBase }: { peer: Peer; apiBase: string }) {
+function HistoryPane({ peer, apiBase, target }: { peer: Peer; apiBase: string; target?: string }) {
   const [turns, setTurns] = useState<TranscriptTurn[]>([]);
   const [nextBefore, setNextBefore] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1434,11 +1485,11 @@ function HistoryPane({ peer, apiBase }: { peer: Peer; apiBase: string }) {
       const url = new URL(`${apiBase}/peers/${encodeURIComponent(peer.name)}/transcript`, window.location.origin);
       url.searchParams.set("limit", "50");
       if (before) url.searchParams.set("before", before);
-      const res = await fetch(url.toString().replace(window.location.origin, ""), {
+      const res = await fetchOn(url.toString().replace(window.location.origin, ""), target, {
         credentials: "include",
       });
       if (!res.ok) {
-        setError(`Error ${res.status}`);
+        setError(await readError(res, target));
         return;
       }
       const data = (await res.json()) as { turns: TranscriptTurn[]; next_before: string | null };
@@ -1458,7 +1509,7 @@ function HistoryPane({ peer, apiBase }: { peer: Peer; apiBase: string }) {
     setInitialized(false);
     fetchPage(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [peer.peer_id]);
+  }, [peer.peer_id, target]);
 
   useEffect(() => {
     const el = topSentinelRef.current;
@@ -1865,10 +1916,13 @@ function ComposeBar({
   replyPick = null,
   onClearReplyPick,
   conversationSignal = 0,
+  target,
 }: {
   peer: Peer;
   apiBase: string;
   events: Event[];
+  /** The agent's machine, when not the one answering: sends go through home to name@machine. */
+  target?: string;
   /** Bumped on every conversation change: open sends reread their state then. */
   conversationSignal?: number;
   onSent?: () => void;
@@ -2016,7 +2070,7 @@ function ComposeBar({
     let live = true;
     const open = pendingAsks.filter((a) => a.state === "open" && a.to_peer_id === peer.peer_id);
     for (const a of open) {
-      void sendState(apiBase, peer.peer_id, { id: a.item_id, correlation_id: a.correlation_id }).then((item) => {
+      void sendState(apiBase, target ? remotePeerId(target, peer.peer_id) : peer.peer_id, { id: a.item_id, correlation_id: a.correlation_id }).then((item) => {
         if (!live || !item) return;
         setPendingAsks((prev) =>
           prev.map((p) => {
@@ -2033,7 +2087,7 @@ function ComposeBar({
     };
     // pendingAsks is read through openKey: a new read only when the open set changes or the conversation does.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiBase, peer.peer_id, openKey, conversationSignal]);
+  }, [apiBase, peer.peer_id, target, openKey, conversationSignal]);
 
   const dismissAsk = (cid: string) =>
     setPendingAsks((prev) => prev.filter((a) => a.correlation_id !== cid));
@@ -2151,7 +2205,8 @@ function ComposeBar({
       // ask when it replies to it (#734).
       const data = await sendConversation(apiBase, {
         text: msg,
-        to: peer.peer_id,
+        // Another machine's agent is addressed as name@machine; home carries it there.
+        to: target ? `${peer.peer_id}@${target}` : peer.peer_id,
         in_reply_to: inReplyTo,
         attachments: attachments as unknown as Record<string, unknown>[],
       });
@@ -2309,7 +2364,8 @@ function ComposeBar({
           onAttach={() => fileRef.current?.click()}
           scheduling={showSchedule}
           onSchedule={
-            replying
+            // A schedule runs on home for a local agent: none for another machine's yet.
+            replying || target
               ? undefined
               : () => {
                   // Closing it sends now again.

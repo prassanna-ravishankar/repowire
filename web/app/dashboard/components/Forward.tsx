@@ -67,7 +67,14 @@ export function ForwardPanel({
       return;
     }
     const name = agents.find((a) => a.peer_id === to)?.name ?? to;
-    setStatus({ ok: true, message: result.forwarded === "delegated" ? `handed to @${name}; you'll get a copy of the answer` : `forwarded to @${name}` });
+    setStatus({
+      ok: true,
+      message: result.kept_ask
+        ? `Copy sent to @${name}; still yours to answer`
+        : result.forwarded === "delegated"
+          ? `handed to @${name}; you'll get a copy of the answer`
+          : `forwarded to @${name}`,
+    });
   };
   return (
     <div role="group" aria-label="Forward" className="mt-2 space-y-2 rounded border border-border-faint bg-surface p-2">

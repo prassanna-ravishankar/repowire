@@ -1,6 +1,8 @@
+import type { Peer } from "../types";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { capabilitiesOf, setHome, useMachines } from "./machines";
+import { sendConversation } from "./conversation";
+import { capabilitiesOf, fetchOn, homeOfflineText, mergePeers, onMachine, peersOn, setHome, targetOf, useMachines } from "./machines";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -50,4 +52,110 @@ describe("setHome", () => {
 
 it("capabilitiesOf lists the set flags in a fixed order", () => {
   expect(capabilitiesOf({ id: "x", kind: "daemon", backends: [], capabilities: { remote: true, spawn: true, push: false } })).toEqual(["spawn", "remote"]);
+});
+
+describe("aiming reads at a machine", () => {
+  it("onMachine adds ?machine= (or &machine=), and nothing without a machine", () => {
+    expect(onMachine("/peers", "desk")).toBe("/peers?machine=desk");
+    expect(onMachine("/peers/p/pane/stream?x=1", "my box")).toBe("/peers/p/pane/stream?x=1&machine=my%20box");
+    expect(onMachine("/peers", undefined)).toBe("/peers");
+  });
+
+  it("targetOf aims at an agent's machine only when it isn't the one answering", () => {
+    expect(targetOf({ machine: "desk" }, "laptop")).toBe("desk");
+    expect(targetOf({ machine: "laptop" }, "laptop")).toBeUndefined();
+    // Home offline: nothing answers untargeted, so every agent is read on its own machine.
+    expect(targetOf({ machine: "laptop" }, "")).toBe("laptop");
+  });
+});
+
+describe("peersOn", () => {
+  it("reads a machine's /peers and keeps only rows from that machine (or none named: an older daemon)", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      urls.push(`${url} ${new Headers(init?.headers).get("X-Repowire-Machine")}`);
+      return new Response(JSON.stringify({ peers: [
+        { peer_id: "a", name: "a", machine: "desk" },
+        { peer_id: "b", name: "b", machine: "laptop" },
+        { peer_id: "c", name: "c" },
+      ] }), { status: 200 });
+    }));
+    const rows = await peersOn("", "desk");
+    expect(urls).toEqual(["/peers desk"]);
+    expect(rows?.map((p) => [p.peer_id, p.machine])).toEqual([["a", "desk"], ["c", "desk"]]);
+  });
+
+  it("an offline machine (404 machine_offline) gives no rows", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "machine_offline" }), { status: 404 })));
+    expect(await peersOn("", "desk")).toEqual([]);
+  });
+
+  it("a read that fails any other way gives null, not an empty machine", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 })));
+    expect(await peersOn("", "desk")).toBeNull();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("bad gateway", { status: 502 })));
+    expect(await peersOn("", "desk")).toBeNull();
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("network"); }));
+    expect(await peersOn("", "desk")).toBeNull();
+  });
+});
+
+describe("home offline", () => {
+  it("503 home_offline names home and the machines still online, which are then read by name", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "home_offline", home_id: "laptop", home_seen_at: "2026-12-02T10:00:00Z", machines: ["desk", "box"] }), { status: 503 })));
+    const { result } = renderHook(() => useMachines("", 0));
+    await waitFor(() => expect(result.current.homeOffline).not.toBeNull());
+    expect(result.current.homeOffline).toEqual({ homeId: "laptop", seenAt: "2026-12-02T10:00:00Z", online: ["desk", "box"] });
+    expect(result.current.others).toEqual(["desk", "box"]);
+    expect(result.current.homeId).toBe("laptop");
+    expect(result.current.available).toBe(false);
+  });
+
+  it("others are the online machines but the one answering", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(BODY), { status: 200 })));
+    const { result } = renderHook(() => useMachines("", 0));
+    await waitFor(() => expect(result.current.available).toBe(true));
+    expect(result.current.others).toEqual(["desk"]);
+    expect(result.current.homeOffline).toBeNull();
+  });
+});
+
+describe("mergePeers", () => {
+  it("home's rows first, then each machine's, each agent once", () => {
+    const row = (peer_id: string, machine: string) => ({ peer_id, name: peer_id, display_name: peer_id, status: "online", machine, path: "/w", circle: "c" }) as Peer;
+    const merged = mergePeers([row("a", "home")], [[row("b", "desk"), row("a", "desk")], [row("c", "box")]]);
+    expect(merged.map((p) => [p.peer_id, p.machine])).toEqual([["a", "home"], ["b", "desk"], ["c", "box"]]);
+    // A machine that went away contributes nothing, whatever it showed before.
+    expect(mergePeers([row("a", "home")], []).map((p) => p.peer_id)).toEqual(["a"]);
+  });
+});
+
+describe("fetchOn", () => {
+  it("aims a request with the X-Repowire-Machine header, keeping the caller's headers; nothing without a machine", async () => {
+    const seen: [string, string | null, string | null][] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const h = new Headers(init?.headers);
+      seen.push([url, h.get("X-Repowire-Machine"), h.get("Content-Type")]);
+      return new Response("{}", { status: 200 });
+    }));
+    await fetchOn("/spawn", "desk", { method: "POST", headers: { "Content-Type": "application/json" } });
+    await fetchOn("/peers", undefined);
+    expect(seen).toEqual([["/spawn", "desk", "application/json"], ["/peers", null, null]]);
+  });
+});
+
+describe("home offline, said once", () => {
+  it("a send refused because home is offline reads as the banner does, from home_id and home_seen_at", async () => {
+    const seen = new Date(Date.now() - 5 * 60_000).toISOString();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      error: "home_offline",
+      detail: "Home machine laptop is offline (last seen 2026-12-02T10:00:00Z). Move home with repowire machines home ID.",
+      home_id: "laptop",
+      home_seen_at: seen,
+    }), { status: 503 })));
+    const result = await sendConversation("", { text: "hi", to: "repow-b@desk" });
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe(homeOfflineText("laptop", seen));
+    expect(result.error).toMatch(/^Your home machine, laptop, is offline \(last seen .+\)\. Your inbox and messages wait there until it is back\.$/);
+  });
 });

@@ -6,6 +6,7 @@
 // holds; the dashboard only renders, pages and sends.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { homeOfflineText } from "./machines";
 import { DASHBOARD_SURFACE } from "./utils";
 
 export type Zoom = "direct" | "chatter" | "all";
@@ -360,6 +361,8 @@ export interface SendResult {
   correlation_id?: string;
   /** How a forward went: "delegated" (an open ask moved) or "sent". */
   forwarded?: string;
+  /** An open ask the human holds, forwarded to another machine: a copy went, the ask stays theirs. */
+  kept_ask?: string;
   error?: string;
 }
 
@@ -399,7 +402,9 @@ export async function sendConversation(apiBase: string, body: SendBody): Promise
     if (!res.ok) {
       const detail = data.detail;
       const message =
-        typeof detail === "string"
+        data.error === "home_offline"
+          ? homeOfflineText(typeof data.home_id === "string" ? data.home_id : undefined, typeof data.home_seen_at === "string" ? data.home_seen_at : undefined)
+          : typeof detail === "string"
           ? detail
           : detail && typeof detail === "object" && "hint" in detail
             ? String((detail as { hint: unknown }).hint)
@@ -413,6 +418,7 @@ export async function sendConversation(apiBase: string, body: SendBody): Promise
       answered: typeof data.answered === "string" ? data.answered : undefined,
       correlation_id: typeof data.correlation_id === "string" ? data.correlation_id : undefined,
       forwarded: typeof data.forwarded === "string" ? data.forwarded : undefined,
+      kept_ask: typeof data.kept_ask === "string" ? data.kept_ask : undefined,
     };
   }
   return { ok: false, error: "send failed" };

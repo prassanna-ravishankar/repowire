@@ -10,7 +10,8 @@ import { AgentsView } from "./components/AgentsView";
 import { InboxView } from "./components/InboxView";
 import { JobsView } from "./components/JobsView";
 import { MachinesView } from "./components/MachinesView";
-import { useMachines } from "./lib/machines";
+import { mergePeers, peersOn, targetOf, useMachines } from "./lib/machines";
+import { HomeOfflineBanner, UnreadMachinesNotice } from "./components/HomeOfflineBanner";
 import { MobileTabs, type MobileTab } from "./components/MobileTabs";
 import { PeerView } from "./components/PeerView";
 import { TopBar } from "./components/TopBar";
@@ -78,19 +79,53 @@ function DashboardInner() {
   const eventIdsRef = useRef<Set<string>>(new Set());
   const lastSeenIdRef = useRef<string | null>(null);
 
+  // The other machines' agents are read with every peers read, through the
+  // tunnel; nothing polls them (rfcs/machines.md, as the app does).
+  const othersRef = useRef<string[]>([]);
+  const peersGen = useRef(0);
+  // Home's rows as last read: what stays listed while home is unreachable.
+  // Only home's: another machine's rows go as soon as it does.
+  const homePeersRef = useRef<Peer[]>([]);
+  // Each other machine's rows as last read: kept, with a notice, when a read
+  // fails while the machine is still online (not when it goes offline).
+  const elsewhereRef = useRef(new Map<string, Peer[]>());
+  const [unread, setUnread] = useState<string[]>([]);
   const fetchPeers = useCallback(async () => {
-    try {
-      const res = await fetch(`${API_BASE}/peers`);
-      if (res.ok) {
+    const mine = ++peersGen.current;
+    const others = othersRef.current;
+    const homeRows = (async (): Promise<Peer[] | null> => {
+      try {
+        const res = await fetch(`${API_BASE}/peers`);
+        if (!res.ok) return null;
         const data = await res.json();
-        const nextPeers: Peer[] = data.peers || data;
-        setPeers(nextPeers);
-        setPeersLoaded(true);
+        return (data.peers || data) as Peer[];
+      } catch (error) {
+        console.error("Failed to fetch peers:", error);
+        return null;
       }
-    } catch (error) {
-      console.error("Failed to fetch peers:", error);
-    }
+    })();
+    const [home, ...elsewhere] = await Promise.all([homeRows, ...others.map((m) => peersOn(API_BASE, m))]);
+    if (mine !== peersGen.current) return;
+    if (home !== null) homePeersRef.current = home;
+    const last = elsewhereRef.current;
+    const rows = others.map((m, i) => elsewhere[i] ?? last.get(m) ?? []);
+    elsewhereRef.current = new Map(others.map((m, i) => [m, rows[i]]));
+    setUnread(others.filter((_, i) => elsewhere[i] === null));
+    // Home unreachable: its rows stay as last read (the banner says why); a
+    // machine no longer online takes its rows with it.
+    setPeers(mergePeers(home ?? homePeersRef.current, rows));
+    if (home !== null || others.length > 0) setPeersLoaded(true);
   }, []);
+  const othersKey = machines.others.join(",");
+  const lastOthersKey = useRef("");
+  useEffect(() => {
+    // A new set of machines: read again now (the ref first, for every later
+    // read), also when the last other machine went, so its rows go with it.
+    othersRef.current = othersKey ? othersKey.split(",") : [];
+    if (othersKey === lastOthersKey.current) return;
+    lastOthersKey.current = othersKey;
+    void fetchPeers();
+  }, [othersKey, fetchPeers]);
 
   const fetchEvents = useCallback(async () => {
     try {
@@ -165,11 +200,24 @@ function DashboardInner() {
     () => peers.filter((peer) => peer.role !== "service" && peer.role !== "human"),
     [peers]
   );
+  // POST /broadcast reaches the answering daemon's agents only, so the
+  // dialog counts those, not the agents read from other machines.
+  const localPeers = useMemo(() => peers.filter((peer) => !targetOf(peer, machines.selfId)), [peers, machines.selfId]);
 
   // Who an item can be forwarded to: every agent that takes input.
   const forwardTargets = useMemo(
-    () => visiblePeers.filter((peer) => peer.addressable !== false).map((peer) => ({ peer_id: peer.peer_id, name: peerLabel(peer) })),
-    [visiblePeers],
+    // An agent on another machine is forwarded to as peer_id@machine, through
+    // home's /conversation (#804), and shown as name@machine.
+    () =>
+      visiblePeers
+        .filter((peer) => peer.addressable !== false)
+        .map((peer) => {
+          const far = targetOf(peer, machines.selfId);
+          return far
+            ? { peer_id: `${peer.peer_id}@${far}`, name: `${peerLabel(peer)}@${far}` }
+            : { peer_id: peer.peer_id, name: peerLabel(peer) };
+        }),
+    [visiblePeers, machines.selfId],
   );
 
   // Every agent sends to an orchestrator: a live one, else a known one (the
@@ -292,6 +340,8 @@ function DashboardInner() {
     <div className="bg-surface text-on-surface font-body mesh-bg md:h-dvh md:overflow-hidden">
       <div className="flex min-h-dvh flex-col md:h-full md:min-h-0">
         <TopBar connection={connection} activeView={mainView} needsYou={inbox.needsYou.length} onChange={(view) => go(view as MainView)} />
+        {machines.homeOffline && <HomeOfflineBanner offline={machines.homeOffline} />}
+        {unread.length > 0 && <UnreadMachinesNotice machines={unread} />}
 
         <main className="relative flex min-h-0 flex-1 flex-col bg-surface-dim md:overflow-hidden">
           {mainView === "talk" ? (
@@ -328,6 +378,7 @@ function DashboardInner() {
               humanPeerId={inbox.humanPeerId}
               conversationSignal={convSignal}
               machines={machines.machines}
+              target={targetOf(selectedPeer, machines.selfId)}
             />
           ) : agentsPage === "machines" && machines.available ? (
             <>
@@ -357,7 +408,7 @@ function DashboardInner() {
       </div>
 
       {showPalette && <CommandPalette commands={commands} onRun={runCommand} onClose={() => setShowPalette(false)} />}
-      {showBroadcast && <BroadcastDialog apiBase={API_BASE} peers={peers} onClose={() => setShowBroadcast(false)} />}
+      {showBroadcast && <BroadcastDialog apiBase={API_BASE} peers={localPeers} onClose={() => setShowBroadcast(false)} />}
       {showSpawn && (
         <SpawnDialog
           apiBase={API_BASE}

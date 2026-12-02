@@ -34,3 +34,42 @@ describe("TerminalView on an older daemon", () => {
     expect(await screen.findByText("Update Repowire")).toBeTruthy();
   });
 });
+
+describe("TerminalView on another machine", () => {
+  it("reads the pane there with the header, and its stream with ?machine= (EventSource can't send one)", async () => {
+    const streams: string[] = [];
+    class FakeSource {
+      onopen: (() => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(url: string) {
+        streams.push(url);
+      }
+      close() {}
+    }
+    vi.stubGlobal("EventSource", FakeSource);
+    vi.stubGlobal("fetch", vi.fn(async () => json({ pane_id: "%3", cols: 80, rows: 1, captured_at: "2026-12-02T04:00:00Z", text: "ok" })));
+    render(<TerminalView peer={PEER} apiBase="" machine="desk" onBack={() => {}} />);
+    await screen.findByLabelText("Terminal output");
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(url).toBe("/peers/repow-1-a/pane");
+    expect(new Headers(init?.headers).get("X-Repowire-Machine")).toBe("desk");
+    expect(streams).toEqual(["/peers/repow-1-a/pane/stream?machine=desk"]);
+  });
+
+  it("names the machine when it went away", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ error: "machine_offline" }, 404)));
+    render(<TerminalView peer={PEER} apiBase="" machine="desk" onBack={() => {}} />);
+    expect(await screen.findByText("Machine offline")).toBeTruthy();
+    expect(screen.getByText("desk is offline.")).toBeTruthy();
+  });
+});
+
+describe("TerminalView aimed through a daemon reached directly", () => {
+  it("says the dashboard can't reach that machine, from the daemon's 421", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ error: "machine_mismatch", self: "laptop", machine: "desk" }, 421)));
+    render(<TerminalView peer={PEER} apiBase="" machine="desk" onBack={() => {}} />);
+    expect(await screen.findByText("Another machine")).toBeTruthy();
+    expect(screen.getByText(/open it through the relay to see desk's terminal/)).toBeTruthy();
+  });
+});

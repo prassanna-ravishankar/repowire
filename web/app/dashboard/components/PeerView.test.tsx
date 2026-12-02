@@ -2230,6 +2230,137 @@ describe("PeerView reply that answers an open ask (#734)", () => {
   });
 });
 
+describe("PeerView for an agent on another machine", () => {
+  const FAR: Peer = { ...PEER, machine: "desk" };
+  // Its chat events come from its machine's stream (home's has none of them).
+  class FarStream {
+    static all: FarStream[] = [];
+    url: string;
+    onopen: (() => void) | null = null;
+    onmessage: ((e: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    closed = false;
+    constructor(url: string) {
+      this.url = url;
+      FarStream.all.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  beforeEach(() => {
+    FarStream.all = [];
+    vi.stubGlobal("EventSource", FarStream);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("follows the agent's chat on its own machine's stream, not as the inbox surface", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ turns: [], next_before: null }), { status: 200 })));
+    render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);
+    await waitFor(() => expect(FarStream.all).toHaveLength(1));
+    expect(FarStream.all[0].url).toBe("/events/stream?machine=desk");
+    act(() => {
+      FarStream.all[0].onmessage?.({ data: JSON.stringify(chatTurn("d1", "working on it", "2025-01-01T00:00:01Z")) });
+      FarStream.all[0].onmessage?.({ data: JSON.stringify(chatTurn("d2", "someone else", "2025-01-01T00:00:02Z", "peer-2")) });
+    });
+    expect(await screen.findByText("working on it")).toBeInTheDocument();
+    expect(screen.queryByText("someone else")).toBeNull();
+  });
+
+  it("opens no other stream for an agent on this machine", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    expect(FarStream.all).toHaveLength(0);
+  });
+
+  it("matches home's records of it by its remote id: its asks show and take the composer's answer", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const ask: InboxItem = {
+      id: "inb-far", direction: "in", kind: "ask", from: "alice", from_peer_id: "remote:desk:peer-1", text: "merge it?",
+      created_at: "2025-01-01T00:00:01Z", read: false, replied: false, correlation_id: "ask-far",
+    };
+    const bare: InboxItem = { ...ask, id: "inb-bare", from_peer_id: "peer-1", text: "a local namesake", correlation_id: "ask-bare" };
+    render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" inboxItems={[ask, bare]} onInboxReply={vi.fn()} />);
+    expect(within(await screen.findByTestId("timeline-ask:ask-far")).getByText("merge it?")).toBeInTheDocument();
+    expect(screen.queryByText("a local namesake")).toBeNull();
+    expect(screen.getByText(/Replying to/)).toBeInTheDocument();
+  });
+
+  it("reads its transcript there, sends to name@machine through home, and offers no schedule or session controls", async () => {
+    const urls: string[] = [];
+    const aimed: Record<string, string | null> = {};
+    const posts: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      urls.push(url);
+      aimed[url] = new Headers(init?.headers).get("X-Repowire-Machine");
+      if (url === "/conversation" && init?.method === "POST") {
+        posts.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ ok: true, correlation_id: "ask-9" }), { status: 200 });
+      }
+      if (url.includes("/transcript")) return new Response(JSON.stringify({ turns: [], next_before: null }), { status: 200 });
+      return new Promise<Response>(() => {});
+    }));
+    render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);
+    await waitFor(() => expect(urls.some((u) => u.startsWith("/peers/alice/transcript"))).toBe(true));
+    // Aimed with the header, as every client sends it; never the query parameter.
+    expect(urls.filter((u) => u.includes("/transcript")).every((u) => aimed[u] === "desk" && !u.includes("machine="))).toBe(true);
+    // Session controls act on the agent's own machine: not offered from here.
+    expect(screen.queryByText(/Nudges need|Nudge @/)).toBeNull();
+
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "status?" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    // By peer_id: display names collide across same-path agents; identity doesn't.
+    expect(posts[0]).toMatchObject({ to: "peer-1@desk", text: "status?" });
+    // Nothing else (inbox, messages, sends) was aimed at the machine.
+    expect(urls.filter((u) => !u.includes("/transcript") && !u.includes("/timeline")).every((u) => aimed[u] === null && !u.includes("machine="))).toBe(true);
+  });
+
+  it("reads again on the agent's machine when the target changes (home moved, machines arrived)", async () => {
+    const reads: (string | null)[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("/transcript")) {
+        reads.push(new Headers(init?.headers).get("X-Repowire-Machine"));
+        return new Response(JSON.stringify({ turns: [], next_before: null }), { status: 200 });
+      }
+      return new Promise<Response>(() => {});
+    }));
+    const { rerender } = render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    await waitFor(() => expect(reads).toContain(null));
+    rerender(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);
+    await waitFor(() => expect(reads).toContain("desk"));
+  });
+
+  it("no schedule for another machine's agent", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);
+    fireEvent.click(screen.getByRole("button", { name: "More options" }));
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Schedule/ })).toBeNull();
+  });
+
+  it("says the machine is offline when its transcript read finds it gone", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/transcript")) return new Response(JSON.stringify({ error: "machine_offline" }), { status: 404 });
+      return new Promise<Response>(() => {});
+    }));
+    render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);
+    expect(await screen.findByText(/desk is offline/)).toBeTruthy();
+  });
+
+  it("its info sheet says where it runs and offers only what works from here", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent info" }));
+    expect(screen.getByTestId("remote-note").textContent).toContain("runs on desk");
+    expect(screen.getByTestId("agent-info").textContent).toContain("Address@alice@desk");
+    expect(screen.queryByRole("button", { name: /Share a link/ })?.closest(".hidden")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Restart agent" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "MCP servers" })).toBeNull();
+    expect(screen.getByRole("button", { name: "History" })).toBeTruthy();
+  });
+});
+
 describe("PeerView agent info (app parity)", () => {
   it("names the machine's kind and version, and badges a local-only circle", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));

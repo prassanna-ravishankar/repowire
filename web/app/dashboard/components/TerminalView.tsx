@@ -7,6 +7,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Loader2, TerminalSquare } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
+import { fetchOn, onMachine } from "../lib/machines";
 import { EmptyState } from "../../ui";
 import type { Peer } from "../types";
 import { peerLabel } from "../types";
@@ -29,9 +30,22 @@ const REFUSAL_TITLE: Record<string, string> = {
   too_many_viewers: "Too many viewers",
   too_large: "Too large to show",
   unsupported: "Update Repowire",
+  machine_offline: "Machine offline",
+  machine_mismatch: "Another machine",
 };
 
-export function TerminalView({ peer, apiBase, onBack }: { peer: Peer; apiBase: string; onBack: () => void }) {
+export function TerminalView({
+  peer,
+  apiBase,
+  machine,
+  onBack,
+}: {
+  peer: Peer;
+  apiBase: string;
+  /** The agent's machine, when not the one answering: the pane is read there (the header; its stream with ?machine=, as EventSource can't send one). */
+  machine?: string;
+  onBack: () => void;
+}) {
   const [capture, setCapture] = useState<PaneCapture | null>(null);
   const [refusal, setRefusal] = useState<PaneRefusal | null>(null);
   const [live, setLive] = useState(false);
@@ -51,7 +65,7 @@ export function TerminalView({ peer, apiBase, onBack }: { peer: Peer; apiBase: s
       }
     };
     // A snapshot at once, then the stream while the view is open.
-    void fetch(url)
+    void fetchOn(url, machine)
       .then(async (res) => {
         const body = await res.json().catch(() => null);
         if (closed) return;
@@ -65,9 +79,16 @@ export function TerminalView({ peer, apiBase, onBack }: { peer: Peer; apiBase: s
           take({ error: "unavailable", hint: typeof body.detail === "string" ? body.detail : `Error ${res.status}` });
           return;
         }
-        take(body);
+        // Another machine that went away: say which, as the thread does.
+        take(
+          body.error === "machine_offline"
+            ? { error: "machine_offline", hint: `${machine ?? "That machine"} is offline.` }
+            : body.error === "machine_mismatch"
+              ? { error: "machine_mismatch", hint: `This dashboard talks to one machine directly; open it through the relay to see ${machine ?? "that machine"}'s terminal.` }
+              : body,
+        );
         if (!res.ok || typeof EventSource === "undefined") return;
-        source = new EventSource(`${url}/stream`);
+        source = new EventSource(onMachine(`${url}/stream`, machine));
         source.onopen = () => setLive(true);
         source.onmessage = (e) => {
           try {
@@ -85,7 +106,7 @@ export function TerminalView({ peer, apiBase, onBack }: { peer: Peer; apiBase: s
       closed = true;
       source?.close();
     };
-  }, [apiBase, peer.peer_id]);
+  }, [apiBase, peer.peer_id, machine]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="terminal-view">
