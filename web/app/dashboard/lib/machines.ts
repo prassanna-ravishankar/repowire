@@ -175,17 +175,6 @@ export function noAddressText(name: string): string {
 }
 
 /**
- * How an agent known from home's records is named wherever a name shows: its
- * handle (@name), or "an agent on <machine>" when the records give an agent on
- * another machine no name (the daemon leaves display_name empty), as the app
- * says it. Never a name built from parts. A local agent without one: its id.
- */
-export function recordHandle(name: string | undefined, remote?: RemoteRef, id = ""): string {
-  if (name) return `@${name}`;
-  return remote ? `an agent on ${remote.machine}` : `@${id}`;
-}
-
-/**
  * Whether a party in one of home's records (inbox items, asks, events) is
  * this agent. Home names an agent on another machine by an opaque remote id
  * and says it in parts beside it (remote, from_remote, to_remote): that agent

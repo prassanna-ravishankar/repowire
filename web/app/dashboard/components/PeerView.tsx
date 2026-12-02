@@ -23,6 +23,7 @@ import { TerminalView } from "./TerminalView";
 import { AttachmentChips } from "./AttachmentChips";
 import { formatTime } from "./status";
 import { fetchOn, isAgent, noAddressText, sendAddress } from "../lib/machines";
+import { useNameOf, type Party } from "../lib/names";
 import { useMachineChat } from "../lib/useEventStream";
 
 interface TranscriptTurn {
@@ -1196,8 +1197,8 @@ function TimelineSearch({
 }
 
 /** A tag over an agent's message: what it needs from you, or what it was. */
-function inboxTag(item: InboxItem, humanPeerId?: string): { text: string; tone: string } {
-  const resolved = resolutionLabel(item, humanPeerId);
+function inboxTag(item: InboxItem, humanPeerId: string | undefined, name: (party: Party) => string): { text: string; tone: string } {
+  const resolved = resolutionLabel(item, humanPeerId, name);
   if (resolved) return { text: resolved, tone: "text-outline" };
   // What needs you is amber on every view.
   if (isOpenAsk(item)) return { text: "Needs you", tone: "text-warning" };
@@ -1306,6 +1307,7 @@ function InboxThreadItem({
   agents?: ForwardTarget[];
   humanPeerId?: string;
 }) {
+  const name = useNameOf();
   const [pending, setPending] = useState(false);
   const [forwarding, setForwarding] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1313,7 +1315,7 @@ function InboxThreadItem({
   // not update, so the chips go as soon as an answer lands.
   const [answered, setAnswered] = useState(false);
   const open = isOpenAsk(item) && !answered;
-  const tag = answered ? { text: "Answered", tone: "text-outline" } : inboxTag(item, humanPeerId);
+  const tag = answered ? { text: "Answered", tone: "text-outline" } : inboxTag(item, humanPeerId, name);
   const options = item.question?.options ?? [];
 
   const run = async (act: () => Promise<{ error?: string }>) => {
@@ -1390,6 +1392,7 @@ function ThreadItem({
   apiBase: string;
   onPickReply?: (target: ReplyTarget) => void;
 }) {
+  const name = useNameOf();
   if (event.type === "chat_turn") {
     const isUser = event.role === "user";
     const turnId = event.turn_id;
@@ -1431,16 +1434,18 @@ function ThreadItem({
   }
 
   // The item kinds as the Inbox names them, and names as @name.
+  const from = name({ name: event.from, remote: event.from_remote, peer_id: event.from_peer_id });
+  const to = name({ name: event.to, remote: event.to_remote, peer_id: event.to_peer_id });
   const label =
     event.type === "query"
-      ? `query @${event.from} → @${event.to}`
+      ? `query ${from} → ${to}`
       : event.type === "ask"
-      ? `ask @${event.from} → @${event.to}`
+      ? `ask ${from} → ${to}`
       : event.type === "response"
-      ? `reply @${event.from} → @${event.to}`
+      ? `reply ${from} → ${to}`
       : event.type === "notification"
-      ? `message @${event.from} → @${event.to}`
-      : `broadcast from @${event.from}`;
+      ? `message ${from} → ${to}`
+      : `broadcast from ${from}`;
 
   return (
     <div className="mb-2 flex items-start gap-2 font-mono text-xs text-outline">
