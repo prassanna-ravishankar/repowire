@@ -122,6 +122,26 @@ describe("InboxView", () => {
     expect(screen.getAllByText("merge #12?").length).toBeGreaterThan(0);
   });
 
+  it("a list left behind holds no copy: Unread's old items don't stop an opened ask being re-read", async () => {
+    let answered = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("needs_reply=1")) return jsonResponse({ items: answered ? [] : [ASK] });
+      if (url.includes("unread=1")) return jsonResponse({ items: [ASK] });
+      if (url === `/inbox/${ASK.id}`) return jsonResponse({ ...ASK, read: true, replied: true, answerable: false });
+      if (url.startsWith("/inbox?")) return jsonResponse({ items: [] });
+      return jsonResponse({ ok: true });
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    fireEvent.click(await screen.findByRole("radio", { name: "Unread" }));
+    await screen.findByRole("button", { name: /@reviewer/ });
+    fireEvent.click(screen.getByRole("radio", { name: "Needs you" }));
+    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    await screen.findByRole("group", { name: "Quick answers" });
+    answered = true;
+    rerender(<Harness signal={1} />);
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Quick answers" })).toBeNull());
+  });
+
   it("an opened item the daemon can no longer confirm closes", async () => {
     let gone = false;
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {

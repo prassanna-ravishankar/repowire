@@ -118,6 +118,16 @@ function useInboxList(apiBase: string, signal: number, query: string, on: boolea
     if (on) void load();
   }, [load, signal, on]);
 
+  // Off, the list holds nothing: a copy that no longer refreshes would go
+  // stale, and an in-flight read is dropped.
+  useEffect(() => {
+    if (on) return;
+    const gen = ++genRef.current;
+    depthRef.current = INBOX_PAGE;
+    setList({ items: [], cursor: null, gen });
+    setLoading(false);
+  }, [on]);
+
   const patch = useCallback((change: (item: InboxItem) => InboxItem) => setList((current) => ({ ...current, items: current.items.map(change) })), []);
 
   const state: InboxList = { items: list.items, loading, hasOlder: list.cursor !== null, loadingOlder, loadOlder };
