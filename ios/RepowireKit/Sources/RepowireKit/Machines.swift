@@ -148,7 +148,4 @@ public struct RemoteRef: Codable, Hashable, Sendable {
         self.peerId = peerId
         self.address = address
     }
-
-    /// The daemon's address, else the same built from the parts.
-    public var sendTo: String { address ?? "\(peerId)@\(machine)" }
 }

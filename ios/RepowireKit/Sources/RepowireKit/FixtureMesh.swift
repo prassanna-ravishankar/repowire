@@ -539,6 +539,7 @@ public actor FixtureMesh: MeshService {
         var peer = peer("p-gpu", "gpu-runner", .online, "1", "Benchmarks the relay", backend: "claude-code", model: "sonnet", turn: "idle")
         peer.machine = "build-box"
         peer.machineId = "build-box"
+        peer.address = "p-gpu@build-box"
         peer.circleShared = false
         peer.path = "~/bench"
         return peer
@@ -576,6 +577,7 @@ public actor FixtureMesh: MeshService {
         if let machine, machine != "studio" {
             peer.machine = machine
             peer.machineId = machine
+            peer.address = "\(peer.peerId)@\(machine)"
             remotePeers.append(peer)
         } else {
             peerList.append(peer)

@@ -29,6 +29,9 @@ public struct Peer: Codable, Identifiable, Hashable, Sendable {
     /// The machine it was read from, when that is not home (rfcs/machines.md).
     /// Set by the client, not sent by the daemon.
     public var machineId: String?
+    /// Where home sends to reach it from another machine (`peer_id@machine`),
+    /// as the daemon says; the client never builds it.
+    public var address: String?
     public var lastSeenDate: Date? { lastSeen.flatMap(MeshEvent.parseDate) }
 
     public var id: String { peerId }

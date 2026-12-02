@@ -327,7 +327,9 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(item.fromRemote == RemoteRef(machine: "build-box", peerId: "p-gpu"))
         let addressed = try RelayAPI.decoder.decode(
             RemoteRef.self, from: Data(#"{"machine":"build-box","peer_id":"p-gpu","address":"p-gpu@build-box"}"#.utf8))
-        #expect(addressed.sendTo == "p-gpu@build-box" && RemoteRef(machine: "a", peerId: "p1").sendTo == "p1@a")
+        #expect(addressed.address == "p-gpu@build-box" && RemoteRef(machine: "a", peerId: "p1").address == nil)
+        // No address from the daemon: the app says so rather than guess one.
+        #expect(MeshError.unaddressable("gpu-runner").errorDescription?.hasPrefix("Can't send to gpu-runner") == true)
         let event = try RelayAPI.decoder.decode(
             MeshEvent.self,
             from: Data(
@@ -471,11 +473,11 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(sent.peer == "remote:build-box:p-gpu")
         try await Task.sleep(for: .milliseconds(1400))
         let answer = try #require(try await mesh.inbox().first)
-        #expect(answer.fromRemote?.sendTo == "p-gpu@build-box")
+        #expect(answer.fromRemote?.address == "p-gpu@build-box")
         // Forwarding to it: an open ask is copied, and stays yours.
         let ask = try #require(try await mesh.inbox().first(where: \.needsReply))
         let copied = try await mesh.postConversation(
-            ConversationPost(text: "", to: answer.fromRemote?.sendTo, forward: ask.id, idempotencyKey: "k-fwd"))
+            ConversationPost(text: "", to: answer.fromRemote?.address, forward: ask.id, idempotencyKey: "k-fwd"))
         #expect(copied.keptAsk == ask.correlationId && copied.forwarded == "sent")
     }
 

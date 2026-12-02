@@ -1316,7 +1316,7 @@ struct AgentInfo: View {
                 Section {
                     // The name agents and the CLI address it by.
                     LabeledContent("Address") {
-                        Text("@\(peer.label)\(model.address(peer) == peer.peerId ? "" : "@\(peer.machineId ?? "")")").font(
+                        Text("@\(peer.label)\(model.isRemote(peer) ? "@\(peer.machineId ?? "")" : "")").font(
                             Theme.Typeface.mono(.footnote)
                         ).textSelection(.enabled)
                     }

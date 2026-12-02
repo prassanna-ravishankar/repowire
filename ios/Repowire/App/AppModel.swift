@@ -590,7 +590,7 @@ final class AppModel {
     func forward(_ itemId: String, to peerId: String, note: String, key: String) async throws -> ConversationSent {
         guard let service else { throw MeshError.server(status: 0, message: "Not connected") }
         let post = ConversationPost(
-            text: note.trimmingCharacters(in: .whitespacesAndNewlines), to: address(id: peerId), forward: itemId,
+            text: note.trimmingCharacters(in: .whitespacesAndNewlines), to: try address(id: peerId), forward: itemId,
             idempotencyKey: key)
         let sent = try await Blip.ride { try await service.postConversation(post) }
         activity[peerId, default: 0] += 1
@@ -644,12 +644,13 @@ final class AppModel {
     /// Where an agent runs: its machine, else home.
     func machineName(_ peer: Peer) -> String? { peer.machineId ?? homeMachine?.id ?? peer.machine }
 
-    /// How the front door addresses an agent: its id at home,
-    /// `peer_id@machine` elsewhere (the daemon routes it as a cross-machine
-    /// send; an id never collides the way a name can).
-    func address(_ peer: Peer) -> String {
-        guard let machine = peer.machineId, machine != homeMachine?.id else { return peer.peerId }
-        return "\(peer.peerId)@\(machine)"
+    /// Where the front door sends to reach an agent: its id at home; on
+    /// another machine, the address the daemon gave, from its row or from a
+    /// record's `remote`. Never built here and never home's `remote:` key:
+    /// with neither, it is unknown (nil).
+    func address(_ peer: Peer) -> String? {
+        guard isRemote(peer) else { return peer.peerId }
+        return peer.address ?? remoteKeys.values.first { $0.peerId == peer.peerId && $0.machine == peer.machineId }?.address
     }
 
     /// Home's stream does not carry chat from another machine: while an
@@ -678,8 +679,16 @@ final class AppModel {
 
     /// What to send to for an id from any record: never home's `remote:`
     /// key, which home refuses as `to`, but the address it stands for.
-    func address(id: String) -> String {
-        peer(id: id).map(address) ?? remoteKeys[id]?.sendTo ?? id
+    func address(id: String) throws -> String {
+        if let peer = peer(id: id) {
+            guard let address = address(peer) else { throw MeshError.unaddressable(name(peer)) }
+            return address
+        }
+        if let ref = remoteKeys[id] {
+            guard let address = ref.address else { throw MeshError.unaddressable(ref.peerId) }
+            return address
+        }
+        return id
     }
 
     /// Every online machine's agents: home's, then each other machine's, read
@@ -905,8 +914,9 @@ final class AppModel {
             }
             // The front door, as the human on this phone (surface "ios"). The
             // local id is the idempotency key, so a retry never sends twice.
+            guard let to = address(peer) else { throw MeshError.unaddressable(name(peer)) }
             let post = ConversationPost(
-                text: text, to: address(peer), inReplyTo: pending.inReplyTo, idempotencyKey: localId, attachments: refs)
+                text: text, to: to, inReplyTo: pending.inReplyTo, idempotencyKey: localId, attachments: refs)
             let result: SendResult
             do {
                 let sent = try await Blip.ride { try await service.postConversation(post) }
@@ -942,6 +952,8 @@ final class AppModel {
             }
         } catch {
             log.error("send failed: \(error.localizedDescription, privacy: .public)")
+            // Nowhere to send is not a network blip: say why.
+            if case MeshError.unaddressable = error { lastError = error.localizedDescription }
             update(localId) { $0.delivery = .failed }
             failedSends += 1
         }

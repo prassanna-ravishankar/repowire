@@ -93,6 +93,9 @@ public enum MeshError: LocalizedError, Equatable {
     /// The daemon reached is not the machine named (421 `machine_mismatch`):
     /// a daemon reached directly, not through the relay. Nothing ran.
     case machineMismatch(reached: String, asked: String)
+    /// An agent on another machine with no address from the daemon: where to
+    /// send is unknown, and the app does not guess.
+    case unaddressable(String)
 
     /// One plain sentence a person can act on. The relay's own text, when there
     /// is any, stays in `detail`.
@@ -103,6 +106,7 @@ public enum MeshError: LocalizedError, Equatable {
         case .invalidURL: "That relay address isn't valid."
         case .machineOffline(let machine): "\(machine) is offline."
         case .machineMismatch(let reached, let asked): "That reached \(reached), not \(asked). Open it through the relay."
+        case .unaddressable(let name): "Can't send to \(name): its machine didn't say where. Update Repowire there."
         case .attachmentTooLarge(let bytes):
             "That file is \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)). Attachments can be up to 10 MB."
         case .server(let status, let message):
