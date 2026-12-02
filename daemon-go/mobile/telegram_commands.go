@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -62,7 +63,7 @@ func (b *Telegram) sendInbox(ctx context.Context) error {
 		lines = append(lines, rest...)
 	}
 	lines = append(lines, "", "Swipe-reply to a message above to answer it.")
-	return b.send(ctx, strings.Join(lines, "\n"), nil)
+	return b.sendReply(ctx, strings.Join(lines, "\n"))
 }
 
 func inboxLine(item map[string]any) string {
@@ -97,7 +98,7 @@ func (b *Telegram) sendAll(ctx context.Context, arg string) error {
 		who := firstText(textField(from, "name"), textField(item, "peer_name"), "?")
 		lines = append(lines, "• "+ageOf(textField(item, "created_at"))+" @"+who+": "+excerptLine(textField(item, "excerpt")))
 	}
-	return b.send(ctx, strings.Join(lines, "\n"), nil)
+	return b.sendReply(ctx, strings.Join(lines, "\n"))
 }
 
 func excerptLine(text string) string {
@@ -124,4 +125,23 @@ func ageOf(ts string) string {
 		return strconv.Itoa(int(d.Hours())) + "h"
 	}
 	return strconv.Itoa(int(d.Hours()/24)) + "d"
+}
+
+// sendReply sends a command's answer, split to Telegram's message limit. A
+// part Telegram refuses (too long, rejected) is logged, not returned: the
+// human's command was handled, and an error would hold its update for a
+// retry that fails the same way, blocking every message after it.
+func (b *Telegram) sendReply(ctx context.Context, text string) error {
+	for _, part := range splitMessage(text, telegramMessageLimit) {
+		err := b.send(ctx, part, nil)
+		var te *telegramError
+		if errors.As(err, &te) && (te.class == "too_long" || te.class == "rejected") {
+			fmt.Printf("telegram: reply refused (%s): %s\n", te.class, te.msg)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

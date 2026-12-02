@@ -205,3 +205,26 @@ func TestSlackFiltersChannelAndUsesStickyTarget(t *testing.T) {
 		t.Fatalf("Slack confirmations = %v", posts)
 	}
 }
+
+// Slack has no ask/notify choice either (#762 item 3): notify and fyi are
+// refused with a word, never sent on as a message.
+func TestSlackRefusesNotify(t *testing.T) {
+	daemonServer, requests := fakeDaemon(t)
+	slackAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(slackAPI.Close)
+	bot := NewSlack("xoxb", "xapp", "C1", NewDaemonPeer(daemonServer.URL, "secret", "slack", "/slack", "default"))
+	bot.apiBase = slackAPI.URL
+	bot.setTarget("worker")
+	for _, text := range []string{"notify @alpha hi", "fyi done"} {
+		if err := bot.onEvent(context.Background(), map[string]any{"type": "message", "channel": "C1", "text": text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case req := <-requests:
+		t.Fatalf("notify was sent: %+v", req)
+	default:
+	}
+}

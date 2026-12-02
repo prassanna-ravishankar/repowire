@@ -57,12 +57,12 @@ Send a photo when an agent should inspect it: it goes to the orchestrator, or to
 | Swipe-reply | Answer that message; on anything that is not an open ask, a new message to its agent |
 | Swipe-reply `/fwd @peer [note]` | Forward that message to another agent |
 | `/inbox` | What needs you (open asks, oldest first), then what is unread |
-| `/all [n]` | The last `n` items (default 10, at most 50) across every agent, at the All zoom |
+| `/all [n]` | A digest of the last `n` items (default 10, at most 50) across every agent: messages, agent-to-agent chatter and delivery stages |
 | `/peers` (or `/list`) | List the agents and their status |
 | `/start`, `/help` | How this chat works |
 | `/keyboard on` / `/keyboard off` | Show or hide the persistent keyboard (Inbox, Peers) |
 
-Telegram stays at the Direct zoom: there is no `/zoom`. Use the app or the web to watch the chatter between agents. The old `/select`, `/switch`, `/clear` and `/notify`/`/fyi` commands are gone; the bot says so if you use them.
+Telegram pushes only the Direct zoom: there is no `/zoom`. `/all` pulls a digest of everything on demand; use the app or the web to follow the chatter as it happens. The old `/select`, `/switch`, `/clear` and `/notify`/`/fyi` commands are gone; the bot says so if you use them.
 
 Agents reach you by addressing `human`:
 

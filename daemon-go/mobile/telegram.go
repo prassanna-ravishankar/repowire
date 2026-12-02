@@ -268,7 +268,11 @@ func (b *Telegram) onUpdate(ctx context.Context, update map[string]any) error {
 	b.markShownRead(ctx, int64(numberOrZero(message["message_id"])))
 	if photos, ok := message["photo"].([]any); ok && len(photos) > 0 {
 		photo, _ := photos[len(photos)-1].(map[string]any)
-		return b.onPhoto(ctx, textField(photo, "file_id"), textField(message, "caption"), int64(numberOrZero(message["message_id"])))
+		var replyTo int64
+		if parent, ok := message["reply_to_message"].(map[string]any); ok {
+			replyTo = int64(numberOrZero(parent["message_id"]))
+		}
+		return b.onPhoto(ctx, textField(photo, "file_id"), textField(message, "caption"), int64(numberOrZero(message["message_id"])), replyTo)
 	}
 	text := strings.TrimSpace(textField(message, "text"))
 	if text == "" {
@@ -278,6 +282,10 @@ func (b *Telegram) onUpdate(ctx context.Context, update map[string]any) error {
 	if replyTo, ok := message["reply_to_message"].(map[string]any); ok {
 		if forward, ok := forwardCommand(text); ok {
 			return b.onForward(ctx, int64(numberOrZero(replyTo["message_id"])), forward, messageID)
+		}
+		if isForwardCommand(text) {
+			// A /fwd that does not parse is never sent on as an answer.
+			return b.send(ctx, "Usage: swipe-reply with /fwd @name and an optional note.", nil)
 		}
 		if handled, err := b.onReply(ctx, int64(numberOrZero(replyTo["message_id"])), text, messageID); handled || err != nil {
 			return err
@@ -428,7 +436,8 @@ func (b *Telegram) sendConversation(ctx context.Context, payload map[string]any,
 		return b.send(ctx, "✗ Too long to send to "+who+": "+daemonDetail(result, resp, nil), nil)
 	}
 	if resp.StatusCode >= 300 {
-		if code, _ := result["code"].(string); code == "no_orchestrator" || textField(result, "error") == "no_orchestrator" {
+		detail, _ := result["detail"].(map[string]any)
+		if textField(result, "code") == "no_orchestrator" || textField(detail, "error") == "no_orchestrator" {
 			return b.send(ctx, "✗ No orchestrator is running. Start the message with @name to send it to an agent.", nil)
 		}
 		return b.send(ctx, "✗ Not sent: "+daemonDetail(result, resp, nil), nil)
@@ -437,6 +446,12 @@ func (b *Telegram) sendConversation(ctx context.Context, payload map[string]any,
 		_ = b.react(ctx, messageID)
 	}
 	return nil
+}
+
+// isForwardCommand is any text that starts as /fwd or /forward.
+func isForwardCommand(text string) bool {
+	first := strings.ToLower(strings.Fields(text + " ")[0])
+	return first == "/fwd" || first == "/forward"
 }
 
 // forwardCommand parses "/fwd @name [note]" (or /forward).
@@ -485,7 +500,9 @@ func (b *Telegram) sendPeers(ctx context.Context) error {
 	return b.send(ctx, strings.Join(lines, "\n"), nil)
 }
 
-func (b *Telegram) onPhoto(ctx context.Context, fileID, caption string, messageIDs ...int64) error {
+// onPhoto sends a photo the human posted: as a reply on the item it
+// swipe-replies to (answering an open ask there), else as a new message.
+func (b *Telegram) onPhoto(ctx context.Context, fileID, caption string, messageID, replyTo int64) error {
 	var file struct {
 		FilePath string `json:"file_path"`
 	}
@@ -506,6 +523,31 @@ func (b *Telegram) onPhoto(ctx context.Context, fileID, caption string, messageI
 	if err != nil {
 		return err
 	}
+	if replyTo != 0 {
+		payload := map[string]any{
+			"surface": "telegram", "surface_ref": strconv.FormatInt(replyTo, 10), "text": strings.TrimSpace(caption),
+			"attachments": []map[string]any{attachment},
+		}
+		if messageID != 0 {
+			payload["ref"] = strconv.FormatInt(messageID, 10)
+			payload["message_ref"] = strconv.FormatInt(messageID, 10)
+		}
+		var result map[string]any
+		resp, err := b.daemon.JSON(ctx, http.MethodPost, "/inbox/reply", payload, &result)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode < 300 {
+			if messageID != 0 {
+				_ = b.react(ctx, messageID)
+			}
+			return nil
+		}
+		if resp.StatusCode != http.StatusNotFound {
+			return b.send(ctx, "✗ Reply failed: "+daemonDetail(result, resp, nil), nil)
+		}
+		// Not a message the bot rendered: a new message, as text would be.
+	}
 	// A photo is a message like any other: to the orchestrator, or to @name
 	// in its caption.
 	to, body := "", strings.TrimSpace(caption)
@@ -513,10 +555,6 @@ func (b *Telegram) onPhoto(ctx context.Context, fileID, caption string, messageI
 		to, body = target, message
 	} else if strings.HasPrefix(body, "@") && !strings.Contains(body, " ") {
 		to, body = strings.TrimPrefix(body, "@"), ""
-	}
-	var messageID int64
-	if len(messageIDs) > 0 {
-		messageID = messageIDs[0]
 	}
 	return b.sendConversation(ctx, map[string]any{"text": body, "to": to, "attachments": []map[string]any{attachment}}, messageID)
 }

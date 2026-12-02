@@ -320,7 +320,7 @@ func (b *Telegram) onReply(ctx context.Context, replyTo int64, text string, mess
 // open ask only when that ask is the newest message in the chat, the one right
 // before the human's own (message ids in a private chat count both sides).
 // Anything else between them, a later push or the human's own message, means
-// the text is new, so it goes to the current target as before.
+// the text is new, so it is a new message to the orchestrator.
 func (b *Telegram) onPlainAnswer(ctx context.Context, text string, messageID int64) (handled bool, err error) {
 	if messageID <= 1 {
 		return false, nil

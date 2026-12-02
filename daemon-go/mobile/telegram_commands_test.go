@@ -138,12 +138,53 @@ func TestTelegramAllIsADigest(t *testing.T) {
 }
 
 func TestTelegramSaysWhenNoOrchestratorTakesPlainText(t *testing.T) {
-	daemon, _ := commandDaemon(t, http.StatusConflict, `{"detail":"no orchestrator is registered","code":"no_orchestrator"}`)
+	// The daemon's real shape: routeErr nests the map under detail.
+	daemon, _ := commandDaemon(t, http.StatusConflict, `{"detail":{"error":"no_orchestrator","hint":"No orchestrator is registered: name a peer with to."}}`)
 	bot, sent := commandBot(t, daemon.URL)
 	if err := bot.onText(context.Background(), "what's up?", 701); err != nil {
 		t.Fatal(err)
 	}
 	if got := sent(); len(got) != 1 || !strings.Contains(got[0], "No orchestrator is running") || !strings.Contains(got[0], "@name") {
 		t.Fatalf("sent %q", got)
+	}
+}
+
+func TestTelegramMalformedForwardIsNeverAnAnswer(t *testing.T) {
+	daemon, seen := commandDaemon(t, http.StatusOK, `{}`)
+	bot, sent := commandBot(t, daemon.URL)
+	for _, text := range []string{"/fwd", "/fwd beta", "/forward"} {
+		update := map[string]any{"update_id": float64(4), "message": map[string]any{
+			"message_id": float64(620), "text": text, "chat": map[string]any{"id": float64(42)},
+			"reply_to_message": map[string]any{"message_id": float64(600)},
+		}}
+		if err := bot.onUpdate(context.Background(), update); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, req := range seen() {
+		if req.method == http.MethodPost {
+			t.Fatalf("a malformed /fwd was sent: %+v", req)
+		}
+	}
+	if got := sent(); len(got) != 3 || !strings.Contains(got[0], "Usage") {
+		t.Fatalf("sent %q", got)
+	}
+}
+
+func TestTelegramLongCommandRepliesAreSplit(t *testing.T) {
+	daemon, _ := commandDaemon(t, http.StatusOK, `{}`)
+	bot, sent := commandBot(t, daemon.URL)
+	long := strings.Repeat("a line of text\n", 600) // about 9000 characters
+	if err := bot.sendReply(context.Background(), long); err != nil {
+		t.Fatal(err)
+	}
+	got := sent()
+	if len(got) < 3 {
+		t.Fatalf("a 9000-character reply went as %d message(s)", len(got))
+	}
+	for _, part := range got {
+		if n := len([]rune(part)); n > telegramMessageLimit {
+			t.Fatalf("a part is %d characters", n)
+		}
 	}
 }

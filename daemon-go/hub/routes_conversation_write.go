@@ -127,7 +127,9 @@ func (h *Hub) handleConversationPost(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "forward_ref takes surface, and not forward")
 			return
 		}
-		item, err := h.inbox.BySurfaceRef(r.Context(), req.Surface, req.ForwardRef)
+		// The message itself, not its thread: forwarding a note filed under
+		// an open ask forwards the note, it does not move the ask.
+		item, err := h.inbox.RenderedAs(r.Context(), req.Surface, req.ForwardRef)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
