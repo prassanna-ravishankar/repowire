@@ -168,6 +168,11 @@ func (h *Hub) recordHumanReply(ctx context.Context, ask *service.Ask, reason, re
 	if reason == "answered" && ask.Answer != nil && ask.Answer.OptionID != nil {
 		r.OptionID = *ask.Answer.OptionID
 	}
+	if reason == "answered" && ask.Answer != nil && ask.Answer.Outcome == "denied" && r.Text == "" {
+		// Said as the thread says it, so a denial never reads as an
+		// acknowledgement.
+		r.Text = "Denied"
+	}
 	if err := h.inbox.MarkAskReplied(ctx, ask.CorrelationID, r); err != nil {
 		log.Printf("inbox: record reply to %s: %v", ask.CorrelationID, err)
 	}
@@ -1169,6 +1174,9 @@ type AnswerRequest struct {
 	Outcome       string           `json:"outcome,omitempty"`
 	Message       *string          `json:"message,omitempty"`
 	Attachments   []map[string]any `json:"attachments,omitempty"`
+	// Surface is where the human answered from ("dashboard", "ios", ...),
+	// recorded with their answer as an inbox reply's surface is.
+	Surface string `json:"surface,omitempty"`
 }
 
 type AnswerResponse struct {
@@ -1187,7 +1195,11 @@ func (h *Hub) handleAnswer(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	result, err := h.answerDirect(r.Context(), req)
+	ctx := r.Context()
+	if req.Surface != "" {
+		ctx = withInboxSurface(ctx, req.Surface)
+	}
+	result, err := h.answerDirect(ctx, req)
 	if err != nil {
 		writeRouteError(w, err)
 		return

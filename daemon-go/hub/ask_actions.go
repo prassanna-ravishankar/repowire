@@ -280,6 +280,9 @@ func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (W
 		}
 		h.recordAskClosed(ctx, claimed, "cancelled", reason, true, false)
 	} else {
+		// The human's own send, cancelled by someone else: say who and why,
+		// rather than reading as the human taking it back (#762 item 5).
+		h.inbox.RecordSendCancelled(ctx, claimed, a.by(), a.label(), reason)
 		framed := fmt.Sprintf("[ask #%s cancelled by %s] %s", cid, a.label(), reason)
 		if err := h.deliverResolution(ctx, claimed, a.sender(), framed, "Cancelled: "+reason, "cancelled", reason, nil); err != nil {
 			return WireActionResult{}, err

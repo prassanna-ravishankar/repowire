@@ -103,7 +103,7 @@ ask("project-b", "What API endpoints do you expose?")
 
 `peer_name` may name a peer on another machine of the same relay key as `name@machine` or `peer_id@machine`, when caller and target share a named circle ([circles across machines](../concepts/peers-and-circles.md#circles-across-machines)). The correlation id then reads `ask-<unix>-<hex>`. If the send's outcome is unknown, the result still carries the id with an `uncertain` error: do not resend; `wait_on_ack` or the asker's next turn settles it. `reply_to`, attachments and questions are refused across machines, and a cross-machine ask can only be closed by its recipient.
 
-An ask to the human peer (or `telegram`) is stored in the [human inbox](../concepts/human-inbox.md) as an `ask` item and stays open until the user replies from any surface. The result adds the inbox receipt: `ask-c1a1c7dd inbox_item=inb-5e6f7a8b surfaces=telegram`.
+An ask to the human (address `human`) is stored in the [human inbox](../concepts/human-inbox.md) as an `ask` item and stays open until the user replies from any surface. The result adds the inbox receipt: `ask-c1a1c7dd inbox_item=inb-5e6f7a8b surfaces=telegram`.
 
 ### `wait_on_ack`
 
@@ -201,9 +201,9 @@ delegate("ask-c1a1c7dd", "parser-owner", note="owns the tokenizer")
 answer(correlation_id: str, option_id: str | None = None, text: str | None = None) -> str
 ```
 
-Answer a structured question carried on an ask. Pass `option_id` to select a choice, or `text` for a free-text answer. A bare `answer(cid)` records an acknowledged answer. Tool-permission questions also accept a denied outcome through the dashboard and Telegram renderers; ACP permission prompts deny by default on timeout.
+Answer a structured question carried on an ask. Pass `option_id` to select a choice, or `text` for a free-text answer. A bare `answer(cid)` records an acknowledged answer. Tool-permission questions also accept a denied outcome (**Deny** on the app, the dashboard and Telegram); ACP permission prompts deny by default on timeout.
 
-When the asker is the human, the answer (like any `ack` reply) is stored in the human inbox as an `answer` item and threads under the human's original message on Telegram.
+When the asker is the human, the answer (like any `ack` reply) is stored in the human inbox as an `answer` item and shows under the human's message on every surface (threaded under it on Telegram).
 
 This is the typed counterpart to `ack` for questions such as tool approvals and future AskUserQuestion-style prompts. Plain asks still use `ack`; `/answer` rejects a plain ask so the existing `ack` retry semantics are not bypassed. If the asking peer is offline after a structured answer is recorded, the readable reply is stashed and redelivered on reconnect.
 
@@ -236,10 +236,10 @@ For an ACP-brokered peer (experimental), a fire-and-forget `/notify` returns `de
 
 Peer resolution mirrors `ask`: ordinary peers remain in their own circle even when a foreign `circle=` is supplied, while circle-bypassing roles may target another circle explicitly.
 
-To reach the user, notify the human peer: its name (`human.name`, default `human`) or the legacy address `telegram`. The message is stored in the [human inbox](../concepts/human-inbox.md) and pushed to the user's live surfaces (Telegram today). The result adds the stored item and the surfaces a push was started on:
+To reach the user, address `human` (or the name set in `human.name`). There is one human, whichever surface they read on: the app, the dashboard, Telegram and Slack are surfaces of it, not peers to address. The old addresses `telegram`, `dashboard` and `slack` still route to the human but are hidden from listings; don't use them in new instructions. The message is stored in the [human inbox](../concepts/human-inbox.md) and pushed to the user's live surfaces. The result adds the stored item and the surfaces a push was started on:
 
 ```text
-notify_peer("telegram", "deploy finished, green across CI")
+notify_peer("human", "deploy finished, green across CI")
 # notif-delivery-1a2b3c4d inbox_item=inb-5e6f7a8b surfaces=telegram
 ```
 
@@ -248,11 +248,11 @@ notify_peer("telegram", "deploy finished, green across CI")
 To post progress on an ask between you and the user, pass its `correlation_id`. The message lands in that ask's thread (on Telegram, as a reply under the ask) and the result ends with `thread=<correlation_id>`:
 
 ```text
-notify_peer("telegram", "CI is running, 3 of 5 green", correlation_id="ask-1a2b3c4d")
+notify_peer("human", "CI is running, 3 of 5 green", correlation_id="ask-1a2b3c4d")
 # notif-delivery-5e6f7a8b inbox_item=inb-9c0d1e2f surfaces=telegram thread=ask-1a2b3c4d
 ```
 
-It stays a notify: it never answers, acks or closes the ask (use `ack` for that). It threads only while the ask is open, the user is a party to it, and you asked it or hold it now. Otherwise it is delivered unthreaded and the result ends with `thread=none`. A `correlation_id` on a notify to anyone but the user is refused, and so is one on a `name@machine` address. The `dashboard` already sees agent turns; you do not need to notify it.
+It stays a notify: it never answers, acks or closes the ask (use `ack` for that). It threads only while the ask is open, the user is a party to it, and you asked it or hold it now. Otherwise it is delivered unthreaded and the result ends with `thread=none`. A `correlation_id` on a notify to anyone but the user is refused, and so is one on a `name@machine` address. The human's surfaces already show agent turns; you do not need to notify them to report progress.
 
 `ask`, reply `ack`, and `notify_peer` accept optional attachment metadata
 objects (`id`, `path`, `filename`, `size`, `content_type`). Text-only calls are
@@ -379,7 +379,7 @@ The default view lists peers someone can send work to. Hidden are non-addressabl
 `model` is the last observed runtime model when the backend reports one. It is
 empty when unknown; Repowire does not infer it from spawn command strings.
 
-By default returns online + busy peers in the **caller's circle** and hides the caller. Peers whose role bypasses circles (`orchestrator`, `service`, and human surfaces like `telegram` / `dashboard` / `slack`) are always visible regardless of the filter. Callers with `role=orchestrator` default to mesh-wide (`circle="*"`).
+By default returns online + busy peers in the **caller's circle** and hides the caller. Peers whose role bypasses circles (`orchestrator`, `service`) are always visible regardless of the filter. The human's surfaces (Telegram, Slack) are never listed: address the human as `human`. Callers with `role=orchestrator` default to mesh-wide (`circle="*"`).
 
 Pass `circle="*"` to widen to the whole mesh, `circle="<name>"` to scope to a different circle, `show_offline=True` to include offline peers, or `include_self=True` to include the caller's own row.
 
