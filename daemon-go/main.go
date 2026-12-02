@@ -717,20 +717,36 @@ func captureLoginShellPath() string {
 const dashboardFallback = "Dashboard not found. Please run 'repowire build-ui'."
 
 func findWebOutputDir() string {
+	cwd, _ := os.Getwd()
+	exe, _ := os.Executable()
+	return webOutputDir(cwd, exe)
+}
+
+// webOutputDir finds the exported dashboard near the working directory or the
+// executable. The service runs the launcher symlink (~/.local/bin/repowire)
+// with cwd /, and on macOS os.Executable returns the symlink's own path, so
+// the binary's real directory, where web/out is unpacked, is tried as well
+// (#757).
+func webOutputDir(cwd, exe string) string {
 	var candidates []string
-	if cwd, err := os.Getwd(); err == nil {
+	if cwd != "" {
 		candidates = append(candidates,
 			filepath.Join(cwd, "web", "out"),
 			filepath.Join(cwd, "..", "web", "out"),
 		)
 	}
-	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		candidates = append(candidates,
-			filepath.Join(dir, "web", "out"),
-			filepath.Join(dir, "..", "web", "out"),
-			filepath.Join(dir, "..", "..", "web", "out"),
-		)
+	if exe != "" {
+		dirs := []string{filepath.Dir(exe)}
+		if real, err := filepath.EvalSymlinks(exe); err == nil && filepath.Dir(real) != dirs[0] {
+			dirs = append(dirs, filepath.Dir(real))
+		}
+		for _, dir := range dirs {
+			candidates = append(candidates,
+				filepath.Join(dir, "web", "out"),
+				filepath.Join(dir, "..", "web", "out"),
+				filepath.Join(dir, "..", "..", "web", "out"),
+			)
+		}
 	}
 	for _, dir := range candidates {
 		if stat, err := os.Stat(filepath.Join(dir, "dashboard.html")); err == nil && !stat.IsDir() {
