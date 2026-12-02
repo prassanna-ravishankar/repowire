@@ -1104,3 +1104,48 @@ func mustMessage(t *testing.T, store *state.Store, id string) *state.PeerMessage
 	}
 	return msg
 }
+
+// TestHumanInboxReplyRetryIsHandledOnce: a surface that retries the same
+// human message (its first call timed out after the daemon acked) gets the
+// first outcome back. Without it, the retry finds the ask closed and either
+// 404s into a new message (answer_only) or opens a new ask (#725). Another
+// message with the same text is still a new reply.
+func TestHumanInboxReplyRetryIsHandledOnce(t *testing.T) {
+	s := newInboxStack(t)
+	s.connect(t, map[string]any{"display_name": "telegram", "circle": "default", "backend": "claude-code",
+		"role": "service", "path": "/telegram", "capabilities": []string{proto.CapInboxSurface}},
+		func(map[string]any, int) map[string]any {
+			return map[string]any{"status": "pushed", "surface_ref": "500", "surface_refs": []string{"500"}}
+		})
+	agent := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "merge #12?"}))
+	cid := asked["correlation_id"].(string)
+	s.waitStage(t, cid, "surface_pushed")
+
+	reply := func(messageRef string, answerOnly bool) *http.Response {
+		body := map[string]any{"surface": "telegram", "surface_ref": "500", "ref": messageRef, "message_ref": messageRef, "text": "yes"}
+		if answerOnly {
+			body["answer_only"] = true
+		}
+		return postJSON(t, s.srv.URL+"/inbox/reply", body)
+	}
+	first := decodeBody(t, reply("601", false))
+	if first["action"] != "acked" || first["duplicate"] != nil {
+		t.Fatalf("first reply = %+v", first)
+	}
+	for _, answerOnly := range []bool{false, true} {
+		resp := reply("601", answerOnly)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("retry (answer_only=%v) status %d", answerOnly, resp.StatusCode)
+		}
+		again := decodeBody(t, resp)
+		if again["action"] != "acked" || again["correlation_id"] != cid || again["duplicate"] != true {
+			t.Fatalf("retry (answer_only=%v) = %+v, want the first outcome marked duplicate", answerOnly, again)
+		}
+	}
+	// A new human message under the closed ask is a new reply, as before.
+	next := decodeBody(t, reply("602", false))
+	if next["action"] != "asked" || next["duplicate"] != nil {
+		t.Fatalf("a new message = %+v, want a new ask", next)
+	}
+}

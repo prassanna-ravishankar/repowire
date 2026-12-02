@@ -337,6 +337,11 @@ func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, mess
 		"surface": "telegram", "surface_ref": strconv.FormatInt(replyTo, 10),
 		"ref": strconv.FormatInt(messageID, 10), "text": text,
 	}
+	if messageID != 0 {
+		// A redelivered update (after a timeout here) gets the first outcome
+		// back rather than answering twice or opening a new ask (#725).
+		payload["message_ref"] = strconv.FormatInt(messageID, 10)
+	}
 	if answerOnly {
 		payload["answer_only"] = true
 	}

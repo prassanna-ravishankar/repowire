@@ -42,9 +42,14 @@ func (h *Hub) registerInboxRoutes(mux *http.ServeMux) {
 // message id when the path carries no id; Ref is the surface's id for the
 // reply itself, so a follow-up answer can thread to it.
 type InboxReplyRequest struct {
-	Surface    string  `json:"surface"`
-	SurfaceRef string  `json:"surface_ref,omitempty"`
-	Ref        string  `json:"ref,omitempty"`
+	Surface    string `json:"surface"`
+	SurfaceRef string `json:"surface_ref,omitempty"`
+	Ref        string `json:"ref,omitempty"`
+	// MessageRef is the human's own message on the surface (a Telegram
+	// message id, a Slack ts). A retry carrying the same one gets the first
+	// outcome back instead of replying again (#725). Ref can differ: Slack
+	// sets it to the thread root that an answer threads on.
+	MessageRef string  `json:"message_ref,omitempty"`
 	Text       string  `json:"text"`
 	OptionID   *string `json:"option_id,omitempty"`
 	// Attachments ride the answer or the new ask.
@@ -205,16 +210,36 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	id := r.PathValue("id")
+	// A surface's retry of the same human message gets the first outcome back
+	// (#725), before any lookup: by then the ask may be closed, and the retry
+	// would otherwise 404 into a new message or open a new ask.
+	result, err := h.replyOnce.do(ctx, surfaceOr(req.Surface), req.MessageRef, func(ctx context.Context) (map[string]any, error) {
+		return h.inboxReply(ctx, id, req)
+	})
+	if err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+// inboxReply finds the item a reply is for (by id, or by the surface message
+// it rendered as) and replies on it.
+func (h *Hub) inboxReply(ctx context.Context, id string, req InboxReplyRequest) (map[string]any, error) {
 	var item *state.InboxItem
-	if id := r.PathValue("id"); id != "" {
-		var ok bool
-		if item, ok = h.inboxItem(w, ctx, id); !ok {
-			return
+	if id != "" {
+		found, err := h.inbox.Get(ctx, id)
+		if err != nil {
+			return nil, routeErr(http.StatusInternalServerError, err.Error())
 		}
+		if found == nil {
+			return nil, routeErr(http.StatusNotFound, "no inbox item "+id)
+		}
+		item = found
 	} else {
 		if req.Surface == "" || req.SurfaceRef == "" {
-			writeJSONError(w, http.StatusUnprocessableEntity, "surface and surface_ref are required without an item id")
-			return
+			return nil, routeErr(http.StatusUnprocessableEntity, "surface and surface_ref are required without an item id")
 		}
 		lookup := h.inbox.BySurfaceRef
 		if req.AnswerOnly {
@@ -224,12 +249,10 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 		}
 		found, err := lookup(ctx, req.Surface, req.SurfaceRef)
 		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, err.Error())
-			return
+			return nil, routeErr(http.StatusInternalServerError, err.Error())
 		}
 		if found == nil {
-			writeJSONError(w, http.StatusNotFound, "no inbox item rendered as "+req.Surface+":"+req.SurfaceRef)
-			return
+			return nil, routeErr(http.StatusNotFound, "no inbox item rendered as "+req.Surface+":"+req.SurfaceRef)
 		}
 		item = found
 	}
@@ -241,15 +264,9 @@ func (h *Hub) handleInboxReply(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.AnswerOnly && !(h.inbox.Answerable(item) && (req.OptionID != nil || h.inbox.TextAnswerable(item))) {
-		writeJSONError(w, http.StatusNotFound, "item "+item.ID+" holds no ask this reply can answer")
-		return
+		return nil, routeErr(http.StatusNotFound, "item "+item.ID+" holds no ask this reply can answer")
 	}
-	result, err := h.replyToInboxItem(ctx, item, req)
-	if err != nil {
-		writeRouteError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
+	return h.replyToInboxItem(ctx, item, req)
 }
 
 // replyToInboxItem is the reply operation every surface shares.

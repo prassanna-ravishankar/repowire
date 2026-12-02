@@ -251,7 +251,7 @@ func TestSlackThreadReplyRepliesThroughTheInbox(t *testing.T) {
 	}
 	req := nextAction(requests)
 	if req.path != "/inbox/reply" || req.payload["surface"] != "slack" || req.payload["surface_ref"] != "1712345678.000101" ||
-		req.payload["ref"] != "1712345678.000101" || req.payload["text"] != "yes, merge" {
+		req.payload["ref"] != "1712345678.000101" || req.payload["message_ref"] != "1712345678.000900" || req.payload["text"] != "yes, merge" {
 		t.Fatalf("reply request = %+v", req)
 	}
 	for len(requests) > 0 {

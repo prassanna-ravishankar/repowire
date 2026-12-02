@@ -327,7 +327,10 @@ func (b *Slack) onThreadReply(ctx context.Context, threadTS, ts, text string) (h
 	resp, err := b.daemon.JSON(ctx, http.MethodPost, "/inbox/reply",
 		// ref is the thread root, not this reply's ts: an agent's answer to
 		// it is posted with thread_ts = ref, and Slack threads only on a root.
-		map[string]any{"surface": "slack", "surface_ref": threadTS, "ref": threadTS, "text": text}, &result)
+		// message_ref is this reply's own ts. The bridge acks each envelope
+		// before handling it, so this only covers Slack redelivering one it
+		// never saw acked (#725).
+		map[string]any{"surface": "slack", "surface_ref": threadTS, "ref": threadTS, "message_ref": ts, "text": text}, &result)
 	if err != nil {
 		return true, err
 	}
