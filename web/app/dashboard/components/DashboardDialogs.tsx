@@ -28,9 +28,19 @@ function profileOptions(config: SpawnConfig | null, backend: string): string[] {
 
 const inputClass = "w-full rounded border border-border-faint bg-surface-container-lowest px-3 py-2 font-mono text-base text-on-surface outline-none placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary md:text-sm";
 
-/** The machines a spawn can go to: those that say they can spawn. */
+/**
+ * The machines a spawn can go to: those that say they can spawn, and those
+ * that report no capabilities at all (a daemon from before them), whose own
+ * /spawn/config then says whether spawn is on. A machine that reports its
+ * capabilities without spawn can't (a daemon leaves spawn out when it has no
+ * spawn commands).
+ */
 export function spawnMachines(machines: Machine[] | undefined): Machine[] {
-  return (machines ?? []).filter((m) => m.capabilities?.spawn);
+  return (machines ?? []).filter((m) => {
+    const caps = m.capabilities;
+    if (!caps || Object.keys(caps).length === 0) return true;
+    return caps.spawn === true;
+  });
 }
 
 export function SpawnDialog({

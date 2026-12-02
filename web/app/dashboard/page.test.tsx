@@ -135,6 +135,26 @@ describe("Dashboard across machines", () => {
     expect(audience.textContent).toContain("here-2");
   });
 
+  it("home's agents are this machine's whatever host name their rows give (a container names its own)", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/machines") return jsonResponse({ machines: [{ id: "laptop", kind: "daemon", backends: [], capabilities: { conversation: true }, home: true, self: true }], home_id: "laptop", self: "laptop" });
+      if (url === "/peers") return jsonResponse({ peers: [agent("here-1", "my-laptop.local"), agent("boxed", "3f9c2a1b7d0e")] });
+      if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
+      if (url.startsWith("/events")) return jsonResponse([]);
+      return jsonResponse({});
+    }));
+    render(<Dashboard />);
+    const places = (await screen.findAllByRole("navigation", { name: "Places" }))[0];
+    fireEvent.click(within(places).getByRole("button", { name: "Agents" }));
+    expect((await screen.findAllByText(/boxed/)).length).toBeGreaterThan(0);
+    fireEvent.click(await screen.findByRole("button", { name: "More" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Broadcast to the mesh…" }));
+    const audience = await screen.findByRole("list", { name: "broadcast audience" });
+    expect(audience.textContent).toContain("here-1");
+    expect(audience.textContent).toContain("boxed");
+  });
+
   it("the broadcast counts only this machine's agents, the ones /broadcast reaches", async () => {
     stubMesh(() => jsonResponse({ peers: [agent("far-1", "desk")] }));
     render(<Dashboard />);
