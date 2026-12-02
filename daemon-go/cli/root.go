@@ -79,8 +79,10 @@ func newRootCommand() *cobra.Command {
 		{"list [flags]", "List schedules"}, {"delete SCHEDULE_ID", "Delete a schedule"},
 	}))
 	inbox := group("inbox", "Read and answer the human inbox", runInbox, []leaf{
-		{"list [--all] [--json] [--limit N] [--cursor C]", "List unread items (all with --all), newest first; --cursor continues from a page's next_cursor"}, {"show ITEM_ID [--json]", "Show one item and its surface pushes"},
-		{"read ITEM_ID", "Mark an item read on every surface"}, {"reply ITEM_ID TEXT", "Reply: closes an open ask, otherwise asks the sender"},
+		{"list [--needs] [--all] [--json] [--limit N] [--cursor C]", "What needs you (every open ask), then what is unread; --needs for open asks only, --all for everything, newest first"}, {"show ITEM_ID [--json]", "Show one item and its surface pushes"},
+		{"read ITEM_ID", "Mark an item read on every surface"}, {"reply ITEM_ID TEXT", "Reply: answers an open ask, otherwise a new message to the sender"},
+		{"send [@PEER] TEXT", "Send a message to the orchestrator, or to @PEER; tracked until it is answered"},
+		{"forward ITEM_ID @PEER [NOTE]", "Forward an item: an open ask you hold moves to PEER, anything else is sent on, quoted"},
 	})
 	inbox.RunE = func(*cobra.Command, []string) error { return codeError(runInbox(nil)) }
 	root.AddCommand(inbox)

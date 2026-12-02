@@ -289,14 +289,22 @@ gone fail loudly with a non-zero exit instead of starting fresh.
 ## `repowire inbox`
 
 ```bash
-repowire inbox                       # unread items
-repowire inbox list [--all] [--json] [--limit N] [--cursor C]
+repowire inbox                       # what needs you, then what is unread
+repowire inbox list [--needs] [--all] [--json] [--limit N] [--cursor C]
 repowire inbox show ITEM_ID [--json]
 repowire inbox read ITEM_ID
 repowire inbox reply ITEM_ID TEXT
+repowire inbox send [@PEER] TEXT
+repowire inbox forward ITEM_ID @PEER [NOTE]
 ```
 
-Read and answer the [human inbox](../concepts/human-inbox.md) from the terminal. Read and replied state is shared with Telegram and every other surface. `reply` on an open ask acks it with `TEXT`; on any other item it opens a new ask from the human to the item's sender. `show` lists each surface's push outcome.
+Read and answer the [human inbox](../concepts/human-inbox.md) from the terminal. Read and replied state is shared with Telegram and every other surface.
+
+- `list` shows what needs you first (every open ask, unpaged), then what is unread. `--needs` shows only the open asks; `--all` lists everything, newest first, and pages with `--limit` and `--cursor`. A line ends with how the item closed when it closed without you (`[Withdrawn by @x: reason]`, `[Expired]`, ...).
+- `reply` on an open ask answers it with `TEXT`; on any other item it is a new message to the item's sender.
+- `send` sends a message as the human, through `POST /conversation`: to the orchestrator, or to `@PEER`. It is tracked until the agent answers, and waits for an agent that is offline.
+- `forward` passes an item on: an open ask you hold moves to `@PEER` (its answer still goes to the asker, and you get a copy); anything else is sent on, quoted, as a new message.
+- `show` lists each surface's push outcome.
 
 ## `repowire trace`
 
