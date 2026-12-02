@@ -313,8 +313,8 @@ final class FlowTests: XCTestCase {
         note.tap()
         note.typeText("Can you check with infra?")
         app.buttons["forward.send"].firstMatch.tap()
-        let outcome = app.element("forward.outcome").firstMatch.waitToAppear(10)
-        XCTAssertTrue(outcome.label.hasPrefix("Handed to"), "An open ask is handed on: \(outcome.label)")
+        // An open ask you hold is handed on, not quoted.
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Handed to'")).firstMatch.waitToAppear(10)
         app.buttons["Done"].firstMatch.tap()
     }
 
