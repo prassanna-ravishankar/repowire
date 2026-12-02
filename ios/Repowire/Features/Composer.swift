@@ -286,8 +286,11 @@ struct Composer: View {
             // daemon records them as the answer when it answers an ask (#734),
             // so a quoted prefix would land in the answer. The quote is only
             // spelled out when there is no id to link by.
-            let words = quoteId == nil ? quote.map { Self.quoting($0, message) } ?? message : message
-            model.send(words, to: peer, attachments: attachments, inReplyTo: quoteId)
+            // Only an item the daemon knows (inb- or msg-) links; a transcript
+            // turn's own id names nothing there, so its text is quoted instead.
+            let link = quoteId.flatMap { $0.hasPrefix("inb-") || $0.hasPrefix("msg-") ? $0 : nil }
+            let words = link == nil ? quote.map { Self.quoting($0, message) } ?? message : message
+            model.send(words, to: peer, attachments: attachments, inReplyTo: link)
         }
         text = ""
         attachments = []

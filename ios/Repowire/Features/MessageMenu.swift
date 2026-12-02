@@ -276,7 +276,10 @@ struct ReplySheet: View {
 
     /// What you sent from this sheet.
     private var sent: [AppModel.SentAsk] {
-        model.sent(to: peer).filter { $0.sentAt >= opened && $0.inReplyTo == target.messageId && $0.answers == nil }
+        // Linked by id, or quoted when the target has no item id (a transcript turn).
+        model.sent(to: peer).filter {
+            $0.sentAt >= opened && $0.answers == nil && ($0.inReplyTo == target.messageId || $0.inReplyTo == nil)
+        }
     }
 
     var body: some View {
