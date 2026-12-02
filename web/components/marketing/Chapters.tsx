@@ -50,8 +50,9 @@ function Phone() {
       <header className="moment-head">
         <h2>Steer it from your phone.</h2>
         <p className="section-sub">
-          The dashboard, Telegram and Slack join the mesh as peers, so an agent asks you a question
-          the same way it asks another agent.
+          The dashboard, the app, Telegram and Slack are ways for you to reach the mesh, not peers of
+          their own: you are one peer, <code>human</code>, and an agent asks you a question the same way it asks
+          another agent.
         </p>
       </header>
       <div className="moment-figure">

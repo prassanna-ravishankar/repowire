@@ -29,13 +29,13 @@ describe("scheduleBody", () => {
 });
 
 describe("ScheduleControls", () => {
-  it("warns that a scheduled ask is not queued, and says cron is UTC", () => {
+  it("says a scheduled ask waits for an offline agent, and says cron is UTC", () => {
     let choice: ScheduleChoice = { when: "now", at: "", cron: "0 * * * *" };
     const { rerender } = render(<ScheduleControls choice={choice} onChange={(c) => (choice = c)} mode="ask" peer={PEER} />);
     expect(screen.queryByTestId("scheduled-ask-note")).toBeNull();
     fireEvent.click(screen.getByTestId("when-repeat"));
     rerender(<ScheduleControls choice={choice} onChange={(c) => (choice = c)} mode="ask" peer={PEER} />);
-    expect(screen.getByTestId("scheduled-ask-note").textContent).toContain("not queued");
+    expect(screen.getByTestId("scheduled-ask-note").textContent).toContain("waits for it");
     expect(screen.getByText("cron runs in UTC")).toBeTruthy();
     rerender(<ScheduleControls choice={choice} onChange={(c) => (choice = c)} mode="notify" peer={PEER} />);
     expect(screen.queryByTestId("scheduled-ask-note")).toBeNull();
