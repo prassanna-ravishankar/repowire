@@ -12,6 +12,7 @@ import { ChevronDown, ChevronRight, ListChecks, MoreHorizontal, Search, Server, 
 import { cn, timeAgo } from "../lib/utils";
 import { isApproval, isOpenAsk } from "../lib/peerAsks";
 import type { InboxItem, Peer } from "../types";
+import { agentAddress } from "../lib/machines";
 import { peerLabel } from "../types";
 import { EmptyState } from "../../ui";
 
@@ -140,13 +141,15 @@ export function AgentsView({
     }
   };
 
-  // Each agent's newest open ask to the human, for its status line and badge.
+  // Each agent's newest open ask to the human, for its status line and badge,
+  // by its address (peer_id@machine for an agent on another machine).
   const waiting = useMemo(() => {
     const map = new Map<string, InboxItem>();
     for (const item of inboxItems) {
       if (!isOpenAsk(item) || !item.from_peer_id) continue;
-      const prev = map.get(item.from_peer_id);
-      if (!prev || prev.created_at < item.created_at) map.set(item.from_peer_id, item);
+      const key = agentAddress(item.from_peer_id, item.from_remote);
+      const prev = map.get(key);
+      if (!prev || prev.created_at < item.created_at) map.set(key, item);
     }
     return map;
   }, [inboxItems]);
@@ -262,7 +265,7 @@ export function AgentsView({
                       <li key={peer.peer_id}>
                         <AgentRow
                           peer={peer}
-                          waiting={waiting.get(peer.peer_id) ?? null}
+                          waiting={waiting.get(`${peer.peer_id}@${peer.machine}`) ?? waiting.get(peer.peer_id) ?? null}
                           // Several orchestrators look alike: name their circle.
                           circle={section.key === "orchestrator" && section.peers.length > 1 ? circleTitle(peer.circle) : null}
                           // Where it runs, as its address says (name@machine), unless the section's title names it.

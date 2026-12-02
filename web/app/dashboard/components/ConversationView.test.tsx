@@ -222,6 +222,23 @@ describe("ConversationView", () => {
     expect(posts(calls)[0].in_reply_to).toBeUndefined();
   });
 
+  it("a new message to an agent on another machine goes to peer_id@machine, from its row's parts", async () => {
+    const calls: Call[] = [];
+    const far = { peer: "opaque-7f3", remote: { machine: "desk", peer_id: "peer-9" }, display_name: "far", role: "agent", online: true, unread_count: 0, open_asks_count: 0 };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.startsWith("/conversations")) return jsonResponse({ conversations: [...ROWS.conversations, far] });
+      if (url.startsWith("/conversation?")) return jsonResponse({ peer: far.peer, remote: far.remote, zoom: "direct", items: [], older: null, newer: null, open_asks: [] });
+      return jsonResponse({ ok: true, correlation_id: "ask-far" });
+    }));
+    render(<Harness initial={{ ...INITIAL_TALK, peer: far.peer }} />);
+    const box = await screen.findByLabelText("Message @far");
+    fireEvent.change(box, { target: { value: "status?" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(posts(calls)[0]).toMatchObject({ text: "status?", to: "peer-9@desk" });
+  });
+
   it("talks to the picked peer, and is read-only at All with type toggles", async () => {
     const { calls } = stubFetch({ openAsks: [] });
     render(<Harness />);

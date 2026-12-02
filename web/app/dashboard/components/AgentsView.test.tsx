@@ -64,6 +64,18 @@ describe("agentSections", () => {
   });
 });
 
+describe("AgentsView: an agent on another machine that needs you", () => {
+  it("shows its open ask, matched by from_remote (the id is opaque)", () => {
+    const far = peer({ name: "far", machine: "desk" });
+    const near = peer({ name: "near", machine: "laptop" });
+    const ask: InboxItem = { ...ASK, id: "inb-far", from: "far", from_peer_id: "opaque-7f3", from_remote: { machine: "desk", peer_id: far.peer_id }, text: "ship desk?" };
+    view([far, near], [ask]);
+    const row = (name: string) => screen.getByRole("button", { name: new RegExp(`^Open @${name}@`) });
+    expect(row("far").textContent).toContain("Needs you: ship desk?");
+    expect(row("near").textContent).not.toContain("Needs you");
+  });
+});
+
 describe("agentSections by machine", () => {
   const LAPTOP = peer({ name: "a", machine: "laptop", circle: "team" });
   const DESK = peer({ name: "b", machine: "desk", circle: "team" });

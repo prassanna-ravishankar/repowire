@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { homeOfflineText } from "./machines";
+import type { RemoteRef } from "../types";
 import { DASHBOARD_SURFACE } from "./utils";
 
 export type Zoom = "direct" | "chatter" | "all";
@@ -33,6 +34,8 @@ export interface ConvParty {
   peer_id?: string;
   name: string;
   role?: string;
+  /** An agent on another machine, in parts (peer_id is then opaque). */
+  remote?: RemoteRef;
 }
 
 export interface ConvItem {
@@ -40,7 +43,9 @@ export interface ConvItem {
   source: "inbox" | "message" | "event" | "turn";
   kind: "message" | "ask" | "notice" | "activity" | "answer";
   type: string;
+  /** The conversation's agent; opaque for one on another machine (see remote). */
   peer: string;
+  remote?: RemoteRef;
   peer_name?: string;
   from?: ConvParty;
   to?: ConvParty;
@@ -82,7 +87,9 @@ export interface ConversationPage {
 }
 
 export interface ConversationRow {
+  /** Opaque for an agent on another machine: remote says which. */
   peer: string;
+  remote?: RemoteRef;
   display_name: string;
   role?: string;
   online?: boolean;

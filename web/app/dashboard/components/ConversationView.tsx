@@ -26,6 +26,7 @@ import {
   type OpenAsk,
   type Zoom,
 } from "../lib/conversation";
+import { agentAddress } from "../lib/machines";
 import { EmptyState } from "../../ui";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
@@ -136,6 +137,7 @@ export function ConversationView({
           key={peer}
           apiBase={apiBase}
           peer={peer}
+          to={row ? agentAddress(row.peer, row.remote) : peer}
           peerName={peer === ALL_PEERS ? "the orchestrator" : `@${row?.display_name ?? peer}`}
           openAsk={peer === ALL_PEERS ? null : newestOpenAsk(conv.openAsks, peer)}
           replyTo={replyTo}
@@ -582,7 +584,7 @@ function MessageRow({
           )}
           {agents.length > 0 && !forwarding && <ForwardButton excerpt={item.excerpt} onClick={() => setForwarding(true)} />}
         </div>
-        {forwarding && <ForwardPanel itemId={item.id} fromPeer={item.peer} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />}
+        {forwarding && <ForwardPanel itemId={item.id} fromPeer={agentAddress(item.peer, item.remote)} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />}
       </div>
     </div>
   );
@@ -628,6 +630,7 @@ function ActivityRow({ item, showPeer }: { item: ConvItem; showPeer: boolean }) 
 function Composer({
   apiBase,
   peer,
+  to,
   peerName,
   openAsk,
   replyTo,
@@ -635,6 +638,8 @@ function Composer({
 }: {
   apiBase: string;
   peer: string;
+  /** Where a new message goes: name@machine for an agent on another machine. */
+  to: string;
   peerName: string;
   openAsk: OpenAsk | null;
   replyTo: ConvItem | null;
@@ -679,7 +684,7 @@ function Composer({
     // A reply goes to its item's own peer: to is left out.
     const result = await sendConversation(apiBase, {
       text: body,
-      to: target || peer === ALL_PEERS ? undefined : peer,
+      to: target || peer === ALL_PEERS ? undefined : to,
       in_reply_to: target?.id,
     });
     setSending(false);

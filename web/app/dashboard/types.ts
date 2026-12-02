@@ -237,6 +237,10 @@ export interface Event {
   to?: string;
   from_peer_id?: string;
   to_peer_id?: string;
+  /** Beside a peer id that names an agent on another machine: that agent, in parts. */
+  remote?: RemoteRef;
+  from_remote?: RemoteRef;
+  to_remote?: RemoteRef;
   text?: string;
   attachments?: AttachmentRef[];
   status?: "pending" | "success" | "error" | "blocked" | Peer["status"];
@@ -297,6 +301,13 @@ export function isInboxEvent(event: Event): boolean {
   return event.type === "inbox_item" || event.type === "inbox_updated";
 }
 
+/** An agent on another machine, as home's records say it beside its opaque
+ *  remote id (remote, from_remote, to_remote). */
+export interface RemoteRef {
+  machine: string;
+  peer_id: string;
+}
+
 /** One item in the human's inbox (GET /inbox). */
 export interface InboxItem {
   id: string;
@@ -304,6 +315,9 @@ export interface InboxItem {
   kind: "notify" | "ask" | "answer" | "broadcast";
   from: string;
   from_peer_id?: string;
+  /** The sender in parts when it is an agent on another machine. */
+  from_remote?: RemoteRef;
+  to_remote?: RemoteRef;
   to?: string;
   text: string;
   created_at: string;

@@ -2273,13 +2273,14 @@ describe("PeerView for an agent on another machine", () => {
     expect(FarStream.all).toHaveLength(0);
   });
 
-  it("matches home's records of it by its remote id: its asks show and take the composer's answer", async () => {
+  it("matches home's records of it by their remote parts, never by the opaque id: its asks show and take the composer's answer", async () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
     const ask: InboxItem = {
-      id: "inb-far", direction: "in", kind: "ask", from: "alice", from_peer_id: "remote:desk:peer-1", text: "merge it?",
+      // The id is opaque: only from_remote says who it is.
+      id: "inb-far", direction: "in", kind: "ask", from: "alice", from_peer_id: "opaque-7f3", from_remote: { machine: "desk", peer_id: "peer-1" }, text: "merge it?",
       created_at: "2025-01-01T00:00:01Z", read: false, replied: false, correlation_id: "ask-far",
     };
-    const bare: InboxItem = { ...ask, id: "inb-bare", from_peer_id: "peer-1", text: "a local namesake", correlation_id: "ask-bare" };
+    const bare: InboxItem = { ...ask, id: "inb-bare", from_peer_id: "peer-1", from_remote: undefined, text: "a local namesake", correlation_id: "ask-bare" };
     render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" inboxItems={[ask, bare]} onInboxReply={vi.fn()} />);
     expect(within(await screen.findByTestId("timeline-ask:ask-far")).getByText("merge it?")).toBeInTheDocument();
     expect(screen.queryByText("a local namesake")).toBeNull();
@@ -2313,6 +2314,10 @@ describe("PeerView for an agent on another machine", () => {
     await waitFor(() => expect(posts).toHaveLength(1));
     // By peer_id: display names collide across same-path agents; identity doesn't.
     expect(posts[0]).toMatchObject({ to: "peer-1@desk", text: "status?" });
+    // Where the send stands is read on home among every agent's items: the
+    // agent's own key there is opaque, so the web never builds it.
+    await waitFor(() => expect(urls.some((u) => u.startsWith("/conversation?peer=*&"))).toBe(true));
+    expect(urls.some((u) => u.includes("peer=remote") || u.includes("peer=peer-1"))).toBe(false);
     // Nothing else (inbox, messages, sends) was aimed at the machine.
     expect(urls.filter((u) => !u.includes("/transcript") && !u.includes("/timeline")).every((u) => aimed[u] === null && !u.includes("machine="))).toBe(true);
   });
