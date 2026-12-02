@@ -92,6 +92,47 @@ export interface ConversationRow {
 }
 
 /** Is the item the human's own? */
+// One word per state, as the app shows them. "open" reads by direction: an
+// agent's ask needs you; your own send waits for the agent's reply (#767).
+const STATE_LABEL: Record<string, string> = {
+  open: "needs you",
+  answered: "answered",
+  declined: "declined",
+  withdrawn: "withdrawn",
+  expired: "expired",
+  closed: "closed",
+  lost: "lost",
+  resolved: "resolved",
+  queued: "queued",
+  failed: "not delivered",
+};
+
+/** An item's state in a word; `mine` is the human's own send. */
+export function stateLabel(state: string, mine: boolean): string {
+  return mine && state === "open" ? "waiting for a reply" : STATE_LABEL[state] ?? state;
+}
+
+/**
+ * Where one of the human's sends stands, as the daemon records it (#767): the
+ * send's own item in its agent's Direct conversation. By item id when the send
+ * returned one (`around` names it, however old); else by correlation id in
+ * the newest page, which a just-made send is in. null when it can't be read.
+ */
+export async function sendState(apiBase: string, peer: string, send: { id?: string; correlation_id: string }): Promise<ConvItem | null> {
+  const base = `${apiBase}/conversation?peer=${encodeURIComponent(peer)}&zoom=direct`;
+  try {
+    const res = await fetch(send.id ? `${base}&around=${encodeURIComponent(send.id)}&limit=1` : `${base}&limit=${PAGE}`);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { items?: ConvItem[] };
+    const items = data.items ?? [];
+    return send.id
+      ? items.find((item) => item.id === send.id) ?? null
+      : items.find((item) => fromHuman(item) && item.correlation_id === send.correlation_id) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export function fromHuman(item: ConvItem): boolean {
   return item.from?.role === "human";
 }

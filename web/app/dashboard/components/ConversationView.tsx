@@ -17,6 +17,7 @@ import {
   isCut,
   itemBody,
   sendConversation,
+  stateLabel,
   useConversation,
   useConversations,
   type Anchor,
@@ -464,21 +465,6 @@ function SeenItem({ id, onSeen, className, children }: { id: string; onSeen?: (i
   );
 }
 
-// One word per state, as the app shows them. "open" reads by direction: an
-// agent's ask needs you; your own send waits for the agent's reply (#767).
-const STATE_LABEL: Record<string, string> = {
-  open: "needs you",
-  answered: "answered",
-  declined: "declined",
-  withdrawn: "withdrawn",
-  expired: "expired",
-  closed: "closed",
-  lost: "lost",
-  resolved: "resolved",
-  queued: "queued",
-  failed: "not delivered",
-};
-
 function partyName(party?: { name: string; role?: string }): string {
   if (!party) return "";
   if (party.role === "human") return "You";
@@ -525,7 +511,7 @@ function MessageRow({
   const [answered, setAnswered] = useState(false);
   const [answerError, setAnswerError] = useState<string | null>(null);
   const state = answered ? "answered" : (item.resolution?.state ?? item.state);
-  const label = state && state !== "delivered" ? (mine && state === "open" ? "waiting for a reply" : STATE_LABEL[state] ?? state) : null;
+  const label = state && state !== "delivered" ? stateLabel(state, mine) : null;
   // An open ask to the human, answerable here (never at All, which is read-only).
   const openAsk = Boolean(onReply) && !mine && item.kind === "ask" && state === "open" && item.source === "inbox";
   const answer = async (a: AskAnswer) => {
