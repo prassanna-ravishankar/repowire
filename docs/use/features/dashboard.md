@@ -103,7 +103,7 @@ The dashboard uses daemon HTTP and SSE routes directly:
 - `POST /conversation` (with `surface: "dashboard"`) for an agent's composer, and `POST /answer` for Deny.
 - `POST /attachments` for uploads.
 - `POST /sessions/{repowire_session_id}/controls/notify` for nudging an active executor attached to a captured session.
-- `POST /sessions/{repowire_session_id}/controls/resume` for backend-native resume when a detached session binding is resumable.
+- `POST /sessions/{repowire_session_id}/controls/resume` for backend-native resume when a detached session binding is resumable. A dry run on a session whose agent is running answers `capability: active_executor` (nudge it instead); a real resume of it is refused (409).
 
 Dashboard spawn and backend controls use the same allowed paths, backend commands, and profile configuration as CLI and MCP surfaces.
 

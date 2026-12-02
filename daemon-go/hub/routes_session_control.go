@@ -55,15 +55,24 @@ func (h *Hub) resumeSession(w http.ResponseWriter, r *http.Request, id string, r
 		writeJSONError(w, http.StatusNotFound, "session_not_found: "+id)
 		return
 	}
-	if binding.CurrentExecutorPeerID != nil {
-		if peer, ok := h.reg.GetPeer(proto.PeerID(*binding.CurrentExecutorPeerID)); ok && (peer.Status == proto.StatusOnline || peer.Status == proto.StatusBusy) {
-			writeJSONError(w, http.StatusConflict, "active_executor: session already has a live executor")
-			return
-		}
-	}
 	dryRun := true
 	if req.DryRun != nil {
 		dryRun = *req.DryRun
+	}
+	if binding.CurrentExecutorPeerID != nil {
+		if peer, ok := h.reg.GetPeer(proto.PeerID(*binding.CurrentExecutorPeerID)); ok && (peer.Status == proto.StatusOnline || peer.Status == proto.StatusBusy) {
+			// A dry run asks what can be done with the session: a live
+			// executor is that answer (nudge it), not an error (#795). A
+			// real resume still refuses.
+			if dryRun {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "repowire_session_id": id, "session_status": binding.Status,
+					"status": "active_executor", "capability": "active_executor", "executor_peer_id": binding.CurrentExecutorPeerID,
+					"backend": binding.Backend, "message": "the session has a live executor; nudge it instead", "action": "inspect"})
+				return
+			}
+			writeJSONError(w, http.StatusConflict, "active_executor: session already has a live executor")
+			return
+		}
 	}
 	runtimeID := ""
 	if binding.RuntimeSessionID != nil {
