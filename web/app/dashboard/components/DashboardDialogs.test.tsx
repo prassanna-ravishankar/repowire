@@ -168,6 +168,18 @@ describe("a machine that reports no capabilities (a daemon from before them)", (
     expect(spawnMachines(machines).map((x) => x.id)).toEqual(["new", "old", "older"]);
   });
 
+  it("spawn off where requests land is named too: the answering machine, else this machine", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/spawn/config") return new Response(JSON.stringify({ enabled: false, commands: {}, allowed_paths: [] }), { status: 200 });
+      return new Response(JSON.stringify({ panes: [] }), { status: 200 });
+    }));
+    const { unmount } = render(<SpawnDialog apiBase="" machines={[m("laptop", {})]} selfId="laptop" onClose={() => {}} onSpawned={() => {}} />);
+    expect(await screen.findByText("Spawn is disabled on laptop.")).toBeTruthy();
+    unmount();
+    render(<SpawnDialog apiBase="" onClose={() => {}} onSpawned={() => {}} />);
+    expect(await screen.findByText("Spawn is disabled on this machine.")).toBeTruthy();
+  });
+
   it("whose config says spawn is off: the sheet says so there, with the hint, and can't spawn", async () => {
     const posts: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

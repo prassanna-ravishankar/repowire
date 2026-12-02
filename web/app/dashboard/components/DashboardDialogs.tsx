@@ -189,7 +189,7 @@ export function SpawnDialog({
         </p>
       ) : config && !config.enabled ? (
         <div className="space-y-2 py-4 text-sm text-outline">
-          <p className="text-on-surface-variant">Spawn is disabled{target ? ` on ${target}` : ""}.</p>
+          <p className="text-on-surface-variant">Spawn is disabled on {machine || selfId || "this machine"}.</p>
           <p className="font-mono text-xs">Set daemon.spawn.commands and daemon.spawn.allowed_paths in ~/.repowire/config.yaml{target ? ` there` : ""}</p>
         </div>
       ) : (

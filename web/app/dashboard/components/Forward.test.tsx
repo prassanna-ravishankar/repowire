@@ -25,7 +25,7 @@ describe("ForwardPanel across machines", () => {
     render(<ForwardPanel itemId="inb-1" apiBase="" agents={AGENTS} onDone={() => {}} />);
     fireEvent.change(screen.getByLabelText("Forward to"), { target: { value: "repow-b" } });
     fireEvent.click(screen.getByRole("button", { name: "Forward" }));
-    expect((await screen.findByRole("status")).textContent).toBe("forwarded to @bravo@desk");
+    expect((await screen.findByRole("status")).textContent).toBe("Forwarded to @bravo@desk");
     expect(posts[0]).toMatchObject({ to: "repow-b@desk", forward: "inb-1" });
   });
 

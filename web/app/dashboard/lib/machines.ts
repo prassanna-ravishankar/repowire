@@ -157,13 +157,6 @@ export function targetOf(peer: { readOn?: string }): string | undefined {
 }
 
 /**
- * Whether a party in one of home's records (inbox items, asks, events) is
- * this agent. Home names an agent on another machine by an opaque remote id
- * and says it in parts beside it (remote, from_remote, to_remote): that agent
- * is matched by those parts, never by reading or building the id. A local
- * agent is its peer_id.
- */
-/**
  * Where a send to an agent goes: the address its daemon gives (a /peers
  * row's address, else a record's remote.address), as given. A local agent
  * without one (relay off, an older daemon) is its id. An agent on another
@@ -181,6 +174,13 @@ export function noAddressText(name: string): string {
   return `Can't send to ${name}: its machine didn't say where. Update Repowire there.`;
 }
 
+/**
+ * Whether a party in one of home's records (inbox items, asks, events) is
+ * this agent. Home names an agent on another machine by an opaque remote id
+ * and says it in parts beside it (remote, from_remote, to_remote): that agent
+ * is matched by those parts, never by reading or building the id. A local
+ * agent is its peer_id.
+ */
 export function isAgent(id: string | undefined, ref: RemoteRef | undefined, peerId: string, machine?: string): boolean {
   return machine ? ref?.machine === machine && ref.peer_id === peerId : id === peerId;
 }
