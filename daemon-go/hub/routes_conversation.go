@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/service/conversation"
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -62,12 +63,19 @@ func (l convLookup) Peer(id string) (string, string, bool) {
 
 func (l convLookup) OpenAsk(item *state.InboxItem) bool { return l.h.inbox.Answerable(item) }
 
-func (l convLookup) SendOpen(item *state.InboxItem) bool {
+func (l convLookup) SendState(item *state.InboxItem) string {
 	if l.h.ask == nil {
-		return false
+		return ""
 	}
 	ask, ok := l.h.ask.asks.Get(item.CorrelationID)
-	return ok && !ask.Closed
+	switch {
+	case !ok:
+		return ""
+	case !ask.Closed:
+		return "open"
+	}
+	outcome, _ := service.SendOutcome(ask, ask.CloseReason)
+	return outcome
 }
 
 // IsHuman: the human's id or name, a surface name, or a surface bridge's id

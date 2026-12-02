@@ -111,9 +111,10 @@ type Lookup interface {
 	Peer(id string) (name, role string, ok bool)
 	// OpenAsk reports whether the human can still answer the ask item.
 	OpenAsk(item *state.InboxItem) bool
-	// SendOpen reports whether the human's own send is still waiting for
-	// its agent (its ask is open).
-	SendOpen(item *state.InboxItem) bool
+	// SendState is the human's own send's state as the tracker knows it:
+	// "open" while its agent holds it, how it closed for a close not yet
+	// recorded on the item, "" when the tracker no longer has it.
+	SendState(item *state.InboxItem) string
 	// IsHuman reports whether a recorded sender id or name is the human:
 	// its peer id, or a surface it wrote through ("dashboard", an old
 	// Telegram bridge id). Older rows recorded those (#740).
@@ -307,15 +308,15 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 }
 
 // sendState is the human's own send's state: its recorded outcome (answered,
-// declined, withdrawn, expired, closed, lost), else open while its agent
-// still holds it. A send closed with no outcome yet reads lost; the startup
-// sweep records one for every such send.
+// declined, withdrawn, expired, closed, lost), else what the tracker says
+// (open, or a close whose outcome is still being written), else lost: the
+// daemon no longer holds it, and the startup sweep records that.
 func sendState(item *state.InboxItem, look Lookup) string {
-	switch {
-	case item.Resolution != "":
+	if item.Resolution != "" {
 		return item.Resolution
-	case look.SendOpen(item):
-		return "open"
+	}
+	if live := look.SendState(item); live != "" {
+		return live
 	}
 	return "lost"
 }

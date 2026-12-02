@@ -19,8 +19,13 @@ func (fakeLook) Peer(id string) (string, string, bool) {
 	}
 	return "", "", false
 }
-func (l fakeLook) OpenAsk(item *state.InboxItem) bool  { return l.open[item.ID] }
-func (l fakeLook) SendOpen(item *state.InboxItem) bool { return l.open[item.ID] }
+func (l fakeLook) OpenAsk(item *state.InboxItem) bool { return l.open[item.ID] }
+func (l fakeLook) SendState(item *state.InboxItem) string {
+	if l.open[item.ID] {
+		return "open"
+	}
+	return ""
+}
 
 func in(id, kind, from, cid string) state.InboxItem {
 	return state.InboxItem{ID: id, Direction: state.InboxIn, Kind: kind, FromPeerID: from, FromName: from, ToPeerID: "h", CorrelationID: cid, Text: "text " + id, CreatedAt: "2026-12-01T00:00:0" + id[len(id)-1:] + "Z"}

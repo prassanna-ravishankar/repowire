@@ -426,9 +426,10 @@ const (
 	OutcomeDeclined = "declined" // the agent declined it
 )
 
-// sendOutcome is how the human's own send reads once its ask closed, and why;
-// reply is the closer's words (a decline's reason).
-func sendOutcome(ask *Ask, reason, reply string) (outcome, why string) {
+// SendOutcome is how the human's own send reads once its ask closed with
+// reason, and why. A cancel reads withdrawn (the human took it back); a
+// cancel by anyone else is recorded as closed by RecordSendCancelled first.
+func SendOutcome(ask *Ask, reason string) (outcome, why string) {
 	switch reason {
 	case "ack", "ack_with_msg":
 		return OutcomeAnswered, ""
@@ -438,7 +439,11 @@ func sendOutcome(ask *Ask, reason, reply string) (outcome, why string) {
 		}
 		return OutcomeAnswered, ""
 	case "declined":
-		return OutcomeDeclined, strings.TrimSpace(reply)
+		why := ""
+		if ask.ReplyText != nil {
+			why = strings.TrimSpace(*ask.ReplyText)
+		}
+		return OutcomeDeclined, why
 	case "cancelled":
 		return ResolutionWithdrawn, ""
 	case "evicted", "expired":
@@ -451,30 +456,50 @@ func sendOutcome(ask *Ask, reason, reply string) (outcome, why string) {
 	return ResolutionClosed, reason
 }
 
-// RecordSendClosed records the outcome on the human's own item when an ask
-// the human sent closes, so every surface can show it (#762 item 5). Live
+// recordSendClosed records the outcome on the human's own item once the ask
+// it sent closed, so every surface can show it (#762 item 5). The settle
+// drainer calls it for every close, in the tracker's order, so evictions and
+// failed sends are recorded too. The first outcome recorded stays. Live
 // clients hear it as inbox_updated; nothing is posted to a surface.
-func (i *Inbox) RecordSendClosed(ctx context.Context, ask *Ask, reason, reply string) {
+func (i *Inbox) recordSendClosed(ctx context.Context, ask *Ask, reason string) {
+	outcome, why := SendOutcome(ask, reason)
+	by, byName := daemonResolver, ""
+	switch outcome {
+	case OutcomeAnswered, OutcomeDeclined:
+		by, byName = string(ask.ToPeerID), string(ask.ToPeerName)
+	case ResolutionWithdrawn:
+		by = string(ask.FromPeerID)
+	}
+	i.resolveSend(ctx, ask.CorrelationID, outcome, by, byName, why)
+}
+
+// RecordSendCancelled records that someone other than the human (the
+// operator, an orchestrator) cancelled the human's send: closed, by them,
+// with their reason. Called before the cancel closes the ask, so it is the
+// outcome that stays.
+func (i *Inbox) RecordSendCancelled(ctx context.Context, ask *Ask, by, byName, reason string) {
 	if i == nil || ask == nil {
 		return
 	}
 	if human, _ := i.Human(); human == "" || ask.FromPeerID != human {
 		return
 	}
-	items, err := i.store.UnresolvedOutboundAsks(ctx, ask.CorrelationID)
-	if err != nil {
-		log.Printf("inbox: outcome of %s: %v", ask.CorrelationID, err)
-		return
+	why := "cancelled by " + byName
+	if reason != "" {
+		why += ": " + reason
 	}
-	outcome, why := sendOutcome(ask, reason, reply)
-	by, byName := daemonResolver, ""
-	switch outcome {
-	case OutcomeAnswered, OutcomeDeclined:
-		by, byName = string(ask.ToPeerID), string(ask.ToPeerName)
+	i.resolveSend(ctx, ask.CorrelationID, ResolutionClosed, by, byName, why)
+}
+
+func (i *Inbox) resolveSend(ctx context.Context, cid, outcome, by, byName, why string) {
+	items, err := i.store.UnresolvedOutboundAsks(ctx, cid)
+	if err != nil {
+		log.Printf("inbox: outcome of %s: %v", cid, err)
+		return
 	}
 	for idx := range items {
 		if _, err := i.resolve(ctx, &items[idx], outcome, by, byName, why, false); err != nil {
-			log.Printf("inbox: outcome of %s: %v", ask.CorrelationID, err)
+			log.Printf("inbox: outcome of %s: %v", cid, err)
 		}
 	}
 }
@@ -787,7 +812,13 @@ func (i *Inbox) Answerable(item *state.InboxItem) bool {
 // event left, so the last update for an item tells the truth.
 func (i *Inbox) AskSettled(ev AskSettled) {
 	human, _ := i.Human()
-	if human == "" || ev.Ask == nil || (ev.Ask.ToPeerID != human && ev.MovedFrom != human && !(ev.Ask.Closed && ev.Ask.HeldBefore(human))) {
+	if human == "" || ev.Ask == nil {
+		return
+	}
+	held := ev.Ask.ToPeerID == human || ev.MovedFrom == human || (ev.Ask.Closed && ev.Ask.HeldBefore(human))
+	// The human's own send closing, however it closed (#762 item 5).
+	sent := ev.Ask.Closed && ev.Ask.FromPeerID == human
+	if !held && !sent {
 		return
 	}
 	i.settleMu.Lock()
@@ -877,6 +908,9 @@ func (i *Inbox) drainSettles() {
 					log.Printf("inbox: settle %s as %s: %v", item.ID, resolution, err)
 				}
 			}
+		}
+		if ev.Ask.Closed && ev.Ask.FromPeerID == human {
+			i.recordSendClosed(ctx, ev.Ask, ev.Reason)
 		}
 	}
 }

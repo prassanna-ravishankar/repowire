@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -382,7 +383,10 @@ func TestHumanSendsCarryTheirState(t *testing.T) {
 		deadline := time.Now().Add(3 * time.Second)
 		for {
 			item := stateOf(id)
-			if item["state"] == want || time.Now().After(deadline) {
+			// A closed send's state shows from the tracker at once; wait
+			// for its recorded outcome too.
+			recorded := want == "open" || item["resolution"] != nil
+			if (item["state"] == want && recorded) || time.Now().After(deadline) {
 				if item["state"] != want {
 					t.Fatalf("item %s state = %v, want %s: %+v", id, item["state"], want, item)
 				}
@@ -420,19 +424,93 @@ func TestHumanSendsCarryTheirState(t *testing.T) {
 		t.Fatalf("capabilities = %+v", caps)
 	}
 
-	// A send that closed with no outcome recorded (the tracker alone, as
-	// before this change or across a crash) reads lost until the startup
-	// sweep, which records answered when the agent's answer reached the
-	// human, else lost.
+	// A close inside the tracker (eviction, expiry) is recorded too.
 	quiet, quietItem := send("s4", "status?")
 	if _, ok := s.asks.Close(context.Background(), quiet, "expired"); !ok {
 		t.Fatal("could not close")
 	}
-	waitState(quietItem, "lost")
-	if _, err := s.h.inbox.SweepLost(context.Background()); err != nil {
+	waitState(quietItem, "expired")
+
+	// Cancelled by the operator: closed, by them, with their reason, not
+	// "withdrawn" (the human did not take it back).
+	cancelled, cancelledItem := send("s5", "long job")
+	if _, err := s.h.cancelAsk(context.Background(), operator, cancelled, "superseded by the plan"); err != nil {
 		t.Fatal(err)
 	}
-	if item := waitState(quietItem, "lost"); item["resolution"] == nil {
-		t.Fatalf("the sweep recorded no outcome: %+v", item)
+	res, _ := waitState(cancelledItem, "closed")["resolution"].(map[string]any)
+	if why, _ := res["reason"].(string); !strings.Contains(why, "superseded by the plan") || res["by"] == string(alpha.id) {
+		t.Fatalf("operator cancel resolution = %+v", res)
+	}
+
+	// Sends from before outcomes were recorded: the startup sweep records
+	// answered when the agent's answer reached the human, else lost, and
+	// leaves a send that is still open alone.
+	ctx := context.Background()
+	human, _ := s.h.inbox.Human()
+	legacy := func(id, cid string) {
+		t.Helper()
+		if err := s.store.InsertInboxItem(ctx, &state.InboxItem{
+			ID: id, Direction: state.InboxOut, Kind: "ask", TraceID: cid, TraceKind: "ask", CorrelationID: cid,
+			FromPeerID: string(human), FromName: "human", ToPeerID: string(alpha.id), ToName: "alpha-claude-code",
+			Text: "legacy " + id, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy("inb-legacy-a", "ask-legacy-a")
+	legacy("inb-legacy-b", "ask-legacy-b")
+	if err := s.store.InsertInboxItem(ctx, &state.InboxItem{
+		ID: "inb-legacy-answer", Direction: state.InboxIn, Kind: "answer", TraceID: "ask-legacy-a", CorrelationID: "ask-legacy-a",
+		FromPeerID: string(alpha.id), FromName: "alpha-claude-code", ToPeerID: string(human), Text: "done",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, stillOpen := send("s6", "still working on it?")
+	if _, err := s.h.inbox.SweepLost(ctx); err != nil {
+		t.Fatal(err)
+	}
+	waitState("inb-legacy-a", "answered")
+	waitState("inb-legacy-b", "lost")
+	waitState(stillOpen, "open")
+}
+
+// A denied approval reads "Denied" on every surface, recorded with the
+// surface it was denied from, not as a bare acknowledgement from "api".
+func TestDeniedApprovalReadsDenied(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{
+		"from_peer": string(alpha.id), "to_peer": "prass", "text": "run rm -rf build?",
+		"question": map[string]any{"kind": "choice", "scope": "tool_permission", "options": []any{
+			map[string]any{"id": "allow", "title": "Allow"},
+		}},
+	}))
+	cid := asked["correlation_id"].(string)
+	item := s.itemFor(t, cid)
+	if resp := postJSON(t, s.srv.URL+"/answer", map[string]any{"correlation_id": cid, "outcome": "denied", "surface": "dashboard"}); resp.StatusCode != 200 {
+		t.Fatalf("deny = %d %+v", resp.StatusCode, decodeBody(t, resp))
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		for _, raw := range anyList(s.conversation(t, "peer="+string(alpha.id))["items"]) {
+			it := raw.(map[string]any)
+			if it["id"] != item.ID {
+				continue
+			}
+			if it["question_scope"] != "tool_permission" {
+				t.Fatalf("question_scope = %v", it["question_scope"])
+			}
+			if answer, _ := it["answer"].(map[string]any); answer != nil {
+				if answer["text"] != "Denied" || answer["surface"] != "web" {
+					t.Fatalf("answer = %+v, want Denied from web", answer)
+				}
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no answer recorded")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
