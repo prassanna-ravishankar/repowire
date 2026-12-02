@@ -86,4 +86,11 @@ describe("resolutionLabel (#732)", () => {
     expect(resolutionLabel(item({ kind: "ask", resolution: "lost", resolved_by: "daemon" }))).toBe("Lost");
     expect(resolutionLabel(item({ kind: "ask", resolution: "closed", resolved_by: "daemon" }))).toBe("Closed");
   });
+
+  it("names a third-party closer as Conversation does, when the daemon sends the name", () => {
+    const withdrawn = item({ kind: "ask", resolution: "withdrawn", resolved_by: "repow-1-orch", resolved_by_name: "orchestrator" });
+    expect(resolutionLabel(withdrawn)).toBe("Withdrawn by @orchestrator");
+    expect(resolutionLabel({ ...withdrawn, resolved_by_name: "operator" })).toBe("Withdrawn by the operator");
+    expect(resolutionLabel({ ...withdrawn, resolved_by: "repow-h", resolved_by_name: "human" })).toBe("Withdrawn by you");
+  });
 });

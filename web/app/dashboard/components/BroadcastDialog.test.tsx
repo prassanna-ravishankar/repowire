@@ -26,8 +26,8 @@ describe("BroadcastDialog", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     render(<BroadcastDialog apiBase="/api" peers={PEERS} onClose={() => {}} />);
-    expect(screen.getByText(/2 peers in 2 circles/)).toBeTruthy();
-    const button = screen.getByRole("button", { name: /Broadcast to 2 peers here/ });
+    expect(screen.getByText(/2 agents in 2 circles/)).toBeTruthy();
+    const button = screen.getByRole("button", { name: /Broadcast to 2 agents here/ });
     expect((button as HTMLButtonElement).disabled).toBe(true); // nothing typed yet
     fireEvent.change(screen.getByLabelText("broadcast message"), { target: { value: "freeze merges" } });
     fireEvent.click(button);

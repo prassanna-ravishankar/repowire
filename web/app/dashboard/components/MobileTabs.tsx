@@ -30,7 +30,7 @@ function MobileTabButton({ active, label, badge = 0, onClick }: { active: boolea
       className={cn("flex flex-1 items-center justify-center gap-1.5 border-t-2 px-3 py-3 text-sm", active ? "border-primary font-semibold text-on-surface" : "border-transparent text-outline")}
     >
       {label}
-      {badge > 0 && <span className="rounded-full bg-primary px-1.5 font-mono text-[10px] font-bold text-on-primary">{badge}</span>}
+      {badge > 0 && <span className="rounded-full bg-warning px-1.5 font-mono text-[10px] font-bold text-surface">{badge}</span>}
     </button>
   );
 }

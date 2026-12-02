@@ -180,7 +180,7 @@ describe("ConversationView", () => {
     render(<Harness />);
     await inThread("merge #12?");
     expect(screen.queryByTestId("replying-to")).toBeNull();
-    const box = screen.getByLabelText("Message Orchestrator");
+    const box = screen.getByLabelText("Message the orchestrator");
     fireEvent.change(box, { target: { value: "status?" } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
@@ -195,7 +195,7 @@ describe("ConversationView", () => {
     render(<Harness initial={alphaView} />);
     await inThread("merge #12?");
     expect(screen.getByTestId("replying-to").textContent).toContain("merge #12?");
-    const box = screen.getByLabelText("Message alpha");
+    const box = screen.getByLabelText("Message @alpha");
     fireEvent.change(box, { target: { value: "yes" } });
 
     state.openAsks = [OPEN, NEWER];
@@ -212,7 +212,7 @@ describe("ConversationView", () => {
     const { calls } = stubFetch();
     render(<Harness initial={alphaView} />);
     await inThread("merge #12?");
-    const box = screen.getByLabelText("Message alpha");
+    const box = screen.getByLabelText("Message @alpha");
     fireEvent.change(box, { target: { value: "new topic" } });
     fireEvent.click(screen.getByLabelText("Send as a new message instead"));
     expect(screen.queryByTestId("replying-to")).toBeNull();
@@ -229,7 +229,7 @@ describe("ConversationView", () => {
     fireEvent.click(screen.getByTestId("talking-to"));
     fireEvent.click((await screen.findAllByRole("option"))[2]);
     await waitFor(() => expect(reads(calls).some((q) => q.get("peer") === ALPHA.peer_id)).toBe(true));
-    const box = await screen.findByLabelText("Message alpha");
+    const box = await screen.findByLabelText("Message @alpha");
     fireEvent.change(box, { target: { value: "hi" } });
     fireEvent.click(screen.getByLabelText("Send"));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
@@ -237,7 +237,7 @@ describe("ConversationView", () => {
 
     fireEvent.click(screen.getByRole("radio", { name: "All" }));
     await waitFor(() => expect(reads(calls).some((q) => q.get("zoom") === "all")).toBe(true));
-    expect(screen.queryByLabelText("Message alpha")).toBeNull();
+    expect(screen.queryByLabelText("Message @alpha")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Delivery" }));
     await waitFor(() => expect(reads(calls).some((q) => q.get("types") === "delivery")).toBe(true));
   });
@@ -247,7 +247,7 @@ describe("ConversationView", () => {
     render(<Harness />);
     await inThread("merge #12?");
     fireEvent.click(screen.getByRole("button", { name: /reply to @alpha/i }));
-    fireEvent.change(screen.getByLabelText("Message Orchestrator"), { target: { value: "on it" } });
+    fireEvent.change(screen.getByLabelText("Message the orchestrator"), { target: { value: "on it" } });
     fireEvent.click(screen.getByLabelText("Send"));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
     expect(posts(calls)[0]).toMatchObject({ in_reply_to: "inb-ask" });
@@ -400,6 +400,24 @@ describe("ConversationView answers", () => {
     render(<Harness />);
     await inThread("which DB?");
     expect(screen.getByText("Denied")).toBeInTheDocument();
+  });
+
+  it("reads an empty answer (Telegram's Got it) as Got it", async () => {
+    stubFetch({ items: [{ ...ASK, state: "answered", answer: { text: "", option_id: null } }], openAsks: [] });
+    render(<Harness />);
+    await inThread("merge #12?");
+    expect(screen.getByText("Got it")).toBeInTheDocument();
+    expect(screen.queryByText("acknowledged")).toBeNull();
+  });
+
+  it("needs-you counts in the picker use the Needs you words and colour", async () => {
+    stubFetch();
+    render(<Harness />);
+    await inThread("merge #12?");
+    fireEvent.click(screen.getByTestId("talking-to"));
+    const badge = screen.getAllByTitle(/needs? you$/)[0];
+    expect(badge.className).toContain("bg-warning");
+    expect(screen.queryByText(/questions? for you/)).toBeNull();
   });
 
   it("offers Got it on a text ask, and no chips at All", async () => {

@@ -324,6 +324,8 @@ export interface InboxItem {
   resolved_at?: string;
   /** Who closed it: a peer id, or "operator". */
   resolved_by?: string;
+  /** The closer's name, when the daemon sends it ("human" when you closed it). */
+  resolved_by_name?: string;
   resolution_reason?: string;
   question?: AskQuestion | null;
   attachments?: AttachmentRef[];
