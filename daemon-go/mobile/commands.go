@@ -72,18 +72,29 @@ func chatMessage(text string) (to, body string) {
 	return "", text
 }
 
-// isForwardCommand is any text that starts as fwd or forward, with or
-// without a slash.
+// isForwardCommand is text meant as the forward command: /fwd or /forward
+// in any form (a malformed one gets a usage hint, never sent as an
+// answer), or the bare word followed by @name. Without the slash, "Forward
+// port 8080 through the tunnel" is an ordinary message.
 func isForwardCommand(text string) bool {
-	first := strings.TrimPrefix(strings.ToLower(strings.Fields(text + " ")[0]), "/")
-	return first == "fwd" || first == "forward"
+	fields := strings.Fields(strings.ToLower(text))
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "/fwd", "/forward":
+		return true
+	case "fwd", "forward":
+		return len(fields) > 1 && strings.HasPrefix(fields[1], "@")
+	}
+	return false
 }
 
 // forwardCommand parses "fwd @name [note]" (or forward, with or without a
 // slash).
 func forwardCommand(text string) (fwd struct{ to, note string }, ok bool) {
 	fields := strings.SplitN(strings.TrimSpace(text), " ", 3)
-	if len(fields) < 2 || !isForwardCommand(fields[0]) {
+	if len(fields) < 2 || !isForwardCommand(text) {
 		return fwd, false
 	}
 	if !strings.HasPrefix(fields[1], "@") || len(fields[1]) < 2 {

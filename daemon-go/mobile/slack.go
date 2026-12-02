@@ -307,7 +307,9 @@ func (b *Slack) sendConversation(ctx context.Context, payload map[string]any, ro
 		return b.sendThread(ctx, root, ":x: Too long to send: "+escapeSlack(detail))
 	}
 	if err != nil {
-		return err
+		// Slack acks every envelope before it is handled, so nothing
+		// redelivers this message: say the outcome is unknown.
+		return b.sendThread(ctx, root, ":warning: Not sure it was sent ("+escapeSlack(err.Error())+"). Check `inbox` before sending it again.")
 	}
 	if failure != "" {
 		return b.sendThread(ctx, root, ":x: "+escapeSlack(failure))
@@ -382,15 +384,16 @@ func escapeSlack(text string) string {
 }
 
 // slackRetiredCommand is a sticky-target or notify command (#762): select,
-// switch or to with a name, a bare clear, or notify/fyi as the bare word or
-// with @name. "fyi the deploy is green" is ordinary text and is sent.
+// switch or to with @name, a bare clear, or notify/fyi as the bare word or
+// with @name. "switch branches", "to staging" and "fyi the deploy is
+// green" are ordinary text and are sent.
 func slackRetiredCommand(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	fields := strings.Fields(lower)
 	switch {
 	case lower == "clear":
 		return true
-	case len(fields) == 2 && (fields[0] == "select" || fields[0] == "switch" || fields[0] == "to"):
+	case len(fields) == 2 && strings.HasPrefix(fields[1], "@") && (fields[0] == "select" || fields[0] == "switch" || fields[0] == "to"):
 		return true
 	}
 	for _, word := range []string{"notify", "fyi"} {

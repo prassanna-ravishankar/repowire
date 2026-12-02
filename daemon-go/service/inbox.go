@@ -460,14 +460,15 @@ func SendOutcome(ask *Ask, reason string) (outcome, why string) {
 // it sent closed, so every surface can show it (#762 item 5). The settle
 // drainer calls it for every close, in the tracker's order, so evictions and
 // failed sends are recorded too. The first outcome recorded stays. Live
-// clients hear it as inbox_updated. A send that ends with no answer (it
-// expired, or could not be delivered) is also announced to the surface the
-// human wrote it on, under their message: otherwise a chat surface, which
-// shows no send state, would stay silent (#762 item 22). An answer needs no
-// notice (it arrives itself), nor does the human's own withdrawal.
+// clients hear it as inbox_updated. A send that expired unanswered is also
+// announced to the surface the human wrote it on, under their message:
+// otherwise a chat surface, which shows no send state, would stay silent
+// (#762 item 22). An answer needs no notice (it arrives itself), nor does
+// the human's own withdrawal, nor a send that failed at once (send_failed):
+// the route already told the surface it was not sent.
 func (i *Inbox) recordSendClosed(ctx context.Context, ask *Ask, reason string) {
 	outcome, why := SendOutcome(ask, reason)
-	announce := outcome == ResolutionExpired || (outcome == ResolutionClosed && (reason == "send_failed" || reason == "not_delivered"))
+	announce := outcome == ResolutionExpired
 	by, byName := daemonResolver, ""
 	switch outcome {
 	case OutcomeAnswered, OutcomeDeclined:

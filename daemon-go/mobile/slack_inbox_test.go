@@ -370,7 +370,7 @@ func TestSlackForwardsTheThreadsItem(t *testing.T) {
 		t.Fatalf("forward = %+v", req)
 	}
 	bad := threadReply("1712345678.000009")
-	bad["text"] = "fwd beta"
+	bad["text"] = "fwd @"
 	if err := bot.onEvent(context.Background(), bad); err != nil {
 		t.Fatal(err)
 	}

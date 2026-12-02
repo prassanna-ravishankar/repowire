@@ -223,7 +223,7 @@ func TestSlackRefusesRetiredCommands(t *testing.T) {
 	slackAPI, sent := recorder(t, "text")
 	bot := NewSlack("xoxb", "xapp", "C1", NewDaemonPeer(daemonServer.URL, "secret", "slack", "/slack", "default"))
 	bot.apiBase = slackAPI.URL
-	texts := []string{"notify @alpha hi", "fyi", "fyi @alpha done", "select beta", "switch beta", "clear"}
+	texts := []string{"notify @alpha hi", "fyi", "fyi @alpha done", "select @beta", "switch @beta", "clear"}
 	for _, text := range texts {
 		if err := bot.onEvent(context.Background(), map[string]any{"type": "message", "channel": "C1", "text": text}); err != nil {
 			t.Fatal(err)
@@ -245,7 +245,7 @@ func TestSlackRefusesRetiredCommands(t *testing.T) {
 // Text that merely starts with "fyi" is an ordinary message, not the old
 // command.
 func TestSlackFYIWordIsAMessage(t *testing.T) {
-	if slackRetiredCommand("fyi the deploy is green") || slackRetiredCommand("select the best option and go") || !slackRetiredCommand("fyi @alpha done") || !slackRetiredCommand("notify") {
+	if slackRetiredCommand("fyi the deploy is green") || slackRetiredCommand("select the best option and go") || slackRetiredCommand("switch branches") || slackRetiredCommand("to staging") || !slackRetiredCommand("fyi @alpha done") || !slackRetiredCommand("notify") {
 		t.Fatal("slackRetiredCommand matches the wrong text")
 	}
 	if slackAllCommand("all good") || slackAllCommand("all of it") || !slackAllCommand("all") || !slackAllCommand("All 5") {

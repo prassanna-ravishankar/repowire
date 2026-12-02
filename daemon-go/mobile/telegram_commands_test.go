@@ -257,3 +257,17 @@ func TestTelegramPhotoReplies(t *testing.T) {
 		})
 	}
 }
+
+// "Forward ..." without a slash and @name is ordinary text: as a swipe-reply
+// it answers the item, never a usage hint (review of #782).
+func TestForwardWordIsNotACommand(t *testing.T) {
+	for text, want := range map[string]bool{"/fwd": true, "/forward x": true, "fwd @beta": true, "Forward @beta note": true,
+		"Forward port 8080 through the tunnel": false, "fwd": false, "forwarded it": false} {
+		if isForwardCommand(text) != want {
+			t.Fatalf("isForwardCommand(%q) = %v", text, !want)
+		}
+	}
+	if fwd, ok := forwardCommand("fwd @beta take it"); !ok || fwd.to != "beta" || fwd.note != "take it" {
+		t.Fatalf("forwardCommand = %+v %v", fwd, ok)
+	}
+}
