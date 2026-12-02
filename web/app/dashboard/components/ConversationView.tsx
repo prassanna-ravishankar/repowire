@@ -26,7 +26,7 @@ import {
   type OpenAsk,
   type Zoom,
 } from "../lib/conversation";
-import { noAddressText, sendAddress } from "../lib/machines";
+import { noAddressText, recordHandle, sendAddress } from "../lib/machines";
 import { EmptyState } from "../../ui";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
@@ -139,6 +139,7 @@ export function ConversationView({
           peer={peer}
           to={row ? sendAddress(row.peer, { remote: row.remote }) : peer}
           peerName={peer === ALL_PEERS ? "the orchestrator" : `@${row?.display_name ?? peer}`}
+          unreachableAs={recordHandle(row?.display_name ?? peer, row?.remote)}
           openAsk={peer === ALL_PEERS ? null : newestOpenAsk(conv.openAsks, peer)}
           replyTo={replyTo}
           onClearReply={() => setReplyTo(null)}
@@ -632,6 +633,7 @@ function Composer({
   peer,
   to,
   peerName,
+  unreachableAs,
   openAsk,
   replyTo,
   onClearReply,
@@ -642,6 +644,8 @@ function Composer({
    *  for an agent on another machine whose machine gave none. */
   to: string | null;
   peerName: string;
+  /** How the no-address sentence names it (recordHandle). */
+  unreachableAs: string;
   openAsk: OpenAsk | null;
   replyTo: ConvItem | null;
   onClearReply: () => void;
@@ -681,7 +685,7 @@ function Composer({
     const body = text.trim();
     if (!body || sending) return;
     if (!target && peer !== ALL_PEERS && to === null) {
-      setStatus({ ok: false, message: noAddressText(peerName) });
+      setStatus({ ok: false, message: noAddressText(unreachableAs) });
       return;
     }
     setSending(true);

@@ -2,7 +2,7 @@ import type { Peer } from "../types";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sendConversation } from "./conversation";
-import { capabilitiesOf, fetchOn, isAgent, homeOfflineText, mergePeers, noAddressText, onMachine, peersOn, sendAddress, setHome, targetOf, useMachines } from "./machines";
+import { capabilitiesOf, fetchOn, isAgent, homeOfflineText, mergePeers, noAddressText, onMachine, recordHandle, peersOn, sendAddress, setHome, targetOf, useMachines } from "./machines";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -202,6 +202,11 @@ describe("an agent on another machine in home's records", () => {
     expect(sendAddress("peer-1", { address: "peer-1@laptop" })).toBe("peer-1@laptop");
     expect(sendAddress("peer-1")).toBe("peer-1");
     expect(noAddressText("@bravo@desk")).toBe("Can't send to @bravo@desk: its machine didn't say where. Update Repowire there.");
+    // Known only from records without a name: "an agent on <machine>", as the app says it.
+    expect(recordHandle("bravo@desk", ref)).toBe("@bravo@desk");
+    expect(recordHandle("peer-1@desk", ref)).toBe("an agent on desk");
+    expect(recordHandle(undefined, ref)).toBe("an agent on desk");
+    expect(recordHandle("alpha")).toBe("@alpha");
   });
 });
 

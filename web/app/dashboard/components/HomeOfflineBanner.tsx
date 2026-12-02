@@ -1,8 +1,8 @@
 "use client";
 
 // Home is offline (503 home_offline): the human's inbox lives there, so say
-// so plainly, with the machines still online (rfcs/machines.md; the app's
-// banner says the same).
+// so plainly, in the sentence every surface uses and nothing more (the
+// Machines page shows what is online).
 
 import { CloudOff } from "lucide-react";
 import { homeOfflineText, type HomeOffline } from "../lib/machines";
@@ -16,10 +16,7 @@ export function HomeOfflineBanner({ offline }: { offline: HomeOffline }) {
   return (
     <div role="status" data-testid="home-offline" className="flex items-start gap-2 border-b border-warning/40 bg-warning/10 px-4 py-2 text-sm text-on-surface md:px-6">
       <CloudOff className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-      <p>
-        {homeOfflineText(offline.homeId, offline.seenAt)}
-        {offline.online.length ? ` Online: ${list(offline.online)}.` : null}
-      </p>
+      <p>{homeOfflineText(offline.homeId, offline.seenAt)}</p>
     </div>
   );
 }

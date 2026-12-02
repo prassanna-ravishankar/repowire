@@ -239,6 +239,24 @@ describe("ConversationView", () => {
     expect(posts(calls)[0]).toMatchObject({ text: "status?", to: "peer-9@desk" });
   });
 
+  it("one known only from records, without a name: the sentence says an agent on its machine", async () => {
+    const calls: Call[] = [];
+    // The daemon's fallback name for a row with none: peer_id@machine.
+    const far = { peer: "opaque-7f3", remote: { machine: "desk", peer_id: "peer-9" }, display_name: "peer-9@desk", role: "agent", online: true, unread_count: 0, open_asks_count: 0 };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.startsWith("/conversations")) return jsonResponse({ conversations: [...ROWS.conversations, far] });
+      if (url.startsWith("/conversation?")) return jsonResponse({ peer: far.peer, remote: far.remote, zoom: "direct", items: [], older: null, newer: null, open_asks: [] });
+      return jsonResponse({ ok: true });
+    }));
+    render(<Harness initial={{ ...INITIAL_TALK, peer: far.peer }} />);
+    const box = await screen.findByLabelText("Message @peer-9@desk");
+    fireEvent.change(box, { target: { value: "status?" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    expect((await screen.findByText(/^Can't send to/)).textContent).toBe("Can't send to an agent on desk: its machine didn't say where. Update Repowire there.");
+    expect(posts(calls)).toHaveLength(0);
+  });
+
   it("an agent on another machine whose machine gave no address: the send says so and nothing goes", async () => {
     const calls: Call[] = [];
     const far = { peer: "opaque-7f3", remote: { machine: "desk", peer_id: "peer-9" }, display_name: "far", role: "agent", online: true, unread_count: 0, open_asks_count: 0 };
