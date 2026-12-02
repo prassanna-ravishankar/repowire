@@ -13,11 +13,12 @@ import (
 type fakeMachinesRelay struct {
 	rows []map[string]any
 	home string
+	seen string
 	err  error
 }
 
-func (f fakeMachinesRelay) MachineDescriptors(context.Context) ([]map[string]any, string, error) {
-	return f.rows, f.home, f.err
+func (f fakeMachinesRelay) MachineDescriptors(context.Context) ([]map[string]any, string, string, error) {
+	return f.rows, f.home, f.seen, f.err
 }
 
 // GET /machines is this machine plus the relay's registry, its own row
@@ -53,8 +54,12 @@ func TestMachinesRoute(t *testing.T) {
 	rows = anyList(both["machines"])
 	first, _ := rows[0].(map[string]any)
 	second, _ := rows[1].(map[string]any)
-	if len(rows) != 2 || both["home_id"] != "vm" || both["self"] != "laptop" || first["self"] != true || second["self"] != nil {
+	if len(rows) != 2 || both["home_id"] != "vm" || both["self"] != "laptop" || first["self"] != true || second["self"] != nil || both["home_seen_at"] != nil {
 		t.Fatalf("with the relay = %+v", both)
+	}
+	offline := get(fakeMachinesRelay{home: "vm", seen: "2026-12-02T17:00:00Z", rows: []map[string]any{{"id": "laptop", "home": false}}})
+	if offline["home_id"] != "vm" || offline["home_seen_at"] != "2026-12-02T17:00:00Z" {
+		t.Fatalf("home offline = %+v", offline)
 	}
 	down := get(fakeMachinesRelay{err: errors.New("relay down")})
 	if row, _ := anyList(down["machines"])[0].(map[string]any); down["home_id"] != "" || down["relay_error"] == nil || row["home"] != nil {

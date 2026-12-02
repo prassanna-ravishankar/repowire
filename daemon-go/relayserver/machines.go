@@ -80,16 +80,26 @@ func (s *Server) descriptorLocked(conn *daemonConn, home string) MachineDescript
 }
 
 // machines lists an owner's online machines, by id.
-func (s *Server) machines(userID string) ([]MachineDescriptor, string, error) {
-	home, err := s.tokens.home(userID)
+func (s *Server) machines(userID string) ([]MachineDescriptor, homeRow, error) {
+	home, err := s.tokens.homeRow(userID)
 	s.mu.Lock()
 	out := make([]MachineDescriptor, 0, len(s.users[userID]))
 	for _, conn := range s.users[userID] {
-		out = append(out, s.descriptorLocked(conn, home))
+		out = append(out, s.descriptorLocked(conn, home.Machine))
 	}
 	s.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, home, err
+}
+
+// homeFields is how every machines answer names home: its id, and when it
+// was last seen once the relay has seen it go (home_seen_at, RFC 3339).
+func homeFields(answer map[string]any, home homeRow) map[string]any {
+	answer["home_id"] = home.Machine
+	if !home.SeenAt.IsZero() {
+		answer["home_seen_at"] = home.SeenAt.Format(time.RFC3339)
+	}
+	return answer
 }
 
 // onMachineHello records a daemon's descriptor, settles the owner's home
@@ -240,7 +250,7 @@ func (s *Server) listMachines(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Relay state unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"machines": rows, "home_id": home})
+	writeJSON(w, http.StatusOK, homeFields(map[string]any{"machines": rows}, home))
 }
 
 // setHomeMachine is PUT /api/v1/machines/home: the human moves home on
@@ -347,11 +357,6 @@ func (s *tokenStore) homeRow(userID string) (homeRow, error) {
 		row.SeenAt = time.Unix(seen, 0).UTC()
 	}
 	return row, err
-}
-
-func (s *tokenStore) home(userID string) (string, error) {
-	row, err := s.homeRow(userID)
-	return row.Machine, err
 }
 
 func (s *tokenStore) putHome(userID string, row homeRow) error {

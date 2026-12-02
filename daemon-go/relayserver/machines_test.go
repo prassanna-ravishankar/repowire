@@ -213,6 +213,10 @@ func TestTunnelTargetsAMachine(t *testing.T) {
 	if detail, _ := out["detail"].(string); !strings.HasPrefix(detail, "Home machine laptop is offline (last seen ") || out["home_seen_at"] == nil {
 		t.Fatalf("home offline wording = %+v", out)
 	}
+	// The list says the same, so a surface can word it without a 503.
+	if code, list := getJSON(t, cookieRequest(t, http.MethodGet, server.URL+"/api/v1/machines", key, nil)); code != 200 || list["home_id"] != "laptop" || list["home_seen_at"] != out["home_seen_at"] {
+		t.Fatalf("machines with home offline = %d %+v", code, list)
+	}
 }
 
 // Daemons too old to say hello pin no home: requests go to the earliest
@@ -324,7 +328,7 @@ func TestRelayClientHelloAndHome(t *testing.T) {
 	if status := client.Status().HealthMap(); status["home"] != true || status["home_id"] != "laptop" {
 		t.Fatalf("health relay block = %+v", status)
 	}
-	rows, home, err := client.MachineDescriptors(ctx)
+	rows, home, _, err := client.MachineDescriptors(ctx)
 	if err != nil || home != "laptop" || len(rows) != 1 || rows[0]["id"] != "laptop" {
 		t.Fatalf("descriptors = %+v %q %v", rows, home, err)
 	}
@@ -453,6 +457,24 @@ func TestShareStoreAddsTheMachineColumn(t *testing.T) {
 		share, ok, err := s.tokens.share("sh_old")
 		if err != nil || !ok || share.Machine != "" {
 			t.Fatalf("old share = %+v %v %v", share, ok, err)
+		}
+	}
+}
+
+// The daemon's own /machines is reachable through the tunnel (it goes to
+// home, which answers with self), so the hosted dashboard uses the same
+// path as the local one.
+func TestTunnelCarriesMachines(t *testing.T) {
+	server := httptest.NewServer(New("").Handler())
+	t.Cleanup(server.Close)
+	key := "rw_test-tunnel-machines"
+	startMachine(t, server.URL, key, "laptop", "inst-a", inboxHello())
+	for _, req := range []*http.Request{
+		cookieRequest(t, http.MethodGet, server.URL+"/machines", key, nil),
+		cookieRequest(t, http.MethodPut, server.URL+"/machines/home", key, putBody(t, map[string]any{"id": "laptop"})),
+	} {
+		if code, out := getJSON(t, req); code != 200 || out["machine"] != "laptop" || out["path"] != req.URL.Path {
+			t.Fatalf("%s %s = %d %+v", req.Method, req.URL.Path, code, out)
 		}
 	}
 }

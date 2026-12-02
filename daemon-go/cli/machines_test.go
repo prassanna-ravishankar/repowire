@@ -2,10 +2,13 @@ package cli
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // repowire machines lists the daemon's GET /machines; machines home moves
@@ -40,4 +43,55 @@ func TestMachinesCommand(t *testing.T) {
 	if names := flagNames(map[string]any{"spawn": true, "inbox": true, "push": false}); strings.Join(names, ",") != "inbox,spawn" {
 		t.Fatalf("flags = %v", names)
 	}
+}
+
+// With home offline the CLI prints the one human sentence every surface
+// shows, then the way to move home on its own line.
+func TestMachinesHomeOffline(t *testing.T) {
+	seen := time.Now().Add(-5*time.Minute - 10*time.Second).UTC().Format(time.RFC3339)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"home_id": "vm", "home_seen_at": seen, "self": "laptop", "machines": []any{
+			map[string]any{"id": "laptop", "self": true, "home": false, "kind": "daemon"},
+		}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+	out := captureStdout(t, func() {
+		if code := machinesCommand(c, nil); code != 0 {
+			t.Fatalf("machines exited %d", code)
+		}
+	})
+	want := "\nYour home machine, vm, is offline (last seen 5 min ago). Your inbox and messages wait there until it is back.\n`repowire machines home MACHINE_ID` moves home.\n"
+	if !strings.HasSuffix(out, want) {
+		t.Fatalf("output = %q, want suffix %q", out, want)
+	}
+	now := time.Date(2026, 12, 2, 18, 0, 0, 0, time.UTC)
+	for at, want := range map[string]string{
+		"2026-12-02T17:59:30Z": "just now", "2026-12-02T15:10:00Z": "2 hr ago",
+		"2026-12-01T12:00:00Z": "1 day ago", "2026-11-28T18:00:00Z": "4 days ago", "": "",
+	} {
+		if got := seenAgo(at, now); got != want {
+			t.Errorf("seenAgo(%q) = %q, want %q", at, got, want)
+		}
+	}
+}
+
+func captureStdout(t *testing.T, run func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	done := make(chan string)
+	go func() {
+		raw, _ := io.ReadAll(r)
+		done <- string(raw)
+	}()
+	defer func() { os.Stdout = old }()
+	run()
+	_ = w.Close()
+	os.Stdout = old
+	return <-done
 }

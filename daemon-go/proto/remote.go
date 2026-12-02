@@ -43,6 +43,17 @@ func ParseRemotePeerID(id PeerID) (machine, peerID string, ok bool) {
 // IsRemotePeerID reports whether id names a peer on another machine.
 func IsRemotePeerID(id PeerID) bool { return strings.HasPrefix(string(id), remotePrefix) }
 
+// HomeOfflineHuman is the one sentence every human surface (web, app, CLI)
+// shows when the owner's home machine is offline; relative is how long ago
+// it was last seen ("5 min ago"), empty when unknown.
+func HomeOfflineHuman(home, relative string) string {
+	seen := ""
+	if relative != "" {
+		seen = " (last seen " + relative + ")"
+	}
+	return "Your home machine, " + home + ", is offline" + seen + ". Your inbox and messages wait there until it is back."
+}
+
 // HomeOfflineDetail is the one sentence the relay and every daemon use when
 // the owner's home machine is offline (rfcs/machines.md).
 func HomeOfflineDetail(home, seenAt string) string {

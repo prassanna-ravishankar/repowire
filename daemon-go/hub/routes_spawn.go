@@ -124,6 +124,11 @@ type SpawnConfigResponse struct {
 	Profiles        map[string]any             `json:"profiles"`
 	AllowedCommands []string                   `json:"allowed_commands"`
 	AllowedPaths    []string                   `json:"allowed_paths"`
+	// DefaultCircle is where this machine's spawns should land, for a
+	// spawn sheet to prefill (rfcs/machines.md): the orchestrator's circle
+	// here, else the circle most of this machine's live agents are in; ""
+	// when there is none, and the surface asks.
+	DefaultCircle string `json:"default_circle"`
 }
 
 func (h *Hub) handleSpawnConfig(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +153,36 @@ func (h *Hub) handleSpawnConfig(w http.ResponseWriter, r *http.Request) {
 		Profiles:        spawnProfiles(svc.Profiles()),
 		AllowedCommands: allowed,
 		AllowedPaths:    svc.AllowedPaths(),
+		DefaultCircle:   h.defaultSpawnCircle(),
 	})
+}
+
+// defaultSpawnCircle is the circle a new agent here most likely belongs
+// in: the live orchestrator's, else the one most live agents share (ties
+// to the name sorted first, so the answer is stable).
+func (h *Hub) defaultSpawnCircle() string {
+	if h.reg == nil {
+		return ""
+	}
+	counts := map[string]int{}
+	for _, p := range h.reg.GetAllPeers() {
+		if p.Status != proto.StatusOnline && p.Status != proto.StatusBusy || p.Circle == "" {
+			continue
+		}
+		if p.Role == proto.RoleOrchestrator {
+			return p.Circle
+		}
+		if p.Role == proto.RoleAgent {
+			counts[p.Circle]++
+		}
+	}
+	best := ""
+	for circle, n := range counts {
+		if n > counts[best] || (n == counts[best] && circle < best) {
+			best = circle
+		}
+	}
+	return best
 }
 
 func spawnProfiles(profiles map[proto.AgentType]map[string][]string) map[string]any {

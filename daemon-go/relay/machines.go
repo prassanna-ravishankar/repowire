@@ -76,49 +76,50 @@ func (c *Client) Machines(ctx context.Context) ([]string, error) {
 	return out.Machines, nil
 }
 
-// MachineDescriptors lists every online machine of the owner, this one
-// included, as the relay describes them (rfcs/machines.md), and the home
-// machine's id. A relay too old to send descriptors answers ids only.
-func (c *Client) MachineDescriptors(ctx context.Context) ([]map[string]any, string, error) {
+// machineList is the relay's answer to machine_list: the other online
+// machines' ids, every online machine's descriptor, and home.
+type machineList struct {
+	Machines    []string         `json:"machines"`
+	Descriptors []map[string]any `json:"descriptors"`
+	HomeID      string           `json:"home_id"`
+	HomeSeenAt  string           `json:"home_seen_at"`
+}
+
+func (c *Client) machineList(ctx context.Context) (machineList, error) {
+	var out machineList
 	status, body, err := c.machineFrame(ctx, map[string]any{"type": "machine_list"})
 	if err != nil {
-		return nil, "", err
+		return out, err
 	}
 	if status != http.StatusOK {
-		return nil, "", fmt.Errorf("relay machine list returned %d", status)
+		return out, fmt.Errorf("relay machine list returned %d", status)
 	}
-	var out struct {
-		Machines    []string         `json:"machines"`
-		Descriptors []map[string]any `json:"descriptors"`
-		HomeID      string           `json:"home_id"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, "", err
+	err = json.Unmarshal(body, &out)
+	return out, err
+}
+
+// MachineDescriptors lists every online machine of the owner, this one
+// included, as the relay describes them (rfcs/machines.md), the home
+// machine's id and when home was last seen (RFC 3339, empty when unknown).
+// A relay too old to send descriptors answers ids only.
+func (c *Client) MachineDescriptors(ctx context.Context) (rows []map[string]any, homeID, seenAt string, err error) {
+	out, err := c.machineList(ctx)
+	if err != nil {
+		return nil, "", "", err
 	}
 	if out.Descriptors == nil {
 		for _, id := range out.Machines {
 			out.Descriptors = append(out.Descriptors, map[string]any{"id": id, "kind": "daemon", "backends": []any{}, "capabilities": map[string]any{}})
 		}
 	}
-	return out.Descriptors, out.HomeID, nil
+	return out.Descriptors, out.HomeID, out.HomeSeenAt, nil
 }
 
 // HomeStatus is the relay's view of home: which machines are online (this
 // one excluded), the home machine's id and when it was last seen.
 func (c *Client) HomeStatus(ctx context.Context) (online []string, homeID, seenAt string, err error) {
-	status, body, err := c.machineFrame(ctx, map[string]any{"type": "machine_list"})
+	out, err := c.machineList(ctx)
 	if err != nil {
-		return nil, "", "", err
-	}
-	if status != http.StatusOK {
-		return nil, "", "", fmt.Errorf("relay machine list returned %d", status)
-	}
-	var out struct {
-		Machines   []string `json:"machines"`
-		HomeID     string   `json:"home_id"`
-		HomeSeenAt string   `json:"home_seen_at"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
 		return nil, "", "", err
 	}
 	return out.Machines, out.HomeID, out.HomeSeenAt, nil
