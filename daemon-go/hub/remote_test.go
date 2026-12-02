@@ -618,6 +618,17 @@ func TestRemoteWaitTakesTheReplyWithoutAPush(t *testing.T) {
 		t.Fatalf("wait %v", wait)
 	}
 	asker.quiet(t, 300*time.Millisecond)
+
+	// A reconcile that read the row as undelivered before the wait took the
+	// reply, and delivers it after the wait ended, owes no push (the CI
+	// flake after #775).
+	stale, err := alpha.store.GetOutbound(context.Background(), cid)
+	if err != nil || !stale.Delivered {
+		t.Fatalf("after the wait %+v %v", stale, err)
+	}
+	stale.Delivered = false
+	alpha.h.deliverOutbound(context.Background(), stale)
+	asker.quiet(t, 300*time.Millisecond)
 }
 
 // A remote notify is dispatched at most once: no fallback queue on a

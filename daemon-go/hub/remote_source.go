@@ -256,6 +256,14 @@ func (h *Hub) deliverOutbound(ctx context.Context, row state.RemoteOutbound) {
 	// reply is also recorded for the asker on this, its own, machine (#690),
 	// so an asker that stopped waiting reads it with read_message.
 	pull := row.ReplyDelivery == "pull" || h.remote.waited(row.ID)
+	if !pull {
+		// row may be a snapshot from before a waiter took the reply. A
+		// waiter marks the row delivered before it stops counting as
+		// waiting, so once it no longer counts, a fresh read shows that.
+		if fresh, err := h.store.GetOutbound(ctx, row.ID); err != nil || fresh.Delivered {
+			return
+		}
+	}
 	if pull || (reason == "ack" && row.Reply == nil) {
 		if pull && row.Reply != nil && h.messages != nil {
 			h.messages.Record(ctx, state.PeerMessage{
