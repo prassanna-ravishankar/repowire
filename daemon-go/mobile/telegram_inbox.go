@@ -520,27 +520,7 @@ func (b *Telegram) onInboxResolved(ctx context.Context, message map[string]any) 
 		_ = b.call(ctx, "editMessageReplyMarkup", map[string]any{"chat_id": b.chatID, "message_id": ref,
 			"reply_markup": map[string]any{"inline_keyboard": []any{}}}, nil)
 	}
-	if to := textField(message, "sent_to"); to != "" {
-		// The human's own send ended with no answer: say so under it.
-		note := "⚠️ No answer from @" + to
-		if reason := textField(message, "reason"); reason != "" {
-			note += ": " + reason
-		}
-		return b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": note + ".",
-			"reply_parameters": map[string]any{"message_id": refs[0], "allow_sending_without_reply": true}}, nil)
-	}
-	verb := map[string]string{"resolved": "Resolved", "expired": "Expired", "closed": "Closed", "lost": "Lost"}[textField(message, "resolution")]
-	if verb == "" {
-		verb = "Withdrawn"
-	}
-	note := "↩︎ " + verb
-	if by := textField(message, "by"); by != "" {
-		note += " by " + by
-	}
-	if reason := textField(message, "reason"); reason != "" {
-		note += ": " + reason
-	}
-	note += ". Nothing to answer."
+	note := resolvedNote(message)
 	return b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": note,
 		"reply_parameters": map[string]any{"message_id": refs[0], "allow_sending_without_reply": true}}, nil)
 }

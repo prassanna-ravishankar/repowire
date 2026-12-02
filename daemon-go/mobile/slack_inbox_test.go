@@ -269,41 +269,37 @@ func TestSlackThreadReplyRepliesThroughTheInbox(t *testing.T) {
 	}
 }
 
-// A reply in a thread that is no inbox item's (404) is an ordinary message:
-// it goes to the current conversation as an ask.
-func TestSlackThreadReplyElsewhereFallsBackToAnAsk(t *testing.T) {
+// A reply in a thread that is no inbox item's (404) is a new message to the
+// orchestrator, answered in that thread.
+func TestSlackThreadReplyElsewhereIsANewMessage(t *testing.T) {
 	api := newFakeSlackAPI(t, nil)
 	daemon, requests := fakeInboxDaemon(t, http.StatusNotFound)
 	bot, _ := newSlackSurface(t, api.URL, daemon.URL)
-	bot.setTarget("repow-1-orch")
 	if err := bot.onEvent(context.Background(), threadReply("1712345678.000009")); err != nil {
 		t.Fatal(err)
 	}
 	if req := nextAction(requests); req.path != "/inbox/reply" {
 		t.Fatalf("first request = %+v", req)
 	}
-	ask := nextAction(requests)
-	origin, _ := ask.payload["origin"].(map[string]any)
-	if ask.path != "/ask" || ask.payload["to_peer"] != "repow-1-orch" || origin["surface"] != "slack" || origin["ref"] != "1712345678.000009" {
-		t.Fatalf("fallback = %+v (origin must be the thread root)", ask)
+	sent := nextAction(requests)
+	if sent.path != "/conversation" || sent.payload["to"] != nil || sent.payload["surface"] != "slack" || sent.payload["ref"] != "1712345678.000009" {
+		t.Fatalf("fallback = %+v (ref must be the thread root)", sent)
 	}
 }
 
-// A top-level channel message is an ask whose origin is its own ts, so the
+// A top-level channel message is a send whose ref is its own ts, so the
 // agent's answer threads under it.
-func TestSlackChannelAskCarriesItsOrigin(t *testing.T) {
+func TestSlackChannelMessageCarriesItsRef(t *testing.T) {
 	api := newFakeSlackAPI(t, nil)
 	daemon, requests := fakeInboxDaemon(t, http.StatusOK)
 	bot, _ := newSlackSurface(t, api.URL, daemon.URL)
-	bot.setTarget("repow-1-orch")
 	msg := map[string]any{"type": "message", "channel": "C1", "user": "U1", "text": "status?", "ts": "1712345678.000700"}
 	if err := bot.onEvent(context.Background(), msg); err != nil {
 		t.Fatal(err)
 	}
-	ask := nextAction(requests)
-	origin, _ := ask.payload["origin"].(map[string]any)
-	if ask.path != "/ask" || origin["surface"] != "slack" || origin["ref"] != "1712345678.000700" {
-		t.Fatalf("ask = %+v", ask)
+	sent := nextAction(requests)
+	if sent.path != "/conversation" || sent.payload["surface"] != "slack" || sent.payload["ref"] != "1712345678.000700" || sent.payload["idempotency_key"] != "slack:1712345678.000700" {
+		t.Fatalf("send = %+v", sent)
 	}
 }
 
@@ -352,6 +348,89 @@ func TestSlackPlainItemHasNoButtons(t *testing.T) {
 	bot, _ := newSlackSurface(t, api.URL, "http://127.0.0.1:1")
 	bot.handleInboxItem(context.Background(), inboxFrame("inb-8", "notify", "build is green", "", nil))
 	if posts := api.posts(); len(posts) != 1 || posts[0].payload["blocks"] != nil {
+		t.Fatalf("posts = %+v", posts)
+	}
+}
+
+// fwd @name in an item's thread forwards that item by its thread root, as
+// Telegram's swipe-reply /fwd does (#762 item 23); a malformed one is never
+// sent as an answer.
+func TestSlackForwardsTheThreadsItem(t *testing.T) {
+	api := newFakeSlackAPI(t, nil)
+	daemon, requests := fakeInboxDaemon(t, http.StatusOK)
+	bot, _ := newSlackSurface(t, api.URL, daemon.URL)
+	fwd := threadReply("1712345678.000009")
+	fwd["text"] = "fwd @beta can you take this?"
+	if err := bot.onEvent(context.Background(), fwd); err != nil {
+		t.Fatal(err)
+	}
+	req := nextAction(requests)
+	if req.path != "/conversation" || req.payload["forward_ref"] != "1712345678.000009" || req.payload["to"] != "beta" || req.payload["text"] != "can you take this?" ||
+		req.payload["surface"] != "slack" || req.payload["idempotency_key"] != "slack:1712345678.000900" {
+		t.Fatalf("forward = %+v", req)
+	}
+	bad := threadReply("1712345678.000009")
+	bad["text"] = "fwd beta"
+	if err := bot.onEvent(context.Background(), bad); err != nil {
+		t.Fatal(err)
+	}
+	for len(requests) > 0 {
+		if extra := <-requests; extra.method == http.MethodPost {
+			t.Fatalf("a malformed fwd was sent: %+v", extra)
+		}
+	}
+}
+
+// inbox and all are the same digests as Telegram's /inbox and /all.
+func TestSlackInboxAndAllAreTheSharedDigests(t *testing.T) {
+	daemon, seen := commandDaemon(t, http.StatusOK, `{}`)
+	slackAPI, sent := recorder(t, "text")
+	bot := NewSlack("xoxb", "xapp", "C1", NewDaemonPeer(daemon.URL, "", "slack", "/slack", "default"))
+	bot.apiBase = slackAPI.URL
+	for _, text := range []string{"inbox", "all 5"} {
+		if err := bot.onEvent(context.Background(), map[string]any{"type": "message", "channel": "C1", "text": text, "ts": "1.1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := sent()
+	if len(got) != 2 || !strings.Contains(got[0], "2 need you") || !strings.Contains(got[0], "Unread:") || !strings.Contains(got[1], "@alpha: tests green") {
+		t.Fatalf("answers = %q", got)
+	}
+	for _, req := range seen() {
+		if req.method == http.MethodPost {
+			t.Fatalf("a command was sent as a message: %+v", req)
+		}
+	}
+}
+
+// An item closed without the human, or the human's own send that ended
+// unanswered, is said in its thread, worded as on Telegram.
+func TestSlackSaysAResolutionInTheThread(t *testing.T) {
+	var mu sync.Mutex
+	var posts []map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		mu.Lock()
+		posts = append(posts, payload)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(api.Close)
+	bot := NewSlack("xoxb", "xapp", "C1", NewDaemonPeer("http://127.0.0.1:1", "", "slack", "/slack", "default"))
+	bot.apiBase = api.URL
+	for _, frame := range []map[string]any{
+		{"type": "inbox_resolved", "item_id": "inb-1", "resolution": "withdrawn", "by": "@alpha", "refs": []any{"1.000100"}},
+		{"type": "inbox_resolved", "item_id": "inb-2", "resolution": "expired", "reason": "no answer before it expired", "refs": []any{"1.000200"}, "sent_to": "gone"},
+	} {
+		if err := bot.onDaemon(context.Background(), frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(posts) != 2 || posts[0]["thread_ts"] != "1.000100" || !strings.Contains(posts[0]["text"].(string), "Withdrawn by @alpha") ||
+		posts[1]["thread_ts"] != "1.000200" || !strings.Contains(posts[1]["text"].(string), "No answer from @gone") {
 		t.Fatalf("posts = %+v", posts)
 	}
 }

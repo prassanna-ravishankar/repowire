@@ -6,7 +6,7 @@ The Slack bot is a human control surface that registers as the `slack` peer and 
 
 ## When to use it
 
-Use Slack when a team channel should be able to select peers and send tracked messages into the mesh (every message is tracked until it is answered; there is no notify or FYI).
+Use Slack when a team channel should be the Direct view of every conversation, as the Telegram chat is: asks, answers and notices for you, each labelled with its agent. Every message you send is tracked until it is answered (there is no notify or FYI) and waits for an agent that is offline.
 
 Use Telegram for personal phone control and file uploads. Use the dashboard for timelines, jobs, and richer inspection.
 
@@ -44,12 +44,15 @@ In the configured channel:
 
 | Input | What happens |
 | --- | --- |
-| `select <peer>` or `switch <peer>` | Sticky-route messages to that peer |
-| `@peer message` | Open an ask to a specific peer |
-| Plain text after `select` | Open an ask to the sticky target |
-| Tap a Block Kit peer button | Equivalent to `select` |
+| `message` | Send to the orchestrator, which routes it |
+| `@peer message` | Send to that agent |
+| Reply in an item's thread | Answer it (see Threads below) |
+| `fwd @peer [note]` in an item's thread | Forward that item to another agent: an open ask you hold moves to it, anything else is sent on, quoted |
+| `inbox` | What needs you (open asks, oldest first), then what is unread |
+| `all [n]` | A digest of the last `n` items (default 10, at most 50) across every agent |
+| `peers` | Who is online |
 
-The bot posts peer picker buttons on demand, similar to the Telegram inline keyboard.
+Each message you send gets a short confirmation in its thread, and the agent's answer is posted there. The old `select`, `switch`, `clear`, `notify` and `fyi` commands, and the peer buttons, are gone; the bot says so instead of sending them.
 
 ## Commands and API
 
@@ -66,11 +69,11 @@ The bot uses the daemon's normal peer registration, ask, notify, and event route
 The bot declares itself an inbox surface, so the daemon pushes each [inbox](../../concepts/human-inbox.md) item to the channel and the sender gets a receipt. `repowire trace <delivery id>` shows whether the push reached Slack (`surface_pushed`, with the message `ts`) or failed (`surface_failed` with `network`, `rate_limited`, `rejected`, `too_long`, `overloaded` or `no_receipt`).
 
 - **Threads.** Each new item starts its own thread. An item on the same ask as an earlier one (an agent's answer to your question, a follow-up) is posted in that item's thread.
-- **Replies.** Reply in a thread to answer it. A Slack thread reply targets the thread, not one message: it answers the thread's open question when there is one (even under a later progress note), and otherwise the newest item posted there. The reply goes through `POST /inbox/reply`: it acks the ask behind the item, marks the item read on every surface, and threads the agent's next answer under it. A reply in any other thread, or a new message in the channel, is an ordinary ask to the sticky target, and the agent's answer is posted in that message's thread.
+- **Replies.** Reply in a thread to answer it. A Slack thread reply targets the thread, not one message: it answers the thread's open question when there is one (even under a later progress note), and otherwise the newest item posted there. The reply goes through `POST /inbox/reply`: it acks the ask behind the item, marks the item read on every surface, and threads the agent's next answer under it. A reply in any other thread, or a new message in the channel, is a new message to the orchestrator (or to `@name`), and the agent's answer is posted in that message's thread. When an item closes without you (its agent withdrew it, or it expired), or a message you sent gets no answer, a note in its thread says so.
 - **Buttons.** A choice question shows its options as buttons, an acknowledge question one Got it button, and a tool approval adds Deny. A tap answers through the inbox, and the outcome is posted in the item's thread.
 - **Quiet hours.** The bot declares `inbox_hold`, so `human.surfaces.slack.quiet_hours` holds its pushes in the configured window ([quiet hours](../../concepts/human-inbox.md#quiet-hours)).
 
-No extra scopes are needed beyond the setup above. Thread replies arrive as ordinary channel `message` events, and buttons use the interactivity the peer picker already needs.
+No extra scopes are needed beyond the setup above. Thread replies arrive as ordinary channel `message` events, and buttons use Socket Mode interactivity.
 
 Unlike Telegram, Slack has no read sweep: a message you type in the channel does not mark earlier items read. Reply to an item or tap its button, or read it on the dashboard.
 
