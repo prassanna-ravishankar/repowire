@@ -20,7 +20,13 @@ let session: URLSession = {
     return URLSession(configuration: configuration)
 }()
 let api = RelayAPI(baseURL: relay, key: args[2], session: session)
-let target = args[3]
+// `standin` on a rehearsal daemon: an agent of the check's own, registered and
+// held online for the run, so no human-facing step touches the live mesh.
+let standin: OnlineAgent? =
+    if args[3] == "standin", let token = ProcessInfo.processInfo.environment["E2E_BEARER"] {
+        try await connectAgent(role: "agent", token: token)
+    } else { nil }
+let target = standin?.peerId ?? args[3]
 let wanted = Set(args.dropFirst(4))
 var failures = 0
 
