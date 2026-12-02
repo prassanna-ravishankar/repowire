@@ -64,8 +64,10 @@ describe("aiming reads at a machine", () => {
   it("targetOf aims at an agent's machine only when it isn't the one answering", () => {
     expect(targetOf({ machine: "desk" }, "laptop")).toBe("desk");
     expect(targetOf({ machine: "laptop" }, "laptop")).toBeUndefined();
-    // Home offline: nothing answers untargeted, so every agent is read on its own machine.
-    expect(targetOf({ machine: "laptop" }, "")).toBe("laptop");
+    // The answering machine unknown (a daemon without /machines, as the live
+    // one before machines): one machine, so no agent is elsewhere, though
+    // every row names its host.
+    expect(targetOf({ machine: "laptop" }, "")).toBeUndefined();
   });
 });
 
@@ -108,6 +110,8 @@ describe("home offline", () => {
     expect(result.current.homeOffline).toEqual({ homeId: "laptop", seenAt: "2026-12-02T10:00:00Z", online: ["desk", "box"] });
     expect(result.current.others).toEqual(["desk", "box"]);
     expect(result.current.homeId).toBe("laptop");
+    // Home stands for the answering machine: its rows stay local, the others' agents are aimed.
+    expect(result.current.selfId).toBe("laptop");
     expect(result.current.available).toBe(false);
   });
 

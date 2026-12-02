@@ -115,6 +115,26 @@ describe("Dashboard across machines", () => {
     expect(screen.queryByTestId("machines-unread")).toBeNull();
   });
 
+  it("a daemon without /machines is one machine: its agents (rows naming their host) are local", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/machines") return new Response("404 page not found", { status: 404 });
+      if (url === "/peers") return jsonResponse({ peers: [agent("here-1", "my-laptop.local"), agent("here-2", "my-laptop.local")] });
+      if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
+      if (url.startsWith("/events")) return jsonResponse([]);
+      return jsonResponse({});
+    }));
+    render(<Dashboard />);
+    const places = (await screen.findAllByRole("navigation", { name: "Places" }))[0];
+    fireEvent.click(within(places).getByRole("button", { name: "Agents" }));
+    expect((await screen.findAllByText(/here-1/)).length).toBeGreaterThan(0);
+    fireEvent.click(await screen.findByRole("button", { name: "More" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Broadcast to the mesh…" }));
+    const audience = await screen.findByRole("list", { name: "broadcast audience" });
+    expect(audience.textContent).toContain("here-1");
+    expect(audience.textContent).toContain("here-2");
+  });
+
   it("the broadcast counts only this machine's agents, the ones /broadcast reaches", async () => {
     stubMesh(() => jsonResponse({ peers: [agent("far-1", "desk")] }));
     render(<Dashboard />);

@@ -82,7 +82,9 @@ export function useMachines(apiBase: string, signal: number): MachinesState {
     })();
   }, [apiBase, signal, tick]);
   const reload = useCallback(() => setTick((t) => t + 1), []);
-  const selfId = data?.self ?? "";
+  // Home offline: untargeted requests are home's, so home stands for this
+  // machine (its last-read rows stay local; the others' agents are aimed).
+  const selfId = data?.self ?? homeOffline?.homeId ?? "";
   const others = homeOffline ? homeOffline.online : (data?.machines ?? []).map((m) => m.id).filter((id) => id && id !== selfId);
   return {
     machines: data?.machines ?? [],
@@ -144,8 +146,15 @@ export function onMachine(path: string, machine?: string | null): string {
   return `${path}${path.includes("?") ? "&" : "?"}machine=${encodeURIComponent(machine)}`;
 }
 
-/** The machine to aim an agent's own reads at: none when it runs where untargeted requests land. */
+/**
+ * The machine to aim an agent's own reads at: none when it runs where
+ * untargeted requests land. With the answering machine unknown (a daemon
+ * without GET /machines, or machines not read yet) there is one machine as
+ * far as the dashboard knows, so none: every agent's row still names its
+ * host in machine, and that is not another machine.
+ */
 export function targetOf(peer: { machine?: string }, selfId: string): string | undefined {
+  if (!selfId) return undefined;
   return peer.machine && peer.machine !== selfId ? peer.machine : undefined;
 }
 
