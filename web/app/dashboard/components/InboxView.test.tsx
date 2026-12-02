@@ -81,6 +81,44 @@ describe("InboxView", () => {
     expect(screen.queryByText("unread")).toBeNull();
   });
 
+  it("an opened unread item stays open after reading it takes it off the Unread list", async () => {
+    let read = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        read = true;
+        return jsonResponse({ ok: true });
+      }
+      if (url.includes("needs_reply=1")) return jsonResponse({ items: [] });
+      if (url.includes("unread=1")) return jsonResponse({ items: read ? [] : [NOTIFY] });
+      return jsonResponse({ items: [] });
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    fireEvent.click(await screen.findByRole("radio", { name: "Unread" }));
+    fireEvent.click(await screen.findByRole("button", { name: /@orchestrator/ }));
+    await waitFor(() => expect(read).toBe(true));
+    // The inbox event for the read reloads Unread without the item.
+    rerender(<Harness signal={1} />);
+    expect(await screen.findByText("all read")).toBeInTheDocument();
+    expect(screen.getAllByText(/PR is up/).length).toBeGreaterThan(0);
+  });
+
+  it("stops reading the unread list once the Inbox is left", async () => {
+    const fetchMock = vi.fn(async (_url: string) => jsonResponse({ items: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    function Page({ signal, show }: { signal: number; show: boolean }) {
+      const inbox = useInbox("", signal);
+      return show ? <InboxView inbox={inbox} apiBase="" /> : null;
+    }
+    const { rerender } = render(<Page signal={0} show />);
+    fireEvent.click(await screen.findByRole("radio", { name: "Unread" }));
+    const unreadReads = () => fetchMock.mock.calls.filter(([url]) => String(url).includes("unread=1")).length;
+    await waitFor(() => expect(unreadReads()).toBe(1));
+    rerender(<Page signal={0} show={false} />);
+    rerender(<Page signal={1} show={false} />);
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes("needs_reply=1"))).toBe(true));
+    expect(unreadReads()).toBe(1);
+  });
+
   it("a slow, superseded Needs you read never overwrites a newer one", async () => {
     let releaseFirst: () => void = () => {};
     let needsCalls = 0;

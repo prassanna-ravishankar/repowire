@@ -48,22 +48,28 @@ export function InboxView({
   /** Open an item in its home conversation. */
   onOpenConversation?: (id: string) => void;
 }) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // The opened item, kept as opened: reading it can take it off the list in
+  // view (Unread), and it stays open until closed.
+  const [opened, setOpened] = useState<InboxItem | null>(null);
+  const selectedId = opened?.id ?? null;
   // All | Needs you | Unread, as the app filters it. Each list is the
   // daemon's own, never a filter over the loaded page.
   const [filter, setFilter] = useState<Filter>(needsYou ? "needsYou" : "all");
   const { wantUnread } = inbox;
   useEffect(() => {
     wantUnread(filter === "unread");
+    // Away from the Inbox, nothing reads the unread list.
+    return () => wantUnread(false);
   }, [filter, wantUnread]);
   // The paged list in view (Needs you is unpaged).
   const paged: InboxList = filter === "unread" ? inbox.unread : inbox;
   const shown = filter === "needsYou" ? inbox.needsYou : paged.items;
   const selected =
-    [shown, inbox.items, inbox.needsYou, inbox.unread.items].map((list) => list.find((item) => item.id === selectedId)).find(Boolean) ?? null;
+    // The freshest copy of the opened item, or the one opened when no list holds it now.
+    [shown, inbox.items, inbox.needsYou, inbox.unread.items].map((list) => list.find((item) => item.id === selectedId)).find(Boolean) ?? opened;
 
   const open = (item: InboxItem) => {
-    setSelectedId(item.id);
+    setOpened(item);
     if (!item.read) inbox.markRead(item.id);
   };
 
@@ -133,7 +139,7 @@ export function InboxView({
               key={selected.id}
               item={selected}
               apiBase={apiBase}
-              onBack={() => setSelectedId(null)}
+              onBack={() => setOpened(null)}
               onReply={(body) => inbox.reply(selected.id, body)}
               onAnswer={(a) => inbox.answer(selected, a)}
               onOpenConversation={onOpenConversation ? () => onOpenConversation(selected.id) : undefined}
