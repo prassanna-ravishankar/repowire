@@ -47,7 +47,7 @@ In the configured channel:
 | `message` | Send to the orchestrator, which routes it |
 | `@peer message` | Send to that agent |
 | Reply in an item's thread | Answer it (see Threads below) |
-| `fwd @peer [note]` in an item's thread | Forward that item to another agent: an open ask you hold moves to it, anything else is sent on, quoted |
+| `fwd @peer [note]` in an item's thread | Forward that item to another agent: an open ask you hold moves to it, anything else is sent on, quoted; to `name@machine` it is always sent on, quoted, and an open ask stays yours |
 | `inbox` | What needs you (open asks, oldest first), then what is unread |
 | `all [n]` | A digest of the last `n` items (default 10, at most 50) across every agent |
 | `agents` (or `peers`) | Who is online |

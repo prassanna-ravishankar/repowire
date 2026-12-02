@@ -43,7 +43,10 @@ name a machine.
 - It never moves to another machine by itself. While home is offline, a
   request that names no machine gets `home_offline`, with when home was last
   seen and the machines that are online. The relay never sends it to
-  another machine's inbox instead.
+  another machine's inbox instead. Every place says it in one sentence,
+  "Home machine X is offline (last seen T).", and `repowire machines`
+  adds: "Your home machine, X, is offline. Your inbox and messages wait
+  there until it is back; `repowire machines home MACHINE_ID` moves home."
 - Move it on purpose:
 
   ```bash
@@ -54,6 +57,42 @@ name a machine.
 
 Home is the one thing the relay stores about machines. It sits next to share
 links in the relay's state database ([relay](../operate/relay.md)).
+
+## The human across machines
+
+The human is one person with one inbox, on home. Circles still bound agents,
+but not the human.
+
+- **The human to an agent.** A send to `name@machine` (or
+  `peer_id@machine`) from any of the human's surfaces reaches that agent,
+  whatever its circle. The agent hears it from `@human`. Its answer, and the
+  send's state, come back to the human's conversation as a local send's do.
+- **An agent to the human.** An agent on a machine that is not home that
+  asks or notifies plain `human` reaches home's inbox (Needs you). The
+  human's reply there reaches the agent, and threads and `in_reply_to` work
+  as they do locally. There is no `human@machine` address.
+- **Where plain `human` goes.** With the relay off, or before the relay has
+  said which machine is home, it is this machine's inbox, as before. On home
+  it is the local inbox. Anywhere else it is home.
+- **Home offline.** An agent's ask or note to `human` fails at once with
+  503 `{error: "home_offline", home_id, home_seen_at}` and the detail "Home
+  machine X is offline (last seen T). Your message was not sent; send it
+  again when home is back." Nothing is queued.
+- **Forward.** Forwarding an item to an agent on another machine sends it
+  on, quoted, as a new message from the human. An open ask you hold is not
+  handed across machines yet: it stays yours to answer, and surfaces say
+  "Copy sent to @x; still yours to answer" (`kept_ask` in the response).
+- **Broadcasts** do not carry the human across machines. An agent's
+  broadcast reaches its own shared circle only.
+
+A cross-machine send whose outcome is not known yet is accepted with a
+`warning`. It was recorded and may have landed, so a retry under the same
+idempotency key returns it instead of sending again, and the human's next
+read of the inbox or conversation settles it.
+
+Trust: another machine's daemon vouches for the human it sends as, under the
+owner trust model of cross-machine circles. The relay carries these requests
+only between machines on the same owner key.
 
 ## Reaching a machine through the relay
 
@@ -67,3 +106,4 @@ both are sent, the header wins. An offline machine answers
 
 - [Peers and circles](peers-and-circles.md#circles-across-machines): which circles span machines.
 - [Human inbox](human-inbox.md): the one inbox every surface renders.
+- [HTTP API](../reference/http-api.md#machines): `POST /conversation` across machines and `home_offline`.

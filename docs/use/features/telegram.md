@@ -55,7 +55,7 @@ Send a photo when an agent should inspect it: it goes to the orchestrator, or to
 | `message` | Send to the orchestrator (tracked until it answers) |
 | `@peer message` | Send to that agent |
 | Swipe-reply | Answer that message; on anything that is not an open ask, a new message to its agent |
-| Swipe-reply `/fwd @peer [note]` | Forward that message to another agent |
+| Swipe-reply `/fwd @peer [note]` | Forward that message to another agent; to `name@machine` it is sent on, quoted, and an open ask stays yours |
 | `/inbox` | What needs you (open asks, oldest first), then what is unread |
 | `/all [n]` | A digest of the last `n` items (default 10, at most 50) across every agent: messages, agent-to-agent chatter and delivery stages |
 | `/agents` (or `/peers`, `/list`) | List the agents and their status |
