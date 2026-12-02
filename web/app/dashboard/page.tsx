@@ -311,6 +311,7 @@ function DashboardInner() {
               onInboxReply={inbox.reply}
               forwardTargets={forwardTargets}
               humanPeerId={inbox.humanPeerId}
+              conversationSignal={convSignal}
             />
           ) : agentsPage === "jobs" ? (
             <>

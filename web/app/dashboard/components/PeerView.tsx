@@ -3,7 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AlertCircle, ArrowLeft, Bell, Check, ChevronDown, Clock, Copy, CornerUpLeft, Info, Link2, Paperclip, Plus, Reply, Play, RefreshCw, RotateCcw, RotateCw, Search, Send, TerminalSquare, Trash2, X } from "lucide-react";
 import { cn, shortPath, statusDot, timeAgo } from "../lib/utils";
-import { sendConversation } from "../lib/conversation";
+import { sendConversation, sendStates, stateLabel } from "../lib/conversation";
 import { registerSnapshotProvider, useFrozenThread, useIsPeerProtected } from "../lib/protection";
 import { clearDraft, setDraftFile, setDraftText, useDraftFile, useDraftText } from "../lib/drafts";
 import { getHistory, pushHistory } from "../lib/history";
@@ -92,7 +92,10 @@ interface PendingAsk {
   to_peer_id: string;
   preview: string;
   sent_at: number;
-  state: "pending" | "delivered" | "timed_out";
+  /** Where the send stands, in the daemon's words (#767): "open" until it closes. */
+  state: string;
+  /** Why it closed, when the closer said (a decline's reason). */
+  reason?: string;
   reply?: string;
   reply_from?: string;
   attachments?: AttachmentRef[];
@@ -158,7 +161,6 @@ interface TranscriptResponse {
 }
 
 const ACK_FRAME_RE = /^\[ack #([^\]\s]+) from @([^\]\s]+)\]\s?([\s\S]*)$/;
-const BARE_ACK_TIMEOUT_MS = 120_000;
 
 // The thread is the agent's one view; "info", the terminal and the advanced
 // sub-pages (history, messages, MCP) are reached from its header, as in the app.
@@ -200,6 +202,7 @@ export function PeerView({
   onInboxReply,
   forwardTargets = [],
   humanPeerId,
+  conversationSignal = 0,
   focusAsk = null,
 }: {
   peer: Peer;
@@ -216,6 +219,8 @@ export function PeerView({
   forwardTargets?: ForwardTarget[];
   /** The human's peer id, to say "by you" when the human closed an item. */
   humanPeerId?: string;
+  /** Bumped on every conversation change (the page's convSignal). */
+  conversationSignal?: number;
   /** The banner's jump: show this ask in the thread (seq repeats a jump). */
   focusAsk?: { correlationId: string; seq: number } | null;
 }) {
@@ -763,6 +768,7 @@ export function PeerView({
             onInboxReply={onInboxReply}
             replyPick={replyPick}
             onClearReplyPick={clearReplyPick}
+            conversationSignal={conversationSignal}
           />
         </>
       ) : activeTab === "terminal" ? (
@@ -1835,10 +1841,13 @@ function ComposeBar({
   onInboxReply,
   replyPick = null,
   onClearReplyPick,
+  conversationSignal = 0,
 }: {
   peer: Peer;
   apiBase: string;
   events: Event[];
+  /** Bumped on every conversation change: open sends reread their state then. */
+  conversationSignal?: number;
   onSent?: () => void;
   /** The peer's open asks a typed answer can close, newest first. */
   replyAsks?: InboxItem[];
@@ -1947,9 +1956,10 @@ function ComposeBar({
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
   }, [text]);
 
-  // Match incoming notification events to pending asks via [ack #cid from @peer] framing.
+  // A reply's text arrives as an [ack #cid from @peer] frame; a bare ack sends
+  // none, so where a send stands is read from the daemon, never guessed.
   const openCids = useMemo(
-    () => pendingAsks.filter((a) => a.state === "pending").map((a) => a.correlation_id),
+    () => pendingAsks.filter((a) => a.state === "open").map((a) => a.correlation_id),
     [pendingAsks]
   );
   useEffect(() => {
@@ -1962,36 +1972,33 @@ function ComposeBar({
       if (!openCids.includes(cid)) continue;
       setPendingAsks((prev) =>
         prev.map((a) =>
-          a.correlation_id === cid && a.state === "pending"
-            ? { ...a, state: "delivered", reply: body, reply_from: from }
+          a.correlation_id === cid && a.state === "open"
+            ? { ...a, state: "answered", reply: body, reply_from: from }
             : a
         )
       );
     }
   }, [events, openCids]);
 
-  // Bare-ack soft timeout: flip pending → timed_out after 120s.
+  // Each conversation change rereads where the open sends stand (#791).
+  const openKey = openCids.join(",");
   useEffect(() => {
-    if (openCids.length === 0) return;
-    const timers = openCids.map((cid) => {
-      const ask = pendingAsks.find((a) => a.correlation_id === cid);
-      if (!ask) return null;
-      const elapsed = Date.now() - ask.sent_at;
-      const remaining = Math.max(0, BARE_ACK_TIMEOUT_MS - elapsed);
-      return window.setTimeout(() => {
-        setPendingAsks((prev) =>
-          prev.map((a) =>
-            a.correlation_id === cid && a.state === "pending"
-              ? { ...a, state: "timed_out" }
-              : a
-          )
-        );
-      }, remaining);
+    if (!openKey) return;
+    let live = true;
+    void sendStates(apiBase, peer.peer_id, openKey.split(",")).then((found) => {
+      if (!live || !found) return;
+      setPendingAsks((prev) =>
+        prev.map((a) => {
+          const item = found[a.correlation_id];
+          if (a.state !== "open" || !item?.state || item.state === "open") return a;
+          return { ...a, state: item.state, reason: item.resolution?.reason ?? undefined };
+        })
+      );
     });
     return () => {
-      for (const t of timers) if (t !== null) window.clearTimeout(t);
+      live = false;
     };
-  }, [openCids, pendingAsks]);
+  }, [apiBase, peer.peer_id, openKey, conversationSignal]);
 
   const dismissAsk = (cid: string) =>
     setPendingAsks((prev) => prev.filter((a) => a.correlation_id !== cid));
@@ -2124,7 +2131,7 @@ function ComposeBar({
           const cid = data.correlation_id;
           setPendingAsks((prev) => [
             ...prev,
-            { correlation_id: cid, to_peer_id: peer.peer_id, preview, sent_at: Date.now(), state: "pending", attachments },
+            { correlation_id: cid, to_peer_id: peer.peer_id, preview, sent_at: Date.now(), state: "open", attachments },
           ]);
         }
         pushHistory(peer.peer_id, text);
@@ -2346,34 +2353,27 @@ function ComposeBar({
               key={a.correlation_id}
               className={cn(
                 "border bg-surface-container-lowest px-3 py-2 font-mono text-xs",
-                a.state === "delivered"
-                  ? "border-primary/40"
-                  : a.state === "timed_out"
-                  ? "border-border-faint text-outline"
-                  : "border-border-faint"
+                a.state === "answered" ? "border-primary/40" : a.state === "open" ? "border-border-faint" : "border-border-faint text-outline"
               )}
             >
               <div className="flex items-center gap-2">
-                {a.state === "delivered" ? (
+                {a.state === "answered" ? (
                   <Check className="h-3 w-3 shrink-0 text-primary" aria-hidden="true" />
-                ) : a.state === "timed_out" ? (
-                  <Check className="h-3 w-3 shrink-0 text-outline" aria-hidden="true" />
-                ) : (
+                ) : a.state === "open" ? (
                   <Clock className="h-3 w-3 shrink-0 animate-pulse text-outline" aria-hidden="true" />
+                ) : (
+                  <Check className="h-3 w-3 shrink-0 text-outline" aria-hidden="true" />
                 )}
                 <span className="shrink-0 text-[10px] uppercase tracking-[0.14em] text-outline">
                   #{a.correlation_id.slice(0, 8)}
                 </span>
                 <span className="hidden flex-1 truncate text-on-surface-variant md:inline">{a.preview}</span>
-                <span className="ml-auto shrink-0 text-[10px] text-outline md:ml-0">
-                  {/* Conversation's words for your sends. */}
-                  {a.state === "pending"
-                    ? "waiting for a reply"
-                    : a.state === "delivered"
-                    ? a.reply_from && a.reply_from !== peer.display_name && a.reply_from !== peer.name
-                      ? `answered by @${a.reply_from}`
-                      : "answered"
-                    : "Got it"}
+                <span className="ml-auto shrink-0 text-[10px] text-outline md:ml-0" data-testid="send-state">
+                  {/* Conversation's words for your sends, from the daemon's state. */}
+                  {a.state === "answered" && a.reply_from && a.reply_from !== peer.display_name && a.reply_from !== peer.name
+                    ? `answered by @${a.reply_from}`
+                    : stateLabel(a.state, true)}
+                  {a.reason ? `: ${a.reason}` : ""}
                 </span>
                 <button
                   onClick={() => dismissAsk(a.correlation_id)}
@@ -2386,7 +2386,7 @@ function ComposeBar({
               <div className="mt-1 pl-5 text-on-surface-variant [overflow-wrap:anywhere] md:hidden">
                 {a.preview}
               </div>
-              {a.state === "delivered" && a.reply && (
+              {a.state === "answered" && a.reply && (
                 <div className="mt-1.5 max-h-24 overflow-y-auto whitespace-pre-wrap pl-5 text-on-surface-variant">
                   {a.reply}
                 </div>

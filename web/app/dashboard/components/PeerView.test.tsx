@@ -1408,6 +1408,57 @@ describe("PeerView composer modes (ask | notify)", () => {
     expect(screen.queryByTestId("notify-status")).not.toBeInTheDocument();
   });
 
+  it("a send's state is the daemon's: read on each conversation change, never guessed by time (#791)", async () => {
+    let state: Record<string, unknown> = { state: "open" };
+    const convReads: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/conversation" && init?.method === "POST") {
+        return new Response(JSON.stringify({ ok: true, correlation_id: "ask-77" }), { status: 200 });
+      }
+      if (url.startsWith("/conversation?")) {
+        convReads.push(url);
+        const mine = { id: "inb-m", kind: "message", from: { name: "human", role: "human", peer_id: "repow-h" }, correlation_id: "ask-77", excerpt: "status?", created_at: "2026-12-02T10:00:00Z", ...state };
+        return new Response(JSON.stringify({ items: [mine] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { rerender } = render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} conversationSignal={0} />);
+    fireEvent.change(textarea(), { target: { value: "status?" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    expect(await screen.findByTestId("send-state")).toHaveTextContent("waiting for a reply");
+    // Time alone changes nothing: no 120 s guess.
+    await act(async () => {
+      vi.advanceTimersByTime(180_000);
+    });
+    expect(screen.getByTestId("send-state")).toHaveTextContent("waiting for a reply");
+    // A bare ack sends no frame; the daemon records it, and the next conversation change shows it.
+    state = { state: "answered", resolution: { state: "answered", by: PEER.peer_id } };
+    rerender(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} conversationSignal={1} />);
+    await waitFor(() => expect(screen.getByTestId("send-state")).toHaveTextContent(/^answered$/));
+    expect(convReads.every((u) => u.includes(`peer=${PEER.peer_id}`) && u.includes("zoom=direct"))).toBe(true);
+    vi.useRealTimers();
+  });
+
+  it("a declined send says so, with the agent's reason", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/conversation" && init?.method === "POST") return new Response(JSON.stringify({ ok: true, correlation_id: "ask-88" }), { status: 200 });
+      if (url.startsWith("/conversation?")) {
+        const mine = { id: "inb-d", kind: "message", from: { name: "human", role: "human" }, correlation_id: "ask-88", excerpt: "drop prod", created_at: "2026-12-02T10:00:00Z", state: "declined", resolution: { state: "declined", by: PEER.peer_id, reason: "not safe" } };
+        return new Response(JSON.stringify({ items: [mine] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    }));
+    const { rerender } = render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} conversationSignal={0} />);
+    fireEvent.change(textarea(), { target: { value: "drop prod" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    await screen.findByTestId("send-state");
+    rerender(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} conversationSignal={1} />);
+    await waitFor(() => expect(screen.getByTestId("send-state")).toHaveTextContent("declined: not safe"));
+  });
+
   it("sends with Enter and keeps Shift+Enter for multiline input", async () => {
     const calls = mockEndpoints();
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);

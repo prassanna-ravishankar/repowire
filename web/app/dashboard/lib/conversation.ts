@@ -92,6 +92,48 @@ export interface ConversationRow {
 }
 
 /** Is the item the human's own? */
+// One word per state, as the app shows them. "open" reads by direction: an
+// agent's ask needs you; your own send waits for the agent's reply (#767).
+const STATE_LABEL: Record<string, string> = {
+  open: "needs you",
+  answered: "answered",
+  declined: "declined",
+  withdrawn: "withdrawn",
+  expired: "expired",
+  closed: "closed",
+  lost: "lost",
+  resolved: "resolved",
+  queued: "queued",
+  failed: "not delivered",
+};
+
+/** An item's state in a word; `mine` is the human's own send. */
+export function stateLabel(state: string, mine: boolean): string {
+  return mine && state === "open" ? "waiting for a reply" : STATE_LABEL[state] ?? state;
+}
+
+/**
+ * Where the human's sends to one agent stand, by correlation id, as the daemon
+ * records them (#767): read from that agent's Direct conversation. A send the
+ * page does not hold (older than it) is absent; a failed read is null.
+ */
+export async function sendStates(apiBase: string, peer: string, ids: string[]): Promise<Record<string, ConvItem> | null> {
+  if (ids.length === 0) return {};
+  try {
+    const res = await fetch(`${apiBase}/conversation?peer=${encodeURIComponent(peer)}&zoom=direct&limit=${RELOAD_MAX}`);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { items?: ConvItem[] };
+    const wanted = new Set(ids);
+    const out: Record<string, ConvItem> = {};
+    for (const item of data.items ?? []) {
+      if (fromHuman(item) && item.correlation_id && wanted.has(item.correlation_id)) out[item.correlation_id] = item;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 export function fromHuman(item: ConvItem): boolean {
   return item.from?.role === "human";
 }
