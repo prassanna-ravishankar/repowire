@@ -149,11 +149,25 @@ export function fromHuman(item: ConvItem): boolean {
 export const PAGE = 50;
 const RELOAD_MAX = 200;
 
+/**
+ * What a read that failed because home is offline (503 home_offline) shows in
+ * place of an error: nothing. The banner says it in the human sentence; the
+ * relay's detail (a raw time and a CLI hint) is for agents and logs.
+ */
+export const HOME_OFFLINE = "home_offline";
+
+/** A failed read as the view shows it: the daemon's detail, or HOME_OFFLINE. */
+function readError(err: unknown, fallback: string): string {
+  if (err instanceof HttpError && err.error === HOME_OFFLINE) return HOME_OFFLINE;
+  return err instanceof Error ? err.message : fallback;
+}
+
 class HttpError extends Error {
   constructor(
     public status: number,
     public code: string | undefined,
     message: string,
+    public error?: string,
   ) {
     super(message);
   }
@@ -164,15 +178,17 @@ async function getJSON<T>(url: string): Promise<T> {
   if (!res.ok) {
     let detail = `Error ${res.status}`;
     let code: string | undefined;
+    let error: string | undefined;
     try {
       const body = await res.json();
       if (typeof body?.detail === "string") detail = body.detail;
       code = typeof body?.code === "string" ? body.code : undefined;
+      error = typeof body?.error === "string" ? body.error : undefined;
     } catch {
       // A plain-text 404 is an older daemon without the projection.
       if (res.status === 404) detail = "this daemon has no conversations yet; update it";
     }
-    throw new HttpError(res.status, code, detail);
+    throw new HttpError(res.status, code, detail, error);
   }
   return (await res.json()) as T;
 }
@@ -280,7 +296,7 @@ export function useConversation(
         setError(null);
       } catch (err) {
         if (gen !== genRef.current) return;
-        setError(err instanceof Error ? err.message : "failed to load the conversation");
+        setError(readError(err, "failed to load the conversation"));
       } finally {
         if (gen === genRef.current) setLoading(false);
       }
@@ -308,7 +324,7 @@ export function useConversation(
         return { ...prev, items, older: data.older ?? null };
       });
     } catch (err) {
-      if (gen === genRef.current) setError(err instanceof Error ? err.message : "failed to load older items");
+      if (gen === genRef.current) setError(readError(err, "failed to load older items"));
     } finally {
       setLoadingOlder(false);
       setLoading(false);
@@ -340,7 +356,7 @@ export function useConversations(apiBase: string, signal: number): { rows: Conve
         setError(null);
       })
       .catch((err) => {
-        if (live) setError(err instanceof Error ? err.message : "failed to load conversations");
+        if (live) setError(readError(err, "failed to load conversations"));
       });
     return () => {
       live = false;

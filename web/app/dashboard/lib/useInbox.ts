@@ -5,6 +5,7 @@ import type { InboxItem, InboxReply } from "../types";
 import { isOpenAsk } from "./peerAsks";
 import { answerAsk, type AskAnswer } from "./askAnswers";
 import { DASHBOARD_SURFACE } from "./utils";
+import { HOME_OFFLINE } from "./conversation";
 
 /** One paged list of the inbox, newest first, as the daemon reads it. */
 export interface InboxList {
@@ -71,7 +72,11 @@ function useInboxList(apiBase: string, signal: number, query: string, on: boolea
       const res = await fetch(`${apiBase}/inbox?${prefix}limit=${limit}`);
       if (gen !== genRef.current) return;
       if (res.status === 503) {
-        errorRef.current("unavailable");
+        // Home offline (through the relay): the banner says so. Otherwise the
+        // daemon has no human peer.
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        if (gen !== genRef.current) return;
+        errorRef.current(body.error === HOME_OFFLINE ? HOME_OFFLINE : "unavailable");
         return;
       }
       if (!res.ok) {

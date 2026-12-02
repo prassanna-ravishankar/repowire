@@ -26,6 +26,7 @@ import {
   type ConversationRow,
   type OpenAsk,
   type Zoom,
+  HOME_OFFLINE,
 } from "../lib/conversation";
 import { noAddressText, sendAddress } from "../lib/machines";
 import { useNameOf, type Party } from "../lib/names";
@@ -382,7 +383,9 @@ function Thread({
     pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
   };
 
-  if (error && items.length === 0) {
+  // Home offline: the banner above says so; nothing more here.
+  if (error === HOME_OFFLINE && items.length === 0) return <div className="flex-1" data-testid="conversation-home-offline" />;
+  if (error && error !== HOME_OFFLINE && items.length === 0) {
     return (
       <div className="flex-1">
         <EmptyState icon={<X className="h-5 w-5" />} title="conversation unavailable">{error}</EmptyState>

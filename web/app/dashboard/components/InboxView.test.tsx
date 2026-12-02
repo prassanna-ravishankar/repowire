@@ -403,6 +403,14 @@ describe("InboxView", () => {
     expect(await screen.findByText("Error 500 reading what needs you")).toBeInTheDocument();
   });
 
+  it("home offline (503 home_offline): adds nothing under the banner, neither the relay's words nor 'no human peer'", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: "home_offline", detail: "Home machine alpha is offline (last seen 2026-12-02T23:36:20Z). Name one of the online machines, or move home (repowire machines home MACHINE_ID).", home_id: "alpha", home_seen_at: "2026-12-02T23:36:20Z" }, 503)));
+    render(<Harness />);
+    expect(await screen.findByTestId("inbox-home-offline")).toBeInTheDocument();
+    expect(screen.queryByText("inbox unavailable")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/repowire machines home|2026-12-02T23|human peer/);
+  });
+
   it("says so when the daemon has no inbox", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ detail: "human inbox not configured" }, 503)));
     render(<Harness />);
