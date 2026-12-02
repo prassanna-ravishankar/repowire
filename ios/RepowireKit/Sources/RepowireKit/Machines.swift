@@ -122,7 +122,7 @@ public struct HomeOffline: LocalizedError, Hashable, Sendable {
     /// The one sentence every human surface uses (web, CLI, app), from
     /// `home_id` and `home_seen_at`, never the daemon's detail prose.
     public var errorDescription: String? {
-        let home = homeId.map { "Your home computer, \($0)," } ?? "Your home computer"
+        let home = homeId.map { "Your home machine, \($0)," } ?? "Your home machine"
         var seen = ""
         if let date = homeSeenDate {
             let formatter = RelativeDateTimeFormatter()

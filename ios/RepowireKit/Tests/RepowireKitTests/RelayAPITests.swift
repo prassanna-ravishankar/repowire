@@ -339,7 +339,7 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         let expected = HomeOffline(machines: [Machine(id: "build-box")], homeId: "studio", homeSeenAt: "2026-12-02T10:00:00Z")
         await #expect(throws: expected) { _ = try await api.peers() }
         let sentence = try #require(expected.errorDescription)
-        #expect(sentence.hasPrefix("Your home computer, studio, is offline (last seen "))
+        #expect(sentence.hasPrefix("Your home machine, studio, is offline (last seen "))
         #expect(sentence.hasSuffix("). Your inbox and messages wait there until it is back."))
     }
 
