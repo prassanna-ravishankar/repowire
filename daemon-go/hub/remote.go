@@ -384,12 +384,23 @@ func (h *Hub) registerRemoteAsk(ctx context.Context, record state.RemoteInbound,
 	})
 }
 
+// GuardRemoteCloses settles remote-origin asks durably on every close, relay
+// or not. A run with the relay off still restores open remote-origin asks
+// (#718); closing one without settling its remote_inbound row would let the
+// next relay-on start rehydrate it, answered, as open again (#729).
+func (h *Hub) GuardRemoteCloses() {
+	if h.ask != nil && h.store != nil {
+		h.ask.asks.SetCloseGuard(h.guardRemoteClose)
+	}
+}
+
 // guardRemoteClose commits a remote-origin ask's result before the tracker
 // closes it; a failed commit keeps the ask open. After the commit the source
-// is told once, off the tracker's lock.
+// is told once, off the tracker's lock, when the relay is up; otherwise the
+// source reads the result back once it can reach this machine.
 func (h *Hub) guardRemoteClose(ask *service.Ask, reason string) error {
 	machine, _, ok := proto.ParseRemotePeerID(ask.FromPeerID)
-	if !ok || h.remote == nil {
+	if !ok || h.store == nil {
 		return nil
 	}
 	ctx := context.Background()
@@ -397,7 +408,7 @@ func (h *Hub) guardRemoteClose(ask *service.Ask, reason string) error {
 	if err != nil {
 		return err
 	}
-	if won {
+	if won && h.remote != nil {
 		go h.pushSettled(machine, remoteSettledRequest{ID: ask.CorrelationID, CloseReason: reason, Reply: ask.ReplyText, StoreEpoch: h.remote.epoch})
 	}
 	return nil

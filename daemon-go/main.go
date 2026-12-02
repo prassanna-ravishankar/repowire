@@ -564,6 +564,10 @@ func runDaemon() {
 			WithExitWatch(exitWatch))
 	// Reviews defaults its JSON store at Routes() time if unset; leave it.
 
+	// Restored remote-origin asks settle durably on close even with the relay
+	// off, so a later relay-on start cannot bring an answered one back (#729).
+	h.GuardRemoteCloses()
+
 	// Cross-machine circles: the relay client serves the /remote API in-process
 	// and carries this daemon's requests to the owner's other machines.
 	if relayClient != nil {
