@@ -55,7 +55,8 @@ latency is promised in advance.
   `main`, and deploys only when the diff is non-empty and CI on `main` is green.
 
 Everything else that is in the image waits for one of those deploys:
-- `web/**`, the hosted dashboard;
+- `web/**`, the hosted dashboard (amended 2026-12-02: a push now deploys it, see
+  below);
 - `daemon-go/cli/**`, which does contain the relay's entrypoint (`runRelay`) and
   argument parsing;
 - `config/**` and the daemon-side packages.
@@ -244,3 +245,13 @@ this is justified while deploys are rare and short.
     not reset the window on a short-lived reconnect, and backs off after it.
   - **Order:** cancelling cross-machine work leaves the daemon socket open
     until its 1012.
+
+## Amendment, 2026-12-02: the hosted dashboard deploys on push
+
+`web/**` now deploys the relay on a push to `main`. The hosted dashboard people
+sign in to is the relay's (`repowire.io/dashboard` hands off to it), and the
+daily schedule proved unreliable as its only path: GitHub ran the 2026-12-01
+run at 22:11 UTC and skipped 2026-12-02, so #751 sat undeployed while
+`web.yml` (which deploys the landing site, not this dashboard) reported
+success. A web merge now costs one short restart (above). The schedule stays as
+a backstop for the other image inputs.

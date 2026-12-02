@@ -15,6 +15,9 @@ on:
     paths:
       - "daemon-go/relayserver/**"
       - "daemon-go/main.go"
+      # The hosted dashboard is served from this image (repowire.io/dashboard
+      # hands off to the relay), so a dashboard change deploys it.
+      - "web/**"
       - "daemon-go/go.mod"
       - "daemon-go/go.sum"
       - "Dockerfile"
