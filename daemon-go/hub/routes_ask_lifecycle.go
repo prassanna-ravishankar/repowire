@@ -131,6 +131,9 @@ func (h *Hub) traceAskClosed(ctx context.Context, ask *service.Ask, reason, repl
 // event and the terminal trace stages. The hub's ack, decline and answer paths
 // and the service's runtime completions all come through here.
 func (h *Hub) recordAskClosed(ctx context.Context, ask *service.Ask, reason, reply string, delivered, hasAttachments bool) {
+	// A copy still queued for its holder (a deferred send) is settled now:
+	// it must not reach the holder as an open ask later.
+	h.dropQueuedCopies(ctx, ask.CorrelationID, ask.ToPeerID, "closed")
 	h.emitAckEvent(ctx, ask, reason, delivered, reply != "", hasAttachments)
 	if reason == "send_failed" {
 		h.traceSendFailed(ctx, ask, reply)

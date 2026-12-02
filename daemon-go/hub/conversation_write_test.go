@@ -346,6 +346,23 @@ func TestConversationSendForwardEdges(t *testing.T) {
 	if ask, ok := s.asks.Get(cid); !ok || ask.Closed {
 		t.Fatalf("the send to an unreachable agent is not open: %+v", ask)
 	}
+	// A second deferred send closes before the agent is back (expired): its
+	// queued copy goes with it.
+	_, stale := post(map[string]any{"text": "never mind this one", "to": string(gone.id), "idempotency_key": "g2"})
+	staleCID, _ := stale["correlation_id"].(string)
+	if _, closed := s.asks.Close(ctx, staleCID, "evicted"); !closed {
+		t.Fatalf("could not close %s", staleCID)
+	}
+	// Back: the open send is replayed in full; the closed one is not.
+	back := s.connect(t, map[string]any{"display_name": "gone", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/gone", "peer_id": string(gone.id)}, nil)
+	replayed := back.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
+	if replayed["text"] != "when you are back: rebase" || replayed["from_role"] != "human" {
+		t.Fatalf("the replayed send = %+v", replayed)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := len(back.framesWhere(func(f map[string]any) bool { return f["correlation_id"] == staleCID })); n != 0 {
+		t.Fatalf("a closed ask was replayed to its holder (%d frames)", n)
+	}
 
 	// A reassign (operator) is no forward: no copy for the human.
 	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "human", "text": "port?"}))
