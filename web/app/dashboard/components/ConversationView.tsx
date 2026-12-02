@@ -50,6 +50,7 @@ export function ConversationView({
   onTalk,
   onNeedsYou,
   onMarkRead,
+  notice = null,
 }: {
   apiBase: string;
   /** Bumped on every conversation or activity signal from the event stream. */
@@ -59,6 +60,8 @@ export function ConversationView({
   /** The pill's tap: the Inbox's needs-you list. */
   onNeedsYou: () => void;
   onMarkRead: (id: string) => void;
+  /** A quiet line under the header (the orchestrator being offline). */
+  notice?: string | null;
 }) {
   const { peer, zoom, types, anchor } = talk;
   // Any change of view lets go of the anchor.
@@ -95,6 +98,11 @@ export function ConversationView({
         </div>
         <ZoomControl zoom={zoom} onZoom={(z) => view({ zoom: z })} />
         {zoom === "all" && <TypeToggles types={types} onTypes={(t) => view({ types: t })} />}
+        {notice && (
+          <p role="status" data-testid="conversation-notice" className="font-mono text-[11px] text-outline">
+            {notice}
+          </p>
+        )}
       </div>
 
       <Thread

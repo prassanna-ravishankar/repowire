@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEventStream } from "./lib/useEventStream";
 import { useInbox } from "./lib/useInbox";
-import { activeRuntimeCircles } from "./lib/orchestrators";
 import { BroadcastDialog } from "./components/BroadcastDialog";
 import { ConversationView, INITIAL_TALK, talkAt, type TalkState } from "./components/ConversationView";
 import { SettingsDialog, SpawnDialog } from "./components/DashboardDialogs";
@@ -13,7 +12,7 @@ import { JobsView } from "./components/JobsView";
 import { MobileTabs, type MobileTab } from "./components/MobileTabs";
 import { PeerView } from "./components/PeerView";
 import { TopBar } from "./components/TopBar";
-import type { Event, OrchestratorStatus, Peer } from "./types";
+import type { Event, Peer } from "./types";
 import { isConversationEvent, isInboxEvent, isLifecycleEvent, peerLabel } from "./types";
 import { CommandPalette, useCommandShortcut, type Command } from "./components/CommandPalette";
 
@@ -42,7 +41,6 @@ export default function Dashboard() {
 function DashboardInner() {
   const [peers, setPeers] = useState<Peer[]>([]);
   const [events, setEvents] = useState<Event[]>([]);
-  const [orchestrators, setOrchestrators] = useState<OrchestratorStatus[]>([]);
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
   const [mainView, setMainView] = useState<MainView>("talk");
   // Inside Agents: the list, or Jobs (an agent's thread is selectedPeerId).
@@ -73,48 +71,6 @@ function DashboardInner() {
   useCommandShortcut(setShowPalette, !showSpawn && !showBroadcast && !showSettings);
   const eventIdsRef = useRef<Set<string>>(new Set());
   const lastSeenIdRef = useRef<string | null>(null);
-  const peersRef = useRef<Peer[]>([]);
-
-  const fetchOrchestrators = useCallback(async (nextPeers?: Peer[]) => {
-    const sourcePeers = nextPeers ?? peersRef.current;
-    const circles = activeRuntimeCircles(sourcePeers);
-
-    if (circles.length === 0) {
-      setOrchestrators([]);
-      return;
-    }
-
-    const statuses = await Promise.all(
-      circles.map(async (circle): Promise<OrchestratorStatus> => {
-        try {
-          const res = await fetch(`${API_BASE}/circles/${encodeURIComponent(circle)}/orchestrator`);
-          if (res.ok) {
-            const data = await res.json();
-            return { circle, ...data };
-          }
-        } catch (error) {
-          console.debug("Falling back to peer-list orchestrator status:", error);
-        }
-
-        const peer = sourcePeers.find(
-          (candidate) =>
-            (candidate.circle || "default") === circle &&
-            candidate.role === "orchestrator" &&
-            (candidate.status === "online" || candidate.status === "busy")
-        );
-        return {
-          circle,
-          present: Boolean(peer),
-          peer_id: peer?.peer_id ?? null,
-          peer_name: peer?.name ?? null,
-          display_name: peer?.display_name ?? null,
-          last_seen: peer?.last_seen ?? null,
-          stale_after: null,
-        };
-      })
-    );
-    setOrchestrators(statuses);
-  }, []);
 
   const fetchPeers = useCallback(async () => {
     try {
@@ -122,14 +78,12 @@ function DashboardInner() {
       if (res.ok) {
         const data = await res.json();
         const nextPeers: Peer[] = data.peers || data;
-        peersRef.current = nextPeers;
         setPeers(nextPeers);
-        await fetchOrchestrators(nextPeers);
       }
     } catch (error) {
       console.error("Failed to fetch peers:", error);
     }
-  }, [fetchOrchestrators]);
+  }, []);
 
   const fetchEvents = useCallback(async () => {
     try {
@@ -205,17 +159,16 @@ function DashboardInner() {
     [peers]
   );
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      void fetchOrchestrators();
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, [fetchOrchestrators]);
-
-  const missingOrchestrators = useMemo(
-    () => orchestrators.filter((status) => !status.present),
-    [orchestrators]
-  );
+  // Every agent sends to an orchestrator: a live one, else a known one (the
+  // message waits for it), else none at all (the send is refused). Say so
+  // only when none is live.
+  const orchestratorNotice = useMemo(() => {
+    const known = peers.filter((peer) => peer.role === "orchestrator");
+    if (known.some((peer) => peer.status === "online" || peer.status === "busy")) return null;
+    return known.length > 0
+      ? "The orchestrator is offline: messages to Every agent wait until it is back."
+      : "No orchestrator is running: start one with repowire orchestrator start, or pick an agent.";
+  }, [peers]);
 
   const go = useCallback((view: MainView) => {
     setSelectedPeerId(null);
@@ -312,21 +265,15 @@ function DashboardInner() {
 
         <main className="relative flex min-h-0 flex-1 flex-col bg-surface-dim md:overflow-hidden">
           {mainView === "talk" ? (
-            <>
-              {missingOrchestrators.length > 0 && (
-                <p role="status" className="border-b border-error/30 bg-error-container px-4 py-1.5 font-mono text-[11px] text-on-error-container md:px-6">
-                  Orchestrator offline in {missingOrchestrators.map((s) => s.circle).join(", ")}: start one with <code className="font-bold">repowire orchestrator start</code>
-                </p>
-              )}
-              <ConversationView
+            <ConversationView
                 apiBase={API_BASE}
                 signal={convSignal + refreshSignal}
                 talk={talk}
                 onTalk={setTalk}
                 onNeedsYou={openNeedsYou}
                 onMarkRead={inbox.markRead}
+                notice={orchestratorNotice}
               />
-            </>
           ) : mainView === "inbox" ? (
             <InboxView
               key={inboxNeedsYou ? "needs-you" : "all"}

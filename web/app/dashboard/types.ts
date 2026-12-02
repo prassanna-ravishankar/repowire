@@ -37,16 +37,6 @@ export interface Peer {
   };
 }
 
-export interface OrchestratorStatus {
-  circle: string;
-  present: boolean;
-  peer_id?: string | null;
-  peer_name?: string | null;
-  display_name?: string | null;
-  last_seen?: string | null;
-  stale_after?: string | null;
-}
-
 export interface JobStatus {
   job_id?: string;
   work_id?: string;

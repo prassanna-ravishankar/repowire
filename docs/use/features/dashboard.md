@@ -48,7 +48,7 @@ The **Conversation** view is where the dashboard opens. It shows your conversati
 - Items you see in this view while the tab is in front are marked read on every surface. Long messages show their first 200 characters; **show all** loads the rest.
 - In the Inbox, **open in conversation** opens an item in Every agent, centred on it.
 
-When an agent is offline, a line under the header says so and how to start one.
+When no orchestrator is online, a quiet line under the header says so: messages to Every agent then wait for it, or, with none registered, the line says how to start one.
 
 ## Agents
 
