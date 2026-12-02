@@ -715,6 +715,9 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	}
 	tracked, _ := h.ask.asks.Get(cid)
 	created := map[string]any{"to_peer": req.ToPeer, "from_peer": req.FromPeer, "text": clipTraceText(req.Text)}
+	if req.InReplyTo != "" {
+		created["in_reply_to"] = req.InReplyTo
+	}
 	if fromHuman {
 		// The human, whichever surface it wrote from (#740).
 		created["from_peer"] = "human"

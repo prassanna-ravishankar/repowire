@@ -185,7 +185,22 @@ func deliveredProvenance(in proto.Inbound, rec *state.PeerMessage, senders sende
 // rec, and in which form: the message (push) or the pull pointer (nudge). The
 // human form is compared as rendered (EscapeRecallTags is not invertible).
 func matchWireBody(in proto.Inbound, rec *state.PeerMessage) (string, bool) {
-	body := in.Body
+	if form, ok := matchWireText(in, rec, in.Body); ok {
+		return form, true
+	}
+	// A message with in_reply_to is delivered after one context line
+	// (service.ReplyContext), which is not stored and can change (an ask
+	// closes): it is matched without that line. The line is one line, since
+	// its excerpt is whitespace-collapsed.
+	if rec.InReplyTo != "" && strings.HasPrefix(in.Body, "(replying to ") {
+		if _, rest, ok := strings.Cut(in.Body, "\n"); ok {
+			return matchWireText(in, rec, rest)
+		}
+	}
+	return "", false
+}
+
+func matchWireText(in proto.Inbound, rec *state.PeerMessage, body string) (string, bool) {
 	encode := func(text string) string { return text }
 	if in.Human {
 		encode = proto.EscapeRecallTags
