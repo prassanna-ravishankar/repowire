@@ -395,13 +395,17 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
     }
 
     @Test func `home offline names the machines that are on`() async throws {
-        let body = #"{"error":"home_offline","home_id":"studio","home_seen_at":"2026-12-02T10:00:00Z","machines":["build-box"]}"#
+        let body =
+            #"{"error":"home_offline","home_id":"studio","home_seen_at":"2026-12-02T10:00:00Z","machines":["build-box"],"#
+            + #""detail":"Home machine studio is offline (last seen 2026-12-02T10:00:00Z). Name one of the online machines."}"#
         let api = StubProtocol.api("home-off.test") { _ in (503, json(body)) }
         let expected = HomeOffline(machines: [Machine(id: "build-box")], homeId: "studio", homeSeenAt: "2026-12-02T10:00:00Z")
         await #expect(throws: expected) { _ = try await api.peers() }
         let sentence = try #require(expected.errorDescription)
         #expect(sentence.hasPrefix("Your home machine, studio, is offline (last seen "))
         #expect(sentence.hasSuffix("). Your inbox and messages wait there until it is back."))
+        // The relay's agent-facing detail never reaches a person.
+        #expect(!sentence.contains("Name one of") && MeshError.server(status: 0, message: sentence).detail == nil)
         // No home_seen_at: no parenthesis rather than a blank.
         #expect(
             HomeOffline(machines: [], homeId: "studio").errorDescription

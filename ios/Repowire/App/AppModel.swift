@@ -365,7 +365,7 @@ final class AppModel {
     func name(id: String?, fallback: String) -> String {
         if let peer = id.flatMap(peer(id:)) { return name(peer) }
         if !fallback.isEmpty, let peer = peers.first(where: { $0.name == fallback || $0.label == fallback }) { return name(peer) }
-        return id.map { name(key: $0, recorded: fallback) } ?? fallback
+        return id.map { name(key: $0, recorded: fallback) } ?? (fallback.isEmpty ? "an agent" : fallback)
     }
 
     /// The name for whoever sent an inbox item: the peer's, when it is known.
@@ -717,31 +717,37 @@ final class AppModel {
         isRemote(peer) ? "@\(peer.label)@\(peer.machineId ?? "")" : "@\(peer.label)"
     }
 
-    /// The same for any id: a loaded agent's handle; for one known only from
-    /// home's records, the name home recorded (`name@machine`), else "an
-    /// agent on <machine>". Never a peer_id.
+    /// The same for any id: a loaded agent's handle; else the name home
+    /// recorded, with `@machine` when the record's remote{} says it is on
+    /// another machine; with no name, "an agent on <machine>" or "an agent".
+    /// Never a peer_id.
     func handle(id: String) -> String {
         if let peer = peer(id: id) { return handle(peer) }
-        guard let ref = remoteKeys[id] else { return "@\(id)" }
-        let named = recordedName(id) ?? ""
-        guard !named.isEmpty, !named.hasPrefix("remote:") else { return "an agent on \(ref.machine)" }
-        return named.contains("@") ? "@\(named)" : "@\(named)@\(ref.machine)"
+        let named = recordedName(id)
+        guard let ref = remoteKeys[id] else { return named.map { "@\($0)" } ?? "an agent" }
+        guard let named else { return "an agent on \(ref.machine)" }
+        // Home records a remote agent as name@machine; remote{} names the machine.
+        let suffix = "@\(ref.machine)"
+        return "@\(named.hasSuffix(suffix) ? String(named.dropLast(suffix.count)) : named)\(suffix)"
     }
 
-    /// The name home recorded for a key: its conversation row's, else an item's.
+    /// The name home recorded for a key: its conversation row's, else an
+    /// item's. Never a remote: id.
     private func recordedName(_ id: String) -> String? {
-        conversations.first { $0.peer == id }?.displayName.nilIfEmpty ?? inboxItems.first { $0.fromPeerId == id }?.from.nilIfEmpty
+        let row = conversations.first { $0.peer == id }?.displayName.nilIfEmpty
+        let named = row ?? inboxItems.first { $0.fromPeerId == id }?.from.nilIfEmpty
+        return named?.hasPrefix("remote:") == true ? nil : named
     }
 
-    /// What to call whoever a conversation key names: the name home recorded,
-    /// else the agent's own; for an agent on another machine with neither
-    /// (the daemon leaves display_name empty), "an agent on <machine>",
-    /// never its peer_id.
+    /// What to call whoever a conversation key names, as the web does: the
+    /// loaded agent's current name, else the name home recorded; with
+    /// neither (the daemon leaves the name empty), "an agent on <machine>"
+    /// from remote{}, else "an agent". Never an id.
     func name(key: String, recorded: String?) -> String {
-        if let recorded = recorded?.nilIfEmpty, !recorded.hasPrefix("remote:") { return recorded }
         if let peer = peer(id: key) { return name(peer) }
+        if let recorded = recorded?.nilIfEmpty, !recorded.hasPrefix("remote:") { return recorded }
         if let ref = remoteKeys[key] { return "an agent on \(ref.machine)" }
-        return recorded?.nilIfEmpty ?? key
+        return "an agent"
     }
 
     /// What to send to for an id from any record: never home's `remote:`

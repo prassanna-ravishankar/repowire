@@ -138,6 +138,8 @@ public enum MeshError: LocalizedError, Equatable {
 
     public var detail: String? {
         switch self {
+        // Status 0 wraps the app's own sentence: nothing more to show.
+        case .server(0, _): nil
         case .server(let status, let message): message.isEmpty ? "HTTP \(status)" : "HTTP \(status): \(message)"
         default: nil
         }

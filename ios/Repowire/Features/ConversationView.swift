@@ -427,6 +427,9 @@ struct ConversationView<Top: View>: View {
             if older == nil || turns.count <= page.turns.count { older = page.nextBefore }
             loadError = nil
             Task { await model.loadMessageTexts(for: page.turns, peer: peer) }
+        } catch is HomeOffline {
+            // The banner says it, in the one sentence: no second panel.
+            loadError = nil
         } catch {
             loadError = (error as? MeshError) ?? .server(status: 0, message: error.localizedDescription)
         }
