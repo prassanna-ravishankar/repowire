@@ -74,7 +74,7 @@ func (s *Server) registerRelayMCP() {
 			rows = append(rows, map[string]any{"daemon_id": d.ID, "id": d.ID, "kind": d.Kind, "backends": d.Backends, "capabilities": d.Capabilities,
 				"version": d.Version, "home": d.Home, "connected_at": d.ConnectedAt})
 		}
-		return toolResult(map[string]any{"machines": rows, "home_id": home})
+		return toolResult(homeFields(map[string]any{"machines": rows}, home))
 	})
 	mcp.AddTool(srv, relayTool("list_agents", "List addressable agents on one machine, with peer IDs, projects and current work. Use this to select the intended recipient; clarify ambiguous matches with the user.", true), func(ctx context.Context, _ *mcp.CallToolRequest, a agentListArgs) (*mcp.CallToolResult, any, error) {
 		g, err := relayGrant(ctx, false)

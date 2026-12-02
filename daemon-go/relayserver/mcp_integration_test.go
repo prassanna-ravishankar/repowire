@@ -93,6 +93,12 @@ func TestRelayMCPAgentRoundTrip(t *testing.T) {
 		_ = json.Unmarshal([]byte(content[0].(map[string]any)["text"].(string)), &data)
 		return data
 	}
+	// list_machines names home by id, as GET /api/v1/machines does: a string,
+	// never the relay's own home record.
+	machines := call("list_machines", map[string]any{})
+	if home, ok := machines["home_id"].(string); !ok || home != "" || len(machines["machines"].([]any)) == 0 {
+		t.Fatalf("list_machines = %v", machines)
+	}
 	listing := call("list_agents", map[string]any{"daemon_id": "real-machine"})
 	if len(listing["agents"].([]any)) != 1 {
 		t.Fatalf("agent discovery %v", listing)
