@@ -219,8 +219,9 @@ this is justified while deploys are rare and short.
 
 - **PR A:**
   - **Workflow:**
-    - a dashboard-only or daemon-only merge does not deploy;
-    - a `relayserver/**`, `main.go` or `go.mod` merge does;
+    - a daemon-only merge does not deploy;
+    - a `relayserver/**`, `main.go`, `go.mod` or (amended 2026-12-02) `web/**`
+      merge does;
     - the daily run deploys only on a diff;
     - a candidate that is already live is a no-op unless forced, and a stale
       one is refused;

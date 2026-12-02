@@ -2,11 +2,12 @@ name: Deploy Relay
 
 # A relay deploy is a short outage for every daemon and phone, so it happens on
 # purpose (rfcs/relay-deploys.md):
-# - a push to main deploys only changes that alter the hosted relay or its
-#   runtime security at once;
-# - everything else in the image (the dashboard in web/, the CLI, config and
-#   daemon packages) is batched: a release tag, a manual dispatch, or the daily
-#   run, which deploys only when the image inputs changed since the live commit.
+# - a push to main deploys at once the changes that alter the hosted relay or
+#   its runtime security, and the hosted dashboard (web/), which this image
+#   serves;
+# - everything else in the image (the CLI, config and daemon packages) is
+#   batched: a release tag, a manual dispatch, or the daily run, which deploys
+#   only when the image inputs changed since the live commit.
 # The pull-request image build is the "image" job in ci.yml (no credentials).
 on:
   push:
