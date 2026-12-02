@@ -4,6 +4,7 @@ import { cn } from "../lib/utils";
 import type { DaemonHealth, Peer } from "../types";
 import { peerLabel } from "../types";
 import { StatusLabel } from "./status";
+import { ThemeToggle } from "../../ui";
 
 interface SpawnConfig {
   enabled: boolean;
@@ -227,6 +228,10 @@ export function SettingsDialog({ apiBase, isConnected, peers, onClose }: { apiBa
   return (
     <Modal title="Configuration" onClose={onClose} wide>
       <div className="space-y-5">
+        <section className="flex items-center justify-between border border-border-faint bg-surface-container-low p-4">
+          <h3 className="font-headline text-sm font-semibold text-on-surface">Appearance</h3>
+          <ThemeToggle />
+        </section>
         <section className="border border-border-faint bg-surface-container-low p-4">
           <div className="mb-4 flex items-start justify-between gap-4">
             <div>

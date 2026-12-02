@@ -1,0 +1,302 @@
+"use client";
+
+// The Agents tab, as the app has it (ios PeersView): the orchestrator pinned
+// on top, then one collapsible section per circle; each row a monogram with
+// its state, the name, one status line and the backend. The header carries
+// Jobs and Settings, and a "⋯" menu with what only the web can do (spawn,
+// broadcast). Tapping a row opens that agent's own thread.
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, ListChecks, MoreHorizontal, Search, Settings } from "lucide-react";
+import { cn, timeAgo } from "../lib/utils";
+import { isApproval, isOpenAsk } from "../lib/peerAsks";
+import type { InboxItem, Peer } from "../types";
+import { peerLabel } from "../types";
+import { EmptyState } from "../../ui";
+
+/** What an agent is doing, as one word or two. */
+export function activityLabel(peer: Peer): string {
+  if (peer.status === "offline") return "Offline";
+  switch (peer.turn_state) {
+    case "working":
+      return "Working";
+    case "awaiting_input":
+      return "Awaiting input";
+    case "pending_first_turn":
+      return "Starting";
+  }
+  return peer.status === "busy" ? "Busy" : "Online";
+}
+
+/** Sort rank inside a section: working, awaiting input, online, busy, offline. */
+function rank(peer: Peer): number {
+  if (peer.status === "offline") return 4;
+  if (peer.turn_state === "working") return 0;
+  if (peer.turn_state === "awaiting_input") return 1;
+  return peer.status === "busy" ? 3 : 2;
+}
+
+function byRank(a: Peer, b: Peer): number {
+  return rank(a) - rank(b) || (b.last_seen ?? "").localeCompare(a.last_seen ?? "") || peerLabel(a).localeCompare(peerLabel(b));
+}
+
+/** A circle's name for a person: a bare number is a tmux session. */
+export function circleTitle(circle: string): string {
+  if (!circle) return "Default";
+  return /^\d+$/.test(circle) ? `Session ${circle}` : circle;
+}
+
+export interface AgentSection {
+  key: string;
+  title: string;
+  peers: Peer[];
+  collapsible: boolean;
+}
+
+/** The orchestrator pinned, then circles; one circle reads "All agents". */
+export function agentSections(peers: Peer[]): AgentSection[] {
+  const orchestrators = peers.filter((p) => p.role === "orchestrator").sort(byRank);
+  const rest = peers.filter((p) => p.role !== "orchestrator");
+  const circles = new Map<string, Peer[]>();
+  for (const p of rest) {
+    const list = circles.get(p.circle) ?? [];
+    list.push(p);
+    circles.set(p.circle, list);
+  }
+  const sections: AgentSection[] = [];
+  if (orchestrators.length > 0) sections.push({ key: "orchestrator", title: "Orchestrator", peers: orchestrators, collapsible: false });
+  const keys = [...circles.keys()].sort((a, b) => circleTitle(a).localeCompare(circleTitle(b), undefined, { numeric: true }));
+  for (const key of keys) {
+    sections.push({
+      key: `circle:${key}`,
+      title: keys.length === 1 ? "All agents" : circleTitle(key),
+      peers: (circles.get(key) ?? []).sort(byRank),
+      collapsible: keys.length > 1,
+    });
+  }
+  return sections;
+}
+
+export function AgentsView({
+  peers,
+  inboxItems,
+  onOpen,
+  onJobs,
+  onSettings,
+  onSpawn,
+  onBroadcast,
+}: {
+  peers: Peer[];
+  inboxItems: InboxItem[];
+  onOpen: (peer: Peer) => void;
+  onJobs: () => void;
+  onSettings: () => void;
+  onSpawn: () => void;
+  onBroadcast: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+
+  // Each agent's newest open ask to the human, for its status line and badge.
+  const waiting = useMemo(() => {
+    const map = new Map<string, InboxItem>();
+    for (const item of inboxItems) {
+      if (!isOpenAsk(item) || !item.from_peer_id) continue;
+      const prev = map.get(item.from_peer_id);
+      if (!prev || prev.created_at < item.created_at) map.set(item.from_peer_id, item);
+    }
+    return map;
+  }, [inboxItems]);
+
+  const shown = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    if (!term) return peers;
+    return peers.filter((p) =>
+      [p.name, p.display_name, p.metadata?.agent_nickname ?? "", p.description ?? "", p.circle, circleTitle(p.circle)].join(" ").toLowerCase().includes(term),
+    );
+  }, [peers, query]);
+  const sections = agentSections(shown);
+
+  const toggle = (key: string) =>
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="agents-view">
+      <div className="sticky top-[var(--topbar-offset)] z-10 space-y-2 border-b border-border-faint bg-surface-dim px-4 py-3 md:static md:px-6">
+        <div className="flex items-center gap-2">
+          <h1 className="flex-1 font-headline text-2xl font-semibold text-on-surface">Agents</h1>
+          <HeaderButton label="Jobs" onClick={onJobs}>
+            <ListChecks className="h-4 w-4" />
+          </HeaderButton>
+          <HeaderButton label="Settings" onClick={onSettings}>
+            <Settings className="h-4 w-4" />
+          </HeaderButton>
+          <MoreMenu onSpawn={onSpawn} onBroadcast={onBroadcast} />
+        </div>
+        <label className="flex items-center gap-2 rounded-md border border-border bg-surface px-2.5 py-1.5">
+          <Search className="h-4 w-4 shrink-0 text-outline" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search agents"
+            aria-label="Search agents"
+            className="min-w-0 flex-1 bg-transparent text-sm text-on-surface outline-none placeholder:text-outline"
+          />
+        </label>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {sections.length === 0 ? (
+          <EmptyState icon={<Search className="h-5 w-5" />} title={query ? "no agents match" : "no agents yet"}>
+            {query ? "try another name, circle or description" : "start an agent session and it shows up here"}
+          </EmptyState>
+        ) : (
+          sections.map((section) => {
+            const isCollapsed = section.collapsible && collapsed.has(section.key);
+            const working = section.peers.filter((p) => p.status !== "offline" && p.turn_state === "working").length;
+            return (
+              <section key={section.key} aria-label={section.title}>
+                <button
+                  onClick={section.collapsible ? () => toggle(section.key) : undefined}
+                  disabled={!section.collapsible}
+                  aria-expanded={section.collapsible ? !isCollapsed : undefined}
+                  className="flex w-full items-center gap-1.5 border-b border-border-faint bg-surface-container-low px-4 py-1.5 text-left font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-outline md:px-6"
+                >
+                  {section.collapsible ? isCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" /> : null}
+                  <span className="flex-1">{section.title}</span>
+                  {working > 0 && <span className="normal-case tracking-normal">{working} working</span>}
+                  <span className="tabular-nums">{section.peers.length}</span>
+                </button>
+                {!isCollapsed && (
+                  <ul>
+                    {section.peers.map((peer) => (
+                      <li key={peer.peer_id}>
+                        <AgentRow peer={peer} waiting={waiting.get(peer.peer_id) ?? null} onOpen={() => onOpen(peer)} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+function HeaderButton({ label, onClick, children }: { label: string; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="flex h-8 w-8 items-center justify-center rounded-full border border-border text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface"
+    >
+      {children}
+    </button>
+  );
+}
+
+function MoreMenu({ onSpawn, onBroadcast }: { onSpawn: () => void; onBroadcast: () => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  const item = (label: string, run: () => void) => (
+    <button
+      role="menuitem"
+      onClick={() => {
+        setOpen(false);
+        run();
+      }}
+      className="block w-full px-3 py-2 text-left text-sm text-on-surface hover:bg-surface-container-high"
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div ref={ref} className="relative">
+      <HeaderButton label="More" onClick={() => setOpen((v) => !v)}>
+        <MoreHorizontal className="h-4 w-4" />
+      </HeaderButton>
+      {open && (
+        <div role="menu" aria-label="More" className="absolute right-0 z-20 mt-2 w-52 overflow-hidden rounded-lg border border-border bg-surface shadow-lg">
+          {item("Spawn an agent…", onSpawn)}
+          {item("Broadcast to the mesh…", onBroadcast)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function initials(name: string): string {
+  const parts = name.replace(/^@/, "").split(/[-_.\s]+/).filter(Boolean);
+  return ((parts[0]?.[0] ?? "?") + (parts[1]?.[0] ?? "")).toUpperCase();
+}
+
+function AgentRow({ peer, waiting, onOpen }: { peer: Peer; waiting: InboxItem | null; onOpen: () => void }) {
+  const name = peerLabel(peer);
+  const offline = peer.status === "offline";
+  const working = !offline && peer.turn_state === "working";
+  const asking = Boolean(waiting) || (!offline && peer.turn_state === "awaiting_input");
+  let line: string;
+  let accent = false;
+  if (waiting) {
+    line = `Waiting for you: ${waiting.text.replace(/\s+/g, " ").trim()}`;
+    accent = true;
+  } else if (working || peer.turn_state === "awaiting_input") {
+    line = [activityLabel(peer), peer.description].filter(Boolean).join(" · ");
+  } else if (offline) {
+    line = peer.last_seen ? `Last seen ${timeAgo(peer.last_seen)}` : "Offline";
+  } else {
+    line = peer.description || activityLabel(peer);
+  }
+  return (
+    <button
+      onClick={onOpen}
+      aria-label={`Open @${name}`}
+      className="flex w-full items-center gap-3 border-b border-border-faint px-4 py-2.5 text-left transition-colors hover:bg-surface-container-high md:px-6"
+    >
+      <span className="relative shrink-0">
+        <span className={cn("flex h-9 w-9 items-center justify-center rounded-full bg-surface-container-high font-mono text-xs font-bold", offline ? "text-outline" : "text-on-surface")}>
+          {initials(name)}
+        </span>
+        {working ? (
+          <span data-testid="badge-working" className="absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 animate-pulse rounded-full bg-primary ring-2 ring-surface" title="Working" />
+        ) : asking ? (
+          <span data-testid="badge-asking" className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-warning text-[9px] font-bold text-surface ring-2 ring-surface" title={waiting && isApproval(waiting) ? "Needs your approval" : "Waiting for you"}>
+            {waiting && isApproval(waiting) ? "✋" : "?"}
+          </span>
+        ) : !offline ? (
+          <span data-testid="badge-online" className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full bg-success ring-2 ring-surface" title="Online" />
+        ) : null}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className={cn("block truncate text-sm font-semibold", offline ? "text-outline" : "text-on-surface")}>{name}</span>
+        <span className={cn("line-clamp-2 text-xs", accent ? "text-primary" : "text-outline")}>{line}</span>
+      </span>
+      {peer.backend && (
+        <span className="shrink-0 rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-outline">{peer.backend}</span>
+      )}
+    </button>
+  );
+}

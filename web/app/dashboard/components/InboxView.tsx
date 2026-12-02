@@ -7,7 +7,7 @@ import { isOpenAsk, resolutionLabel } from "../lib/peerAsks";
 import type { InboxState } from "../lib/useInbox";
 import type { InboxItem, InboxReply } from "../types";
 import { EmptyState } from "../../ui";
-import { AttachmentChips } from "./MeshFeed";
+import { AttachmentChips } from "./AttachmentChips";
 
 const KIND_LABEL: Record<InboxItem["kind"], string> = {
   notify: "message",

@@ -6,7 +6,7 @@ The dashboard is a browser control surface served by the daemon at `http://local
 
 ## When to use it
 
-Use the dashboard when you want a visual peer roster, live mesh log, per-peer session timeline, your inbox, Jobs view, attachments, spawn controls, or session controls without staying inside one agent terminal.
+Use the dashboard when you want your conversations with the mesh, your inbox, and each agent's own thread on a wide screen. It is the iOS app's layout on a wide screen.
 
 Use Telegram or Slack when you primarily want phone or team-chat access. Use CLI/MCP when you need scriptable commands.
 
@@ -26,20 +26,19 @@ http://localhost:8377/dashboard
 
 For remote access without inbound ports, enable [Relay access](relay-access.md) and open `https://repowire.io/dashboard`.
 
-## Common workflows
+## Layout
 
-1. Talk to your agents in the **Talk** view, the dashboard's home (below).
-1. Confirm expected peers are online in the peer list.
-2. Select a peer to inspect its selected-session timeline.
-3. Send a tracked ask or fire-and-forget notify from the compose bar.
-4. Attach files or images when the target agent needs local file context.
-5. Inspect the live mesh log for asks, acks, notifications, broadcasts, and structured questions.
-6. Use the Jobs view to inspect, retry, run, or cancel eligible durable work.
-7. Read and answer what agents sent you in the **Inbox** view.
+The dashboard has three places, as the app does: **Conversation**, **Inbox** and **Agents**. A dot beside them shows the connection to the daemon (hover for its state). On a phone they are tabs at the bottom.
 
-## Talk: your conversations
+- **Conversation** (the home): your conversations with the mesh, below.
+- **Inbox**: everything agents sent you, below.
+- **Agents**: every agent, and each agent's own thread. Its header holds **Jobs**, **Settings** (configuration, theme, integrations) and a **⋯** menu with **Spawn an agent** and **Broadcast to the mesh**.
 
-The **Talk** view is where the dashboard opens. It shows your conversations with the mesh the way the iOS app does, read from the daemon's [conversation projection](../../reference/http-api.md) (`GET /conversation`), so every surface shows the same items in the same places.
+Everything else is in **Cmd-K**.
+
+## Conversation
+
+The **Conversation** view is where the dashboard opens. It shows your conversations with the mesh the way the iOS app does, read from the daemon's [conversation projection](../../reference/http-api.md) (`GET /conversation`), so every surface shows the same items in the same places.
 
 - **Talking to** picks the conversation. **Every agent** comes first and is the default: everything to and from you, across all agents. Then there is one row per agent you have talked with (the orchestrator is always listed). Each row shows its open questions for you (**? N**) and its unread items. Picking a row only changes this view; nothing is stored or shared.
 - **Direct | Chatter | All** is the zoom. **Direct** is your asks, answers and messages with the agent. **Chatter** adds the mesh activity they set off (delegations, the asker's ask closing, follow-up asks that set `in_reply_to`). **All** is everything about that agent, with filters for Messages, Asks, Delivery, Peers, System and Turns. At All the view is read-only.
@@ -49,7 +48,25 @@ The **Talk** view is where the dashboard opens. It shows your conversations with
 - Items you see in this view while the tab is in front are marked read on every surface. Long messages show their first 200 characters; **show all** loads the rest.
 - In the Inbox, **open in conversation** opens an item in Every agent, centred on it.
 
-The peer view (select an agent in the roster, or **Mesh**) is still the agent's own session: its timeline, transcript, controls and composer.
+When an agent is offline, a line under the header says so and how to start one.
+
+## Agents
+
+The **Agents** list matches the app's. The orchestrator is pinned on top, then one section per circle (a bare-number circle reads "Session N"; with only one circle the section reads "All agents" and does not collapse). Within a section, agents that are working come first, then those awaiting input, online, busy and offline.
+
+Each row shows:
+- the agent's initials, with a pulsing dot while it works, **?** when it is waiting for you (a raised hand for an approval), and a green dot when it is online;
+- its name and backend;
+- one status line: **Waiting for you:** and the question, else what it is doing and its description, else when it was last seen.
+
+Search filters by name, description and circle.
+
+Selecting an agent opens its own thread: its turns, its asks to you with their quick answers, and a composer. The thread header has:
+- **Terminal**: the agent's tmux pane, read-only and live while open (`GET /peers/{id}/pane`, `/pane/stream`). It says why when there is none.
+- **i**: who and where the agent is (status, focus, machine, folder, circle, address, runtime, model, peer id) and **Share a link to this conversation**, a read-only share link you can stop (`POST /shares`, `DELETE /shares/{id}`).
+  - **Advanced**, collapsed, holds what only the web does: edit the description, copy the name and path, open in an editor, git status, fork to another backend, restart, unregister, and the History, Messages and MCP servers pages.
+
+The composer's **+** offers **Attach a file or photo**, **Send as** (**Ask, expect a reply**, the default, or **Notify, no reply needed**), and **Schedule…**. The up and down arrows recall what you sent before.
 
 ## Inbox
 
@@ -58,17 +75,17 @@ The dashboard is a surface of your [human inbox](../../concepts/human-inbox.md).
 - Opening an item marks it read on every surface, Telegram included.
 - The reply box under an item answers it, exactly as `repowire inbox reply` does: on an open ask it closes the ask with your text; on anything else it sends the sender a new ask. A choice question also shows its options.
 - Reads and replies made on Telegram or the CLI show up here as they happen, and the inbox is reread whenever the dashboard reconnects to the daemon.
-- An agent's asks, replies and notes to you also sit in that agent's chat thread, in time order with its turns, as in the iOS app. An open ask is marked **Needs your reply** (or **Needs your approval** for a tool permission) with its quick answers as chips: its options, Deny for an approval, or **Got it** for a plain ask. An answered ask stays where it was asked, marked **Answered**. Your answer follows it as your own message, at the time you answered and from whichever surface (the app, Telegram, Slack or the dashboard), under a hint naming the question; the hint jumps back to it. Answers given before the daemon stored them (schema 21) show only the **Answered** mark. Clicking a question in the top banner opens the agent's thread at that ask, and the thread stays there as new messages arrive until you scroll back down to the newest one.
+- An agent's asks, replies and notes to you also sit in that agent's chat thread, in time order with its turns, as in the iOS app. An open ask is marked **Needs your reply** (or **Needs your approval** for a tool permission) with its quick answers as chips: its options, Deny for an approval, or **Got it** for a plain ask. An answered ask stays where it was asked, marked **Answered**. Your answer follows it as your own message, at the time you answered and from whichever surface (the app, Telegram, Slack or the dashboard), under a hint naming the question; the hint jumps back to it. Answers given before the daemon stored them (schema 21) show only the **Answered** mark. The **N need you** pill and the Inbox's **open in conversation** take you to an ask; the view stays there as new messages arrive until you choose **jump to latest**.
 - While an agent has an open ask that takes a written answer, its composer shows **Replying to @agent**: what you type answers its newest such ask and closes it (`POST /inbox/{id}/reply`, text only). Choice questions and approvals are answered by their chips instead. The target is fixed when you start typing, so an ask that arrives meanwhile does not take your answer. Dismiss the chip to send a new ask or notify instead; it stays hidden for that agent until a newer ask arrives.
 - **Reply** on any of the agent's messages (shown on hover) makes the composer answer that message instead. On a note or an answered ask, the reply goes through the inbox: it opens a new ask that links back to the item (`in_reply_to`), and it closes the ask when the ask is still open. On one of the agent's turns, the reply is an ordinary ask or notify with `in_reply_to` set to the turn id. A reply can't be scheduled. Dismissing the chip drops the pick and goes back to the newest open ask, if there is one.
 - An item its sender closed (#732: an agent acked its own ask or notice, or an operator cancelled the ask) reads **Withdrawn by @x** or **Resolved by @x** ("an orchestrator" when one withdrew it), with the reason. Its answer buttons go; replying asks the sender anew. It no longer counts as unread or waiting on you.
 - A message of yours that replies to something shows a hint row with that message's first words, and the hint jumps back to it. When the thread doesn't show the original, the hint only says it's a reply.
 
-A peer's **Messages** tab lists the messages it received (notifies, asks, replies and broadcasts, newest 50, with an unread-only filter) and its delivery mode (`push` or `pull`). Opening one shows its body without marking it read, so looking from the dashboard never changes what the peer sees as new. It reads `GET /messages?peer=` and `GET /messages/{id}` ([HTTP API](../../reference/http-api.md)).
+An agent's **Messages** page (in **i**, Advanced) lists the messages it received (notifies, asks, replies and broadcasts, newest 50, with an unread-only filter) and its delivery mode (`push` or `pull`). Opening one shows its body without marking it read, so looking from the dashboard never changes what the peer sees as new. It reads `GET /messages?peer=` and `GET /messages/{id}` ([HTTP API](../../reference/http-api.md)).
 
-**Broadcast** (the megaphone in the top bar) sends one message to every online agent in every circle. It is mesh-wide, so it is not part of a peer's composer: the dialog lists the agents on this machine it will reach and asks for that count before sending. Agents on your other machines in a shared cross-machine circle are reached too; the dialog says so, and the result names them (sent, queued, failed, or unconfirmed) beside the local ones the daemon reached. It uses `POST /broadcast` from the dashboard.
+**Broadcast** (in the Agents **⋯** menu) sends one message to every online agent in every circle. It is mesh-wide, so it is not part of a peer's composer: the dialog lists the agents on this machine it will reach and asks for that count before sending. Agents on your other machines in a shared cross-machine circle are reached too; the dialog says so, and the result names them (sent, queued, failed, or unconfirmed) beside the local ones the daemon reached. It uses `POST /broadcast` from the dashboard.
 
-**Scheduling.** Under the composer's ask/notify switch, **now / later / repeat** chooses when the send goes out. *Later* takes a date and time in your local time. *Repeat* takes a five-field cron expression, which the daemon evaluates in **UTC**; presets cover the common cases. The ask/notify switch is the schedule's kind. A scheduled send carries text only, so attachments cannot be scheduled. A scheduled notify to an offline peer is queued like any notify, but a scheduled ask is not: if the peer is offline when it fires, it fails, and the scheduler tells you in the inbox. The peer's pending schedules made from the dashboard are listed under the composer with a cancel button (schedules made from the CLI, Telegram or MCP are listed by `repowire schedule list`), and the composer returns to *now* after each scheduled send. It uses `POST /schedules`, `GET /schedules` and `DELETE /schedules/{id}`.
+**Scheduling.** **+ → Schedule…** in an agent's composer shows **now / later / repeat**, which chooses when the send goes out. *Later* takes a date and time in your local time. *Repeat* takes a five-field cron expression, which the daemon evaluates in **UTC**; presets cover the common cases. The **Send as** choice is the schedule's kind. A scheduled send carries text only, so attachments cannot be scheduled. A scheduled notify to an offline peer is queued like any notify, but a scheduled ask is not: if the peer is offline when it fires, it fails, and the scheduler tells you in the inbox. The peer's pending schedules made from the dashboard are listed under the composer with a cancel button (schedules made from the CLI, Telegram or MCP are listed by `repowire schedule list`), and the composer returns to *now* after each scheduled send. It uses `POST /schedules`, `GET /schedules` and `DELETE /schedules/{id}`.
 
 The peer chat view merges supported persisted local history with realtime `chat_turn` and `chat_turn_delta` events for Claude Code, Codex, and Codex ACP peers. Backends without a supported local history source contribute realtime events and report degraded history state in the timeline response.
 
@@ -76,8 +93,8 @@ The peer chat view merges supported persisted local history with realtime `chat_
 
 The dashboard uses daemon HTTP and SSE routes directly:
 
-- `GET /peers` and event streams for roster and mesh log. The dashboard opens `GET /events/stream?surface=dashboard`, which makes it a live inbox surface.
-- `GET /conversation`, `GET /conversations` and `POST /conversation` (with `surface: "dashboard"`) for the Talk view. It rereads on the `conversation_item` and `activity_item` events.
+- `GET /peers` and the event stream for the Agents list. The dashboard opens `GET /events/stream?surface=dashboard`, which makes it a live inbox surface.
+- `GET /conversation`, `GET /conversations` and `POST /conversation` (with `surface: "dashboard"`) for the Conversation view. It rereads on the `conversation_item` and `activity_item` events.
 - `GET /inbox`, `POST /inbox/{id}/read`, and `POST /inbox/{id}/reply` (with `surface: "dashboard"`) for the inbox.
 - Peer timeline, transcript, and search routes for chat history.
 - `POST /ask` and `POST /notify` for compose sends.
@@ -87,7 +104,7 @@ The dashboard uses daemon HTTP and SSE routes directly:
 
 Dashboard spawn and backend controls use the same allowed paths, backend commands, and profile configuration as CLI and MCP surfaces.
 
-The peer header's `Fork to…` control starts a sibling agent on another configured backend in the same project and circle. The source peer stays alive, so the control is available for pane-less native sessions as well as Repowire-managed tmux peers. The fork shares workspace state but does not clone backend-native conversation history. Success and rejected forks are shown inline in the peer header.
+The `Fork to…` control (in **i**, Advanced) starts a sibling agent on another configured backend in the same project and circle. The source peer stays alive, so the control is available for pane-less native sessions as well as Repowire-managed tmux peers. The fork shares workspace state but does not clone backend-native conversation history. Success and rejected forks are shown inline.
 
 ## Limits
 
@@ -114,6 +131,6 @@ The peer header's `Fork to…` control starts a sibling agent on another configu
 
 ## Command palette and peer description
 
-Press **Cmd-K** (macOS) or **Ctrl-K** (elsewhere; on macOS Ctrl-K stays the text fields' delete-to-end-of-line) to open the command palette, from anywhere but another open dialog. It lists the dashboard's own actions: broadcast, spawn, go to inbox, jobs or the mesh feed, settings and refresh. It also lists every visible peer to open, and, with a peer open, **Set description**. Type any words of a command or a peer's name, circle or status to filter; use the arrow keys and Enter to run one, and Escape to close. The palette adds no action of its own: each command does what its button does.
+Press **Cmd-K** (macOS) or **Ctrl-K** (elsewhere; on macOS Ctrl-K stays the text fields' delete-to-end-of-line) to open the command palette, from anywhere but another open dialog. It lists the dashboard's own actions: go to the conversation, inbox, agents or jobs, settings, spawn, broadcast and refresh. It also lists every visible peer to open, and, with a peer open, **Set description**. Type any words of a command or a peer's name, circle or status to filter; use the arrow keys and Enter to run one, and Escape to close. The palette adds no action of its own: each command does what its button does.
 
-A peer's description (its current task, as an agent sets it with `set_description`) shows under its name. Edit it with the pencil, or from the palette. Enter saves it through `POST /peers/{id}/description`, an empty description clears it, and Escape cancels. It is the same field the agent sets, so the agent's next `set_description` replaces what you wrote.
+A peer's description (its current task, as an agent sets it with `set_description`) is its **Focus** in **i**. Edit it under Advanced, or from the palette (which opens **i**). Enter saves it through `POST /peers/{id}/description`, an empty description clears it, and Escape cancels. It is the same field the agent sets, so the agent's next `set_description` replaces what you wrote.

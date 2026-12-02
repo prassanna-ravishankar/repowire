@@ -65,7 +65,7 @@ Fire completion is automatic: the executor's turn ending ends the run, and its f
 
 - CLI: `repowire jobs create`, `list`, `show`, `update`, `result`, `cancel`.
 - MCP: `job_create`, `job_list`, `job_status`, `job_show`, `job_update`, `job_result`, `job_cancel`.
-- Dashboard: Jobs view for listing durable work and recurring templates, then running, retrying, or canceling eligible records.
+- Dashboard: **Agents → Jobs** for listing durable work and recurring templates, then running, retrying, or canceling eligible records.
 
 `schedule_cron` is only for recurring mesh messages to an existing peer. Use `job_create(..., cron=...)` or `repowire jobs create --cron ...` for recurring durable executor work.
 

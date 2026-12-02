@@ -7,6 +7,39 @@ import { __resetHistoryForTests, getHistory, pushHistory } from "../lib/history"
 import { __resetTemplatesForTests, listTemplates, saveTemplate } from "../lib/templates";
 import type { Event, InboxItem, Peer } from "../types";
 
+/** The "i" view's Advanced section, where the web-only actions are. */
+function openAdvanced() {
+  fireEvent.click(screen.getByRole("button", { name: "Agent info" }));
+  fireEvent.click(screen.getByText("Advanced"));
+}
+
+/** The thread's search, behind Advanced. */
+function openSearch() {
+  openAdvanced();
+  fireEvent.click(screen.getByRole("button", { name: "Search the thread" }));
+}
+
+/** The composer's "+": Send as. */
+function pickMode(mode: "ask" | "notify") {
+  fireEvent.click(screen.getByRole("button", { name: "More options" }));
+  fireEvent.click(screen.getByTestId(`mode-${mode}`));
+}
+
+/** The composer's "+": Schedule. */
+function openSchedule() {
+  fireEvent.click(screen.getByRole("button", { name: "More options" }));
+  fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Schedule/ }));
+}
+
+/** The mode "+" offers, or null when it offers none (answering an ask). */
+function sendAs(): string | null {
+  fireEvent.click(screen.getByRole("button", { name: "More options" }));
+  const checked = screen.queryAllByRole("menuitemradio").find((el) => el.getAttribute("aria-checked") === "true");
+  const mode = checked ? (checked.getAttribute("data-testid") ?? "").replace("mode-", "") : null;
+  fireEvent.click(screen.getByRole("button", { name: "More options" }));
+  return mode;
+}
+
 const PEER: Peer = {
   peer_id: "peer-1",
   name: "alice",
@@ -96,6 +129,7 @@ describe("PeerView lifecycle controls", () => {
       />,
     );
 
+    openAdvanced();
     fireEvent.click(screen.getByRole("button", { name: "Unregister peer" }));
 
     expect(confirmMock).toHaveBeenCalledWith(expect.stringContaining("retires the current peer identity"));
@@ -132,6 +166,7 @@ describe("PeerView lifecycle controls", () => {
     vi.stubGlobal("confirm", confirmMock);
 
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    openAdvanced();
     fireEvent.click(screen.getByRole("button", { name: "Restart peer" }));
 
     expect(confirmMock).toHaveBeenCalledWith(expect.stringContaining("relaunched with resume"));
@@ -144,6 +179,7 @@ describe("PeerView lifecycle controls", () => {
   it("closes the description editor when the view switches peer", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
     const { rerender } = render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    openAdvanced();
     fireEvent.click(screen.getByRole("button", { name: "Edit peer description" }));
     fireEvent.change(screen.getByLabelText("Peer description"), { target: { value: "alice's task" } });
     rerender(<PeerView peer={OTHER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
@@ -154,7 +190,7 @@ describe("PeerView lifecycle controls", () => {
     const onClose = vi.fn();
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={onClose} onSent={() => {}} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Close peer view" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to agents" }));
 
     expect(onClose).toHaveBeenCalledOnce();
     expect(fetch).not.toHaveBeenCalledWith(
@@ -185,7 +221,7 @@ describe("PeerView backend forking", () => {
       />,
     );
 
-    expect(await screen.findByRole("combobox", { name: "Fork to backend" })).toBeInTheDocument();
+    expect(await (openAdvanced(), screen.findByRole("combobox", { name: "Fork to backend" }))).toBeInTheDocument();
   });
 
   it("targets the immutable peer id and shows a rejected fork inline", async () => {
@@ -217,7 +253,7 @@ describe("PeerView backend forking", () => {
       />,
     );
 
-    const select = await screen.findByRole("combobox", { name: "Fork to backend" });
+    const select = await (openAdvanced(), screen.findByRole("combobox", { name: "Fork to backend" }));
     fireEvent.change(select, { target: { value: "claude-code" } });
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Backend command is not configured.");
@@ -250,7 +286,7 @@ describe("PeerView backend forking", () => {
 
     render(<PeerView peer={{ ...PEER, backend: "codex", pane_id: null }} events={[]} apiBase="" onClose={() => {}} onSent={onSent} />);
 
-    fireEvent.change(await screen.findByRole("combobox", { name: "Fork to backend" }), { target: { value: "pi" } });
+    fireEvent.change(await (openAdvanced(), screen.findByRole("combobox", { name: "Fork to backend" })), { target: { value: "pi" } });
 
     expect(await screen.findByRole("status")).toHaveTextContent("Forked project-pi; source is still running.");
     expect(onSent).toHaveBeenCalledOnce();
@@ -538,6 +574,7 @@ describe("PeerView session protection", () => {
 
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
 
+    openSearch();
     fireEvent.change(screen.getByLabelText("Search conversation"), {
       target: { value: "search" },
     });
@@ -573,6 +610,7 @@ describe("PeerView session protection", () => {
 
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
 
+    openSearch();
     fireEvent.change(screen.getByLabelText("Search conversation"), {
       target: { value: "legacy" },
     });
@@ -845,7 +883,8 @@ describe("PeerView MCP config scope", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: "mcp" }));
+    openAdvanced();
+    fireEvent.click(screen.getByRole("button", { name: "MCP servers" }));
 
     expect(await screen.findByText("Codex global backend config")).toBeInTheDocument();
     fireEvent.click(await screen.findByText("+ add server"));
@@ -900,7 +939,8 @@ describe("PeerView MCP config scope", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("tab", { name: "mcp" }));
+    openAdvanced();
+    fireEvent.click(screen.getByRole("button", { name: "MCP servers" }));
 
     expect(await screen.findByText("Codex global backend config")).toBeInTheDocument();
     expect(screen.getByText("remote host")).toBeInTheDocument();
@@ -1290,49 +1330,6 @@ describe("PeerView composer command history", () => {
   });
 });
 
-describe("PeerView composer templates", () => {
-  const renderComposer = () =>
-    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
-  const textarea = () => screen.getByTestId("compose-textarea") as HTMLTextAreaElement;
-
-  it("inserts a template into an empty composer as-is", () => {
-    saveTemplate("tests", "run the tests", 1);
-    renderComposer();
-    fireEvent.click(screen.getByTestId("templates-toggle"));
-    fireEvent.click(screen.getByText("tests"));
-    expect(textarea().value).toBe("run the tests");
-  });
-
-  it("appends a template onto a dirty draft, preserving the unsent text", () => {
-    saveTemplate("tests", "run the tests", 1);
-    renderComposer();
-    fireEvent.change(textarea(), { target: { value: "existing draft" } });
-    fireEvent.click(screen.getByTestId("templates-toggle"));
-    fireEvent.click(screen.getByText("tests"));
-    expect(textarea().value).toBe("existing draft\n\nrun the tests");
-  });
-
-  it("saves the current draft as a named template (overwrite moves to top)", () => {
-    saveTemplate("old", "old text", 1);
-    renderComposer();
-    fireEvent.change(textarea(), { target: { value: "drafted body" } });
-    fireEvent.click(screen.getByTestId("templates-toggle"));
-    fireEvent.change(screen.getByLabelText("Template name"), { target: { value: "fresh" } });
-    fireEvent.click(screen.getByText("Save"));
-    const names = listTemplates().map((t) => t.name);
-    expect(names[0]).toBe("fresh"); // most-recently-saved first
-    expect(listTemplates().find((t) => t.name === "fresh")?.text).toBe("drafted body");
-  });
-
-  it("deletes a template from the menu", () => {
-    saveTemplate("doomed", "bye", 1);
-    renderComposer();
-    fireEvent.click(screen.getByTestId("templates-toggle"));
-    fireEvent.click(screen.getByLabelText("Delete template doomed"));
-    expect(listTemplates()).toEqual([]);
-  });
-});
-
 describe("PeerView composer modes (ask | notify)", () => {
   const textarea = () => screen.getByTestId("compose-textarea") as HTMLTextAreaElement;
 
@@ -1364,7 +1361,8 @@ describe("PeerView composer modes (ask | notify)", () => {
   it("a repeat schedules the send instead of sending it", async () => {
     const calls = mockEndpoints();
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
-    fireEvent.click(screen.getByTestId("mode-notify"));
+    pickMode("notify");
+    openSchedule();
     fireEvent.click(screen.getByTestId("when-repeat"));
     fireEvent.change(screen.getByLabelText("cron (UTC)"), { target: { value: "0 9 * * 1-5" } });
     fireEvent.change(textarea(), { target: { value: "standup reminder" } });
@@ -1392,10 +1390,12 @@ describe("PeerView composer modes (ask | notify)", () => {
       }),
     );
     const { rerender } = render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    openSchedule();
     fireEvent.click(screen.getByTestId("when-repeat"));
     fireEvent.change(textarea(), { target: { value: "for A" } });
     fireEvent.click(screen.getByLabelText("Schedule ask"));
     rerender(<PeerView peer={OTHER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    if (!screen.queryByTestId("when-at")) openSchedule();
     fireEvent.click(screen.getByTestId("when-at"));
     await act(async () => {
       release(new Response(JSON.stringify({ schedule_id: "s", fire_at: "2026-11-26T09:00:00Z" }), { status: 200 }));
@@ -1406,6 +1406,7 @@ describe("PeerView composer modes (ask | notify)", () => {
   it("an attachment cannot be scheduled", async () => {
     const calls = mockEndpoints();
     const { container } = render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    openSchedule();
     fireEvent.click(screen.getByTestId("when-repeat"));
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(input, { target: { files: [new File(["x"], "shot.png", { type: "image/png" })] } });
@@ -1418,7 +1419,7 @@ describe("PeerView composer modes (ask | notify)", () => {
   it("notify mode posts /notify and creates no pending ask", async () => {
     const calls = mockEndpoints();
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
-    fireEvent.click(screen.getByTestId("mode-notify"));
+    pickMode("notify");
     fireEvent.change(textarea(), { target: { value: "heads up" } });
     fireEvent.click(screen.getByLabelText("Notify peer"));
 
@@ -1430,7 +1431,7 @@ describe("PeerView composer modes (ask | notify)", () => {
   it("successful notify pushes history and clears the draft", async () => {
     mockEndpoints();
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
-    fireEvent.click(screen.getByTestId("mode-notify"));
+    pickMode("notify");
     fireEvent.change(textarea(), { target: { value: "ping" } });
     fireEvent.click(screen.getByLabelText("Notify peer"));
 
@@ -1441,7 +1442,7 @@ describe("PeerView composer modes (ask | notify)", () => {
   it("failed notify preserves the draft and does not push history", async () => {
     mockEndpoints({ notifyOk: false });
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
-    fireEvent.click(screen.getByTestId("mode-notify"));
+    pickMode("notify");
     fireEvent.change(textarea(), { target: { value: "wont send" } });
     fireEvent.click(screen.getByLabelText("Notify peer"));
 
@@ -1455,10 +1456,10 @@ describe("PeerView composer modes (ask | notify)", () => {
     const { rerender } = render(
       <PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />,
     );
-    fireEvent.click(screen.getByTestId("mode-notify"));
-    expect(screen.getByTestId("mode-notify").getAttribute("aria-pressed")).toBe("true");
+    pickMode("notify");
+    expect(sendAs()).toBe("notify");
     rerender(<PeerView peer={OTHER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
-    expect(screen.getByTestId("mode-ask").getAttribute("aria-pressed")).toBe("true");
+    expect(sendAs()).toBe("ask");
   });
 
   it("ask mode still posts /ask (regression)", async () => {
@@ -1497,7 +1498,7 @@ describe("PeerView composer modes (ask | notify)", () => {
     const { container } = render(
       <PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />,
     );
-    fireEvent.click(screen.getByTestId("mode-notify"));
+    pickMode("notify");
     const file = new File(["data"], "f.txt", { type: "text/plain" });
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(input, { target: { files: [file] } });
@@ -1849,7 +1850,7 @@ describe("PeerView composer answers the newest open ask (#710, app parity)", () 
     const chip = screen.getByTestId("replying-to");
     expect(chip).toHaveTextContent("Replying to @alice");
     expect(chip).toHaveTextContent("question new");
-    expect(screen.queryByTestId("mode-ask")).not.toBeInTheDocument();
+    expect(sendAs()).toBeNull();
 
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "yes, go ahead" } });
     fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
@@ -1868,7 +1869,7 @@ describe("PeerView composer answers the newest open ask (#710, app parity)", () 
 
     fireEvent.click(screen.getByRole("button", { name: /Stop replying/ }));
     expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
-    expect(screen.getByTestId("mode-ask")).toBeInTheDocument();
+    expect(sendAs()).not.toBeNull();
 
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "unrelated" } });
     fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
@@ -1932,7 +1933,7 @@ describe("PeerView composer answers the newest open ask (#710, app parity)", () 
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "new topic" } });
     rerender(<PeerView {...props} inboxItems={[ask("a", "2025-01-01T00:00:01Z")]} />);
     expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
-    expect(screen.getByTestId("mode-ask")).toBeInTheDocument();
+    expect(sendAs()).not.toBeNull();
   });
 
   it("refuses a file in a reply and keeps the draft", async () => {
@@ -2128,6 +2129,7 @@ describe("PeerView Reply on a message and reply hints (#717)", () => {
 
   it("a later send time is dropped when a reply takes the composer", () => {
     render(<PeerView {...base} peer={PEER} events={[]} inboxItems={[note]} onInboxReply={vi.fn()} />);
+    openSchedule();
     fireEvent.click(screen.getByRole("button", { name: /later/i }));
     fireEvent.click(screen.getByRole("button", { name: /Reply to alice: Build is green/ }));
     fireEvent.click(screen.getByRole("button", { name: "Drop this reply target" }));
@@ -2154,7 +2156,7 @@ describe("PeerView Reply on a message and reply hints (#717)", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /Reply to alice: PR #12 is up/ }));
     expect(screen.getByTestId("replying-to")).toHaveTextContent("PR #12 is up");
-    expect(screen.getByTestId("mode-ask")).toBeInTheDocument();
+    expect(sendAs()).not.toBeNull();
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "merge it" } });
     fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/ask", expect.anything()));
@@ -2212,5 +2214,36 @@ describe("PeerView reply that answers an open ask (#734)", () => {
     const call = fetchMock.mock.calls.find(([url]) => url === "/ask") as unknown as [string, RequestInit];
     expect(JSON.parse(call[1].body as string).text).toBe("go");
     expect(screen.queryByText(/#ASK-OPEN/i)).not.toBeInTheDocument();
+  });
+});
+
+describe("PeerView agent info (app parity)", () => {
+  it("shows who and where the agent is, keeps Advanced collapsed, and shares a read-only link", async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        calls.push({ url: String(input), init });
+        if (String(input) === "/shares" && init?.method === "POST") {
+          return new Response(JSON.stringify({ share_id: "sh-1", url: "https://relay.example/s/abc" }), { status: 200 });
+        }
+        if (String(input).startsWith("/shares/") && init?.method === "DELETE") return new Response(null, { status: 204 });
+        return new Promise<Response>(() => {});
+      }),
+    );
+    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent info" }));
+    const info = screen.getByTestId("agent-info");
+    expect(info.textContent).toContain(PEER.peer_id);
+    expect(info.querySelector("details")?.open).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: /Share a link/ }));
+    expect(await screen.findByText("https://relay.example/s/abc")).toBeTruthy();
+    expect(JSON.parse(String(calls.find((c) => c.url === "/shares")!.init!.body))).toEqual({ peer_name: PEER.peer_id, permissions: "ro" });
+    fireEvent.click(screen.getByRole("button", { name: "stop sharing" }));
+    await waitFor(() => expect(calls.some((c) => c.url === "/shares/sh-1" && c.init?.method === "DELETE")).toBe(true));
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to the thread" }));
+    expect(screen.queryByTestId("agent-info")).toBeNull();
   });
 });
