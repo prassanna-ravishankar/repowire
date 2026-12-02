@@ -108,6 +108,15 @@ A mistyped key in a credential block (`relay`, `telegram`, `slack`) turns that w
 - `1`: the file is missing or unreadable, or the daemon would refuse it.
 - `2`: a subsystem named in `--require` would be off.
 
+## `repowire machines`
+
+```bash
+repowire machines [list] [--json]       # the owner's online machines
+repowire machines home MACHINE_ID       # make MACHINE_ID the home machine
+```
+
+Lists every machine on the relay with what it can spawn and do, and which is home: the machine whose inbox is the human's, where the hosted dashboard and the app go when they name no machine. Home is set by the first machine with an inbox to connect and never moves by itself; `machines home` moves it on purpose. With the relay off, this machine is the only one listed, and it is home. See [Machines](http-api.md#machines).
+
 ## `repowire wire`
 
 ```bash

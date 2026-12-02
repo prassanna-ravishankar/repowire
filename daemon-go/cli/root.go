@@ -86,6 +86,12 @@ func newRootCommand() *cobra.Command {
 	})
 	inbox.RunE = func(*cobra.Command, []string) error { return codeError(runInbox(nil)) }
 	root.AddCommand(inbox)
+	machines := group("machines", "List the owner's machines, and choose the home machine", runMachines, []leaf{
+		{"list [--json]", "Every online machine: what it can spawn and do, and which is home"},
+		{"home MACHINE_ID", "Make MACHINE_ID the home machine: the human's inbox and where surfaces go"},
+	})
+	machines.RunE = func(*cobra.Command, []string) error { return codeError(runMachines(nil)) }
+	root.AddCommand(machines)
 	wire := group("wire", "Show ask and notify threads across every circle (metadata only)", runWire, []leaf{
 		{"ls [--stuck] [--circle C] [--peer P] [--kind ask|notify] [--state S] [--since 24h] [--limit N] [--cursor C] [--json]", "List threads, newest activity first"},
 		{"show THREAD_ID [--json]", "Show one thread's envelope and stage timeline"},

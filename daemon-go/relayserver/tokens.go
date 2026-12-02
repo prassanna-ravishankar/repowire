@@ -27,10 +27,14 @@ type ShareToken struct {
 	// peer's name follows its runtime's session name and can change, or pass
 	// to another peer, while the link is live; its peer_id cannot. Empty for
 	// a share made by a daemon that predates it: the name is then the scope.
-	PeerID      string     `json:"peer_id,omitempty"`
-	Permissions string     `json:"permissions"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ExpiresAt   *time.Time `json:"expires_at"`
+	PeerID      string `json:"peer_id,omitempty"`
+	Permissions string `json:"permissions"`
+	// Machine is the machine that made the share, where its peer runs
+	// (rfcs/machines.md); empty for a share made before it was recorded,
+	// which goes to the owner's home.
+	Machine   string     `json:"machine,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
+	ExpiresAt *time.Time `json:"expires_at"`
 }
 
 func (t ShareToken) expired(now time.Time) bool {
@@ -44,6 +48,7 @@ func (t ShareToken) expired(now time.Time) bool {
 type tokenStore struct {
 	mu     sync.Mutex
 	shares map[string]ShareToken // memory mode only
+	homes  map[string]homeRow    // memory mode only: owner → home machine
 	db     *sql.DB               // durable mode when set
 }
 
@@ -52,7 +57,7 @@ type tokenStore struct {
 var errShareStore = errors.New("share store unavailable")
 
 func newTokenStore() *tokenStore {
-	return &tokenStore{shares: map[string]ShareToken{}}
+	return &tokenStore{shares: map[string]ShareToken{}, homes: map[string]homeRow{}}
 }
 
 func randomID(prefix string, bytes int) string {
@@ -87,12 +92,12 @@ func (s *tokenStore) validate(key string) (APIKey, bool) {
 // last until revoked, so the share list only grew (#666).
 const defaultShareTTL = 30 * 24 * time.Hour
 
-func (s *tokenStore) createShare(userID, peerName, peerID, permissions string, ttl time.Duration) (ShareToken, error) {
+func (s *tokenStore) createShare(userID, peerName, peerID, machine, permissions string, ttl time.Duration) (ShareToken, error) {
 	if ttl <= 0 {
 		ttl = defaultShareTTL
 	}
 	now := time.Now().UTC()
-	share := ShareToken{ShareID: randomID("sh_", 12), UserID: userID, PeerName: peerName, PeerID: peerID, Permissions: permissions, CreatedAt: now}
+	share := ShareToken{ShareID: randomID("sh_", 12), UserID: userID, PeerName: peerName, PeerID: peerID, Machine: machine, Permissions: permissions, CreatedAt: now}
 	if ttl > 0 {
 		expires := now.Add(ttl)
 		share.ExpiresAt = &expires
@@ -102,8 +107,8 @@ func (s *tokenStore) createShare(userID, peerName, peerID, permissions string, t
 		if share.ExpiresAt != nil {
 			expires = share.ExpiresAt.UnixNano()
 		}
-		if _, err := s.db.Exec(`INSERT INTO relay_shares(share_id,user_id,peer_name,peer_id,permissions,created_at,expires_at) VALUES(?,?,?,?,?,?,?)`,
-			share.ShareID, share.UserID, share.PeerName, share.PeerID, share.Permissions, share.CreatedAt.UnixNano(), expires); err != nil {
+		if _, err := s.db.Exec(`INSERT INTO relay_shares(share_id,user_id,peer_name,peer_id,machine,permissions,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?)`,
+			share.ShareID, share.UserID, share.PeerName, share.PeerID, share.Machine, share.Permissions, share.CreatedAt.UnixNano(), expires); err != nil {
 			return ShareToken{}, errShareStore
 		}
 		return share, nil
@@ -114,13 +119,13 @@ func (s *tokenStore) createShare(userID, peerName, peerID, permissions string, t
 	return share, nil
 }
 
-const shareColumns = `share_id,user_id,peer_name,peer_id,permissions,created_at,expires_at`
+const shareColumns = `share_id,user_id,peer_name,peer_id,machine,permissions,created_at,expires_at`
 
 func scanShare(row interface{ Scan(...any) error }) (ShareToken, error) {
 	var share ShareToken
 	var created int64
 	var expires sql.NullInt64
-	if err := row.Scan(&share.ShareID, &share.UserID, &share.PeerName, &share.PeerID, &share.Permissions, &created, &expires); err != nil {
+	if err := row.Scan(&share.ShareID, &share.UserID, &share.PeerName, &share.PeerID, &share.Machine, &share.Permissions, &created, &expires); err != nil {
 		return ShareToken{}, err
 	}
 	share.CreatedAt = time.Unix(0, created).UTC()
@@ -239,12 +244,21 @@ func openShareStore(path string) (*sql.DB, error) {
 		"PRAGMA busy_timeout=5000",
 		`CREATE TABLE IF NOT EXISTS relay_shares (share_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, peer_name TEXT NOT NULL, peer_id TEXT NOT NULL DEFAULT '', permissions TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER)`,
 		"CREATE INDEX IF NOT EXISTS relay_shares_user ON relay_shares(user_id)",
+		// Each owner's home machine (rfcs/machines.md): the relay's one
+		// stored fact about machines.
+		"CREATE TABLE IF NOT EXISTS relay_homes (user_id TEXT PRIMARY KEY, machine TEXT NOT NULL, install TEXT NOT NULL DEFAULT '', seen_at INTEGER NOT NULL DEFAULT 0)",
 		"SELECT count(*) FROM relay_shares",
 	} {
 		if _, err := db.Exec(q); err != nil {
 			_ = db.Close()
 			return nil, err
 		}
+	}
+	// The machine a share was made on (rfcs/machines.md), added to a table
+	// that may predate it.
+	if _, err := db.Exec("ALTER TABLE relay_shares ADD COLUMN machine TEXT NOT NULL DEFAULT ''"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		_ = db.Close()
+		return nil, err
 	}
 	if path != ":memory:" {
 		_ = os.Chmod(path, 0o600)

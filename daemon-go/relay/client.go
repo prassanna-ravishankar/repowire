@@ -69,7 +69,9 @@ type Client struct {
 	localBaseURL string // http://127.0.0.1:<port>
 	authToken    string
 	httpc        *http.Client
-	remote       http.Handler // the daemon's /remote API, called in-process
+	remote       http.Handler          // the daemon's /remote API, called in-process
+	install      string                // this install's id, so the relay tells a reconnect from a same-named machine
+	hello        func() map[string]any // this machine's descriptor (rfcs/machines.md); nil sends none
 
 	mu            sync.Mutex
 	running       bool
@@ -81,6 +83,11 @@ type Client struct {
 	cancel        context.CancelFunc
 	done          chan struct{}
 	session       *relaySession // the live connection, for outbound machine requests
+	// home is the relay's last answer to machine_hello: whether this
+	// machine is the owner's home, and which machine is.
+	homeKnown bool
+	isHome    bool
+	homeID    string
 }
 
 type relaySession struct {
@@ -289,10 +296,15 @@ func (s *relaySession) cancelAll() {
 
 // Status is the health/telemetry snapshot (mirrors relay_client.status()).
 type Status struct {
-	Connected     bool
-	Running       bool
-	URL           string
-	DaemonID      string
+	Connected bool
+	Running   bool
+	URL       string
+	DaemonID  string
+	// Home is set once the relay answered machine_hello: whether this
+	// machine is the owner's home, and HomeID which machine is.
+	HomeKnown     bool
+	Home          bool
+	HomeID        string
 	LastConnected *time.Time
 	LastError     string
 	LastErrorAt   *time.Time
@@ -313,6 +325,10 @@ func (s Status) HealthMap() map[string]any {
 		"connected": s.Connected,
 		"running":   s.Running,
 		"url":       s.URL,
+	}
+	if s.HomeKnown {
+		m["home"] = s.Home
+		m["home_id"] = s.HomeID
 	}
 	if s.LastConnected != nil {
 		m["last_connected_at"] = s.LastConnected.Format(time.RFC3339Nano)
@@ -346,6 +362,21 @@ func NewClient(relayURL, apiKey, daemonID, localBaseURL string) *Client {
 func (c *Client) WithRemoteHandler(h http.Handler) *Client {
 	c.remote = h
 	return c
+}
+
+// WithMachine gives the client this install's id and its descriptor
+// (rfcs/machines.md), sent as machine_hello on every connect.
+func (c *Client) WithMachine(install string, hello func() map[string]any) *Client {
+	c.install, c.hello = install, hello
+	return c
+}
+
+// Home reports the relay's last word on this machine: known is false until
+// the relay answered machine_hello on the current connection.
+func (c *Client) Home() (known, isHome bool, homeID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.homeKnown, c.isHome, c.homeID
 }
 
 // WithAuthToken authenticates tunneled requests to a protected local daemon.
@@ -453,6 +484,9 @@ func (c *Client) Status() Status {
 		Running:       c.running,
 		URL:           c.relayURL,
 		DaemonID:      c.daemonID,
+		HomeKnown:     c.homeKnown,
+		Home:          c.isHome,
+		HomeID:        c.homeID,
 		LastConnected: c.lastConnected,
 		LastError:     c.lastError,
 		LastErrorAt:   c.lastErrorAt,
@@ -471,6 +505,9 @@ func (c *Client) buildURL() string {
 	q := url.Values{}
 	q.Set("api_key", c.apiKey)
 	q.Set("daemon_id", c.daemonID)
+	if c.install != "" {
+		q.Set("install", c.install)
+	}
 	return c.relayURL + "/ws/relay?" + q.Encode()
 }
 
@@ -569,9 +606,14 @@ func reconnectJitter() time.Duration {
 // ctx is cancelled. Returns whether it managed to connect (for backoff reset).
 func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
-	conn, _, err := websocket.Dial(dialCtx, c.buildURL(), nil)
+	conn, resp, err := websocket.Dial(dialCtx, c.buildURL(), nil)
 	cancel()
 	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusConflict {
+			// Another machine is connected under this one's id (its
+			// hostname); the relay will not let either displace the other.
+			return false, fmt.Errorf("machine_id_taken: another machine is connected to the relay as %q; give this machine another hostname", c.daemonID)
+		}
 		return false, c.redact(err)
 	}
 	conn.SetReadLimit(readLimit)
@@ -596,9 +638,17 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 	c.session = session
 	c.mu.Unlock()
 	log.Printf("relay: connected to %s", c.relayURL)
+	if c.hello != nil {
+		frame := c.hello()
+		frame["type"] = "machine_hello"
+		if err := session.write(sessionCtx, frame); err != nil {
+			log.Printf("relay: machine_hello: %v", err)
+		}
+	}
 	defer func() {
 		c.mu.Lock()
 		c.connected = false
+		c.homeKnown = false
 		if c.session == session {
 			c.session = nil
 		}
@@ -649,6 +699,12 @@ func (c *Client) handleMessage(ctx context.Context, session *relaySession, msg m
 		c.admit(ctx, session, session.remoteWork, msg)
 	case "push_result":
 		session.deliverMachine(msg)
+	case "machine_hello_ack":
+		home, _ := msg["home"].(bool)
+		homeID, _ := msg["home_id"].(string)
+		c.mu.Lock()
+		c.homeKnown, c.isHome, c.homeID = homeID != "", home, homeID
+		c.mu.Unlock()
 	default:
 		// Unknown/opaque — ignore (Python logs at debug).
 	}

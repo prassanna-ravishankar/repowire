@@ -76,6 +76,33 @@ func (c *Client) Machines(ctx context.Context) ([]string, error) {
 	return out.Machines, nil
 }
 
+// MachineDescriptors lists every online machine of the owner, this one
+// included, as the relay describes them (rfcs/machines.md), and the home
+// machine's id. A relay too old to send descriptors answers ids only.
+func (c *Client) MachineDescriptors(ctx context.Context) ([]map[string]any, string, error) {
+	status, body, err := c.machineFrame(ctx, map[string]any{"type": "machine_list"})
+	if err != nil {
+		return nil, "", err
+	}
+	if status != http.StatusOK {
+		return nil, "", fmt.Errorf("relay machine list returned %d", status)
+	}
+	var out struct {
+		Machines    []string         `json:"machines"`
+		Descriptors []map[string]any `json:"descriptors"`
+		HomeID      string           `json:"home_id"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, "", err
+	}
+	if out.Descriptors == nil {
+		for _, id := range out.Machines {
+			out.Descriptors = append(out.Descriptors, map[string]any{"id": id, "kind": "daemon", "backends": []any{}, "capabilities": map[string]any{}})
+		}
+	}
+	return out.Descriptors, out.HomeID, nil
+}
+
 func (c *Client) machineFrame(ctx context.Context, frame map[string]any) (int, []byte, error) {
 	r, err := c.roundTrip(ctx, frame)
 	if err != nil {

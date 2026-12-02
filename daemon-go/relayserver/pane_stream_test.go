@@ -99,7 +99,7 @@ func TestAShareLinkHasNoPaneStream(t *testing.T) {
 	key := "rw_test-pane-share-key"
 	_ = connectDaemon(t, server.URL, key)
 	owner, _ := relay.tokens.validate(key)
-	share, err := relay.tokens.createShare(owner.UserID, "w", "", "ro", 0)
+	share, err := relay.tokens.createShare(owner.UserID, "w", "", "", "ro", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

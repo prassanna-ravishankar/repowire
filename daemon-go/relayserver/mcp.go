@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -67,12 +66,15 @@ func (s *Server) registerRelayMCP() {
 		if err != nil {
 			return nil, nil, err
 		}
+		// The machine descriptors (rfcs/machines.md), each also under
+		// daemon_id, the name the other tools take.
+		descriptors, home, _ := s.machines(g.UserID)
 		rows := []map[string]any{}
-		for _, d := range s.allDaemons(g.UserID) {
-			rows = append(rows, map[string]any{"daemon_id": d.daemonID, "connected_at": d.connectedAt.Format(time.RFC3339)})
+		for _, d := range descriptors {
+			rows = append(rows, map[string]any{"daemon_id": d.ID, "id": d.ID, "kind": d.Kind, "backends": d.Backends, "capabilities": d.Capabilities,
+				"version": d.Version, "home": d.Home, "connected_at": d.ConnectedAt})
 		}
-		sort.Slice(rows, func(i, j int) bool { return rows[i]["daemon_id"].(string) < rows[j]["daemon_id"].(string) })
-		return toolResult(map[string]any{"machines": rows})
+		return toolResult(map[string]any{"machines": rows, "home_id": home})
 	})
 	mcp.AddTool(srv, relayTool("list_agents", "List addressable agents on one machine, with peer IDs, projects and current work. Use this to select the intended recipient; clarify ambiguous matches with the user.", true), func(ctx context.Context, _ *mcp.CallToolRequest, a agentListArgs) (*mcp.CallToolResult, any, error) {
 		g, err := relayGrant(ctx, false)

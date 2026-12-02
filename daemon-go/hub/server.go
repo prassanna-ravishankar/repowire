@@ -125,6 +125,8 @@ type Hub struct {
 	// the relay client's EnsureRunning before returning the snapshot. A plain func
 	// (not the relay type) keeps hub decoupled from the relay package.
 	relayStatus func() map[string]any
+	// machines serves GET /machines (rfcs/machines.md).
+	machines *machinesDeps
 
 	// work holds the tracked-work / durable-job route dependencies (work store,
 	// JobRunner, SessionControl, assigned-peer resolver), wired via WithWork /
@@ -318,6 +320,7 @@ func (h *Hub) Routes(mux *http.ServeMux) {
 	h.registerWireRoutes(mux)
 	h.registerPushRoutes(mux)
 	h.registerSessionControlRoutes(mux)
+	h.registerMachineRoutes(mux)
 }
 
 // requireAuth, writeJSON, writeError, and writeJSONError are package-shared HTTP
