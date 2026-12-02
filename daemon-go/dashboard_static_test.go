@@ -68,3 +68,32 @@ func assertBody(t *testing.T, mux *http.ServeMux, path string, status int, want 
 		t.Fatalf("%s: body %q does not contain %q", path, body, want)
 	}
 }
+
+// The service runs the launcher symlink (~/.local/bin/repowire -> the
+// versioned binary) with cwd /, and the dashboard sits beside the real binary
+// (#757).
+func TestWebOutputDirFollowsLauncherSymlink(t *testing.T) {
+	root := t.TempDir()
+	versioned := filepath.Join(root, "share", "repowire", "v1")
+	mustWrite(t, filepath.Join(versioned, "repowire"), "bin")
+	mustWrite(t, filepath.Join(versioned, "web", "out", "dashboard.html"), "dashboard")
+	launcher := filepath.Join(root, "bin", "repowire")
+	if err := os.MkdirAll(filepath.Dir(launcher), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(versioned, "repowire"), launcher); err != nil {
+		t.Fatal(err)
+	}
+
+	want, err := filepath.EvalSymlinks(filepath.Join(versioned, "web", "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := webOutputDir("/", launcher)
+	if resolved, err := filepath.EvalSymlinks(got); err != nil || resolved != want {
+		t.Fatalf("webOutputDir through the launcher = %q, want %q", got, want)
+	}
+	if got := webOutputDir("/", filepath.Join(root, "bin", "other")); got != "" {
+		t.Fatalf("no dashboard near a plain binary, got %q", got)
+	}
+}
