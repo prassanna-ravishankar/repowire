@@ -8,7 +8,7 @@
 // broadcast). Tapping a row opens that agent's own thread.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, ListChecks, MoreHorizontal, Search, Settings } from "lucide-react";
+import { ChevronDown, ChevronRight, ListChecks, MoreHorizontal, Search, Server, Settings } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
 import { isApproval, isOpenAsk } from "../lib/peerAsks";
 import type { InboxItem, Peer } from "../types";
@@ -54,6 +54,8 @@ export interface AgentSection {
   collapsible: boolean;
   /** The machine this section's title names, if it names one. */
   machine?: string;
+  /** Set when the title names a circle that is local only (circle_shared false). */
+  localOnly?: boolean;
 }
 
 export type GroupBy = "circle" | "machine";
@@ -89,6 +91,8 @@ export function agentSections(peers: Peer[], by: GroupBy = "circle"): AgentSecti
       peers: (groups.get(key) ?? []).sort(byRank),
       collapsible: keys.length > 1,
       machine: by === "machine" && keys.length > 1 ? key : undefined,
+      // Only a title that names a circle carries its badge; absent circle_shared is unknown, so no badge.
+      localOnly: by === "circle" && keys.length > 1 && groups.get(key)?.[0]?.circle_shared === false,
     });
   }
   return sections;
@@ -109,6 +113,7 @@ export function AgentsView({
   inboxItems,
   onOpen,
   onJobs,
+  onMachines,
   onSettings,
   onSpawn,
   onBroadcast,
@@ -117,6 +122,8 @@ export function AgentsView({
   inboxItems: InboxItem[];
   onOpen: (peer: Peer) => void;
   onJobs: () => void;
+  /** Opens the Machines page; absent on a daemon without GET /machines. */
+  onMachines?: () => void;
   onSettings: () => void;
   onSpawn: () => void;
   onBroadcast: () => void;
@@ -187,6 +194,11 @@ export function AgentsView({
           <HeaderButton label="Jobs" onClick={onJobs}>
             <ListChecks className="h-4 w-4" />
           </HeaderButton>
+          {onMachines && (
+            <HeaderButton label="Machines" onClick={onMachines}>
+              <Server className="h-4 w-4" />
+            </HeaderButton>
+          )}
           <HeaderButton label="Settings" onClick={onSettings}>
             <Settings className="h-4 w-4" />
           </HeaderButton>
@@ -237,7 +249,10 @@ export function AgentsView({
                   className="flex w-full items-center gap-1.5 border-b border-border-faint bg-surface-container-low px-4 py-1.5 text-left font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-outline md:px-6"
                 >
                   {section.collapsible ? isCollapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" /> : null}
-                  <span className="flex-1">{section.title}</span>
+                  <span className="flex flex-1 items-center gap-2">
+                    {section.title}
+                    {section.localOnly && <LocalOnly />}
+                  </span>
                   {working > 0 && <span className="normal-case tracking-normal">{working} working</span>}
                   <span className="tabular-nums">{section.peers.length}</span>
                 </button>
@@ -395,5 +410,18 @@ function AgentRow({
         <span className="shrink-0 rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-outline">{peer.backend}</span>
       )}
     </button>
+  );
+}
+
+/** A reserved circle stays on its machine (rfcs/machines.md). */
+export function LocalOnly() {
+  return (
+    <span
+      data-testid="local-only"
+      title="A reserved circle: its agents don't share it with your other machines. Name the tmux session to share it."
+      className="rounded-full border border-border px-1.5 py-px font-mono text-[9px] normal-case tracking-normal text-outline"
+    >
+      local only
+    </span>
   );
 }

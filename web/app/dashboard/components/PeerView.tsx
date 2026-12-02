@@ -9,7 +9,7 @@ import { clearDraft, setDraftFile, setDraftText, useDraftFile, useDraftText } fr
 import { getHistory, pushHistory } from "../lib/history";
 import { askTargetKey, resolutionLabel, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
 import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReplyRef, timelineKey, type ReplyableTurn, type ReplyLink, type ReplyTarget } from "../lib/replyLinks";
-import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
+import type { AttachmentRef, Event, InboxItem, InboxReply, Machine, Peer } from "../types";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
 import { When } from "./When";
@@ -18,7 +18,7 @@ import { peerLabel } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
 import { PeerDescription } from "./PeerDescription";
 import { PeerMessages } from "./PeerMessages";
-import { activityLabel } from "./AgentsView";
+import { activityLabel, LocalOnly } from "./AgentsView";
 import { TerminalView } from "./TerminalView";
 import { AttachmentChips } from "./AttachmentChips";
 import { formatTime } from "./status";
@@ -205,6 +205,7 @@ export function PeerView({
   forwardTargets = [],
   humanPeerId,
   conversationSignal = 0,
+  machines,
   focusAsk = null,
 }: {
   peer: Peer;
@@ -223,6 +224,8 @@ export function PeerView({
   humanPeerId?: string;
   /** Bumped on every conversation change (the page's convSignal). */
   conversationSignal?: number;
+  /** The owner's machines (GET /machines), for the info sheet. */
+  machines?: Machine[];
   /** The banner's jump: show this ask in the thread (seq repeats a jump). */
   focusAsk?: { correlationId: string; seq: number } | null;
 }) {
@@ -780,6 +783,7 @@ export function PeerView({
           key={`${peer.peer_id}:${describeSeq}`}
           peer={peer}
           apiBase={apiBase}
+          machine={machines?.find((m) => m.id === peer.machine)}
           onBack={() => {
             setDescribing(false);
             setActiveTab("chat");
@@ -849,9 +853,12 @@ function AgentInfo({
   onUnregistered,
   describing,
   onDescribeShown,
+  machine,
 }: {
   peer: Peer;
   apiBase: string;
+  /** The agent's machine as GET /machines describes it, when known. */
+  machine?: Machine;
   onBack: () => void;
   onOpen: (tab: PeerTab) => void;
   onSearch: () => void;
@@ -976,9 +983,23 @@ function AgentInfo({
         <dl>
           <InfoRow label="Status">{activityLabel(peer)}</InfoRow>
           <InfoRow label="Focus">{peer.description}</InfoRow>
-          <InfoRow label="Machine">{peer.machine}</InfoRow>
+          <InfoRow label="Machine">
+            {peer.machine}
+            {machine && (
+              <span className="ml-2 text-xs text-outline" data-testid="info-machine">
+                {[machine.kind || "daemon", machine.version, machine.home ? "home" : null].filter(Boolean).join(" · ")}
+              </span>
+            )}
+          </InfoRow>
           <InfoRow label="Folder">{peer.path}</InfoRow>
-          <InfoRow label="Circle">{peer.circle}</InfoRow>
+          <InfoRow label="Circle">
+            {peer.circle}
+            {peer.circle_shared === false && (
+              <span className="ml-2 inline-block align-middle">
+                <LocalOnly />
+              </span>
+            )}
+          </InfoRow>
           <InfoRow label="Address">@{peerLabel(peer)}</InfoRow>
           <InfoRow label="Runtime">{peer.backend}</InfoRow>
           <InfoRow label="Model">{peer.model}</InfoRow>

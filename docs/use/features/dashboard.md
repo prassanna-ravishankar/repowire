@@ -59,6 +59,10 @@ The **Agents** list matches the app's. The orchestrator is pinned on top, then o
 
 When the list spans more than one machine, each row adds where the agent runs, as its address does (`@name@machine`), and **By circle** / **By machine** above the list regroups the sections by machine; the choice is remembered in this browser. A circle is the team and a machine is where an agent runs (see `rfcs/machines.md`). With one machine the list looks as above.
 
+A section that names a reserved circle (a bare-number tmux session, `default` and the other reserved names) carries a **local only** badge: its agents don't share that circle with your other machines. Name the tmux session to share it. The badge comes from each agent's `circle_shared`; a daemon that does not send it shows no badge.
+
+The **Machines** button in the Agents header (and **Go to machines** in the command palette) opens the owner's online machines, from `GET /machines`, home first. Each shows its id, whether it is home and whether it is the machine you are on, its kind, version and schema, the backends it can spawn and its capabilities, and since when it is connected. Home holds your inbox, and agents on every machine reach you there. It never moves by itself: **Make home…** on another machine asks first, then moves it (`PUT /machines/home`). A machine without an inbox can't be home. When the relay is configured but not answering, the page lists this machine alone and says so. A daemon without `GET /machines` shows no Machines button.
+
 Each row shows:
 - the agent's initials, with a pulsing dot while it works, **?** when it needs you (a raised hand for an approval), and a green dot when it is online;
 - its name and backend;
@@ -68,7 +72,7 @@ Search filters by name, description, circle and machine.
 
 Selecting an agent opens its own thread: its turns, its asks to you with their quick answers, and a composer. The thread header has:
 - **Terminal**: the agent's tmux pane, read-only and live while open (`GET /peers/{id}/pane`, `/pane/stream`). It says why when there is none.
-- **i**: who and where the agent is (status, focus, machine, folder, circle, address, runtime, model, peer id) and **Share a link to this conversation**, a read-only share link you can stop (`POST /shares`, `DELETE /shares/{id}`).
+- **i**: who and where the agent is (status, focus, machine with its kind, version and whether it is home, folder, circle with its local-only badge, address, runtime, model, peer id) and **Share a link to this conversation**, a read-only share link you can stop (`POST /shares`, `DELETE /shares/{id}`).
   - **Advanced**, collapsed, holds what only the web does: edit the description, copy the name and path, open in an editor, git status, fork to another backend, restart, unregister, and the History, Messages and MCP servers pages.
 
 The composer's **+** offers **Attach a file or photo** and **Schedule…**. **Send** goes through `POST /conversation` with `surface: "dashboard"`, the same front door as the Conversation view, the app and Telegram: the agent gets your text as you typed it, from `human`. What you send is always tracked: the agent sees it as needing a reply, as an ask, until it answers or acks. An agent that is offline gets it when it is back. There is no ask/notify choice where you type. The up and down arrows recall what you sent before.
