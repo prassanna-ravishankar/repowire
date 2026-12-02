@@ -80,26 +80,34 @@ func (s *Server) descriptorLocked(conn *daemonConn, home string) MachineDescript
 }
 
 // machines lists an owner's online machines, by id.
-func (s *Server) machines(userID string) ([]MachineDescriptor, homeRow, error) {
-	home, err := s.tokens.homeRow(userID)
+func (s *Server) machines(userID string) ([]MachineDescriptor, homeView, error) {
+	row, err := s.tokens.homeRow(userID)
+	home := row.view()
 	s.mu.Lock()
 	out := make([]MachineDescriptor, 0, len(s.users[userID]))
 	for _, conn := range s.users[userID] {
-		out = append(out, s.descriptorLocked(conn, home.Machine))
+		out = append(out, s.descriptorLocked(conn, home.HomeID))
 	}
 	s.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, home, err
 }
 
-// homeFields is how every machines answer names home: its id, and when it
-// was last seen once the relay has seen it go (home_seen_at, RFC 3339).
-func homeFields(answer map[string]any, home homeRow) map[string]any {
-	answer["home_id"] = home.Machine
-	if !home.SeenAt.IsZero() {
-		answer["home_seen_at"] = home.SeenAt.Format(time.RFC3339)
+// homeView is how every machines answer names home (GET /api/v1/machines,
+// machine_list, the MCP list_machines): its id, and when it was last seen
+// once the relay has seen it go. Answers embed it; the relay's own home
+// record (homeRow, with the install id) never leaves the relay.
+type homeView struct {
+	HomeID     string `json:"home_id"`
+	HomeSeenAt string `json:"home_seen_at,omitempty"`
+}
+
+func (row homeRow) view() homeView {
+	v := homeView{HomeID: row.Machine}
+	if !row.SeenAt.IsZero() {
+		v.HomeSeenAt = row.SeenAt.Format(time.RFC3339)
 	}
-	return answer
+	return v
 }
 
 // onMachineHello records a daemon's descriptor, settles the owner's home
@@ -250,7 +258,10 @@ func (s *Server) listMachines(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Relay state unavailable")
 		return
 	}
-	writeJSON(w, http.StatusOK, homeFields(map[string]any{"machines": rows}, home))
+	writeJSON(w, http.StatusOK, struct {
+		Machines []MachineDescriptor `json:"machines"`
+		homeView
+	}{rows, home})
 }
 
 // setHomeMachine is PUT /api/v1/machines/home: the human moves home on

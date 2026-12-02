@@ -162,7 +162,11 @@ func (s *Server) answerMachineList(ctx context.Context, src *daemonConn, msg map
 			machines = append(machines, d.ID)
 		}
 	}
-	body, _ := json.Marshal(homeFields(map[string]any{"machines": machines, "descriptors": descriptors}, home))
+	body, _ := json.Marshal(struct {
+		Machines    []string            `json:"machines"`
+		Descriptors []MachineDescriptor `json:"descriptors"`
+		homeView
+	}{machines, descriptors, home})
 	_ = src.write(ctx, map[string]any{"type": "machine_response", "id": stringValue(msg["id"]), "status": http.StatusOK, "body": base64.StdEncoding.EncodeToString(body)})
 }
 
