@@ -230,6 +230,8 @@ describe("ConversationView", () => {
     fireEvent.click((await screen.findAllByRole("option"))[2]);
     await waitFor(() => expect(reads(calls).some((q) => q.get("peer") === ALPHA.peer_id)).toBe(true));
     const box = await screen.findByLabelText("Message @alpha");
+    // The header names the agent as its row does: @name.
+    expect(screen.getByTestId("talking-to").textContent).toContain("@alpha");
     fireEvent.change(box, { target: { value: "hi" } });
     fireEvent.click(screen.getByLabelText("Send"));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
