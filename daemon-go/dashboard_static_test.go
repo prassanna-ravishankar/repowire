@@ -93,7 +93,7 @@ func TestWebOutputDirFollowsLauncherSymlink(t *testing.T) {
 	if resolved, err := filepath.EvalSymlinks(got); err != nil || resolved != want {
 		t.Fatalf("webOutputDir through the launcher = %q, want %q", got, want)
 	}
-	if got := webOutputDir("/", filepath.Join(root, "bin", "other")); got != "" {
+	if got := webOutputDir("", filepath.Join(root, "bin", "other")); got != "" {
 		t.Fatalf("no dashboard near a plain binary, got %q", got)
 	}
 }
