@@ -132,6 +132,46 @@ describe("AgentsView across machines", () => {
   });
 });
 
+describe("local only", () => {
+  it("badges a section that names a reserved circle, from circle_shared; absent is unknown, so no badge", () => {
+    const sections = agentSections([
+      peer({ name: "a", circle: "1", circle_shared: false }),
+      peer({ name: "b", circle: "team", circle_shared: true }),
+      peer({ name: "c", circle: "old" }),
+    ]);
+    expect(sections.filter((s) => s.localOnly).map((s) => s.title)).toEqual(["Session 1"]);
+  });
+
+  it("a single section reads All agents and names no circle, so no badge", () => {
+    expect(agentSections([peer({ name: "a", circle: "1", circle_shared: false })])[0].localOnly).toBe(false);
+  });
+
+  it("shows the badge on the section and a Machines button only when machines exist", () => {
+    const onMachines = vi.fn();
+    render(
+      <AgentsView
+        peers={[peer({ name: "a", circle: "1", circle_shared: false }), peer({ name: "b", circle: "team", circle_shared: true })]}
+        inboxItems={[]}
+        onOpen={() => {}}
+        onJobs={() => {}}
+        onMachines={onMachines}
+        onSettings={() => {}}
+        onSpawn={() => {}}
+        onBroadcast={() => {}}
+      />,
+    );
+    expect(within(screen.getByRole("region", { name: "Session 1" })).getByTestId("local-only")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "team" })).queryByTestId("local-only")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Machines"));
+    expect(onMachines).toHaveBeenCalled();
+  });
+
+  it("no Machines button on a daemon without machines", () => {
+    view([IDLE]);
+    expect(screen.queryByLabelText("Machines")).toBeNull();
+  });
+});
+
 describe("AgentsView", () => {
   it("shows each agent's state and status line, the waiting ask first", () => {
     view([ORCH, BUSY, IDLE, GONE, ASKER], [ASK]);

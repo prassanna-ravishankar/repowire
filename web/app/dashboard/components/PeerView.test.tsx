@@ -2231,6 +2231,24 @@ describe("PeerView reply that answers an open ask (#734)", () => {
 });
 
 describe("PeerView agent info (app parity)", () => {
+  it("names the machine's kind and version, and badges a local-only circle", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const local = { ...PEER, circle: "1", circle_shared: false };
+    const machines = [{ id: PEER.machine, kind: "daemon", backends: [], capabilities: {}, version: "0.22.0", home: true }];
+    render(<PeerView peer={local} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} machines={machines} />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent info" }));
+    expect(screen.getByTestId("info-machine").textContent).toBe("daemon · 0.22.0 · home");
+    expect(within(screen.getByTestId("agent-info")).getByTestId("local-only")).toBeTruthy();
+  });
+
+  it("without machines or circle_shared (an older daemon) it shows the machine alone and no badge", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Agent info" }));
+    expect(screen.queryByTestId("info-machine")).toBeNull();
+    expect(screen.queryByTestId("local-only")).toBeNull();
+  });
+
   it("shows who and where the agent is, keeps Advanced collapsed, and shares a read-only link", async () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     vi.stubGlobal(

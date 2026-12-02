@@ -9,6 +9,8 @@ import { SettingsDialog, SpawnDialog } from "./components/DashboardDialogs";
 import { AgentsView } from "./components/AgentsView";
 import { InboxView } from "./components/InboxView";
 import { JobsView } from "./components/JobsView";
+import { MachinesView } from "./components/MachinesView";
+import { useMachines } from "./lib/machines";
 import { MobileTabs, type MobileTab } from "./components/MobileTabs";
 import { PeerView } from "./components/PeerView";
 import { TopBar } from "./components/TopBar";
@@ -45,7 +47,7 @@ function DashboardInner() {
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
   const [mainView, setMainView] = useState<MainView>("talk");
   // Inside Agents: the list, or Jobs (an agent's thread is selectedPeerId).
-  const [agentsPage, setAgentsPage] = useState<"list" | "jobs">("list");
+  const [agentsPage, setAgentsPage] = useState<"list" | "jobs" | "machines">("list");
   // Conversation signals, coalesced: a burst (an answer, its read, its
   // resolution) rereads the conversation once.
   const [convSignal, setConvSignal] = useState(0);
@@ -63,6 +65,9 @@ function DashboardInner() {
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [inboxSignal, setInboxSignal] = useState(0);
   const inbox = useInbox(API_BASE, inboxSignal + refreshSignal);
+  // The owner's machines: read with each refresh, and again when the page opens.
+  const machines = useMachines(API_BASE, refreshSignal);
+  const reloadMachines = machines.reload;
   const [showSpawn, setShowSpawn] = useState(false);
   const [showBroadcast, setShowBroadcast] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -204,6 +209,12 @@ function DashboardInner() {
     setAgentsPage("jobs");
     setMainView("agents");
   }, []);
+  const openMachines = useCallback(() => {
+    setSelectedPeerId(null);
+    setAgentsPage("machines");
+    setMainView("agents");
+    reloadMachines();
+  }, [reloadMachines]);
 
   // The pill: the Inbox at what needs the human.
   const openNeedsYou = useCallback(() => {
@@ -225,6 +236,7 @@ function DashboardInner() {
       { id: "inbox", label: "Go to inbox", hint: inbox.needsYou.length ? `${inbox.needsYou.length} need${inbox.needsYou.length === 1 ? "s" : ""} you` : undefined },
       { id: "agents", label: "Go to agents" },
       { id: "jobs", label: "Go to jobs" },
+      ...(machines.available ? [{ id: "machines", label: "Go to machines" }] : []),
       { id: "settings", label: "Settings…" },
       { id: "spawn", label: "Spawn an agent…" },
       { id: "broadcast", label: "Broadcast to the mesh…" },
@@ -235,7 +247,7 @@ function DashboardInner() {
       list.push({ id: "peer:" + peer.peer_id, label: `Open @${peerLabel(peer)}`, hint: `${peer.circle || "default"} · ${peer.status}` });
     }
     return list;
-  }, [selectedPeer, mainView, visiblePeers, inbox.needsYou.length]);
+  }, [selectedPeer, mainView, visiblePeers, inbox.needsYou.length, machines.available]);
 
   const runCommand = useCallback(
     (id: string) => {
@@ -252,6 +264,9 @@ function DashboardInner() {
           break;
         case "jobs":
           openJobs();
+          break;
+        case "machines":
+          openMachines();
           break;
         case "settings":
           setShowSettings(true);
@@ -270,7 +285,7 @@ function DashboardInner() {
           break;
       }
     },
-    [visiblePeers, openAgent, go, openJobs, refreshData],
+    [visiblePeers, openAgent, go, openJobs, openMachines, refreshData],
   );
 
   return (
@@ -312,7 +327,13 @@ function DashboardInner() {
               forwardTargets={forwardTargets}
               humanPeerId={inbox.humanPeerId}
               conversationSignal={convSignal}
+              machines={machines.machines}
             />
+          ) : agentsPage === "machines" && machines.available ? (
+            <>
+              <BackBar label="Agents" onBack={() => setAgentsPage("list")} />
+              <MachinesView apiBase={API_BASE} state={machines} />
+            </>
           ) : agentsPage === "jobs" ? (
             <>
               <BackBar label="Agents" onBack={() => setAgentsPage("list")} />
@@ -324,6 +345,7 @@ function DashboardInner() {
               inboxItems={inbox.needsYou}
               onOpen={openAgent}
               onJobs={openJobs}
+              onMachines={machines.available ? openMachines : undefined}
               onSettings={() => setShowSettings(true)}
               onSpawn={() => setShowSpawn(true)}
               onBroadcast={() => setShowBroadcast(true)}

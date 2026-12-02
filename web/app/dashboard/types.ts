@@ -11,6 +11,9 @@ export interface Peer {
   backend?: string;
   model?: string | null;
   circle: string;
+  /** Whether the circle spans the owner's machines; reserved circles are
+   * local only. Absent from an older daemon: unknown (rfcs/machines.md). */
+  circle_shared?: boolean;
   role?: "agent" | "service" | "orchestrator" | "human";
   last_seen?: string;
   description?: string;
@@ -346,4 +349,27 @@ export interface AskQuestion {
   options?: AskQuestionOption[];
   blocking?: boolean;
   scope?: string | null;
+}
+
+/** One of the owner's online machines (rfcs/machines.md, GET /machines). */
+export interface Machine {
+  id: string;
+  kind: string;
+  backends: string[];
+  /** Flags: spawn, inbox, push, schedules, conversation, remote. Advice only. */
+  capabilities: Record<string, boolean>;
+  version?: string;
+  schema?: number;
+  home?: boolean;
+  connected_at?: string;
+  /** The machine that answered. */
+  self?: boolean;
+}
+
+export interface MachinesResponse {
+  machines: Machine[];
+  home_id: string;
+  self: string;
+  /** Set when the relay is configured but not answering: this machine alone. */
+  relay_error?: string;
 }
