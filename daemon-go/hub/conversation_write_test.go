@@ -3,12 +3,15 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // POST /conversation (#740 step 2): a message to the viewed peer is a notify
@@ -210,4 +213,95 @@ func (c *sseClient) snapshot() []map[string]any {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]map[string]any{}, c.events...)
+}
+
+// Send, Reply, Forward (Prass, ask-69a8c432): a human send is tracked as an
+// ask; forwarding an open ask the human holds delegates it, its answer goes
+// to the asker and the human keeps a copy; anything else is sent on, quoted.
+func TestConversationSendForward(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	post := func(body map[string]any) (int, map[string]any) {
+		t.Helper()
+		resp := postJSON(t, s.srv.URL+"/conversation", body)
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// Send: an ask, so the agent sees it as needing a reply.
+	code, sent := post(map[string]any{"text": "status?", "to": string(alpha.id), "idempotency_key": "s1"})
+	cid, _ := sent["correlation_id"].(string)
+	if code != 200 || !strings.HasPrefix(cid, "ask-") || sent["peer"] != string(alpha.id) {
+		t.Fatalf("send = %d %+v", code, sent)
+	}
+	alpha.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid && f["from_role"] == "human" })
+	if _, ok := s.asks.Get(cid); !ok {
+		t.Fatalf("the send is not a tracked ask")
+	}
+
+	// Forward an open ask the human holds: delegated, answered, copied.
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "human", "text": "which region?"}))
+	askCID := asked["correlation_id"].(string)
+	held := s.itemFor(t, askCID)
+	code, fwd := post(map[string]any{"forward": held.ID, "to": string(beta.id), "text": "you know this one", "idempotency_key": "f1"})
+	if code != 200 || fwd["forwarded"] != "delegated" || fwd["correlation_id"] != askCID || fwd["id"] != held.ID {
+		t.Fatalf("forward of an open ask = %d %+v", code, fwd)
+	}
+	beta.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == askCID })
+	decodeBody(t, postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": askCID, "from_peer": string(beta.id), "message": "eu-west-2"}))
+	// The answer goes to the asker, as an ack naming the ask.
+	alpha.waitFrame(func(f map[string]any) bool {
+		text := fmt.Sprint(f["text"])
+		return strings.Contains(text, askCID) && strings.Contains(text, "eu-west-2")
+	})
+	var cc *state.InboxItem
+	deadline := time.Now().Add(3 * time.Second)
+	for cc == nil && time.Now().Before(deadline) {
+		items, _ := s.store.ListInbox(context.Background(), state.InboxFilter{})
+		for i := range items {
+			// Linked under the forwarded item; the ask has closed, so it is
+			// a note there, never an ask.
+			if items[i].InReplyTo == held.ID && items[i].Direction == state.InboxIn && items[i].Kind != "ask" {
+				cc = &items[i]
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if cc == nil || cc.Text != "eu-west-2" || cc.FromPeerID != string(beta.id) {
+		t.Fatalf("the human's copy of the answer = %+v", cc)
+	}
+	if open := anyList(s.conversation(t, "peer=*")["open_asks"]); len(open) != 0 {
+		t.Fatalf("the copy counts as needing the human: %+v", open)
+	}
+
+	// Forward anything else: a new send quoting it, linked back to it.
+	note := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "human", "text": "build is red\non main"}))
+	noteID := note["inbox_item_id"].(string)
+	code, quoted := post(map[string]any{"forward": noteID, "to": string(beta.id), "idempotency_key": "f2"})
+	if code != 200 || quoted["forwarded"] != "sent" {
+		t.Fatalf("forward of a note = %d %+v", code, quoted)
+	}
+	frame := beta.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == quoted["correlation_id"] })
+	if text := fmt.Sprint(frame["text"]); !strings.Contains(text, "Forwarded from @alpha") || !strings.Contains(text, "> build is red\n> on main") {
+		t.Fatalf("the forwarded text = %q", text)
+	}
+
+	for _, bad := range []map[string]any{
+		{"forward": noteID, "idempotency_key": "b1"},
+		{"forward": noteID, "to": "*", "idempotency_key": "b2"},
+		{"forward": noteID, "to": string(beta.id), "in_reply_to": noteID, "idempotency_key": "b3"},
+	} {
+		if code, _ := post(bad); code != 400 {
+			t.Fatalf("%+v = %d, want 400", bad, code)
+		}
+	}
+	if code, _ := post(map[string]any{"forward": "inb-nope", "to": string(beta.id), "idempotency_key": "b4"}); code != 404 {
+		t.Fatalf("forward of an unknown item = %d, want 404", code)
+	}
 }
