@@ -606,9 +606,14 @@ func reconnectJitter() time.Duration {
 // ctx is cancelled. Returns whether it managed to connect (for backoff reset).
 func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
-	conn, _, err := websocket.Dial(dialCtx, c.buildURL(), nil)
+	conn, resp, err := websocket.Dial(dialCtx, c.buildURL(), nil)
 	cancel()
 	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusConflict {
+			// Another machine is connected under this one's id (its
+			// hostname); the relay will not let either displace the other.
+			return false, fmt.Errorf("machine_id_taken: another machine is connected to the relay as %q; give this machine another hostname", c.daemonID)
+		}
 		return false, c.redact(err)
 	}
 	conn.SetReadLimit(readLimit)

@@ -90,8 +90,16 @@ func (s *Server) machines(userID string) ([]MachineDescriptor, string, error) {
 	return out, home, err
 }
 
-// onMachineHello records a daemon's descriptor, pins the owner's home on
-// the first machine with an inbox, and tells the daemon whether it is home.
+// homeStaleAfter is how long a home machine may stay offline before
+// another machine with an inbox takes its place on its next hello. A
+// restart or a night offline never moves home; a retired machine does not
+// hold the human's surfaces for good.
+const homeStaleAfter = 24 * time.Hour
+
+// onMachineHello records a daemon's descriptor, settles the owner's home
+// (the first machine with an inbox; the same install under a new name, as
+// a hostname change makes it; or a machine replacing a home that has been
+// gone for homeStaleAfter), and tells the daemon whether it is home.
 func (s *Server) onMachineHello(ctx context.Context, conn *daemonConn, msg map[string]any) {
 	hello := machineHello{Kind: stringValue(msg["kind"]), Version: stringValue(msg["version"]), Schema: intValue(msg["schema"], 0),
 		Backends: stringList(msg["backends"]), Capabilities: flags(msg["capabilities"])}
@@ -101,18 +109,56 @@ func (s *Server) onMachineHello(ctx context.Context, conn *daemonConn, msg map[s
 	s.mu.Lock()
 	conn.hello = &hello
 	s.mu.Unlock()
-	var home string
-	var err error
-	if hello.Capabilities["inbox"] {
-		home, err = s.tokens.pinHome(conn.userID, conn.daemonID)
-	} else {
-		home, err = s.tokens.home(conn.userID)
-	}
-	ack := map[string]any{"type": "machine_hello_ack", "id": conn.daemonID, "home": err == nil && home == conn.daemonID, "home_id": home}
+	home, moved, err := s.settleHome(conn, hello.Capabilities["inbox"])
 	if err != nil {
-		ack["error"] = "home unavailable"
+		_ = conn.write(ctx, map[string]any{"type": "machine_hello_ack", "id": conn.daemonID, "home": false, "home_id": "", "error": "home unavailable"})
+		return
 	}
-	_ = conn.write(ctx, ack)
+	if moved {
+		s.announceHome(conn.userID, home)
+		return
+	}
+	_ = conn.write(ctx, map[string]any{"type": "machine_hello_ack", "id": conn.daemonID, "home": home == conn.daemonID, "home_id": home})
+}
+
+// settleHome decides the owner's home on conn's hello. moved is true when
+// home changed (every machine is then told).
+func (s *Server) settleHome(conn *daemonConn, inbox bool) (home string, moved bool, err error) {
+	now := time.Now().UTC()
+	row, err := s.tokens.homeRow(conn.userID)
+	if err != nil {
+		return "", false, err
+	}
+	mine := homeRow{Machine: conn.daemonID, Install: conn.install, SeenAt: now}
+	switch {
+	case row.Machine == conn.daemonID:
+		// Home is back: note it, and learn its install if it is new.
+		if row.Install != "" && conn.install == "" {
+			mine.Install = row.Install
+		}
+		return conn.daemonID, false, s.tokens.putHome(conn.userID, mine)
+	case !inbox:
+		return row.Machine, false, nil
+	case row.Machine == "":
+		return conn.daemonID, true, s.tokens.putHome(conn.userID, mine)
+	case row.Install != "" && row.Install == conn.install:
+		// The same install under a new id: the host was renamed.
+		return conn.daemonID, true, s.tokens.putHome(conn.userID, mine)
+	case s.daemon(conn.userID, row.Machine) == nil && now.Sub(row.SeenAt) > homeStaleAfter:
+		return conn.daemonID, true, s.tokens.putHome(conn.userID, mine)
+	}
+	return row.Machine, false, nil
+}
+
+// leftHome notes when the home machine disconnects, so a machine gone for
+// homeStaleAfter can be replaced.
+func (s *Server) leftHome(conn *daemonConn) {
+	row, err := s.tokens.homeRow(conn.userID)
+	if err != nil || row.Machine != conn.daemonID {
+		return
+	}
+	row.SeenAt = time.Now().UTC()
+	_ = s.tokens.putHome(conn.userID, row)
 }
 
 // target picks the daemon a client request for userID goes to: the machine
@@ -213,14 +259,16 @@ func (s *Server) setHomeMachine(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "machine_offline", "machine": req.ID, "detail": "Machine " + req.ID + " is not connected"})
 		return
 	}
+	// A daemon too old to say hello may still be home: capabilities are
+	// advice, and the human chose it on purpose.
 	s.mu.Lock()
-	inbox := conn.hello != nil && conn.hello.Capabilities["inbox"]
+	refused := conn.hello != nil && !conn.hello.Capabilities["inbox"]
 	s.mu.Unlock()
-	if !inbox {
+	if refused {
 		writeError(w, http.StatusConflict, "Machine "+req.ID+" has no inbox, so it cannot be home")
 		return
 	}
-	if err := s.tokens.setHome(key.UserID, req.ID); err != nil {
+	if err := s.tokens.putHome(key.UserID, homeRow{Machine: req.ID, Install: conn.install, SeenAt: time.Now().UTC()}); err != nil {
 		writeError(w, http.StatusServiceUnavailable, "Relay state unavailable")
 		return
 	}
@@ -271,44 +319,46 @@ func stringList(value any) []string {
 // Home is kept beside share links: in the state database when there is one,
 // else in memory, as a relay without a state file always kept everything.
 
-func (s *tokenStore) home(userID string) (string, error) {
+// homeRow is an owner's home: the machine, its install id (so a renamed
+// host stays home) and when it was last seen.
+type homeRow struct {
+	Machine string
+	Install string
+	SeenAt  time.Time
+}
+
+func (s *tokenStore) homeRow(userID string) (homeRow, error) {
 	if s.db == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		return s.homes[userID], nil
 	}
-	var machine string
-	err := s.db.QueryRow("SELECT machine FROM relay_homes WHERE user_id = ?", userID).Scan(&machine)
+	var row homeRow
+	var seen int64
+	err := s.db.QueryRow("SELECT machine, install, seen_at FROM relay_homes WHERE user_id = ?", userID).Scan(&row.Machine, &row.Install, &seen)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return homeRow{}, nil
 	}
-	return machine, err
+	if seen > 0 {
+		row.SeenAt = time.Unix(seen, 0).UTC()
+	}
+	return row, err
 }
 
-// pinHome makes machine the owner's home unless one is already pinned, and
-// returns the home. A reconnect or a restart never moves it.
-func (s *tokenStore) pinHome(userID, machine string) (string, error) {
+func (s *tokenStore) home(userID string) (string, error) {
+	row, err := s.homeRow(userID)
+	return row.Machine, err
+}
+
+func (s *tokenStore) putHome(userID string, row homeRow) error {
 	if s.db == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.homes[userID] == "" {
-			s.homes[userID] = machine
-		}
-		return s.homes[userID], nil
-	}
-	if _, err := s.db.Exec("INSERT OR IGNORE INTO relay_homes (user_id, machine) VALUES (?, ?)", userID, machine); err != nil {
-		return "", err
-	}
-	return s.home(userID)
-}
-
-func (s *tokenStore) setHome(userID, machine string) error {
-	if s.db == nil {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		s.homes[userID] = machine
+		s.homes[userID] = row
 		return nil
 	}
-	_, err := s.db.Exec("INSERT INTO relay_homes (user_id, machine) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET machine = excluded.machine", userID, machine)
+	_, err := s.db.Exec(`INSERT INTO relay_homes (user_id, machine, install, seen_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT(user_id) DO UPDATE SET machine = excluded.machine, install = excluded.install, seen_at = excluded.seen_at`,
+		userID, row.Machine, row.Install, row.SeenAt.Unix())
 	return err
 }

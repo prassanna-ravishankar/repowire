@@ -22,11 +22,11 @@ func durableStore(t *testing.T, path string) *tokenStore {
 func TestSharesSurviveARestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	before := durableStore(t, path)
-	kept, err := before.createShare("user-a", "worker", "repow-1-w", "rw", 0)
+	kept, err := before.createShare("user-a", "worker", "repow-1-w", "", "rw", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	revoked, _ := before.createShare("user-a", "worker", "", "ro", time.Hour)
+	revoked, _ := before.createShare("user-a", "worker", "", "", "ro", time.Hour)
 	if ok, err := before.revokeShare(revoked.ShareID); !ok || err != nil {
 		t.Fatalf("revoke: %v %v", ok, err)
 	}
@@ -53,8 +53,8 @@ func TestSharesSurviveARestart(t *testing.T) {
 
 func TestDurableSharesExpireOnLookupAndList(t *testing.T) {
 	store := durableStore(t, filepath.Join(t.TempDir(), "state.db"))
-	a, _ := store.createShare("u", "w", "", "ro", time.Nanosecond)
-	b, _ := store.createShare("u", "w", "", "ro", time.Nanosecond)
+	a, _ := store.createShare("u", "w", "", "", "ro", time.Nanosecond)
+	b, _ := store.createShare("u", "w", "", "", "ro", time.Nanosecond)
 	time.Sleep(2 * time.Millisecond)
 	if _, ok, err := store.share(a.ShareID); ok || err != nil {
 		t.Fatalf("expired share on lookup: %v %v", ok, err)
@@ -73,9 +73,9 @@ func TestDurableSharesExpireOnLookupAndList(t *testing.T) {
 // and revoke, so a revoked link is never reported gone-but-fine or back.
 func TestShareStoreFailuresAreErrors(t *testing.T) {
 	store := durableStore(t, filepath.Join(t.TempDir(), "state.db"))
-	share, _ := store.createShare("u", "w", "", "ro", 0)
+	share, _ := store.createShare("u", "w", "", "", "ro", 0)
 	store.db.Close()
-	if _, err := store.createShare("u", "w", "", "ro", 0); err == nil {
+	if _, err := store.createShare("u", "w", "", "", "ro", 0); err == nil {
 		t.Error("create on a closed store succeeded")
 	}
 	if _, _, err := store.share(share.ShareID); err == nil {
@@ -108,14 +108,14 @@ func TestAShareWithoutATTLExpiresAfterTheDefault(t *testing.T) {
 		"memory":  {shares: map[string]ShareToken{}},
 		"durable": durableStore(t, filepath.Join(t.TempDir(), "state.db")),
 	} {
-		share, err := store.createShare("u", "w", "", "ro", 0)
+		share, err := store.createShare("u", "w", "", "", "ro", 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if share.ExpiresAt == nil || share.ExpiresAt.Sub(share.CreatedAt) != defaultShareTTL {
 			t.Fatalf("%s: a share without a TTL expires at %v", name, share.ExpiresAt)
 		}
-		hour, _ := store.createShare("u", "w", "", "ro", time.Hour)
+		hour, _ := store.createShare("u", "w", "", "", "ro", time.Hour)
 		if hour.ExpiresAt.Sub(hour.CreatedAt) != time.Hour {
 			t.Fatalf("%s: an explicit TTL became %v", name, hour.ExpiresAt.Sub(hour.CreatedAt))
 		}

@@ -553,6 +553,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PeerName    string `json:"peer_name"`
 		PeerID      string `json:"peer_id"`
+		Machine     string `json:"machine"`
 		Permissions string `json:"permissions"`
 		TTLSeconds  *int   `json:"ttl_secs"`
 	}
@@ -579,7 +580,7 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "No daemon connected")
 		return
 	}
-	share, err := s.tokens.createShare(key.UserID, req.PeerName, strings.TrimSpace(req.PeerID), req.Permissions, ttl)
+	share, err := s.tokens.createShare(key.UserID, req.PeerName, strings.TrimSpace(req.PeerID), strings.TrimSpace(req.Machine), req.Permissions, ttl)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "Share store unavailable")
 		return
@@ -638,7 +639,7 @@ func (s *Server) shareViewer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Share link not found or expired.", http.StatusNotFound)
 		return
 	}
-	if s.anyDaemon(share.UserID) == nil {
+	if conn, _, _ := s.target(share.UserID, share.Machine); conn == nil {
 		http.Error(w, "Session owner is not connected.", http.StatusServiceUnavailable)
 		return
 	}
@@ -660,7 +661,7 @@ func (s *Server) shareAsk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "This share link is read-only")
 		return
 	}
-	conn, _, _ := s.target(share.UserID, "")
+	conn, _, _ := s.target(share.UserID, share.Machine)
 	if conn == nil {
 		writeError(w, http.StatusServiceUnavailable, "Session owner not connected")
 		return
@@ -851,7 +852,7 @@ func (s *Server) shareStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Share not found or expired")
 		return
 	}
-	conn, _, _ := s.target(share.UserID, "")
+	conn, _, _ := s.target(share.UserID, share.Machine)
 	if conn == nil {
 		writeError(w, http.StatusServiceUnavailable, "Session owner not connected")
 		return
@@ -1018,6 +1019,7 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 	log.Printf("relay server: daemon connected %s/%s", key.UserID, daemonID)
 	defer func() {
 		s.unregisterConn(daemon)
+		s.leftHome(daemon)
 		_ = conn.CloseNow()
 		log.Printf("relay server: daemon disconnected %s/%s", key.UserID, daemonID)
 	}()

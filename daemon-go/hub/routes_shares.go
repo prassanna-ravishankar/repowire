@@ -112,6 +112,13 @@ func (h *Hub) createShareDirect(ctx context.Context, req shareRequest) (map[stri
 			payload["peer_id"], payload["peer_name"] = string(p.PeerID), string(p.DisplayName)
 		}
 	}
+	// The share's peer runs here, so the relay routes its viewers here
+	// (rfcs/machines.md).
+	if h.machines != nil && h.machines.self != nil {
+		if id, _ := h.machines.self()["id"].(string); id != "" {
+			payload["machine"] = id
+		}
+	}
 	body, _ := json.Marshal(payload)
 	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/share", bytes.NewReader(body))
 	if err != nil {

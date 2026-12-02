@@ -3,6 +3,7 @@ package relayserver
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -337,5 +338,115 @@ func TestRelayClientHelloAndHome(t *testing.T) {
 	}
 	if !client.Status().Connected {
 		t.Fatal("the first laptop lost its connection to a same-named twin")
+	}
+}
+
+// Review of #803: home never holds the human's surfaces hostage. A renamed
+// host (same install, new id) stays home at once; a home gone for
+// homeStaleAfter is replaced on the next inbox machine's hello; the human
+// can make a daemon too old to say hello home.
+func TestHomeFollowsARenameAndReplacesAStaleHome(t *testing.T) {
+	server := httptest.NewServer(New("").Handler())
+	t.Cleanup(server.Close)
+	key := "rw_test-home-moves"
+	old := startMachine(t, server.URL, key, "MBP", "inst-laptop", inboxHello())
+	_ = old.conn.Close(websocket.StatusNormalClosure, "")
+	renamed := startMachine(t, server.URL, key, "MBP-2", "inst-laptop", nil)
+	if err := wsjson.Write(context.Background(), renamed.conn, map[string]any{"type": "machine_hello", "kind": "daemon", "capabilities": map[string]any{"inbox": true}}); err != nil {
+		t.Fatal(err)
+	}
+	if a := renamed.ack(t); a["home"] != true || a["home_id"] != "MBP-2" {
+		t.Fatalf("a renamed host was told %+v, want home", a)
+	}
+	if code, out := getJSON(t, cookieRequest(t, http.MethodGet, server.URL+"/peers", key, nil)); code != 200 || out["machine"] != "MBP-2" {
+		t.Fatalf("after a rename = %d %+v", code, out)
+	}
+
+	// Home goes away for longer than homeStaleAfter: the next inbox
+	// machine takes over.
+	server2 := New("")
+	srv2 := httptest.NewServer(server2.Handler())
+	t.Cleanup(srv2.Close)
+	key2 := "rw_test-home-stale"
+	laptop := startMachine(t, srv2.URL, key2, "laptop", "inst-a", inboxHello())
+	_ = laptop.conn.Close(websocket.StatusNormalClosure, "")
+	waitGone(t, server2, key2, "laptop")
+	row, _ := server2.tokens.homeRow(server2Key(key2))
+	row.SeenAt = time.Now().Add(-homeStaleAfter - time.Minute)
+	_ = server2.tokens.putHome(server2Key(key2), row)
+	vm := startMachine(t, srv2.URL, key2, "vm", "inst-b", nil)
+	if err := wsjson.Write(context.Background(), vm.conn, map[string]any{"type": "machine_hello", "kind": "daemon", "capabilities": map[string]any{"inbox": true}}); err != nil {
+		t.Fatal(err)
+	}
+	if a := vm.ack(t); a["home"] != true || a["home_id"] != "vm" {
+		t.Fatalf("after a stale home vm was told %+v", a)
+	}
+
+	// The human can choose a daemon that never said hello.
+	startMachine(t, srv2.URL, key2, "old", "", nil)
+	if code, out := getJSON(t, cookieRequest(t, http.MethodPut, srv2.URL+"/api/v1/machines/home", key2, putBody(t, map[string]any{"id": "old"}))); code != 200 || out["home_id"] != "old" {
+		t.Fatalf("home on a daemon without hello = %d %+v", code, out)
+	}
+}
+
+func server2Key(key string) string {
+	k, _ := newTokenStore().validate(key)
+	return k.UserID
+}
+
+func waitGone(t *testing.T, s *Server, key, id string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for s.daemon(server2Key(key), id) != nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never disconnected", id)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A share goes to the machine that made it, not home.
+func TestShareGoesToItsMachine(t *testing.T) {
+	relay := New("")
+	server := httptest.NewServer(relay.Handler())
+	t.Cleanup(server.Close)
+	key := "rw_test-share-machine"
+	startMachine(t, server.URL, key, "laptop", "inst-a", inboxHello())
+	startMachine(t, server.URL, key, "vm", "inst-b", inboxHello())
+	req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/v1/share", putBody(t, map[string]any{"peer_name": "worker", "peer_id": "repow-1-w", "machine": "vm", "permissions": "rw"}))
+	req.Header.Set("X-API-Key", key)
+	code, share := getJSON(t, req)
+	if code != 200 || share["share_id"] == nil {
+		t.Fatalf("create share = %d %+v", code, share)
+	}
+	ask, _ := http.NewRequest(http.MethodPost, server.URL+"/s/"+share["share_id"].(string)+"/ask", putBody(t, map[string]any{"text": "hi"}))
+	if code, out := getJSON(t, ask); code != 200 || out["machine"] != "vm" {
+		t.Fatalf("share ask = %d %+v, want it on vm", code, out)
+	}
+}
+
+// A shares table made before the machine column gains it.
+func TestShareStoreAddsTheMachineColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relay.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE relay_shares (share_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, peer_name TEXT NOT NULL, peer_id TEXT NOT NULL DEFAULT '', permissions TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO relay_shares VALUES ('sh_old','u','w','','ro',1,NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	for range 2 { // and opening again is fine
+		s := New("")
+		if err := s.EnableShareStore(path); err != nil {
+			t.Fatalf("open an old share store: %v", err)
+		}
+		share, ok, err := s.tokens.share("sh_old")
+		if err != nil || !ok || share.Machine != "" {
+			t.Fatalf("old share = %+v %v %v", share, ok, err)
+		}
 	}
 }

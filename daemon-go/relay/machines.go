@@ -97,7 +97,7 @@ func (c *Client) MachineDescriptors(ctx context.Context) ([]map[string]any, stri
 	}
 	if out.Descriptors == nil {
 		for _, id := range out.Machines {
-			out.Descriptors = append(out.Descriptors, map[string]any{"id": id, "kind": "daemon", "backends": []any{}, "capabilities": []any{}})
+			out.Descriptors = append(out.Descriptors, map[string]any{"id": id, "kind": "daemon", "backends": []any{}, "capabilities": map[string]any{}})
 		}
 	}
 	return out.Descriptors, out.HomeID, nil
