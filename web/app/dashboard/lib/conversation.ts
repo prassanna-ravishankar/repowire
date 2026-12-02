@@ -303,6 +303,8 @@ export interface SendBody {
   to?: string;
   in_reply_to?: string;
   attachments?: Record<string, unknown>[];
+  /** Forward this item (inb- or msg-) to `to`; text is the note. */
+  forward?: string;
 }
 
 export interface SendResult {
@@ -310,6 +312,8 @@ export interface SendResult {
   id?: string;
   peer?: string;
   answered?: string;
+  /** How a forward went: "delegated" (an open ask moved) or "sent". */
+  forwarded?: string;
   error?: string;
 }
 
@@ -361,6 +365,7 @@ export async function sendConversation(apiBase: string, body: SendBody): Promise
       id: typeof data.id === "string" ? data.id : undefined,
       peer: typeof data.peer === "string" ? data.peer : undefined,
       answered: typeof data.answered === "string" ? data.answered : undefined,
+      forwarded: typeof data.forwarded === "string" ? data.forwarded : undefined,
     };
   }
   return { ok: false, error: "send failed" };
