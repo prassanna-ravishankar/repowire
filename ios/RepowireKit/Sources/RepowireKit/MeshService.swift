@@ -114,6 +114,8 @@ public enum MeshError: LocalizedError, Equatable {
             case 502 where message.contains("larger than the relay carries"): "That was too much to send to your phone at once."
             case 502, 503: "Your computer didn't answer through the relay. Try again in a moment."
             case 504: "Your computer took too long to answer."
+            // The daemon's own sentence, as every surface shows it (#818).
+            case 404 where message.hasPrefix("Unknown peer: "): message
             case 404: "That isn't there any more."
             case 413: "That file is too big to send. Attachments can be up to 10 MB."
             case 507: "Your computer's attachment space is full. Old attachments clear out after a while."

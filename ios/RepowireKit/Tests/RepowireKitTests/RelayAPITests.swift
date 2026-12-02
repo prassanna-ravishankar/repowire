@@ -328,6 +328,9 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         let addressed = try RelayAPI.decoder.decode(
             RemoteRef.self, from: Data(#"{"machine":"build-box","peer_id":"p-gpu","address":"p-gpu@build-box"}"#.utf8))
         #expect(addressed.address == "p-gpu@build-box" && RemoteRef(machine: "a", peerId: "p1").address == nil)
+        #expect(
+            MeshError.server(status: 404, message: "Unknown peer: nobody on build-box").errorDescription
+                == "Unknown peer: nobody on build-box")
         // No address from the daemon: the app says so rather than guess one.
         #expect(MeshError.unaddressable("gpu-runner").errorDescription?.hasPrefix("Can't send to gpu-runner") == true)
         let event = try RelayAPI.decoder.decode(
