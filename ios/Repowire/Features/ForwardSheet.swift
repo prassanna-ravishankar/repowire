@@ -112,7 +112,8 @@ struct ForwardSheet: View {
                 }
             error = nil
         } catch {
-            self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            // The daemon's own reason, as given (as the web shows it).
+            self.error = (error as? MeshError)?.said ?? (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
     }
 }

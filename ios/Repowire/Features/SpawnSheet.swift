@@ -82,7 +82,8 @@ struct SpawnSheet: View {
             Section {
                 // The web's words.
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                    Text(model.showsMachines ? "Spawn is disabled on \(machineId ?? "")." : "Spawn is disabled.")
+                    // Named unless it is the machine requests land on, as on the web.
+                    Text(machine?.isHome == false ? "Spawn is disabled on \(machine?.id ?? "")." : "Spawn is disabled.")
                     Text("Set daemon.spawn.commands and daemon.spawn.allowed_paths in ~/.repowire/config.yaml")
                         .font(Theme.Typeface.mono(.caption))
                 }

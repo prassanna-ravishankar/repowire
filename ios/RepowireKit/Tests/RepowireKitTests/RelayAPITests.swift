@@ -332,7 +332,10 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
             MeshError.server(status: 404, message: "Unknown peer: nobody on build-box").errorDescription
                 == "Unknown peer: nobody on build-box")
         // No address from the daemon: the app says so rather than guess one.
-        #expect(MeshError.unaddressable("gpu-runner").errorDescription?.hasPrefix("Can't send to gpu-runner") == true)
+        #expect(
+            MeshError.unaddressable("@gpu-runner@build-box").errorDescription
+                == "Can't send to @gpu-runner@build-box: its machine didn't say where. Update Repowire there.")
+        #expect(MeshError.server(status: 503, message: "Peer x@m has no live connection").said == "Peer x@m has no live connection")
         let event = try RelayAPI.decoder.decode(
             MeshEvent.self,
             from: Data(

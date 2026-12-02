@@ -94,7 +94,8 @@ public enum MeshError: LocalizedError, Equatable {
     /// a daemon reached directly, not through the relay. Nothing ran.
     case machineMismatch(reached: String, asked: String)
     /// An agent on another machine with no address from the daemon: where to
-    /// send is unknown, and the app does not guess.
+    /// send is unknown, and the app does not guess. Its handle, as the web
+    /// writes it: `@name@machine`.
     case unaddressable(String)
 
     /// One plain sentence a person can act on. The relay's own text, when there
@@ -128,6 +129,13 @@ public enum MeshError: LocalizedError, Equatable {
     }
 
     /// The raw reason behind the sentence, for a "Details" disclosure.
+    /// What the daemon said (its `detail`), as given: failed sends show it,
+    /// as the web does.
+    public var said: String? {
+        if case .server(_, let message) = self, !message.isEmpty { return message }
+        return nil
+    }
+
     public var detail: String? {
         switch self {
         case .server(let status, let message): message.isEmpty ? "HTTP \(status)" : "HTTP \(status): \(message)"

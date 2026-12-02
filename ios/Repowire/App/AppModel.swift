@@ -693,15 +693,21 @@ final class AppModel {
         }
     }
 
+    /// How the web names an agent in a sentence: `@name`, and `@machine`
+    /// after it for one on another machine.
+    func handle(_ peer: Peer) -> String {
+        isRemote(peer) ? "@\(peer.label)@\(peer.machineId ?? "")" : "@\(peer.label)"
+    }
+
     /// What to send to for an id from any record: never home's `remote:`
     /// key, which home refuses as `to`, but the address it stands for.
     func address(id: String) throws -> String {
         if let peer = peer(id: id) {
-            guard let address = address(peer) else { throw MeshError.unaddressable(name(peer)) }
+            guard let address = address(peer) else { throw MeshError.unaddressable(handle(peer)) }
             return address
         }
         if let ref = remoteKeys[id] {
-            guard let address = ref.address else { throw MeshError.unaddressable(ref.peerId) }
+            guard let address = ref.address else { throw MeshError.unaddressable("@\(ref.peerId)@\(ref.machine)") }
             return address
         }
         return id
@@ -930,7 +936,7 @@ final class AppModel {
             }
             // The front door, as the human on this phone (surface "ios"). The
             // local id is the idempotency key, so a retry never sends twice.
-            guard let to = address(peer) else { throw MeshError.unaddressable(name(peer)) }
+            guard let to = address(peer) else { throw MeshError.unaddressable(handle(peer)) }
             let post = ConversationPost(
                 text: text, to: to, inReplyTo: pending.inReplyTo, idempotencyKey: localId, attachments: refs)
             let result: SendResult
@@ -968,8 +974,13 @@ final class AppModel {
             }
         } catch {
             log.error("send failed: \(error.localizedDescription, privacy: .public)")
-            // Nowhere to send is not a network blip: say why.
-            if case MeshError.unaddressable = error { lastError = error.localizedDescription }
+            // Nowhere to send, or the daemon's own reason: say it, as the web
+            // does. A network blip only marks the message for retry.
+            if case MeshError.unaddressable = error {
+                lastError = error.localizedDescription
+            } else if let said = (error as? MeshError)?.said {
+                lastError = said
+            }
             update(localId) { $0.delivery = .failed }
             failedSends += 1
         }
