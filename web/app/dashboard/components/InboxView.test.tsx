@@ -184,7 +184,7 @@ describe("InboxView", () => {
     const calls = stubFetch([ASK], { ok: true, forwarded: "delegated" });
     function WithAgents() {
       const inbox = useInbox("", 0);
-      return <InboxView inbox={inbox} apiBase="" agents={[{ peer_id: "repow-r", name: "reviewer" }, { peer_id: "repow-o", name: "orchestrator" }]} />;
+      return <InboxView inbox={inbox} apiBase="" agents={[{ peer_id: "repow-r", name: "reviewer", to: "repow-r" }, { peer_id: "repow-o", name: "orchestrator", to: "repow-o" }]} />;
     }
     render(<WithAgents />);
     fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));

@@ -13,16 +13,17 @@ function answer(body: unknown) {
   return posts;
 }
 
+// to: the address each agent's daemon gives; the web sends it as given.
 const AGENTS = [
-  { peer_id: "repow-a", name: "alpha" },
-  { peer_id: "repow-b@desk", name: "bravo@desk" },
+  { peer_id: "repow-a", name: "alpha", to: "repow-a@laptop" },
+  { peer_id: "repow-b", name: "bravo@desk", to: "repow-b@desk" },
 ];
 
 describe("ForwardPanel across machines", () => {
-  it("forwards to another machine's agent as peer_id@machine", async () => {
+  it("forwards to another machine's agent at the address its daemon gives", async () => {
     const posts = answer({ forwarded: "sent" });
     render(<ForwardPanel itemId="inb-1" apiBase="" agents={AGENTS} onDone={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Forward to"), { target: { value: "repow-b@desk" } });
+    fireEvent.change(screen.getByLabelText("Forward to"), { target: { value: "repow-b" } });
     fireEvent.click(screen.getByRole("button", { name: "Forward" }));
     expect((await screen.findByRole("status")).textContent).toBe("forwarded to @bravo@desk");
     expect(posts[0]).toMatchObject({ to: "repow-b@desk", forward: "inb-1" });
@@ -31,8 +32,27 @@ describe("ForwardPanel across machines", () => {
   it("an open ask forwarded across machines stays the human's: says a copy went", async () => {
     answer({ forwarded: "sent", kept_ask: "ask-7" });
     render(<ForwardPanel itemId="inb-2" apiBase="" agents={AGENTS} onDone={() => {}} />);
-    fireEvent.change(screen.getByLabelText("Forward to"), { target: { value: "repow-b@desk" } });
+    fireEvent.change(screen.getByLabelText("Forward to"), { target: { value: "repow-b" } });
     fireEvent.click(screen.getByRole("button", { name: "Forward" }));
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Copy sent to @bravo@desk; still yours to answer"));
+  });
+});
+
+describe("ForwardPanel: an agent whose machine gave no address", () => {
+  it("is listed with the reason and can't be picked; the default is one that can", async () => {
+    const posts = answer({ forwarded: "sent" });
+    const agents = [
+      { peer_id: "repow-c", name: "charlie@box", to: null },
+      { peer_id: "repow-a", name: "alpha", to: "repow-a" },
+    ];
+    render(<ForwardPanel itemId="inb-3" apiBase="" agents={agents} onDone={() => {}} />);
+    const pick = screen.getByLabelText("Forward to") as HTMLSelectElement;
+    const charlie = [...pick.options].find((o) => o.value === "repow-c")!;
+    expect(charlie.disabled).toBe(true);
+    expect(charlie.textContent).toBe("Can't send to @charlie@box: its machine didn't say where. Update Repowire there.");
+    expect(pick.value).toBe("repow-a");
+    fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({ to: "repow-a", forward: "inb-3" });
   });
 });

@@ -2,6 +2,11 @@ export interface Peer {
   peer_id: string;
   name: string;
   display_name: string;
+  /** How to send to it (peer_id@machine), given by the daemon while the relay is on. */
+  address?: string;
+  /** The dashboard's own: the machine this row was read from through the
+   *  tunnel (peersOn); absent for home's rows. Not from the daemon. */
+  readOn?: string;
   status: "online" | "busy" | "offline";
   turn_state?: "idle" | "working" | "awaiting_input" | "pending_first_turn" | null;
   machine: string;
@@ -306,6 +311,8 @@ export function isInboxEvent(event: Event): boolean {
 export interface RemoteRef {
   machine: string;
   peer_id: string;
+  /** How to send to it (peer_id@machine); a daemon before it says nothing. */
+  address?: string;
 }
 
 /** One item in the human's inbox (GET /inbox). */

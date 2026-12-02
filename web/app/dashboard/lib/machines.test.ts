@@ -2,7 +2,7 @@ import type { Peer } from "../types";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sendConversation } from "./conversation";
-import { agentAddress, capabilitiesOf, fetchOn, isAgent, homeOfflineText, mergePeers, onMachine, peersOn, setHome, targetOf, useMachines } from "./machines";
+import { capabilitiesOf, fetchOn, isAgent, homeOfflineText, mergePeers, noAddressText, onMachine, peersOn, sendAddress, setHome, targetOf, useMachines } from "./machines";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -61,18 +61,15 @@ describe("aiming reads at a machine", () => {
     expect(onMachine("/peers", undefined)).toBe("/peers");
   });
 
-  it("targetOf aims at an agent's machine only when it isn't the one answering", () => {
-    expect(targetOf({ machine: "desk" }, "laptop")).toBe("desk");
-    expect(targetOf({ machine: "laptop" }, "laptop")).toBeUndefined();
-    // The answering machine unknown (a daemon without /machines, as the live
-    // one before machines): one machine, so no agent is elsewhere, though
-    // every row names its host.
-    expect(targetOf({ machine: "laptop" }, "")).toBeUndefined();
+  it("targetOf aims at the machine a row was read from, never at the row's hostname", () => {
+    expect(targetOf({ readOn: "desk" })).toBe("desk");
+    // Home's rows: every one names its host (a container its own), none is elsewhere.
+    expect(targetOf({ machine: "Prass-MBP.local" } as { readOn?: string })).toBeUndefined();
   });
 });
 
 describe("peersOn", () => {
-  it("reads a machine's /peers and keeps only rows from that machine (or none named: an older daemon)", async () => {
+  it("reads a machine's /peers and marks each row with the machine it was read from", async () => {
     const urls: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       urls.push(`${url} ${new Headers(init?.headers).get("X-Repowire-Machine")}`);
@@ -84,11 +81,14 @@ describe("peersOn", () => {
     }));
     const rows = await peersOn("", "desk");
     expect(urls).toEqual(["/peers desk"]);
-    expect(rows?.map((p) => [p.peer_id, p.machine])).toEqual([["a", "desk"], ["c", "desk"]]);
+    // A row's machine is its host's name, kept as given; readOn is the machine id.
+    expect(rows?.map((p) => [p.peer_id, p.machine, p.readOn])).toEqual([["a", "desk", "desk"], ["b", "laptop", "desk"], ["c", undefined, "desk"]]);
   });
 
-  it("an offline machine (404 machine_offline) gives no rows", async () => {
+  it("an offline machine (404 machine_offline), or a direct daemon that refuses another (421), gives no rows", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "machine_offline" }), { status: 404 })));
+    expect(await peersOn("", "desk")).toEqual([]);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "machine_mismatch" }), { status: 421 })));
     expect(await peersOn("", "desk")).toEqual([]);
   });
 
@@ -176,9 +176,17 @@ describe("an agent on another machine in home's records", () => {
     expect(isAgent("opaque-7f3", ref, "peer-1")).toBe(false);
   });
 
-  it("is addressed peer_id@machine from its parts; a local agent by its id", () => {
-    expect(agentAddress("opaque-7f3", ref)).toBe("peer-1@desk");
-    expect(agentAddress("peer-1")).toBe("peer-1");
+  it("is sent to at the address its daemon gives, never one the web builds", () => {
+    // A /peers row's address wins; else the record's remote.address.
+    expect(sendAddress("peer-1", { address: "peer-1@desk", remote: { ...ref, address: "other@desk" } })).toBe("peer-1@desk");
+    expect(sendAddress("opaque-7f3", { remote: { ...ref, address: "peer-1@desk" } })).toBe("peer-1@desk");
+    // Elsewhere with no address: none (no peer_id@machine built from the parts).
+    expect(sendAddress("opaque-7f3", { remote: ref })).toBeNull();
+    expect(sendAddress("peer-1", { elsewhere: true })).toBeNull();
+    // A local agent: its address when given (relay on), else its id.
+    expect(sendAddress("peer-1", { address: "peer-1@laptop" })).toBe("peer-1@laptop");
+    expect(sendAddress("peer-1")).toBe("peer-1");
+    expect(noAddressText("@bravo@desk")).toBe("Can't send to @bravo@desk: its machine didn't say where. Update Repowire there.");
   });
 });
 

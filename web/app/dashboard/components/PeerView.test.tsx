@@ -1604,7 +1604,7 @@ describe("PeerView asks to the human (#706, app parity)", () => {
       return new Response(JSON.stringify({ ok: true, forwarded: "delegated" }), { status: 200, headers: { "Content-Type": "application/json" } });
     }));
     const ask = inboxItem("1", { text: "ship it?" });
-    const targets = [{ peer_id: PEER.peer_id, name: PEER.name }, { peer_id: "repow-x-other", name: "reviewer" }];
+    const targets = [{ peer_id: PEER.peer_id, name: PEER.name, to: PEER.peer_id }, { peer_id: "repow-x-other", name: "reviewer", to: "repow-x-other" }];
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask]} onInboxReply={vi.fn()} forwardTargets={targets} />);
     fireEvent.click(screen.getByRole("button", { name: /Forward: ship it\?/ }));
     // The agent that sent it is not the default target.
@@ -2231,7 +2231,8 @@ describe("PeerView reply that answers an open ask (#734)", () => {
 });
 
 describe("PeerView for an agent on another machine", () => {
-  const FAR: Peer = { ...PEER, machine: "desk" };
+  // Its daemon gives its address (#818); the web sends it as given.
+  const FAR: Peer = { ...PEER, machine: "desk", address: "peer-1@desk" };
   // Its chat events come from its machine's stream (home's has none of them).
   class FarStream {
     static all: FarStream[] = [];
@@ -2337,6 +2338,19 @@ describe("PeerView for an agent on another machine", () => {
     await waitFor(() => expect(reads).toContain("desk"));
   });
 
+  it("its machine gave no address (an older daemon there): the send says so and nothing goes", async () => {
+    const posts: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/conversation" && init?.method === "POST") posts.push(init.body);
+      return new Promise<Response>(() => {});
+    }));
+    render(<PeerView peer={{ ...FAR, address: undefined }} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "status?" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    expect(await screen.findByText("Can't send to @alice@desk: its machine didn't say where. Update Repowire there.")).toBeTruthy();
+    expect(posts).toHaveLength(0);
+  });
+
   it("no schedule for another machine's agent", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
     render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);
@@ -2358,7 +2372,7 @@ describe("PeerView for an agent on another machine", () => {
     render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);
     fireEvent.click(screen.getByRole("button", { name: "Agent info" }));
     expect(screen.getByTestId("remote-note").textContent).toContain("runs on desk");
-    expect(screen.getByTestId("agent-info").textContent).toContain("Address@alice@desk");
+    expect(screen.getByTestId("agent-info").textContent).toContain("Addresspeer-1@desk");
     expect(screen.queryByRole("button", { name: /Share a link/ })?.closest(".hidden")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Restart agent" })).toBeNull();
     expect(screen.queryByRole("button", { name: "MCP servers" })).toBeNull();
@@ -2370,7 +2384,8 @@ describe("PeerView agent info (app parity)", () => {
   it("names the machine's kind and version, and badges a local-only circle", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
     const local = { ...PEER, circle: "1", circle_shared: false };
-    const machines = [{ id: PEER.machine, kind: "daemon", backends: [], capabilities: {}, version: "0.22.0", home: true }];
+    // Found as the machine answering (self), not by the row's host name.
+    const machines = [{ id: "laptop", kind: "daemon", backends: [], capabilities: {}, version: "0.22.0", home: true, self: true }];
     render(<PeerView peer={local} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} machines={machines} />);
     fireEvent.click(screen.getByRole("button", { name: "Agent info" }));
     expect(screen.getByTestId("info-machine").textContent).toBe("daemon · 0.22.0 · home");

@@ -112,7 +112,7 @@ function Harness({
   initial?: TalkState;
   onNeedsYou?: () => void;
   onMarkRead?: (id: string) => void;
-  agents?: { peer_id: string; name: string }[];
+  agents?: { peer_id: string; name: string; to: string | null }[];
 }) {
   const [talk, setTalk] = useState<TalkState>(initial);
   const [signal, setSignal] = useState(0);
@@ -222,9 +222,9 @@ describe("ConversationView", () => {
     expect(posts(calls)[0].in_reply_to).toBeUndefined();
   });
 
-  it("a new message to an agent on another machine goes to peer_id@machine, from its row's parts", async () => {
+  it("a new message to an agent on another machine goes to the address its daemon gave", async () => {
     const calls: Call[] = [];
-    const far = { peer: "opaque-7f3", remote: { machine: "desk", peer_id: "peer-9" }, display_name: "far", role: "agent", online: true, unread_count: 0, open_asks_count: 0 };
+    const far = { peer: "opaque-7f3", remote: { machine: "desk", peer_id: "peer-9", address: "peer-9@desk" }, display_name: "far", role: "agent", online: true, unread_count: 0, open_asks_count: 0 };
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
       if (url.startsWith("/conversations")) return jsonResponse({ conversations: [...ROWS.conversations, far] });
@@ -237,6 +237,25 @@ describe("ConversationView", () => {
     fireEvent.click(screen.getByLabelText("Send"));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
     expect(posts(calls)[0]).toMatchObject({ text: "status?", to: "peer-9@desk" });
+  });
+
+  it("an agent on another machine whose machine gave no address: the send says so and nothing goes", async () => {
+    const calls: Call[] = [];
+    const far = { peer: "opaque-7f3", remote: { machine: "desk", peer_id: "peer-9" }, display_name: "far", role: "agent", online: true, unread_count: 0, open_asks_count: 0 };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.startsWith("/conversations")) return jsonResponse({ conversations: [...ROWS.conversations, far] });
+      if (url.startsWith("/conversation?")) return jsonResponse({ peer: far.peer, remote: far.remote, zoom: "direct", items: [], older: null, newer: null, open_asks: [] });
+      return jsonResponse({ ok: true });
+    }));
+    render(<Harness initial={{ ...INITIAL_TALK, peer: far.peer }} />);
+    const box = await screen.findByLabelText("Message @far");
+    fireEvent.change(box, { target: { value: "status?" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    expect((await screen.findByText(/^Can't send to/)).textContent).toBe("Can't send to @far: its machine didn't say where. Update Repowire there.");
+    expect(posts(calls)).toHaveLength(0);
+    // Kept for when it can go.
+    expect((box as HTMLTextAreaElement).value).toBe("status?");
   });
 
   it("talks to the picked peer, and is read-only at All with type toggles", async () => {
@@ -316,7 +335,7 @@ describe("ConversationView", () => {
 describe("ConversationView forward", () => {
   it("forwards an item to the chosen agent with a note", async () => {
     const { calls } = stubFetch();
-    render(<Harness agents={[{ peer_id: ALPHA.peer_id, name: "alpha" }, { peer_id: ORCH.peer_id, name: "orchestrator" }]} />);
+    render(<Harness agents={[{ peer_id: ALPHA.peer_id, name: "alpha", to: ALPHA.peer_id }, { peer_id: ORCH.peer_id, name: "orchestrator", to: ORCH.peer_id }]} />);
     await inThread("merge #12?");
     fireEvent.click(screen.getByRole("button", { name: /Forward: merge #12\?/ }));
     // The item's own agent is not the default target.
@@ -330,7 +349,7 @@ describe("ConversationView forward", () => {
 
   it("sends a forward once: the panel is spent after it lands", async () => {
     const { calls } = stubFetch();
-    render(<Harness agents={[{ peer_id: ORCH.peer_id, name: "orchestrator" }]} />);
+    render(<Harness agents={[{ peer_id: ORCH.peer_id, name: "orchestrator", to: ORCH.peer_id }]} />);
     await inThread("merge #12?");
     fireEvent.click(screen.getByRole("button", { name: /Forward: merge #12\?/ }));
     fireEvent.click(screen.getByRole("button", { name: "Forward" }));

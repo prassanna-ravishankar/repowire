@@ -12,7 +12,7 @@ import { ChevronDown, ChevronRight, ListChecks, MoreHorizontal, Search, Server, 
 import { cn, timeAgo } from "../lib/utils";
 import { isApproval, isOpenAsk } from "../lib/peerAsks";
 import type { InboxItem, Peer } from "../types";
-import { agentAddress } from "../lib/machines";
+import { isAgent, targetOf } from "../lib/machines";
 import { peerLabel } from "../types";
 import { EmptyState } from "../../ui";
 
@@ -61,9 +61,15 @@ export interface AgentSection {
 
 export type GroupBy = "circle" | "machine";
 
+/** Where an agent runs, as the dashboard knows it: the machine its row was
+ *  read from (another machine's id), else its own host's name. */
+export function machineOf(p: Peer): string {
+  return p.readOn ?? p.machine;
+}
+
 /** The machines a list of agents runs on, sorted. */
 export function machinesOf(peers: Peer[]): string[] {
-  return [...new Set(peers.map((p) => p.machine).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  return [...new Set(peers.map(machineOf).filter(Boolean))].sort((a, b) => a.localeCompare(b));
 }
 
 /**
@@ -74,7 +80,7 @@ export function machinesOf(peers: Peer[]): string[] {
 export function agentSections(peers: Peer[], by: GroupBy = "circle"): AgentSection[] {
   const orchestrators = peers.filter((p) => p.role === "orchestrator").sort(byRank);
   const rest = peers.filter((p) => p.role !== "orchestrator");
-  const keyOf = (p: Peer) => (by === "machine" ? p.machine || "unknown" : p.circle || "default");
+  const keyOf = (p: Peer) => (by === "machine" ? machineOf(p) || "unknown" : p.circle || "default");
   const titleOf = (key: string) => (by === "machine" ? key : circleTitle(key));
   const groups = new Map<string, Peer[]>();
   for (const p of rest) {
@@ -141,18 +147,21 @@ export function AgentsView({
     }
   };
 
-  // Each agent's newest open ask to the human, for its status line and badge,
-  // by its address (peer_id@machine for an agent on another machine).
+  // Each agent's newest open ask to the human, for its status line and badge
+  // (an agent on another machine matched by its parts, never an id).
   const waiting = useMemo(() => {
+    const open = inboxItems.filter((item) => isOpenAsk(item) && item.from_peer_id);
     const map = new Map<string, InboxItem>();
-    for (const item of inboxItems) {
-      if (!isOpenAsk(item) || !item.from_peer_id) continue;
-      const key = agentAddress(item.from_peer_id, item.from_remote);
-      const prev = map.get(key);
-      if (!prev || prev.created_at < item.created_at) map.set(key, item);
+    for (const peer of peers) {
+      const elsewhere = targetOf(peer);
+      for (const item of open) {
+        if (!isAgent(item.from_peer_id, item.from_remote, peer.peer_id, elsewhere)) continue;
+        const prev = map.get(peer.peer_id);
+        if (!prev || prev.created_at < item.created_at) map.set(peer.peer_id, item);
+      }
     }
     return map;
-  }, [inboxItems]);
+  }, [inboxItems, peers]);
 
   const shown = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -166,6 +175,7 @@ export function AgentsView({
         p.circle,
         circleTitle(p.circle),
         p.machine,
+        p.readOn ?? "",
         p.backend ?? "",
         p.model ?? "",
         p.path,
@@ -265,11 +275,11 @@ export function AgentsView({
                       <li key={peer.peer_id}>
                         <AgentRow
                           peer={peer}
-                          waiting={waiting.get(`${peer.peer_id}@${peer.machine}`) ?? waiting.get(peer.peer_id) ?? null}
+                          waiting={waiting.get(peer.peer_id) ?? null}
                           // Several orchestrators look alike: name their circle.
                           circle={section.key === "orchestrator" && section.peers.length > 1 ? circleTitle(peer.circle) : null}
                           // Where it runs, as its address says (name@machine), unless the section's title names it.
-                          machine={multiMachine && section.machine !== peer.machine ? peer.machine : null}
+                          machine={multiMachine && section.machine !== machineOf(peer) ? machineOf(peer) : null}
                           onOpen={() => onOpen(peer)}
                         />
                       </li>
