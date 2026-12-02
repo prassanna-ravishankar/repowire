@@ -351,6 +351,11 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(row.remote == RemoteRef(machine: "a", peerId: "p1"))
     }
 
+    @Test func `machine lists join with and, no serial comma`() {
+        #expect([String]().joinedWithAnd == "" && ["a"].joinedWithAnd == "a")
+        #expect(["a", "b"].joinedWithAnd == "a and b" && ["a", "b", "c"].joinedWithAnd == "a, b and c")
+    }
+
     @Test func `another machine's stream goes there by header`() async throws {
         let line = #"data: {"id":"1","type":"chat_turn","timestamp":"2026-12-02T10:00:00Z","peer_id":"p-gpu"}"#
         let api = StubProtocol.api("machine-stream.test") { _ in (200, Data("\(line)\n\n".utf8)) }

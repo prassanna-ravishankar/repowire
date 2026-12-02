@@ -149,3 +149,12 @@ public struct RemoteRef: Codable, Hashable, Sendable {
         self.address = address
     }
 }
+
+extension Array where Element == String {
+    /// "a", "a and b", "a, b and c": no serial comma, the rule the web and the
+    /// CLI use (`formatted(.list)` adds one in US English).
+    public var joinedWithAnd: String {
+        guard count > 1, let last else { return first ?? "" }
+        return dropLast().joined(separator: ", ") + " and " + last
+    }
+}

@@ -1310,7 +1310,8 @@ struct AgentInfo: View {
                         LabeledContent("Folder") { Text(path).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                     }
                     if let circle = peer.circle {
-                        LabeledContent("Circle", value: peer.circleShared == false ? "\(CircleHeader.title(circle)), local only" : circle)
+                        LabeledContent(
+                            "Circle", value: peer.circleShared == false ? "\(CircleGroup(circle: circle).title), local only" : circle)
                     }
                 }
                 Section {

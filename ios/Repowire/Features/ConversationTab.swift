@@ -109,7 +109,7 @@ struct ConversationTab: View {
     private var title: String {
         feed.isEveryAgent
             ? "Every agent"
-            : model.conversations.first { $0.peer == feed.peer }?.displayName ?? model.name(id: feed.peer, fallback: feed.peer)
+            : model.name(key: feed.peer, recorded: model.conversations.first { $0.peer == feed.peer }?.displayName)
     }
 
     var body: some View {
@@ -392,7 +392,7 @@ struct TalkingToPicker: View {
                             Image(systemName: "checkmark").font(.footnote.weight(.semibold))
                                 .opacity(row.peer == selected ? 1 : 0)
                             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                                Text(row.isEveryAgent ? "Every agent" : model.name(id: row.peer, fallback: row.displayName))
+                                Text(row.isEveryAgent ? "Every agent" : model.name(key: row.peer, recorded: row.displayName))
                                     .font(.body.weight(row.unreadCount > 0 ? .semibold : .regular))
                                 Text(line(row)).font(.footnote).foregroundStyle(Theme.Palette.muted).lineLimit(2)
                             }

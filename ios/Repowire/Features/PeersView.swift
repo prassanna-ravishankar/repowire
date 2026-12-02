@@ -25,7 +25,7 @@ struct PeersView: View {
             })
     }
 
-    private var circles: [(name: String, peers: [Peer])] {
+    private var circles: [(group: CircleGroup, peers: [Peer])] {
         let matches = model.listedPeers.filter { !$0.isOrchestrator }.filter { peer in
             query.isEmpty
                 || [peer.label, model.name(peer), peer.description ?? "", peer.circle ?? ""].contains {
@@ -35,12 +35,13 @@ struct PeersView: View {
         // A local-only circle is its machine's own: "1" on two machines is
         // two circles (rfcs/machines.md).
         return Dictionary(grouping: matches) { peer in
-            let circle = peer.circle ?? "global"
-            return peer.circleShared == false && model.showsMachines ? "\(circle)@\(model.machineName(peer) ?? "")" : circle
+            CircleGroup(
+                circle: peer.circle ?? "global",
+                machine: peer.circleShared == false && model.showsMachines ? model.machineName(peer) : nil)
         }
-        .map { (name: $0.key, peers: $0.value) }
+        .map { (group: $0.key, peers: $0.value) }
         // Shared circles first; each machine's own circles after them.
-        .sorted { ($0.name.contains("@") ? 1 : 0, $0.name) < ($1.name.contains("@") ? 1 : 0, $1.name) }
+        .sorted { $0.group < $1.group }
     }
 
     @State private var showSettings = false
@@ -73,14 +74,14 @@ struct PeersView: View {
                     Section {
                         rows(circle.peers)
                     } header: {
-                        CircleHeader(name: circle.name, title: "All agents", peers: circle.peers)
+                        CircleHeader(group: circle.group, title: "All agents", peers: circle.peers)
                     }
                 } else {
-                    ForEach(circles, id: \.name) { circle in
-                        Section(isExpanded: expanded(circle.name)) {
+                    ForEach(circles, id: \.group) { circle in
+                        Section(isExpanded: expanded(circle.group.key)) {
                             rows(circle.peers)
                         } header: {
-                            CircleHeader(name: circle.name, title: CircleHeader.title(circle.name), peers: circle.peers)
+                            CircleHeader(group: circle.group, title: circle.group.title, peers: circle.peers)
                         }
                     }
                 }
@@ -125,20 +126,34 @@ struct PeersView: View {
     }
 }
 
-/// A circle's name, how many agents it holds, and how many are working.
-struct CircleHeader: View {
-    let name: String
-    let title: String
-    let peers: [Peer]
+/// A circle as Agents groups it: a shared circle by its name; a local-only
+/// one per machine, since "1" on two machines is two circles.
+nonisolated struct CircleGroup: Hashable, Comparable {
+    var circle: String
+    /// Set only for a local-only circle shown per machine.
+    var machine: String?
+
+    /// Remembers its fold and names it for UI tests (`1@build-box`).
+    var key: String { machine.map { "\(circle)@\($0)" } ?? circle }
 
     /// A circle named by a bare number is a tmux session ("1"): say so. A
     /// local-only circle shown per machine reads "Session 1 on build-box".
-    static func title(_ name: String) -> String {
-        let parts = name.split(separator: "@", maxSplits: 1).map(String.init)
-        let circle = parts.first ?? name
+    var title: String {
         let named = !circle.isEmpty && circle.allSatisfy(\.isNumber) ? "Session \(circle)" : circle
-        return parts.count == 2 ? "\(named) on \(parts[1])" : named
+        return machine.map { "\(named) on \($0)" } ?? named
     }
+
+    /// Shared circles first, then each machine's own.
+    static func < (lhs: CircleGroup, rhs: CircleGroup) -> Bool {
+        (lhs.machine == nil ? 0 : 1, lhs.machine ?? "", lhs.circle) < (rhs.machine == nil ? 0 : 1, rhs.machine ?? "", rhs.circle)
+    }
+}
+
+/// A circle's name, how many agents it holds, and how many are working.
+struct CircleHeader: View {
+    let group: CircleGroup
+    let title: String
+    let peers: [Peer]
 
     private var working: Int { peers.filter(\.isWorking).count }
     /// The daemon's word that this circle never leaves its machine.
@@ -159,7 +174,7 @@ struct CircleHeader: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("circle.\(name)")
+        .accessibilityIdentifier("circle.\(group.key)")
     }
 }
 

@@ -642,7 +642,7 @@ final class AppModel {
     /// The web's sentence for them.
     var unreadMachinesText: String? {
         unreadMachines.isEmpty
-            ? nil : "Could not read the agents on \(unreadMachines.formatted(.list(type: .and))) just now; they show as last read."
+            ? nil : "Could not read the agents on \(unreadMachines.joinedWithAnd) just now; they show as last read."
     }
     /// Rows name their machine only when there is more than one.
     /// Only once the relay has named home: a relay without the registry
@@ -711,12 +711,31 @@ final class AppModel {
         isRemote(peer) ? "@\(peer.label)@\(peer.machineId ?? "")" : "@\(peer.label)"
     }
 
-    /// The same for an agent known only from home's records: the name home
-    /// gave it there (`name@machine` on its row or items), else its machine.
-    private func recordHandle(_ id: String, _ ref: RemoteRef) -> String {
-        let named = conversations.first { $0.peer == id }?.displayName ?? inboxItems.first { $0.fromPeerId == id }?.from
-        guard let named, !named.hasPrefix("remote:") else { return "an agent on \(ref.machine)" }
+    /// The same for any id: a loaded agent's handle; for one known only from
+    /// home's records, the name home recorded (`name@machine`), else "an
+    /// agent on <machine>". Never a peer_id.
+    func handle(id: String) -> String {
+        if let peer = peer(id: id) { return handle(peer) }
+        guard let ref = remoteKeys[id] else { return "@\(id)" }
+        let named = recordedName(id) ?? ""
+        guard !named.isEmpty, !named.hasPrefix("remote:") else { return "an agent on \(ref.machine)" }
         return named.contains("@") ? "@\(named)" : "@\(named)@\(ref.machine)"
+    }
+
+    /// The name home recorded for a key: its conversation row's, else an item's.
+    private func recordedName(_ id: String) -> String? {
+        conversations.first { $0.peer == id }?.displayName.nilIfEmpty ?? inboxItems.first { $0.fromPeerId == id }?.from.nilIfEmpty
+    }
+
+    /// What to call whoever a conversation key names: the name home recorded,
+    /// else the agent's own; for an agent on another machine with neither
+    /// (the daemon leaves display_name empty), "an agent on <machine>",
+    /// never its peer_id.
+    func name(key: String, recorded: String?) -> String {
+        if let recorded = recorded?.nilIfEmpty, !recorded.hasPrefix("remote:") { return recorded }
+        if let peer = peer(id: key) { return name(peer) }
+        if let ref = remoteKeys[key] { return "an agent on \(ref.machine)" }
+        return recorded?.nilIfEmpty ?? key
     }
 
     /// What to send to for an id from any record: never home's `remote:`
@@ -727,7 +746,7 @@ final class AppModel {
             return address
         }
         if let ref = remoteKeys[id] {
-            guard let address = ref.address else { throw MeshError.unaddressable(recordHandle(id, ref)) }
+            guard let address = ref.address else { throw MeshError.unaddressable(handle(id: id)) }
             return address
         }
         return id

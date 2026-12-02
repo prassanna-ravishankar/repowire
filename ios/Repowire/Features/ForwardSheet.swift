@@ -108,7 +108,7 @@ struct ForwardSheet: View {
         defer { sending = false }
         do {
             let sent = try await model.forward(target.itemId, to: to, note: note, key: key)
-            let name = model.peer(id: to).map(model.handle) ?? "@\(to)"
+            let name = model.handle(id: to)
             // The web's three, word for word.
             outcome =
                 if sent.keptAsk != nil {
