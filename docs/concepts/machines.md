@@ -43,10 +43,10 @@ name a machine.
 - It never moves to another machine by itself. While home is offline, a
   request that names no machine gets `home_offline`, with when home was last
   seen and the machines that are online. The relay never sends it to
-  another machine's inbox instead. Every place says it in one sentence,
-  "Home machine X is offline (last seen T).", and `repowire machines`
-  adds: "Your home machine, X, is offline. Your inbox and messages wait
-  there until it is back; `repowire machines home MACHINE_ID` moves home."
+  another machine's inbox instead. Every human surface says it in one
+  sentence: "Your home machine, X, is offline (last seen 2 hours ago).
+  Your inbox and messages wait there until it is back." `repowire
+  machines` then prints the way to move it on its own line.
 - Move it on purpose:
 
   ```bash
