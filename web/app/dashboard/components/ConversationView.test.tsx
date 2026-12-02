@@ -103,13 +103,23 @@ let latestTalk: TalkState = INITIAL_TALK;
 let bump: () => void = () => {};
 let jump: (id: string) => void = () => {};
 
-function Harness({ initial = INITIAL_TALK, onNeedsYou = () => {}, onMarkRead = () => {} }: { initial?: TalkState; onNeedsYou?: () => void; onMarkRead?: (id: string) => void }) {
+function Harness({
+  initial = INITIAL_TALK,
+  onNeedsYou = () => {},
+  onMarkRead = () => {},
+  agents = [],
+}: {
+  initial?: TalkState;
+  onNeedsYou?: () => void;
+  onMarkRead?: (id: string) => void;
+  agents?: { peer_id: string; name: string }[];
+}) {
   const [talk, setTalk] = useState<TalkState>(initial);
   const [signal, setSignal] = useState(0);
   latestTalk = talk;
   bump = () => setSignal((n) => n + 1);
   jump = (id) => setTalk((prev) => talkAt(prev, id));
-  return <ConversationView apiBase="" signal={signal} talk={talk} onTalk={setTalk} onNeedsYou={onNeedsYou} onMarkRead={onMarkRead} />;
+  return <ConversationView apiBase="" signal={signal} talk={talk} onTalk={setTalk} onNeedsYou={onNeedsYou} onMarkRead={onMarkRead} agents={agents} />;
 }
 
 /** The thread shows text (the Replying-to chip may repeat it). */
@@ -279,6 +289,29 @@ describe("ConversationView", () => {
     expect(q[0].get("around")).toBe("inb-gone");
     expect(q[1].get("around")).toBeNull();
     await waitFor(() => expect(latestTalk.anchor).toBeNull());
+  });
+});
+
+describe("ConversationView forward", () => {
+  it("forwards an item to the chosen agent with a note", async () => {
+    const { calls } = stubFetch();
+    render(<Harness agents={[{ peer_id: ALPHA.peer_id, name: "alpha" }, { peer_id: ORCH.peer_id, name: "orchestrator" }]} />);
+    await inThread("merge #12?");
+    fireEvent.click(screen.getByRole("button", { name: /Forward: merge #12\?/ }));
+    // The item's own agent is not the default target.
+    expect((screen.getByLabelText("Forward to") as HTMLSelectElement).value).toBe(ORCH.peer_id);
+    fireEvent.change(screen.getByLabelText("Forward note"), { target: { value: "can you take this?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(posts(calls)[0]).toMatchObject({ forward: "inb-ask", to: ORCH.peer_id, text: "can you take this?", surface: "dashboard" });
+    expect(posts(calls)[0].idempotency_key).toBeTruthy();
+  });
+
+  it("offers no forward without agents to forward to", async () => {
+    stubFetch();
+    render(<Harness />);
+    await inThread("merge #12?");
+    expect(screen.queryByRole("button", { name: /^Forward:/ })).toBeNull();
   });
 });
 
