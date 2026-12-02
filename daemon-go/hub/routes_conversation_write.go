@@ -39,6 +39,13 @@ type ConversationPostRequest struct {
 	// Forward names an item (inb- or msg-) to pass to to, with text as the
 	// human's note.
 	Forward string `json:"forward"`
+	// ForwardRef names the item to forward by the surface message that
+	// rendered it (a Telegram message id), with surface; for a surface that
+	// knows its own messages, not the daemon's ids.
+	ForwardRef string `json:"forward_ref"`
+	// Ref is the surface's own id for the human's message (a Telegram
+	// message id), so an agent's answer is threaded under it there.
+	Ref string `json:"ref"`
 }
 
 // ConversationPostResponse is its result.
@@ -115,6 +122,22 @@ func (h *Hub) handleConversationPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.IdempotencyKey = strings.TrimSpace(req.IdempotencyKey)
+	if req.ForwardRef != "" {
+		if req.Forward != "" || req.Surface == "" {
+			writeJSONError(w, http.StatusBadRequest, "forward_ref takes surface, and not forward")
+			return
+		}
+		item, err := h.inbox.BySurfaceRef(r.Context(), req.Surface, req.ForwardRef)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if item == nil {
+			writeJSONError(w, http.StatusNotFound, "no inbox item rendered as "+req.Surface+":"+req.ForwardRef)
+			return
+		}
+		req.Forward = item.ID
+	}
 	switch {
 	case req.IdempotencyKey == "" || len(req.IdempotencyKey) > 128:
 		writeJSONError(w, http.StatusBadRequest, "idempotency_key is required (at most 128 bytes); reuse it on a retry")
@@ -242,17 +265,17 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 	if err != nil {
 		return ConversationPostResponse{}, err
 	}
-	return h.humanSend(ctx, human, to, req.Text, req.Attachments, req.InReplyTo, req.Surface)
+	return h.humanSend(ctx, human, to, req.Text, req.Attachments, req.InReplyTo, req.Surface, req.Ref)
 }
 
 // humanSend sends the human's message to an agent as an ask: tracked until
 // the agent replies or acks, which is what "needs a reply" means to it. An
 // agent with no live connection gets it when it is back (deferred), as the
 // queued notify it replaces did.
-func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface string) (ConversationPostResponse, error) {
+func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
 	opened, err := h.openAsk(ctx, AskRequest{
 		FromPeer: string(human), ToPeer: to, Text: text, Attachments: attachments,
-		InReplyTo: inReplyTo, BypassCircle: true, Origin: &AskOrigin{Surface: surface},
+		InReplyTo: inReplyTo, BypassCircle: true, Origin: &AskOrigin{Surface: surface, Ref: ref},
 	})
 	if err != nil {
 		return ConversationPostResponse{}, err
@@ -305,7 +328,7 @@ func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto
 	// Like an email Fwd, it starts a new thread in the recipient's
 	// conversation: no in_reply_to, so it neither sits under the original nor
 	// answers an ask the original points at.
-	resp, err := h.humanSend(ctx, human, to, text, req.Attachments, "", req.Surface)
+	resp, err := h.humanSend(ctx, human, to, text, req.Attachments, "", req.Surface, req.Ref)
 	if err != nil {
 		return ConversationPostResponse{}, err
 	}

@@ -466,3 +466,40 @@ func TestEveryHumanSendWaitsForAnOfflineAgent(t *testing.T) {
 		back.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
 	}
 }
+
+// #762 item 1: a surface forwards by its own message id (forward_ref with
+// surface), as Telegram's swipe-reply /fwd does.
+func TestConversationForwardBySurfaceRef(t *testing.T) {
+	s := newInboxStack(t)
+	s.connect(t, map[string]any{"display_name": "telegram", "circle": "default", "backend": "claude-code",
+		"role": "service", "path": "/telegram", "capabilities": []string{proto.CapInboxSurface}},
+		func(map[string]any, int) map[string]any {
+			return map[string]any{"status": "pushed", "surface_ref": "500", "surface_refs": []string{"500"}}
+		})
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "port?"}))
+	cid := asked["correlation_id"].(string)
+	s.waitStage(t, cid, "surface_pushed")
+
+	post := func(body map[string]any) (int, map[string]any) {
+		resp := postJSON(t, s.srv.URL+"/conversation", body)
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	code, fwd := post(map[string]any{"forward_ref": "500", "surface": "telegram", "to": string(beta.id), "text": "yours", "idempotency_key": "f1"})
+	if code != 200 || fwd["forwarded"] != "delegated" || fwd["correlation_id"] != cid {
+		t.Fatalf("forward by ref = %d %+v", code, fwd)
+	}
+	if ask, _ := s.asks.Get(cid); ask.ToPeerID != beta.id {
+		t.Fatalf("the ask did not move to beta: %+v", ask)
+	}
+	if code, _ := post(map[string]any{"forward_ref": "999", "surface": "telegram", "to": string(beta.id), "idempotency_key": "f2"}); code != 404 {
+		t.Fatalf("an unknown ref = %d, want 404", code)
+	}
+	if code, _ := post(map[string]any{"forward_ref": "500", "to": string(beta.id), "idempotency_key": "f3"}); code != 400 {
+		t.Fatalf("forward_ref without surface = %d, want 400", code)
+	}
+}

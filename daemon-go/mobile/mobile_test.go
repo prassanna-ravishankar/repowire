@@ -17,15 +17,19 @@ func TestParseTargeted(t *testing.T) {
 		text, mode, target, message string
 		slash                       bool
 	}{
-		{"/notify @worker deploy done", "notify", "worker", "deploy done", true},
-		{"/fyi status", "notify", "", "status", true},
-		{"notify @worker status", "notify", "worker", "status", false},
 		{"@worker investigate", "ask", "worker", "investigate", false},
 	}
 	for _, test := range tests {
 		mode, target, message, ok := parseTargeted(test.text, test.slash)
 		if !ok || mode != test.mode || target != test.target || message != test.message {
 			t.Fatalf("parseTargeted(%q) = %q %q %q %v", test.text, mode, target, message, ok)
+		}
+	}
+	// No ask/notify choice where the human types (#762 item 3): notify and
+	// fyi are ordinary words now.
+	for _, text := range []string{"/notify @worker deploy done", "/fyi status", "notify @worker status"} {
+		if _, _, _, ok := parseTargeted(text, true); ok {
+			t.Fatalf("parseTargeted(%q) still reads a notify", text)
 		}
 	}
 }
@@ -48,6 +52,8 @@ func fakeDaemon(t *testing.T) (*httptest.Server, <-chan capturedRequest) {
 		switch r.URL.Path {
 		case "/ask":
 			_, _ = w.Write([]byte(`{"correlation_id":"cid-1"}`))
+		case "/conversation":
+			_, _ = w.Write([]byte(`{"ok":true,"id":"inb-1","correlation_id":"cid-1"}`))
 		case "/notify", "/ack", "/answer":
 			_, _ = w.Write([]byte(`{"status":"sent"}`))
 		case "/peers":
@@ -76,7 +82,7 @@ func TestTelegramRoutesHumanMessageAsAsk(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := <-requests
-	if request.path != "/ask" || request.auth != "Bearer secret" || request.payload["to_peer"] != "worker" || request.payload["text"] != "investigate" {
+	if request.path != "/conversation" || request.auth != "Bearer secret" || request.payload["to"] != "worker" || request.payload["text"] != "investigate" || request.payload["surface"] != "telegram" {
 		t.Fatalf("bad daemon request: %+v", request)
 	}
 	select {
@@ -127,41 +133,17 @@ func TestTelegramAcknowledgesUpdateOnlyAfterSuccessfulReply(t *testing.T) {
 	}
 }
 
-func TestTelegramReplyKeyboardKeepsCurrentAndRecentPeers(t *testing.T) {
+// The keyboard holds what needs you and who is there; addressing is in the
+// message (@name), so it never holds a target (#762 item 4).
+func TestTelegramReplyKeyboardHoldsNoTargets(t *testing.T) {
 	bot := NewTelegram("token", "42", NewDaemonPeer("http://localhost:8377", "", "telegram", "/telegram", "default"))
-	bot.setTarget("worker")
-	bot.touchRecent("reviewer")
-	bot.touchRecent("worker")
-
 	encoded, err := json.Marshal(bot.replyKeyboard())
 	if err != nil {
 		t.Fatal(err)
 	}
 	keyboard := string(encoded)
-	for _, want := range []string{"✦ worker", "💬 reviewer", "📋 peers", "❌ clear"} {
-		if !strings.Contains(keyboard, want) {
-			t.Fatalf("reply keyboard %s does not contain %q", keyboard, want)
-		}
-	}
-	if target, ok := keyboardTarget("💬 reviewer"); !ok || target != "reviewer" {
-		t.Fatalf("keyboard target = %q, %v", target, ok)
-	}
-}
-
-func TestTelegramReplyKeyboardHidesCanonicalPeerID(t *testing.T) {
-	bot := NewTelegram("token", "42", NewDaemonPeer("http://localhost:8377", "", "telegram", "/telegram", "default"))
-	bot.setTargetLabel("repow-0-12345678", "orchestrator-pi")
-
-	encoded, err := json.Marshal(bot.replyKeyboard())
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyboard := string(encoded)
-	if !strings.Contains(keyboard, "✦ orchestrator-pi") || strings.Contains(keyboard, "repow-0-12345678") {
-		t.Fatalf("reply keyboard leaked routing identity: %s", keyboard)
-	}
-	if got := bot.resolveTarget("orchestrator-pi"); got != "repow-0-12345678" {
-		t.Fatalf("resolved keyboard target = %q", got)
+	if !strings.Contains(keyboard, keyInbox) || !strings.Contains(keyboard, keyPeers) || strings.Contains(keyboard, "clear") || strings.Contains(keyboard, "✦") {
+		t.Fatalf("reply keyboard = %s", keyboard)
 	}
 }
 

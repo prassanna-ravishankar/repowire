@@ -25,12 +25,7 @@ type Telegram struct {
 
 	mu       sync.Mutex
 	offset   int64
-	target   string
-	recents  []string
-	pending  *telegramPending
 	options  map[string][]string
-	labels   map[string]string
-	targets  map[string]string
 	keyboard bool
 
 	// inbox carries inbox_item frames from the daemon read loop to one
@@ -48,19 +43,11 @@ type Telegram struct {
 	writeFrame func(context.Context, any) error
 }
 
-type telegramPending struct {
-	message     string
-	mode        string
-	attachments []map[string]any
-	expiresAt   time.Time
-}
-
 func NewTelegram(token, chatID string, daemon *DaemonPeer) *Telegram {
 	daemon.capabilities = append(daemon.capabilities, inboxSurfaceCapability, inboxHoldCapability)
 	return &Telegram{
 		token: token, chatID: chatID, apiBase: "https://api.telegram.org", daemon: daemon,
-		http: &http.Client{Timeout: 40 * time.Second}, options: map[string][]string{},
-		labels: map[string]string{}, targets: map[string]string{}, keyboard: true,
+		http: &http.Client{Timeout: 40 * time.Second}, options: map[string][]string{}, keyboard: true,
 		inbox: make(chan map[string]any, 64), pushTimeout: 45 * time.Second, retryDelay: time.Second,
 		writeFrame: daemon.Write,
 	}
@@ -69,9 +56,6 @@ func NewTelegram(token, chatID string, daemon *DaemonPeer) *Telegram {
 func (b *Telegram) Run(ctx context.Context) error {
 	if b.token == "" || b.chatID == "" {
 		return fmt.Errorf("TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are required")
-	}
-	if target, label := b.daemon.DefaultTargetInfo(ctx); target != "" {
-		b.setTargetLabel(target, label)
 	}
 	return runTogether(ctx, func(ctx context.Context) error {
 		go b.inboxWorker(ctx)
@@ -148,7 +132,6 @@ func (b *Telegram) onDaemon(ctx context.Context, message map[string]any) error {
 	if _, supported := map[string]bool{"notify": true, "query": true, "ask": true, "broadcast": true}[typ]; !supported {
 		return nil
 	}
-	b.touchRecent(from)
 	var markup any
 	if typ == "ask" {
 		cid := textField(message, "correlation_id")
@@ -293,6 +276,9 @@ func (b *Telegram) onUpdate(ctx context.Context, update map[string]any) error {
 	}
 	messageID := int64(numberOrZero(message["message_id"]))
 	if replyTo, ok := message["reply_to_message"].(map[string]any); ok {
+		if forward, ok := forwardCommand(text); ok {
+			return b.onForward(ctx, int64(numberOrZero(replyTo["message_id"])), forward, messageID)
+		}
 		if handled, err := b.onReply(ctx, int64(numberOrZero(replyTo["message_id"])), text, messageID); handled || err != nil {
 			return err
 		}
@@ -316,17 +302,6 @@ func (b *Telegram) onCallback(ctx context.Context, data string) error {
 	switch {
 	case strings.HasPrefix(data, "ix:"):
 		return b.onInboxCallback(ctx, strings.TrimPrefix(data, "ix:"))
-	case strings.HasPrefix(data, "target:"):
-		target := strings.TrimPrefix(data, "target:")
-		b.setTarget(target)
-		if pending := b.takePending(); pending != nil {
-			if _, err := b.daemon.Send(ctx, target, pending.message, pending.mode, pending.attachments); err != nil {
-				b.setPending(pending)
-				return b.send(ctx, "✗ Retry failed: "+err.Error(), nil)
-			}
-			return b.send(ctx, "✓ Sent to @"+b.displayTarget(target)+".", nil)
-		}
-		return b.send(ctx, "Now talking to @"+b.displayTarget(target)+".", nil)
 	case strings.HasPrefix(data, "ack:"):
 		cid := strings.TrimPrefix(data, "ack:")
 		var result map[string]any
@@ -370,73 +345,128 @@ func (b *Telegram) answer(ctx context.Context, cid, option, outcome string) erro
 	return b.send(ctx, "✓ Answered #"+shortID(cid), nil)
 }
 
+// telegramHelp is what /start and /help say: how this chat talks to the mesh.
+const telegramHelp = `Write here to talk to your agents.
+• A message goes to the orchestrator. Start it with @name to send it to that agent.
+• Swipe-reply to a message to answer it.
+• Swipe-reply with /fwd @name [note] to pass it on to another agent.
+• /inbox lists what needs you. /all [n] shows the last n messages. /peers lists the agents.`
+
+// retiredCommand is the old commands' answer: there is no sticky target and
+// no ask/notify choice any more (#762 items 3 and 4).
+const retiredCommand = "That command is gone. A message goes to the orchestrator, @name message goes to that agent, and every message is tracked until it is answered. /help for more."
+
 func (b *Telegram) onText(ctx context.Context, text string, messageIDs ...int64) error {
-	if target, ok := keyboardTarget(text); ok {
-		target = b.resolveTarget(target)
-		b.setTarget(target)
-		if pending := b.takePending(); pending != nil {
-			if _, err := b.daemon.Send(ctx, target, pending.message, pending.mode, pending.attachments); err != nil {
-				b.setPending(pending)
-				return b.send(ctx, "✗ Retry failed: "+err.Error(), nil)
-			}
-			return b.send(ctx, "✓ Sent to @"+b.displayTarget(target)+".", nil)
-		}
-		return b.send(ctx, "Now talking to @"+b.displayTarget(target)+".", nil)
+	var messageID int64
+	if len(messageIDs) > 0 {
+		messageID = messageIDs[0]
 	}
+	command := strings.ToLower(strings.Fields(text + " ")[0])
 	switch {
-	case text == "/start" || text == "/peers" || text == "/list" || text == "📋 peers":
+	case command == "/start" || command == "/help":
+		return b.send(ctx, telegramHelp, nil)
+	case command == "/peers" || command == "/list" || text == keyPeers:
 		return b.sendPeers(ctx)
-	case text == "/clear" || text == "❌ clear":
-		b.setTarget("")
-		b.clearPending()
-		return b.send(ctx, "Cleared. No active conversation.", nil)
+	case command == "/inbox" || text == keyInbox:
+		return b.sendInbox(ctx)
+	case command == "/all":
+		return b.sendAll(ctx, strings.TrimSpace(text[len(command):]))
+	case command == "/fwd" || command == "/forward":
+		return b.send(ctx, "Swipe-reply to the message you want to pass on, with /fwd @name and an optional note.", nil)
 	case text == "/keyboard off":
 		b.setKeyboard(false)
 		return b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": "Keyboard hidden. Use /keyboard on to restore.", "reply_markup": map[string]bool{"remove_keyboard": true}}, nil)
 	case text == "/keyboard on":
 		b.setKeyboard(true)
 		return b.send(ctx, "Keyboard restored.", nil)
-	case strings.HasPrefix(text, "/select ") || strings.HasPrefix(text, "/switch "):
-		parts := strings.SplitN(text, " ", 2)
-		b.setTarget(strings.TrimPrefix(strings.TrimSpace(parts[1]), "@"))
-		return b.send(ctx, "Now talking to @"+b.displayTarget(b.targetName())+".", nil)
+	case retiredCommands[command] || text == "❌ clear":
+		return b.send(ctx, retiredCommand, nil)
+	case strings.HasPrefix(command, "/"):
+		return b.send(ctx, "Unknown command. /help lists what this chat does.", nil)
 	}
-	b.clearPending()
-	mode, target, message, targeted := parseTargeted(text, true)
-	if !targeted {
-		mode, target, message = "ask", b.targetName(), text
+	to, body := "", text
+	if _, target, message, targeted := parseTargeted(text, false); targeted {
+		to, body = target, message
 	}
-	if target == "" {
-		target = b.targetName()
-	}
-	if target == "" {
-		var label string
-		target, label = b.daemon.DefaultTargetInfo(ctx)
-		b.rememberTarget(target, label)
-	}
-	if target == "" {
-		return b.send(ctx, "No active conversation. Use /peers or @name message.", nil)
-	}
-	if message == "" {
+	if body == "" {
 		return b.send(ctx, "Message text is required.", nil)
 	}
-	b.setTarget(target)
-	var origin map[string]any
-	if len(messageIDs) > 0 && messageIDs[0] != 0 {
-		origin = map[string]any{"surface": "telegram", "ref": strconv.FormatInt(messageIDs[0], 10)}
+	return b.sendConversation(ctx, map[string]any{"text": body, "to": to}, messageID)
+}
+
+// retiredCommands are the sticky-target and notify commands (#762).
+var retiredCommands = map[string]bool{"/select": true, "/switch": true, "/clear": true, "/to": true, "/notify": true, "/fyi": true}
+
+// sendConversation posts the human's message through POST /conversation
+// with this chat's surface and the Telegram message as its idempotency key,
+// so a redelivered update sends once. The message gets a 👍 when it is in.
+func (b *Telegram) sendConversation(ctx context.Context, payload map[string]any, messageID int64) error {
+	payload["surface"] = "telegram"
+	key := "telegram:" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	if messageID != 0 {
+		key = "telegram:" + strconv.FormatInt(messageID, 10)
 	}
-	_, err := b.daemon.SendFrom(ctx, target, message, mode, nil, origin)
-	if detail, ok := TooLong(err); ok {
-		return b.send(ctx, "✗ Too long to send to @"+b.displayTarget(target)+": "+detail, nil)
+	payload["idempotency_key"] = key
+	if messageID != 0 {
+		// Answers to it thread under the human's own message.
+		payload["ref"] = strconv.FormatInt(messageID, 10)
 	}
+	if to, _ := payload["to"].(string); to == "" {
+		delete(payload, "to")
+	}
+	result, resp, err := b.daemon.Conversation(ctx, payload)
 	if err != nil {
-		b.setPending(&telegramPending{message: message, mode: mode, expiresAt: time.Now().Add(time.Minute)})
-		return b.send(ctx, "✗ Couldn't reach @"+b.displayTarget(target)+": "+err.Error()+"\nTap a peer to retry, or type a new message to cancel.", nil)
+		// Unknown outcome: the error lets Telegram redeliver the update, and
+		// the idempotency key makes the retry send at most once.
+		return err
 	}
-	if len(messageIDs) > 0 && messageIDs[0] != 0 {
-		_ = b.react(ctx, messageIDs[0])
+	if resp.StatusCode == http.StatusRequestEntityTooLarge {
+		who := "the orchestrator"
+		if to, _ := payload["to"].(string); to != "" {
+			who = "@" + to
+		}
+		return b.send(ctx, "✗ Too long to send to "+who+": "+daemonDetail(result, resp, nil), nil)
+	}
+	if resp.StatusCode >= 300 {
+		if code, _ := result["code"].(string); code == "no_orchestrator" || textField(result, "error") == "no_orchestrator" {
+			return b.send(ctx, "✗ No orchestrator is running. Start the message with @name to send it to an agent.", nil)
+		}
+		return b.send(ctx, "✗ Not sent: "+daemonDetail(result, resp, nil), nil)
+	}
+	if messageID != 0 {
+		_ = b.react(ctx, messageID)
 	}
 	return nil
+}
+
+// forwardCommand parses "/fwd @name [note]" (or /forward).
+func forwardCommand(text string) (fwd struct{ to, note string }, ok bool) {
+	fields := strings.SplitN(strings.TrimSpace(text), " ", 3)
+	if len(fields) < 2 {
+		return fwd, false
+	}
+	switch strings.ToLower(fields[0]) {
+	case "/fwd", "/forward":
+	default:
+		return fwd, false
+	}
+	if !strings.HasPrefix(fields[1], "@") || len(fields[1]) < 2 {
+		return fwd, false
+	}
+	fwd.to = strings.TrimPrefix(fields[1], "@")
+	if len(fields) == 3 {
+		fwd.note = strings.TrimSpace(fields[2])
+	}
+	return fwd, true
+}
+
+// onForward passes the item the human swipe-replied to on to another agent
+// (#762 item 1): an open ask they hold is delegated, anything else is sent on
+// quoted, as on every other surface.
+func (b *Telegram) onForward(ctx context.Context, replyTo int64, fwd struct{ to, note string }, messageID int64) error {
+	return b.sendConversation(ctx, map[string]any{
+		"forward_ref": strconv.FormatInt(replyTo, 10), "to": fwd.to, "text": fwd.note,
+	}, messageID)
 }
 
 func (b *Telegram) sendPeers(ctx context.Context) error {
@@ -448,21 +478,14 @@ func (b *Telegram) sendPeers(ctx context.Context) error {
 		return b.send(ctx, "No peers online.", nil)
 	}
 	lines := make([]string, 0, len(peers))
-	rows := make([]any, 0, len(peers))
 	for _, peer := range peers {
-		name, target := textField(peer, "display_name"), peerTarget(peer)
-		b.rememberTarget(target, name)
-		lines = append(lines, "• @"+name+" — "+textField(peer, "status"))
-		rows = append(rows, []any{map[string]string{"text": "💬 " + name, "callback_data": "target:" + target}})
+		lines = append(lines, "• @"+textField(peer, "display_name")+": "+textField(peer, "status"))
 	}
-	return b.send(ctx, strings.Join(lines, "\n"), map[string]any{"inline_keyboard": rows})
+	lines = append(lines, "", "Start a message with @name to send it to one of them.")
+	return b.send(ctx, strings.Join(lines, "\n"), nil)
 }
 
 func (b *Telegram) onPhoto(ctx context.Context, fileID, caption string, messageIDs ...int64) error {
-	target := b.targetName()
-	if target == "" {
-		return b.send(ctx, "Select a peer first, then send the photo.", nil)
-	}
 	var file struct {
 		FilePath string `json:"file_path"`
 	}
@@ -483,18 +506,19 @@ func (b *Telegram) onPhoto(ctx context.Context, fileID, caption string, messageI
 	if err != nil {
 		return err
 	}
-	if caption == "" {
-		caption = "Photo attached"
+	// A photo is a message like any other: to the orchestrator, or to @name
+	// in its caption.
+	to, body := "", strings.TrimSpace(caption)
+	if _, target, message, targeted := parseTargeted(body, false); targeted {
+		to, body = target, message
+	} else if strings.HasPrefix(body, "@") && !strings.Contains(body, " ") {
+		to, body = strings.TrimPrefix(body, "@"), ""
 	}
-	_, err = b.daemon.Send(ctx, target, caption, "ask", []map[string]any{attachment})
-	if err != nil {
-		b.setPending(&telegramPending{message: caption, mode: "ask", attachments: []map[string]any{attachment}, expiresAt: time.Now().Add(time.Minute)})
-		return b.send(ctx, "✗ Couldn't reach @"+target+": "+err.Error()+"\nTap a peer to retry, or send a new message to cancel.", nil)
+	var messageID int64
+	if len(messageIDs) > 0 {
+		messageID = messageIDs[0]
 	}
-	if len(messageIDs) > 0 && messageIDs[0] != 0 {
-		_ = b.react(ctx, messageIDs[0])
-	}
-	return nil
+	return b.sendConversation(ctx, map[string]any{"text": body, "to": to, "attachments": []map[string]any{attachment}}, messageID)
 }
 
 func (b *Telegram) react(ctx context.Context, messageID int64) error {
@@ -565,51 +589,6 @@ func (b *Telegram) sendAttachment(ctx context.Context, attachment map[string]any
 	return nil
 }
 
-func (b *Telegram) setTarget(target string) {
-	b.mu.Lock()
-	b.target = target
-	b.mu.Unlock()
-}
-
-func (b *Telegram) setTargetLabel(target, label string) {
-	b.rememberTarget(target, label)
-	b.setTarget(target)
-}
-
-func (b *Telegram) rememberTarget(target, label string) {
-	if target == "" || label == "" {
-		return
-	}
-	b.mu.Lock()
-	b.labels[target] = label
-	b.targets[label] = target
-	b.mu.Unlock()
-}
-
-func (b *Telegram) displayTarget(target string) string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if label := b.labels[target]; label != "" {
-		return label
-	}
-	return target
-}
-
-func (b *Telegram) resolveTarget(label string) string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if target := b.targets[label]; target != "" {
-		return target
-	}
-	return label
-}
-
-func (b *Telegram) targetName() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.target
-}
-
 func (b *Telegram) setKeyboard(enabled bool) {
 	b.mu.Lock()
 	b.keyboard = enabled
@@ -622,97 +601,28 @@ func (b *Telegram) keyboardEnabled() bool {
 	return b.keyboard
 }
 
-func (b *Telegram) touchRecent(peer string) {
-	if peer == "" {
-		return
-	}
-	b.mu.Lock()
-	filtered := []string{peer}
-	for _, recent := range b.recents {
-		if recent != peer && len(filtered) < 5 {
-			filtered = append(filtered, recent)
-		}
-	}
-	b.recents = filtered
-	b.mu.Unlock()
-}
+// The persistent keyboard: what needs you and who is there. Addressing is in
+// the message itself (@name), so the keyboard holds no targets.
+const (
+	keyInbox = "📥 inbox"
+	keyPeers = "📋 peers"
+)
 
 func (b *Telegram) replyKeyboard() map[string]any {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	buttons := []any{}
-	seen := map[string]bool{}
-	if b.target != "" {
-		label := b.target
-		if known := b.labels[b.target]; known != "" {
-			label = known
-		}
-		buttons = append(buttons, map[string]string{"text": "✦ " + label})
-		seen[label] = true
+	return map[string]any{
+		"keyboard":        []any{[]any{map[string]string{"text": keyInbox}, map[string]string{"text": keyPeers}}},
+		"resize_keyboard": true, "is_persistent": true,
 	}
-	for _, peer := range b.recents {
-		if !seen[peer] && len(buttons) < 6 {
-			buttons = append(buttons, map[string]string{"text": "💬 " + peer})
-			seen[peer] = true
-		}
-	}
-	rows := []any{}
-	for len(buttons) > 0 {
-		n := 3
-		if len(buttons) < n {
-			n = len(buttons)
-		}
-		rows = append(rows, append([]any(nil), buttons[:n]...))
-		buttons = buttons[n:]
-	}
-	rows = append(rows, []any{map[string]string{"text": "📋 peers"}, map[string]string{"text": "❌ clear"}})
-	return map[string]any{"keyboard": rows, "resize_keyboard": true, "is_persistent": true}
 }
 
 // plainText is text the human typed to the conversation: not a command, a
-// keyboard pick, or a message addressed with @name or notify.
+// keyboard key, or a message addressed with @name.
 func plainText(text string) bool {
-	if strings.HasPrefix(text, "/") || text == "📋 peers" || text == "❌ clear" {
+	if strings.HasPrefix(text, "/") || text == keyPeers || text == keyInbox || text == "❌ clear" {
 		return false
 	}
-	if _, ok := keyboardTarget(text); ok {
-		return false
-	}
-	_, _, _, targeted := parseTargeted(text, true)
+	_, _, _, targeted := parseTargeted(text, false)
 	return !targeted
-}
-
-func keyboardTarget(text string) (string, bool) {
-	for _, prefix := range []string{"✦ ", "💬 "} {
-		if strings.HasPrefix(text, prefix) {
-			target := strings.TrimSpace(strings.TrimPrefix(text, prefix))
-			return target, target != ""
-		}
-	}
-	return "", false
-}
-
-func (b *Telegram) setPending(pending *telegramPending) {
-	b.mu.Lock()
-	b.pending = pending
-	b.mu.Unlock()
-}
-
-func (b *Telegram) clearPending() {
-	b.mu.Lock()
-	b.pending = nil
-	b.mu.Unlock()
-}
-
-func (b *Telegram) takePending() *telegramPending {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	pending := b.pending
-	b.pending = nil
-	if pending == nil || time.Now().After(pending.expiresAt) {
-		return nil
-	}
-	return pending
 }
 
 func number(value any) (float64, bool) {

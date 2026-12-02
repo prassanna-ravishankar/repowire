@@ -9,19 +9,12 @@ Configure `telegram.bot_token` and `telegram.chat_id` in `~/.repowire/config.yam
 In your Telegram chat with the bot:
 
 ```text
-/peers              # shows online peers as inline buttons
-/select project-a   # all subsequent messages route to project-a
-fix the failing CI on main, push when green
-/clear              # stop sticky routing
+fix the failing CI on main, push when green     # to the orchestrator, which routes it
+@project-a fix the failing CI on main            # to one agent
+/inbox                                           # what needs you
 ```
 
-Or one-shot without sticky routing:
-
-```text
-@project-a fix the failing CI on main, push when green
-```
-
-The bot registers as the `telegram` peer. Agents on the receiving side see your message framed as a human instruction, not as agent-to-agent traffic. Messages you type open tracked ask threads by default; use `/notify [@peer] message` or `/fyi [@peer] message` for fire-and-forget nudges.
+Swipe-reply to a message to answer it, or with `/fwd @name` to pass it on. Agents see your messages as the human's instructions, not as agent-to-agent traffic. Every message is tracked until its agent answers, and waits for an agent that is offline. See [Telegram](../features/telegram.md) for every command.
 
 ## Dashboard
 
@@ -39,7 +32,11 @@ The orchestrator picks it up, decides which project peer to assign, dispatches, 
 
 ## Push notifications
 
+<<<<<<< HEAD
 The Telegram bot is a real Telegram bot, so push notifications work out of the box on iOS and Android. Agents calling `notify_peer("human", "deploy finished")` reach your phone: `human` is you on every surface, and Telegram is one of them.
+=======
+The Telegram bot is a real Telegram bot, so push notifications work out of the box on iOS and Android. Agents calling `notify_peer("human", "deploy finished")` reach your phone.
+>>>>>>> f211be63 (telegram: the chat is the Direct view on POST /conversation; /fwd, /inbox, /all; no sticky target or notify (#762 items 1, 3, 4))
 
 ## Attachments
 

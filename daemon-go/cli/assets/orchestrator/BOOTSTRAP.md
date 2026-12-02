@@ -47,9 +47,9 @@ Present the discovered list: "I see these repos, which are active for orchestrat
 
 Ask: "Are you primarily on phone (Telegram) or laptop (dashboard) when reaching me?"
 
-- **Phone (Telegram)** → set `comms.md` primary to telegram, push all updates via `notify_peer('telegram', ...)`.
+- **Phone (Telegram)** → set `comms.md` primary to telegram and keep updates short. Address them to `human` as always: every surface shows the same inbox.
 - **Laptop (dashboard)** → set primary to dashboard.
-- **Both** → default to dashboard, escalate to telegram when the message is urgent or short.
+- **Both** → set primary to both; `human` reaches every surface either way.
 
 ### 3. Two-model critique threshold
 

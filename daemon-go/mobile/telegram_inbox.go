@@ -119,7 +119,6 @@ func (b *Telegram) handleInboxItem(ctx context.Context, frame map[string]any) {
 	if item == nil || deliveryID == "" {
 		return
 	}
-	b.touchRecent(textField(item, "from"))
 	refs, err := b.pushInboxItem(pushCtx, item, textField(frame, "reply_to_ref"))
 	class := ""
 	if err != nil {

@@ -2,11 +2,11 @@
 
 ## What it is
 
-The Telegram bot is a surface of your [human inbox](../../concepts/human-inbox.md). Anything an agent sends you (a notify, an ask, a reply to your ask) is stored in the inbox and pushed to your Telegram chat. Messages you send route back into the mesh as tracked asks by default.
+The Telegram bot is a surface of your [human inbox](../../concepts/human-inbox.md). Anything an agent sends you (a notify, an ask, a reply to your ask) is stored in the inbox and pushed to your Telegram chat. Messages you send go back into the mesh, each tracked until its agent answers.
 
 ## When to use it
 
-Use Telegram when you want phone-side mesh control, agent status updates, sticky routing to one peer, or image/document uploads from your phone.
+Use Telegram when you want phone-side mesh control, agent status updates, or image/document uploads from your phone.
 
 Use the dashboard when you need a richer timeline or Jobs view. Use Slack when a team channel should drive the mesh.
 
@@ -24,57 +24,55 @@ telegram:
 
 ## Common workflows
 
-List and select peers:
+The chat is your conversation with every agent at once, at the Direct zoom: asks, answers and notices for you, each labelled with its agent. There is no ask/notify choice: every message you send is tracked until its agent answers, and waits for an agent that is offline.
+
+Send a message to the orchestrator, which routes it:
 
 ```text
-/peers
-/select repowire
+what's the state of the release?
 ```
 
-After `/select repowire`, every normal message opens a tracked ask to `repowire` until you `/clear` or select another peer. The reply keyboard shows display names for current and recent peers while routing internally by canonical `peer_id`.
-
-Open an ask to a specific peer:
+Send it to one agent instead by starting with its name:
 
 ```text
 @repowire status?
 ```
 
-Send a fire-and-forget nudge:
-
-```text
-/notify @repowire deploy finished
-/fyi logs are uploaded
-```
-
-Reply to an agent's message with Telegram's **Reply**: on an ask it acks the ask with your text; on anything else it opens a new ask to that agent. A reply to any part of a long, split message works. Plain text typed straight under an open ask (nothing else in the chat between them) answers that ask too, whichever agent sent it; a choice question still needs its buttons. Text right under an agent's note about its own open ask (a note whose reply link or thread names that ask) answers the ask as well. Anything else you type goes to the current conversation as a new message; use `@name message` to send something new even right under an ask. An ask that arrives just as you send counts as the message above yours. An agent's answer to your ask arrives as a Telegram reply under your original message.
+Reply to an agent's message with Telegram's **Reply**: on an ask it acks the ask with your text; on anything else it opens a new ask to that agent. A reply to any part of a long, split message works. Plain text typed straight under an open ask (nothing else in the chat between them) answers that ask too, whichever agent sent it; a choice question still needs its buttons. Text right under an agent's note about its own open ask (a note whose reply link or thread names that ask) answers the ask as well. Anything else you type is a new message to the orchestrator; use `@name message` to send something new to an agent, even right under an ask. An ask that arrives just as you send counts as the message above yours. An agent's answer to your ask arrives as a Telegram reply under your original message.
 
 Messages carry buttons only where a bot would offer a choice: a choice question shows its options (plus **✕ Deny** for a tool permission), and an acknowledge question shows **✓ Ack**. A plain message or a free-text ask has no buttons; Reply, or plain text right under it, is the answer. When an agent closes an ask or notice it sent (by acking its own message), its buttons go and a reply under it says who withdrew it; there is nothing left to answer.
 
 Telegram gives bots no read receipts, so read state is implicit: whenever you send a message or tap a button in the chat, every unread item already in the chat is marked read on every surface. A message reads everything Telegram showed before it; a tap, even on an older message's button, reads everything the bot had sent by the time the tap arrived. An item that arrives afterwards, such as an agent's answer to your tap, stays unread. A message replayed after an outage reads only what preceded it; a replayed tap (Telegram expires them quickly) can also read items sent between the tap and its handling. Items stored while the bot was offline are not sent when it reconnects ([#480](https://github.com/prassanna-ravishankar/repowire/issues/480)); read them on the dashboard or with `repowire inbox`. Buttons on older messages (**✓ Seen**, **✓ Ack**) keep working.
 
-Send a photo when the target agent should inspect it. The bot uploads it to the daemon and includes it in the outgoing ask. Attachments sent by agents are uploaded back to Telegram as photos or documents.
+To pass something on, swipe-reply to it with `/fwd @name` and an optional note. An open ask you hold moves to that agent (its answer still goes to the asker, and you get a copy that does not need you); anything else is sent on, quoted, as a new message.
+
+Send a photo when an agent should inspect it: it goes to the orchestrator, or to `@name` at the start of its caption. The bot uploads it to the daemon and includes it in the message. Attachments sent by agents are uploaded back to Telegram as photos or documents.
 
 ## Commands and API
 
 | Command | What it does |
 | --- | --- |
-| `/peers` (or `/start`, `/list`) | Show peers as inline buttons |
-| `/select <peer>` | Sticky-route subsequent messages to that peer |
-| `/switch <peer>` | Alias for `/select` |
-| `/clear` | Clear the sticky target |
-| `/keyboard on` / `/keyboard off` | Show or hide the persistent peer keyboard |
-| `@peer message` | Open an ask to a specific peer and update sticky routing |
-| `/notify [@peer] message` | Fire-and-forget notification; uses sticky target if omitted |
-| `/fyi [@peer] message` | Alias for `/notify` |
+| `message` | Send to the orchestrator (tracked until it answers) |
+| `@peer message` | Send to that agent |
+| Swipe-reply | Answer that message; on anything that is not an open ask, a new message to its agent |
+| Swipe-reply `/fwd @peer [note]` | Forward that message to another agent |
+| `/inbox` | What needs you (open asks, oldest first), then what is unread |
+| `/all [n]` | The last `n` items (default 10, at most 50) across every agent, at the All zoom |
+| `/peers` (or `/list`) | List the agents and their status |
+| `/start`, `/help` | How this chat works |
+| `/keyboard on` / `/keyboard off` | Show or hide the persistent keyboard (Inbox, Peers) |
 
-Agents can reach your phone with:
+Telegram stays at the Direct zoom: there is no `/zoom`. Use the app or the web to watch the chatter between agents. The old `/select`, `/switch`, `/clear` and `/notify`/`/fyi` commands are gone; the bot says so if you use them.
+
+Agents reach you by addressing `human`:
+
 
 ```text
-notify_peer("telegram", "deploy finished, green across CI")
+notify_peer("human", "deploy finished, green across CI")
 # notif-delivery-1a2b3c4d inbox_item=inb-5e6f7a8b surfaces=telegram
 ```
 
-`telegram` resolves to the human peer, so the message lands in your inbox even when the bot is down, and the sender gets a receipt. `repowire trace <delivery id>` shows whether the push reached Telegram (`surface_pushed`) or failed (`surface_failed` with `network`, `rate_limited`, `rejected`, `too_long`, `overloaded` or `no_receipt`). A unique service/human display name resolves across circles, so agents do not need to discover or pass the bot's configured service circle. Ordinary agent names remain circle-scoped.
+`human` is you on every surface (`telegram` still resolves to it for older agents), so the message lands in your inbox even when the bot is down, and the sender gets a receipt. `repowire trace <delivery id>` shows whether the push reached Telegram (`surface_pushed`) or failed (`surface_failed` with `network`, `rate_limited`, `rejected`, `too_long`, `overloaded` or `no_receipt`). A unique service/human display name resolves across circles, so agents do not need to discover or pass the bot's configured service circle. Ordinary agent names remain circle-scoped.
 
 ## Limits
 
@@ -90,7 +88,7 @@ notify_peer("telegram", "deploy finished, green across CI")
 ## Troubleshooting
 
 - Bot does not respond to `/peers`: confirm `TELEGRAM_BOT_TOKEN` is set and the bot is registered with `@BotFather`.
-- Messages route to the wrong peer: check the sticky target with `/peers`; `/clear` resets it.
+- A message went to the orchestrator instead of an agent: start it with `@name`. `/peers` lists the names.
 - Photos do not reach the agent: confirm the daemon is reachable from the bot host and `/attachments` is not blocked by a proxy.
 
 ## See also

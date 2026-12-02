@@ -195,7 +195,7 @@ Project A needs the real API shape from Project B. Ask `project-b`; the peer ans
 
 ### Drive from phone or dashboard
 
-Send work to a peer from Telegram, Slack, or the dashboard, then receive progress updates from agents as notifications. Telegram and Slack human messages open tracked asks by default; use their notify/FYI commands for fire-and-forget nudges. See [mobile mesh management](https://docs.repowire.io/use/workflows/mobile-mesh/).
+Send work from Telegram, Slack, the app or the dashboard, then receive progress updates from agents. Every message you send is tracked until its agent answers; there is no ask/notify choice. See [mobile mesh management](https://docs.repowire.io/use/workflows/mobile-mesh/).
 
 ### Coordinate with an orchestrator
 
