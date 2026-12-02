@@ -345,6 +345,28 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'no peer'")).firstMatch.exists, "Sent to its address")
     }
 
+    /// A relay without the machine registry (#821 on the web): the rows' host
+    /// is not a machine id, so nothing is on another machine. No machine
+    /// names, local actions stay, and a send goes to the agent's own id.
+    func testWithoutTheRegistryEveryAgentIsLocal() {
+        let app = XCUIApplication.fixtures(extra: ["-noMachines"])
+        app.launch()
+        app.tab("Agents")
+        let row = app.reveal(app.buttons["peer.web"])
+        XCTAssertFalse(row.label.contains("desk.local"), "No machine from the row's host: \(row.label)")
+        XCTAssertFalse(app.buttons["peer.gpu-runner"].exists, "Another machine's agents load only once home is named")
+        XCTAssertFalse(app.buttons["agents.spawn"].exists, "No machine says it can spawn")
+        row.tap()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("Local after all")
+        app.buttons["composer.send"].tap()
+        app.bubble("Local after all").waitToAppear()
+        // peer_id@host would be refused (404) and offer a retry.
+        sleep(2)
+        XCTAssertFalse(app.element("conversation.retry").exists, "Sent to its own id")
+    }
+
     func testCollapsingACircleHidesItsPeers() {
         let app = XCUIApplication.fixtures()
         app.launch()

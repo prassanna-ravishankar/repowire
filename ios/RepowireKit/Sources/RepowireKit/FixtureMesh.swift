@@ -16,8 +16,12 @@ public actor FixtureMesh: MeshService {
     /// Each idempotency key's first result, as the daemon keeps them.
     private var posted: [String: ConversationSent] = [:]
     public private(set) var registeredDevices: [String] = []
+    /// False: a relay without the machine registry, listing bare daemons with
+    /// no home, its rows naming their host in `machine` (rfcs/machines.md).
+    private let registry: Bool
 
-    public init(now: Date = .now) {
+    public init(now: Date = .now, registry: Bool = true) {
+        self.registry = registry
         let stamp = { (minutesAgo: Double) in FixtureMesh.iso(now.addingTimeInterval(-minutesAgo * 60)) }
         var orchestrator = FixtureMesh.peer(
             "p-orch", "orchestrator", .busy, "repowire", "Coordinating the iOS redesign and the relay fix rollout", backend: "claude-code",
@@ -150,7 +154,15 @@ public actor FixtureMesh: MeshService {
     }
 
     public func validate() async throws {}
-    public func peers() async throws -> [Peer] { peerList }
+    public func peers() async throws -> [Peer] {
+        // Without the registry each row still names its host.
+        guard !registry else { return peerList }
+        return peerList.map { peer in
+            var row = peer
+            row.machine = "desk.local"
+            return row
+        }
+    }
 
     public func events(since: String?) async throws -> [MeshEvent] {
         guard let since, let index = log.firstIndex(where: { $0.id == since }) else { return log }
@@ -545,7 +557,9 @@ public actor FixtureMesh: MeshService {
         return peer
     }
 
-    public func machines() async throws -> [Machine] { Self.machineList }
+    public func machines() async throws -> [Machine] {
+        registry ? Self.machineList : [Machine(id: "desk.local", kind: nil), Machine(id: "build-box", kind: nil)]
+    }
 
     public func peers(machine: String?) async throws -> [Peer] {
         machine == nil || machine == "studio" ? peerList : machine == "build-box" ? remotePeers : []

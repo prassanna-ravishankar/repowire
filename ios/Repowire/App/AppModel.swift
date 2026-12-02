@@ -159,7 +159,7 @@ final class AppModel {
             }
         #endif
         if fixtures {
-            attach(FixtureMesh(), host: "relay.repowire.io")
+            attach(FixtureMesh(registry: Self.fixtureRegistry), host: "relay.repowire.io")
         } else if let saved = store.load() {
             attach(RelayAPI(baseURL: saved.relayURL, key: saved.key), host: saved.relayURL.host() ?? "relay")
         }
@@ -380,11 +380,14 @@ final class AppModel {
     // MARK: Connection
 
     /// Validates credentials against the relay before keeping them.
+    /// `-noMachines`: fixtures as a relay without the machine registry.
+    private static var fixtureRegistry: Bool { !ProcessInfo.processInfo.arguments.contains("-noMachines") }
+
     func connect(relay: URL, key: String) async throws {
         if fixtures {
             try await Task.sleep(for: .milliseconds(300))
             guard key.hasSuffix("demo") else { throw MeshError.unauthorized }
-            attach(FixtureMesh(), host: relay.host() ?? "relay")
+            attach(FixtureMesh(registry: Self.fixtureRegistry), host: relay.host() ?? "relay")
             return
         }
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -634,7 +637,9 @@ final class AppModel {
 
     var homeMachine: Machine? { machines.first(where: \.isHome) }
     /// Rows name their machine only when there is more than one.
-    var showsMachines: Bool { machines.count > 1 }
+    /// Only once the relay has named home: a relay without the registry
+    /// lists bare daemons, and home's agents are then simply the agents.
+    var showsMachines: Bool { (homeMachine != nil || homeOffline != nil) && machines.count > 1 }
     var spawnMachines: [Machine] { machines.filter(\.canSpawn) }
 
     /// An agent on a machine other than home: what acts on that machine
@@ -642,7 +647,9 @@ final class AppModel {
     func isRemote(_ peer: Peer) -> Bool { peer.machineId != nil && peer.machineId != homeMachine?.id }
 
     /// Where an agent runs: its machine, else home.
-    func machineName(_ peer: Peer) -> String? { peer.machineId ?? homeMachine?.id ?? peer.machine }
+    /// Never the row's own `machine` (a hostname, not a machine id): with
+    /// home unknown there is one machine and no name for it.
+    func machineName(_ peer: Peer) -> String? { peer.machineId ?? homeMachine?.id }
 
     /// Where the front door sends to reach an agent, one path for all: the
     /// address its row gives. A home agent from an older daemon's row (no
