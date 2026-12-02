@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -430,13 +431,26 @@ func TestEveryHumanSendWaitsForAnOfflineAgent(t *testing.T) {
 		if ask, ok := s.asks.Get(cid); !ok || ask.Closed {
 			t.Fatalf("%s: the send is not open: %+v", how, ask)
 		}
+		if strings.HasPrefix(how, "/ask") && body["deferred"] != true {
+			t.Fatalf("%s: the response does not say it waits: %+v", how, body)
+		}
 		return cid
 	}
+	// A live Telegram bridge (inbox_surface) sending as itself: the
+	// production path, which resolves to the human through the bridge peer.
+	s.connect(t, map[string]any{"display_name": "telegram", "circle": "default", "backend": "claude-code",
+		"role": "service", "path": "/telegram", "capabilities": []string{proto.CapInboxSurface}}, nil)
 	var cids []string
 	for _, from := range []string{"prass", "dashboard", "telegram"} {
 		cids = append(cids, open("/ask from "+from, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": from, "to_peer": string(gone.id), "text": "from " + from})))
 	}
 	cids = append(cids, open("/inbox/{id}/reply", postJSON(t, s.srv.URL+"/inbox/"+held.ID+"/reply", map[string]any{"surface": "telegram", "text": "main, when you are back"})))
+	// A schedule the human set fires while the agent is away: it waits too.
+	scheduled, err := s.mcpDel.OpenScheduledAsk(context.Background(), "prass", string(gone.id), "scheduled: rebase", nil, "push")
+	if err != nil {
+		t.Fatalf("the human's scheduled ask to an offline agent failed: %v", err)
+	}
+	cids = append(cids, scheduled)
 
 	// An agent's ask still fails loud.
 	if resp := postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": string(gone.id), "text": "you there?"}); resp.StatusCode == http.StatusOK {

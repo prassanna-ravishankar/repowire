@@ -526,6 +526,9 @@ type AskResponse struct {
 	Inbox *InboxReceipt `json:"inbox,omitempty"`
 	// MessageID names the agent recipient's message record.
 	MessageID string `json:"message_id,omitempty"`
+	// Deferred is true when the agent has no live connection: the ask is
+	// open and waits for it (a human's send, #762 item 2).
+	Deferred bool `json:"deferred,omitempty"`
 }
 
 // InboxReceipt is the human inbox's synchronous receipt: the stored item and
@@ -779,7 +782,7 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	if closePrior {
 		_, _ = h.ask.asks.Close(ctx, *req.ReplyTo, "reply_to")
 	}
-	return AskResponse{CorrelationID: cid, Routing: routedSummary(res.selection, target), Inbox: inboxReceipt(deliveryResult.Inbox), MessageID: deliveryResult.MessageID}, nil
+	return AskResponse{CorrelationID: cid, Routing: routedSummary(res.selection, target), Inbox: inboxReceipt(deliveryResult.Inbox), MessageID: deliveryResult.MessageID, Deferred: deliveryResult.Transport == "deferred"}, nil
 }
 
 // resolveAskTarget resolves and authorizes an ask's target exactly as the
