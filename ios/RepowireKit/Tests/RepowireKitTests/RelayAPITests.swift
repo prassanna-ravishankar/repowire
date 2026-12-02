@@ -334,10 +334,11 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
     }
 
     @Test func `home offline names the machines that are on`() async throws {
-        let api = StubProtocol.api("home-off.test") { _ in
-            (503, json(#"{"error":"home_offline","home_id":"studio","machines":["build-box"],"detail":"home is offline"}"#))
-        }
-        await #expect(throws: HomeOffline(machines: [Machine(id: "build-box")])) { _ = try await api.peers() }
+        let body = #"{"error":"home_offline","home_id":"studio","home_seen_at":"2026-12-02T10:00:00Z","machines":["build-box"]}"#
+        let api = StubProtocol.api("home-off.test") { _ in (503, json(body)) }
+        let expected = HomeOffline(machines: [Machine(id: "build-box")], homeId: "studio", homeSeenAt: "2026-12-02T10:00:00Z")
+        await #expect(throws: expected) { _ = try await api.peers() }
+        #expect(expected.errorDescription?.hasPrefix("Home machine studio is offline (last seen") == true)
     }
 
     @Test func `a forward to another machine keeps the ask`() async throws {

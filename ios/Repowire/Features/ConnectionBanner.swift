@@ -70,10 +70,9 @@ struct ConnectionBanner: View {
     /// another machine's inbox is yours (rfcs/machines.md).
     private var homeOffline: String? {
         guard let offline = model.homeOffline else { return nil }
+        let said = offline.errorDescription ?? "Your home machine is offline."
         let online = offline.machines.map(\.id)
-        return online.isEmpty
-            ? "Your home computer is offline."
-            : "Your home computer is offline. Online: \(online.formatted(.list(type: .and)))."
+        return online.isEmpty ? said : "\(said) Online: \(online.formatted(.list(type: .and)))."
     }
 
     private var icon: String {

@@ -47,6 +47,7 @@ struct MachinesWire: Decodable {
 struct HomeOfflineWire: Decodable {
     var error: String?
     var homeId: String?
+    var homeSeenAt: String?
     /// The online machines' ids.
     var machines: [String]?
 }
@@ -106,6 +107,24 @@ public struct SpawnRequest: Sendable, Equatable {
 /// (503 `home_offline`) and never falls back to another machine itself.
 public struct HomeOffline: LocalizedError, Hashable, Sendable {
     public var machines: [Machine]
-    public init(machines: [Machine]) { self.machines = machines }
-    public var errorDescription: String? { "Your home computer is offline." }
+    public var homeId: String?
+    /// When home was last connected (RFC 3339).
+    public var homeSeenAt: String?
+
+    public init(machines: [Machine], homeId: String? = nil, homeSeenAt: String? = nil) {
+        self.machines = machines
+        self.homeId = homeId
+        self.homeSeenAt = homeSeenAt
+    }
+
+    public var homeSeenDate: Date? { homeSeenAt.flatMap(MeshEvent.parseDate) }
+
+    /// The daemon's sentence: "Home machine studio is offline (last seen …)."
+    public var errorDescription: String? {
+        let home = homeId.map { "Home machine \($0)" } ?? "Your home machine"
+        guard let seen = homeSeenDate else { return "\(home) is offline." }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return "\(home) is offline (last seen \(formatter.localizedString(for: seen, relativeTo: .now)))."
+    }
 }
