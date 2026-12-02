@@ -1,7 +1,8 @@
 import type { Peer } from "../types";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { capabilitiesOf, fetchOn, mergePeers, onMachine, peersOn, setHome, targetOf, useMachines } from "./machines";
+import { sendConversation } from "./conversation";
+import { capabilitiesOf, fetchOn, homeOfflineText, mergePeers, onMachine, peersOn, setHome, targetOf, useMachines } from "./machines";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -131,5 +132,21 @@ describe("fetchOn", () => {
     await fetchOn("/spawn", "desk", { method: "POST", headers: { "Content-Type": "application/json" } });
     await fetchOn("/peers", undefined);
     expect(seen).toEqual([["/spawn", "desk", "application/json"], ["/peers", null, null]]);
+  });
+});
+
+describe("home offline, said once", () => {
+  it("a send refused because home is offline reads as the banner does, from home_id and home_seen_at", async () => {
+    const seen = new Date(Date.now() - 5 * 60_000).toISOString();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
+      error: "home_offline",
+      detail: "Home machine laptop is offline (last seen 2026-12-02T10:00:00Z). Move home with repowire machines home ID.",
+      home_id: "laptop",
+      home_seen_at: seen,
+    }), { status: 503 })));
+    const result = await sendConversation("", { text: "hi", to: "repow-b@desk" });
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe(homeOfflineText("laptop", seen));
+    expect(result.error).toMatch(/^Your home computer, laptop, is offline \(last seen .+\)\. Your inbox and messages wait there until it is back\.$/);
   });
 });

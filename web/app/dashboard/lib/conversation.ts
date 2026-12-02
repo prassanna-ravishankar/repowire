@@ -6,6 +6,7 @@
 // holds; the dashboard only renders, pages and sends.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { homeOfflineText } from "./machines";
 import { DASHBOARD_SURFACE } from "./utils";
 
 export type Zoom = "direct" | "chatter" | "all";
@@ -401,7 +402,9 @@ export async function sendConversation(apiBase: string, body: SendBody): Promise
     if (!res.ok) {
       const detail = data.detail;
       const message =
-        typeof detail === "string"
+        data.error === "home_offline"
+          ? homeOfflineText(typeof data.home_id === "string" ? data.home_id : undefined, typeof data.home_seen_at === "string" ? data.home_seen_at : undefined)
+          : typeof detail === "string"
           ? detail
           : detail && typeof detail === "object" && "hint" in detail
             ? String((detail as { hint: unknown }).hint)
