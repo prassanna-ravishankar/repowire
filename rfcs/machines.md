@@ -93,7 +93,11 @@ request, so a stale descriptor can only produce a refusal.
    the header wins if both are present. An offline machine answers 404.
    Without either, the request goes to home. If home is offline, the relay
    answers 503 `{error: "home_offline", machines: [...]}`, so a surface can
-   offer the online ones (with `home_seen_at`). It never falls back
+   offer the online ones (with `home_seen_at`). This tunnel refusal has
+   its own detail, "Home machine X is offline (last seen T). Name one of
+   the online machines, or move home (repowire machines home ID).", which
+   differs from the agent sentence in item 4 because it tells a surface
+   what it can do instead. It never falls back
    silently to another machine: a write to `/conversation` or `/inbox`
    there would land in an inbox that is not the human's. A share link goes
    to the machine that made it.
@@ -137,14 +141,14 @@ request, so a stale descriptor can only produce a refusal.
    | --- | --- |
    | Web | A Machines list. Agents rows grouped by circle, with each row's machine, or grouped by machine. The info sheet shows machine, kind and version. Spawn picks machine, then backend. |
    | iOS | The same rows, info sheet and spawn picker, through the tunnel header. |
-   | CLI | `repowire machines`, and a MACHINE column in `repowire peer list`. |
+   | CLI | `repowire machines`, and a MACHINE column in `repowire peer list --all-machines`. |
    | MCP | `list_machines` (daemon and relay) returns descriptors. `list_peers` rows keep `name@machine`. |
    | Telegram, Slack | No new commands. They are the Direct view, and sends to `name@machine` work through the conversation route. They run on home. |
 
    Agents rows for other machines come from each machine's `/peers`
    through the tunnel, which is how a relay surface reads a machine today.
-6. **The reserved-circle note** (below), in the docs, in the `list_peers`
-   header and as an Agents badge.
+6. **The reserved-circle note** (below), in the docs, as a `list_peers`
+   footer and as an Agents badge.
 
 ## Circle `1` and reserved circles
 
@@ -163,8 +167,8 @@ machine and means nothing across machines, so sharing `1` would merge
 unrelated sessions. Instead:
 
 - mark reserved circles "local only" wherever circles show;
-- have `repowire setup` suggest naming the session when the relay is
-  enabled;
+- later (not in Phase 1): have `repowire setup` suggest naming the
+  session when the relay is enabled;
 - leave it to the operator to move the live mesh to a named circle on
   purpose, since renaming a session re-registers its agents.
 
@@ -187,8 +191,10 @@ reaches agents in `1` on any machine either way.
   stays the human's (`kept_ask`). Moving it needs the remote protocol to
   carry an existing ask and settle its local asker.
 - `daemon.machine_id`, to rename a machine without renaming the host.
-- Offline machines and "last seen". These would make the relay store more,
-  so they are out unless a surface needs them.
+- Offline machines and "last seen" for every machine. Phase 1 covers home
+  only: the relay keeps when home was last seen (`home_seen_at`) with the
+  home row, and the registry lists online machines only. Keeping more would
+  make the relay store more, so it is out unless a surface needs it.
 
 ## Migration
 
