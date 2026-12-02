@@ -4,7 +4,7 @@ extension XCUIApplication {
     /// The app on `FixtureMesh`: deterministic data, no network.
     static func fixtures(onboarding: Bool = false, appearance: String = "light", textSize: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-fixtures", "-appearance", appearance]
+        app.launchArguments = ["-fixtures", "-appearance", appearance, "-stillMotion"]
         if onboarding { app.launchArguments.append("-onboarding") }
         if let textSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", textSize] }
         return app

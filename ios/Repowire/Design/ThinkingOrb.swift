@@ -18,11 +18,14 @@ struct ThinkingOrb: View {
     var preset: Preset = .compact
     var tint: Color = Theme.Palette.foreground
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// UI tests launch with `-stillMotion`: a breath that never ends keeps the
+    /// app from going idle, and XCUITest's queries time out waiting (#794).
+    private static let still = ProcessInfo.processInfo.arguments.contains("-stillMotion")
 
     var body: some View {
         Circle()
             .fill(tint)
-            .phaseAnimator(reduceMotion ? [true] : [true, false]) { dot, full in
+            .phaseAnimator(reduceMotion || Self.still ? [true] : [true, false]) { dot, full in
                 // ChatGPT's rhythm: a slow inhale and exhale, about 1.8 s a breath.
                 dot.scaleEffect(full ? 1 : 0.72).opacity(full ? 1 : 0.55)
             } animation: { _ in
