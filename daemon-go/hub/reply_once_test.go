@@ -68,11 +68,16 @@ func TestReplyOnce(t *testing.T) {
 		<-started
 		hangUp() // the first caller times out; its reply still runs to the end
 		var second map[string]any
-		wg.Add(1)
-		go func() { defer wg.Done(); second, _ = o.do(ctx, "telegram", "8", slow) }()
-		time.Sleep(20 * time.Millisecond)
+		secondDone := make(chan struct{})
+		go func() { defer close(secondDone); second, _ = o.do(ctx, "telegram", "8", slow) }()
+		select {
+		case <-secondDone:
+			t.Fatal("the retry returned while the first attempt was still running")
+		case <-time.After(50 * time.Millisecond):
+		}
 		close(release)
 		wg.Wait()
+		<-secondDone
 		if firstErr != nil || first["duplicate"] != nil {
 			t.Fatalf("first = %+v, %v (the hang-up must not fail the reply)", first, firstErr)
 		}
@@ -82,6 +87,7 @@ func TestReplyOnce(t *testing.T) {
 	})
 
 	t.Run("forgotten after the TTL", func(t *testing.T) {
+		_, _ = o.do(ctx, "telegram", "8", ok) // remembered (or already, from above)
 		o.mu.Lock()
 		o.entries[replyKey{"telegram", "8"}].at = time.Now().Add(-replyOnceTTL - time.Second)
 		o.mu.Unlock()
@@ -90,4 +96,27 @@ func TestReplyOnce(t *testing.T) {
 			t.Fatalf("after the TTL = %+v", got)
 		}
 	})
+}
+
+func TestReplyOncePanicIsAFailedAttempt(t *testing.T) {
+	var o replyOnce
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = o.do(context.Background(), "telegram", "9", func(context.Context) (map[string]any, error) { panic("boom") })
+	}()
+	done := make(chan map[string]any, 1)
+	go func() {
+		got, _ := o.do(context.Background(), "telegram", "9", func(context.Context) (map[string]any, error) {
+			return map[string]any{"action": "acked"}, nil
+		})
+		done <- got
+	}()
+	select {
+	case got := <-done:
+		if got["duplicate"] != nil {
+			t.Fatalf("after a panic the retry ran as a duplicate: %+v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a panicked attempt wedged its ref")
+	}
 }

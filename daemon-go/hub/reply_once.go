@@ -60,15 +60,7 @@ func (o *replyOnce) do(ctx context.Context, surface, ref string, fn func(context
 			e = &replyEntry{done: make(chan struct{})}
 			o.entries[key] = e
 			o.mu.Unlock()
-			result, err := fn(runCtx)
-			o.mu.Lock()
-			e.result, e.ok, e.at = result, err == nil, time.Now()
-			if !e.ok {
-				delete(o.entries, key)
-			}
-			close(e.done)
-			o.mu.Unlock()
-			return result, err
+			return o.run(runCtx, key, e, fn)
 		}
 		o.mu.Unlock()
 		select {
@@ -86,4 +78,23 @@ func (o *replyOnce) do(ctx context.Context, surface, ref string, fn func(context
 		dup["duplicate"] = true
 		return dup, nil
 	}
+}
+
+// run is the first attempt. It completes its entry in a defer, so a panic
+// (which net/http recovers) counts as a failed attempt: forgotten, and its
+// waiters retry, instead of a ref that waits forever.
+func (o *replyOnce) run(ctx context.Context, key replyKey, e *replyEntry, fn func(context.Context) (map[string]any, error)) (result map[string]any, err error) {
+	completed := false
+	defer func() {
+		o.mu.Lock()
+		e.result, e.ok, e.at = result, completed && err == nil, time.Now()
+		if !e.ok {
+			delete(o.entries, key)
+		}
+		close(e.done)
+		o.mu.Unlock()
+	}()
+	result, err = fn(ctx)
+	completed = true
+	return result, err
 }
