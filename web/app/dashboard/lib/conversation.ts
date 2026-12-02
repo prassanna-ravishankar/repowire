@@ -315,6 +315,8 @@ export interface SendResult {
   id?: string;
   peer?: string;
   answered?: string;
+  /** The ask the send opened (or the one it answered). */
+  correlation_id?: string;
   /** How a forward went: "delegated" (an open ask moved) or "sent". */
   forwarded?: string;
   error?: string;
@@ -368,6 +370,7 @@ export async function sendConversation(apiBase: string, body: SendBody): Promise
       id: typeof data.id === "string" ? data.id : undefined,
       peer: typeof data.peer === "string" ? data.peer : undefined,
       answered: typeof data.answered === "string" ? data.answered : undefined,
+      correlation_id: typeof data.correlation_id === "string" ? data.correlation_id : undefined,
       forwarded: typeof data.forwarded === "string" ? data.forwarded : undefined,
     };
   }
