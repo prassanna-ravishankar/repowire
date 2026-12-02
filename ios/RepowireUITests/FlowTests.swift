@@ -98,10 +98,9 @@ final class FlowTests: XCTestCase {
         keyboard.waitToDisappear()
     }
 
-    /// #755: a tap outside the composer in an agent's thread keeps the keyboard
-    /// (it works in the Inbox). Records whether it never leaves or comes back.
+    /// A tap outside the composer in an agent's thread puts the keyboard away
+    /// (CI, 12-02). After a send it does not: #755.
     func testATapOutsideAThreadPutsTheKeyboardAway() {
-        XCTExpectFailure("#755: a tap outside the composer in an agent's thread keeps the keyboard")
         let app = XCUIApplication.fixtures()
         app.launch()
         app.openOrchestrator()
@@ -109,6 +108,23 @@ final class FlowTests: XCTestCase {
         let keyboard = app.keyboards.firstMatch
         field.tap()
         keyboard.waitToAppear()
+        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        keyboard.waitToDisappear()
+    }
+
+    /// #755: after a send, a tap outside keeps the keyboard. Records whether it
+    /// never leaves or leaves and comes back.
+    func testATapOutsideAThreadAfterASendPutsTheKeyboardAway() {
+        XCTExpectFailure("#755: after a send, a tap outside the composer in an agent's thread keeps the keyboard")
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.openOrchestrator()
+        let field = app.textViews["composer.text"].waitToAppear()
+        let keyboard = app.keyboards.firstMatch
+        field.tap()
+        field.typeText("Status of the relay fix?")
+        app.buttons["composer.send"].tap()
+        app.bubble("Status of the relay fix?").waitToAppear()
         app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         var seen: [String] = []
         let start = Date.now
