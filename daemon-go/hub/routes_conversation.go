@@ -702,17 +702,14 @@ func (h *Hub) conversations(ctx context.Context) ([]ConversationRow, error) {
 }
 
 func (h *Hub) conversationRow(peer, recorded string, look convLookup) ConversationRow {
-	remote := proto.Remote(peer) != nil
-	if recorded == "" && !remote {
-		recorded = peer
-	}
 	row := ConversationRow{Peer: peer, DisplayName: recorded}
 	if name, role, ok := look.Peer(peer); ok {
 		row.DisplayName, row.Role = name, role
 	}
-	// An agent on another machine is shown as name@machine, never by its
-	// remote: id. With no name recorded the daemon leaves display_name
-	// empty: surfaces say "an agent on <remote.machine>".
+	// An agent is shown by its name, never by an id: one on another machine
+	// as name@machine. With no name recorded (a peer no longer registered)
+	// the daemon leaves display_name empty, and surfaces say "an agent", or
+	// "an agent on <remote.machine>".
 	if proto.Remote(row.DisplayName) != nil {
 		row.DisplayName = ""
 	}

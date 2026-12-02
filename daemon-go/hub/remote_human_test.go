@@ -594,3 +594,15 @@ func TestPeersRowsCarryTheirAddress(t *testing.T) {
 		t.Fatalf("notify to own address = %d %+v", code, out)
 	}
 }
+
+// A local agent no longer registered, with no name recorded, has no
+// display_name either: never its peer_id. Surfaces say "an agent".
+func TestLocalRowWithoutANameIsUnnamed(t *testing.T) {
+	_, alpha, _ := humanMesh(t)
+	if row := alpha.h.conversationRow("repow-gone-12345678", "", convLookup{alpha.h}); row.DisplayName != "" {
+		t.Fatalf("display_name = %q", row.DisplayName)
+	}
+	if row := alpha.h.conversationRow("repow-gone-12345678", "dave", convLookup{alpha.h}); row.DisplayName != "dave" {
+		t.Fatalf("display_name = %q", row.DisplayName)
+	}
+}

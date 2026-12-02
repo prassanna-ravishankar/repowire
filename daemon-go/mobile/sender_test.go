@@ -20,7 +20,7 @@ func TestSenderOfANamelessRemoteAgent(t *testing.T) {
 	if got := inboxHeader(named); got != "❓ @bob@build-box" {
 		t.Fatalf("named header = %q", got)
 	}
-	if got := senderLabel("", nil); got != "@?" {
+	if got := senderLabel("", nil); got != "an agent" {
 		t.Fatalf("unknown = %q", got)
 	}
 }

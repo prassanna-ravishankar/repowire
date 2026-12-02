@@ -149,3 +149,18 @@ func TestLegacyHumanRowsAndLeadingAnchors(t *testing.T) {
 		t.Fatalf("leading item = %+v", page[0])
 	}
 }
+
+// An agent with no name recorded and none the daemon knows has an empty
+// peer_name, never its id, local or on another machine.
+func TestPeerNameNeverAnID(t *testing.T) {
+	item := &state.InboxItem{FromPeerID: "repow-gone-1", ToPeerID: "human-id"}
+	for _, peer := range []string{"repow-gone-1", "repow-other-2", "remote:desk:p-9"} {
+		if got := peerName(peer, item, fakeLook{}); got != "" {
+			t.Fatalf("peerName(%q) = %q, want empty", peer, got)
+		}
+	}
+	item.FromName = "dave"
+	if got := peerName("repow-gone-1", item, fakeLook{}); got != "dave" {
+		t.Fatalf("recorded name = %q", got)
+	}
+}
