@@ -61,6 +61,10 @@ public actor FixtureMesh: MeshService {
             InboxItem(
                 id: "inb-2", kind: "ask", from: "docs", text: "Which relay host should the push guide use in examples?",
                 createdAt: stamp(9), correlationId: "ask-docs-1", answerable: true, fromPeerId: "p-docs"),
+            // A plain ask: no options, so it takes a typed reply.
+            InboxItem(
+                id: "inb-6", kind: "ask", from: "infra", text: "Can I tear down the old staging relay tonight?",
+                createdAt: stamp(30), correlationId: "ask-infra-1", answerable: true, fromPeerId: "p-infra"),
             InboxItem(
                 id: "inb-3", kind: "ask", from: "backend", text: "Run `go test -race ./...` and delete the stale state.db fixtures?",
                 createdAt: stamp(2), correlationId: "ask-backend-1", answerable: true, fromPeerId: "p-backend"),

@@ -73,6 +73,9 @@ struct InboxView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            // Any drag puts the keyboard away from a question's reply field: a
+            // list has no composer to drag down to, as a thread does.
+            .scrollDismissesKeyboard(.immediately)
             .headerProminence(.increased)
             .pageBackground()
             .animation(Theme.Motion.standard, value: model.needsYou)

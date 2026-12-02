@@ -39,6 +39,14 @@ struct PeersView: View {
 
     @State private var showSettings = false
 
+    private func rows(_ peers: [Peer]) -> some View {
+        ForEach(peers) { peer in
+            NavigationLink(value: ConversationLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
+                .listRowBackground(Theme.Palette.surface)
+                .accessibilityIdentifier("peer.\(peer.name)")
+        }
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             List {
@@ -53,15 +61,20 @@ struct PeersView: View {
                         SectionTitle(text: "Orchestrator", count: nil)
                     }
                 }
-                ForEach(circles, id: \.name) { circle in
-                    Section(isExpanded: expanded(circle.name)) {
-                        ForEach(circle.peers) { peer in
-                            NavigationLink(value: ConversationLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
-                                .listRowBackground(Theme.Palette.surface)
-                                .accessibilityIdentifier("peer.\(peer.name)")
-                        }
+                // One circle is the whole mesh: no grouping to name or fold.
+                if circles.count == 1, let circle = circles.first {
+                    Section {
+                        rows(circle.peers)
                     } header: {
-                        CircleHeader(name: circle.name, peers: circle.peers)
+                        CircleHeader(name: circle.name, title: "All agents", peers: circle.peers)
+                    }
+                } else {
+                    ForEach(circles, id: \.name) { circle in
+                        Section(isExpanded: expanded(circle.name)) {
+                            rows(circle.peers)
+                        } header: {
+                            CircleHeader(name: circle.name, title: CircleHeader.title(circle.name), peers: circle.peers)
+                        }
                     }
                 }
             }
@@ -100,14 +113,20 @@ struct PeersView: View {
 /// A circle's name, how many agents it holds, and how many are working.
 struct CircleHeader: View {
     let name: String
+    let title: String
     let peers: [Peer]
+
+    /// A circle named by a bare number is a tmux session ("1"): say so.
+    static func title(_ name: String) -> String {
+        !name.isEmpty && name.allSatisfy(\.isNumber) ? "Session \(name)" : name
+    }
 
     private var working: Int { peers.filter(\.isWorking).count }
 
     var body: some View {
         // Stacks at accessibility sizes, so a circle's name never breaks mid-word.
         HeaderRow {
-            Text(name).foregroundStyle(Theme.Palette.muted)
+            Text(title).foregroundStyle(Theme.Palette.muted)
         } trailing: {
             HStack(spacing: Theme.Space.s) {
                 if working > 0 { Text("\(working) working").foregroundStyle(Theme.Palette.muted) }

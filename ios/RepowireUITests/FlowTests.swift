@@ -58,6 +58,83 @@ final class FlowTests: XCTestCase {
         app.textViews["composer.text"].waitToAppear()
     }
 
+    /// Prass, build 20: the keyboard was hard to put away in the Inbox. A tap
+    /// outside the field does it, and so does dragging the list.
+    func testTheKeyboardGoesAwayFromTheInbox() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Inbox")
+        let field = app.reveal(app.element("question.reply"))
+        let keyboard = app.keyboards.firstMatch
+
+        field.tap()
+        keyboard.waitToAppear()
+        app.staticTexts["Can I tear down the old staging relay tonight?"].tap()
+        keyboard.waitToDisappear()
+
+        field.tap()
+        keyboard.waitToAppear()
+        app.staticTexts["Can I tear down the old staging relay tonight?"].swipeUp()
+        keyboard.waitToDisappear()
+    }
+
+    /// The same in a conversation, while sending keeps the keyboard up.
+    func testTheKeyboardGoesAwayFromAConversation() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.openOrchestrator()
+        let field = app.textViews["composer.text"].waitToAppear()
+        let keyboard = app.keyboards.firstMatch
+
+        field.tap()
+        field.typeText("Status of the relay fix?")
+        app.buttons["composer.send"].tap()
+        app.bubble("Status of the relay fix?").waitToAppear()
+        XCTAssertTrue(keyboard.exists, "Sending keeps the keyboard up")
+
+        // A drag down the thread into the keyboard takes it away, as in Messages.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97)))
+        keyboard.waitToDisappear()
+    }
+
+    /// A tap outside the composer in an agent's thread puts the keyboard away
+    /// (CI, 12-02). After a send it does not: #755.
+    func testATapOutsideAThreadPutsTheKeyboardAway() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.openOrchestrator()
+        let field = app.textViews["composer.text"].waitToAppear()
+        let keyboard = app.keyboards.firstMatch
+        field.tap()
+        keyboard.waitToAppear()
+        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        keyboard.waitToDisappear()
+    }
+
+    /// #755: after a send, a tap outside keeps the keyboard. Records whether it
+    /// never leaves or leaves and comes back.
+    func testATapOutsideAThreadAfterASendPutsTheKeyboardAway() {
+        XCTExpectFailure("#755: after a send, a tap outside the composer in an agent's thread keeps the keyboard")
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.openOrchestrator()
+        let field = app.textViews["composer.text"].waitToAppear()
+        let keyboard = app.keyboards.firstMatch
+        field.tap()
+        field.typeText("Status of the relay fix?")
+        app.buttons["composer.send"].tap()
+        app.bubble("Status of the relay fix?").waitToAppear()
+        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        var seen: [String] = []
+        let start = Date.now
+        while Date.now.timeIntervalSince(start) < 4 {
+            let state = keyboard.exists ? "up" : "down"
+            if seen.last?.hasPrefix(state) != true { seen.append("\(state)@\(String(format: "%.1f", Date.now.timeIntervalSince(start)))s") }
+        }
+        XCTAssertFalse(keyboard.exists, "keyboard after a tap on the title: \(seen.joined(separator: " -> "))")
+    }
+
     func testAnAskWaitsForItsReply() {
         let app = XCUIApplication.fixtures()
         app.launch()
