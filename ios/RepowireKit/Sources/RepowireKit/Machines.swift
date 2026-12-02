@@ -119,12 +119,17 @@ public struct HomeOffline: LocalizedError, Hashable, Sendable {
 
     public var homeSeenDate: Date? { homeSeenAt.flatMap(MeshEvent.parseDate) }
 
-    /// The daemon's sentence: "Home machine studio is offline (last seen …)."
+    /// The one sentence every human surface uses (web, CLI, app), from
+    /// `home_id` and `home_seen_at`, never the daemon's detail prose.
     public var errorDescription: String? {
-        let home = homeId.map { "Home machine \($0)" } ?? "Your home machine"
-        guard let seen = homeSeenDate else { return "\(home) is offline." }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return "\(home) is offline (last seen \(formatter.localizedString(for: seen, relativeTo: .now)))."
+        let home = homeId.map { "Your home computer, \($0)," } ?? "Your home computer"
+        var seen = ""
+        if let date = homeSeenDate {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.dateTimeStyle = .numeric
+            formatter.unitsStyle = .abbreviated
+            seen = " (last seen \(formatter.localizedString(for: min(date, .now), relativeTo: .now)))"
+        }
+        return "\(home) is offline\(seen). Your inbox and messages wait there until it is back."
     }
 }
