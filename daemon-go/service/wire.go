@@ -406,7 +406,7 @@ func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked
 			case wireDelivered[r.Stage]:
 				cur.delivery = "delivered"
 			case r.Stage == "websocket_sent" && r.Detail["transport"] == "deferred" && cur.delivery == "":
-				cur.delivery = "deferred" // a busy holder; its Stop hook surfaces the ask
+				cur.delivery = "deferred" // a busy or unreachable holder; its Stop hook (or the replay on reconnect) surfaces the ask
 			}
 		}
 		if r.Stage == "closed" {

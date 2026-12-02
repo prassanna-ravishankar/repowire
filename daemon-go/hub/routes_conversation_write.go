@@ -1,10 +1,16 @@
 package hub
 
 // POST /conversation (#740 step 2, chat-activity-gateway section 2a): the
-// human's front door. A message to the viewed peer (or, in the Every agent
-// view, the orchestrator), sent as a notify; or, when it replies to an open
-// ask the human holds, the answer to that ask (the #734 rule). Retries are
-// safe: an idempotency key returns the first result.
+// human's front door, which works like email: Send, Reply and Forward, as often
+// as they like, with no ask/notify choice (Prass, ask-69a8c432).
+//   - Send: a message to the viewed peer (or, in the Every agent view, the
+//     orchestrator), tracked as an ask: open until the agent replies or acks.
+//   - Reply: in_reply_to. A reply to an open ask the human holds answers it
+//     (the #734 rule); any other reply is a new send that links back.
+//   - Forward: forward names an item and to an agent. An open ask the human
+//     holds is delegated (its answer still goes to its asker, and the human
+//     gets a copy, Inbox.ccForwarded); anything else is sent on, quoted.
+// Retries are safe: an idempotency key returns the first result.
 
 import (
 	"context"
@@ -30,14 +36,20 @@ type ConversationPostRequest struct {
 	// Surface is where the human wrote it ("ios", "dashboard", ...): stored
 	// as the message's surface, and where answers to it are pushed back.
 	Surface string `json:"surface"`
+	// Forward names an item (inb- or msg-) to pass to to, with text as the
+	// human's note.
+	Forward string `json:"forward"`
 }
 
 // ConversationPostResponse is its result.
 type ConversationPostResponse struct {
-	OK            bool   `json:"ok"`
-	ID            string `json:"id"`
-	Peer          string `json:"peer"`
-	Answered      string `json:"answered,omitempty"`
+	OK       bool   `json:"ok"`
+	ID       string `json:"id"`
+	Peer     string `json:"peer"`
+	Answered string `json:"answered,omitempty"`
+	// Forwarded is how a forward went: "delegated" (the open ask moved) or
+	// "sent" (a new send quoting the item).
+	Forwarded     string `json:"forwarded,omitempty"`
 	CorrelationID string `json:"correlation_id,omitempty"`
 	Duplicate     bool   `json:"duplicate"`
 }
@@ -107,8 +119,14 @@ func (h *Hub) handleConversationPost(w http.ResponseWriter, r *http.Request) {
 	case req.IdempotencyKey == "" || len(req.IdempotencyKey) > 128:
 		writeJSONError(w, http.StatusBadRequest, "idempotency_key is required (at most 128 bytes); reuse it on a retry")
 		return
-	case strings.TrimSpace(req.Text) == "" && len(req.Attachments) == 0:
+	case strings.TrimSpace(req.Text) == "" && len(req.Attachments) == 0 && req.Forward == "":
 		writeJSONError(w, http.StatusBadRequest, "text is required")
+		return
+	case req.Forward != "" && (strings.TrimSpace(req.To) == "" || req.To == conversation.AllPeers):
+		writeJSONError(w, http.StatusBadRequest, "a forward names the agent it goes to: to is required")
+		return
+	case req.Forward != "" && req.InReplyTo != "":
+		writeJSONError(w, http.StatusBadRequest, "forward and in_reply_to cannot be combined")
 		return
 	}
 	if writeTextTooLong(w, service.CheckMessage(req.Text)) {
@@ -217,27 +235,150 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 			return ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Answered: action, CorrelationID: cid}, nil
 		}
 	}
+	if req.Forward != "" {
+		return h.conversationForward(ctx, ix, human, req)
+	}
 	to, err := h.conversationTarget(ctx, ix, req)
 	if err != nil {
 		return ConversationPostResponse{}, err
 	}
-	if h.messaging == nil {
-		return ConversationPostResponse{}, routeErr(http.StatusServiceUnavailable, "messaging is not wired on this daemon")
-	}
-	params := service.NotifyParams{
-		FromPeer: string(human), ToPeer: to, Text: req.Text, Attachments: req.Attachments,
-		InReplyTo: req.InReplyTo, Surface: req.Surface,
-	}
-	_, deliveryID, err := h.messaging.notifyTraced(ctx, params)
+	return h.humanSend(ctx, human, to, req.Text, req.Attachments, req.InReplyTo, req.Surface)
+}
+
+// humanSend sends the human's message to an agent as an ask: tracked until
+// the agent replies or acks, which is what "needs a reply" means to it. An
+// agent with no live connection gets it when it is back (deferred), as the
+// queued notify it replaces did.
+func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface string) (ConversationPostResponse, error) {
+	opened, err := h.openAsk(ctx, AskRequest{
+		FromPeer: string(human), ToPeer: to, Text: text, Attachments: attachments,
+		InReplyTo: inReplyTo, BypassCircle: true, Origin: &AskOrigin{Surface: surface},
+		deferUnreachable: true,
+	})
 	if err != nil {
-		h.messaging.writeNotifyError(w, ctx, notifyRequest{FromPeer: string(human), ToPeer: to, Text: req.Text}, deliveryID, err)
-		return ConversationPostResponse{}, nil
+		return ConversationPostResponse{}, err
 	}
-	resp := ConversationPostResponse{OK: true, Peer: to}
-	if id, peer := h.sentItem(ctx, deliveryID); id != "" {
+	if opened.Error != nil {
+		return ConversationPostResponse{}, routeErr(http.StatusConflict, *opened.Error)
+	}
+	resp := ConversationPostResponse{OK: true, Peer: to, CorrelationID: opened.CorrelationID, Answered: opened.Answered}
+	if id, peer := h.sentItem(ctx, opened.CorrelationID); id != "" {
 		resp.ID, resp.Peer = id, peer
 	}
 	return resp, nil
+}
+
+// conversationForward passes an item to another agent. An open ask the human
+// holds is delegated: it keeps its correlation id and its answer goes to its
+// asker, with a copy to the human. Anything else is sent on as a new send
+// that quotes it and links back to it.
+func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto.PeerID, req ConversationPostRequest) (ConversationPostResponse, error) {
+	to := req.To
+	if _, _, err := h.remoteAddress(ctx, to); err == nil {
+		return ConversationPostResponse{}, routeErr(http.StatusUnprocessableEntity, "a peer on another machine is not a conversation here; use POST /notify")
+	}
+	if p := h.senderPeer(&to); p != nil {
+		if p.PeerID == human {
+			return ConversationPostResponse{}, routeErr(http.StatusUnprocessableEntity, "forward to an agent, not to yourself")
+		}
+		to = string(p.PeerID)
+	}
+	if item := h.heldAsk(ctx, req.Forward, human); item != nil {
+		from := string(human)
+		if _, err := h.delegateAsk(ctx, item.CorrelationID, DelegateRequest{ToPeer: to, Note: strings.TrimSpace(req.Text), FromPeer: &from}); err != nil {
+			return ConversationPostResponse{}, err
+		}
+		peer := ix.place[item.ID]
+		if peer == "" {
+			peer = item.FromPeerID
+		}
+		return ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Forwarded: "delegated", CorrelationID: item.CorrelationID}, nil
+	}
+	from, body, err := h.forwardedBody(ctx, req.Forward)
+	if err != nil {
+		return ConversationPostResponse{}, err
+	}
+	head := "Forwarded from @" + from + ":\n"
+	if note := strings.TrimSpace(req.Text); note != "" {
+		head = note + "\n\n" + head
+	}
+	text := head + quoteLines(clipForQuote(body, service.MessageTextLimit-len(head)))
+	// Like an email Fwd, it starts a new thread in the recipient's
+	// conversation: no in_reply_to, so it neither sits under the original nor
+	// answers an ask the original points at.
+	resp, err := h.humanSend(ctx, human, to, text, req.Attachments, "", req.Surface)
+	if err != nil {
+		return ConversationPostResponse{}, err
+	}
+	resp.Forwarded = "sent"
+	return resp, nil
+}
+
+// forwardedBody is who wrote an item and its full text: an inbox item or a
+// peer message. 404 for anything else.
+func (h *Hub) forwardedBody(ctx context.Context, id string) (from, body string, err error) {
+	switch {
+	case strings.HasPrefix(id, "inb-"):
+		if it, err := h.inbox.Get(ctx, id); err != nil {
+			return "", "", err
+		} else if it != nil {
+			from = it.FromName
+			if it.Direction == state.InboxOut {
+				from = "human"
+			}
+			return from, it.Text, nil
+		}
+	case strings.HasPrefix(id, "msg-"):
+		if m, err := h.store.PeerMessage(ctx, id); err != nil {
+			return "", "", err
+		} else if m != nil {
+			from = m.FromName
+			if (convLookup{h}).IsHuman(m.FromPeerID) {
+				from = "human"
+			}
+			return from, m.Text, nil
+		}
+	}
+	return "", "", routeErr(http.StatusNotFound, "no item "+id+" to forward")
+}
+
+// heldAsk is the inbox item named id when it is an ask the human holds now
+// (any kind: text, choice or acknowledge), else nil.
+func (h *Hub) heldAsk(ctx context.Context, id string, human proto.PeerID) *state.InboxItem {
+	if !strings.HasPrefix(id, "inb-") {
+		return nil
+	}
+	item, err := h.inbox.Get(ctx, id)
+	if err != nil || item == nil || item.Direction != state.InboxIn || item.Kind != "ask" || item.CorrelationID == "" {
+		return nil
+	}
+	if ask, ok := h.ask.asks.Get(item.CorrelationID); !ok || ask.Closed || ask.ToPeerID != human {
+		return nil
+	}
+	return item
+}
+
+// clipForQuote cuts text so its quoted form ("> " per line) fits in limit
+// bytes, marking the cut.
+func clipForQuote(text string, limit int) string {
+	quoted := func(t string) int { return len(t) + 2*(strings.Count(t, "\n")+1) }
+	if limit <= 0 || quoted(text) <= limit {
+		return text
+	}
+	const mark = "\n[… cut]"
+	for len(text) > 0 && quoted(text)+len(mark)+2 > limit {
+		text = text[:len(text)*9/10]
+	}
+	return strings.ToValidUTF8(text, "") + mark
+}
+
+// quoteLines prefixes each line with "> ".
+func quoteLines(text string) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	for i, line := range lines {
+		lines[i] = "> " + line
+	}
+	return strings.Join(lines, "\n")
 }
 
 // sentItem is the human's own item for a delivery (a notify's delivery id or
