@@ -601,7 +601,21 @@ func TestRemoteWaitTakesTheReplyWithoutAPush(t *testing.T) {
 		_, wait := alpha.post(t, "/asks/"+cid+"/wait", map[string]any{"peer_id": string(asker.id), "timeout_seconds": 5})
 		waited <- wait
 	}()
-	time.Sleep(200 * time.Millisecond)
+	// The ack must land while the asker waits: wait for the waiter, not a
+	// fixed sleep (a busy -race runner can take longer than any sleep).
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		alpha.h.remote.waitMu.Lock()
+		n := alpha.h.remote.waiters[cid]
+		alpha.h.remote.waitMu.Unlock()
+		if n > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the wait never registered")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	beta.post(t, "/ack", map[string]any{"correlation_id": cid, "message": "pushed", "from_peer": string(bob.id)})
 	if wait := <-waited; wait["reply"] != "pushed" {
 		t.Fatalf("wait %v", wait)
