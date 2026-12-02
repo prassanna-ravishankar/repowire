@@ -281,6 +281,24 @@ describe("SpawnDialog on a daemon reached directly", () => {
     expect(calls.some((c) => c.startsWith("/spawn ") )).toBe(false);
   });
 
+  it("a current daemon reached directly refuses another machine (421 machine_mismatch): the same explanation", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const aimed = new Headers(init?.headers).get("X-Repowire-Machine");
+      calls.push(`${url} ${aimed}`);
+      if (aimed === "desk") return new Response(JSON.stringify({ error: "machine_mismatch", self: "laptop", machine: "desk" }), { status: 421 });
+      if (url === "/spawn/config") return new Response(JSON.stringify({ enabled: true, commands: { "claude-code": "claude" }, allowed_paths: [], default_circle: "team" }), { status: 200 });
+      return new Response(JSON.stringify({ panes: [] }), { status: 200 });
+    }));
+    render(<SpawnDialog apiBase="" machines={[machine("laptop"), machine("desk")]} selfId="laptop" onClose={() => {}} onSpawned={() => {}} />);
+    await waitFor(() => expect((screen.getByLabelText("Circle") as HTMLInputElement).value).toBe("team"));
+    fireEvent.change(screen.getByLabelText("Machine"), { target: { value: "desk" } });
+    expect((await screen.findByTestId("spawn-direct")).textContent).toContain("talks to laptop directly");
+    expect(screen.queryByText(/Spawn is disabled/)).toBeNull();
+    expect(calls).not.toContain("/spawn/config desk");
+  });
+
   it("when the target changes by itself, the old machine's form can't spawn until the new one is checked", async () => {
     const posts: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

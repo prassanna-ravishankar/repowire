@@ -81,7 +81,9 @@ export function SpawnDialog({
       const res = await fetchOn(`${apiBase}${path}`, target);
       if (!res.ok) {
         const body = await res.json().catch(() => null);
-        throw new Error(body?.error === "machine_offline" ? "offline" : `${res.status}`);
+        // A current daemon reached directly refuses another machine (421
+        // machine_mismatch); an older one answers as itself (below).
+        throw new Error(body?.error === "machine_offline" ? "offline" : body?.error === "machine_mismatch" ? "direct" : `${res.status}`);
       }
       return res.json();
     };
