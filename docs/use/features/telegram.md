@@ -40,7 +40,7 @@ Send it to one agent instead by starting with its name:
 
 Reply to an agent's message with Telegram's **Reply**: on an ask it acks the ask with your text; on anything else it opens a new ask to that agent. A reply to any part of a long, split message works. Plain text typed straight under an open ask (nothing else in the chat between them) answers that ask too, whichever agent sent it; a choice question still needs its buttons. Text right under an agent's note about its own open ask (a note whose reply link or thread names that ask) answers the ask as well. Anything else you type is a new message to the orchestrator; use `@name message` to send something new to an agent, even right under an ask. An ask that arrives just as you send counts as the message above yours. An agent's answer to your ask arrives as a Telegram reply under your original message.
 
-Messages carry buttons only where a bot would offer a choice: a choice question shows its options (plus **✕ Deny** for a tool permission), and an acknowledge question shows **✓ Got it**. A plain message or a free-text ask has no buttons; Reply, or plain text right under it, is the answer. When an agent closes an ask or notice it sent (by acking its own message), its buttons go and a reply under it says who withdrew it; there is nothing left to answer. When a message you sent expires unanswered, a reply under your message says so; an answer arrives under it as usual.
+Messages carry buttons only where a bot would offer a choice: a choice question shows its options (plus **✗ Deny** for a tool permission), and an acknowledge question shows **✓ Got it**. A plain message or a free-text ask has no buttons; Reply, or plain text right under it, is the answer. When an agent closes an ask or notice it sent (by acking its own message), its buttons go and a reply under it says who withdrew it; there is nothing left to answer. When a message you sent expires unanswered, a reply under your message says so; an answer arrives under it as usual.
 
 Telegram gives bots no read receipts, so read state is implicit: whenever you send a message or tap a button in the chat, every unread item already in the chat is marked read on every surface. A message reads everything Telegram showed before it; a tap, even on an older message's button, reads everything the bot had sent by the time the tap arrived. An item that arrives afterwards, such as an agent's answer to your tap, stays unread. A message replayed after an outage reads only what preceded it; a replayed tap (Telegram expires them quickly) can also read items sent between the tap and its handling. Items stored while the bot was offline are not sent when it reconnects ([#480](https://github.com/prassanna-ravishankar/repowire/issues/480)); read them on the dashboard or with `repowire inbox`. Buttons on older messages (**✓ Seen**, **✓ Got it**) keep working.
 
@@ -58,7 +58,7 @@ Send a photo when an agent should inspect it: it goes to the orchestrator, or to
 | Swipe-reply `/fwd @peer [note]` | Forward that message to another agent |
 | `/inbox` | What needs you (open asks, oldest first), then what is unread |
 | `/all [n]` | A digest of the last `n` items (default 10, at most 50) across every agent: messages, agent-to-agent chatter and delivery stages |
-| `/peers` (or `/list`) | List the agents and their status |
+| `/agents` (or `/peers`, `/list`) | List the agents and their status |
 | `/start`, `/help` | How this chat works |
 | `/keyboard on` / `/keyboard off` | Show or hide the persistent keyboard (Inbox, Peers) |
 
@@ -87,8 +87,8 @@ notify_peer("human", "deploy finished, green across CI")
 
 ## Troubleshooting
 
-- Bot does not respond to `/peers`: confirm `TELEGRAM_BOT_TOKEN` is set and the bot is registered with `@BotFather`.
-- A message went to the orchestrator instead of an agent: start it with `@name`. `/peers` lists the names.
+- Bot does not respond to `/agents`: confirm `TELEGRAM_BOT_TOKEN` is set and the bot is registered with `@BotFather`.
+- A message went to the orchestrator instead of an agent: start it with `@name`. `/agents` lists the names.
 - Photos do not reach the agent: confirm the daemon is reachable from the bot host and `/attachments` is not blocked by a proxy.
 
 ## See also

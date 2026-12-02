@@ -187,7 +187,7 @@ func (b *Telegram) askMarkup(cid string, raw any) any {
 		b.options[cid] = ids
 		b.mu.Unlock()
 		if textField(question, "scope") == "tool_permission" {
-			rows = append(rows, []any{map[string]string{"text": "✕ Deny", "callback_data": "deny:" + cid}})
+			rows = append(rows, []any{map[string]string{"text": "✗ Deny", "callback_data": "deny:" + cid}})
 		}
 	}
 	if len(rows) == 0 {
@@ -317,7 +317,7 @@ func (b *Telegram) onCallback(ctx context.Context, data string) error {
 		if err != nil || resp.StatusCode >= 300 {
 			return fmt.Errorf("ack %s failed", shortID(cid))
 		}
-		return b.send(ctx, "✓ Got it #"+shortID(cid), nil)
+		return b.send(ctx, "✓ Got it", nil)
 	case strings.HasPrefix(data, "deny:"):
 		return b.answer(ctx, strings.TrimPrefix(data, "deny:"), "", "denied")
 	case strings.HasPrefix(data, "answer:"):
@@ -350,7 +350,10 @@ func (b *Telegram) answer(ctx context.Context, cid, option, outcome string) erro
 	b.mu.Lock()
 	delete(b.options, cid)
 	b.mu.Unlock()
-	return b.send(ctx, "✓ Answered #"+shortID(cid), nil)
+	if outcome == "denied" {
+		return b.send(ctx, "✗ Denied", nil)
+	}
+	return b.send(ctx, "✓ Answered", nil)
 }
 
 // telegramHelp is what /start and /help say: how this chat talks to the mesh.
@@ -358,7 +361,7 @@ const telegramHelp = `Write here to talk to your agents.
 • A message goes to the orchestrator. Start it with @name to send it to that agent.
 • Swipe-reply to a message to answer it.
 • Swipe-reply with /fwd @name [note] to pass it on to another agent.
-• /inbox lists what needs you. /all [n] shows the last n messages. /peers lists the agents.`
+• /inbox lists what needs you. /all [n] shows the last n messages. /agents lists the agents.`
 
 // retiredCommand is the old commands' answer: there is no sticky target and
 // no ask/notify choice any more (#762 items 3 and 4).
@@ -373,7 +376,7 @@ func (b *Telegram) onText(ctx context.Context, text string, messageIDs ...int64)
 	switch {
 	case command == "/start" || command == "/help":
 		return b.send(ctx, telegramHelp, nil)
-	case command == "/peers" || command == "/list" || text == keyPeers:
+	case command == "/agents" || command == "/peers" || command == "/list" || text == keyPeers || text == legacyKeyPeers:
 		return b.sendPeers(ctx)
 	case command == "/inbox" || text == keyInbox:
 		return b.sendInbox(ctx)
@@ -435,10 +438,10 @@ func (b *Telegram) onForward(ctx context.Context, replyTo int64, fwd struct{ to,
 func (b *Telegram) sendPeers(ctx context.Context) error {
 	peers, err := b.daemon.ActivePeers(ctx)
 	if err != nil {
-		return b.send(ctx, "Error listing peers: "+err.Error(), nil)
+		return b.send(ctx, "✗ Couldn't list agents: "+err.Error(), nil)
 	}
 	if len(peers) == 0 {
-		return b.send(ctx, "No peers online.", nil)
+		return b.send(ctx, "No agents online.", nil)
 	}
 	lines := make([]string, 0, len(peers))
 	for _, peer := range peers {
@@ -571,7 +574,9 @@ func (b *Telegram) keyboardEnabled() bool {
 // the message itself (@name), so the keyboard holds no targets.
 const (
 	keyInbox = "📥 inbox"
-	keyPeers = "📋 peers"
+	keyPeers = "📋 agents"
+	// legacyKeyPeers is the button on keyboards sent before it was renamed.
+	legacyKeyPeers = "📋 peers"
 )
 
 func (b *Telegram) replyKeyboard() map[string]any {
@@ -584,7 +589,7 @@ func (b *Telegram) replyKeyboard() map[string]any {
 // plainText is text the human typed to the conversation: not a command, a
 // keyboard key, or a message addressed with @name.
 func plainText(text string) bool {
-	if strings.HasPrefix(text, "/") || text == keyPeers || text == keyInbox || text == "❌ clear" {
+	if strings.HasPrefix(text, "/") || text == keyPeers || text == legacyKeyPeers || text == keyInbox || text == "❌ clear" {
 		return false
 	}
 	_, _, _, targeted := parseTargeted(text, false)

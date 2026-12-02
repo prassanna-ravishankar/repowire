@@ -155,7 +155,7 @@ func inboxCommand(c *client, argv []string) int {
 		if err != nil {
 			return fatal(err)
 		}
-		fmt.Printf("%s %s\n", stringValue(result, "action"), stringValue(result, "correlation_id"))
+		fmt.Printf("%s %s\n", replyOutcome(stringValue(result, "action")), stringValue(result, "correlation_id"))
 		return 0
 	}
 	return usage("inbox [list|show|read|reply|send|forward]")
@@ -222,11 +222,35 @@ func inboxLine(item map[string]any) string {
 	if len([]rune(text)) > 80 {
 		text = string([]rune(text)[:79]) + "…"
 	}
-	line := fmt.Sprintf("%s %s  %-9s @%s  %s", mark, stringValue(item, "id"), stringValue(item, "kind"), stringValue(item, "from"), text)
+	line := fmt.Sprintf("%s %s  %-9s @%s  %s", mark, stringValue(item, "id"), itemKind(stringValue(item, "kind")), stringValue(item, "from"), text)
 	if closing := closingLabel(item); closing != "" {
 		line += "  [" + closing + "]"
 	}
 	return line
+}
+
+// itemKind is an item's kind in the words the other surfaces use: a
+// notify is a message and an answer a reply.
+func itemKind(kind string) string {
+	switch kind {
+	case "notify":
+		return "message"
+	case "answer":
+		return "reply"
+	}
+	return kind
+}
+
+// replyOutcome says what a reply did, in words: it answered the open ask,
+// was sent as a new message, or (empty text) marked the item read.
+func replyOutcome(action string) string {
+	switch action {
+	case "acked", "answered":
+		return "answered"
+	case "asked":
+		return "sent"
+	}
+	return action
 }
 
 // closingLabel names how an item closed without the human, in the words

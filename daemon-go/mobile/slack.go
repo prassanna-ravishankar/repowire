@@ -276,7 +276,7 @@ const slackHelp = "Write here to talk to your agents.\n" +
 	"• A message goes to the orchestrator. Start it with `@name` to send it to that agent.\n" +
 	"• Reply in a message's thread to answer it.\n" +
 	"• In a message's thread, `fwd @name [note]` passes it on to another agent.\n" +
-	"• `inbox` lists what needs you. `all [n]` shows the last n messages. `peers` lists the agents."
+	"• `inbox` lists what needs you. `all [n]` shows the last n messages. `agents` lists the agents."
 
 // slackRetired answers the sticky-target and notify commands (#762).
 const slackRetired = "That command is gone. Every message goes to the orchestrator, or to an agent when it starts with `@name`, and is tracked until it is answered."
@@ -290,7 +290,7 @@ func (b *Slack) onText(ctx context.Context, text, root, ts string) error {
 	switch {
 	case lower == "help":
 		return b.sendThread(ctx, root, slackHelp)
-	case lower == "peers" || lower == "list":
+	case lower == "agents" || lower == "peers" || lower == "list":
 		return b.sendPeers(ctx)
 	case lower == "inbox":
 		return b.sendInbox(ctx, root)
@@ -313,15 +313,15 @@ func (b *Slack) onText(ctx context.Context, text, root, ts string) error {
 func (b *Slack) sendConversation(ctx context.Context, payload map[string]any, root, ts string) error {
 	failure, err := chatSend(ctx, b.daemon, "slack", ts, root, payload)
 	if detail, ok := TooLong(err); ok {
-		return b.sendThread(ctx, root, ":x: Too long to send: "+escapeSlack(detail))
+		return b.sendThread(ctx, root, "✗ Too long to send: "+escapeSlack(detail))
 	}
 	if err != nil {
 		// Slack acks every envelope before it is handled, so nothing
 		// redelivers this message: say the outcome is unknown.
-		return b.sendThread(ctx, root, ":warning: Not sure it was sent ("+escapeSlack(err.Error())+"). Check `inbox` before sending it again.")
+		return b.sendThread(ctx, root, "⚠️ Not sure it was sent ("+escapeSlack(err.Error())+"). Check `inbox` before sending it again.")
 	}
 	if failure != "" {
-		return b.sendThread(ctx, root, ":x: "+escapeSlack(failure))
+		return b.sendThread(ctx, root, "✗ "+escapeSlack(failure))
 	}
 	// 👍 on the message means it is in, as on Telegram. The reaction needs
 	// the optional reactions:write scope; without it, say so in words.
@@ -333,9 +333,9 @@ func (b *Slack) sendConversation(ctx context.Context, payload map[string]any, ro
 		who = "*@" + escapeSlack(to) + "*"
 	}
 	if payload["forward_ref"] != nil {
-		return b.sendThread(ctx, root, ":arrow_right: Passed on to "+who+".")
+		return b.sendThread(ctx, root, "→ Passed on to "+who+".")
 	}
-	return b.sendThread(ctx, root, ":white_check_mark: Sent to "+who+".")
+	return b.sendThread(ctx, root, "✓ Sent to "+who+".")
 }
 
 // onForward passes the item whose thread this is on to another agent
@@ -349,7 +349,7 @@ func (b *Slack) onForward(ctx context.Context, thread, ts string, fwd struct{ to
 func (b *Slack) sendInbox(ctx context.Context, root string) error {
 	lines, ok := inboxDigest(ctx, b.daemon)
 	if !ok {
-		return b.sendThread(ctx, root, ":x: "+escapeSlack(lines[0]))
+		return b.sendThread(ctx, root, "✗ "+escapeSlack(lines[0]))
 	}
 	if len(lines) > 1 {
 		lines = append(lines, "", "Reply in a message's thread to answer it.")
@@ -361,7 +361,7 @@ func (b *Slack) sendInbox(ctx context.Context, root string) error {
 func (b *Slack) sendAll(ctx context.Context, root, arg string) error {
 	lines, ok := allDigest(ctx, b.daemon, arg, "`all`")
 	if !ok && !strings.HasPrefix(lines[0], "Usage") {
-		lines[0] = ":x: " + lines[0]
+		lines[0] = "✗ " + lines[0]
 	}
 	return b.sendThread(ctx, root, escapeSlack(strings.Join(lines, "\n")))
 }
@@ -369,10 +369,10 @@ func (b *Slack) sendAll(ctx context.Context, root, arg string) error {
 func (b *Slack) sendPeers(ctx context.Context) error {
 	peers, err := b.daemon.ActivePeers(ctx)
 	if err != nil {
-		return b.send(ctx, "Error listing peers: "+escapeSlack(err.Error()), nil)
+		return b.send(ctx, "✗ Couldn't list agents: "+escapeSlack(err.Error()), nil)
 	}
 	if len(peers) == 0 {
-		return b.send(ctx, "No peers online.", nil)
+		return b.send(ctx, "No agents online.", nil)
 	}
 	blocks := make([]any, 0, len(peers))
 	names := make([]string, 0, len(peers))

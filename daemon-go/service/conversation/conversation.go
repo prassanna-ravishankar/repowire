@@ -264,7 +264,7 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 		}
 		if item.Resolution != "" {
 			out.Resolution = &Resolution{
-				State: item.Resolution, By: item.ResolvedBy, ByName: resolverName(item, look),
+				State: item.Resolution, By: item.ResolvedBy, ByName: ResolverName(item, look),
 				Reason: item.ResolutionReason, At: item.ResolvedAt,
 			}
 		}
@@ -300,7 +300,7 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 	}
 	if item.Resolution != "" {
 		out.Resolution = &Resolution{
-			State: item.Resolution, By: item.ResolvedBy, ByName: resolverName(item, look),
+			State: item.Resolution, By: item.ResolvedBy, ByName: ResolverName(item, look),
 			Reason: item.ResolutionReason, At: item.ResolvedAt,
 		}
 	}
@@ -381,7 +381,9 @@ func peerName(peer string, item *state.InboxItem, look Lookup) string {
 	return peer
 }
 
-func resolverName(item *state.InboxItem, look Lookup) string {
+// ResolverName is how surfaces name who closed an item: the operator, its
+// sender, or the peer that did ("" for the daemon's own closes).
+func ResolverName(item *state.InboxItem, look Lookup) string {
 	switch item.ResolvedBy {
 	case "", "daemon":
 		return ""

@@ -63,7 +63,7 @@ func TestAskerAcksItsOwnAskToWithdrawIt(t *testing.T) {
 		t.Fatalf("item = %+v", item)
 	}
 	view := decodeBody(t, httpGet(t, s.srv.URL+"/inbox/"+item.ID))
-	if view["resolution"] != "withdrawn" || view["read"] != true || view["answerable"] != false {
+	if view["resolution"] != "withdrawn" || view["read"] != true || view["answerable"] != false || view["resolved_by_name"] != "alpha-claude-code" {
 		t.Fatalf("item view = %+v", view)
 	}
 	if open := decodeBody(t, httpGet(t, s.srv.URL+"/inbox?needs_reply=1")); len(anyList(open["items"])) != 0 {

@@ -472,7 +472,7 @@ func (i *Inbox) recordSendClosed(ctx context.Context, ask *Ask, reason string) {
 	by, byName := daemonResolver, ""
 	switch outcome {
 	case OutcomeAnswered, OutcomeDeclined:
-		by, byName = string(ask.ToPeerID), string(ask.ToPeerName)
+		by, byName = string(ask.ToPeerID), "@"+string(ask.ToPeerName)
 	case ResolutionWithdrawn:
 		by = string(ask.FromPeerID)
 	}

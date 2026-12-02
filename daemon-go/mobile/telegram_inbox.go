@@ -245,7 +245,7 @@ func (b *Telegram) inboxMarkup(id string, item map[string]any) any {
 	}
 	b.rememberOptions(id, ids)
 	if textField(question, "scope") == "tool_permission" {
-		rows = append(rows, []any{map[string]string{"text": "✕ Deny", "callback_data": "deny:" + textField(item, "correlation_id")}})
+		rows = append(rows, []any{map[string]string{"text": "✗ Deny", "callback_data": "deny:" + textField(item, "correlation_id")}})
 	}
 	if len(rows) == 0 {
 		return nil
