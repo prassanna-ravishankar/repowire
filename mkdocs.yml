@@ -134,6 +134,7 @@ nav:
   - Concepts:
       - concepts/index.md
       - Peers and circles: concepts/peers-and-circles.md
+      - Machines: concepts/machines.md
       - Sessions: concepts/sessions.md
       - Agent backends: concepts/agent-backends.md
       - Bridges: concepts/bridges.md

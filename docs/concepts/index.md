@@ -3,6 +3,7 @@
 The mental model behind Repowire. Read once, refer rarely.
 
 - [Peers and circles](peers-and-circles.md) — what a peer is and how circles scope routing.
+- [Machines](machines.md): where agents run, the registry, and the home machine whose inbox is the human's.
 - [Sessions](sessions.md) — durable work context versus live runtime executors.
 - [Agent backends](agent-backends.md) — Claude Code, Codex, OpenCode, Pi, and backend identity.
 - [Bridges](bridges.md) — runtime-side adapters from native session APIs into the mesh.
