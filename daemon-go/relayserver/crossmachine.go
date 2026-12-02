@@ -162,11 +162,7 @@ func (s *Server) answerMachineList(ctx context.Context, src *daemonConn, msg map
 			machines = append(machines, d.ID)
 		}
 	}
-	answer := map[string]any{"machines": machines, "descriptors": descriptors, "home_id": home}
-	if row, err := s.tokens.homeRow(src.userID); err == nil && !row.SeenAt.IsZero() {
-		answer["home_seen_at"] = row.SeenAt.Format(time.RFC3339)
-	}
-	body, _ := json.Marshal(answer)
+	body, _ := json.Marshal(homeFields(map[string]any{"machines": machines, "descriptors": descriptors}, home))
 	_ = src.write(ctx, map[string]any{"type": "machine_response", "id": stringValue(msg["id"]), "status": http.StatusOK, "body": base64.StdEncoding.EncodeToString(body)})
 }
 

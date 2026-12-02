@@ -8,6 +8,9 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"time"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 // repowire machines: the owner's machines (rfcs/machines.md), and the one
@@ -64,13 +67,34 @@ func machinesCommand(c *client, argv []string) int {
 	}
 	_ = w.Flush()
 	if home := stringValue(result, "home_id"); home != "" && !anyHome(rows) {
-		// The human-facing sentence the web and the app show.
-		fmt.Printf("\nYour home machine, %s, is offline. Your inbox and messages wait there until it is back; `repowire machines home MACHINE_ID` moves home.\n", home)
+		fmt.Printf("\n%s\n", proto.HomeOfflineHuman(home, seenAgo(stringValue(result, "home_seen_at"), time.Now())))
+		fmt.Println("`repowire machines home MACHINE_ID` moves home.")
 	}
 	if why := stringValue(result, "relay_error"); why != "" {
 		fmt.Printf("\nthe relay is not answering (%s): only this machine is listed\n", why)
 	}
 	return 0
+}
+
+// seenAgo says how long ago an RFC 3339 time was, in the CLI's short form
+// ("just now", "5 min ago", "2 hr ago", "3 days ago"); empty when unknown.
+func seenAgo(at string, now time.Time) string {
+	t, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		return ""
+	}
+	switch d := now.Sub(t); {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d/time.Minute))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%d hr ago", int(d/time.Hour))
+	case d < 48*time.Hour:
+		return "1 day ago"
+	default:
+		return fmt.Sprintf("%d days ago", int(d/(24*time.Hour)))
+	}
 }
 
 func anyHome(rows []any) bool {

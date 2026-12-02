@@ -213,6 +213,10 @@ func TestTunnelTargetsAMachine(t *testing.T) {
 	if detail, _ := out["detail"].(string); !strings.HasPrefix(detail, "Home machine laptop is offline (last seen ") || out["home_seen_at"] == nil {
 		t.Fatalf("home offline wording = %+v", out)
 	}
+	// The list says the same, so a surface can word it without a 503.
+	if code, list := getJSON(t, cookieRequest(t, http.MethodGet, server.URL+"/api/v1/machines", key, nil)); code != 200 || list["home_id"] != "laptop" || list["home_seen_at"] != out["home_seen_at"] {
+		t.Fatalf("machines with home offline = %d %+v", code, list)
+	}
 }
 
 // Daemons too old to say hello pin no home: requests go to the earliest
@@ -324,7 +328,7 @@ func TestRelayClientHelloAndHome(t *testing.T) {
 	if status := client.Status().HealthMap(); status["home"] != true || status["home_id"] != "laptop" {
 		t.Fatalf("health relay block = %+v", status)
 	}
-	rows, home, err := client.MachineDescriptors(ctx)
+	rows, home, _, err := client.MachineDescriptors(ctx)
 	if err != nil || home != "laptop" || len(rows) != 1 || rows[0]["id"] != "laptop" {
 		t.Fatalf("descriptors = %+v %q %v", rows, home, err)
 	}

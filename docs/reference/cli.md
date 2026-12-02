@@ -115,7 +115,7 @@ repowire machines [list] [--json]       # the owner's online machines
 repowire machines home MACHINE_ID       # make MACHINE_ID the home machine
 ```
 
-Lists every machine on the relay with what it can spawn and do, and which is home: the machine whose inbox is the human's, where the hosted dashboard and the app go when they name no machine. Home is set by the first machine with an inbox to connect and never moves by itself; `machines home` moves it on purpose. With the relay off, this machine is the only one listed, and it is home. See [Machines](http-api.md#machines).
+Lists every machine on the relay with what it can spawn and do, and which is home: the machine whose inbox is the human's, where the hosted dashboard and the app go when they name no machine. Home is set by the first machine with an inbox to connect and never moves by itself; `machines home` moves it on purpose. While home is offline the list ends with the sentence every surface shows, "Your home machine, MACHINE_ID, is offline (last seen 5 min ago). Your inbox and messages wait there until it is back.", and the command that moves home on its own line. With the relay off, this machine is the only one listed, and it is home. See [Machines](http-api.md#machines).
 
 ## `repowire wire`
 

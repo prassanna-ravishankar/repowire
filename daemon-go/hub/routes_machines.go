@@ -13,7 +13,7 @@ import (
 // machinesRelay is the relay client's view of the owner's machines
 // (rfcs/machines.md).
 type machinesRelay interface {
-	MachineDescriptors(ctx context.Context) ([]map[string]any, string, error)
+	MachineDescriptors(ctx context.Context) (rows []map[string]any, homeID, seenAt string, err error)
 }
 
 // machinesDeps is GET /machines: this machine's own descriptor, and the
@@ -89,7 +89,7 @@ func (h *Hub) handleMachines(w http.ResponseWriter, r *http.Request) {
 	if h.machines.relay != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		rows, home, err := h.machines.relay.MachineDescriptors(ctx)
+		rows, home, seen, err := h.machines.relay.MachineDescriptors(ctx)
 		if err == nil {
 			found := false
 			for _, row := range rows {
@@ -102,7 +102,11 @@ func (h *Hub) handleMachines(w http.ResponseWriter, r *http.Request) {
 				row["self"], row["home"] = true, home == id
 				rows = append(rows, row)
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"machines": rows, "home_id": home, "self": id})
+			answer := map[string]any{"machines": rows, "home_id": home, "self": id}
+			if seen != "" {
+				answer["home_seen_at"] = seen
+			}
+			writeJSON(w, http.StatusOK, answer)
 			return
 		}
 		// The relay is configured but not answering: this machine alone,
