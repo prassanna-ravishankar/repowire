@@ -264,3 +264,32 @@ func TestHumanSendsToAPeerIDOnAnotherMachine(t *testing.T) {
 		t.Fatalf("bob heard %+v", frame)
 	}
 }
+
+// Forward works to an agent on another machine (#812 part 1): a message is
+// sent on quoted, and so is an open ask the human holds, which stays with
+// the human (an ask is not delegated across machines yet).
+func TestForwardToAnAgentOnAnotherMachine(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	carol := alpha.agent(t, "carol", "proj", nil)
+	bob := beta.agent(t, "bob", "1", nil)
+	note := decodeBody(t, postJSON(t, alpha.srv.URL+"/notify", map[string]any{"from_peer": string(carol.id), "to_peer": "prass", "text": "the build is red on main"}))
+	code, fwd := alpha.post(t, "/conversation", map[string]any{"forward": note["inbox_item_id"], "to": bob.name + "@beta", "text": "can you look?", "idempotency_key": "f1", "surface": "dashboard"})
+	if code != 200 || fwd["forwarded"] != "sent" || fwd["kept_ask"] != nil {
+		t.Fatalf("forward of a note = %d %+v", code, fwd)
+	}
+	if frame := bob.next(t, "the build is red on main"); frame["from_role"] != "human" {
+		t.Fatalf("bob heard %+v", frame)
+	}
+	asked := decodeBody(t, postJSON(t, alpha.srv.URL+"/ask", map[string]any{"from_peer": string(carol.id), "to_peer": "prass", "text": "which port?"}))
+	cid := asked["correlation_id"].(string)
+	var held state.InboxItem
+	held = waitInbox(t, alpha, func(it state.InboxItem) bool { return it.CorrelationID == cid && it.Kind == "ask" })
+	code, fwd = alpha.post(t, "/conversation", map[string]any{"forward": held.ID, "to": bob.name + "@beta", "idempotency_key": "f2", "surface": "dashboard"})
+	if code != 200 || fwd["forwarded"] != "sent" || fwd["kept_ask"] != cid {
+		t.Fatalf("forward of an open ask = %d %+v, want sent with kept_ask", code, fwd)
+	}
+	bob.next(t, "which port?")
+	if ask, ok := alpha.asks.Get(cid); !ok || ask.Closed {
+		t.Fatalf("the ask left the human: %+v", ask)
+	}
+}

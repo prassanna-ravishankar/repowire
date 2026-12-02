@@ -56,7 +56,12 @@ type ConversationPostResponse struct {
 	Answered string `json:"answered,omitempty"`
 	// Forwarded is how a forward went: "delegated" (the open ask moved) or
 	// "sent" (a new send quoting the item).
-	Forwarded     string `json:"forwarded,omitempty"`
+	Forwarded string `json:"forwarded,omitempty"`
+	// KeptAsk names the human's open ask a cross-machine forward copied
+	// without handing it off (#812): the copy went to the agent, the ask
+	// is still the human's to answer. Surfaces say "Copy sent to @x;
+	// still yours to answer".
+	KeptAsk       string `json:"kept_ask,omitempty"`
 	CorrelationID string `json:"correlation_id,omitempty"`
 	Duplicate     bool   `json:"duplicate"`
 	// Warning says a send was accepted with an outcome not yet known.
@@ -307,16 +312,19 @@ func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string
 // that quotes it and links back to it.
 func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto.PeerID, req ConversationPostRequest) (ConversationPostResponse, error) {
 	to := req.To
-	if _, _, err := h.remoteAddress(ctx, to); err == nil {
-		return ConversationPostResponse{}, routeErr(http.StatusUnprocessableEntity, "a peer on another machine is not a conversation here; use POST /notify")
-	}
-	if p := h.senderPeer(&to); p != nil {
+	// An agent on another machine: the forward is sent on, quoted, as the
+	// human's cross-machine send. An open ask the human holds stays with
+	// the human (an ask is not delegated across machines yet, #812).
+	_, _, remoteErr := h.remoteAddress(ctx, to)
+	remote := remoteErr == nil
+	if p := h.senderPeer(&to); !remote && p != nil {
 		if p.PeerID == human {
 			return ConversationPostResponse{}, routeErr(http.StatusUnprocessableEntity, "forward to an agent, not to yourself")
 		}
 		to = string(p.PeerID)
 	}
-	if item := h.heldAsk(ctx, req.Forward, human); item != nil {
+	held := h.heldAsk(ctx, req.Forward, human)
+	if item := held; item != nil && !remote {
 		from := string(human)
 		if _, err := h.delegateAsk(ctx, item.CorrelationID, DelegateRequest{ToPeer: to, Note: strings.TrimSpace(req.Text), FromPeer: &from}); err != nil {
 			return ConversationPostResponse{}, err
@@ -344,6 +352,9 @@ func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto
 		return ConversationPostResponse{}, err
 	}
 	resp.Forwarded = "sent"
+	if held != nil {
+		resp.KeptAsk = held.CorrelationID
+	}
 	return resp, nil
 }
 
