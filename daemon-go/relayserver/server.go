@@ -207,6 +207,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /auth", s.auth)
 	s.mux.HandleFunc("POST /push/devices/verify", s.verifyPushDevice)
 	s.mux.HandleFunc("GET /dashboard", s.dashboard)
+	s.mux.HandleFunc("GET /auth/check", s.authCheck)
 	s.mux.HandleFunc("GET /health", s.health)
 	s.mux.HandleFunc("GET /events/stream", s.eventsStream)
 	s.mux.HandleFunc("GET /peers/{peer}/pane/stream", s.paneStream)
@@ -387,6 +388,19 @@ func (s *Server) auth(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: "rw_token", Value: token, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode, MaxAge: 30 * 24 * 3600})
 	http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
+}
+
+// authCheck answers whether the caller's dashboard cookie is valid: 204 or
+// 401, nothing else. The hosted dashboard is served apart from the relay
+// (#768); its server asks here before handing out the page, so the sign-in
+// gate stays the relay's.
+func (s *Server) authCheck(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if _, ok := s.cookieKey(r); !ok {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {

@@ -256,3 +256,7 @@ run at 22:11 UTC and skipped 2026-12-02, so #751 sat undeployed while
 `web.yml` (which deploys the landing site, not this dashboard) reported
 success. A web merge now costs one short restart (above). The schedule stays as
 a backstop for the other image inputs.
+
+## Amendment, 2026-12-02 (#768): the hosted dashboard is served apart from the relay
+
+The relay's route sends `/dashboard` and `/_next` on `relay.repowire.io` to the landing site's nginx (`repowire-web`), which already holds the same static export. Its `relay.repowire.io` server block serves `/dashboard` only after asking the relay `GET /auth/check` (204 or 401, the relay's own cookie rule), sends a refused browser to sign in, and answers 503 while the relay restarts. Everything else on that host stays on the relay. Step two removes the web build from the relay image and `web/**` from `relay.yml`, so a web merge redeploys only `repowire-web` and never restarts the relay. No new pod, Service or load-balancer backend: `repowire-web` is already a backend of the gateway.

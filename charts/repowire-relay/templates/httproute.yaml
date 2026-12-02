@@ -17,6 +17,24 @@ spec:
   - {{ . }}
   {{- end }}
   rules:
+  {{- with .Values.httpRoute.dashboard }}
+  {{- if .enabled }}
+  # The hosted dashboard is served apart from the relay (#768), so a web
+  # merge never restarts it. Its page and static files go to that service;
+  # everything else on this host stays on the relay.
+  - matches:
+    - path:
+        type: Exact
+        value: /dashboard
+    - path:
+        type: PathPrefix
+        value: /_next
+    backendRefs:
+    - name: {{ .service }}
+      namespace: {{ $.Release.Namespace }}
+      port: {{ .port }}
+  {{- end }}
+  {{- end }}
   - backendRefs:
     - name: {{ .Release.Name }}
       namespace: {{ .Release.Namespace }}

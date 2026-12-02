@@ -492,3 +492,47 @@ func TestShareAPIRecordsPeerID(t *testing.T) {
 		}
 	}
 }
+
+// /auth/check is the hosted dashboard's sign-in gate when the page is served
+// apart from the relay (#768): 204 for the cookie /dashboard accepts, 401
+// otherwise, and never cached.
+func TestAuthCheckMatchesTheDashboardGate(t *testing.T) {
+	server := httptest.NewServer(New("").Handler())
+	t.Cleanup(server.Close)
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for _, tc := range []struct {
+		name, cookie string
+		want         int
+	}{
+		{"no cookie", "", http.StatusUnauthorized},
+		{"bad cookie", "not-a-key", http.StatusUnauthorized},
+		{"good cookie", "rw_test-dashboard-key", http.StatusNoContent},
+	} {
+		req, _ := http.NewRequest(http.MethodGet, server.URL+"/auth/check", nil)
+		if tc.cookie != "" {
+			req.AddCookie(&http.Cookie{Name: "rw_token", Value: tc.cookie})
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.want || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s: %d %q, want %d no-store", tc.name, resp.StatusCode, resp.Header.Get("Cache-Control"), tc.want)
+		}
+		// The relay's own /dashboard gate agrees: it redirects exactly when
+		// /auth/check refuses.
+		req, _ = http.NewRequest(http.MethodGet, server.URL+"/dashboard", nil)
+		if tc.cookie != "" {
+			req.AddCookie(&http.Cookie{Name: "rw_token", Value: tc.cookie})
+		}
+		dash, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dash.Body.Close()
+		if redirected := dash.StatusCode == http.StatusFound; redirected != (tc.want == http.StatusUnauthorized) {
+			t.Fatalf("%s: /dashboard %d disagrees with /auth/check %d", tc.name, dash.StatusCode, tc.want)
+		}
+	}
+}
