@@ -87,6 +87,9 @@ public enum MeshError: LocalizedError, Equatable {
     case attachmentTooLarge(bytes: Int)
     /// The machine a request named is not connected (404 `machine_offline`).
     case machineOffline(String)
+    /// The daemon reached is not the machine named (421 `machine_mismatch`):
+    /// a daemon reached directly, not through the relay. Nothing ran.
+    case machineMismatch(reached: String, asked: String)
 
     /// One plain sentence a person can act on. The relay's own text, when there
     /// is any, stays in `detail`.
@@ -96,6 +99,7 @@ public enum MeshError: LocalizedError, Equatable {
         case .noDaemon: "Your computer isn't connected to the relay. Is the Repowire daemon running?"
         case .invalidURL: "That relay address isn't valid."
         case .machineOffline(let machine): "\(machine) is offline."
+        case .machineMismatch(let reached, let asked): "That reached \(reached), not \(asked). Connect through the relay to reach \(asked)."
         case .attachmentTooLarge(let bytes):
             "That file is \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)). Attachments can be up to 10 MB."
         case .server(let status, let message):

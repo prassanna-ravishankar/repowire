@@ -324,6 +324,15 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(MeshError.machineOffline("build-box").errorDescription == "build-box is offline.")
     }
 
+    @Test func `a daemon that is not the machine asked says so`() async throws {
+        let api = StubProtocol.api("machine-mismatch.test") { _ in
+            (421, json(#"{"error":"machine_mismatch","self":"studio","machine":"build-box"}"#))
+        }
+        await #expect(throws: MeshError.machineMismatch(reached: "studio", asked: "build-box")) {
+            _ = try await api.peers(machine: "build-box")
+        }
+    }
+
     @Test func `home offline names the machines that are on`() async throws {
         let api = StubProtocol.api("home-off.test") { _ in
             (503, json(#"{"error":"home_offline","home_id":"studio","machines":["build-box"],"detail":"home is offline"}"#))

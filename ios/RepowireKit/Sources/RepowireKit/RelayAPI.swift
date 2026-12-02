@@ -68,6 +68,10 @@ public struct RelayAPI: MeshService {
         case 200..<300: return
         case 401, 403: throw MeshError.unauthorized
         case 502 where String(decoding: data, as: UTF8.self).contains("No daemon"): throw MeshError.noDaemon
+        case 421:
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            throw MeshError.machineMismatch(
+                reached: object?["self"] as? String ?? "another computer", asked: object?["machine"] as? String ?? "that computer")
         case 404 where (try? Self.decoder.decode(HomeOfflineWire.self, from: data))?.error == "machine_offline":
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             throw MeshError.machineOffline(object?["machine"] as? String ?? "That computer")
