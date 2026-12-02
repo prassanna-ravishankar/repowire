@@ -1,0 +1,88 @@
+package cli
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// #762 items 1 and 9: the CLI lists what needs you first, sends and
+// forwards through the conversation front door, and labels closings.
+func TestInboxVerbsCallTheDaemon(t *testing.T) {
+	var got []string
+	var bodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.RequestURI())
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		if r.URL.Path == "/conversation" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "correlation_id": "ask-9", "peer": "repow-1-b", "forwarded": "delegated"})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{"id": "inb-1", "kind": "ask", "from": "alpha", "text": "which branch?"}}})
+	}))
+	defer server.Close()
+	c := &client{base: server.URL, http: server.Client()}
+
+	for name, argv := range map[string][]string{
+		"list":    {"list"},
+		"needs":   {"list", "--needs"},
+		"send":    {"send", "@beta", "rebase", "please"},
+		"send*":   {"send", "what's", "up?"},
+		"forward": {"forward", "inb-1", "@beta", "yours"},
+	} {
+		if code := inboxCommand(c, argv); code != 0 {
+			t.Fatalf("%s exited %d", name, code)
+		}
+	}
+	for _, want := range []string{"GET /inbox?needs_reply=1", "GET /inbox?unread=1", "POST /conversation"} {
+		if !strings.Contains(strings.Join(got, "\n"), want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	var sends, forwards int
+	for _, body := range bodies {
+		if body == nil || body["surface"] != "cli" {
+			continue
+		}
+		if key, _ := body["idempotency_key"].(string); !strings.HasPrefix(key, "cli:") {
+			t.Fatalf("send without an idempotency key: %+v", body)
+		}
+		switch {
+		case body["forward"] == "inb-1":
+			forwards++
+			if body["to"] != "beta" || body["text"] != "yours" {
+				t.Fatalf("forward = %+v", body)
+			}
+		case body["to"] == "beta":
+			sends++
+			if body["text"] != "rebase please" {
+				t.Fatalf("send = %+v", body)
+			}
+		case body["to"] == nil:
+			sends++ // to the orchestrator
+		}
+	}
+	if sends != 2 || forwards != 1 {
+		t.Fatalf("sends %d forwards %d: %+v", sends, forwards, bodies)
+	}
+	if code := inboxCommand(c, []string{"forward", "inb-1", "beta"}); code == 0 {
+		t.Fatal("a forward needs @PEER")
+	}
+}
+
+func TestInboxLineSaysHowAnItemClosed(t *testing.T) {
+	for item, want := range map[*map[string]any]string{
+		{"resolution": "withdrawn", "resolved_by": "alpha", "resolution_reason": "done myself"}: "[Withdrawn by @alpha: done myself]",
+		{"resolution": "expired", "resolved_by": "daemon"}:                                      "[Expired]",
+		{"replied": true}: "",
+	} {
+		line := inboxLine(*item)
+		if want == "" && strings.Contains(line, "[") || want != "" && !strings.HasSuffix(line, want) {
+			t.Fatalf("inboxLine(%v) = %q, want suffix %q", *item, line, want)
+		}
+	}
+}

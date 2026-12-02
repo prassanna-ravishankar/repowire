@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,40 +17,106 @@ func runInbox(argv []string) int {
 	if len(argv) == 0 {
 		argv = []string{"list"}
 	}
-	a := parse(argv[1:], "all", "json")
 	c, err := newClient()
 	if err != nil {
 		return fatal(err)
 	}
+	return inboxCommand(c, argv)
+}
+
+func inboxCommand(c *client, argv []string) int {
+	a := parse(argv[1:], "all", "json", "needs")
 	switch argv[0] {
 	case "list":
-		q := url.Values{}
-		if !a.bool("all") {
-			q.Set("unread", "1")
+		if a.bool("json") || a.bool("all") || a.string("cursor", "") != "" || a.string("limit", "") != "" {
+			// One plain list, as before: everything with --all, else unread.
+			q := url.Values{}
+			if !a.bool("all") {
+				q.Set("unread", "1")
+			}
+			if a.bool("needs") {
+				q = url.Values{"needs_reply": {"1"}}
+			}
+			addQuery(q, "limit", a.string("limit", ""))
+			addQuery(q, "cursor", a.string("cursor", ""))
+			result, err := c.request(http.MethodGet, pathQuery("/inbox", q), nil)
+			if err != nil {
+				return fatal(err)
+			}
+			if a.bool("json") {
+				printJSON(result)
+				return 0
+			}
+			return printInbox(result, "", nil)
 		}
-		addQuery(q, "limit", a.string("limit", ""))
-		addQuery(q, "cursor", a.string("cursor", ""))
-		result, err := c.request(http.MethodGet, pathQuery("/inbox", q), nil)
+		// The Inbox as every surface shows it: what needs you first (every
+		// open ask, unpaged), then what is unread (#762 item 9).
+		open, err := c.request(http.MethodGet, "/inbox?needs_reply=1", nil)
 		if err != nil {
 			return fatal(err)
 		}
-		if a.bool("json") {
-			printJSON(result)
-			return 0
-		}
-		for _, line := range quietLines(result["surfaces"]) {
+		for _, line := range quietLines(open["surfaces"]) {
 			fmt.Println(line)
 		}
-		items := anySlice(result["items"])
-		if len(items) == 0 {
-			fmt.Println("inbox empty")
+		needs := anySlice(open["items"])
+		shown := map[string]bool{}
+		if len(needs) > 0 {
+			fmt.Printf("%d need you:\n", len(needs))
+			for _, raw := range needs {
+				item, _ := raw.(map[string]any)
+				shown[stringValue(item, "id")] = true
+				fmt.Println(inboxLine(item))
+			}
+		}
+		if a.bool("needs") {
+			if len(needs) == 0 {
+				fmt.Println("nothing needs you")
+			}
 			return 0
 		}
-		for _, raw := range items {
-			item, _ := raw.(map[string]any)
-			fmt.Println(inboxLine(item))
+		unread, err := c.request(http.MethodGet, "/inbox?unread=1", nil)
+		if err != nil {
+			return fatal(err)
 		}
-		printOlderHint(result)
+		if len(needs) > 0 {
+			fmt.Println()
+		}
+		return printInbox(unread, "unread:", shown)
+	case "send":
+		// A message to the orchestrator, or to @peer: tracked until it is
+		// answered, like a send from any other surface.
+		if len(a.pos) < 1 {
+			return usage("inbox send [@PEER] TEXT")
+		}
+		body := map[string]any{"surface": "cli", "idempotency_key": cliKey()}
+		words := a.pos
+		if strings.HasPrefix(words[0], "@") {
+			body["to"] = strings.TrimPrefix(words[0], "@")
+			words = words[1:]
+		}
+		if len(words) == 0 {
+			return usage("inbox send [@PEER] TEXT")
+		}
+		body["text"] = strings.Join(words, " ")
+		result, err := c.request(http.MethodPost, "/conversation", body)
+		if err != nil {
+			return fatal(err)
+		}
+		fmt.Printf("sent %s (conversation %s)\n", stringValue(result, "correlation_id"), stringValue(result, "peer"))
+		return 0
+	case "forward", "fwd":
+		if len(a.pos) < 2 || !strings.HasPrefix(a.pos[1], "@") {
+			return usage("inbox forward ITEM_ID @PEER [NOTE]")
+		}
+		body := map[string]any{"surface": "cli", "idempotency_key": cliKey(), "forward": a.pos[0], "to": strings.TrimPrefix(a.pos[1], "@")}
+		if len(a.pos) > 2 {
+			body["text"] = strings.Join(a.pos[2:], " ")
+		}
+		result, err := c.request(http.MethodPost, "/conversation", body)
+		if err != nil {
+			return fatal(err)
+		}
+		fmt.Printf("forwarded (%s) %s\n", stringValue(result, "forwarded"), stringValue(result, "correlation_id"))
 		return 0
 	case "show":
 		if len(a.pos) < 1 {
@@ -90,7 +158,7 @@ func runInbox(argv []string) int {
 		fmt.Printf("%s %s\n", stringValue(result, "action"), stringValue(result, "correlation_id"))
 		return 0
 	}
-	return usage("inbox [list|show|read|reply]")
+	return usage("inbox [list|show|read|reply|send|forward]")
 }
 
 // quietLines says which surfaces are in quiet hours and how many items wait
@@ -116,6 +184,33 @@ func quietLines(raw any) []string {
 	return lines
 }
 
+// printInbox prints a list of items under title, skipping ids already shown.
+func printInbox(result map[string]any, title string, shown map[string]bool) int {
+	var lines []string
+	for _, raw := range anySlice(result["items"]) {
+		item, _ := raw.(map[string]any)
+		if !shown[stringValue(item, "id")] {
+			lines = append(lines, inboxLine(item))
+		}
+	}
+	switch {
+	case len(lines) == 0 && len(shown) == 0:
+		fmt.Println("inbox empty")
+	case len(lines) > 0:
+		if title != "" {
+			fmt.Println(title)
+		}
+		for _, line := range lines {
+			fmt.Println(line)
+		}
+	}
+	printOlderHint(result)
+	return 0
+}
+
+// inboxLine is one item: a mark (• unread, ↩ answered), its id, kind and
+// sender, its text, and how it closed when it closed without the human
+// ("withdrawn by @x", "expired", ...), as every surface labels it.
 func inboxLine(item map[string]any) string {
 	mark := "•"
 	if item["replied"] == true {
@@ -127,5 +222,34 @@ func inboxLine(item map[string]any) string {
 	if len([]rune(text)) > 80 {
 		text = string([]rune(text)[:79]) + "…"
 	}
-	return fmt.Sprintf("%s %s  %-9s @%s  %s", mark, stringValue(item, "id"), stringValue(item, "kind"), stringValue(item, "from"), text)
+	line := fmt.Sprintf("%s %s  %-9s @%s  %s", mark, stringValue(item, "id"), stringValue(item, "kind"), stringValue(item, "from"), text)
+	if closing := closingLabel(item); closing != "" {
+		line += "  [" + closing + "]"
+	}
+	return line
+}
+
+// closingLabel names how an item closed without the human: "Withdrawn by
+// @x", "Expired", ... ("" when it is open or the human answered it).
+func closingLabel(item map[string]any) string {
+	resolution := stringValue(item, "resolution")
+	if resolution == "" {
+		return ""
+	}
+	label := strings.ToUpper(resolution[:1]) + resolution[1:]
+	if by := stringValue(item, "resolved_by"); by != "" && by != "daemon" && (resolution == "withdrawn" || resolution == "resolved") {
+		label += " by @" + by
+	}
+	if why := stringValue(item, "resolution_reason"); why != "" {
+		label += ": " + why
+	}
+	return label
+}
+
+// cliKey is a send's idempotency key; the CLI does not retry, so any unique
+// value will do.
+func cliKey() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	return "cli:" + hex.EncodeToString(b[:])
 }
