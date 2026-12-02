@@ -605,10 +605,7 @@ func TestRemoteWaitTakesTheReplyWithoutAPush(t *testing.T) {
 	// fixed sleep (a busy -race runner can take longer than any sleep).
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		alpha.h.remote.waitMu.Lock()
-		n := alpha.h.remote.waiters[cid]
-		alpha.h.remote.waitMu.Unlock()
-		if n > 0 {
+		if alpha.h.remote.waited(cid) {
 			break
 		}
 		if time.Now().After(deadline) {
