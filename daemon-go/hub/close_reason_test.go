@@ -56,7 +56,12 @@ func TestAnAskClosedWithoutTheHumanSaysHow(t *testing.T) {
 	if got := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+item.ID+"/reply", map[string]any{"surface": "telegram", "text": "yes"})); got["action"] != "acked" {
 		t.Fatalf("answer = %+v", got)
 	}
-	s.waitStage(t, answered, "inbox_settled") // the drainer has run for this close
+	// Settles drain in order, so once a later close has its resolution the
+	// answer's own settle has run. (inbox_settled is no marker: it is traced
+	// only for items still unreplied, and the reply may land first, #748.)
+	sentinel := ask()
+	s.asks.Close(ctx, sentinel, "evicted")
+	s.waitResolution(t, sentinel)
 	if item := s.itemFor(t, answered); item.Resolution != "" || item.ReplyText != "yes" {
 		t.Fatalf("answered item = %+v", item)
 	}
