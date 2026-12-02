@@ -227,13 +227,25 @@ describe("SpawnDialog across machines", () => {
     expect(calls.find((c) => c.url.startsWith("/spawn") && c.body)?.url).toBe("/spawn");
   });
 
-  it("an older daemon suggests no circle: default, as before", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
-      String(input).startsWith("/spawn/config")
-        ? new Response(JSON.stringify({ enabled: true, commands: { "claude-code": "claude" }, allowed_paths: [] }), { status: 200 })
-        : new Response(JSON.stringify({ panes: [] }), { status: 200 })));
+  it("an older daemon suggests no circle: none is named or sent, and the daemon applies its own", async () => {
+    const posts: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith("/spawn/config")) return new Response(JSON.stringify({ enabled: true, commands: { "claude-code": "claude" }, allowed_paths: [] }), { status: 200 });
+      if (url === "/spawn" && init?.method === "POST") {
+        posts.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ panes: [] }), { status: 200 });
+    }));
     render(<SpawnDialog apiBase="" onClose={() => {}} onSpawned={() => {}} />);
-    await waitFor(() => expect((screen.getByLabelText("Circle") as HTMLInputElement).value).toBe("default"));
+    const circle = (await screen.findByLabelText("Circle")) as HTMLInputElement;
+    expect(circle.value).toBe("");
+    expect(circle.placeholder).toBe("the machine's default");
+    fireEvent.change(screen.getByLabelText("Project path"), { target: { value: "~/git/x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Spawn" }));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]).not.toHaveProperty("circle");
   });
 
   it("says a machine that went away is offline", async () => {

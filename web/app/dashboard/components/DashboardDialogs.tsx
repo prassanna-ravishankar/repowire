@@ -100,8 +100,9 @@ export function SpawnDialog({
         setConfig(data);
         setBackend(backendOptions(data)[0] ?? "");
         setProfile("");
-        // The machine's own suggestion (empty: ask); an older daemon suggests nothing, so "default".
-        setCircle(data.default_circle ?? "default");
+        // The machine's own suggestion (empty: ask). An older daemon says
+        // nothing: no circle is sent and it applies its own default.
+        setCircle(data.default_circle ?? "");
         setLoadedFor(target ?? "");
       })
       .catch((e: Error) => {
@@ -117,20 +118,23 @@ export function SpawnDialog({
     };
   }, [apiBase, target]);
 
+  // A circle is asked for only when the daemon says so (default_circle "").
+  const circleReady = config?.default_circle === undefined || circle.trim() !== "";
+
   const pickMachine = (id: string) => {
     setPicked(id);
     setError(null);
   };
 
   const handleSpawn = async () => {
-    if (loading || !path.trim() || !backend || !circle.trim() || spawning) return;
+    if (loading || !path.trim() || !backend || !circleReady || spawning) return;
     setError(null);
     setSpawning(true);
     try {
       const res = await fetchOn(`${apiBase}/spawn`, target, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: path.trim(), backend, profile: profile || undefined, circle: circle.trim() }),
+        body: JSON.stringify({ path: path.trim(), backend, profile: profile || undefined, circle: circle.trim() || undefined }),
       });
       const data = await res.json();
       if (!res.ok) setError(data.error === "machine_offline" ? `${machine} is offline` : data.detail || `Error ${res.status}`);
@@ -200,7 +204,7 @@ export function SpawnDialog({
             </Field>
           )}
           <Field label="Circle">
-            <input value={circle} onChange={(event) => setCircle(event.target.value)} placeholder="name a circle" className={inputClass} />
+            <input value={circle} onChange={(event) => setCircle(event.target.value)} placeholder={config?.default_circle === undefined ? "the machine's default" : "name a circle"} className={inputClass} />
           </Field>
           {config && config.allowed_paths.length > 0 && (
             <p className="font-mono text-[10px] text-outline">Allowed: {config.allowed_paths.join(", ")}</p>
@@ -212,7 +216,7 @@ export function SpawnDialog({
         <div className="mt-5 flex justify-end">
           <button
             onClick={handleSpawn}
-            disabled={!path.trim() || !backend || !circle.trim() || spawning}
+            disabled={!path.trim() || !backend || !circleReady || spawning}
             className="inline-flex items-center gap-2 rounded bg-primary px-4 py-2 font-mono text-xs font-bold uppercase tracking-[0.12em] text-on-primary transition-[filter,transform] hover:brightness-110 active:scale-[0.98] disabled:opacity-40"
           >
             {spawning ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
