@@ -164,6 +164,7 @@ export function InboxView({
               onAnswer={(a) => inbox.answer(selected, a)}
               onOpenConversation={onOpenConversation ? () => onOpenConversation(selected.id) : undefined}
               agents={agents}
+              humanPeerId={inbox.humanPeerId}
             />
           ) : (
             <EmptyState icon={<Inbox className="h-5 w-5" />} title="select a message">opening a message marks it read on every surface</EmptyState>
@@ -228,10 +229,12 @@ function InboxDetail({
   onAnswer,
   onOpenConversation,
   agents,
+  humanPeerId,
 }: {
   item: InboxItem;
   apiBase: string;
   agents: ForwardTarget[];
+  humanPeerId?: string;
   onBack: () => void;
   onReply: (body: InboxReply) => Promise<{ action?: string; error?: string }>;
   onAnswer: (answer: AskAnswer) => Promise<{ action?: string; error?: string }>;
@@ -285,7 +288,7 @@ function InboxDetail({
           <span className={cn("shrink-0 border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.14em]", kindTone(item.kind))}>
             {openAsk
               ? "needs you"
-              : resolutionLabel(item) ?? (item.replied ? repliedLabel(item) : KIND_LABEL[item.kind])}
+              : resolutionLabel(item, humanPeerId) ?? (item.replied ? repliedLabel(item) : KIND_LABEL[item.kind])}
           </span>
         </div>
         <div className="prose prose-sm max-w-none break-words font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere] [&_pre]:overflow-x-auto">
@@ -293,9 +296,9 @@ function InboxDetail({
         </div>
         <AttachmentChips attachments={item.attachments} apiBase={apiBase} />
         {forwarding && <ForwardPanel itemId={item.id} fromPeer={item.from_peer_id} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />}
-        {resolutionLabel(item) && (
+        {resolutionLabel(item, humanPeerId) && (
           <p role="status" data-testid="inbox-resolution" className="mt-3 border-l-2 border-outline/50 pl-2 font-mono text-[11px] leading-5 text-outline">
-            {resolutionLabel(item)}
+            {resolutionLabel(item, humanPeerId)}
             {item.resolution_reason ? `: ${item.resolution_reason}` : ""}
           </p>
         )}

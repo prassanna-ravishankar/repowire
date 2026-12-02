@@ -91,6 +91,8 @@ describe("resolutionLabel (#732)", () => {
     const withdrawn = item({ kind: "ask", resolution: "withdrawn", resolved_by: "repow-1-orch", resolved_by_name: "orchestrator" });
     expect(resolutionLabel(withdrawn)).toBe("Withdrawn by @orchestrator");
     expect(resolutionLabel({ ...withdrawn, resolved_by_name: "operator" })).toBe("Withdrawn by the operator");
-    expect(resolutionLabel({ ...withdrawn, resolved_by: "repow-h", resolved_by_name: "human" })).toBe("Withdrawn by you");
+    // You, by peer id: the human peer can be renamed (human.name), so its name proves nothing.
+    expect(resolutionLabel({ ...withdrawn, resolved_by: "repow-h", resolved_by_name: "prass" }, "repow-h")).toBe("Withdrawn by you");
+    expect(resolutionLabel({ ...withdrawn, resolved_by: "repow-x", resolved_by_name: "human" }, "repow-h")).toBe("Withdrawn by @human");
   });
 });

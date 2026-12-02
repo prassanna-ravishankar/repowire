@@ -17,6 +17,8 @@ export interface InboxList {
 }
 
 export interface InboxState extends InboxList {
+  /** The human's peer id, as the daemon names it (GET /inbox's human_peer_id). */
+  humanPeerId?: string;
   /** Every open ask to the human (GET /inbox?needs_reply=1), unpaged. */
   needsYou: InboxItem[];
   /** The unread items (GET /inbox?unread=1), read only while wanted. */
@@ -47,6 +49,7 @@ function useInboxList(apiBase: string, signal: number, query: string, on: boolea
   // end, or from a daemon that does not page: it sends no next_cursor).
   // gen is the load that produced the list: its cursor continues that list only.
   const [list, setList] = useState<{ items: InboxItem[]; cursor: string | null; gen: number }>({ items: [], cursor: null, gen: 0 });
+  const [humanPeerId, setHumanPeerId] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(on);
   const [loadingOlder, setLoadingOlder] = useState(false);
   // Every load starts a generation; a response writes only while its
@@ -75,8 +78,9 @@ function useInboxList(apiBase: string, signal: number, query: string, on: boolea
         errorRef.current(`Error ${res.status}`);
         return;
       }
-      const data = (await res.json()) as { items?: InboxItem[]; next_cursor?: string | null };
+      const data = (await res.json()) as { items?: InboxItem[]; next_cursor?: string | null; human_peer_id?: string };
       if (gen !== genRef.current) return;
+      if (data.human_peer_id) setHumanPeerId(data.human_peer_id);
       const fresh = data.items ?? [];
       depthRef.current = fresh.length;
       setList({ items: fresh, cursor: data.next_cursor ?? null, gen });
@@ -131,7 +135,7 @@ function useInboxList(apiBase: string, signal: number, query: string, on: boolea
   const patch = useCallback((change: (item: InboxItem) => InboxItem) => setList((current) => ({ ...current, items: current.items.map(change) })), []);
 
   const state: InboxList = { items: list.items, loading, hasOlder: list.cursor !== null, loadingOlder, loadOlder };
-  return { state, load, patch };
+  return { state, load, patch, humanPeerId };
 }
 
 /**
@@ -224,6 +228,7 @@ export function useInbox(apiBase: string, signal: number): InboxState {
 
   return {
     ...all.state,
+    humanPeerId: all.humanPeerId,
     needsYou,
     unread: unread.state,
     wantUnread: setUnreadOn,

@@ -620,7 +620,9 @@ function resolutionText(item: ConvItem): string {
   const verb = { withdrawn: "Withdrawn", resolved: "Resolved", declined: "Declined", expired: "Expired", closed: "Closed", lost: "Lost" }[r.state] ?? "Closed";
   if (r.by === "daemon") return verb;
   if (r.by === "operator") return `${verb} by the operator`;
-  if (r.by_name === "human") return `${verb} by you`;
+  // The human by id (the item's own human party), never by name: the human peer can be renamed.
+  const human = [item.from, item.to].find((p) => p?.role === "human")?.peer_id;
+  if (human && r.by === human) return `${verb} by you`;
   return r.by_name ? `${verb} by @${r.by_name}` : verb;
 }
 

@@ -25,7 +25,7 @@ export function isOpenAsk(item: InboxItem): boolean {
  * case reads "an orchestrator" unless the daemon sends resolved_by_name.
  * null for an item the human handled or still open.
  */
-export function resolutionLabel(item: InboxItem): string | null {
+export function resolutionLabel(item: InboxItem, humanPeerId?: string): string | null {
   if (!item.resolution) return null;
   const verb = { withdrawn: "Withdrawn", resolved: "Resolved", expired: "Expired", closed: "Closed", lost: "Lost" }[item.resolution] ?? "Closed";
   // The daemon's own closes name no one.
@@ -34,7 +34,7 @@ export function resolutionLabel(item: InboxItem): string | null {
   const by =
     item.resolved_by === "operator" || item.resolved_by_name === "operator"
       ? "the operator"
-      : item.resolved_by_name === "human"
+      : humanPeerId && item.resolved_by === humanPeerId
         ? "you"
         : !item.resolved_by || item.resolved_by === item.from_peer_id
           ? `@${item.from}`

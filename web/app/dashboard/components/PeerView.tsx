@@ -199,6 +199,7 @@ export function PeerView({
   inboxItems = [],
   onInboxReply,
   forwardTargets = [],
+  humanPeerId,
   focusAsk = null,
 }: {
   peer: Peer;
@@ -213,6 +214,8 @@ export function PeerView({
   onInboxReply?: InboxReplyFn;
   /** Who an item can be forwarded to. */
   forwardTargets?: ForwardTarget[];
+  /** The human's peer id, to say "by you" when the human closed an item. */
+  humanPeerId?: string;
   /** The banner's jump: show this ask in the thread (seq repeats a jump). */
   focusAsk?: { correlationId: string; seq: number } | null;
 }) {
@@ -723,7 +726,7 @@ export function PeerView({
                     )}
                   >
                     {event.type === "inbox_entry" ? (
-                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} onPickReply={onInboxReply ? pickReply : undefined} agents={forwardTargets} />
+                      <InboxThreadItem item={event.item} peer={peer} apiBase={apiBase} onReply={onInboxReply} onPickReply={onInboxReply ? pickReply : undefined} agents={forwardTargets} humanPeerId={humanPeerId} />
                     ) : event.type === "inbox_reply" ? (
                       <HumanReplyItem item={event.item} onJump={jumpToAsk} />
                     ) : event.type === "chat_turn_delta_group" ? (
@@ -1107,8 +1110,8 @@ function TimelineSearch({
 }
 
 /** A tag over an agent's message: what it needs from you, or what it was. */
-function inboxTag(item: InboxItem): { text: string; tone: string } {
-  const resolved = resolutionLabel(item);
+function inboxTag(item: InboxItem, humanPeerId?: string): { text: string; tone: string } {
+  const resolved = resolutionLabel(item, humanPeerId);
   if (resolved) return { text: resolved, tone: "text-outline" };
   // What needs you is amber on every view.
   if (isOpenAsk(item)) return { text: "Needs you", tone: "text-warning" };
@@ -1207,6 +1210,7 @@ function InboxThreadItem({
   onReply,
   onPickReply,
   agents = [],
+  humanPeerId,
 }: {
   item: InboxItem;
   peer: Peer;
@@ -1214,6 +1218,7 @@ function InboxThreadItem({
   onReply?: InboxReplyFn;
   onPickReply?: (target: ReplyTarget) => void;
   agents?: ForwardTarget[];
+  humanPeerId?: string;
 }) {
   const [pending, setPending] = useState(false);
   const [forwarding, setForwarding] = useState(false);
@@ -1222,7 +1227,7 @@ function InboxThreadItem({
   // not update, so the chips go as soon as an answer lands.
   const [answered, setAnswered] = useState(false);
   const open = isOpenAsk(item) && !answered;
-  const tag = answered ? { text: "Answered", tone: "text-outline" } : inboxTag(item);
+  const tag = answered ? { text: "Answered", tone: "text-outline" } : inboxTag(item, humanPeerId);
   const options = item.question?.options ?? [];
 
   const run = async (act: () => Promise<{ error?: string }>) => {
