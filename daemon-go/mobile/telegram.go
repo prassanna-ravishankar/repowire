@@ -191,7 +191,7 @@ func (b *Telegram) askMarkup(cid string, raw any) any {
 		}
 	}
 	if len(rows) == 0 {
-		rows = append(rows, []any{map[string]string{"text": "✓ Ack", "callback_data": "ack:" + cid}})
+		rows = append(rows, []any{map[string]string{"text": "✓ Got it", "callback_data": "ack:" + cid}})
 	}
 	return map[string]any{"inline_keyboard": rows}
 }
@@ -317,7 +317,7 @@ func (b *Telegram) onCallback(ctx context.Context, data string) error {
 		if err != nil || resp.StatusCode >= 300 {
 			return fmt.Errorf("ack %s failed", shortID(cid))
 		}
-		return b.send(ctx, "✓ Acked #"+shortID(cid), nil)
+		return b.send(ctx, "✓ Got it #"+shortID(cid), nil)
 	case strings.HasPrefix(data, "deny:"):
 		return b.answer(ctx, strings.TrimPrefix(data, "deny:"), "", "denied")
 	case strings.HasPrefix(data, "answer:"):

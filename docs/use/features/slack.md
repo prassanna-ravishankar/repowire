@@ -67,7 +67,7 @@ The bot declares itself an inbox surface, so the daemon pushes each [inbox](../.
 
 - **Threads.** Each new item starts its own thread. An item on the same ask as an earlier one (an agent's answer to your question, a follow-up) is posted in that item's thread.
 - **Replies.** Reply in a thread to answer it. A Slack thread reply targets the thread, not one message: it answers the thread's open question when there is one (even under a later progress note), and otherwise the newest item posted there. The reply goes through `POST /inbox/reply`: it acks the ask behind the item, marks the item read on every surface, and threads the agent's next answer under it. A reply in any other thread, or a new message in the channel, is an ordinary ask to the sticky target, and the agent's answer is posted in that message's thread.
-- **Buttons.** A choice question shows its options as buttons, an acknowledge question one Ack button, and a tool approval adds Deny. A tap answers through the inbox, and the outcome is posted in the item's thread.
+- **Buttons.** A choice question shows its options as buttons, an acknowledge question one Got it button, and a tool approval adds Deny. A tap answers through the inbox, and the outcome is posted in the item's thread.
 - **Quiet hours.** The bot declares `inbox_hold`, so `human.surfaces.slack.quiet_hours` holds its pushes in the configured window ([quiet hours](../../concepts/human-inbox.md#quiet-hours)).
 
 No extra scopes are needed beyond the setup above. Thread replies arrive as ordinary channel `message` events, and buttons use the interactivity the peer picker already needs.

@@ -675,3 +675,21 @@ func TestTelegramMarksAnExpiredItemWithoutABy(t *testing.T) {
 		t.Fatalf("note = %q", text)
 	}
 }
+
+// The human's own send that ended unanswered reads as such, not as an item
+// with "nothing to answer".
+func TestTelegramSaysWhenTheHumansSendWentUnanswered(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	bot, _ := newSurfaceBot(t, api.URL, "http://127.0.0.1:1")
+	frame := map[string]any{"type": "inbox_resolved", "item_id": "inb-1", "resolution": "expired", "reason": "no answer before it expired", "refs": []any{"701"}, "sent_to": "gone"}
+	if err := bot.onInboxResolved(context.Background(), frame); err != nil {
+		t.Fatal(err)
+	}
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	note := api.calls[len(api.calls)-1]
+	reply, _ := note.payload["reply_parameters"].(map[string]any)
+	if text := note.payload["text"].(string); !strings.Contains(text, "No answer from @gone: no answer before it expired") || strings.Contains(text, "Nothing to answer") || reply["message_id"] == nil {
+		t.Fatalf("note = %+v", note.payload)
+	}
+}
