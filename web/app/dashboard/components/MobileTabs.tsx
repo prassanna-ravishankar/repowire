@@ -5,17 +5,18 @@ export type MobileTab = "talk" | "inbox" | "agents";
 /** The three places at the bottom of a phone, as in the app. */
 export function MobileTabs({
   activeTab,
-  unread,
+  needsYou,
   onChange,
 }: {
   activeTab: MobileTab;
-  unread: number;
+  /** The Inbox badge: open asks to the human, as on every surface. */
+  needsYou: number;
   onChange: (tab: MobileTab) => void;
 }) {
   return (
     <nav aria-label="Places" className="sticky bottom-0 z-30 flex border-t border-border-faint bg-surface-dim pb-[max(env(safe-area-inset-bottom),0.5rem)] md:hidden">
+      <MobileTabButton active={activeTab === "inbox"} label="Inbox" badge={needsYou} onClick={() => onChange("inbox")} />
       <MobileTabButton active={activeTab === "talk"} label="Conversation" onClick={() => onChange("talk")} />
-      <MobileTabButton active={activeTab === "inbox"} label="Inbox" badge={unread} onClick={() => onChange("inbox")} />
       <MobileTabButton active={activeTab === "agents"} label="Agents" onClick={() => onChange("agents")} />
     </nav>
   );

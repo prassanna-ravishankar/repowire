@@ -222,7 +222,7 @@ function DashboardInner() {
   const commands = useMemo<Command[]>(() => {
     const list: Command[] = [
       { id: "talk", label: "Go to conversation" },
-      { id: "inbox", label: "Go to inbox", hint: inbox.unread ? `${inbox.unread} unread` : undefined },
+      { id: "inbox", label: "Go to inbox", hint: inbox.needsYou.length ? `${inbox.needsYou.length} need${inbox.needsYou.length === 1 ? "s" : ""} you` : undefined },
       { id: "agents", label: "Go to agents" },
       { id: "jobs", label: "Go to jobs" },
       { id: "settings", label: "Settings…" },
@@ -235,7 +235,7 @@ function DashboardInner() {
       list.push({ id: "peer:" + peer.peer_id, label: `Open @${peerLabel(peer)}`, hint: `${peer.circle || "default"} · ${peer.status}` });
     }
     return list;
-  }, [selectedPeer, mainView, visiblePeers, inbox.unread]);
+  }, [selectedPeer, mainView, visiblePeers, inbox.needsYou.length]);
 
   const runCommand = useCallback(
     (id: string) => {
@@ -276,7 +276,7 @@ function DashboardInner() {
   return (
     <div className="bg-surface text-on-surface font-body mesh-bg md:h-dvh md:overflow-hidden">
       <div className="flex min-h-dvh flex-col md:h-full md:min-h-0">
-        <TopBar connection={connection} activeView={mainView} unread={inbox.unread} onChange={(view) => go(view as MainView)} />
+        <TopBar connection={connection} activeView={mainView} needsYou={inbox.needsYou.length} onChange={(view) => go(view as MainView)} />
 
         <main className="relative flex min-h-0 flex-1 flex-col bg-surface-dim md:overflow-hidden">
           {mainView === "talk" ? (
@@ -317,7 +317,7 @@ function DashboardInner() {
           ) : (
             <AgentsView
               peers={visiblePeers}
-              inboxItems={inbox.items}
+              inboxItems={inbox.needsYou}
               onOpen={openAgent}
               onJobs={openJobs}
               onSettings={() => setShowSettings(true)}
@@ -327,7 +327,7 @@ function DashboardInner() {
           )}
         </main>
 
-        <MobileTabs activeTab={mainView as MobileTab} unread={inbox.unread} onChange={(tab) => go(tab as MainView)} />
+        <MobileTabs activeTab={mainView as MobileTab} needsYou={inbox.needsYou.length} onChange={(tab) => go(tab as MainView)} />
       </div>
 
       {showPalette && <CommandPalette commands={commands} onRun={runCommand} onClose={() => setShowPalette(false)} />}

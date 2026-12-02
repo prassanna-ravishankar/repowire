@@ -3,8 +3,8 @@ import { cn } from "../lib/utils";
 import type { ConnectionState } from "../lib/useEventStream";
 
 const PLACES = [
-  { id: "talk", label: "Conversation" },
   { id: "inbox", label: "Inbox" },
+  { id: "talk", label: "Conversation" },
   { id: "agents", label: "Agents" },
 ] as const;
 
@@ -16,12 +16,13 @@ const PLACES = [
 export function TopBar({
   connection,
   activeView,
-  unread,
+  needsYou,
   onChange,
 }: {
   connection: ConnectionState;
   activeView: "talk" | "inbox" | "agents";
-  unread: number;
+  /** The Inbox badge: open asks to the human, as on every surface. */
+  needsYou: number;
   onChange: (view: "talk" | "inbox" | "agents") => void;
 }) {
   const badge = connectionBadge(connection);
@@ -38,15 +39,15 @@ export function TopBar({
             key={place.id}
             onClick={() => onChange(place.id)}
             aria-current={activeView === place.id ? "page" : undefined}
-            aria-label={place.id === "inbox" && unread > 0 ? `Inbox, ${unread} unread` : place.label}
+            aria-label={place.id === "inbox" && needsYou > 0 ? `Inbox, ${needsYou} need${needsYou === 1 ? "s" : ""} you` : place.label}
             className={cn(
               "relative h-8 px-4 text-sm transition-colors",
               activeView === place.id ? "bg-surface-container-high font-semibold text-on-surface" : "text-outline hover:text-on-surface",
             )}
           >
             {place.label}
-            {place.id === "inbox" && unread > 0 && (
-              <span className="ml-1.5 rounded-full bg-primary px-1.5 font-mono text-[10px] font-bold text-on-primary">{unread}</span>
+            {place.id === "inbox" && needsYou > 0 && (
+              <span className="ml-1.5 rounded-full bg-primary px-1.5 font-mono text-[10px] font-bold text-on-primary">{needsYou}</span>
             )}
           </button>
         ))}

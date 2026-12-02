@@ -71,7 +71,7 @@ describe("AgentsView", () => {
     expect(within(row("builder")).getByTestId("badge-working")).toBeTruthy();
     expect(row("builder").textContent).toContain("Working · rebasing #749");
     expect(within(row("asker")).getByTestId("badge-asking")).toBeTruthy();
-    expect(row("asker").textContent).toContain("Waiting for you: merge #12?");
+    expect(row("asker").textContent).toContain("Needs you: merge #12?");
     expect(within(row("idle")).getByTestId("badge-online")).toBeTruthy();
     expect(row("idle").textContent).toContain("standing by");
     expect(row("gone").textContent).toContain("Last seen");

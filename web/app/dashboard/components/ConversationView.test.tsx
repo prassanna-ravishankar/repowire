@@ -151,6 +151,8 @@ describe("ConversationView", () => {
     fireEvent.click(screen.getByTestId("needs-you-pill"));
     expect(onNeedsYou).toHaveBeenCalled();
     expect(screen.getByTestId("talking-to").textContent).toContain("Every agent");
+    // No badge on the picker: the pill is the needs-you count.
+    expect(screen.getByTestId("talking-to").textContent).not.toMatch(/\d/);
     fireEvent.click(screen.getByTestId("talking-to"));
     const options = await screen.findAllByRole("option");
     expect(options[0].textContent).toContain("Every agent");

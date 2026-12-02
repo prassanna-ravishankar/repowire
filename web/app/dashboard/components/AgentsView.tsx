@@ -284,7 +284,7 @@ function AgentRow({ peer, waiting, circle, onOpen }: { peer: Peer; waiting: Inbo
   let line: string;
   let accent = false;
   if (waiting) {
-    line = `Waiting for you: ${waiting.text.replace(/\s+/g, " ").trim()}`;
+    line = `Needs you: ${waiting.text.replace(/\s+/g, " ").trim()}`;
     accent = true;
   } else if (peer.addressable === false) {
     line = `Can't take messages${peer.addressable_reason ? `: ${peer.addressable_reason}` : ""}`;
@@ -309,7 +309,7 @@ function AgentRow({ peer, waiting, circle, onOpen }: { peer: Peer; waiting: Inbo
         {working ? (
           <span data-testid="badge-working" className="absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 animate-pulse rounded-full bg-primary ring-2 ring-surface" title="Working" />
         ) : asking ? (
-          <span data-testid="badge-asking" className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-warning text-[9px] font-bold text-surface ring-2 ring-surface" title={waiting && isApproval(waiting) ? "Needs your approval" : "Waiting for you"}>
+          <span data-testid="badge-asking" className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-warning text-[9px] font-bold text-surface ring-2 ring-surface" title="Needs you">
             {waiting && isApproval(waiting) ? "✋" : "?"}
           </span>
         ) : !offline ? (

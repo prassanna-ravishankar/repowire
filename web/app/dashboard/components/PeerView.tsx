@@ -1104,8 +1104,8 @@ function inboxTag(item: InboxItem): { text: string; tone: string } {
   if (resolved) return { text: resolved, tone: "text-outline" };
   if (isOpenAsk(item)) {
     return isApproval(item)
-      ? { text: "Needs your approval", tone: "text-warning" }
-      : { text: "Needs your reply", tone: "text-primary" };
+      ? { text: "Needs you", tone: "text-warning" }
+      : { text: "Needs you", tone: "text-primary" };
   }
   if (item.kind === "ask") return { text: "Answered", tone: "text-outline" };
   if (item.kind === "answer") return { text: "Reply to you", tone: "text-primary" };

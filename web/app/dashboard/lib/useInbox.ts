@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { InboxItem, InboxReply } from "../types";
+import { isOpenAsk } from "./peerAsks";
 
 /** The dashboard's name as an inbox surface. */
 export const DASHBOARD_SURFACE = "dashboard";
@@ -9,6 +10,8 @@ export const DASHBOARD_SURFACE = "dashboard";
 export interface InboxState {
   items: InboxItem[];
   unread: number;
+  /** Every open ask to the human (GET /inbox?needs_reply=1), unpaged. */
+  needsYou: InboxItem[];
   loading: boolean;
   /** null when the inbox loaded; "unavailable" when the daemon has no human inbox. */
   error: string | null;
@@ -37,6 +40,9 @@ export function useInbox(apiBase: string, signal: number): InboxState {
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // What needs the human: read whole from the daemon, never from the loaded
+  // page, so an old open ask can't fall off it.
+  const [needsYou, setNeedsYou] = useState<InboxItem[]>([]);
   // Every load starts a generation; a response writes only while its
   // generation is current, so a reload overtakes a slower Load older.
   const genRef = useRef(0);
@@ -49,7 +55,7 @@ export function useInbox(apiBase: string, signal: number): InboxState {
     const gen = ++genRef.current;
     try {
       const limit = Math.min(Math.max(depthRef.current, INBOX_PAGE), INBOX_RELOAD_MAX);
-      const res = await fetch(`${apiBase}/inbox?limit=${limit}`);
+      const [res, open] = await Promise.all([fetch(`${apiBase}/inbox?limit=${limit}`), fetch(`${apiBase}/inbox?needs_reply=1`)]);
       if (gen !== genRef.current) return;
       if (res.status === 503) {
         setError("unavailable");
@@ -59,8 +65,16 @@ export function useInbox(apiBase: string, signal: number): InboxState {
         setError(`Error ${res.status}`);
         return;
       }
+      // What needs the human is never guessed: a failed read is a failed load.
+      if (!open.ok) {
+        setError(`Error ${open.status} reading what needs you`);
+        return;
+      }
       const data = (await res.json()) as { items?: InboxItem[]; next_cursor?: string | null };
+      const openData = (await open.json()) as { items?: InboxItem[] };
       if (gen !== genRef.current) return;
+      // An older daemon ignores needs_reply and sends the plain list.
+      setNeedsYou((openData.items ?? []).filter(isOpenAsk));
       const fresh = data.items ?? [];
       depthRef.current = fresh.length;
       setList({ items: fresh, cursor: data.next_cursor ?? null, gen });
@@ -104,7 +118,9 @@ export function useInbox(apiBase: string, signal: number): InboxState {
 
   const markRead = useCallback(
     (id: string) => {
-      setList((current) => ({ ...current, items: current.items.map((item) => (item.id === id ? { ...item, read: true } : item)) }));
+      const read = (item: InboxItem) => (item.id === id ? { ...item, read: true } : item);
+      setList((current) => ({ ...current, items: current.items.map(read) }));
+      setNeedsYou((current) => current.map(read));
       void fetch(`${apiBase}/inbox/${encodeURIComponent(id)}/read`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -136,5 +152,5 @@ export function useInbox(apiBase: string, signal: number): InboxState {
   );
 
   const unread = items.filter((item) => !item.read).length;
-  return { items, unread, loading, error, markRead, reply, hasOlder: list.cursor !== null, loadingOlder, loadOlder };
+  return { items, unread, needsYou, loading, error, markRead, reply, hasOlder: list.cursor !== null, loadingOlder, loadOlder };
 }
