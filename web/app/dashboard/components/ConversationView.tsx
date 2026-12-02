@@ -6,7 +6,7 @@
 // Everything shown comes from the daemon's projection; nothing is stored here
 // but the view (which conversation, which zoom) and the draft.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronDown, CornerDownRight, HelpCircle, Loader2, MessageSquare, Send, Users, X } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
 import {
@@ -19,6 +19,7 @@ import {
   sendConversation,
   useConversation,
   useConversations,
+  type Anchor,
   type ConvItem,
   type ConversationRow,
   type OpenAsk,
@@ -26,57 +27,55 @@ import {
 } from "../lib/conversation";
 import { EmptyState } from "../../ui";
 
-export interface ConversationFocus {
-  id: string;
-  seq: number;
+/** What the Talk view shows. The page keeps it, so it survives tab switches. */
+export interface TalkState {
+  peer: string;
+  zoom: Zoom;
+  types: string[];
+  /** An item the view is held at (an Inbox jump), until the reader lets go. */
+  anchor: Anchor | null;
+}
+
+export const INITIAL_TALK: TalkState = { peer: ALL_PEERS, zoom: "direct", types: [], anchor: null };
+
+/** The Every agent view held at one item: an Inbox item's home. */
+export function talkAt(prev: TalkState, id: string): TalkState {
+  return { ...prev, peer: ALL_PEERS, anchor: { id, seq: (prev.anchor?.seq ?? 0) + 1 } };
 }
 
 export function ConversationView({
   apiBase,
   signal,
-  focus,
+  talk,
+  onTalk,
   onNeedsYou,
   onMarkRead,
 }: {
   apiBase: string;
   /** Bumped on every conversation or activity signal from the event stream. */
   signal: number;
-  /** An item to open the Every agent view at (an Inbox tap). */
-  focus: ConversationFocus | null;
+  talk: TalkState;
+  onTalk: (next: TalkState) => void;
   /** The pill's tap: the Inbox's needs-you list. */
   onNeedsYou: () => void;
   onMarkRead: (id: string) => void;
 }) {
-  const [peer, setPeer] = useState<string>(ALL_PEERS);
-  const [zoom, setZoom] = useState<Zoom>("direct");
-  const [types, setTypes] = useState<string[]>([]);
-  // A focus opens the Every agent view, where every item has its home.
-  // Adjusted while rendering when a new focus arrives (no effect needed).
-  const [activeFocus, setActiveFocus] = useState<ConversationFocus | null>(focus);
-  const [seenFocus, setSeenFocus] = useState<ConversationFocus | null>(focus);
-  if (focus !== seenFocus) {
-    setSeenFocus(focus);
-    if (focus) {
-      setPeer(ALL_PEERS);
-      setActiveFocus(focus);
-    }
-  }
+  const { peer, zoom, types, anchor } = talk;
+  // Any change of view lets go of the anchor.
+  const view = useCallback((change: Partial<TalkState>) => onTalk({ ...talk, anchor: null, ...change }), [talk, onTalk]);
 
   // An explicit Reply on an item, for the conversation it was made in.
   const [reply, setReply] = useState<{ peer: string; item: ConvItem } | null>(null);
   const replyTo = reply && reply.peer === peer ? reply.item : null;
   const setReplyTo = useCallback((item: ConvItem | null) => setReply(item ? { peer, item } : null), [peer]);
 
-  const conv = useConversation(apiBase, peer, zoom, types, signal, activeFocus);
+  const letGo = useCallback(() => onTalk({ ...talk, anchor: null }), [talk, onTalk]);
+  const conv = useConversation(apiBase, peer, zoom, types, signal, anchor, letGo);
   const { rows } = useConversations(apiBase, signal);
   const row = rows.find((r) => r.peer === peer);
   const totals = rows.find((r) => r.peer === ALL_PEERS);
   const needsYou = conv.openAsks.length;
-
-  const pick = useCallback((next: string) => {
-    setActiveFocus(null);
-    setPeer(next);
-  }, []);
+  const threadKey = `${peer}|${zoom}|${types.join(",")}|${anchor?.seq ?? ""}`;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="conversation-view">
@@ -92,13 +91,14 @@ export function ConversationView({
               {needsYou} need{needsYou === 1 ? "s" : ""} you
             </button>
           )}
-          <TalkingTo rows={rows} peer={peer} unread={totals?.unread_count ?? 0} onPick={pick} />
+          <TalkingTo rows={rows} peer={peer} unread={totals?.unread_count ?? 0} onPick={(next) => view({ peer: next })} />
         </div>
-        <ZoomControl zoom={zoom} onZoom={(z) => { setActiveFocus(null); setZoom(z); }} />
-        {zoom === "all" && <TypeToggles types={types} onTypes={setTypes} />}
+        <ZoomControl zoom={zoom} onZoom={(z) => view({ zoom: z })} />
+        {zoom === "all" && <TypeToggles types={types} onTypes={(t) => view({ types: t })} />}
       </div>
 
       <Thread
+        key={threadKey}
         apiBase={apiBase}
         items={conv.items}
         peer={peer}
@@ -109,6 +109,7 @@ export function ConversationView({
         loadingOlder={conv.loadingOlder}
         onLoadOlder={conv.loadOlder}
         centred={conv.centred}
+        onLatest={anchor ? letGo : undefined}
         onMarkRead={onMarkRead}
         onReply={setReplyTo}
       />
@@ -119,7 +120,7 @@ export function ConversationView({
           apiBase={apiBase}
           peer={peer}
           peerName={peer === ALL_PEERS ? "Orchestrator" : (row?.display_name ?? peer)}
-          openAsk={newestOpenAsk(conv.openAsks, peer)}
+          openAsk={peer === ALL_PEERS ? null : newestOpenAsk(conv.openAsks, peer)}
           replyTo={replyTo}
           onClearReply={() => setReplyTo(null)}
         />
@@ -143,8 +144,15 @@ function TalkingTo({ rows, peer, unread, onPick }: { rows: ConversationRow[]; pe
     const close = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    const escape = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
     document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", escape);
+    };
   }, [open]);
   const current = rows.find((r) => r.peer === peer);
   const name = peer === ALL_PEERS ? "Every agent" : (current?.display_name ?? peer);
@@ -173,10 +181,10 @@ function TalkingTo({ rows, peer, unread, onPick }: { rows: ConversationRow[]; pe
         )}
       </button>
       {open && (
-        <div role="listbox" aria-label="Talking to" className="absolute right-0 z-20 mt-2 w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-border bg-surface shadow-lg">
-          <ul className="max-h-[60vh] overflow-y-auto">
+        <div className="absolute right-0 z-20 mt-2 w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-border bg-surface shadow-lg">
+          <ul role="listbox" aria-label="Talking to" className="max-h-[60vh] overflow-y-auto">
             {list.map((r) => (
-              <li key={r.peer}>
+              <li key={r.peer} role="none">
                 <button
                   role="option"
                   aria-selected={r.peer === peer}
@@ -255,7 +263,7 @@ function ZoomControl({ zoom, onZoom }: { zoom: Zoom; onZoom: (zoom: Zoom) => voi
 function TypeToggles({ types, onTypes }: { types: string[]; onTypes: (types: string[]) => void }) {
   const toggle = (id: string) => onTypes(types.includes(id) ? types.filter((t) => t !== id) : [...types, id]);
   return (
-    <div className="flex flex-wrap gap-1.5" aria-label="Show only">
+    <div className="flex flex-wrap gap-1.5" role="group" aria-label="Show only">
       {ACTIVITY_TYPES.map((t) => (
         <button
           key={t.id}
@@ -284,6 +292,7 @@ function Thread({
   loadingOlder,
   onLoadOlder,
   centred,
+  onLatest,
   onMarkRead,
   onReply,
 }: {
@@ -296,39 +305,43 @@ function Thread({
   hasOlder: boolean;
   loadingOlder: boolean;
   onLoadOlder: () => Promise<void>;
-  centred: ConversationFocus | null;
+  centred: Anchor | null;
+  /** Held at an anchor: let go and follow the newest items. */
+  onLatest?: () => void;
   onMarkRead: (id: string) => void;
   onReply: (item: ConvItem) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
-  const pinned = useRef(true);
+  // Held at an anchor, the thread never jumps to the bottom on its own.
+  const pinned = useRef(!onLatest);
   const centredSeq = useRef<number | null>(null);
 
   // Follow the newest item while the reader is at the bottom; a jump centres
-  // its item once.
+  // its item once (an item folded into another row is not looked for again).
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
     if (centred && centredSeq.current !== centred.seq) {
+      centredSeq.current = centred.seq;
       const target = el.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(centred.id)}"]`);
-      if (target) {
-        centredSeq.current = centred.seq;
-        target.scrollIntoView?.({ block: "center" });
-        pinned.current = false;
-        return;
-      }
+      target?.scrollIntoView?.({ block: "center" });
+      pinned.current = false;
+      return;
     }
     if (pinned.current) el.scrollTop = el.scrollHeight;
   }, [items, centred]);
 
-  // Reading on any surface clears it everywhere: what is shown here, while
-  // the tab is in view, is read.
-  useEffect(() => {
-    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-    for (const it of items) {
-      if (it.unread && it.source === "inbox" && !fromHuman(it)) onMarkRead(it.id);
-    }
-  }, [items, onMarkRead]);
+  // Reading on any surface clears it everywhere: an item is read once it has
+  // been on screen in a tab in front, never just for being loaded.
+  const seen = useRef(new Set<string>());
+  const markSeen = useCallback(
+    (id: string) => {
+      if (seen.current.has(id)) return;
+      seen.current.add(id);
+      onMarkRead(id);
+    },
+    [onMarkRead],
+  );
 
   const onScroll = () => {
     const el = scroller.current;
@@ -372,18 +385,62 @@ function Thread({
           </button>
         </div>
       )}
-      <ol className="space-y-2">
+      <ol className="space-y-2" aria-label="Conversation">
         {items.map((item) => (
-          <li key={item.id} data-item-id={item.id} className={cn(centred?.id === item.id && "rounded ring-2 ring-primary/50")}>
+          <SeenItem
+            key={item.id}
+            id={item.id}
+            onSeen={item.unread && item.source === "inbox" && !fromHuman(item) ? markSeen : undefined}
+            className={cn(centred?.id === item.id && "rounded ring-2 ring-primary/50")}
+          >
             {item.kind === "activity" ? (
               <ActivityRow item={item} showPeer={peer === ALL_PEERS} />
             ) : (
               <MessageRow item={item} apiBase={apiBase} showPeer={peer === ALL_PEERS} onReply={zoom === "all" ? undefined : onReply} />
             )}
-          </li>
+          </SeenItem>
         ))}
       </ol>
+      {onLatest && (
+        <div className="sticky bottom-2 mt-3 flex justify-center">
+          <button
+            onClick={onLatest}
+            className="rounded-full border border-border bg-surface px-3 py-1 font-mono text-[10px] uppercase tracking-[0.16em] text-outline shadow hover:text-on-surface"
+          >
+            jump to latest
+          </button>
+        </div>
+      )}
     </div>
+  );
+}
+
+/**
+ * A thread row that reports, once, when at least half of it has been on
+ * screen while the tab was in front. Without IntersectionObserver nothing is
+ * reported: an item is never marked read unseen.
+ */
+function SeenItem({ id, onSeen, className, children }: { id: string; onSeen?: (id: string) => void; className?: string; children: ReactNode }) {
+  const ref = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !onSeen || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting) && document.visibilityState === "visible") {
+          onSeen(id);
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.5 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [id, onSeen]);
+  return (
+    <li ref={ref} data-item-id={id} className={className}>
+      {children}
+    </li>
   );
 }
 
@@ -467,7 +524,7 @@ function MessageRow({ item, apiBase, showPeer, onReply }: { item: ConvItem; apiB
           </p>
         )}
         {onReply && !mine && (
-          <button onClick={() => onReply(item)} className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] text-outline hover:text-on-surface">
+          <button onClick={() => onReply(item)} aria-label={`Reply to ${partyName(item.from) || "this"}: ${item.excerpt.slice(0, 40)}`} className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] text-outline hover:text-on-surface">
             <CornerDownRight className="h-3 w-3" /> reply
           </button>
         )}
@@ -515,14 +572,32 @@ function Composer({
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
-  // The open ask the next send answers, until the human dismisses it.
+  // The open ask the next send answers, until the human dismisses it. The
+  // target is fixed when they start typing: an ask that arrives meanwhile
+  // never takes their words. undefined: not typing yet, the chip follows.
   const [dismissed, setDismissed] = useState<string | null>(null);
-  const chipAsk = openAsk && dismissed !== openAsk.id ? openAsk : null;
+  const [locked, setLocked] = useState<{ id: string; label: string } | null | undefined>(undefined);
+  const chipAsk = openAsk && dismissed !== openAsk.id ? { id: openAsk.id, label: openAsk.excerpt } : null;
+  const auto = locked === undefined ? chipAsk : locked;
   const target = useMemo(() => {
     if (replyTo) return { id: replyTo.id, label: replyTo.excerpt, explicit: true };
-    if (chipAsk) return { id: chipAsk.id, label: chipAsk.excerpt, explicit: false };
+    if (auto) return { ...auto, explicit: false };
     return null;
-  }, [replyTo, chipAsk]);
+  }, [replyTo, auto]);
+
+  const edit = (value: string) => {
+    if (!text && value) setLocked(chipAsk);
+    if (!value) setLocked(undefined);
+    setText(value);
+  };
+  const dismiss = () => {
+    if (target?.explicit) {
+      onClearReply();
+      return;
+    }
+    if (target) setDismissed(target.id);
+    if (locked !== undefined) setLocked(null);
+  };
 
   const send = async () => {
     const body = text.trim();
@@ -541,6 +616,7 @@ function Composer({
       return;
     }
     setText("");
+    setLocked(undefined);
     onClearReply();
     setStatus({ ok: true, message: result.answered ? "answered" : "sent" });
   };
@@ -561,7 +637,7 @@ function Composer({
           <span className="min-w-0 flex-1 truncate text-on-surface">{target.label}</span>
           <button
             aria-label="Send as a new message instead"
-            onClick={() => (target.explicit ? onClearReply() : setDismissed(chipAsk?.id ?? null))}
+            onClick={dismiss}
             className="shrink-0 hover:text-on-surface"
           >
             <X className="h-3.5 w-3.5" />
@@ -571,7 +647,7 @@ function Composer({
       <div className="flex items-end gap-2">
         <textarea
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => edit(e.target.value)}
           onKeyDown={onKey}
           rows={1}
           placeholder={`Message ${peerName}`}

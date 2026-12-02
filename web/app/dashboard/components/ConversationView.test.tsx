@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConversationView, newestOpenAsk, type ConversationFocus } from "./ConversationView";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConversationView, INITIAL_TALK, newestOpenAsk, talkAt, type TalkState } from "./ConversationView";
 import type { ConvItem, OpenAsk } from "../lib/conversation";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -38,9 +39,11 @@ const MINE: ConvItem = {
   to: ORCH,
   excerpt: "status?",
   created_at: "2026-12-02T02:59:00Z",
+  unread: true,
 };
 
 const OPEN: OpenAsk = { id: "inb-ask", peer: ALPHA.peer_id, peer_name: "alpha", correlation_id: "ask-12", excerpt: "merge #12?", created_at: ASK.created_at };
+const NEWER: OpenAsk = { id: "inb-drop", peer: ALPHA.peer_id, peer_name: "alpha", correlation_id: "ask-13", excerpt: "drop the staging DB?", created_at: "2026-12-02T03:05:00Z" };
 
 const ROWS = {
   conversations: [
@@ -52,8 +55,15 @@ const ROWS = {
 
 type Call = { url: string; init?: RequestInit };
 
-/** fetch stub: the projection's reads, and the send recorded. around= misses with not_in_zoom unless aroundHit. */
-function stubFetch({ items = [MINE, ASK], openAsks = [OPEN], aroundHit = true }: { items?: ConvItem[]; openAsks?: OpenAsk[]; aroundHit?: boolean } = {}) {
+/** The daemon as the stub answers it; tests change it between reloads. */
+interface Daemon {
+  items: ConvItem[];
+  openAsks: OpenAsk[];
+  aroundHit: boolean;
+}
+
+function stubFetch(daemon: Partial<Daemon> = {}) {
+  const state: Daemon = { items: [MINE, ASK], openAsks: [OPEN], aroundHit: true, ...daemon };
   const calls: Call[] = [];
   vi.stubGlobal(
     "fetch",
@@ -62,20 +72,40 @@ function stubFetch({ items = [MINE, ASK], openAsks = [OPEN], aroundHit = true }:
       if (url.startsWith("/conversations")) return jsonResponse(ROWS);
       if (url.startsWith("/conversation?")) {
         const q = new URLSearchParams(url.split("?")[1]);
-        if (q.get("around") && !aroundHit) return jsonResponse({ detail: "not here", code: "not_in_zoom" }, 404);
-        return jsonResponse({ peer: q.get("peer"), zoom: q.get("zoom"), items, older: null, newer: null, open_asks: openAsks });
+        if (q.get("around") && !state.aroundHit) return jsonResponse({ detail: "not here", code: "not_in_zoom" }, 404);
+        return jsonResponse({ peer: q.get("peer"), zoom: q.get("zoom"), items: state.items, older: null, newer: null, open_asks: state.openAsks });
       }
       if (url === "/conversation" && init?.method === "POST") return jsonResponse({ ok: true, id: "inb-new", peer: ORCH.peer_id, duplicate: false });
       return jsonResponse({ ok: true });
     }),
   );
-  return calls;
+  return { calls, state };
 }
 
-function view(props: Partial<{ focus: ConversationFocus | null; onNeedsYou: () => void; onMarkRead: (id: string) => void }> = {}) {
-  return render(
-    <ConversationView apiBase="" signal={0} focus={props.focus ?? null} onNeedsYou={props.onNeedsYou ?? (() => {})} onMarkRead={props.onMarkRead ?? (() => {})} />,
-  );
+/** IntersectionObserver that reports every observed row as on screen. */
+class SeeAll {
+  constructor(private cb: IntersectionObserverCallback) {}
+  observe(el: Element) {
+    this.cb([{ isIntersecting: true, target: el } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+  }
+  disconnect() {}
+  unobserve() {}
+  takeRecords() {
+    return [];
+  }
+}
+
+let latestTalk: TalkState = INITIAL_TALK;
+let bump: () => void = () => {};
+let jump: (id: string) => void = () => {};
+
+function Harness({ initial = INITIAL_TALK, onNeedsYou = () => {}, onMarkRead = () => {} }: { initial?: TalkState; onNeedsYou?: () => void; onMarkRead?: (id: string) => void }) {
+  const [talk, setTalk] = useState<TalkState>(initial);
+  const [signal, setSignal] = useState(0);
+  latestTalk = talk;
+  bump = () => setSignal((n) => n + 1);
+  jump = (id) => setTalk((prev) => talkAt(prev, id));
+  return <ConversationView apiBase="" signal={signal} talk={talk} onTalk={setTalk} onNeedsYou={onNeedsYou} onMarkRead={onMarkRead} />;
 }
 
 /** The thread shows text (the Replying-to chip may repeat it). */
@@ -85,6 +115,11 @@ async function inThread(text: string) {
 
 const reads = (calls: Call[]) => calls.filter((c) => c.url.startsWith("/conversation?")).map((c) => new URLSearchParams(c.url.split("?")[1]));
 const posts = (calls: Call[]) => calls.filter((c) => c.init?.method === "POST" && c.url === "/conversation").map((c) => JSON.parse(String(c.init?.body)));
+const alphaView: TalkState = { ...INITIAL_TALK, peer: ALPHA.peer_id };
+
+beforeEach(() => {
+  latestTalk = INITIAL_TALK;
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -92,9 +127,9 @@ afterEach(() => {
 
 describe("ConversationView", () => {
   it("opens on Every agent at Direct, with the pill and the picker's counts", async () => {
-    const calls = stubFetch();
+    const { calls } = stubFetch();
     const onNeedsYou = vi.fn();
-    view({ onNeedsYou });
+    render(<Harness onNeedsYou={onNeedsYou} />);
     expect(await inThread("merge #12?")).toBeTruthy();
     const first = reads(calls)[0];
     expect(first.get("peer")).toBe("*");
@@ -109,38 +144,71 @@ describe("ConversationView", () => {
     expect(options[2].textContent).toContain("? 1");
   });
 
-  it("marks shown unread items read, never the human's own", async () => {
+  it("marks an item read only once it has been on screen, never the human's own", async () => {
     stubFetch();
     const onMarkRead = vi.fn();
-    view({ onMarkRead });
+    const first = render(<Harness onMarkRead={onMarkRead} />);
     await inThread("merge #12?");
-    expect(onMarkRead).toHaveBeenCalledWith("inb-ask");
+    expect(onMarkRead).not.toHaveBeenCalled(); // no IntersectionObserver: nothing is seen
+    first.unmount();
+
+    vi.stubGlobal("IntersectionObserver", SeeAll);
+    render(<Harness onMarkRead={onMarkRead} />);
+    await waitFor(() => expect(onMarkRead).toHaveBeenCalledWith("inb-ask"));
+    expect(onMarkRead).toHaveBeenCalledTimes(1);
     expect(onMarkRead).not.toHaveBeenCalledWith("inb-mine");
   });
 
-  it("sends from Every agent with no to, answering the open ask until it is dismissed", async () => {
-    const calls = stubFetch();
-    view();
+  it("in Every agent a new message goes to the orchestrator, never answering an ask on its own", async () => {
+    const { calls } = stubFetch();
+    render(<Harness />);
     await inThread("merge #12?");
-    expect(screen.getByTestId("replying-to").textContent).toContain("merge #12?");
+    expect(screen.queryByTestId("replying-to")).toBeNull();
     const box = screen.getByLabelText("Message Orchestrator");
-    fireEvent.change(box, { target: { value: "yes" } });
+    fireEvent.change(box, { target: { value: "status?" } });
     fireEvent.keyDown(box, { key: "Enter" });
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
-    expect(posts(calls)[0]).toMatchObject({ text: "yes", in_reply_to: "inb-ask", surface: "dashboard" });
+    expect(posts(calls)[0]).toMatchObject({ text: "status?", surface: "dashboard" });
     expect(posts(calls)[0].to).toBeUndefined();
+    expect(posts(calls)[0].in_reply_to).toBeUndefined();
     expect(posts(calls)[0].idempotency_key).toBeTruthy();
+  });
 
-    fireEvent.click(screen.getByLabelText("Send as a new message instead"));
-    fireEvent.change(box, { target: { value: "new topic" } });
+  it("in an agent's view the chip answers the ask shown when typing began, even if a newer one arrives", async () => {
+    const { calls, state } = stubFetch();
+    render(<Harness initial={alphaView} />);
+    await inThread("merge #12?");
+    expect(screen.getByTestId("replying-to").textContent).toContain("merge #12?");
+    const box = screen.getByLabelText("Message alpha");
+    fireEvent.change(box, { target: { value: "yes" } });
+
+    state.openAsks = [OPEN, NEWER];
+    act(() => bump());
+    await waitFor(() => expect(reads(calls).length).toBeGreaterThan(1));
+    expect(screen.getByTestId("replying-to").textContent).toContain("merge #12?");
     fireEvent.keyDown(box, { key: "Enter" });
-    await waitFor(() => expect(posts(calls)).toHaveLength(2));
-    expect(posts(calls)[1].in_reply_to).toBeUndefined();
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(posts(calls)[0]).toMatchObject({ text: "yes", in_reply_to: "inb-ask" });
+    expect(posts(calls)[0].to).toBeUndefined();
+  });
+
+  it("dismissing the chip while typing sends a new message to the agent", async () => {
+    const { calls } = stubFetch();
+    render(<Harness initial={alphaView} />);
+    await inThread("merge #12?");
+    const box = screen.getByLabelText("Message alpha");
+    fireEvent.change(box, { target: { value: "new topic" } });
+    fireEvent.click(screen.getByLabelText("Send as a new message instead"));
+    expect(screen.queryByTestId("replying-to")).toBeNull();
+    fireEvent.click(screen.getByLabelText("Send"));
+    await waitFor(() => expect(posts(calls)).toHaveLength(1));
+    expect(posts(calls)[0]).toMatchObject({ text: "new topic", to: ALPHA.peer_id });
+    expect(posts(calls)[0].in_reply_to).toBeUndefined();
   });
 
   it("talks to the picked peer, and is read-only at All with type toggles", async () => {
-    const calls = stubFetch({ openAsks: [] });
-    view();
+    const { calls } = stubFetch({ openAsks: [] });
+    render(<Harness />);
     await inThread("merge #12?");
     fireEvent.click(screen.getByTestId("talking-to"));
     fireEvent.click((await screen.findAllByRole("option"))[2]);
@@ -159,10 +227,10 @@ describe("ConversationView", () => {
   });
 
   it("an explicit Reply goes to the item's own peer", async () => {
-    const calls = stubFetch({ openAsks: [] });
-    view();
+    const { calls } = stubFetch({ openAsks: [] });
+    render(<Harness />);
     await inThread("merge #12?");
-    fireEvent.click(screen.getByRole("button", { name: /reply/i }));
+    fireEvent.click(screen.getByRole("button", { name: /reply to @alpha/i }));
     fireEvent.change(screen.getByLabelText("Message Orchestrator"), { target: { value: "on it" } });
     fireEvent.click(screen.getByLabelText("Send"));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
@@ -170,20 +238,29 @@ describe("ConversationView", () => {
     expect(posts(calls)[0].to).toBeUndefined();
   });
 
-  it("opens a focus around its item, and falls back to the newest page when it is not at this zoom", async () => {
-    let calls = stubFetch();
-    const { unmount } = view({ focus: { id: "inb-ask", seq: 1 } });
+  it("a jump holds the view at its item across live reloads until the reader lets go", async () => {
+    const { calls } = stubFetch();
+    render(<Harness initial={alphaView} />);
     await inThread("merge #12?");
-    expect(reads(calls)[0].get("around")).toBe("inb-ask");
-    unmount();
-    vi.unstubAllGlobals();
+    act(() => jump("inb-ask"));
+    expect(latestTalk.peer).toBe("*");
+    await waitFor(() => expect(reads(calls).at(-1)?.get("around")).toBe("inb-ask"));
+    act(() => bump());
+    await waitFor(() => expect(reads(calls).filter((q) => q.get("around") === "inb-ask").length).toBe(2));
 
-    calls = stubFetch({ aroundHit: false });
-    view({ focus: { id: "inb-gone", seq: 1 } });
+    fireEvent.click(await screen.findByRole("button", { name: "jump to latest" }));
+    expect(latestTalk.anchor).toBeNull();
+    await waitFor(() => expect(reads(calls).at(-1)?.get("around")).toBeNull());
+  });
+
+  it("a jump to an item not at this zoom shows the newest page and lets go", async () => {
+    const { calls } = stubFetch({ aroundHit: false });
+    render(<Harness initial={talkAt(INITIAL_TALK, "inb-gone")} />);
     expect(await inThread("merge #12?")).toBeTruthy();
     const q = reads(calls);
     expect(q[0].get("around")).toBe("inb-gone");
     expect(q[1].get("around")).toBeNull();
+    await waitFor(() => expect(latestTalk.anchor).toBeNull());
   });
 });
 

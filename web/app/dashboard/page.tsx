@@ -6,7 +6,7 @@ import { useEventStream } from "./lib/useEventStream";
 import { useInbox } from "./lib/useInbox";
 import { activeRuntimeCircles } from "./lib/orchestrators";
 import { BroadcastDialog } from "./components/BroadcastDialog";
-import { ConversationView, type ConversationFocus } from "./components/ConversationView";
+import { ConversationView, INITIAL_TALK, talkAt, type TalkState } from "./components/ConversationView";
 import { SettingsDialog, SpawnDialog } from "./components/DashboardDialogs";
 import { InboxView } from "./components/InboxView";
 import { JobsView } from "./components/JobsView";
@@ -64,7 +64,8 @@ function DashboardInner() {
       setConvSignal((value) => value + 1);
     }, 250);
   }, []);
-  const [convFocus, setConvFocus] = useState<ConversationFocus | null>(null);
+  // The Talk view (conversation, zoom, filters, anchor), kept across tabs.
+  const [talk, setTalk] = useState<TalkState>(INITIAL_TALK);
   const [inboxNeedsYou, setInboxNeedsYou] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [inboxSignal, setInboxSignal] = useState(0);
@@ -309,7 +310,7 @@ function DashboardInner() {
   // An Inbox item's home: the Every agent view, centred on it.
   const openInConversation = useCallback((id: string) => {
     setSelectedPeerId(null);
-    setConvFocus((prev) => ({ id, seq: (prev?.seq ?? 0) + 1 }));
+    setTalk((prev) => talkAt(prev, id));
     setMainView("talk");
     setMobileTab("talk");
   }, []);
@@ -461,7 +462,8 @@ function DashboardInner() {
             <ConversationView
               apiBase={API_BASE}
               signal={convSignal + refreshSignal}
-              focus={convFocus}
+              talk={talk}
+              onTalk={setTalk}
               onNeedsYou={openNeedsYou}
               onMarkRead={inbox.markRead}
             />

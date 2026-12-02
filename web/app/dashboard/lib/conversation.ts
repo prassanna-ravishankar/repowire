@@ -139,15 +139,24 @@ export interface ConversationState {
   loadingOlder: boolean;
   error: string | null;
   loadOlder: () => Promise<void>;
-  /** The item the last around= load centred on, with its load's sequence. */
-  centred: { id: string; seq: number } | null;
+  /** The anchor the shown page was read around, once it landed. */
+  centred: Anchor | null;
+}
+
+/** An item the view is held at (an Inbox jump), with the jump's sequence. */
+export interface Anchor {
+  id: string;
+  seq: number;
 }
 
 /**
- * One conversation at one zoom. It reads the newest page, or the page around
- * `focus` when one is given, and reads again whenever `signal` changes (the
- * page bumps it on every conversation event). A reload reads as many items as
- * are loaded, so paging back is kept.
+ * One conversation at one zoom. Without an anchor it reads the newest page;
+ * with one it reads the page around that item, and keeps reading around it on
+ * every reload, so live events never swap the page out under the reader. It
+ * reads again whenever `signal` changes (the page bumps it on conversation
+ * events). A reload reads as many items as are loaded, so paging back is kept.
+ * When the anchor is not in this conversation at this zoom, `onAnchorMiss`
+ * is called and the newest page is shown.
  */
 export function useConversation(
   apiBase: string,
@@ -155,48 +164,62 @@ export function useConversation(
   zoom: Zoom,
   types: string[],
   signal: number,
-  focus: { id: string; seq: number } | null,
+  anchor: Anchor | null,
+  onAnchorMiss: () => void,
 ): ConversationState {
-  const [page, setPage] = useState<{ items: ConvItem[]; older: string | null; openAsks: OpenAsk[] }>({ items: [], older: null, openAsks: [] });
+  type Page = { items: ConvItem[]; older: string | null; openAsks: OpenAsk[]; centred: Anchor | null };
+  const empty: Page = { items: [], older: null, openAsks: [], centred: null };
+  const [page, setPage] = useState<Page>(empty);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [centred, setCentred] = useState<{ id: string; seq: number } | null>(null);
   const genRef = useRef(0);
   const depthRef = useRef(PAGE);
-  // A focus is read once, by the load it triggered; later reloads read newest.
-  const focusDoneRef = useRef<number | null>(null);
+  const missRef = useRef(onAnchorMiss);
+  useEffect(() => {
+    missRef.current = onAnchorMiss;
+  }, [onAnchorMiss]);
   const typeKey = types.join(",");
 
-  // A new view starts at one page.
+  // A new view (conversation, zoom, filters or anchor) starts empty, at one
+  // page: the previous view's items are never shown under the new header.
+  const viewKey = `${peer}|${zoom}|${typeKey}|${anchor ? `${anchor.id}#${anchor.seq}` : ""}`;
+  const [shownKey, setShownKey] = useState(viewKey);
+  if (shownKey !== viewKey) {
+    setShownKey(viewKey);
+    setPage(empty);
+    setError(null);
+    setLoading(true);
+  }
+
   useEffect(() => {
     depthRef.current = PAGE;
-  }, [peer, zoom, typeKey]);
+  }, [viewKey]);
 
   useEffect(() => {
     const gen = ++genRef.current;
-    const pendingFocus = focus && focusDoneRef.current !== focus.seq ? focus : null;
     const load = async () => {
       setLoading(true);
       const typeList = typeKey ? typeKey.split(",") : [];
+      const limit = String(Math.min(Math.max(depthRef.current, PAGE), RELOAD_MAX));
       try {
         let data: ConversationPage;
-        if (pendingFocus) {
-          focusDoneRef.current = pendingFocus.seq;
+        let centred: Anchor | null = null;
+        if (anchor) {
           try {
-            data = await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { around: pendingFocus.id, limit: String(PAGE) }));
-            if (gen === genRef.current) setCentred({ id: pendingFocus.id, seq: pendingFocus.seq });
+            data = await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { around: anchor.id, limit }));
+            centred = anchor;
           } catch (err) {
-            // Not at this zoom (or gone): fall back to the newest page.
+            // Not at this zoom (or gone): the newest page, and the view lets go.
             if (!(err instanceof HttpError) || err.status !== 404) throw err;
-            data = await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { limit: String(PAGE) }));
+            data = await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { limit }));
+            if (gen === genRef.current) missRef.current();
           }
         } else {
-          const limit = Math.min(Math.max(depthRef.current, PAGE), RELOAD_MAX);
-          data = await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { limit: String(limit) }));
+          data = await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { limit }));
         }
         if (gen !== genRef.current) return;
-        setPage({ items: data.items ?? [], older: data.older ?? null, openAsks: data.open_asks ?? [] });
+        setPage({ items: data.items ?? [], older: data.older ?? null, openAsks: data.open_asks ?? [], centred });
         setError(null);
       } catch (err) {
         if (gen !== genRef.current) return;
@@ -206,11 +229,14 @@ export function useConversation(
       }
     };
     void load();
-  }, [apiBase, peer, zoom, typeKey, signal, focus]);
+    // anchor is part of viewKey.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiBase, viewKey, signal]);
 
   const loadOlder = useCallback(async () => {
     if (!page.older || loadingOlder) return;
-    const gen = genRef.current;
+    // An older page supersedes any reload in flight, which read fewer items.
+    const gen = ++genRef.current;
     setLoadingOlder(true);
     try {
       const typeList = typeKey ? typeKey.split(",") : [];
@@ -220,12 +246,13 @@ export function useConversation(
         const seen = new Set(prev.items.map((it) => it.id));
         const older = (data.items ?? []).filter((it) => !seen.has(it.id));
         depthRef.current = prev.items.length + older.length;
-        return { items: [...older, ...prev.items], older: data.older ?? null, openAsks: prev.openAsks };
+        return { ...prev, items: [...older, ...prev.items], older: data.older ?? null };
       });
     } catch (err) {
       if (gen === genRef.current) setError(err instanceof Error ? err.message : "failed to load older items");
     } finally {
       setLoadingOlder(false);
+      setLoading(false);
     }
   }, [apiBase, peer, zoom, typeKey, page.older, loadingOlder]);
 
@@ -237,7 +264,7 @@ export function useConversation(
     loadingOlder,
     error,
     loadOlder,
-    centred,
+    centred: page.centred,
   };
 }
 
