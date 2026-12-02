@@ -202,7 +202,7 @@ struct ConversationTab: View {
                 // About one agent; every agent has nothing to show, and its
                 // title needs the room.
                 if !feed.isEveryAgent {
-                    Button("Agent info", systemImage: "info") { showInfo = true }
+                    Button("About \(title)", systemImage: "info") { showInfo = true }
                         .labelStyle(.iconOnly)
                         .fontWeight(.light)
                         .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
@@ -570,13 +570,13 @@ struct ItemRow: View {
                 case "lost": "Lost"
                 default: "Closed"
                 }
-            return .init(text: text, symbol: "minus.circle", tint: Theme.Palette.muted)
+            return .settled(resolution.state, text)
         }
         switch item.state {
-        case "answered": return .init(text: "Answered", symbol: "checkmark", tint: Theme.Palette.muted)
-        case "expired": return .init(text: "Expired", symbol: "clock", tint: Theme.Palette.muted)
-        case "lost": return .init(text: "Lost", symbol: "minus.circle", tint: Theme.Palette.muted)
-        case "closed": return .init(text: "Closed", symbol: "minus.circle", tint: Theme.Palette.muted)
+        case "answered": return .settled("answered", "Answered")
+        case "expired": return .settled("expired", "Expired")
+        case "lost": return .settled("lost", "Lost")
+        case "closed": return .settled("closed", "Closed")
         default: return nil
         }
     }

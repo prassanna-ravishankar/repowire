@@ -187,7 +187,7 @@ struct PeerRow: View {
             return [peer.activityLabel, peer.description].compactMap(\.self).joined(separator: " · ")
         }
         if peer.status == .offline, let seen = peer.lastSeenDate {
-            return "Last seen \(seen.formatted(.relative(presentation: .named)))"
+            return "Last seen \(seen.ago())"
         }
         return peer.description ?? peer.activityLabel
     }

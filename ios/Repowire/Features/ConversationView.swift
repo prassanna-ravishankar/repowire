@@ -237,7 +237,7 @@ struct ConversationView<Top: View>: View {
                     // Like Messages: earlier history loads as you reach the top.
                     Group {
                         if olderFailed {
-                            Button("Couldn't load earlier messages. Retry", systemImage: "arrow.clockwise") {
+                            Button("Couldn't load earlier messages. Try again", systemImage: "arrow.clockwise") {
                                 Task { await loadOlder(peer) }
                             }
                             .font(.footnote)
@@ -330,7 +330,7 @@ struct ConversationView<Top: View>: View {
 
     private func subtitle(_ peer: Peer) -> String {
         if peer.status == .offline, let seen = peer.lastSeenDate {
-            return "Last seen \(seen.formatted(.relative(presentation: .named)))"
+            return "Last seen \(seen.ago())"
         }
         guard isHome else { return peer.activityLabel }
         let working = model.workingPeers.count
@@ -984,17 +984,17 @@ extension InboxItem {
     func settledTag(name: @escaping (String) -> String) -> Bubble.Tag? {
         let who = { (id: String?) in id.map { $0 == "operator" ? "the operator" : name($0) } ?? "its sender" }
         if let by = resolvedNote {
-            return .init(text: "Resolved by \(who(by))", symbol: "checkmark.circle", tint: Theme.Palette.muted)
+            return .settled("resolved", "Resolved by \(who(by))")
         }
         switch askState {
         case nil, .open: return nil
-        case .answered: return .init(text: "Answered", symbol: "checkmark", tint: Theme.Palette.muted)
-        case .withdrawn(let by): return .init(text: "Withdrawn by \(who(by))", symbol: "arrow.uturn.backward", tint: Theme.Palette.muted)
+        case .answered: return .settled("answered", "Answered")
+        case .withdrawn(let by): return .settled("withdrawn", "Withdrawn by \(who(by))")
         // The same words as the web and Telegram.
-        case .expired: return .init(text: "Expired", symbol: "clock", tint: Theme.Palette.muted)
-        case .lost: return .init(text: "Lost", symbol: "minus.circle", tint: Theme.Palette.muted)
+        case .expired: return .settled("expired", "Expired")
+        case .lost: return .settled("lost", "Lost")
         // A close with no stated reason, in the web's and Telegram's word (re-audit N10).
-        case .closed: return .init(text: "Closed", symbol: "minus.circle", tint: Theme.Palette.muted)
+        case .closed: return .settled("closed", "Closed")
         }
     }
 }
@@ -1007,6 +1007,19 @@ struct Bubble: View {
         var text: String
         var symbol: String
         var tint: Color
+
+        /// How a settled item reads, one symbol per state on every screen.
+        static func settled(_ state: String, _ text: String) -> Tag {
+            let symbol =
+                switch state {
+                case "answered": "checkmark"
+                case "resolved": "checkmark.circle"
+                case "withdrawn": "arrow.uturn.backward"
+                case "expired": "clock"
+                default: "minus.circle"  // lost, closed, declined
+                }
+            return Tag(text: text, symbol: symbol, tint: Theme.Palette.muted)
+        }
     }
 
     let text: String
@@ -1157,7 +1170,7 @@ private struct AskStatusLine: View {
             case .unanswered(let since):
                 HStack(spacing: Theme.Space.s) {
                     TimelineView(.periodic(from: .now, by: 60)) { context in
-                        Text("Not answered yet · \(Self.age(since, now: context.date))")
+                        Text("Not answered yet, sent \(since.ago(relativeTo: context.date))")
                     }
                     Spacer(minLength: Theme.Space.s)
                     Button(nudged > 0 ? "Nudged" : "Nudge", action: nudge)
@@ -1204,12 +1217,6 @@ private struct AskStatusLine: View {
         }
     }
 
-    static func age(_ since: Date, now: Date) -> String {
-        let minutes = max(1, Int(now.timeIntervalSince(since) / 60))
-        if minutes < 60 { return "\(minutes)m" }
-        let hours = minutes / 60
-        return hours < 24 ? "\(hours)h" : "\(hours / 24)d"
-    }
 }
 
 /// A thread with nothing in it yet: a greeting and one quiet question, centred,

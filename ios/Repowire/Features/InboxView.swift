@@ -56,7 +56,7 @@ struct InboxView: View {
                                 .listRowBackground(Theme.Palette.surface)
                                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
                                     if !item.read {
-                                        Button("Read", systemImage: "envelope.open") { Task { await model.markRead(item) } }
+                                        Button("Mark read", systemImage: "envelope.open") { Task { await model.markRead(item) } }
                                             .tint(Theme.Palette.accent)
                                     }
                                 }

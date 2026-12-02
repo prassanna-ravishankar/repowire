@@ -43,7 +43,7 @@ struct ConnectionBanner: View {
                     }
                 }
                 Spacer(minLength: 0)
-                Button("Retry") { Task { await model.refresh() } }
+                Button("Try again") { Task { await model.refresh() } }
                     .font(.footnote.weight(.semibold))
             }
             .font(.footnote.weight(.medium))
