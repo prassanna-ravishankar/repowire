@@ -456,3 +456,21 @@ func TestShareStoreAddsTheMachineColumn(t *testing.T) {
 		}
 	}
 }
+
+// The daemon's own /machines is reachable through the tunnel (it goes to
+// home, which answers with self), so the hosted dashboard uses the same
+// path as the local one.
+func TestTunnelCarriesMachines(t *testing.T) {
+	server := httptest.NewServer(New("").Handler())
+	t.Cleanup(server.Close)
+	key := "rw_test-tunnel-machines"
+	startMachine(t, server.URL, key, "laptop", "inst-a", inboxHello())
+	for _, req := range []*http.Request{
+		cookieRequest(t, http.MethodGet, server.URL+"/machines", key, nil),
+		cookieRequest(t, http.MethodPut, server.URL+"/machines/home", key, putBody(t, map[string]any{"id": "laptop"})),
+	} {
+		if code, out := getJSON(t, req); code != 200 || out["machine"] != "laptop" || out["path"] != req.URL.Path {
+			t.Fatalf("%s %s = %d %+v", req.Method, req.URL.Path, code, out)
+		}
+	}
+}
