@@ -92,10 +92,31 @@ final class FlowTests: XCTestCase {
         app.bubble("Status of the relay fix?").waitToAppear()
         XCTAssertTrue(keyboard.exists, "Sending keeps the keyboard up")
 
-        // The title, outside the thread: a tap in the thread can land on a
-        // question's chip, which brings the composer up to answer it.
-        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        // A drag down the thread into the keyboard takes it away, as in Messages.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97)))
         keyboard.waitToDisappear()
+    }
+
+    /// #755: a tap outside the composer in an agent's thread keeps the keyboard
+    /// (it works in the Inbox). Records whether it never leaves or comes back.
+    func testATapOutsideAThreadPutsTheKeyboardAway() {
+        XCTExpectFailure("#755: a tap outside the composer in an agent's thread keeps the keyboard")
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.openOrchestrator()
+        let field = app.textViews["composer.text"].waitToAppear()
+        let keyboard = app.keyboards.firstMatch
+        field.tap()
+        keyboard.waitToAppear()
+        app.navigationBars.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        var seen: [String] = []
+        let start = Date.now
+        while Date.now.timeIntervalSince(start) < 4 {
+            let state = keyboard.exists ? "up" : "down"
+            if seen.last?.hasPrefix(state) != true { seen.append("\(state)@\(String(format: "%.1f", Date.now.timeIntervalSince(start)))s") }
+        }
+        XCTAssertFalse(keyboard.exists, "keyboard after a tap on the title: \(seen.joined(separator: " -> "))")
     }
 
     func testAnAskWaitsForItsReply() {

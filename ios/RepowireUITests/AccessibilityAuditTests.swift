@@ -26,6 +26,10 @@ final class AccessibilityAuditTests: XCTestCase {
         let app = XCUIApplication.fixtures(appearance: appearance)
         app.launch()
         app.buttons["conversation.talkingTo"].waitToAppear()
+        // The picker can appear while the screen is still settling: on 12-02 one
+        // run failed contrast on every text on home, colours that pass on every
+        // other run. The audit measures pixels, so let it settle first.
+        Thread.sleep(forTimeInterval: 1)
         try audit(app, "home")
 
         app.tab("Inbox")
