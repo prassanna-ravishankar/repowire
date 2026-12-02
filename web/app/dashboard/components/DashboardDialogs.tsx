@@ -61,7 +61,12 @@ export function SpawnDialog({
   const [config, setConfig] = useState<SpawnConfig | null>(null);
   // Why the picked machine can't be reached: gone, or this dashboard talks to a daemon directly.
   const [unreachable, setUnreachable] = useState<"offline" | "direct" | null>(null);
-  const [loading, setLoading] = useState(true);
+  // The machine the shown config, backend and circle were read for. Until it is
+  // the current target (picked, or changed by machines arriving or leaving),
+  // the form is loading and can't spawn: never one machine's settings on another.
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const targetKey = target ?? "";
+  const loading = loadedFor !== targetKey;
   const [path, setPath] = useState("");
   const [backend, setBackend] = useState("");
   const [profile, setProfile] = useState("");
@@ -93,17 +98,19 @@ export function SpawnDialog({
         if (cancelled) return;
         setUnreachable(null);
         setConfig(data);
-        const options = backendOptions(data);
-        if (options.length > 0) setBackend(options[0]);
+        setBackend(backendOptions(data)[0] ?? "");
+        setProfile("");
         // The machine's own suggestion (empty: ask); an older daemon suggests nothing, so "default".
         setCircle(data.default_circle ?? "default");
-        setLoading(false);
+        setLoadedFor(target ?? "");
       })
       .catch((e: Error) => {
         if (cancelled) return;
         setUnreachable(e.message === "offline" || e.message === "direct" ? e.message : null);
         setConfig({ enabled: false, commands: {}, allowed_paths: [] });
-        setLoading(false);
+        setBackend("");
+        setProfile("");
+        setLoadedFor(target ?? "");
       });
     return () => {
       cancelled = true;
@@ -112,15 +119,11 @@ export function SpawnDialog({
 
   const pickMachine = (id: string) => {
     setPicked(id);
-    setLoading(true);
-    setUnreachable(null);
     setError(null);
-    setBackend("");
-    setProfile("");
   };
 
   const handleSpawn = async () => {
-    if (!path.trim() || !backend || !circle.trim() || spawning) return;
+    if (loading || !path.trim() || !backend || !circle.trim() || spawning) return;
     setError(null);
     setSpawning(true);
     try {
@@ -205,7 +208,7 @@ export function SpawnDialog({
         </div>
       )}
       {error && <p className="mt-3 font-mono text-xs text-error">{error}</p>}
-      {config?.enabled && (
+      {!loading && config?.enabled && (
         <div className="mt-5 flex justify-end">
           <button
             onClick={handleSpawn}

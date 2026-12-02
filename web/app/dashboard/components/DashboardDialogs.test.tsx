@@ -268,6 +268,29 @@ describe("SpawnDialog on a daemon reached directly", () => {
     expect(calls.some((c) => c.startsWith("/spawn ") )).toBe(false);
   });
 
+  it("when the target changes by itself, the old machine's form can't spawn until the new one is checked", async () => {
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const aimed = new Headers(init?.headers).get("X-Repowire-Machine");
+      if (init?.method === "POST") posts.push(`${url} ${aimed}`);
+      // desk's routing check never answers: the form stays on hold.
+      if (url === "/machines" && aimed === "desk") return new Promise<Response>(() => {});
+      if (url === "/spawn/config") return new Response(JSON.stringify({ enabled: true, commands: { "claude-code": "claude" }, allowed_paths: [], default_circle: "team" }), { status: 200 });
+      return new Response(JSON.stringify({ panes: [] }), { status: 200 });
+    }));
+    const props = { apiBase: "", selfId: "laptop", onClose: () => {}, onSpawned: () => {} };
+    const { rerender } = render(<SpawnDialog {...props} machines={[machine("laptop"), machine("desk")]} />);
+    await screen.findByRole("button", { name: "Spawn" });
+    fireEvent.change(screen.getByLabelText("Project path"), { target: { value: "~/git/x" } });
+    // laptop stops offering spawn: the sheet moves to desk on its own.
+    rerender(<SpawnDialog {...props} machines={[{ ...machine("laptop"), capabilities: {} }, machine("desk")]} />);
+    expect((screen.getByLabelText("Machine") as HTMLSelectElement).value).toBe("desk");
+    expect(screen.queryByRole("button", { name: "Spawn" })).toBeNull();
+    expect(screen.getByText(/Loading config/)).toBeTruthy();
+    expect(posts).toEqual([]);
+  });
+
   it("machines that arrive after the sheet opens are offered, and the one that can spawn is read", async () => {
     const calls: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
