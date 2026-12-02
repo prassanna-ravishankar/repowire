@@ -84,6 +84,10 @@ func TestListPeersWireShape(t *testing.T) {
 	if info.WSConnected {
 		t.Fatalf("ws_connected = true, want false (no live socket in this test)")
 	}
+	// "default" is a reserved circle: local only (rfcs/machines.md).
+	if info.CircleShared {
+		t.Fatalf("circle_shared = true for the reserved circle %q", info.Circle)
+	}
 	// Live (online) peer with no WS socket → no_hook (not offline).
 	if info.InboundStatus != inboundNoHook {
 		t.Fatalf("inbound_status = %q, want %q", info.InboundStatus, inboundNoHook)
@@ -236,5 +240,37 @@ func TestOrchestratorStatus(t *testing.T) {
 	}
 	if present.PeerID == nil || proto.PeerID(*present.PeerID) != id {
 		t.Fatalf("peer_id = %v, want %q", present.PeerID, id)
+	}
+}
+
+// circle_shared follows proto.SharedCircle: a named circle spans the
+// owner's machines, a reserved one is local only.
+func TestListPeersCircleShared(t *testing.T) {
+	h := newTestHub(t)
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	for _, circle := range []string{"team", "1"} {
+		path := "/work/" + circle
+		registerTestPeer(t, h, peer.AllocateParams{Circle: circle, Backend: proto.AgentClaudeCode, Role: proto.RoleAgent, Path: &path, Metadata: map[string]any{"in_process": true}})
+	}
+	resp, err := http.Get(srv.URL + "/peers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var raw struct {
+		Peers []map[string]any `json:"peers"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]any{}
+	for _, p := range raw.Peers {
+		seen[p["circle"].(string)] = p["circle_shared"]
+	}
+	if seen["team"] != true || seen["1"] != false {
+		t.Fatalf("circle_shared = %+v", seen)
 	}
 }

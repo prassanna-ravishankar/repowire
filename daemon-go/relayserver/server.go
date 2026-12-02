@@ -79,6 +79,12 @@ type daemonConn struct {
 	daemonID    string
 	connectedAt time.Time
 	ws          *websocket.Conn
+	// install is the daemon's install id (its state database's epoch), to
+	// tell a reconnect from a second machine with the same id.
+	install string
+	// hello is what the daemon said about itself (rfcs/machines.md); nil
+	// for a daemon too old to say. Guarded by Server.mu.
+	hello *machineHello
 
 	once      sync.Once
 	writeSlot chan struct{}
@@ -212,6 +218,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /peers/{peer}/pane/stream", s.paneStream)
 	s.mux.HandleFunc("POST /api/v1/register", s.registerToken)
 	s.mux.HandleFunc("GET /api/v1/daemons", s.listDaemons)
+	s.mux.HandleFunc("GET /api/v1/machines", s.listMachines)
+	s.mux.HandleFunc("PUT /api/v1/machines/home", s.setHomeMachine)
 	s.mux.HandleFunc("POST /api/v1/share", s.createShare)
 	s.mux.HandleFunc("GET /api/v1/share", s.listShares)
 	s.mux.HandleFunc("DELETE /api/v1/share/{share_id}", s.revokeShare)
@@ -234,13 +242,26 @@ func connKey(userID, daemonID string) string { return userID + "/" + daemonID }
 // registerConn makes c the connection for its daemon, returning the one it
 // replaced. It refuses (ok false) while the relay is draining.
 func (s *Server) registerConn(c *daemonConn) (old *daemonConn, ok bool) {
+	old, err := s.claimConn(c)
+	return old, err == nil
+}
+
+// claimConn is registerConn that says why it refused: the relay is
+// draining, or the id belongs to another connected install
+// (errMachineTaken). Today's silent replace made two same-named machines
+// flap; a reconnect from the same install still replaces its old connection.
+func (s *Server) claimConn(c *daemonConn) (old *daemonConn, err error) {
 	key := connKey(c.userID, c.daemonID)
 	s.mu.Lock()
 	if s.draining {
 		s.mu.Unlock()
-		return nil, false
+		return nil, errDraining
 	}
 	old = s.connections[key]
+	if old != nil && old != c && !sameMachine(old.install, c.install) {
+		s.mu.Unlock()
+		return nil, errMachineTaken
+	}
 	s.connections[key] = c
 	// Work sent to a replaced connection fails now, not at its deadline.
 	if old != nil && old != c {
@@ -252,7 +273,7 @@ func (s *Server) registerConn(c *daemonConn) (old *daemonConn, ok bool) {
 	}
 	s.users[c.userID][key] = c
 	s.mu.Unlock()
-	return old, true
+	return old, nil
 }
 
 func (s *Server) unregisterConn(c *daemonConn) {
@@ -639,7 +660,7 @@ func (s *Server) shareAsk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "This share link is read-only")
 		return
 	}
-	conn := s.anyDaemon(share.UserID)
+	conn, _, _ := s.target(share.UserID, "")
 	if conn == nil {
 		writeError(w, http.StatusServiceUnavailable, "Session owner not connected")
 		return
@@ -674,9 +695,8 @@ func (s *Server) legacyTunnel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Invalid API key")
 		return
 	}
-	conn := s.anyDaemon(key.UserID)
+	conn := s.requestTarget(w, r, key.UserID)
 	if conn == nil {
-		writeError(w, http.StatusBadGateway, "No daemon connected")
 		return
 	}
 	s.tunnel(w, r, conn, "/"+r.PathValue("path"))
@@ -703,9 +723,8 @@ func (s *Server) cookieTunnel(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	conn := s.anyDaemon(key.UserID)
+	conn := s.requestTarget(w, r, key.UserID)
 	if conn == nil {
-		writeError(w, http.StatusBadGateway, "No daemon connected")
 		return
 	}
 	s.tunnel(w, r, conn, r.URL.Path)
@@ -792,9 +811,8 @@ func (s *Server) eventsStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
-	conn := s.anyDaemon(key.UserID)
+	conn := s.requestTarget(w, r, key.UserID)
 	if conn == nil {
-		writeError(w, http.StatusBadGateway, "No daemon connected")
 		return
 	}
 	s.streamTunnel(w, r, conn, nil, "/events/stream", r.URL.RawQuery)
@@ -816,9 +834,8 @@ func (s *Server) paneStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Peer not found")
 		return
 	}
-	conn := s.anyDaemon(key.UserID)
+	conn := s.requestTarget(w, r, key.UserID)
 	if conn == nil {
-		writeError(w, http.StatusBadGateway, "No daemon connected")
 		return
 	}
 	s.streamTunnel(w, r, conn, nil, "/peers/"+url.PathEscape(peer)+"/pane/stream", r.URL.RawQuery)
@@ -834,7 +851,7 @@ func (s *Server) shareStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "Share not found or expired")
 		return
 	}
-	conn := s.anyDaemon(share.UserID)
+	conn, _, _ := s.target(share.UserID, "")
 	if conn == nil {
 		writeError(w, http.StatusServiceUnavailable, "Session owner not connected")
 		return
@@ -961,6 +978,7 @@ func (f *ssePeerFilter) write(chunk []byte) []byte {
 func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 	key, ok := s.tokens.validate(r.URL.Query().Get("api_key"))
 	daemonID := r.URL.Query().Get("daemon_id")
+	install := r.URL.Query().Get("install")
 	if !ok || daemonID == "" {
 		http.Error(w, "invalid api_key or daemon_id", http.StatusUnauthorized)
 		return
@@ -969,14 +987,24 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, restartCloseMsg, http.StatusServiceUnavailable)
 		return
 	}
+	if existing := s.daemon(key.UserID, daemonID); existing != nil && !sameMachine(existing.install, install) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "machine_id_taken", "machine": daemonID,
+			"detail": "Another machine is connected as " + daemonID + "; give this machine another name (its hostname)"})
+		return
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
 	conn.SetReadLimit(daemonFrameLimit)
-	daemon := &daemonConn{userID: key.UserID, daemonID: daemonID, connectedAt: time.Now().UTC(), ws: conn}
-	old, registered := s.registerConn(daemon)
-	if !registered {
+	daemon := &daemonConn{userID: key.UserID, daemonID: daemonID, connectedAt: time.Now().UTC(), ws: conn, install: install}
+	old, claimErr := s.claimConn(daemon)
+	if errors.Is(claimErr, errMachineTaken) {
+		// Another install took the id between the check above and here.
+		_ = conn.Close(websocket.StatusCode(4009), "machine_id_taken")
+		return
+	}
+	if claimErr != nil {
 		// A drain began after the check above: hand this one off too.
 		_ = conn.Close(websocket.StatusServiceRestart, restartCloseMsg)
 		return
@@ -1008,6 +1036,8 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 			s.deliverPending(daemon, msg)
 		case "machine_list":
 			s.answerMachineList(ctx, daemon, msg)
+		case "machine_hello":
+			s.onMachineHello(ctx, daemon, msg)
 		case "machine_request":
 			work.admit(ctx, msg)
 		case "push":

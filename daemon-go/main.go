@@ -26,6 +26,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -503,6 +504,32 @@ func runDaemon() {
 	// (10) Relay/shares config. A nil-or-keyless RelayConfig leaves /shares as
 	// the documented degrade (503 POST/DELETE, empty-list GET) — i.e. the 503
 	// stub when the relay isn't configured.
+	// machineDescriptor is this machine as machine_hello and GET /machines
+	// describe it (rfcs/machines.md): what it can spawn and do. remote is
+	// whether it accepts cross-machine requests (the relay is on).
+	remoteReady := false // the /remote API is wired (set below)
+	machineDescriptor := func(remote bool) map[string]any {
+		backends := make([]string, 0, len(spawnCommands))
+		for backend := range spawnCommands {
+			backends = append(backends, string(backend))
+		}
+		sort.Strings(backends)
+		capabilities := map[string]bool{"conversation": true, "schedules": true}
+		if len(spawnCommands) > 0 {
+			capabilities["spawn"] = true
+		}
+		if inbox != nil {
+			capabilities["inbox"] = true
+			if remote {
+				capabilities["push"] = true
+			}
+		}
+		if remote && remoteReady {
+			capabilities["remote"] = true
+		}
+		return map[string]any{"id": selfMachine, "kind": "daemon", "backends": backends, "capabilities": capabilities,
+			"version": cli.Version, "schema": state.SchemaVersion}
+	}
 	relayCfg := &hub.RelayConfig{
 		Enabled: *relayEnabled && *relayKey != "",
 		URL:     *relayURL,
@@ -515,6 +542,11 @@ func runDaemon() {
 	var relayClient *relay.Client
 	if relayCfg.Enabled {
 		relayClient = relay.NewClient(relayCfg.URL, relayCfg.APIKey, selfMachine, "http://"+*addr).WithAuthToken(cfg.Daemon.AuthToken)
+		// The install id is the state database's epoch: the same install
+		// reconnecting keeps it; a second machine with this hostname differs
+		// and is refused by the relay instead of replacing this one.
+		install, _ := store.StoreEpoch(ctx)
+		relayClient.WithMachine(install, func() map[string]any { return machineDescriptor(true) })
 		// The iOS app renders the inbox as APNs alerts, which leave through
 		// the relay because it holds the APNs key.
 		if inbox != nil {
@@ -575,7 +607,15 @@ func runDaemon() {
 			log.Printf("WARNING cross-machine circles disabled: %v", err)
 		} else {
 			relayClient.WithRemoteHandler(h.RemoteHandler())
+			remoteReady = true
 		}
+	}
+
+	// GET /machines: this machine, and the owner's others through the relay.
+	if relayClient != nil {
+		h.WithMachines(func() map[string]any { return machineDescriptor(true) }, relayClient)
+	} else {
+		h.WithMachines(func() map[string]any { return machineDescriptor(false) }, nil)
 	}
 
 	// Surface relay-client status on /health and drive its lazy self-heal there

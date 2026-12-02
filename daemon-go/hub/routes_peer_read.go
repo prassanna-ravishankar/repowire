@@ -57,12 +57,16 @@ type PeerInfo struct {
 	Backend     proto.AgentType   `json:"backend"`
 	Model       *string           `json:"model"`
 	Circle      string            `json:"circle"`
-	Role        proto.PeerRole    `json:"role"`
-	Status      string            `json:"status"`
-	TurnState   *proto.TurnState  `json:"turn_state"`
-	LastSeen    *string           `json:"last_seen"`
-	Metadata    map[string]any    `json:"metadata"`
-	Description string            `json:"description"`
+	// CircleShared is whether the circle spans the owner's machines
+	// (proto.SharedCircle): reserved names (all digits, default, ...) are
+	// local only. Surfaces badge it from this one rule (rfcs/machines.md).
+	CircleShared bool             `json:"circle_shared"`
+	Role         proto.PeerRole   `json:"role"`
+	Status       string           `json:"status"`
+	TurnState    *proto.TurnState `json:"turn_state"`
+	LastSeen     *string          `json:"last_seen"`
+	Metadata     map[string]any   `json:"metadata"`
+	Description  string           `json:"description"`
 
 	// Provenance is flattened: source, parent_runtime_id, ephemeral,
 	// addressable, addressable_reason. ParentPeerID is resolved at read time
@@ -448,6 +452,7 @@ func peerToInfo(p *proto.Peer) PeerInfo {
 		Backend:       p.Backend,
 		Model:         p.Model,
 		Circle:        p.Circle,
+		CircleShared:  proto.SharedCircle(p.Circle),
 		Role:          p.Role,
 		Status:        string(p.Status),
 		TurnState:     turn,

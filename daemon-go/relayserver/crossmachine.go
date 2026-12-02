@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"path"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -154,14 +153,16 @@ func (w *machineWork) forward(ctx context.Context, msg map[string]any) (int, []b
 
 // answerMachineList names the owner's other online machines.
 func (s *Server) answerMachineList(ctx context.Context, src *daemonConn, msg map[string]any) {
+	// machines keeps its old shape (the other machines' ids); descriptors
+	// carries every online machine, this one included (rfcs/machines.md).
+	descriptors, home, _ := s.machines(src.userID)
 	machines := []string{}
-	for _, conn := range s.allDaemons(src.userID) {
-		if conn.daemonID != src.daemonID {
-			machines = append(machines, conn.daemonID)
+	for _, d := range descriptors {
+		if d.ID != src.daemonID {
+			machines = append(machines, d.ID)
 		}
 	}
-	sort.Strings(machines)
-	body, _ := json.Marshal(map[string]any{"machines": machines})
+	body, _ := json.Marshal(map[string]any{"machines": machines, "descriptors": descriptors, "home_id": home})
 	_ = src.write(ctx, map[string]any{"type": "machine_response", "id": stringValue(msg["id"]), "status": http.StatusOK, "body": base64.StdEncoding.EncodeToString(body)})
 }
 

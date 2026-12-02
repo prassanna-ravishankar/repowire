@@ -44,6 +44,7 @@ func (t ShareToken) expired(now time.Time) bool {
 type tokenStore struct {
 	mu     sync.Mutex
 	shares map[string]ShareToken // memory mode only
+	homes  map[string]string     // memory mode only: owner → home machine
 	db     *sql.DB               // durable mode when set
 }
 
@@ -52,7 +53,7 @@ type tokenStore struct {
 var errShareStore = errors.New("share store unavailable")
 
 func newTokenStore() *tokenStore {
-	return &tokenStore{shares: map[string]ShareToken{}}
+	return &tokenStore{shares: map[string]ShareToken{}, homes: map[string]string{}}
 }
 
 func randomID(prefix string, bytes int) string {
@@ -239,6 +240,9 @@ func openShareStore(path string) (*sql.DB, error) {
 		"PRAGMA busy_timeout=5000",
 		`CREATE TABLE IF NOT EXISTS relay_shares (share_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, peer_name TEXT NOT NULL, peer_id TEXT NOT NULL DEFAULT '', permissions TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER)`,
 		"CREATE INDEX IF NOT EXISTS relay_shares_user ON relay_shares(user_id)",
+		// Each owner's home machine (rfcs/machines.md): the relay's one
+		// stored fact about machines.
+		"CREATE TABLE IF NOT EXISTS relay_homes (user_id TEXT PRIMARY KEY, machine TEXT NOT NULL)",
 		"SELECT count(*) FROM relay_shares",
 	} {
 		if _, err := db.Exec(q); err != nil {
