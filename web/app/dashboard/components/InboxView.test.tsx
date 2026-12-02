@@ -77,7 +77,148 @@ describe("InboxView", () => {
     expect(rows[1]).toHaveTextContent("message");
     expect(rows[0]).toHaveAttribute("data-unread", "true");
     expect(rows[2]).not.toHaveAttribute("data-unread");
-    expect(screen.getByText("2")).toBeInTheDocument();
+    // No page-counted number in the header: the badge carries what needs you.
+    expect(screen.queryByText("unread")).toBeNull();
+  });
+
+  it("an opened unread item stays open after reading it takes it off the Unread list", async () => {
+    let read = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        read = true;
+        return jsonResponse({ ok: true });
+      }
+      if (url.includes("needs_reply=1")) return jsonResponse({ items: [] });
+      if (url.includes("unread=1")) return jsonResponse({ items: read ? [] : [NOTIFY] });
+      return jsonResponse({ items: [] });
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    fireEvent.click(await screen.findByRole("radio", { name: "Unread" }));
+    fireEvent.click(await screen.findByRole("button", { name: /@orchestrator/ }));
+    await waitFor(() => expect(read).toBe(true));
+    // The inbox event for the read reloads Unread without the item.
+    rerender(<Harness signal={1} />);
+    expect(await screen.findByText("all read")).toBeInTheDocument();
+    expect(screen.getAllByText(/PR is up/).length).toBeGreaterThan(0);
+  });
+
+  it("an opened ask that left every list is re-read, so one answered elsewhere loses its answers", async () => {
+    let answered = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("needs_reply=1")) return jsonResponse({ items: answered ? [] : [ASK] });
+      if (url === `/inbox/${ASK.id}`) return jsonResponse({ ...ASK, read: true, replied: true, answerable: false });
+      // Older than the loaded All page: never in it.
+      if (url.startsWith("/inbox?")) return jsonResponse({ items: [] });
+      return jsonResponse({ ok: true });
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    fireEvent.click(await screen.findByRole("radio", { name: "Needs you" }));
+    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    expect(await screen.findByRole("group", { name: "Quick answers" })).toBeInTheDocument();
+    // Answered on another surface; the inbox event reloads.
+    answered = true;
+    rerender(<Harness signal={1} />);
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Quick answers" })).toBeNull());
+    expect(screen.getAllByText("merge #12?").length).toBeGreaterThan(0);
+  });
+
+  it("a list left behind holds no copy: Unread's old items don't stop an opened ask being re-read", async () => {
+    let answered = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("needs_reply=1")) return jsonResponse({ items: answered ? [] : [ASK] });
+      if (url.includes("unread=1")) return jsonResponse({ items: [ASK] });
+      if (url === `/inbox/${ASK.id}`) return jsonResponse({ ...ASK, read: true, replied: true, answerable: false });
+      if (url.startsWith("/inbox?")) return jsonResponse({ items: [] });
+      return jsonResponse({ ok: true });
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    fireEvent.click(await screen.findByRole("radio", { name: "Unread" }));
+    await screen.findByRole("button", { name: /@reviewer/ });
+    fireEvent.click(screen.getByRole("radio", { name: "Needs you" }));
+    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    await screen.findByRole("group", { name: "Quick answers" });
+    answered = true;
+    rerender(<Harness signal={1} />);
+    await waitFor(() => expect(screen.queryByRole("group", { name: "Quick answers" })).toBeNull());
+  });
+
+  it("an opened item the daemon can no longer confirm closes", async () => {
+    let gone = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("needs_reply=1")) return jsonResponse({ items: gone ? [] : [ASK] });
+      if (url === `/inbox/${ASK.id}`) return jsonResponse({ detail: "not found" }, 404);
+      if (url.startsWith("/inbox?")) return jsonResponse({ items: [] });
+      return jsonResponse({ ok: true });
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    fireEvent.click(await screen.findByRole("radio", { name: "Needs you" }));
+    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    await screen.findByRole("group", { name: "Quick answers" });
+    gone = true;
+    rerender(<Harness signal={1} />);
+    await waitFor(() => expect(screen.queryByText("merge #12?")).toBeNull());
+  });
+
+  it("stops reading the unread list once the Inbox is left", async () => {
+    const fetchMock = vi.fn(async (_url: string) => jsonResponse({ items: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    function Page({ signal, show }: { signal: number; show: boolean }) {
+      const inbox = useInbox("", signal);
+      return show ? <InboxView inbox={inbox} apiBase="" /> : null;
+    }
+    const { rerender } = render(<Page signal={0} show />);
+    fireEvent.click(await screen.findByRole("radio", { name: "Unread" }));
+    const unreadReads = () => fetchMock.mock.calls.filter(([url]) => String(url).includes("unread=1")).length;
+    await waitFor(() => expect(unreadReads()).toBe(1));
+    rerender(<Page signal={0} show={false} />);
+    rerender(<Page signal={1} show={false} />);
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).includes("needs_reply=1"))).toBe(true));
+    expect(unreadReads()).toBe(1);
+  });
+
+  it("a slow, superseded Needs you read never overwrites a newer one", async () => {
+    let releaseFirst: () => void = () => {};
+    let needsCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes("needs_reply=1")) {
+        needsCalls += 1;
+        // The first read is slow and stale (the ask is still open in it).
+        if (needsCalls === 1) {
+          await new Promise<void>((resolve) => (releaseFirst = resolve));
+          return jsonResponse({ items: [ASK] });
+        }
+        return jsonResponse({ items: [] });
+      }
+      return jsonResponse({ items: [] });
+    }));
+    const { rerender } = render(<Harness signal={0} />);
+    await waitFor(() => expect(needsCalls).toBe(1));
+    rerender(<Harness signal={1} />);
+    await waitFor(() => expect(needsCalls).toBe(2));
+    fireEvent.click(screen.getByRole("radio", { name: "Needs you" }));
+    expect(await screen.findByText("nothing needs you")).toBeInTheDocument();
+    await act(async () => releaseFirst());
+    expect(screen.getByText("nothing needs you")).toBeInTheDocument();
+    expect(screen.queryByText(/@reviewer/)).toBeNull();
+  });
+
+  it("Unread shows the daemon's unread list, not a filter over the loaded page", async () => {
+    const BURIED: InboxItem = { ...NOTIFY, id: "inb-buried", text: "buried unread note", created_at: "2026-09-01T10:00:00Z" };
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("needs_reply=1")) return jsonResponse({ items: [] });
+      if (url.includes("unread=1")) return jsonResponse({ items: [NOTIFY, BURIED], next_cursor: null });
+      return jsonResponse({ items: [NOTIFY, OLD_READ], next_cursor: "c1" });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<Harness />);
+    await screen.findByRole("list", { name: "Inbox" });
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("unread=1"))).toBe(false);
+    fireEvent.click(screen.getByRole("radio", { name: "Unread" }));
+    const list = await screen.findByRole("list", { name: "Inbox" });
+    expect(await within(list).findByText(/buried unread note/)).toBeInTheDocument();
+    expect(within(list).queryByText(/old news/)).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("unread=1&limit="))).toBe(true);
+    expect(screen.queryByRole("button", { name: /load older/ })).toBeNull();
   });
 
   it("marks a progress message with the ask it was threaded under", async () => {
