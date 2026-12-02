@@ -111,6 +111,19 @@ describe("AgentsView across machines", () => {
     window.localStorage.clear();
   });
 
+  it("by machine, a row keeps its machine where the section doesn't name one (the orchestrator, a lone group)", () => {
+    window.localStorage.setItem("repowire.agents.groupBy", "machine");
+    const O1 = peer({ name: "orch", peer_id: "repow-o1", role: "orchestrator", machine: "laptop" });
+    const O2 = peer({ name: "orch", peer_id: "repow-o2", role: "orchestrator", machine: "desk" });
+    view([O1, O2, LAPTOP, DESK]);
+    expect(within(screen.getByRole("region", { name: "Orchestrator" })).getAllByTestId("row-machine").map((e) => e.textContent).sort()).toEqual(["@desk", "@laptop"]);
+    expect(within(screen.getByRole("region", { name: "desk" })).queryByTestId("row-machine")).toBeNull();
+    // A search that leaves one machine's group: its title is "All agents", so the row names its machine again.
+    fireEvent.change(screen.getByLabelText("Search agents"), { target: { value: "laptop" } });
+    expect(within(screen.getByRole("region", { name: "All agents" })).getByTestId("row-machine").textContent).toBe("@laptop");
+    window.localStorage.clear();
+  });
+
   it("search finds an agent by its machine", () => {
     view([LAPTOP, DESK]);
     fireEvent.change(screen.getByLabelText("Search agents"), { target: { value: "laptop" } });

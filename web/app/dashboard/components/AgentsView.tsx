@@ -52,6 +52,8 @@ export interface AgentSection {
   title: string;
   peers: Peer[];
   collapsible: boolean;
+  /** The machine this section's title names, if it names one. */
+  machine?: string;
 }
 
 export type GroupBy = "circle" | "machine";
@@ -86,6 +88,7 @@ export function agentSections(peers: Peer[], by: GroupBy = "circle"): AgentSecti
       title: keys.length === 1 ? "All agents" : titleOf(key),
       peers: (groups.get(key) ?? []).sort(byRank),
       collapsible: keys.length > 1,
+      machine: by === "machine" && keys.length > 1 ? key : undefined,
     });
   }
   return sections;
@@ -247,8 +250,8 @@ export function AgentsView({
                           waiting={waiting.get(peer.peer_id) ?? null}
                           // Several orchestrators look alike: name their circle.
                           circle={section.key === "orchestrator" && section.peers.length > 1 ? circleTitle(peer.circle) : null}
-                          // Where it runs, as its address says (name@machine), unless the section already names it.
-                          machine={multiMachine && groupBy !== "machine" ? peer.machine : null}
+                          // Where it runs, as its address says (name@machine), unless the section's title names it.
+                          machine={multiMachine && section.machine !== peer.machine ? peer.machine : null}
                           onOpen={() => onOpen(peer)}
                         />
                       </li>
