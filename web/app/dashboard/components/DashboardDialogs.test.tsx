@@ -1,7 +1,7 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OrphanPanesList, SettingsDialog } from "./DashboardDialogs";
-import type { DaemonHealth, Peer } from "../types";
+import { OrphanPanesList, SettingsDialog, SpawnDialog } from "./DashboardDialogs";
+import type { DaemonHealth, Machine, Peer } from "../types";
 
 const SERVICE_PEER: Peer = {
   peer_id: "peer-telegram",
@@ -157,5 +157,84 @@ describe("OrphanPanesList", () => {
     expect(
       await screen.findByText("repowire link --pane %6 --backend <backend>"),
     ).toBeInTheDocument();
+  });
+});
+
+describe("SpawnDialog across machines", () => {
+  const machine = (id: string, spawn: boolean): Machine => ({ id, kind: "daemon", backends: ["claude-code"], capabilities: { spawn, inbox: true } });
+  const MACHINES = [machine("laptop", true), machine("desk", true), machine("pi", false)];
+  const CONFIGS: Record<string, unknown> = {
+    laptop: { enabled: true, commands: { "claude-code": "claude" }, allowed_paths: ["~/git"], default_circle: "team" },
+    desk: { enabled: true, commands: { codex: "codex", "claude-code": "claude" }, allowed_paths: ["/srv"], default_circle: "" },
+  };
+
+  function mock() {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (url.startsWith("/spawn/config")) {
+        const m = new URL(url, "http://x").searchParams.get("machine") ?? "laptop";
+        if (m === "gone") return new Response(JSON.stringify({ error: "machine_offline" }), { status: 404 });
+        return new Response(JSON.stringify(CONFIGS[m]), { status: 200 });
+      }
+      if (url.startsWith("/spawn")) return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      return new Response(JSON.stringify({ panes: [] }), { status: 200 });
+    }));
+    return calls;
+  }
+
+  it("picks a spawn-capable machine first, then reads that machine's backends and circle", async () => {
+    const calls = mock();
+    const spawned = vi.fn();
+    render(<SpawnDialog apiBase="" machines={MACHINES} selfId="laptop" onClose={() => {}} onSpawned={spawned} />);
+    const pick = screen.getByLabelText("Machine") as HTMLSelectElement;
+    expect([...pick.options].map((o) => o.textContent)).toEqual(["laptop (this machine)", "desk"]);
+    await waitFor(() => expect((screen.getByLabelText("Circle") as HTMLInputElement).value).toBe("team"));
+    expect(calls.filter((c) => c.url.startsWith("/spawn/config")).map((c) => c.url)).toEqual(["/spawn/config"]);
+
+    fireEvent.change(pick, { target: { value: "desk" } });
+    await waitFor(() => expect(calls.some((c) => c.url === "/spawn/config?machine=desk")).toBe(true));
+    await waitFor(() => expect([...(screen.getByLabelText("Backend") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["codex", "claude-code"]));
+    // desk suggests no circle: the sheet asks, and won't spawn without one.
+    expect((screen.getByLabelText("Circle") as HTMLInputElement).value).toBe("");
+    fireEvent.change(screen.getByLabelText("Project path"), { target: { value: "/srv/app" } });
+    expect((screen.getByRole("button", { name: "Spawn" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Circle"), { target: { value: "ops" } });
+    fireEvent.click(screen.getByRole("button", { name: "Spawn" }));
+    await waitFor(() => expect(spawned).toHaveBeenCalledWith("desk"));
+    const post = calls.find((c) => c.url.startsWith("/spawn?"));
+    expect(post).toEqual({ url: "/spawn?machine=desk", body: { path: "/srv/app", backend: "codex", circle: "ops" } });
+    // Unlinked panes are this machine's: not listed for desk.
+    expect(calls.filter((c) => c.url.startsWith("/panes/orphans"))).toHaveLength(1);
+  });
+
+  it("without machines it spawns where requests land, as before", async () => {
+    const calls = mock();
+    const spawned = vi.fn();
+    render(<SpawnDialog apiBase="" onClose={() => {}} onSpawned={spawned} />);
+    expect(screen.queryByLabelText("Machine")).toBeNull();
+    await waitFor(() => expect((screen.getByLabelText("Circle") as HTMLInputElement).value).toBe("team"));
+    fireEvent.change(screen.getByLabelText("Project path"), { target: { value: "~/git/x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Spawn" }));
+    await waitFor(() => expect(spawned).toHaveBeenCalledWith(undefined));
+    expect(calls.find((c) => c.url.startsWith("/spawn") && c.body)?.url).toBe("/spawn");
+  });
+
+  it("an older daemon suggests no circle: default, as before", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      String(input).startsWith("/spawn/config")
+        ? new Response(JSON.stringify({ enabled: true, commands: { "claude-code": "claude" }, allowed_paths: [] }), { status: 200 })
+        : new Response(JSON.stringify({ panes: [] }), { status: 200 })));
+    render(<SpawnDialog apiBase="" onClose={() => {}} onSpawned={() => {}} />);
+    await waitFor(() => expect((screen.getByLabelText("Circle") as HTMLInputElement).value).toBe("default"));
+  });
+
+  it("says a machine that went away is offline", async () => {
+    mock();
+    render(<SpawnDialog apiBase="" machines={[machine("laptop", true), machine("gone", true)]} selfId="laptop" onClose={() => {}} onSpawned={() => {}} />);
+    await waitFor(() => expect((screen.getByLabelText("Circle") as HTMLInputElement).value).toBe("team"));
+    fireEvent.change(screen.getByLabelText("Machine"), { target: { value: "gone" } });
+    expect((await screen.findByTestId("spawn-offline")).textContent).toBe("gone is offline.");
   });
 });

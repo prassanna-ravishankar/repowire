@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Bot, Play, RefreshCw, X } from "lucide-react";
 import { cn } from "../lib/utils";
-import type { DaemonHealth, Peer } from "../types";
+import { onMachine } from "../lib/machines";
+import type { DaemonHealth, Machine, Peer } from "../types";
 import { peerLabel } from "../types";
 import { StatusLabel } from "./status";
 import { ThemeToggle } from "../../ui";
@@ -11,6 +12,8 @@ interface SpawnConfig {
   commands?: Record<string, string>;
   profiles?: Record<string, Record<string, { args?: string[]; description?: string | null }>>;
   allowed_paths: string[];
+  /** Where a new agent on this machine should land (#808); empty: ask. Absent on older daemons. */
+  default_circle?: string;
 }
 
 function backendOptions(config: SpawnConfig | null): string[] {
@@ -25,48 +28,95 @@ function profileOptions(config: SpawnConfig | null, backend: string): string[] {
 
 const inputClass = "w-full rounded border border-border-faint bg-surface-container-lowest px-3 py-2 font-mono text-base text-on-surface outline-none placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary md:text-sm";
 
-export function SpawnDialog({ apiBase, onClose, onSpawned }: { apiBase: string; onClose: () => void; onSpawned: () => void }) {
+/** The machines a spawn can go to: those that say they can spawn. */
+export function spawnMachines(machines: Machine[] | undefined): Machine[] {
+  return (machines ?? []).filter((m) => m.capabilities?.spawn);
+}
+
+export function SpawnDialog({
+  apiBase,
+  machines,
+  selfId = "",
+  onClose,
+  onSpawned,
+}: {
+  apiBase: string;
+  /** The owner's machines (GET /machines); none: spawn where requests land, as before. */
+  machines?: Machine[];
+  /** The machine answering untargeted requests. */
+  selfId?: string;
+  onClose: () => void;
+  /** Called with the machine spawned on, when it isn't the answering one. */
+  onSpawned: (machine?: string) => void;
+}) {
+  const choices = spawnMachines(machines);
+  const [machine, setMachine] = useState(() => (choices.some((m) => m.id === selfId) ? selfId : choices[0]?.id ?? ""));
+  // Aimed at a machine only when it isn't the one answering.
+  const target = machine && machine !== selfId ? machine : undefined;
   const [config, setConfig] = useState<SpawnConfig | null>(null);
+  const [offline, setOffline] = useState(false);
   const [loading, setLoading] = useState(true);
   const [path, setPath] = useState("");
   const [backend, setBackend] = useState("");
   const [profile, setProfile] = useState("");
-  const [circle, setCircle] = useState("default");
+  const [circle, setCircle] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [spawning, setSpawning] = useState(false);
 
+  // Each machine has its own backends, paths and circles: read its config.
   useEffect(() => {
-    fetch(`${apiBase}/spawn/config`)
-      .then((res) => {
-        if (!res.ok) throw new Error(`${res.status}`);
+    let cancelled = false;
+    fetch(onMachine(`${apiBase}/spawn/config`, target))
+      .then(async (res) => {
+        if (!res.ok) {
+          const body = await res.json().catch(() => null);
+          throw new Error(body?.error === "machine_offline" ? "machine_offline" : `${res.status}`);
+        }
         return res.json();
       })
       .then((data: SpawnConfig) => {
+        if (cancelled) return;
         setConfig(data);
         const options = backendOptions(data);
         if (options.length > 0) setBackend(options[0]);
+        // The machine's own suggestion (empty: ask); an older daemon suggests nothing, so "default".
+        setCircle(data.default_circle ?? "default");
         setLoading(false);
       })
-      .catch(() => {
+      .catch((e: Error) => {
+        if (cancelled) return;
+        setOffline(e.message === "machine_offline");
         setConfig({ enabled: false, commands: {}, allowed_paths: [] });
         setLoading(false);
       });
-  }, [apiBase]);
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBase, target]);
+
+  const pickMachine = (id: string) => {
+    setMachine(id);
+    setLoading(true);
+    setOffline(false);
+    setError(null);
+    setBackend("");
+    setProfile("");
+  };
 
   const handleSpawn = async () => {
-    if (!path.trim() || !backend || spawning) return;
+    if (!path.trim() || !backend || !circle.trim() || spawning) return;
     setError(null);
     setSpawning(true);
     try {
-      const res = await fetch(`${apiBase}/spawn`, {
+      const res = await fetch(onMachine(`${apiBase}/spawn`, target), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: path.trim(), backend, profile: profile || undefined, circle }),
+        body: JSON.stringify({ path: path.trim(), backend, profile: profile || undefined, circle: circle.trim() }),
       });
       const data = await res.json();
-      if (!res.ok) setError(data.detail || `Error ${res.status}`);
+      if (!res.ok) setError(data.error === "machine_offline" ? `${machine} is offline` : data.detail || `Error ${res.status}`);
       else {
-        onSpawned();
+        onSpawned(target);
         onClose();
       }
     } catch (e) {
@@ -78,14 +128,30 @@ export function SpawnDialog({ apiBase, onClose, onSpawned }: { apiBase: string; 
 
   return (
     <Modal title="Spawn an agent" onClose={onClose}>
+      {(choices.length > 1 || target) && (
+        <div className="mb-4">
+          <Field label="Machine">
+            <select value={machine} onChange={(event) => pickMachine(event.target.value)} className={inputClass}>
+              {choices.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id}
+                  {m.id === selfId ? " (this machine)" : ""}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+      )}
       {loading ? (
         <div className="flex items-center justify-center py-8 font-mono text-sm text-outline">
           <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> Loading config...
         </div>
+      ) : offline ? (
+        <p className="py-4 text-sm text-on-surface-variant" data-testid="spawn-offline">{machine} is offline.</p>
       ) : config && !config.enabled ? (
         <div className="space-y-2 py-4 text-sm text-outline">
-          <p className="text-on-surface-variant">Spawn is disabled.</p>
-          <p className="font-mono text-xs">Set daemon.spawn.commands and daemon.spawn.allowed_paths in ~/.repowire/config.yaml</p>
+          <p className="text-on-surface-variant">Spawn is disabled{target ? ` on ${target}` : ""}.</p>
+          <p className="font-mono text-xs">Set daemon.spawn.commands and daemon.spawn.allowed_paths in ~/.repowire/config.yaml{target ? ` there` : ""}</p>
         </div>
       ) : (
         <div className="space-y-4">
@@ -111,7 +177,7 @@ export function SpawnDialog({ apiBase, onClose, onSpawned }: { apiBase: string; 
             </Field>
           )}
           <Field label="Circle">
-            <input value={circle} onChange={(event) => setCircle(event.target.value)} placeholder="default" className={inputClass} />
+            <input value={circle} onChange={(event) => setCircle(event.target.value)} placeholder="name a circle" className={inputClass} />
           </Field>
           {config && config.allowed_paths.length > 0 && (
             <p className="font-mono text-[10px] text-outline">Allowed: {config.allowed_paths.join(", ")}</p>
@@ -123,7 +189,7 @@ export function SpawnDialog({ apiBase, onClose, onSpawned }: { apiBase: string; 
         <div className="mt-5 flex justify-end">
           <button
             onClick={handleSpawn}
-            disabled={!path.trim() || !backend || spawning}
+            disabled={!path.trim() || !backend || !circle.trim() || spawning}
             className="inline-flex items-center gap-2 rounded bg-primary px-4 py-2 font-mono text-xs font-bold uppercase tracking-[0.12em] text-on-primary transition-[filter,transform] hover:brightness-110 active:scale-[0.98] disabled:opacity-40"
           >
             {spawning ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
@@ -131,7 +197,8 @@ export function SpawnDialog({ apiBase, onClose, onSpawned }: { apiBase: string; 
           </button>
         </div>
       )}
-      <OrphanPanesList apiBase={apiBase} />
+      {/* Unlinked panes are this machine's; another machine's are adopted there. */}
+      {!target && <OrphanPanesList apiBase={apiBase} />}
     </Modal>
   );
 }

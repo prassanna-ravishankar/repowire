@@ -122,6 +122,8 @@ The dashboard uses daemon HTTP and SSE routes directly:
 
 Dashboard spawn and backend controls use the same allowed paths, backend commands, and profile configuration as CLI and MCP surfaces.
 
+With more than one machine that can spawn (or only another machine), **Spawn an agent** asks for the machine first. The rest of the sheet is that machine's: its backends, profiles and allowed paths come from its `GET /spawn/config`, read through the relay with `?machine=`. The spawn itself is that machine's `POST /spawn`. The circle is prefilled with the machine's `default_circle`: its live orchestrator's circle, else the circle most of its live agents share. When the machine suggests none, the sheet asks, and won't spawn without a circle. A daemon from before `default_circle` gets `default`, as before. Unlinked panes are listed only for the machine you are on. Another machine's agents don't stream to the dashboard, so it reads them again just after the spawn and 2 seconds later, by when the new agent has usually registered.
+
 The `Fork to…` control (in **i**, Advanced) starts a sibling agent on another configured backend in the same project and circle. The source peer stays alive, so the control is available for pane-less native sessions as well as Repowire-managed tmux peers. The fork shares workspace state but does not clone backend-native conversation history. Success and rejected forks are shown inline.
 
 ## Limits
