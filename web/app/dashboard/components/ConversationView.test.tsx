@@ -307,6 +307,19 @@ describe("ConversationView forward", () => {
     expect(posts(calls)[0].idempotency_key).toBeTruthy();
   });
 
+  it("sends a forward once: the panel is spent after it lands", async () => {
+    const { calls } = stubFetch();
+    render(<Harness agents={[{ peer_id: ORCH.peer_id, name: "orchestrator" }]} />);
+    await inThread("merge #12?");
+    fireEvent.click(screen.getByRole("button", { name: /Forward: merge #12\?/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    await screen.findByText(/forwarded to @orchestrator|handed to @orchestrator/);
+    const again = screen.getByRole("button", { name: "Forward" }) as HTMLButtonElement;
+    expect(again.disabled).toBe(true);
+    fireEvent.click(again);
+    expect(posts(calls)).toHaveLength(1);
+  });
+
   it("offers no forward without agents to forward to", async () => {
     stubFetch();
     render(<Harness />);

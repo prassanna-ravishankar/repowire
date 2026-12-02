@@ -585,8 +585,19 @@ function ForwardPanel({ item, apiBase, agents, onDone }: { item: ConvItem; apiBa
   const [note, setNote] = useState("");
   const [sending, setSending] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null);
+  // Once forwarded, the panel is spent: a second click would send it again.
+  const done = status?.ok === true;
+  const close = useRef(onDone);
+  useEffect(() => {
+    close.current = onDone;
+  }, [onDone]);
+  useEffect(() => {
+    if (!done) return;
+    const timer = window.setTimeout(() => close.current(), 1200);
+    return () => window.clearTimeout(timer);
+  }, [done]);
   const send = async () => {
-    if (!to || sending) return;
+    if (!to || sending || done) return;
     setSending(true);
     setStatus(null);
     const result = await sendConversation(apiBase, { text: note.trim(), to, forward: item.id });
@@ -597,7 +608,6 @@ function ForwardPanel({ item, apiBase, agents, onDone }: { item: ConvItem; apiBa
     }
     const name = agents.find((a) => a.peer_id === to)?.name ?? to;
     setStatus({ ok: true, message: result.forwarded === "delegated" ? `handed to @${name}; you'll get a copy of the answer` : `forwarded to @${name}` });
-    window.setTimeout(onDone, 1200);
   };
   return (
     <div role="group" aria-label="Forward" className="mt-2 space-y-2 rounded border border-border-faint bg-surface p-2">
@@ -620,7 +630,7 @@ function ForwardPanel({ item, apiBase, agents, onDone }: { item: ConvItem; apiBa
         className="w-full resize-y rounded border border-border bg-surface px-2 py-1 text-sm text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
       />
       <div className="flex items-center gap-2">
-        <button onClick={() => void send()} disabled={!to || sending} className="rounded bg-primary px-3 py-1 text-xs font-semibold text-on-primary disabled:opacity-40">
+        <button onClick={() => void send()} disabled={!to || sending || done} className="rounded bg-primary px-3 py-1 text-xs font-semibold text-on-primary disabled:opacity-40">
           {sending ? "Forwarding…" : "Forward"}
         </button>
         <button onClick={onDone} className="text-xs text-outline hover:text-on-surface">
