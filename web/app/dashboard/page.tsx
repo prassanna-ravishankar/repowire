@@ -40,6 +40,7 @@ export default function Dashboard() {
 
 function DashboardInner() {
   const [peers, setPeers] = useState<Peer[]>([]);
+  const [peersLoaded, setPeersLoaded] = useState(false);
   const [events, setEvents] = useState<Event[]>([]);
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
   const [mainView, setMainView] = useState<MainView>("talk");
@@ -79,6 +80,7 @@ function DashboardInner() {
         const data = await res.json();
         const nextPeers: Peer[] = data.peers || data;
         setPeers(nextPeers);
+        setPeersLoaded(true);
       }
     } catch (error) {
       console.error("Failed to fetch peers:", error);
@@ -163,12 +165,13 @@ function DashboardInner() {
   // message waits for it), else none at all (the send is refused). Say so
   // only when none is live.
   const orchestratorNotice = useMemo(() => {
+    if (!peersLoaded) return null; // not before the first read
     const known = peers.filter((peer) => peer.role === "orchestrator");
     if (known.some((peer) => peer.status === "online" || peer.status === "busy")) return null;
     return known.length > 0
       ? "The orchestrator is offline: messages to Every agent wait until it is back."
       : "No orchestrator is running: start one with repowire orchestrator start, or pick an agent.";
-  }, [peers]);
+  }, [peers, peersLoaded]);
 
   // Each place keeps where it was, as the app's tabs do; choosing Agents
   // again while on it goes back to the list.
@@ -198,14 +201,12 @@ function DashboardInner() {
 
   // The pill: the Inbox at what needs the human.
   const openNeedsYou = useCallback(() => {
-    setSelectedPeerId(null);
     setInboxNeedsYou(true);
     setMainView("inbox");
   }, []);
 
   // An Inbox item's home: the Every agent view, held at it.
   const openInConversation = useCallback((id: string) => {
-    setSelectedPeerId(null);
     setTalk((prev) => talkAt(prev, id));
     setMainView("talk");
   }, []);

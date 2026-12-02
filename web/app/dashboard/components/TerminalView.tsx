@@ -55,9 +55,14 @@ export function TerminalView({ peer, apiBase, onBack }: { peer: Peer; apiBase: s
       .then(async (res) => {
         const body = await res.json().catch(() => null);
         if (closed) return;
-        if (!body || (!res.ok && typeof body.error !== "string")) {
+        if (!body) {
           // A daemon from before the pane view answers with plain text.
           take({ error: "unsupported", hint: "This laptop's Repowire has no terminal view yet. Update it to see the pane." });
+          return;
+        }
+        if (!res.ok && typeof body.error !== "string") {
+          // Auth, or the relay with the laptop away: the daemon's own words.
+          take({ error: "unavailable", hint: typeof body.detail === "string" ? body.detail : `Error ${res.status}` });
           return;
         }
         take(body);

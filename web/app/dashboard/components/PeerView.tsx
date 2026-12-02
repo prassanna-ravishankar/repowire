@@ -606,10 +606,13 @@ export function PeerView({
   }, [peer.peer_id]);
   // The palette's "Set description" opens the info view with the editor
   // showing, for that visit only.
+  // Each run remounts the info view (describeSeq keys it) and is shown once.
   const [seenDescribe, setSeenDescribe] = useState(editDescriptionSignal);
+  const [describeSeq, setDescribeSeq] = useState(0);
   const [describing, setDescribing] = useState(false);
   if (editDescriptionSignal !== seenDescribe) {
     setSeenDescribe(editDescriptionSignal);
+    setDescribeSeq((n) => n + 1);
     setDescribing(true);
     setActiveTab("info");
   }
@@ -755,7 +758,7 @@ export function PeerView({
         <TerminalView peer={peer} apiBase={apiBase} onBack={() => setActiveTab("chat")} />
       ) : activeTab === "info" ? (
         <AgentInfo
-          key={`${peer.peer_id}:${describing}`}
+          key={`${peer.peer_id}:${describeSeq}`}
           peer={peer}
           apiBase={apiBase}
           onBack={() => {
@@ -770,6 +773,7 @@ export function PeerView({
           onChanged={onSent}
           onUnregistered={onClose}
           describing={describing}
+          onDescribeShown={() => setDescribing(false)}
         />
       ) : (
         <SubPage title={activeTab === "history" ? "History" : activeTab === "messages" ? "Messages" : "MCP servers"} onBack={() => setActiveTab("info")}>
@@ -825,6 +829,7 @@ function AgentInfo({
   onChanged,
   onUnregistered,
   describing,
+  onDescribeShown,
 }: {
   peer: Peer;
   apiBase: string;
@@ -835,6 +840,7 @@ function AgentInfo({
   onUnregistered: () => void;
   /** Opened by the palette's "Set description": Advanced open, editing. */
   describing: boolean;
+  onDescribeShown: () => void;
 }) {
   const [share, setShare] = useState<{ id: string; url: string } | null>(null);
   const [shareError, setShareError] = useState<string | null>(null);
@@ -843,6 +849,12 @@ function AgentInfo({
   const [unregistering, setUnregistering] = useState(false);
   const [unregisterError, setUnregisterError] = useState<string | null>(null);
   const { folder, parent } = peer.path ? shortPath(peer.path) : { folder: "", parent: "" };
+  const label = peerLabel(peer);
+  // Shown once, by the mount the palette asked for (see describeSeq).
+  useEffect(() => {
+    if (describing) onDescribeShown();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // A link made earlier (from here, the app or the CLI) is shown, so it can
   // be stopped: the relay lists every live link.
@@ -852,8 +864,13 @@ function AgentInfo({
       .then(async (res) => (res.ok ? res.json() : []))
       .then((links: Record<string, unknown>[]) => {
         if (!live || !Array.isArray(links)) return;
+        // A link names its peer by id; only one from a daemon too old to
+        // record the id is matched by name (#652).
         const mine = links.find(
-          (l) => (l.peer_id === peer.peer_id || l.peer_name === peer.peer_id || l.peer_name === peerLabel(peer)) && typeof l.url === "string" && !l.revoked,
+          (l) =>
+            typeof l.url === "string" &&
+            (l.permissions === undefined || l.permissions === "ro") &&
+            (l.peer_id ? l.peer_id === peer.peer_id : l.peer_name === peer.peer_id || l.peer_name === label),
         );
         if (mine) setShare((cur) => cur ?? { id: String(mine.share_id ?? ""), url: String(mine.url) });
       })
@@ -861,7 +878,7 @@ function AgentInfo({
     return () => {
       live = false;
     };
-  }, [apiBase, peer]);
+  }, [apiBase, peer.peer_id, label]);
 
   const createShare = async () => {
     setSharing(true);
