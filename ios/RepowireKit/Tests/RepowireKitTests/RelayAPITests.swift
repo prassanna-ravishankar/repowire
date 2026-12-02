@@ -313,6 +313,14 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(sent.last?.value(forHTTPHeaderField: "X-Repowire-Machine") == nil)
     }
 
+    @Test func `an offline machine says which`() async throws {
+        let api = StubProtocol.api("machine-off.test") { _ in
+            (404, json(#"{"error":"machine_offline","machine":"build-box","detail":"Machine build-box is not connected"}"#))
+        }
+        await #expect(throws: MeshError.machineOffline("build-box")) { _ = try await api.peers(machine: "build-box") }
+        #expect(MeshError.machineOffline("build-box").errorDescription == "build-box is offline.")
+    }
+
     @Test func `home offline names the machines that are on`() async throws {
         let api = StubProtocol.api("home-off.test") { _ in
             (503, json(#"{"error":"home_offline","home_id":"studio","machines":["build-box"],"detail":"home is offline"}"#))
