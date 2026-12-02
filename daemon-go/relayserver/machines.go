@@ -90,16 +90,11 @@ func (s *Server) machines(userID string) ([]MachineDescriptor, string, error) {
 	return out, home, err
 }
 
-// homeStaleAfter is how long a home machine may stay offline before
-// another machine with an inbox takes its place on its next hello. A
-// restart or a night offline never moves home; a retired machine does not
-// hold the human's surfaces for good.
-const homeStaleAfter = 24 * time.Hour
-
 // onMachineHello records a daemon's descriptor, settles the owner's home
-// (the first machine with an inbox; the same install under a new name, as
-// a hostname change makes it; or a machine replacing a home that has been
-// gone for homeStaleAfter), and tells the daemon whether it is home.
+// (the first machine with an inbox, or the same install under a new name,
+// as a hostname change makes it), and tells the daemon whether it is home.
+// Home never moves to another machine by itself: while it is offline the
+// relay answers home_offline, and the human moves it on purpose (PUT).
 func (s *Server) onMachineHello(ctx context.Context, conn *daemonConn, msg map[string]any) {
 	hello := machineHello{Kind: stringValue(msg["kind"]), Version: stringValue(msg["version"]), Schema: intValue(msg["schema"], 0),
 		Backends: stringList(msg["backends"]), Capabilities: flags(msg["capabilities"])}
@@ -144,14 +139,12 @@ func (s *Server) settleHome(conn *daemonConn, inbox bool) (home string, moved bo
 	case row.Install != "" && row.Install == conn.install:
 		// The same install under a new id: the host was renamed.
 		return conn.daemonID, true, s.tokens.putHome(conn.userID, mine)
-	case s.daemon(conn.userID, row.Machine) == nil && now.Sub(row.SeenAt) > homeStaleAfter:
-		return conn.daemonID, true, s.tokens.putHome(conn.userID, mine)
 	}
 	return row.Machine, false, nil
 }
 
-// leftHome notes when the home machine disconnects, so a machine gone for
-// homeStaleAfter can be replaced.
+// leftHome notes when the home machine disconnects (seen_at, shown to the
+// human when home is offline).
 func (s *Server) leftHome(conn *daemonConn) {
 	row, err := s.tokens.homeRow(conn.userID)
 	if err != nil || row.Machine != conn.daemonID {
@@ -173,10 +166,11 @@ func (s *Server) target(userID, named string) (*daemonConn, int, any) {
 		}
 		return nil, http.StatusNotFound, map[string]any{"error": "machine_offline", "machine": named, "detail": "Machine " + named + " is not connected"}
 	}
-	home, err := s.tokens.home(userID)
+	row, err := s.tokens.homeRow(userID)
 	if err != nil {
 		return nil, http.StatusServiceUnavailable, map[string]any{"detail": "Relay state unavailable"}
 	}
+	home := row.Machine
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.users[userID]) == 0 {
@@ -199,8 +193,12 @@ func (s *Server) target(userID, named string) (*daemonConn, int, any) {
 		online = append(online, conn.daemonID)
 	}
 	sort.Strings(online)
-	return nil, http.StatusServiceUnavailable, map[string]any{"error": "home_offline", "home_id": home, "machines": online,
-		"detail": "Home machine " + home + " is not connected; name one of the online machines"}
+	body := map[string]any{"error": "home_offline", "home_id": home, "machines": online,
+		"detail": "Home machine " + home + " is not connected; name one of the online machines, or move home (repowire machines home ID)"}
+	if !row.SeenAt.IsZero() {
+		body["home_seen_at"] = row.SeenAt.Format(time.RFC3339)
+	}
+	return nil, http.StatusServiceUnavailable, body
 }
 
 // requestTarget is target for a client request: the machine it names by

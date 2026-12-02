@@ -1,8 +1,12 @@
 package hub
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -28,6 +32,48 @@ func (h *Hub) WithMachines(self func() map[string]any, relay machinesRelay) *Hub
 
 func (h *Hub) registerMachineRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /machines", h.requireAuth(h.handleMachines))
+	mux.HandleFunc("PUT /machines/home", h.requireAuth(h.handleSetHome))
+}
+
+// handleSetHome moves the owner's home machine on purpose: the relay keeps
+// it, so this forwards PUT /api/v1/machines/home with the relay key. Home
+// never moves by itself (rfcs/machines.md).
+func (h *Hub) handleSetHome(w http.ResponseWriter, r *http.Request) {
+	base, key, ok := h.relayHTTPAndKey()
+	if !ok {
+		writeJSONError(w, http.StatusServiceUnavailable, "the relay is off: this machine is home")
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.ID) == "" {
+		writeJSONError(w, http.StatusUnprocessableEntity, "id is required")
+		return
+	}
+	body, _ := json.Marshal(map[string]string{"id": strings.TrimSpace(req.ID)})
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	upstream, err := http.NewRequestWithContext(ctx, http.MethodPut, base+"/api/v1/machines/home", bytes.NewReader(body))
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	upstream.Header.Set("X-API-Key", key)
+	upstream.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(upstream)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, "relay unreachable: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(raw)
 }
 
 // handleMachines lists the owner's online machines: the relay's registry,

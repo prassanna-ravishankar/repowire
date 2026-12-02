@@ -2,9 +2,11 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +59,45 @@ func TestMachinesRoute(t *testing.T) {
 	down := get(fakeMachinesRelay{err: errors.New("relay down")})
 	if row, _ := anyList(down["machines"])[0].(map[string]any); down["home_id"] != "" || down["relay_error"] == nil || row["home"] != nil {
 		t.Fatalf("relay not answering = %+v (claims nothing about home)", down)
+	}
+}
+
+// PUT /machines/home forwards the human's choice to the relay with the relay
+// key; with the relay off this machine is home and there is nothing to move.
+func TestSetHomeForwardsToTheRelay(t *testing.T) {
+	var got struct {
+		method, path, key string
+		body              map[string]any
+	}
+	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.method, got.path, got.key = r.Method, r.URL.Path, r.Header.Get("X-API-Key")
+		_ = json.NewDecoder(r.Body).Decode(&got.body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"home_id":"vm"}`))
+	}))
+	t.Cleanup(relaySrv.Close)
+	h := newTestHub(t)
+	h.WithShares(&RelayConfig{Enabled: true, URL: "ws" + strings.TrimPrefix(relaySrv.URL, "http"), APIKey: "rw_test-key"})
+	mux := http.NewServeMux()
+	h.registerMachineRoutes(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	req, _ := http.NewRequest(http.MethodPut, srv.URL+"/machines/home", strings.NewReader(`{"id":"vm"}`))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := decodeBody(t, resp)
+	if resp.StatusCode != 200 || out["home_id"] != "vm" || got.method != http.MethodPut || got.path != "/api/v1/machines/home" || got.key != "rw_test-key" || got.body["id"] != "vm" {
+		t.Fatalf("set home = %d %+v; relay saw %+v", resp.StatusCode, out, got)
+	}
+	off := newTestHub(t)
+	mux = http.NewServeMux()
+	off.registerMachineRoutes(mux)
+	srv2 := httptest.NewServer(mux)
+	t.Cleanup(srv2.Close)
+	req, _ = http.NewRequest(http.MethodPut, srv2.URL+"/machines/home", strings.NewReader(`{"id":"vm"}`))
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("relay off = %v %v", resp, err)
 	}
 }

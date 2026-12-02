@@ -341,11 +341,11 @@ func TestRelayClientHelloAndHome(t *testing.T) {
 	}
 }
 
-// Review of #803: home never holds the human's surfaces hostage. A renamed
-// host (same install, new id) stays home at once; a home gone for
-// homeStaleAfter is replaced on the next inbox machine's hello; the human
-// can make a daemon too old to say hello home.
-func TestHomeFollowsARenameAndReplacesAStaleHome(t *testing.T) {
+// Review of #803: a renamed host (same install, new id) stays home at once;
+// home never moves to another machine by itself, however long it is gone
+// (the human moves it on purpose); the human can make a daemon too old to
+// say hello home.
+func TestHomeFollowsARenameAndNeverMovesByItself(t *testing.T) {
 	server := httptest.NewServer(New("").Handler())
 	t.Cleanup(server.Close)
 	key := "rw_test-home-moves"
@@ -362,24 +362,24 @@ func TestHomeFollowsARenameAndReplacesAStaleHome(t *testing.T) {
 		t.Fatalf("after a rename = %d %+v", code, out)
 	}
 
-	// Home goes away for longer than homeStaleAfter: the next inbox
-	// machine takes over.
+	// Home never moves to another machine by itself, however long it is
+	// gone: another inbox machine's hello leaves it where it is.
 	server2 := New("")
 	srv2 := httptest.NewServer(server2.Handler())
 	t.Cleanup(srv2.Close)
-	key2 := "rw_test-home-stale"
+	key2 := "rw_test-home-stays"
 	laptop := startMachine(t, srv2.URL, key2, "laptop", "inst-a", inboxHello())
 	_ = laptop.conn.Close(websocket.StatusNormalClosure, "")
 	waitGone(t, server2, key2, "laptop")
 	row, _ := server2.tokens.homeRow(server2Key(key2))
-	row.SeenAt = time.Now().Add(-homeStaleAfter - time.Minute)
+	row.SeenAt = time.Now().Add(-30 * 24 * time.Hour)
 	_ = server2.tokens.putHome(server2Key(key2), row)
 	vm := startMachine(t, srv2.URL, key2, "vm", "inst-b", nil)
 	if err := wsjson.Write(context.Background(), vm.conn, map[string]any{"type": "machine_hello", "kind": "daemon", "capabilities": map[string]any{"inbox": true}}); err != nil {
 		t.Fatal(err)
 	}
-	if a := vm.ack(t); a["home"] != true || a["home_id"] != "vm" {
-		t.Fatalf("after a stale home vm was told %+v", a)
+	if a := vm.ack(t); a["home"] != false || a["home_id"] != "laptop" {
+		t.Fatalf("vm was told %+v, want laptop still home", a)
 	}
 
 	// The human can choose a daemon that never said hello.

@@ -35,6 +35,7 @@ A machine is where agents run: a daemon on the relay, described in a registry ([
 
 | Route | Purpose |
 | --- | --- |
+| `PUT /machines/home` | `{id}` moves the home machine on purpose, through the relay; 503 when the relay is off (this machine is then home). |
 | `GET /machines` | The owner's online machines: `{machines: [...], home_id, self}`. Each row has `id` (the `@machine` part of an address), `kind`, `backends` (what it can spawn), `capabilities` (an object of flags such as `spawn`, `inbox`, `push`, `schedules`, `conversation`, `remote`), `version`, `schema`, `home`, `connected_at`, and `self` on this machine's row. With the relay off this machine is alone and home; with the relay configured but not answering it is alone, `home_id` is empty, and `relay_error` says why. |
 
 The relay serves the same registry to an owner's surfaces:
@@ -44,7 +45,7 @@ The relay serves the same registry to an owner's surfaces:
 | `GET /api/v1/machines` | `{machines: [...], home_id}`, the rows above (without `self`). `GET /api/v1/daemons` keeps its old shape for one release. |
 | `PUT /api/v1/machines/home` | `{id}` makes an online machine with an inbox the home machine; 404 `machine_offline`, 409 when it has no inbox. |
 
-A request through the relay goes to the machine its `X-Repowire-Machine` header names, or its `machine` query parameter (for `EventSource`, which cannot send headers; the header wins, and the relay removes the parameter). An offline machine answers 404 `{error: "machine_offline"}`. A request that names none goes to the home machine; while home is offline it answers 503 `{error: "home_offline", home_id, machines}` and never goes to another machine. The home machine is the first machine with an inbox to connect, and stays home through restarts and reconnects. It follows its own install when the host is renamed, and a machine with an inbox replaces a home that has been offline for over 24 hours. `PUT /api/v1/machines/home` moves it on purpose. Share links go to the machine that made them. A daemon connects with its install id; a second install with a connected machine's id is refused with 409 `machine_id_taken` (rename the host).
+A request through the relay goes to the machine its `X-Repowire-Machine` header names, or its `machine` query parameter (for `EventSource`, which cannot send headers; the header wins, and the relay removes the parameter). An offline machine answers 404 `{error: "machine_offline"}`. A request that names none goes to the home machine; while home is offline it answers 503 `{error: "home_offline", home_id, machines}` and never goes to another machine. The home machine is the first machine with an inbox to connect, and stays home through restarts and reconnects. It follows its own install when the host is renamed, and never moves to another machine by itself: while it is offline, requests that name no machine get 503 `home_offline` (with `home_seen_at`), and the human moves it on purpose with `repowire machines home ID` (the daemon's `PUT /machines/home`, which forwards to the relay's `PUT /api/v1/machines/home`). Share links go to the machine that made them. A daemon connects with its install id; a second install with a connected machine's id is refused with 409 `machine_id_taken` (rename the host).
 
 ## Jobs Execution Policy
 
