@@ -361,7 +361,7 @@ describe("ConversationView answers", () => {
   });
 
   it("reads a denied approval as Denied", async () => {
-    stubFetch({ items: [{ ...CHOICE_ASK, state: "answered", question_scope: "tool_permission", answer: { text: "", option_id: null, outcome: "denied" } }], openAsks: [] });
+    stubFetch({ items: [{ ...CHOICE_ASK, state: "answered", question_scope: "tool_permission", answer: { text: "Denied", option_id: null } }], openAsks: [] });
     render(<Harness />);
     await inThread("which DB?");
     expect(screen.getByText("Denied")).toBeInTheDocument();

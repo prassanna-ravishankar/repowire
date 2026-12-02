@@ -54,8 +54,8 @@ export interface ConvItem {
   /** The question's scope: "tool_permission" is an approval, which can be denied. */
   question_scope?: string;
   options?: { id: string; title: string; description?: string | null }[];
-  /** The human's answer; outcome is "denied" for a Deny (a newer daemon names it). */
-  answer?: { text?: string; option_id?: string | null; outcome?: string; surface?: string; at?: string };
+  /** The human's answer; a Deny reads "Denied" as its text. */
+  answer?: { text?: string; option_id?: string | null; surface?: string; at?: string };
   resolution?: { state: string; by?: string; by_name?: string; reason?: string; at?: string };
   surface?: string;
   direct_anchor?: string;

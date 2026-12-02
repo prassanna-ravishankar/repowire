@@ -681,7 +681,6 @@ function ForwardPanel({ item, apiBase, agents, onDone }: { item: ConvItem; apiBa
 function answerText(item: ConvItem): string {
   const a = item.answer;
   if (!a) return "";
-  if (a.outcome === "denied") return "Denied";
   if (a.text) return a.text;
   if (a.option_id) return item.options?.find((o) => o.id === a.option_id)?.title ?? a.option_id;
   return "acknowledged";
