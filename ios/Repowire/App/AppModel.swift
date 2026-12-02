@@ -159,7 +159,7 @@ final class AppModel {
             }
         #endif
         if fixtures {
-            attach(FixtureMesh(registry: Self.fixtureRegistry), host: "relay.repowire.io")
+            attach(FixtureMesh(registry: Self.fixtureRegistry, nameless: Self.fixtureNameless), host: "relay.repowire.io")
         } else if let saved = store.load() {
             attach(RelayAPI(baseURL: saved.relayURL, key: saved.key), host: saved.relayURL.host() ?? "relay")
         }
@@ -386,12 +386,14 @@ final class AppModel {
     /// Validates credentials against the relay before keeping them.
     /// `-noMachines`: fixtures as a relay without the machine registry.
     private static var fixtureRegistry: Bool { !ProcessInfo.processInfo.arguments.contains("-noMachines") }
+    /// `-namelessAgent`: adds a note from an agent home recorded no name for.
+    private static var fixtureNameless: Bool { ProcessInfo.processInfo.arguments.contains("-namelessAgent") }
 
     func connect(relay: URL, key: String) async throws {
         if fixtures {
             try await Task.sleep(for: .milliseconds(300))
             guard key.hasSuffix("demo") else { throw MeshError.unauthorized }
-            attach(FixtureMesh(registry: Self.fixtureRegistry), host: relay.host() ?? "relay")
+            attach(FixtureMesh(registry: Self.fixtureRegistry, nameless: Self.fixtureNameless), host: relay.host() ?? "relay")
             return
         }
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)

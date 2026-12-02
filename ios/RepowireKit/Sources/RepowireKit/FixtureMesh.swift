@@ -20,7 +20,7 @@ public actor FixtureMesh: MeshService {
     /// no home, its rows naming their host in `machine` (rfcs/machines.md).
     private let registry: Bool
 
-    public init(now: Date = .now, registry: Bool = true) {
+    public init(now: Date = .now, registry: Bool = true, nameless: Bool = false) {
         self.registry = registry
         let stamp = { (minutesAgo: Double) in FixtureMesh.iso(now.addingTimeInterval(-minutesAgo * 60)) }
         var orchestrator = FixtureMesh.peer(
@@ -151,6 +151,15 @@ public actor FixtureMesh: MeshService {
                 jobId: "job-3", title: "Flaky test triage", kind: "work", state: "completed",
                 resultSummary: "Fixed a race in the demotion test.", assignedPeerId: "p-backend", updatedAt: stamp(180)),
         ]
+        if nameless {
+            // A record home holds no name for (daemon #829): its naming items
+            // aged out. Only remote{} says who: an agent on spare-box.
+            var item = InboxItem(
+                id: "inb-nameless", kind: "notify", from: "", text: "Nightly benchmark finished: no regressions.", createdAt: stamp(30),
+                fromPeerId: "remote:spare-box:p-old")
+            item.fromRemote = RemoteRef(machine: "spare-box", peerId: "p-old", address: "p-old@spare-box")
+            inboxItems.append(item)
+        }
     }
 
     public func validate() async throws {}

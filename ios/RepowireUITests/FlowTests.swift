@@ -384,6 +384,18 @@ final class FlowTests: XCTestCase {
         app.reveal(app.buttons["peer.bench-claude-code"]).waitToAppear(10)
     }
 
+    /// An agent on another machine home recorded no name for (daemon #829):
+    /// "an agent on <machine>" from remote{}, never its id.
+    func testANamelessAgentReadsAsAnAgentOnItsMachine() {
+        let app = XCUIApplication.fixtures(extra: ["-namelessAgent"])
+        app.launch()
+        app.tab("Inbox")
+        // Rows read as one element; match the name inside.
+        let named = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'an agent on spare-box'")).firstMatch
+        app.reveal(named).waitToAppear()
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'p-old'")).firstMatch.exists, "Never its id")
+    }
+
     func testCollapsingACircleHidesItsPeers() {
         let app = XCUIApplication.fixtures()
         app.launch()
