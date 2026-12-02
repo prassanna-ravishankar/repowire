@@ -6,7 +6,7 @@
 // holds; the dashboard only renders, pages and sends.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { DASHBOARD_SURFACE } from "./useInbox";
+import { DASHBOARD_SURFACE } from "./utils";
 
 export type Zoom = "direct" | "chatter" | "all";
 export const ZOOMS: { id: Zoom; label: string }[] = [
@@ -51,7 +51,10 @@ export interface ConvItem {
   thread_id?: string;
   in_reply_to?: string;
   question_kind?: "text" | "choice" | "acknowledge";
-  options?: { id: string; title: string }[];
+  /** The question's scope: "tool_permission" is an approval, which can be denied. */
+  question_scope?: string;
+  options?: { id: string; title: string; description?: string | null }[];
+  /** The human's answer; a Deny reads "Denied" as its text. */
   answer?: { text?: string; option_id?: string | null; surface?: string; at?: string };
   resolution?: { state: string; by?: string; by_name?: string; reason?: string; at?: string };
   surface?: string;
@@ -312,6 +315,8 @@ export interface SendResult {
   id?: string;
   peer?: string;
   answered?: string;
+  /** The ask the send opened (or the one it answered). */
+  correlation_id?: string;
   /** How a forward went: "delegated" (an open ask moved) or "sent". */
   forwarded?: string;
   error?: string;
@@ -365,6 +370,7 @@ export async function sendConversation(apiBase: string, body: SendBody): Promise
       id: typeof data.id === "string" ? data.id : undefined,
       peer: typeof data.peer === "string" ? data.peer : undefined,
       answered: typeof data.answered === "string" ? data.answered : undefined,
+      correlation_id: typeof data.correlation_id === "string" ? data.correlation_id : undefined,
       forwarded: typeof data.forwarded === "string" ? data.forwarded : undefined,
     };
   }

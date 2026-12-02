@@ -3,12 +3,15 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AlertCircle, ArrowLeft, Bell, Check, ChevronDown, Clock, Copy, CornerUpLeft, Info, Link2, Paperclip, Plus, Reply, Play, RefreshCw, RotateCcw, RotateCw, Search, Send, TerminalSquare, Trash2, X } from "lucide-react";
 import { cn, shortPath, statusDot } from "../lib/utils";
+import { sendConversation } from "../lib/conversation";
 import { registerSnapshotProvider, useFrozenThread, useIsPeerProtected } from "../lib/protection";
 import { clearDraft, setDraftFile, setDraftText, useDraftFile, useDraftText } from "../lib/drafts";
 import { getHistory, pushHistory } from "../lib/history";
 import { askTargetKey, resolutionLabel, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
 import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReplyRef, timelineKey, type ReplyableTurn, type ReplyLink, type ReplyTarget } from "../lib/replyLinks";
 import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
+import { answerAsk, type AskAnswer } from "../lib/askAnswers";
+import { AskAnswers } from "./AskAnswers";
 import { peerLabel } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
 import { PeerDescription } from "./PeerDescription";
@@ -1230,17 +1233,14 @@ function InboxThreadItem({
       setPending(false);
     }
   };
-  const reply = (body: InboxReply) => run(() => onReply ? onReply(item.id, body) : Promise.resolve({}));
-  // Deny has no option to name; it answers the ask with its outcome.
-  const deny = () =>
-    run(async () => {
-      const res = await fetch(`${apiBase}/answer`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ correlation_id: item.correlation_id, outcome: "denied" }),
-      });
-      return res.ok ? {} : { error: `Error ${res.status}` };
-    });
+  // A chip that names an option or a text goes through the Inbox's reply (it
+  // reloads the Inbox); Deny names no option and answers with its outcome.
+  const answer = (a: AskAnswer) =>
+    run(() =>
+      a.outcome || !onReply
+        ? answerAsk(apiBase, item, a)
+        : onReply(item.id, a.option_id ? { option_id: a.option_id } : { text: a.text ?? "" }),
+    );
 
   return (
     <div className="group mb-4 flex flex-col items-start" data-inbox-item={item.id}>
@@ -1266,29 +1266,7 @@ function InboxThreadItem({
         <AttachmentChips attachments={item.attachments} apiBase={apiBase} />
       </div>
       {open && onReply && (
-        <div role="group" aria-label="Quick answers" className="mt-2 flex max-w-[82%] flex-wrap gap-2">
-          {isApproval(item) && (
-            <QuickAnswer disabled={pending} danger onClick={() => void deny()}>
-              Deny
-            </QuickAnswer>
-          )}
-          {options.map((option) => (
-            <QuickAnswer
-              key={option.id}
-              disabled={pending}
-              title={option.description ?? undefined}
-              onClick={() => void reply({ option_id: option.id })}
-            >
-              {option.title}
-            </QuickAnswer>
-          ))}
-          {options.length === 0 && !isApproval(item) && (
-            // Many asks are updates that only need closing: one tap acks them.
-            <QuickAnswer disabled={pending} title='Replies "Got it." and closes the ask' onClick={() => void reply({ text: "Got it." })}>
-              Got it
-            </QuickAnswer>
-          )}
-        </div>
+        <AskAnswers className="mt-2 max-w-[82%]" ask={{ approval: isApproval(item), options }} pending={pending} onAnswer={(a) => void answer(a)} />
       )}
       {error && (
         <p role="status" className="mt-1 font-mono text-xs text-error">
@@ -1296,36 +1274,6 @@ function InboxThreadItem({
         </p>
       )}
     </div>
-  );
-}
-
-/** A quick answer under an ask: an outlined chip, as quick replies under a message. */
-function QuickAnswer({
-  children,
-  disabled,
-  danger = false,
-  title,
-  onClick,
-}: {
-  children: React.ReactNode;
-  disabled: boolean;
-  danger?: boolean;
-  title?: string;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      disabled={disabled}
-      title={title}
-      onClick={onClick}
-      className={cn(
-        "rounded-full border px-3 py-1 font-mono text-[11px] font-semibold transition-colors disabled:opacity-50",
-        danger ? "border-danger/50 text-danger hover:bg-danger/10" : "border-outline/50 text-on-surface hover:bg-surface-container-high",
-      )}
-    >
-      {children}
-    </button>
   );
 }
 
@@ -2080,7 +2028,6 @@ function ComposeBar({
       }
       let msg = text.trim();
       let attachments: AttachmentRef[] = [];
-      const hint = "\n(from @dashboard - reply naturally, dashboard sees your response automatically)";
 
       // A reply to a turn is an ordinary send that names what it answers.
       const inReplyTo = replying?.via === "turn" ? replying.id : undefined;
@@ -2095,7 +2042,7 @@ function ComposeBar({
           setError("Attachments can't be scheduled: send now, or remove the file");
           return;
         }
-        const built = scheduleBody(schedule, { to_peer: peer.peer_id, text: mode === "ask" ? msg + hint : msg, kind: mode });
+        const built = scheduleBody(schedule, { to_peer: peer.peer_id, text: msg, kind: mode });
         if ("error" in built) {
           setError(built.error);
           return;
@@ -2140,45 +2087,29 @@ function ComposeBar({
         }
       }
 
-      const res = await fetch(`${apiBase}/ask`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          from_peer: "dashboard",
-          to_peer: peer.peer_id,
-          // A reply may answer the peer's open ask (#734): the hint would
-          // become part of the human's recorded answer, so a reply carries none.
-          text: inReplyTo ? msg : msg + hint,
-          attachments,
-          bypass_circle: true,
-          in_reply_to: inReplyTo,
-        }),
+      // The human's front door, as every surface sends: tracked like an ask,
+      // waiting for an agent that is offline, and answering the peer's open
+      // ask when it replies to it (#734).
+      const data = await sendConversation(apiBase, {
+        text: msg,
+        to: peer.peer_id,
+        in_reply_to: inReplyTo,
+        attachments: attachments as unknown as Record<string, unknown>[],
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.error) {
-        setError(data.error || data.detail || `Error ${res.status}`);
-      } else if (data.answered) {
-        // The reply answered the peer's open ask instead of opening one.
-        setNotifyStatus({ ok: true, text: "replied, ask closed" });
-        pushHistory(peer.peer_id, text);
-        historyIdx.current = null;
-        setHistoryTick((t) => t + 1);
-        clearDraft(peer.peer_id);
-        if (sentPick) onClearReplyPick?.(peer.peer_id, sentPick);
-        onSent?.();
-      } else if (data.correlation_id) {
-        const preview = msg.length > 60 ? msg.slice(0, 60) + "…" : msg;
-        setPendingAsks((prev) => [
-          ...prev,
-          {
-            correlation_id: data.correlation_id,
-            to_peer_id: peer.peer_id,
-            preview,
-            sent_at: Date.now(),
-            state: "pending",
-            attachments,
-          },
-        ]);
+      if (!data.ok) {
+        setError(data.error ?? "send failed");
+      } else {
+        if (data.answered) {
+          // The reply answered the peer's open ask instead of opening one.
+          setNotifyStatus({ ok: true, text: "replied, ask closed" });
+        } else if (data.correlation_id) {
+          const preview = msg.length > 60 ? msg.slice(0, 60) + "…" : msg;
+          const cid = data.correlation_id;
+          setPendingAsks((prev) => [
+            ...prev,
+            { correlation_id: cid, to_peer_id: peer.peer_id, preview, sent_at: Date.now(), state: "pending", attachments },
+          ]);
+        }
         pushHistory(peer.peer_id, text);
         historyIdx.current = null;
         setHistoryTick((t) => t + 1);
@@ -2370,7 +2301,7 @@ function ComposeBar({
         <button
           onClick={submit}
           disabled={(!text.trim() && !file) || isPending}
-          aria-label={schedule.when !== "now" ? `Schedule ${mode}` : "Ask peer"}
+          aria-label={schedule.when !== "now" ? "Schedule send" : "Send"}
           aria-busy={isPending}
           className={cn(
             "flex h-10 w-10 shrink-0 items-center justify-center rounded transition-[filter,transform] active:scale-[0.98]",

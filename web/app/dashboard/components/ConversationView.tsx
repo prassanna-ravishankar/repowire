@@ -26,6 +26,8 @@ import {
   type Zoom,
 } from "../lib/conversation";
 import { EmptyState } from "../../ui";
+import { answerAsk, type AskAnswer } from "../lib/askAnswers";
+import { AskAnswers } from "./AskAnswers";
 
 /** What the Talk view shows. The page keeps it, so it survives tab switches. */
 export interface TalkState {
@@ -146,9 +148,12 @@ export function ConversationView({
   );
 }
 
-/** The open ask the next send answers: the newest in this view. */
+/**
+ * The open ask the next send answers: the newest in this view that text can
+ * answer (a choice needs one of its options, so it is answered by its chips).
+ */
 export function newestOpenAsk(asks: OpenAsk[], peer: string): OpenAsk | null {
-  const here = peer === ALL_PEERS ? asks : asks.filter((a) => a.peer === peer);
+  const here = (peer === ALL_PEERS ? asks : asks.filter((a) => a.peer === peer)).filter((a) => a.question_kind !== "choice");
   if (here.length === 0) return null;
   return [...here].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
 }
@@ -518,8 +523,22 @@ function MessageRow({
     setBody((await itemBody(apiBase, item)) ?? item.excerpt);
     setExpanding(false);
   };
-  const state = item.resolution?.state ?? item.state;
+  // Answered here: the chips go at once, before the thread reloads.
+  const [answering, setAnswering] = useState(false);
+  const [answered, setAnswered] = useState(false);
+  const [answerError, setAnswerError] = useState<string | null>(null);
+  const state = answered ? "answered" : (item.resolution?.state ?? item.state);
   const label = state && state !== "delivered" ? (mine && state === "open" ? "waiting for a reply" : STATE_LABEL[state] ?? state) : null;
+  // An open ask to the human, answerable here (never at All, which is read-only).
+  const openAsk = Boolean(onReply) && !mine && item.kind === "ask" && state === "open" && item.source === "inbox";
+  const answer = async (a: AskAnswer) => {
+    setAnswering(true);
+    setAnswerError(null);
+    const result = await answerAsk(apiBase, item, a);
+    setAnswering(false);
+    if (result.error) setAnswerError(result.error);
+    else setAnswered(true);
+  };
   return (
     <div className={cn("flex", mine ? "justify-end" : "justify-start")}>
       <div
@@ -548,7 +567,7 @@ function MessageRow({
         {item.answer && (
           <div className="mt-2 border-l-2 border-success/50 pl-2 text-sm text-on-surface">
             <span className="font-mono text-[10px] text-outline">You{item.answer.surface ? ` via ${item.answer.surface}` : ""}: </span>
-            {item.answer.text || (item.answer.option_id ? item.options?.find((o) => o.id === item.answer?.option_id)?.title ?? item.answer.option_id : "acknowledged")}
+            {answerText(item)}
           </div>
         )}
         {resolutionText(item) && (
@@ -557,8 +576,22 @@ function MessageRow({
             {item.resolution?.reason ? `: ${item.resolution.reason}` : ""}
           </p>
         )}
+        {openAsk && (
+          <AskAnswers
+            className="mt-2"
+            ask={{ approval: item.question_scope === "tool_permission", options: item.options ?? [] }}
+            pending={answering}
+            onAnswer={(a) => void answer(a)}
+          />
+        )}
+        {answerError && (
+          <p role="status" className="mt-1 font-mono text-[10px] text-danger">
+            {answerError}
+          </p>
+        )}
         <div className="flex gap-3">
-          {onReply && !mine && (
+          {/* An open choice is answered by its chips; text can't answer it. */}
+          {onReply && !mine && !(openAsk && item.question_kind === "choice") && (
             <button onClick={() => onReply(item)} aria-label={`Reply to ${partyName(item.from) || "this"}: ${item.excerpt.slice(0, 40)}`} className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] text-outline hover:text-on-surface">
               <CornerDownRight className="h-3 w-3" /> reply
             </button>
@@ -647,10 +680,22 @@ function ForwardPanel({ item, apiBase, agents, onDone }: { item: ConvItem; apiBa
   );
 }
 
-/** How an item closed, when that needs saying: an answer is its own label. */
+/** How the human answered an ask, in a word or their own. */
+function answerText(item: ConvItem): string {
+  const a = item.answer;
+  if (!a) return "";
+  if (a.text) return a.text;
+  if (a.option_id) return item.options?.find((o) => o.id === a.option_id)?.title ?? a.option_id;
+  return "acknowledged";
+}
+
+/** How an item closed, when that needs saying. */
 function resolutionText(item: ConvItem): string {
   const r = item.resolution;
-  if (!r || r.state === "answered") return "";
+  if (!r) return "";
+  // An answer is its own label; it is named only when someone else (a
+  // delegate) answered for the agent it went to.
+  if (r.state === "answered") return r.by && r.by !== item.to?.peer_id && r.by_name ? `Answered by @${r.by_name}` : "";
   const verb = { withdrawn: "Withdrawn", resolved: "Resolved", declined: "Declined", expired: "Expired", closed: "Closed", lost: "Lost" }[r.state] ?? "Closed";
   if (r.by === "daemon") return verb;
   if (r.by === "operator") return `${verb} by the operator`;
