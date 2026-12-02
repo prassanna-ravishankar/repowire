@@ -248,4 +248,7 @@ func TestSlackFYIWordIsAMessage(t *testing.T) {
 	if slackRetiredCommand("fyi the deploy is green") || slackRetiredCommand("select the best option and go") || !slackRetiredCommand("fyi @alpha done") || !slackRetiredCommand("notify") {
 		t.Fatal("slackRetiredCommand matches the wrong text")
 	}
+	if slackAllCommand("all good") || slackAllCommand("all of it") || !slackAllCommand("all") || !slackAllCommand("All 5") {
+		t.Fatal("slackAllCommand matches the wrong text")
+	}
 }

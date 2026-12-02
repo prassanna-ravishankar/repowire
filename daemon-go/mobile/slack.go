@@ -279,13 +279,13 @@ const slackRetired = "That command is gone. Every message goes to the orchestrat
 // root is the Slack thread it belongs to, where answers are posted; ts is
 // the message itself, its idempotency key.
 func (b *Slack) onText(ctx context.Context, text, root, ts string) error {
-	command := strings.ToLower(strings.Fields(text + " ")[0])
+	command, lower := strings.ToLower(strings.Fields(text + " ")[0]), strings.ToLower(text)
 	switch {
-	case text == "peers" || text == "list":
+	case lower == "peers" || lower == "list":
 		return b.sendPeers(ctx)
-	case text == "inbox":
+	case lower == "inbox":
 		return b.sendInbox(ctx, root)
-	case command == "all" && len(strings.Fields(text)) <= 2:
+	case slackAllCommand(text):
 		return b.sendAll(ctx, root, strings.TrimSpace(text[len(command):]))
 	case isForwardCommand(text):
 		return b.sendThread(ctx, root, "To pass a message on, reply in its thread with `fwd @name` and an optional note.")
@@ -399,4 +399,17 @@ func slackRetiredCommand(text string) bool {
 		}
 	}
 	return false
+}
+
+// slackAllCommand is "all" alone or with a count: "all good" is a message.
+func slackAllCommand(text string) bool {
+	fields := strings.Fields(strings.ToLower(text))
+	if len(fields) == 0 || fields[0] != "all" || len(fields) > 2 {
+		return false
+	}
+	if len(fields) == 2 {
+		_, err := strconv.Atoi(fields[1])
+		return err == nil
+	}
+	return true
 }
