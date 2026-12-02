@@ -177,7 +177,8 @@ function TalkingTo({ rows, peer, onPick }: { rows: ConversationRow[]; peer: stri
     };
   }, [open]);
   const current = rows.find((r) => r.peer === peer);
-  const name = peer === ALL_PEERS ? "Every agent" : (current?.display_name ?? peer);
+  // An agent reads as @name here, as in the rows below it.
+  const name = peer === ALL_PEERS ? "Every agent" : `@${current?.display_name ?? peer}`;
   // Every agent always leads, even before the list loads.
   const list = rows.some((r) => r.peer === ALL_PEERS)
     ? rows
