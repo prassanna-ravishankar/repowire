@@ -397,3 +397,58 @@ func TestConversationSendForwardEdges(t *testing.T) {
 		t.Fatalf("forwarding the note answered the ask: %+v", ask)
 	}
 }
+
+// #762 item 2: a human send waits for an agent with no live connection on
+// every path, not only POST /conversation: /ask from any human surface name
+// and a reply on an inbox item. An agent's ask to an offline agent still
+// fails loud.
+func TestEveryHumanSendWaitsForAnOfflineAgent(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	gone := s.connect(t, map[string]any{"display_name": "gone", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/gone"}, nil)
+
+	// An ask from gone to the human, so the human can reply on its item.
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(gone.id), "to_peer": "prass", "text": "which branch?"}))
+	held := s.itemFor(t, asked["correlation_id"].(string))
+	if _, ok := s.asks.Close(context.Background(), asked["correlation_id"].(string), "expired"); !ok {
+		t.Fatal("could not close the seed ask")
+	}
+
+	_ = gone.conn.Close(websocket.StatusNormalClosure, "")
+	deadline := time.Now().Add(3 * time.Second)
+	for s.h.transport.IsConnected(gone.id) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	open := func(how string, resp *http.Response) string {
+		t.Helper()
+		body := decodeBody(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s to an offline agent = %d %+v", how, resp.StatusCode, body)
+		}
+		cid, _ := body["correlation_id"].(string)
+		if ask, ok := s.asks.Get(cid); !ok || ask.Closed {
+			t.Fatalf("%s: the send is not open: %+v", how, ask)
+		}
+		return cid
+	}
+	var cids []string
+	for _, from := range []string{"prass", "dashboard", "telegram"} {
+		cids = append(cids, open("/ask from "+from, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": from, "to_peer": string(gone.id), "text": "from " + from})))
+	}
+	cids = append(cids, open("/inbox/{id}/reply", postJSON(t, s.srv.URL+"/inbox/"+held.ID+"/reply", map[string]any{"surface": "telegram", "text": "main, when you are back"})))
+
+	// An agent's ask still fails loud.
+	if resp := postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": string(gone.id), "text": "you there?"}); resp.StatusCode == http.StatusOK {
+		body := decodeBody(t, resp)
+		if ask, ok := s.asks.Get(body["correlation_id"].(string)); ok && !ask.Closed {
+			t.Fatalf("an agent's ask to an offline agent was deferred: %+v", body)
+		}
+	}
+
+	// Back: every human send arrives.
+	back := s.connect(t, map[string]any{"display_name": "gone", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/gone", "peer_id": string(gone.id)}, nil)
+	for _, cid := range cids {
+		back.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
+	}
+}

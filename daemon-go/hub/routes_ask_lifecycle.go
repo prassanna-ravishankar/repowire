@@ -442,10 +442,6 @@ type AskRequest struct {
 	// turn id. Stored and returned with the message, never resolved. Unlike
 	// ReplyTo it closes nothing.
 	InReplyTo string `json:"in_reply_to,omitempty"`
-	// deferUnreachable keeps the ask open for an agent with no live
-	// connection (service.DeliverAskParams.DeferUnreachable). Internal: the
-	// human's sends through POST /conversation set it.
-	deferUnreachable bool
 }
 
 // AskOrigin is where the human typed an ask.
@@ -697,9 +693,11 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	if surface == "" {
 		surface = service.HumanSurfaceAlias(req.FromPeer)
 	}
+	human, _ := h.inbox.Human()
+	fromHuman := human != "" && fromID == human
 	// The human's own ask is recorded before delivery, so an immediate answer
 	// finds its thread anchor.
-	if human, _ := h.inbox.Human(); human != "" && fromID == human {
+	if fromHuman {
 		ref := ""
 		if req.Origin != nil {
 			ref = req.Origin.Ref
@@ -708,7 +706,7 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	}
 	tracked, _ := h.ask.asks.Get(cid)
 	created := map[string]any{"to_peer": req.ToPeer, "from_peer": req.FromPeer, "text": clipTraceText(req.Text)}
-	if human, _ := h.inbox.Human(); human != "" && fromID == human {
+	if fromHuman {
 		// The human, whichever surface it wrote from (#740).
 		created["from_peer"] = "human"
 		if surface != "" {
@@ -738,8 +736,9 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		Question:      req.Question,
 		InReplyTo:     req.InReplyTo,
 		Surface:       surface,
-		// The human's send waits for an unreachable agent (POST /conversation).
-		DeferUnreachable: req.deferUnreachable,
+		// Whatever surface the human sent from, the send waits for an agent
+		// with no live connection rather than failing (#762 item 2).
+		DeferUnreachable: fromHuman,
 	})
 	if err != nil {
 		if di, ok := service.AsDeliveryInjection(err); ok {

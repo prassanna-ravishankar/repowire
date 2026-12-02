@@ -253,7 +253,6 @@ func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string
 	opened, err := h.openAsk(ctx, AskRequest{
 		FromPeer: string(human), ToPeer: to, Text: text, Attachments: attachments,
 		InReplyTo: inReplyTo, BypassCircle: true, Origin: &AskOrigin{Surface: surface},
-		deferUnreachable: true,
 	})
 	if err != nil {
 		return ConversationPostResponse{}, err
