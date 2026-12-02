@@ -35,7 +35,7 @@ Errors are `{"error": "..."}`. Until `REPOWIRE_MANAGED_URL` and `REPOWIRE_MANAGE
 | Route | Behavior |
 | --- | --- |
 | `GET /api/v1/managed/me` | `{user_id, admin, managed}`. `managed` is true when the Worker is configured and the caller is enabled for it. Works without the Worker. |
-| `GET /api/v1/managed/agents`, `POST /api/v1/managed/agents` | Proxied to the Worker. |
+| `GET /api/v1/managed/agents`, `POST /api/v1/managed/agents` | Proxied to the Worker. The human's names (`human`, `dashboard`, `telegram`, `slack`) cannot be agent ids (**422**). |
 | `GET /api/v1/managed/agents/{id}`, `DELETE /api/v1/managed/agents/{id}` | Proxied. `DELETE` retires the agent. |
 | `PATCH /api/v1/managed/agents/{id}` | Proxied. `{circle}` moves an agent to another shared circle (**422** for a machine-local name such as `default`, `*`, a number or `window-N`). `POST .../agents` also takes `circle`, which defaults to `managed`. A retired agent's id cannot be created again (**410**). |
 | `GET /api/v1/managed/agents/{id}/messages`, `POST .../messages` | Proxied. A retired agent answers **410**. |

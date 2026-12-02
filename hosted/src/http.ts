@@ -18,6 +18,18 @@ export function identifier(value: unknown, name: string): string {
   return value;
 }
 
+// Names the mesh gives the human (or the surfaces they write from) on every
+// machine. An agent may not take one, so a message to it is never mistaken
+// for one to the human.
+const RESERVED_AGENT_IDS = new Set(['human', 'dashboard', 'telegram', 'slack']);
+
+// A new agent's id: an identifier that is not one of the human's names.
+export function agentId(value: unknown): string {
+  const id = identifier(value, 'id');
+  if (RESERVED_AGENT_IDS.has(id.toLowerCase())) throw new HttpError(422, `id "${id}" is reserved for the human`);
+  return id;
+}
+
 // Constant-time comparison of the request's bearer token with token.
 async function bearerIs(request: Request, token: string): Promise<boolean> {
   const supplied = request.headers.get('Authorization') ?? '';

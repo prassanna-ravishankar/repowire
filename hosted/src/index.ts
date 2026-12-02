@@ -5,7 +5,7 @@ import { createRegistry, GenerationTask, Harness, hook } from '@earendil-works/p
 import { PiHarness, type PiOperationResult } from 'agents/harness/pi';
 import { Lifecycle, type LifecycleJobContext, type LifecycleJobOutcome } from 'agents/lifecycle';
 import { createAI } from 'agents/models/pi-ai';
-import { authorize, body, escape, HttpError, identifier, scopedName, source, within, type Caller } from './http';
+import { agentId, authorize, body, escape, HttpError, identifier, scopedName, source, within, type Caller } from './http';
 import { Gateway, Registry, REPORT_TEXT_LIMIT, type RelayRequest, type RemoteOutbound } from './gateway';
 import { addResponse, reportDelay, usageSince, zeroUsage, type Cumulative } from './ledger';
 import { LIMITS, type TokenUsage } from './prices';
@@ -532,7 +532,7 @@ function ownerOf(caller: Caller): string {
 
 async function createAgent(env: Env, caller: Caller, request: Request, input: Record<string, unknown>) {
   const owner = ownerOf(caller);
-  const id = identifier(input.id, 'id');
+  const id = agentId(input.id);
   const workspace = input.workspace == null ? null : identifier(input.workspace, 'workspace');
   const displayName = typeof input.display_name === 'string' ? input.display_name.slice(0, 80) : null;
   const circle = input.circle == null ? DEFAULT_CIRCLE : circleOf(input.circle);

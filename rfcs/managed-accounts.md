@@ -822,6 +822,11 @@ and the Gateway.
      ship in this phase, before anyone is charged.
 
    While in beta, only invited accounts are active.
+
+   The human's inbox needs a daemon in this phase. Needs you, push to the
+   iOS app, and the Telegram and Slack bots all live in a daemon, so an
+   account with only managed agents has none of them. A per-owner inbox is
+   later work.
 2. **Billing.**
    - Purchases through Stripe Checkout (invoices and Stripe Tax), as
      durable actions.
@@ -837,8 +842,8 @@ and the Gateway.
    This is the first point where users are charged, and every money guard
    ships in it.
 3. **Later.** Per-plan caps, recurring plans, key rotation with
-   drain-and-fence, and several namespaces per account with account-scoped
-   machine ids.
+   drain-and-fence, several namespaces per account with account-scoped
+   machine ids, and a per-owner inbox that works without a daemon.
 
 ## Out of scope, to decide before charging anyone
 

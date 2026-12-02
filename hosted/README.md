@@ -78,7 +78,7 @@ service through the relay, which names them; they never choose the owner.
 
 | Request | Behavior |
 | --- | --- |
-| `POST /agents` with `{"id":"helper","workspace":"project"}` | Create or retrieve an agent; omit workspace for a tool-only agent |
+| `POST /agents` with `{"id":"helper","workspace":"project"}` | Create or retrieve an agent; omit workspace for a tool-only agent. The human's names (`human`, `dashboard`, `telegram`, `slack`) are reserved: 422 |
 | `GET /agents/helper` | Config, busy state, and pending operations |
 | `POST /agents/helper/messages` with `{"operationId":"request-1","text":"Hello"}` | Durably accept input and return a receipt (202). Optional `source` (`from`, `type`, `fromPeerId`, `correlationId`) labels a mesh delivery in the transcript |
 | `GET /agents/helper/operations/request-1` | Wait for the result; reconnect using the same operation ID |

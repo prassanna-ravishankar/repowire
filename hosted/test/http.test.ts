@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { authenticate, body, identifier, scopedName, source } from '../src/http';
+import { agentId, authenticate, body, identifier, scopedName, source } from '../src/http';
 
 test('private routes fail closed, including when configuration is missing', async () => {
   const request = new Request('https://example.test');
@@ -16,6 +16,15 @@ test('tenant and agent components cannot collide or inject paths', () => {
   for (const value of ['../other', 'a/b', '', null, 'x'.repeat(81)]) {
     assert.throws(() => identifier(value, 'id'), { status: 400 });
   }
+});
+
+test('an agent cannot take one of the human\'s names', () => {
+  for (const value of ['human', 'dashboard', 'telegram', 'slack', 'Human', 'SLACK']) {
+    assert.throws(() => agentId(value), { status: 422 });
+  }
+  assert.throws(() => agentId('../x'), { status: 400 });
+  assert.equal(agentId('helper'), 'helper');
+  assert.equal(agentId('human-helper'), 'human-helper');
 });
 
 test('body limits apply without Content-Length', async () => {
