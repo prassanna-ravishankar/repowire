@@ -125,6 +125,19 @@ export function targetOf(peer: { machine?: string }, selfId: string): string | u
   return peer.machine && peer.machine !== selfId ? peer.machine : undefined;
 }
 
+/** One list from home's rows and each other machine's: home's first, then
+ *  the rest in order, each agent once (by peer_id). */
+export function mergePeers(home: Peer[], elsewhere: Peer[][]): Peer[] {
+  const seen = new Set(home.map((p) => p.peer_id));
+  const merged = [...home];
+  for (const p of elsewhere.flat()) {
+    if (seen.has(p.peer_id)) continue;
+    seen.add(p.peer_id);
+    merged.push(p);
+  }
+  return merged;
+}
+
 /**
  * Another machine's agents (GET /peers through the tunnel). Kept only when
  * a row says it is from that machine (or says nothing: an older daemon), so a

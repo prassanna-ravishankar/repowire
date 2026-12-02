@@ -1,6 +1,7 @@
+import type { Peer } from "../types";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { capabilitiesOf, onMachine, peersOn, setHome, targetOf, useMachines } from "./machines";
+import { capabilitiesOf, mergePeers, onMachine, peersOn, setHome, targetOf, useMachines } from "./machines";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -106,5 +107,15 @@ describe("home offline", () => {
     await waitFor(() => expect(result.current.available).toBe(true));
     expect(result.current.others).toEqual(["desk"]);
     expect(result.current.homeOffline).toBeNull();
+  });
+});
+
+describe("mergePeers", () => {
+  it("home's rows first, then each machine's, each agent once", () => {
+    const row = (peer_id: string, machine: string) => ({ peer_id, name: peer_id, display_name: peer_id, status: "online", machine, path: "/w", circle: "c" }) as Peer;
+    const merged = mergePeers([row("a", "home")], [[row("b", "desk"), row("a", "desk")], [row("c", "box")]]);
+    expect(merged.map((p) => [p.peer_id, p.machine])).toEqual([["a", "home"], ["b", "desk"], ["c", "box"]]);
+    // A machine that went away contributes nothing, whatever it showed before.
+    expect(mergePeers([row("a", "home")], []).map((p) => p.peer_id)).toEqual(["a"]);
   });
 });

@@ -10,7 +10,7 @@ import { AgentsView } from "./components/AgentsView";
 import { InboxView } from "./components/InboxView";
 import { JobsView } from "./components/JobsView";
 import { MachinesView } from "./components/MachinesView";
-import { peersOn, targetOf, useMachines } from "./lib/machines";
+import { mergePeers, peersOn, targetOf, useMachines } from "./lib/machines";
 import { HomeOfflineBanner } from "./components/HomeOfflineBanner";
 import { MobileTabs, type MobileTab } from "./components/MobileTabs";
 import { PeerView } from "./components/PeerView";
@@ -83,6 +83,9 @@ function DashboardInner() {
   // tunnel; nothing polls them (rfcs/machines.md, as the app does).
   const othersRef = useRef<string[]>([]);
   const peersGen = useRef(0);
+  // Home's rows as last read: what stays listed while home is unreachable.
+  // Only home's: another machine's rows go as soon as it does.
+  const homePeersRef = useRef<Peer[]>([]);
   const fetchPeers = useCallback(async () => {
     const mine = ++peersGen.current;
     const others = othersRef.current;
@@ -101,18 +104,9 @@ function DashboardInner() {
     if (mine !== peersGen.current) return;
     // Home unreachable and no other machine either: keep what is shown.
     if (home === null && others.length === 0) return;
-    setPeers((prev) => {
-      // Home unreachable: its rows stay as last read (the banner says why).
-      const base = home ?? prev.filter((p) => !others.includes(p.machine));
-      const seen = new Set(base.map((p) => p.peer_id));
-      const merged = [...base];
-      for (const p of elsewhere.flat()) {
-        if (seen.has(p.peer_id)) continue;
-        seen.add(p.peer_id);
-        merged.push(p);
-      }
-      return merged;
-    });
+    if (home !== null) homePeersRef.current = home;
+    // Home unreachable: its rows stay as last read (the banner says why).
+    setPeers(mergePeers(home ?? homePeersRef.current, elsewhere));
     setPeersLoaded(true);
   }, []);
   const othersKey = machines.others.join(",");
