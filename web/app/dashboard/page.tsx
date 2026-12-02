@@ -412,8 +412,14 @@ function DashboardInner() {
       {showSpawn && (
         <SpawnDialog
           apiBase={API_BASE}
+          machines={machines.machines}
+          selfId={machines.selfId}
           onClose={() => setShowSpawn(false)}
-          onSpawned={refreshData}
+          onSpawned={(machine) => {
+            void refreshData();
+            // Another machine's agents don't stream here: read them again once it has registered.
+            if (machine) window.setTimeout(() => void refreshData(), 2000);
+          }}
         />
       )}
       {showSettings && (
