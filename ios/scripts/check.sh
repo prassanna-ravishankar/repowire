@@ -16,7 +16,14 @@ RESULT=build/TestResults.xcresult
 step() { printf '\n== %s\n' "$1"; }
 
 step "RepowireKit unit tests"
-(cd RepowireKit && swift test 2>&1 | tail -3)
+# The summary, and any failing test with its issue (tail alone hid which).
+kit_log=$(mktemp)
+status=0
+(cd RepowireKit && swift test >"$kit_log" 2>&1) || status=$?
+grep -E "✘|recorded an issue|Expectation failed|error:" "$kit_log" | grep -v "^✘ Test run" || true
+tail -1 "$kit_log"
+rm -f "$kit_log"
+[ "$status" -eq 0 ] || exit "$status"
 
 step "swift-format lint"
 swift format lint --strict -r Repowire RepowireKit/Sources RepowireKit/Tests RepowireUITests
