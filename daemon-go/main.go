@@ -661,7 +661,8 @@ func runDaemon() {
 	h.Routes(mux)
 	registerDashboardRoutes(mux, findWebOutputDir())
 
-	srv := &http.Server{Addr: *addr, Handler: mux}
+	// A request aimed at another machine never runs here (rfcs/machines.md).
+	srv := &http.Server{Addr: *addr, Handler: hub.MachineGuard(selfMachine, mux)}
 
 	// (14) Graceful shutdown on SIGINT/SIGTERM: stop accepting, drain, stop the
 	// dispatch loops, close DB.
