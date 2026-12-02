@@ -150,7 +150,7 @@ struct CircleHeader: View {
             HStack(spacing: Theme.Space.s) {
                 Text(title).foregroundStyle(Theme.Palette.muted)
                 // Plain words in the header's own grey: a badge there failed contrast.
-                if localOnly { Text("· Local only").foregroundStyle(Theme.Palette.muted).accessibilityIdentifier("circle.localOnly") }
+                if localOnly { Text("· local only").foregroundStyle(Theme.Palette.muted).accessibilityIdentifier("circle.localOnly") }
             }
         } trailing: {
             HStack(spacing: Theme.Space.s) {

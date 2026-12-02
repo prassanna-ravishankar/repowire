@@ -115,10 +115,10 @@ public struct RelayAPI: MeshService {
 
     /// That machine's agents, each marked with where it runs.
     public func peers(machine: String?) async throws -> [Peer] {
-        // A daemon that ignores the header (reached directly, not through the
-        // relay) answers with its own rows: keep only the machine asked for,
-        // as the web does.
-        try await on(machine).peers().filter { machine == nil || $0.machine == nil || $0.machine == machine }.map { peer in
+        // Every row is that machine's: a row's `machine` is its host, which
+        // need not be the machine id (containers, a configured daemon_id). A
+        // daemon reached directly refuses another machine's name (421).
+        try await on(machine).peers().map { peer in
             var peer = peer
             peer.machineId = machine
             return peer

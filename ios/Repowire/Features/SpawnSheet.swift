@@ -82,8 +82,7 @@ struct SpawnSheet: View {
             Section {
                 // The web's words.
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                    // Named unless it is the machine requests land on, as on the web.
-                    Text(machine?.isHome == false ? "Spawn is disabled on \(machine?.id ?? "")." : "Spawn is disabled.")
+                    Text("Spawn is disabled on \(machine?.id ?? "this machine").")
                     Text("Set daemon.spawn.commands and daemon.spawn.allowed_paths in ~/.repowire/config.yaml")
                         .font(Theme.Typeface.mono(.caption))
                 }
@@ -143,8 +142,8 @@ struct SpawnSheet: View {
             let loaded = try await model.spawnConfig(machine)
             config = loaded
             if !loaded.backends.contains(backend) { backend = loaded.backends.first ?? "" }
-            // The machine's own default circle, which you can change.
-            if circle.isEmpty, let suggested = loaded.defaultCircle, !suggested.isEmpty { circle = suggested }
+            // Each machine's own default circle, which you can change.
+            circle = loaded.defaultCircle ?? ""
             profile = ""
             error = nil
         } catch {

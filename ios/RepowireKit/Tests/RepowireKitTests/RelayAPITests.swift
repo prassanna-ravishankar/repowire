@@ -308,8 +308,9 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
             + #"{"peer_id":"p2","name":"b","status":"online","machine":"studio"}]}"#
         let api = StubProtocol.api("machine-header.test") { _ in (200, json(rows)) }
         let remote = try await api.peers(machine: "build-box")
-        // Only the machine asked for, even from a daemon that ignored the header.
-        #expect(remote.map(\.peerId) == ["p1"] && remote.first?.machineId == "build-box")
+        // Every row it answers is that machine's, whatever host a row names
+        // (a container's hostname, a configured daemon_id).
+        #expect(remote.map(\.peerId) == ["p1", "p2"] && remote.allSatisfy { $0.machineId == "build-box" })
         _ = try await api.peers()
         let sent = StubProtocol.requests("machine-header.test")
         #expect(sent.first?.value(forHTTPHeaderField: "X-Repowire-Machine") == "build-box")

@@ -59,7 +59,7 @@ struct ConnectionBanner: View {
 
     private var text: String? {
         switch model.connection {
-        case .live: homeOffline ?? model.lastError
+        case .live: homeOffline ?? model.unreadMachinesText ?? model.lastError
         case .connecting: model.lastUpdated == nil ? "Connecting to the relay" : nil
         case .reconnecting: "Reconnecting…"
         case .failed(let message): message

@@ -1316,7 +1316,8 @@ struct AgentInfo: View {
                 Section {
                     // The name agents and the CLI address it by.
                     LabeledContent("Address") {
-                        Text("@\(peer.label)\(model.isRemote(peer) ? "@\(peer.machineId ?? "")" : "")").font(
+                        // The daemon's address as given; an older daemon gives none.
+                        Text(peer.address ?? "@\(peer.label)").font(
                             Theme.Typeface.mono(.footnote)
                         ).textSelection(.enabled)
                     }

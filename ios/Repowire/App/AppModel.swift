@@ -636,6 +636,14 @@ final class AppModel {
     private(set) var homeOffline: HomeOffline?
 
     var homeMachine: Machine? { machines.first(where: \.isHome) }
+    /// Machines whose agents could not be read on the last load (not offline):
+    /// their agents show as last read.
+    private(set) var unreadMachines: [String] = []
+    /// The web's sentence for them.
+    var unreadMachinesText: String? {
+        unreadMachines.isEmpty
+            ? nil : "Could not read the agents on \(unreadMachines.formatted(.list(type: .and))) just now; they show as last read."
+    }
     /// Rows name their machine only when there is more than one.
     /// Only once the relay has named home: a relay without the registry
     /// lists bare daemons, and home's agents are then simply the agents.
@@ -645,7 +653,11 @@ final class AppModel {
     /// config decides. With home unknown there is one machine, where
     /// untargeted requests land, as the web spawns there.
     var spawnMachines: [Machine] {
-        guard homeMachine != nil || homeOffline != nil else { return [Machine(id: "Your computer", kind: nil, home: true)] }
+        guard homeMachine != nil || homeOffline != nil else {
+            // Named for sentences such as "Spawn is disabled on X.": the one
+            // daemon the relay lists, else this machine.
+            return [Machine(id: machines.count == 1 ? machines[0].id : "this machine", kind: nil, home: true)]
+        }
         return machines.filter { $0.canSpawn || ($0.capabilities ?? [:]).isEmpty }
     }
 
@@ -694,9 +706,17 @@ final class AppModel {
     }
 
     /// How the web names an agent in a sentence: `@name`, and `@machine`
-    /// after it for one on another machine.
+    /// after it for one on another machine. Never its peer_id.
     func handle(_ peer: Peer) -> String {
         isRemote(peer) ? "@\(peer.label)@\(peer.machineId ?? "")" : "@\(peer.label)"
+    }
+
+    /// The same for an agent known only from home's records: the name home
+    /// gave it there (`name@machine` on its row or items), else its machine.
+    private func recordHandle(_ id: String, _ ref: RemoteRef) -> String {
+        let named = conversations.first { $0.peer == id }?.displayName ?? inboxItems.first { $0.fromPeerId == id }?.from
+        guard let named, !named.hasPrefix("remote:") else { return "an agent on \(ref.machine)" }
+        return named.contains("@") ? "@\(named)" : "@\(named)@\(ref.machine)"
     }
 
     /// What to send to for an id from any record: never home's `remote:`
@@ -707,7 +727,7 @@ final class AppModel {
             return address
         }
         if let ref = remoteKeys[id] {
-            guard let address = ref.address else { throw MeshError.unaddressable("@\(ref.peerId)@\(ref.machine)") }
+            guard let address = ref.address else { throw MeshError.unaddressable(recordHandle(id, ref)) }
             return address
         }
         return id
@@ -726,11 +746,21 @@ final class AppModel {
             homeOffline = offline
             if machines.isEmpty { machines = offline.machines }
         }
+        var unread: [String] = []
         if homeMachine != nil || homeOffline != nil {
             for machine in machines where !machine.isHome {
-                if let theirs = try? await service.peers(machine: machine.id) { all += theirs }
+                do {
+                    all += try await service.peers(machine: machine.id)
+                } catch MeshError.machineOffline {
+                    // Gone: its agents go with it.
+                } catch {
+                    // A read that failed any other way keeps what was last read, and says so.
+                    unread.append(machine.id)
+                    all += peers.filter { $0.machineId == machine.id }
+                }
             }
         }
+        if unreadMachines != unread { unreadMachines = unread }
         if all.isEmpty, let homeOffline { throw homeOffline }
         var seen = Set<String>()
         return all.filter { seen.insert($0.peerId).inserted }

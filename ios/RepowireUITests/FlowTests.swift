@@ -278,14 +278,14 @@ final class FlowTests: XCTestCase {
     }
 
     /// Machines (rfcs/machines.md): each row says where its agent runs; a
-    /// tmux session's circle is its machine's own and says "Local only".
+    /// tmux session's circle is its machine's own and says "local only".
     func testAgentsShowTheirMachineAndLocalOnlyCircles() {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
         let circle = app.reveal(app.element("circle.1@build-box").firstMatch)
         XCTAssertTrue(circle.label.contains("Session 1 on build-box"), "The local circle names its machine: \(circle.label)")
-        XCTAssertTrue(circle.label.contains("Local only"), "A tmux session's circle stays on its machine: \(circle.label)")
+        XCTAssertTrue(circle.label.contains("local only"), "A tmux session's circle stays on its machine: \(circle.label)")
         let row = app.reveal(app.buttons["peer.gpu-runner"])
         XCTAssertTrue(row.label.contains("build-box"), "The row names its machine: \(row.label)")
     }
