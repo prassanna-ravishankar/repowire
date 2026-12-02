@@ -168,13 +168,19 @@ describe("SpawnDialog across machines", () => {
     desk: { enabled: true, commands: { codex: "codex", "claude-code": "claude" }, allowed_paths: ["/srv"], default_circle: "" },
   };
 
-  function mock() {
+  /** `direct`: a daemon reached without the relay, which ignores the machine header. */
+  function mock({ direct = false } = {}) {
     const calls: { url: string; body: unknown }[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
+      const aimed = new Headers(init?.headers).get("X-Repowire-Machine");
+      const url = aimed ? `${String(input)} @${aimed}` : String(input);
       calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      const m = direct ? "laptop" : aimed ?? "laptop";
+      if (url.startsWith("/machines")) {
+        if (m === "gone") return new Response(JSON.stringify({ error: "machine_offline" }), { status: 404 });
+        return new Response(JSON.stringify({ machines: [], home_id: "laptop", self: m }), { status: 200 });
+      }
       if (url.startsWith("/spawn/config")) {
-        const m = new URL(url, "http://x").searchParams.get("machine") ?? "laptop";
         if (m === "gone") return new Response(JSON.stringify({ error: "machine_offline" }), { status: 404 });
         return new Response(JSON.stringify(CONFIGS[m]), { status: 200 });
       }
@@ -194,7 +200,7 @@ describe("SpawnDialog across machines", () => {
     expect(calls.filter((c) => c.url.startsWith("/spawn/config")).map((c) => c.url)).toEqual(["/spawn/config"]);
 
     fireEvent.change(pick, { target: { value: "desk" } });
-    await waitFor(() => expect(calls.some((c) => c.url === "/spawn/config?machine=desk")).toBe(true));
+    await waitFor(() => expect(calls.some((c) => c.url === "/spawn/config @desk")).toBe(true));
     await waitFor(() => expect([...(screen.getByLabelText("Backend") as HTMLSelectElement).options].map((o) => o.value)).toEqual(["codex", "claude-code"]));
     // desk suggests no circle: the sheet asks, and won't spawn without one.
     expect((screen.getByLabelText("Circle") as HTMLInputElement).value).toBe("");
@@ -203,8 +209,8 @@ describe("SpawnDialog across machines", () => {
     fireEvent.change(screen.getByLabelText("Circle"), { target: { value: "ops" } });
     fireEvent.click(screen.getByRole("button", { name: "Spawn" }));
     await waitFor(() => expect(spawned).toHaveBeenCalledWith("desk"));
-    const post = calls.find((c) => c.url.startsWith("/spawn?"));
-    expect(post).toEqual({ url: "/spawn?machine=desk", body: { path: "/srv/app", backend: "codex", circle: "ops" } });
+    const post = calls.find((c) => c.url.startsWith("/spawn @"));
+    expect(post).toEqual({ url: "/spawn @desk", body: { path: "/srv/app", backend: "codex", circle: "ops" } });
     // Unlinked panes are this machine's: not listed for desk.
     expect(calls.filter((c) => c.url.startsWith("/panes/orphans"))).toHaveLength(1);
   });
@@ -236,5 +242,48 @@ describe("SpawnDialog across machines", () => {
     await waitFor(() => expect((screen.getByLabelText("Circle") as HTMLInputElement).value).toBe("team"));
     fireEvent.change(screen.getByLabelText("Machine"), { target: { value: "gone" } });
     expect((await screen.findByTestId("spawn-offline")).textContent).toBe("gone is offline.");
+  });
+});
+
+describe("SpawnDialog on a daemon reached directly", () => {
+  const machine = (id: string): Machine => ({ id, kind: "daemon", backends: ["claude-code"], capabilities: { spawn: true } });
+
+  it("won't spawn on another machine when the header isn't honored (the daemon would spawn on itself)", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(`${url} ${new Headers(init?.headers).get("X-Repowire-Machine")}`);
+      // A daemon reached directly answers as itself, whatever machine is named.
+      if (url === "/machines") return new Response(JSON.stringify({ machines: [], home_id: "laptop", self: "laptop" }), { status: 200 });
+      if (url === "/spawn/config") return new Response(JSON.stringify({ enabled: true, commands: { "claude-code": "claude" }, allowed_paths: [], default_circle: "team" }), { status: 200 });
+      return new Response(JSON.stringify({ panes: [] }), { status: 200 });
+    }));
+    render(<SpawnDialog apiBase="" machines={[machine("laptop"), machine("desk")]} selfId="laptop" onClose={() => {}} onSpawned={() => {}} />);
+    await waitFor(() => expect((screen.getByLabelText("Circle") as HTMLInputElement).value).toBe("team"));
+    fireEvent.change(screen.getByLabelText("Machine"), { target: { value: "desk" } });
+    expect((await screen.findByTestId("spawn-direct")).textContent).toContain("talks to laptop directly");
+    expect(screen.queryByRole("button", { name: "Spawn" })).toBeNull();
+    // desk's config was never read, and nothing was spawned.
+    expect(calls).not.toContain("/spawn/config desk");
+    expect(calls.some((c) => c.startsWith("/spawn ") )).toBe(false);
+  });
+
+  it("machines that arrive after the sheet opens are offered, and the one that can spawn is read", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const aimed = new Headers(init?.headers).get("X-Repowire-Machine");
+      calls.push(`${url} ${aimed}`);
+      if (url === "/machines") return new Response(JSON.stringify({ machines: [], home_id: "laptop", self: aimed ?? "laptop" }), { status: 200 });
+      if (url === "/spawn/config") return new Response(JSON.stringify({ enabled: true, commands: { codex: "codex" }, allowed_paths: [], default_circle: "ops" }), { status: 200 });
+      return new Response(JSON.stringify({ panes: [] }), { status: 200 });
+    }));
+    const { rerender } = render(<SpawnDialog apiBase="" onClose={() => {}} onSpawned={() => {}} />);
+    expect(screen.queryByLabelText("Machine")).toBeNull();
+    // Only desk can spawn; laptop answers.
+    rerender(<SpawnDialog apiBase="" machines={[{ ...machine("laptop"), capabilities: {} }, machine("desk")]} selfId="laptop" onClose={() => {}} onSpawned={() => {}} />);
+    expect(((await screen.findByLabelText("Machine")) as HTMLSelectElement).value).toBe("desk");
+    await waitFor(() => expect(calls).toContain("/spawn/config desk"));
+    await waitFor(() => expect((screen.getByLabelText("Circle") as HTMLInputElement).value).toBe("ops"));
   });
 });

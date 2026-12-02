@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Bot, Play, RefreshCw, X } from "lucide-react";
 import { cn } from "../lib/utils";
-import { onMachine } from "../lib/machines";
+import { fetchOn } from "../lib/machines";
 import type { DaemonHealth, Machine, Peer } from "../types";
 import { peerLabel } from "../types";
 import { StatusLabel } from "./status";
@@ -50,11 +50,17 @@ export function SpawnDialog({
   onSpawned: (machine?: string) => void;
 }) {
   const choices = spawnMachines(machines);
-  const [machine, setMachine] = useState(() => (choices.some((m) => m.id === selfId) ? selfId : choices[0]?.id ?? ""));
+  // The machine picked here, while it is still offered; else the one answering
+  // if it can spawn, else the first that can. Machines may arrive after the sheet opens.
+  const [picked, setPicked] = useState<string | null>(null);
+  const machine = picked && choices.some((m) => m.id === picked)
+    ? picked
+    : choices.some((m) => m.id === selfId) ? selfId : choices[0]?.id ?? "";
   // Aimed at a machine only when it isn't the one answering.
   const target = machine && machine !== selfId ? machine : undefined;
   const [config, setConfig] = useState<SpawnConfig | null>(null);
-  const [offline, setOffline] = useState(false);
+  // Why the picked machine can't be reached: gone, or this dashboard talks to a daemon directly.
+  const [unreachable, setUnreachable] = useState<"offline" | "direct" | null>(null);
   const [loading, setLoading] = useState(true);
   const [path, setPath] = useState("");
   const [backend, setBackend] = useState("");
@@ -66,16 +72,26 @@ export function SpawnDialog({
   // Each machine has its own backends, paths and circles: read its config.
   useEffect(() => {
     let cancelled = false;
-    fetch(onMachine(`${apiBase}/spawn/config`, target))
-      .then(async (res) => {
-        if (!res.ok) {
-          const body = await res.json().catch(() => null);
-          throw new Error(body?.error === "machine_offline" ? "machine_offline" : `${res.status}`);
-        }
-        return res.json();
-      })
+    const read = async (path: string) => {
+      const res = await fetchOn(`${apiBase}${path}`, target);
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.error === "machine_offline" ? "offline" : `${res.status}`);
+      }
+      return res.json();
+    };
+    // Only the relay acts on the machine header; a daemon reached directly
+    // ignores it and would spawn on itself. So first ask who answers there.
+    const routed = target
+      ? read("/machines").then((m: { self?: string }) => {
+          if (m.self !== target) throw new Error("direct");
+        })
+      : Promise.resolve();
+    routed
+      .then(() => read("/spawn/config"))
       .then((data: SpawnConfig) => {
         if (cancelled) return;
+        setUnreachable(null);
         setConfig(data);
         const options = backendOptions(data);
         if (options.length > 0) setBackend(options[0]);
@@ -85,7 +101,7 @@ export function SpawnDialog({
       })
       .catch((e: Error) => {
         if (cancelled) return;
-        setOffline(e.message === "machine_offline");
+        setUnreachable(e.message === "offline" || e.message === "direct" ? e.message : null);
         setConfig({ enabled: false, commands: {}, allowed_paths: [] });
         setLoading(false);
       });
@@ -95,9 +111,9 @@ export function SpawnDialog({
   }, [apiBase, target]);
 
   const pickMachine = (id: string) => {
-    setMachine(id);
+    setPicked(id);
     setLoading(true);
-    setOffline(false);
+    setUnreachable(null);
     setError(null);
     setBackend("");
     setProfile("");
@@ -108,7 +124,7 @@ export function SpawnDialog({
     setError(null);
     setSpawning(true);
     try {
-      const res = await fetch(onMachine(`${apiBase}/spawn`, target), {
+      const res = await fetchOn(`${apiBase}/spawn`, target, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path: path.trim(), backend, profile: profile || undefined, circle: circle.trim() }),
@@ -146,8 +162,12 @@ export function SpawnDialog({
         <div className="flex items-center justify-center py-8 font-mono text-sm text-outline">
           <RefreshCw className="mr-2 h-4 w-4 animate-spin" /> Loading config...
         </div>
-      ) : offline ? (
+      ) : unreachable === "offline" ? (
         <p className="py-4 text-sm text-on-surface-variant" data-testid="spawn-offline">{machine} is offline.</p>
+      ) : unreachable === "direct" ? (
+        <p className="py-4 text-sm text-on-surface-variant" data-testid="spawn-direct">
+          This dashboard talks to {selfId || "this machine"} directly, so it can only spawn there. To spawn on {machine}, open the dashboard through the relay, or on {machine}.
+        </p>
       ) : config && !config.enabled ? (
         <div className="space-y-2 py-4 text-sm text-outline">
           <p className="text-on-surface-variant">Spawn is disabled{target ? ` on ${target}` : ""}.</p>
