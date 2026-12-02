@@ -74,7 +74,7 @@ final class FlowTests: XCTestCase {
 
         field.tap()
         keyboard.waitToAppear()
-        app.collectionViews.firstMatch.swipeDown()
+        app.staticTexts["Can I tear down the old staging relay tonight?"].swipeUp()
         keyboard.waitToDisappear()
     }
 
@@ -92,7 +92,8 @@ final class FlowTests: XCTestCase {
         app.bubble("Status of the relay fix?").waitToAppear()
         XCTAssertTrue(keyboard.exists, "Sending keeps the keyboard up")
 
-        app.bubble("Status of the relay fix?").tap()
+        // Higher up the thread: the newest bubble sits against the composer's bar.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
         keyboard.waitToDisappear()
     }
 

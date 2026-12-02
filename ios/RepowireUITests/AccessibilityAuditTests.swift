@@ -106,12 +106,22 @@ final class AccessibilityAuditTests: XCTestCase {
 
     private static let scrollEdgeEffect: CGFloat = 56
 
+    /// An avatar's one or two initials in a small square: the audit samples its
+    /// antialiased pixels, and a thin letter ("I") reads as fill on page colour.
+    private static func isMonogram(_ element: XCUIElement) -> Bool {
+        let frame = element.frame
+        return element.elementType == .staticText && frame.width <= 44 && abs(frame.width - frame.height) < 1
+            && element.label.count <= 2 && element.label.allSatisfy(\.isUppercase)
+    }
+
     /// The audit measures elements where they are, so a few results describe
     /// the scroll position rather than the design. Each exemption says why.
     private static func knownFalsePositive(_ issue: XCUIAccessibilityAuditIssue, readable: CGRect, screen: String) -> String? {
         let element = issue.element
         let frame = element?.frame ?? .null
         switch issue.auditType {
+        case .contrast where element.map(Self.isMonogram) == true:
+            return "a monogram's initials: white on fills chosen for 7:1 (Theme.Palette.monograms), hidden from VoiceOver"
         case .contrast where element?.isEnabled == false:
             return "disabled control (WCAG exempts inactive components)"
         case .contrast, .textClipped:
