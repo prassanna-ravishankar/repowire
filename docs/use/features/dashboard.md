@@ -49,7 +49,7 @@ The **Conversation** view is where the dashboard opens. It shows your conversati
 - Your own messages say where they stand, as in the app: **waiting for a reply**, then **answered**, **declined** (with the agent's reason), **withdrawn**, **expired**, **closed** or **lost**; **queued** or **not delivered** when it hasn't reached the agent. When a delegate answered for the agent you wrote to, it reads **Answered by @x**.
 - Items you see in this view while the tab is in front are marked read on every surface. Long messages show their first 200 characters; **show all** loads the rest.
 - In the Inbox, **open in conversation** opens an item in Every agent, centred on it.
-- **Forward** on an item passes it to an agent you pick, with an optional note, like forwarding an email. An open ask you hold is handed to them: its answer still goes to whoever asked, and you get a copy under the item. Anything else is sent on, quoted, as a new message in that agent's conversation (`POST /conversation` with `forward`).
+- **Forward** on an item (here, on an opened Inbox item, and on an item in an agent's view) passes it to an agent you pick, with an optional note, like forwarding an email. An open ask you hold is handed to them: its answer still goes to whoever asked, and you get a copy under the item. Anything else is sent on, quoted, as a new message in that agent's conversation (`POST /conversation` with `forward`).
 
 When no orchestrator is online, a quiet line under the header says so: messages to Every agent then wait for it, or, with none registered, the line says how to start one.
 
