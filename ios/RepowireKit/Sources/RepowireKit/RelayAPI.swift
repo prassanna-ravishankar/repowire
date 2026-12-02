@@ -77,7 +77,7 @@ public struct RelayAPI: MeshService {
             throw MeshError.machineOffline(object?["machine"] as? String ?? "That computer")
         case 503 where (try? Self.decoder.decode(HomeOfflineWire.self, from: data))?.error == "home_offline":
             let wire = try? Self.decoder.decode(HomeOfflineWire.self, from: data)
-            throw HomeOffline(machines: (wire?.machines ?? []).map { Machine(id: $0) }, homeId: wire?.homeId)
+            throw HomeOffline(machines: (wire?.machines ?? []).map { Machine(id: $0) }, homeId: wire?.homeId, homeSeenAt: wire?.homeSeenAt)
         default:
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = (object?["detail"] ?? object?["error"]) as? String ?? ""

@@ -47,6 +47,7 @@ struct MachinesWire: Decodable {
 struct HomeOfflineWire: Decodable {
     var error: String?
     var homeId: String?
+    var homeSeenAt: String?
     /// The online machines' ids.
     var machines: [String]?
 }
@@ -107,16 +108,28 @@ public struct SpawnRequest: Sendable, Equatable {
 public struct HomeOffline: LocalizedError, Hashable, Sendable {
     public var machines: [Machine]
     public var homeId: String?
+    /// When home was last connected (RFC 3339).
+    public var homeSeenAt: String?
 
-    public init(machines: [Machine], homeId: String? = nil) {
+    public init(machines: [Machine], homeId: String? = nil, homeSeenAt: String? = nil) {
         self.machines = machines
         self.homeId = homeId
+        self.homeSeenAt = homeSeenAt
     }
 
-    /// The sentence the CLI shipped for the web and the app (daemon #804),
-    /// word for word, from `home_id`, never the daemon's detail prose.
+    public var homeSeenDate: Date? { homeSeenAt.flatMap(MeshEvent.parseDate) }
+
+    /// The one sentence every human surface uses (web, CLI, app), from
+    /// `home_id` and `home_seen_at`, never the daemon's detail prose.
     public var errorDescription: String? {
         let home = homeId.map { "Your home machine, \($0)," } ?? "Your home machine"
-        return "\(home) is offline. Your inbox and messages wait there until it is back."
+        var seen = ""
+        if let date = homeSeenDate {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.dateTimeStyle = .numeric
+            formatter.unitsStyle = .abbreviated
+            seen = " (last seen \(formatter.localizedString(for: min(date, .now), relativeTo: .now)))"
+        }
+        return "\(home) is offline\(seen). Your inbox and messages wait there until it is back."
     }
 }
