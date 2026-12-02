@@ -147,6 +147,6 @@ describe("home offline, said once", () => {
     const result = await sendConversation("", { text: "hi", to: "repow-b@desk" });
     expect(result.ok).toBe(false);
     expect(result.error).toBe(homeOfflineText("laptop", seen));
-    expect(result.error).toMatch(/^Your home computer, laptop, is offline \(last seen .+\)\. Your inbox and messages wait there until it is back\.$/);
+    expect(result.error).toMatch(/^Your home machine, laptop, is offline \(last seen .+\)\. Your inbox and messages wait there until it is back\.$/);
   });
 });

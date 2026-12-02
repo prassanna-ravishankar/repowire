@@ -10,7 +10,7 @@ import { timeAgo } from "./utils";
  * from the relay's and daemon's home_id and home_seen_at, never their prose.
  */
 export function homeOfflineText(homeId?: string, seenAt?: string): string {
-  const home = homeId ? `Your home computer, ${homeId},` : "Your home computer";
+  const home = homeId ? `Your home machine, ${homeId},` : "Your home machine";
   const seen = seenAt ? timeAgo(seenAt) : null;
   return `${home} is offline${seen ? ` (last seen ${seen})` : ""}. Your inbox and messages wait there until it is back.`;
 }
