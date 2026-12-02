@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -80,6 +81,13 @@ func TestConversationDirect(t *testing.T) {
 	}
 	if resp := httpGet(t, s.srv.URL+"/conversation?peer="+string(beta.id)+"&around="+a1["inbox_item_id"].(string)); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("around an item of another conversation = %d", resp.StatusCode)
+	} else {
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+		if body["code"] != "not_in_zoom" {
+			t.Fatalf("around miss body = %+v, want code not_in_zoom", body)
+		}
 	}
 	for query, want := range map[string]int{"": 400, "peer=nobody": 404, "peer=*&zoom=loud": 400, "peer=*&before=x&around=y": 400,
 		"peer=*&types=message": 400, "peer=*&zoom=all&types=gossip": 400} {

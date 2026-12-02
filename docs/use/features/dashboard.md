@@ -28,6 +28,7 @@ For remote access without inbound ports, enable [Relay access](relay-access.md) 
 
 ## Common workflows
 
+1. Talk to your agents in the **Talk** view, the dashboard's home (below).
 1. Confirm expected peers are online in the peer list.
 2. Select a peer to inspect its selected-session timeline.
 3. Send a tracked ask or fire-and-forget notify from the compose bar.
@@ -35,6 +36,20 @@ For remote access without inbound ports, enable [Relay access](relay-access.md) 
 5. Inspect the live mesh log for asks, acks, notifications, broadcasts, and structured questions.
 6. Use the Jobs view to inspect, retry, run, or cancel eligible durable work.
 7. Read and answer what agents sent you in the **Inbox** view.
+
+## Talk: your conversations
+
+The **Talk** view is where the dashboard opens. It shows your conversations with the mesh the way the iOS app does, read from the daemon's [conversation projection](../../reference/http-api.md) (`GET /conversation`), so every surface shows the same items in the same places.
+
+- **Talking to** picks the conversation. **Every agent** comes first and is the default: everything to and from you, across all agents. Then there is one row per agent you have talked with (the orchestrator is always listed). Each row shows its open questions for you (**? N**) and its unread items. Picking a row only changes this view; nothing is stored or shared.
+- **Direct | Chatter | All** is the zoom. **Direct** is your asks, answers and messages with the agent. **Chatter** adds the mesh activity they set off (delegations, the asker's ask closing, follow-up asks that set `in_reply_to`). **All** is everything about that agent, with filters for Messages, Asks, Delivery, Peers, System and Turns. At All the view is read-only.
+- The **N need you** pill counts the open asks waiting on you, from every agent. It opens the Inbox at **Needs you**.
+- The composer talks to what you're viewing: **Message alpha** in an agent's conversation, **Message Orchestrator** in Every agent. While an agent's question is open, **Replying to** shows what your next message answers; dismiss it to send a new message instead. **Reply** on an item answers that item, and the message goes to that item's agent. Sends go through `POST /conversation` with an idempotency key, so a retry after a dropped connection sends once.
+- Answers fold under their ask. An item the agent or the daemon closed is labelled (withdrawn, expired, closed, lost).
+- Items you see in this view while the tab is in front are marked read on every surface. Long messages show their first 200 characters; **show all** loads the rest.
+- In the Inbox, **open in conversation** opens an item in Every agent, centred on it.
+
+The peer view (select an agent in the roster, or **Mesh**) is still the agent's own session: its timeline, transcript, controls and composer.
 
 ## Inbox
 
@@ -62,6 +77,7 @@ The peer chat view merges supported persisted local history with realtime `chat_
 The dashboard uses daemon HTTP and SSE routes directly:
 
 - `GET /peers` and event streams for roster and mesh log. The dashboard opens `GET /events/stream?surface=dashboard`, which makes it a live inbox surface.
+- `GET /conversation`, `GET /conversations` and `POST /conversation` (with `surface: "dashboard"`) for the Talk view. It rereads on the `conversation_item` and `activity_item` events.
 - `GET /inbox`, `POST /inbox/{id}/read`, and `POST /inbox/{id}/reply` (with `surface: "dashboard"`) for the inbox.
 - Peer timeline, transcript, and search routes for chat history.
 - `POST /ask` and `POST /notify` for compose sends.

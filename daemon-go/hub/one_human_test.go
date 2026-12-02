@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"testing"
@@ -141,5 +142,12 @@ func TestOneHumanThroughTheDashboard(t *testing.T) {
 	}
 	if _, ok := s.h.ask.reg.GetPeer(s.human); !ok {
 		t.Fatal("unregistering an alias removed the human")
+	}
+	// Nor for a peer's own settings (#743).
+	for _, alias := range []string{"dashboard", "slack", "human"} {
+		var re *routeError
+		if _, err := s.h.setMessageDelivery(context.Background(), alias, "pull"); !errors.As(err, &re) || re.status != 404 {
+			t.Fatalf("setting %q's message delivery: %v, want 404", alias, err)
+		}
 	}
 }

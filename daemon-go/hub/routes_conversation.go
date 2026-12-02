@@ -326,7 +326,7 @@ func (h *Hub) directPage(ctx context.Context, ix convIndex, peer string, before,
 			}
 		}
 		if k < 0 {
-			return directPage{}, routeErr(http.StatusNotFound, "item "+around+" is not in this conversation")
+			return directPage{}, routeErrCode(http.StatusNotFound, "not_in_zoom", "item "+around+" is not in this conversation at this zoom")
 		}
 		newerSide := (limit - 1) - (limit-1)/2
 		start = max(0, k-newerSide)
@@ -536,7 +536,7 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 	}
 	conversation.AnchorAll(all, pageMsgs, copies)
 	if around != "" && (len(all) == 0 || all[len(all)-1].ID != around) {
-		return nil, nil, routeErr(http.StatusNotFound, "item "+around+" is not in this conversation at all")
+		return nil, nil, routeErrCode(http.StatusNotFound, "not_in_zoom", "item "+around+" is not in this conversation at all")
 	}
 	return all, older, nil
 }

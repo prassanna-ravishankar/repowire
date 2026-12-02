@@ -65,12 +65,9 @@ func (h *Hub) setWireVisibility(ctx context.Context, identifier, mode string) (*
 	if h.wire == nil || h.ask == nil {
 		return nil, routeErr(http.StatusServiceUnavailable, "the wire view is not available on this daemon")
 	}
-	p, err := h.ask.reg.GetPeerByName(identifier, nil)
+	p, err := h.settingsPeer(identifier)
 	if err != nil {
-		return nil, routeErr(http.StatusConflict, err.Error())
-	}
-	if p == nil {
-		return nil, routeErr(http.StatusNotFound, "Unknown peer: "+identifier)
+		return nil, err
 	}
 	if err := h.wire.SetVisibility(ctx, p.PeerID, mode); err != nil {
 		return nil, routeErr(http.StatusUnprocessableEntity, err.Error())

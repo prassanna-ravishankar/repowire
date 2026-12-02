@@ -13,6 +13,9 @@ import (
 type routeError struct {
 	status int
 	detail any
+	// code, when set, is a machine-readable reason written beside a string
+	// detail: {"detail": ..., "code": ...}.
+	code string
 }
 
 // Error renders structured details as JSON so non-HTTP callers (MCP tools)
@@ -31,12 +34,21 @@ func (e *routeError) Error() string {
 
 func routeErr(status int, detail any) error { return &routeError{status: status, detail: detail} }
 
+// routeErrCode is routeErr with a machine-readable code beside the detail.
+func routeErrCode(status int, code, detail string) error {
+	return &routeError{status: status, detail: detail, code: code}
+}
+
 func writeRouteError(w http.ResponseWriter, err error) {
 	if writeTextTooLong(w, err) {
 		return
 	}
 	var re *routeError
 	if errors.As(err, &re) {
+		if re.code != "" {
+			writeJSON(w, re.status, map[string]any{"detail": re.detail, "code": re.code})
+			return
+		}
 		writeJSONError(w, re.status, re.detail)
 		return
 	}

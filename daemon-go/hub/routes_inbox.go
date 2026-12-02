@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -256,6 +257,9 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 	if err := service.CheckMessage(req.Text); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(req.Text) == "" {
+		req.Text = "" // whitespace says nothing: a photo with it is a photo alone
+	}
 	surface := surfaceOr(req.Surface)
 	ctx = withInboxSurface(ctx, surface)
 	result := map[string]any{"ok": true, "item_id": item.ID}
@@ -304,8 +308,9 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 		}
 	}
 
-	if req.Text == "" {
+	if req.Text == "" && len(req.Attachments) == 0 {
 		// Nothing to send (an ack button on a closed ask, a "seen" tap).
+		// Attachments alone go out as a new ask below, as text does.
 		result["action"] = "read"
 		if err := h.inbox.MarkRead(ctx, item, surface); err != nil {
 			return nil, err
