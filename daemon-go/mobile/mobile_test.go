@@ -211,8 +211,56 @@ func TestSlackFiltersChannelAndSendsOnTheConversation(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(posts) != 2 || !strings.Contains(posts[0]["text"].(string), "orchestrator") || posts[0]["thread_ts"] != "1.000100" || !strings.Contains(posts[1]["text"].(string), "worker") {
+	// Each sent message gets a 👍, as on Telegram.
+	if len(posts) != 2 || posts[0]["name"] != "+1" || posts[0]["timestamp"] != "1.000100" || posts[1]["timestamp"] != "1.000200" {
 		t.Fatalf("Slack confirmations = %v", posts)
+	}
+}
+
+// Without the optional reactions:write scope, the confirmation is words in
+// the message's thread.
+func TestSlackConfirmsInWordsWithoutReactions(t *testing.T) {
+	daemonServer, _ := fakeDaemon(t)
+	var mu sync.Mutex
+	var posts []map[string]any
+	slackAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/reactions.add") {
+			_, _ = w.Write([]byte(`{"ok":false,"error":"missing_scope"}`))
+			return
+		}
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		mu.Lock()
+		posts = append(posts, payload)
+		mu.Unlock()
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(slackAPI.Close)
+	bot := NewSlack("xoxb", "xapp", "C1", NewDaemonPeer(daemonServer.URL, "secret", "slack", "/slack", "default"))
+	bot.apiBase = slackAPI.URL
+	if err := bot.onEvent(context.Background(), map[string]any{"type": "message", "channel": "C1", "text": "@worker look", "ts": "1.000300"}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(posts) != 1 || posts[0]["thread_ts"] != "1.000300" || !strings.Contains(posts[0]["text"].(string), "Sent to *@worker*") {
+		t.Fatalf("Slack confirmations = %v", posts)
+	}
+}
+
+func TestSlackHelp(t *testing.T) {
+	daemonServer, requests := fakeDaemon(t)
+	slackAPI, sent := recorder(t, "text")
+	bot := NewSlack("xoxb", "xapp", "C1", NewDaemonPeer(daemonServer.URL, "secret", "slack", "/slack", "default"))
+	bot.apiBase = slackAPI.URL
+	if err := bot.onEvent(context.Background(), map[string]any{"type": "message", "channel": "C1", "text": "Help", "ts": "1.1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := sent(); len(got) != 1 || got[0] != slackHelp {
+		t.Fatalf("help = %q", got)
+	}
+	if len(requests) != 0 {
+		t.Fatalf("help was sent as a message: %+v", <-requests)
 	}
 }
 
