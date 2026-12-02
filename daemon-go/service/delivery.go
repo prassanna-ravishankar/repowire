@@ -262,6 +262,10 @@ type NotifyParams struct {
 	// It stays a notify: it never answers, acks or closes the ask. Only a
 	// notify to the human may carry one (ErrThreadNotHuman).
 	ThreadID string
+	// SenderID names an unregistered sender in the inbox: a peer on another
+	// machine (proto.RemotePeerID), so the human can reply to its item and
+	// it joins that peer's conversation (rfcs/machines.md).
+	SenderID proto.PeerID
 	// NoFallbackQueue makes a failed send an error instead of a queued
 	// retry, for callers that promise at most one dispatch (cross-machine
 	// notifies). A busy recipient is still queued, and reported Queued.
@@ -275,6 +279,8 @@ type NotifyParams struct {
 // DeliverAskParams are the inputs to DeliverAsk (the ask is ALREADY registered
 // in the AskTracker by the caller).
 type DeliverAskParams struct {
+	// SenderID names an unregistered sender in the inbox (see NotifyParams).
+	SenderID      proto.PeerID
 	FromPeer      string
 	ToPeer        string
 	Text          string
@@ -347,6 +353,9 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	if from != nil {
 		fromName = from.DisplayName
 		id := from.PeerID
+		fromID = &id
+	} else if params.SenderID != "" {
+		id := params.SenderID
 		fromID = &id
 	}
 	if d.inbox.Owns(target) {
@@ -701,7 +710,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 	if d.inbox.Owns(target) {
 		receipt, err := d.inbox.Store(ctx, InboxStoreParams{
 			Kind: InboxAsk, TraceID: params.CorrelationID, TraceKind: "ask",
-			FromPeerID: stringValuePeer(from), FromName: string(fromName),
+			FromPeerID: firstNonEmpty(stringValuePeer(from), string(params.SenderID)), FromName: string(fromName),
 			CorrelationID: params.CorrelationID, Text: params.Text,
 			Attachments: params.Attachments, Question: params.Question, InReplyTo: params.InReplyTo,
 		})

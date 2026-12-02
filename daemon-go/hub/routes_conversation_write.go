@@ -59,6 +59,8 @@ type ConversationPostResponse struct {
 	Forwarded     string `json:"forwarded,omitempty"`
 	CorrelationID string `json:"correlation_id,omitempty"`
 	Duplicate     bool   `json:"duplicate"`
+	// Warning says a send was accepted with an outcome not yet known.
+	Warning string `json:"warning,omitempty"`
 }
 
 // idempotencyTTL is how long a key returns its first result.
@@ -277,15 +279,22 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
 	opened, err := h.openAsk(ctx, AskRequest{
 		FromPeer: string(human), ToPeer: to, Text: text, Attachments: attachments,
-		InReplyTo: inReplyTo, BypassCircle: true, Origin: &AskOrigin{Surface: surface, Ref: ref},
+		InReplyTo: inReplyTo, BypassCircle: true, Origin: &AskOrigin{Surface: surface, Ref: ref}, asHuman: true,
 	})
 	if err != nil {
 		return ConversationPostResponse{}, err
 	}
-	if opened.Error != nil {
+	if opened.Error != nil && opened.CorrelationID == "" {
 		return ConversationPostResponse{}, routeErr(http.StatusConflict, *opened.Error)
 	}
 	resp := ConversationPostResponse{OK: true, Peer: to, CorrelationID: opened.CorrelationID, Answered: opened.Answered}
+	if opened.Error != nil {
+		// A cross-machine send whose outcome is not known yet: it was
+		// recorded and may have landed, so it is accepted (a retry under
+		// the same key is answered from it, never sent again) and the next
+		// check settles it.
+		resp.Warning = *opened.Error
+	}
 	if id, peer := h.sentItem(ctx, opened.CorrelationID); id != "" {
 		resp.ID, resp.Peer = id, peer
 	}

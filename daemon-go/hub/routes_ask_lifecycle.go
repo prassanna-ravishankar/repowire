@@ -425,6 +425,11 @@ func (h *Hub) askReady(w http.ResponseWriter) bool {
 type AskRequest struct {
 	ReplyDelivery string `json:"reply_delivery,omitempty"` // pull callers retrieve replies over HTTP
 
+	// asHuman is set by the human's own front doors (POST /conversation,
+	// an inbox reply), never from a request body: only then does a
+	// cross-machine ask carry the human principal (rfcs/machines.md).
+	asHuman bool
+
 	FromPeer string `json:"from_peer"`
 	// ToPeer names the target. Leaving the key out (ToPeerOmitted) hands
 	// the ask to the configured routing strategy; an empty or null to_peer
@@ -602,8 +607,14 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	if !req.ToPeerOmitted {
 		// The owner's human lives on the home machine; from any other
 		// machine an ask to the human goes there (rfcs/machines.md).
-		if home := h.homeElsewhere(req.ToPeer); home != "" && !h.fromHuman(req.FromPeer) {
+		// Only text goes across machines; an ask with a question,
+		// attachments or a reply_to stays in this machine's inbox.
+		if home := h.homeElsewhere(req.FromPeer, req.ToPeer); home != "" && req.Question == nil && len(req.Attachments) == 0 && req.ReplyTo == nil {
 			return h.openRemoteAsk(ctx, req, remoteHumanName, home)
+		}
+		// A peer on another machine by its id (an inbox item's sender).
+		if m, peerID, ok := proto.ParseRemotePeerID(proto.PeerID(req.ToPeer)); ok && h.remote != nil {
+			return h.openRemoteAsk(ctx, req, peerID, m)
 		}
 		name, machine, err := h.remoteAddress(ctx, req.ToPeer)
 		if err == nil {

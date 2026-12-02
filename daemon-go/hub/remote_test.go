@@ -181,12 +181,17 @@ type testAgent struct {
 
 func (d *remoteDaemon) agent(t *testing.T, name, circle string, claim *proto.PeerID) *testAgent {
 	t.Helper()
+	return d.agentAs(t, name, circle, proto.RoleAgent, claim)
+}
+
+func (d *remoteDaemon) agentAs(t *testing.T, name, circle string, role proto.PeerRole, claim *proto.PeerID) *testAgent {
+	t.Helper()
 	ctx := context.Background()
 	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(d.srv.URL, "http")+"/ws", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := wsjson.Write(ctx, conn, proto.ConnectFrame{Type: proto.FrameConnect, DisplayName: proto.DisplayName(name), Circle: circle, Backend: proto.AgentClaudeCode, Role: proto.RoleAgent, PeerID: claim, Path: strp("/work/" + name)}); err != nil {
+	if err := wsjson.Write(ctx, conn, proto.ConnectFrame{Type: proto.FrameConnect, DisplayName: proto.DisplayName(name), Circle: circle, Backend: proto.AgentClaudeCode, Role: role, PeerID: claim, Path: strp("/work/" + name)}); err != nil {
 		t.Fatal(err)
 	}
 	var connected proto.ConnectedFrame
@@ -675,7 +680,7 @@ func TestRemoteNotifyNeverFallsBackToTheQueue(t *testing.T) {
 	queuedBefore, _ := beta.store.ListDeliveries(ctx, string(bob.id), 100, time.Time{})
 	record, _, _ := beta.store.CreateInbound(ctx, state.RemoteInbound{ID: newRemoteID("notif"), Kind: "notify", FromMachine: "alpha", From: state.RemotePrincipal{PeerID: string(asker.id), DisplayName: asker.name, Circle: "proj"}, ToPeerID: string(bob.id), Text: "gone", CreatedAt: time.Now().Unix()})
 	target.Status = proto.StatusOnline // as it was when the create was admitted
-	got, err := beta.h.dispatchRemote(ctx, record, target)
+	got, err := beta.h.dispatchRemote(ctx, record, target, "", "")
 	if err != nil || got.CloseReason != "not_delivered" {
 		t.Fatalf("dispatch to a dropped socket %+v %v", got, err)
 	}

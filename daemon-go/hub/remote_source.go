@@ -63,18 +63,27 @@ func (h *Hub) remoteAddress(ctx context.Context, address string) (name, machine 
 // circle on the target (rfcs/machines.md). toHuman is a message to the
 // owner's human on another machine (its home): any agent may send one,
 // whatever its circle, as it may reach the human here.
-func (h *Hub) remoteCaller(caller string, toHuman bool) (*proto.Peer, state.RemotePrincipal, error) {
+func (h *Hub) remoteCaller(caller string, toHuman, asHuman bool) (*proto.Peer, state.RemotePrincipal, error) {
 	from, _ := h.reg.GetPeerByName(caller, nil)
 	if from == nil {
 		return nil, state.RemotePrincipal{}, routeErr(http.StatusForbidden, "cross-machine messages need a registered caller")
 	}
 	if human, humanName := h.humanPeer(); human != "" && from.PeerID == human {
+		// The human principal opens every circle on the owner's other
+		// machines, so it is issued only on the human's own front doors
+		// (POST /conversation, an inbox reply), never for a from_peer in a
+		// request body.
+		if !asHuman {
+			return nil, state.RemotePrincipal{}, routeErr(http.StatusForbidden, "the human sends to another machine through POST /conversation")
+		}
 		return from, state.RemotePrincipal{PeerID: string(human), DisplayName: string(humanName), Circle: state.RemoteHumanCircle}, nil
 	}
 	if from.Circle == state.RemoteHumanCircle {
 		return nil, state.RemotePrincipal{}, routeErr(http.StatusForbidden, fmt.Sprintf("circle %q is reserved", from.Circle))
 	}
-	if toHuman && !from.Role.BypassesCircles() {
+	if toHuman {
+		// Any of the owner's peers may reach the human (an orchestrator or
+		// service included), as it may here.
 		return from, state.RemotePrincipal{PeerID: string(from.PeerID), DisplayName: string(from.DisplayName), Circle: from.Circle}, nil
 	}
 	if !proto.SharedCircle(from.Circle) || from.Role.BypassesCircles() {
@@ -140,7 +149,7 @@ func (h *Hub) openRemoteAsk(ctx context.Context, req AskRequest, name, machine s
 	if req.ReplyTo != nil || len(req.Attachments) > 0 || req.Question != nil {
 		return AskResponse{}, routeErr(http.StatusUnprocessableEntity, "cross-machine asks carry text only (no reply_to, attachments or questions)")
 	}
-	_, from, err := h.remoteCaller(req.FromPeer, name == remoteHumanName)
+	_, from, err := h.remoteCaller(req.FromPeer, name == remoteHumanName, req.asHuman)
 	if err != nil {
 		return AskResponse{}, err
 	}
@@ -171,7 +180,7 @@ func (h *Hub) openRemoteAsk(ctx context.Context, req AskRequest, name, machine s
 	sendCtx, cancel := context.WithTimeout(ctx, remoteSendTimeout)
 	defer cancel()
 	var receipt remoteReceipt
-	status, err := h.remote.machineCall(sendCtx, machine, "/remote/ask", remoteCreateRequest{ID: row.ID, From: from, ToPeer: target.PeerID, Text: req.Text, ExpectedEpoch: epoch}, &receipt)
+	status, err := h.remote.machineCall(sendCtx, machine, "/remote/ask", remoteCreateRequest{ID: row.ID, From: from, ToPeer: target.PeerID, Text: req.Text, ExpectedEpoch: epoch, InReplyTo: req.InReplyTo}, &receipt)
 	switch {
 	case err == nil:
 		h.applyReceipt(ctx, row, receipt, true)
@@ -435,7 +444,14 @@ func (h *Hub) waitRemote(ctx context.Context, row state.RemoteOutbound, caller s
 
 // remoteNotify sends one notify to a peer on another machine.
 func (h *Hub) remoteNotify(ctx context.Context, caller, name, machine, text string) (string, string, error) {
-	_, from, err := h.remoteCaller(caller, name == remoteHumanName)
+	return h.remoteNotifyThread(ctx, caller, name, machine, text, "", "")
+}
+
+// remoteNotifyThread is remoteNotify carrying a progress thread and an
+// in_reply_to across, as a note to the human at home needs them (the home
+// inbox owns the thread).
+func (h *Hub) remoteNotifyThread(ctx context.Context, caller, name, machine, text, thread, inReplyTo string) (string, string, error) {
+	_, from, err := h.remoteCaller(caller, name == remoteHumanName, false)
 	if err != nil {
 		return "", "", err
 	}
@@ -443,13 +459,17 @@ func (h *Hub) remoteNotify(ctx context.Context, caller, name, machine, text stri
 	if err != nil {
 		return "", "", err
 	}
-	return h.sendRemoteNotify(ctx, from, machine, target, epoch, text)
+	return h.sendRemoteNotifyThread(ctx, from, machine, target, epoch, text, thread, inReplyTo)
 }
 
 func (h *Hub) sendRemoteNotify(ctx context.Context, from state.RemotePrincipal, machine string, target remotePeer, epoch, text string) (string, string, error) {
+	return h.sendRemoteNotifyThread(ctx, from, machine, target, epoch, text, "", "")
+}
+
+func (h *Hub) sendRemoteNotifyThread(ctx context.Context, from state.RemotePrincipal, machine string, target remotePeer, epoch, text, thread, inReplyTo string) (string, string, error) {
 	id := newRemoteID("notif")
 	var receipt remoteReceipt
-	status, err := h.remote.machineCall(ctx, machine, "/remote/notify", remoteCreateRequest{ID: id, From: from, ToPeer: target.PeerID, Text: text, ExpectedEpoch: epoch}, &receipt)
+	status, err := h.remote.machineCall(ctx, machine, "/remote/notify", remoteCreateRequest{ID: id, From: from, ToPeer: target.PeerID, Text: text, ExpectedEpoch: epoch, Thread: thread, InReplyTo: inReplyTo}, &receipt)
 	switch {
 	case err == nil && receipt.State == state.RemoteDelivered:
 		return id, "delivered", nil
@@ -593,10 +613,17 @@ func (h *Hub) broadcastRemote(ctx context.Context, from state.RemotePrincipal, t
 // handled is false when the address is not remote, so the caller routes it
 // locally.
 func (h *Hub) notifyAddress(ctx context.Context, caller, address, text string, attachments []map[string]any, thread string) (handled bool, id, outcome string, err error) {
-	name, machine, err := h.remoteAddress(ctx, address)
-	if home := h.homeElsewhere(address); home != "" && !h.fromHuman(caller) {
-		name, machine, err = remoteHumanName, home, nil
+	// A note to the human from a machine that is not home goes home, with
+	// its thread; one with attachments stays in this machine's inbox (only
+	// text crosses machines).
+	if home := h.homeElsewhere(caller, address); home != "" && len(attachments) == 0 {
+		id, outcome, err = h.remoteNotifyThread(ctx, caller, remoteHumanName, home, text, thread, "")
+		if err != nil {
+			return true, id, outcome, fmt.Errorf("notify failed: %w", err)
+		}
+		return true, id, outcome, nil
 	}
+	name, machine, err := h.remoteAddress(ctx, address)
 	if errors.Is(err, errNotRemote) {
 		return false, "", "", nil
 	}
@@ -623,7 +650,7 @@ func (h *Hub) broadcastAcross(ctx context.Context, caller, text string) *remoteB
 	if h.remote == nil {
 		return nil
 	}
-	_, from, err := h.remoteCaller(caller, false)
+	_, from, err := h.remoteCaller(caller, false, false)
 	// A broadcast reaches the caller's shared circle; the human's is not
 	// carried across machines (unchanged by rfcs/machines.md).
 	if err != nil || from.IsHuman() {
@@ -647,12 +674,16 @@ func contains(values []string, want string) bool {
 // is called there.
 const remoteHumanName = "human"
 
-// homeElsewhere is the home machine when to names the owner's human and the
-// relay says home is another machine (rfcs/machines.md): a message to the
-// human goes there. "" means the human is here: the relay is off, not yet
-// answered, or this machine is home.
-func (h *Hub) homeElsewhere(to string) string {
+// homeElsewhere is the home machine when a registered peer (not the human)
+// sends to the owner's human and the relay says home is another machine
+// (rfcs/machines.md): the message goes there. "" means it stays here: the
+// relay is off, not yet answered, this machine is home, or the caller is
+// unregistered or the human.
+func (h *Hub) homeElsewhere(caller, to string) string {
 	if h.remote == nil || to == "" {
+		return ""
+	}
+	if p := h.senderPeer(&caller); p == nil || h.fromHuman(caller) {
 		return ""
 	}
 	link, ok := h.remote.link.(interface{ Home() (bool, bool, string) })
@@ -668,4 +699,29 @@ func (h *Hub) homeElsewhere(to string) string {
 		return ""
 	}
 	return homeID
+}
+
+// humanRepairEvery bounds repairHumanRemote: the human's surfaces read the
+// inbox and conversations often, and one read-back per interval is enough.
+const humanRepairEvery = 30 * time.Second
+
+// repairHumanRemote is reconcileRemote for the owner's human, who has no
+// hooks to run it: piggy-backed on the human's own reads (GET /inbox and
+// /conversation), at most once per humanRepairEvery, in the background so
+// the read is not slowed. A settlement push the human's machine missed
+// (asleep, the relay dropped) is read back from the target.
+func (h *Hub) repairHumanRemote(ctx context.Context) {
+	if h.remote == nil {
+		return
+	}
+	human, _ := h.humanPeer()
+	if human == "" {
+		return
+	}
+	now := time.Now().UnixNano()
+	last := h.remote.humanRepair.Load()
+	if now-last < int64(humanRepairEvery) || !h.remote.humanRepair.CompareAndSwap(last, now) {
+		return
+	}
+	go h.reconcileRemote(context.WithoutCancel(ctx), human)
 }
