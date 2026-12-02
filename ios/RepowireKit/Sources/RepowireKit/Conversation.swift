@@ -322,17 +322,21 @@ public struct ConversationSent: Codable, Hashable, Sendable {
     /// How a forward went: `delegated` (an open ask you held moved, and you
     /// get a copy of its answer) or `sent` (a new send quoting the item).
     public var forwarded: String?
+    /// A forward to another machine copies an open ask you hold, and the ask
+    /// stays yours: its correlation id.
+    public var keptAsk: String?
     public var correlationId: String?
     public var duplicate: Bool?
 
     public init(
-        id: String? = nil, peer: String? = nil, answered: String? = nil, forwarded: String? = nil, correlationId: String? = nil,
-        duplicate: Bool? = nil
+        id: String? = nil, peer: String? = nil, answered: String? = nil, forwarded: String? = nil, keptAsk: String? = nil,
+        correlationId: String? = nil, duplicate: Bool? = nil
     ) {
         self.id = id
         self.peer = peer
         self.answered = answered
         self.forwarded = forwarded
+        self.keptAsk = keptAsk
         self.correlationId = correlationId
         self.duplicate = duplicate
     }

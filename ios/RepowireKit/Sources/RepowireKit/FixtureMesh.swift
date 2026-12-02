@@ -278,7 +278,10 @@ public actor FixtureMesh: MeshService {
             guard let item = inboxItems.first(where: { $0.id == forward }), peerList.contains(where: { $0.peerId == to }) else {
                 throw MeshError.server(status: 404, message: "no item \(forward) to forward")
             }
-            if item.needsReply {
+            if item.needsReply, post.to?.hasSuffix("@build-box") == true || remotePeers.contains(where: { $0.peerId == to }) {
+                // Across machines an open ask is copied, and stays yours.
+                result = ConversationSent(peer: to, forwarded: "sent", keptAsk: item.correlationId, correlationId: "ask-\(nextID())")
+            } else if item.needsReply {
                 markReplied(item.id)
                 result = ConversationSent(id: item.id, peer: item.fromPeerId, forwarded: "delegated", correlationId: item.correlationId)
             } else {

@@ -603,11 +603,12 @@ final class AppModel {
     /// Where an agent runs: its machine, else home.
     func machineName(_ peer: Peer) -> String? { peer.machineId ?? homeMachine?.id ?? peer.machine }
 
-    /// How the front door addresses an agent: its id at home, `name@machine`
-    /// elsewhere (the daemon routes it as a cross-machine send).
+    /// How the front door addresses an agent: its id at home,
+    /// `peer_id@machine` elsewhere (the daemon routes it as a cross-machine
+    /// send; an id never collides the way a name can).
     func address(_ peer: Peer) -> String {
         guard let machine = peer.machineId, machine != homeMachine?.id else { return peer.peerId }
-        return "\(peer.name)@\(machine)"
+        return "\(peer.peerId)@\(machine)"
     }
 
     /// Every online machine's agents: home's, then each other machine's, read

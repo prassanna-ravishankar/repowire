@@ -340,6 +340,14 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         await #expect(throws: HomeOffline(machines: [Machine(id: "build-box")])) { _ = try await api.peers() }
     }
 
+    @Test func `a forward to another machine keeps the ask`() async throws {
+        let api = StubProtocol.api("conv-kept.test") { _ in
+            (200, json(#"{"ok":true,"id":"inb-3","peer":"p9@build-box","forwarded":"sent","kept_ask":"ask-3","duplicate":false}"#))
+        }
+        let sent = try await api.postConversation(ConversationPost(text: "", to: "p9@build-box", forward: "inb-3", idempotencyKey: "k3"))
+        #expect(sent.forwarded == "sent" && sent.keptAsk == "ask-3")
+    }
+
     @Test func `a reply that answered an ask says so`() async throws {
         let api = StubProtocol.api("answered.test") { _ in (200, json(#"{"correlation_id":"ask-7","answered":"acked"}"#)) }
         let sent = try await api.send("yes", to: "p1", mode: .ask, attachments: [], inReplyTo: "msg-1")

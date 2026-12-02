@@ -102,7 +102,14 @@ struct ForwardSheet: View {
             let name = model.name(id: to, fallback: to)
             // The web's words, in a sentence.
             outcome =
-                sent.forwarded == "delegated" ? "Handed to \(name). You'll get a copy of the answer." : "Forwarded to \(name)."
+                if sent.keptAsk != nil {
+                    // Across machines an ask is copied, not handed on (the web's words).
+                    "Copy sent to @\(name); still yours to answer"
+                } else if sent.forwarded == "delegated" {
+                    "Handed to \(name). You'll get a copy of the answer."
+                } else {
+                    "Forwarded to \(name)."
+                }
             error = nil
         } catch {
             self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
