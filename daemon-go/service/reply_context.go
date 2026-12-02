@@ -20,7 +20,10 @@ func (d *PeerDelivery) ReplyContext(ctx context.Context, ref string, reader prot
 		return ""
 	}
 	r, ok := d.resolveReplyRef(ctx, ref)
-	if !ok {
+	// Only what the recipient took part in (wrote, or was sent): in_reply_to
+	// is set by any sender, and must not read out other conversations
+	// (the wire view carries ids, never text).
+	if !ok || (proto.PeerID(r.authorID) != reader && proto.PeerID(r.recipientID) != reader) {
 		return ""
 	}
 	owner := "the human's"
@@ -50,6 +53,7 @@ func (d *PeerDelivery) ReplyContext(ctx context.Context, ref string, reader prot
 type replyRef struct {
 	kind, cid, text      string
 	authorID, authorName string
+	recipientID          string
 	byHuman, closed      bool
 }
 
@@ -62,7 +66,7 @@ func (d *PeerDelivery) resolveReplyRef(ctx context.Context, ref string) (replyRe
 	found := false
 	if d.messages != nil && strings.HasPrefix(ref, "msg-") {
 		if m, err := d.messages.Get(ctx, ref); err == nil && m != nil {
-			r = replyRef{kind: m.Kind, cid: m.CorrelationID, text: m.Text, authorID: m.FromPeerID, authorName: m.FromName}
+			r = replyRef{kind: m.Kind, cid: m.CorrelationID, text: m.Text, authorID: m.FromPeerID, authorName: m.FromName, recipientID: m.PeerID}
 			found = true
 		}
 	}
@@ -72,13 +76,13 @@ func (d *PeerDelivery) resolveReplyRef(ctx context.Context, ref string) (replyRe
 			item, err = d.inbox.ItemByDelivery(ctx, ref)
 		}
 		if err == nil && item != nil {
-			r = replyRef{kind: item.Kind, cid: item.CorrelationID, text: item.Text, authorID: item.FromPeerID, authorName: item.FromName}
+			r = replyRef{kind: item.Kind, cid: item.CorrelationID, text: item.Text, authorID: item.FromPeerID, authorName: item.FromName, recipientID: item.ToPeerID}
 			found = true
 		}
 	}
 	if !found && d.asks != nil {
 		if ask, ok := d.asks.Get(ref); ok {
-			r = replyRef{kind: "ask", cid: ask.CorrelationID, text: ask.Text, authorID: string(ask.FromPeerID), authorName: string(ask.FromPeerName)}
+			r = replyRef{kind: "ask", cid: ask.CorrelationID, text: ask.Text, authorID: string(ask.FromPeerID), authorName: string(ask.FromPeerName), recipientID: string(ask.ToPeerID)}
 			found = true
 		}
 	}

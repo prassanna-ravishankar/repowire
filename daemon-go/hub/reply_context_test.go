@@ -84,3 +84,24 @@ func TestHumanReplyCarriesWhatItRepliesTo(t *testing.T) {
 		t.Fatalf("unknown in_reply_to = %q", text)
 	}
 }
+
+// in_reply_to resolves only what the recipient took part in: a peer cannot
+// read another conversation's text by naming its id (review of #787).
+func TestReplyContextOnlyForTheRecipientsOwnItems(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+	secret := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(beta.id), "to_peer": "prass", "text": "the secret plan"}))
+	cid := secret["correlation_id"].(string)
+	for _, ref := range []string{cid, s.itemFor(t, cid).ID} {
+		resp := postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": string(alpha.id), "text": "probe " + ref, "in_reply_to": ref})
+		decodeBody(t, resp)
+		f := alpha.waitFrame(func(f map[string]any) bool { text, _ := f["text"].(string); return strings.Contains(text, "probe "+ref) })
+		if text, _ := f["text"].(string); strings.Contains(text, "secret plan") || strings.Contains(text, "(replying to") {
+			t.Fatalf("in_reply_to %s leaked: %q", ref, text)
+		}
+	}
+}

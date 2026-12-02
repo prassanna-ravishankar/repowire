@@ -448,3 +448,23 @@ func TestUnverifiedAskDropsTheRoutersHint(t *testing.T) {
 		t.Fatalf("the human form was reinterpreted: %+v", got[3])
 	}
 }
+
+// A delivery with in_reply_to carries one context line before the stored
+// text (service.ReplyContext); it still verifies.
+func TestProvenanceVerifiesAReplyWithItsContextLine(t *testing.T) {
+	r := newProvRig(t)
+	m := r.record(t, state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-1-me", FromPeerID: "repow-default-human", FromName: "human", CorrelationID: "ask-5", InReplyTo: "inb-00c0ffee", Text: "why did we do this?"})
+	line := `(replying to your note: "Torale cleanup done")` + "\n"
+	body := proto.WithAskHint(line+m.Text, proto.AskHint(m.CorrelationID, false))
+	other := r.record(t, state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-1-me", FromPeerID: "repow-default-human", FromName: "human", CorrelationID: "ask-6", Text: "no reply here"})
+	got := r.provenanceOf(t, []map[string]any{
+		claudeUser(inboxText(proto.FormatInbound("human", "human", "me", "ask", m.CorrelationID, m.ID, body)), peerOrigin),
+		// The line is accepted only for a record with in_reply_to.
+		claudeUser(inboxText(proto.FormatInbound("human", "human", "me", "ask", other.CorrelationID, other.ID, proto.WithAskHint(line+other.Text, proto.AskHint(other.CorrelationID, false)))), peerOrigin),
+	})
+	wantSender(t, "reply with context", got[0], "human", true)
+	if got[0].InReplyTo != "inb-00c0ffee" || got[0].DeliveredAs != "push" {
+		t.Fatalf("reply with context: %+v", got[0])
+	}
+	wantSender(t, "context line without in_reply_to", got[1], "human", false)
+}
