@@ -282,6 +282,14 @@ describe("ConversationView", () => {
   });
 });
 
+describe("ConversationView notice", () => {
+  it("shows a quiet line under the header when given one", async () => {
+    stubFetch();
+    render(<ConversationView apiBase="" signal={0} talk={INITIAL_TALK} onTalk={() => {}} onNeedsYou={() => {}} onMarkRead={() => {}} notice="The orchestrator is offline." />);
+    expect((await screen.findByTestId("conversation-notice")).textContent).toBe("The orchestrator is offline.");
+  });
+});
+
 describe("newestOpenAsk", () => {
   const older: OpenAsk = { ...OPEN, id: "inb-old", created_at: "2026-12-01T00:00:00Z", peer: ORCH.peer_id };
   it("is the newest in view: any peer at Every agent, else that peer's", () => {

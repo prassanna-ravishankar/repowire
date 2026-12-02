@@ -11,14 +11,17 @@ export function PeerDescription({
   apiBase,
   onSaved,
   editSignal = 0,
+  startEditing = false,
 }: {
   peer: Peer;
   apiBase: string;
   onSaved: () => void;
   editSignal?: number;
+  /** Open with the editor showing (the palette's "Set description"). */
+  startEditing?: boolean;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [editing, setEditing] = useState(startEditing);
+  const [draft, setDraft] = useState(startEditing ? (peer.description ?? "") : "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);

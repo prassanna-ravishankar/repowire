@@ -1,17 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { AlertCircle, Bell, Check, Clock, Copy, CornerUpLeft, Paperclip, Reply, Play, RefreshCw, RotateCcw, RotateCw, Search, Send, Trash2, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, Bell, Check, ChevronDown, Clock, Copy, CornerUpLeft, Info, Link2, Paperclip, Plus, Reply, Play, RefreshCw, RotateCcw, RotateCw, Search, Send, TerminalSquare, Trash2, X } from "lucide-react";
 import { cn, shortPath, statusDot } from "../lib/utils";
 import { registerSnapshotProvider, useFrozenThread, useIsPeerProtected } from "../lib/protection";
 import { clearDraft, setDraftFile, setDraftText, useDraftFile, useDraftText } from "../lib/drafts";
-import { clearHistory, getHistory, pushHistory } from "../lib/history";
-import {
-  type Template,
-  deleteTemplate,
-  listTemplates,
-  saveTemplate,
-} from "../lib/templates";
+import { getHistory, pushHistory } from "../lib/history";
 import { askTargetKey, resolutionLabel, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
 import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReplyRef, timelineKey, type ReplyableTurn, type ReplyLink, type ReplyTarget } from "../lib/replyLinks";
 import type { AttachmentRef, Event, InboxItem, InboxReply, Peer } from "../types";
@@ -19,7 +13,10 @@ import { peerLabel } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
 import { PeerDescription } from "./PeerDescription";
 import { PeerMessages } from "./PeerMessages";
-import { formatTime, StatusLabel } from "./status";
+import { activityLabel } from "./AgentsView";
+import { TerminalView } from "./TerminalView";
+import { AttachmentChips } from "./AttachmentChips";
+import { formatTime } from "./status";
 
 interface TranscriptTurn {
   role: "user" | "assistant";
@@ -158,7 +155,9 @@ interface TranscriptResponse {
 const ACK_FRAME_RE = /^\[ack #([^\]\s]+) from @([^\]\s]+)\]\s?([\s\S]*)$/;
 const BARE_ACK_TIMEOUT_MS = 120_000;
 
-type PeerTab = "chat" | "mcp" | "history" | "messages";
+// The thread is the agent's one view; "info", the terminal and the advanced
+// sub-pages (history, messages, MCP) are reached from its header, as in the app.
+type PeerTab = "chat" | "info" | "terminal" | "mcp" | "history" | "messages";
 
 /** Pending-turn group built from chat_turn_delta events. Synthetic client-side
  * shape — not a wire event — carrying a discriminator so the thread renderer
@@ -231,13 +230,14 @@ export function PeerView({
   // The session whose first page has landed (or failed): a jump waits for it,
   // so turns arriving above its target don't push the target out of view.
   const [timelineLoadedFor, setTimelineLoadedFor] = useState<string | null>(null);
+  // The thread's search is not on screen until asked for (Advanced), as the
+  // app's thread has none.
+  const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<TimelineSearchResult[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchDegradation, setSearchDegradation] = useState<string | null>(null);
-  const [unregistering, setUnregistering] = useState(false);
-  const [unregisterError, setUnregisterError] = useState<string | null>(null);
   const [highlightTarget, setHighlightTarget] = useState<string | null>(null);
   const [pinnedSearchTurn, setPinnedSearchTurn] = useState<TranscriptTurn | null>(null);
   const timelineTopSentinelRef = useRef<HTMLDivElement>(null);
@@ -601,92 +601,63 @@ export function PeerView({
   // Reset to chat when switching peers so the tab choice doesn't leak across selections.
   useEffect(() => {
     setActiveTab("chat");
+    setShowSearch(false);
+    setDescribing(false);
   }, [peer.peer_id]);
+  // The palette's "Set description" opens the info view with the editor
+  // showing, for that visit only.
+  // Each run remounts the info view (describeSeq keys it) and is shown once.
+  const [seenDescribe, setSeenDescribe] = useState(editDescriptionSignal);
+  const [describeSeq, setDescribeSeq] = useState(0);
+  const [describing, setDescribing] = useState(false);
+  if (editDescriptionSignal !== seenDescribe) {
+    setSeenDescribe(editDescriptionSignal);
+    setDescribeSeq((n) => n + 1);
+    setDescribing(true);
+    setActiveTab("info");
+  }
 
-  const { folder, parent } = peer.path ? shortPath(peer.path) : { folder: "", parent: "" };
 
-  const unregisterPeer = useCallback(async () => {
-    if (!window.confirm(
-      `Unregister @${peerLabel(peer)}? This retires the current peer identity, even if its agent process is still running.`,
-    )) return;
-
-    setUnregistering(true);
-    setUnregisterError(null);
-    try {
-      const res = await fetch(`${apiBase}/peers/${encodeURIComponent(peer.peer_id)}`, {
-        method: "DELETE",
-        credentials: "include",
-      });
-      if (!res.ok) {
-        const message = await res.text();
-        throw new Error(message || `Error ${res.status}`);
-      }
-      onSent();
-      onClose();
-    } catch (error) {
-      setUnregisterError(error instanceof Error ? error.message : "Failed to unregister peer");
-    } finally {
-      setUnregistering(false);
-    }
-  }, [apiBase, onClose, onSent, peer]);
 
   return (
     <>
+      {activeTab === "chat" && (
       <div className="sticky top-[var(--topbar-offset)] z-10 flex items-center gap-3 border-b border-border-faint bg-surface-dim px-4 py-3 md:static md:px-6">
-        <span className={cn("h-2.5 w-2.5 rounded-full", statusDot(peer.status))} />
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate font-headline text-lg font-semibold text-on-surface">{peerLabel(peer)}</h1>
-          <div className="mt-1 flex items-center gap-1.5 truncate font-mono text-[11px] text-outline">
-            <span className="truncate">
-              {[peer.backend || "agent", peer.model, peer.metadata?.branch ? String(peer.metadata.branch) : peer.circle].filter(Boolean).join(" · ")}
-              {peer.path ? (
-                <>
-                  {" · "}
-                  <PathCopyButton path={peer.path} parent={parent} folder={folder} />
-                </>
-              ) : null}
-            </span>
-            <GitStatusBadge status={peer.metadata?.git_status} />
-          </div>
-        </div>
-        <StatusLabel status={peer.status} />
-        <ForkBackendControl peer={peer} apiBase={apiBase} onForked={onSent} />
-        {peer.path ? <OpenInEditorButton path={peer.path} /> : null}
-        <CopyPeerName peer={peer} />
-        <RestartPeerControl peer={peer} apiBase={apiBase} onRestarted={onSent} />
-        <button
-          onClick={unregisterPeer}
-          disabled={unregistering}
-          aria-label="Unregister peer"
-          title="Unregister peer"
-          className="flex h-8 w-8 items-center justify-center rounded border border-border text-outline transition-colors hover:border-error/50 hover:bg-error/10 hover:text-error disabled:cursor-wait disabled:opacity-50"
-        >
-          {unregistering ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-        </button>
         <button
           onClick={onClose}
-          aria-label="Close peer view"
-          className="flex h-8 w-8 items-center justify-center rounded border border-border text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface"
+          aria-label="Back to agents"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface"
         >
-          <X className="h-4 w-4" />
+          <ArrowLeft className="h-4 w-4" />
+        </button>
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate font-headline text-lg font-semibold text-on-surface">{peerLabel(peer)}</h1>
+          <p className="truncate font-mono text-[11px] text-outline">
+            <span className={cn("mr-1.5 inline-block h-2 w-2 rounded-full align-middle", statusDot(peer.status))} />
+            {peer.status === "offline" && peer.last_seen ? `last seen ${formatTime(peer.last_seen)}` : activityLabel(peer).toLowerCase()}
+          </p>
+        </div>
+        <button
+          onClick={() => setActiveTab("terminal")}
+          aria-label="Terminal"
+          title="Terminal"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface"
+        >
+          <TerminalSquare className="h-4 w-4" />
+        </button>
+        <button
+          onClick={() => {
+            setDescribing(false);
+            setActiveTab("info");
+          }}
+          aria-label="Agent info"
+          title="Agent info"
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface"
+        >
+          <Info className="h-4 w-4" />
         </button>
       </div>
-
-      {unregisterError && (
-        <div role="alert" className="border-b border-error/25 bg-error/10 px-4 py-2 font-mono text-xs text-error md:px-6">
-          {unregisterError}
-        </div>
       )}
-
-      {/* Keyed by peer: a draft never follows the view to another peer. */}
-      <PeerDescription key={peer.peer_id} peer={peer} apiBase={apiBase} onSaved={onSent} editSignal={editDescriptionSignal} />
-
-      <div className="flex shrink-0 gap-0 border-b border-border-faint px-4 md:px-6" role="tablist">
-        <TabButton label="chat" active={activeTab === "chat"} onClick={() => setActiveTab("chat")} />
-        <TabButton label="history" active={activeTab === "history"} onClick={() => setActiveTab("history")} />
-        <TabButton label="messages" active={activeTab === "messages"} onClick={() => setActiveTab("messages")} />
-        <TabButton label="mcp" active={activeTab === "mcp"} onClick={() => setActiveTab("mcp")} />
-      </div>
 
       {activeTab === "chat" ? (
         <>
@@ -702,6 +673,7 @@ export function PeerView({
                 <span>{timelineError}</span>
               </div>
             )}
+            {showSearch && (
             <TimelineSearch
               query={searchQuery}
               results={searchResults}
@@ -712,6 +684,7 @@ export function PeerView({
               onSearch={runSearch}
               onJump={jumpToSearchResult}
             />
+            )}
             {thread.length === 0 ? (
               <div className="py-10 font-mono text-xs leading-6 text-outline">
                 {timelineLoading && !timelineInitialized ? (
@@ -781,14 +754,274 @@ export function PeerView({
             onClearReplyPick={clearReplyPick}
           />
         </>
-      ) : activeTab === "history" ? (
-        <HistoryPane peer={peer} apiBase={apiBase} />
-      ) : activeTab === "messages" ? (
-        <PeerMessages key={peer.peer_id} peer={peer} apiBase={apiBase} />
+      ) : activeTab === "terminal" ? (
+        <TerminalView peer={peer} apiBase={apiBase} onBack={() => setActiveTab("chat")} />
+      ) : activeTab === "info" ? (
+        <AgentInfo
+          key={`${peer.peer_id}:${describeSeq}`}
+          peer={peer}
+          apiBase={apiBase}
+          onBack={() => {
+            setDescribing(false);
+            setActiveTab("chat");
+          }}
+          onOpen={setActiveTab}
+          onSearch={() => {
+            setShowSearch(true);
+            setActiveTab("chat");
+          }}
+          onChanged={onSent}
+          onUnregistered={onClose}
+          describing={describing}
+          onDescribeShown={() => setDescribing(false)}
+        />
       ) : (
-        <McpPanel peer={peer} apiBase={apiBase} />
+        <SubPage title={activeTab === "history" ? "History" : activeTab === "messages" ? "Messages" : "MCP servers"} onBack={() => setActiveTab("info")}>
+          {activeTab === "history" ? (
+            <HistoryPane peer={peer} apiBase={apiBase} />
+          ) : activeTab === "messages" ? (
+            <PeerMessages key={peer.peer_id} peer={peer} apiBase={apiBase} />
+          ) : (
+            <McpPanel peer={peer} apiBase={apiBase} />
+          )}
+        </SubPage>
       )}
     </>
+  );
+}
+
+/** A page reached from the info view, with a way back to it. */
+function SubPage({ title, onBack, children }: { title: string; onBack: () => void; children: React.ReactNode }) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center gap-3 border-b border-border-faint bg-surface-dim px-4 py-3 md:px-6">
+        <button onClick={onBack} aria-label="Back to agent info" className="flex h-8 w-8 items-center justify-center rounded-full text-outline hover:bg-surface-container-high hover:text-on-surface">
+          <ArrowLeft className="h-4 w-4" />
+        </button>
+        <h2 className="text-sm font-semibold text-on-surface">{title}</h2>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
+    </div>
+  );
+}
+
+function InfoRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex gap-4 border-b border-border-faint py-2 text-sm">
+      <dt className="w-24 shrink-0 text-outline">{label}</dt>
+      <dd className="min-w-0 flex-1 select-text break-words text-on-surface [overflow-wrap:anywhere]">{children || <span className="text-outline">-</span>}</dd>
+    </div>
+  );
+}
+
+/**
+ * The agent's details, as the app's "i" sheet: who and where it is, and a
+ * read-only share link. What only the web can do (edit the description,
+ * restart, fork, unregister, the editor, MCP servers, history) sits under
+ * Advanced, collapsed.
+ */
+function AgentInfo({
+  peer,
+  apiBase,
+  onBack,
+  onOpen,
+  onSearch,
+  onChanged,
+  onUnregistered,
+  describing,
+  onDescribeShown,
+}: {
+  peer: Peer;
+  apiBase: string;
+  onBack: () => void;
+  onOpen: (tab: PeerTab) => void;
+  onSearch: () => void;
+  onChanged: () => void;
+  onUnregistered: () => void;
+  /** Opened by the palette's "Set description": Advanced open, editing. */
+  describing: boolean;
+  onDescribeShown: () => void;
+}) {
+  const [share, setShare] = useState<{ id: string; url: string } | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const [sharing, setSharing] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [unregistering, setUnregistering] = useState(false);
+  const [unregisterError, setUnregisterError] = useState<string | null>(null);
+  const { folder, parent } = peer.path ? shortPath(peer.path) : { folder: "", parent: "" };
+  const label = peerLabel(peer);
+  // Read once: the palette's run opens Advanced for this mount only, and it
+  // stays open after the flag is cleared.
+  const [openOnMount] = useState(describing);
+  // Shown once, by the mount the palette asked for (see describeSeq).
+  useEffect(() => {
+    if (describing) onDescribeShown();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // A link made earlier (from here, the app or the CLI) is shown, so it can
+  // be stopped: the relay lists every live link.
+  useEffect(() => {
+    let live = true;
+    void fetch(`${apiBase}/shares`)
+      .then(async (res) => (res.ok ? res.json() : []))
+      .then((links: Record<string, unknown>[]) => {
+        if (!live || !Array.isArray(links)) return;
+        // A link names its peer by id; only one from a daemon too old to
+        // record the id is matched by name (#652).
+        const mine = links.find(
+          (l) =>
+            typeof l.url === "string" &&
+            (l.permissions === undefined || l.permissions === "ro") &&
+            (l.peer_id ? l.peer_id === peer.peer_id : l.peer_name === peer.peer_id || l.peer_name === label),
+        );
+        if (mine) setShare((cur) => cur ?? { id: String(mine.share_id ?? ""), url: String(mine.url) });
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [apiBase, peer.peer_id, label]);
+
+  const createShare = async () => {
+    setSharing(true);
+    setShareError(null);
+    try {
+      const res = await fetch(`${apiBase}/shares`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ peer_name: peer.peer_id, permissions: "ro" }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || typeof body.url !== "string") throw new Error(typeof body.detail === "string" ? body.detail : `Error ${res.status}`);
+      setShare({ id: String(body.share_id ?? ""), url: body.url });
+    } catch (error) {
+      setShareError(error instanceof Error ? error.message : "Could not create a link");
+    } finally {
+      setSharing(false);
+    }
+  };
+  const stopSharing = async () => {
+    if (!share) return;
+    setShareError(null);
+    try {
+      if (!share.id) throw new Error("this link has no id to stop it by; revoke it with repowire share list / revoke");
+      const res = await fetch(`${apiBase}/shares/${encodeURIComponent(share.id)}`, { method: "DELETE" });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(typeof body.detail === "string" ? body.detail : `Error ${res.status}`);
+      }
+      setShare(null);
+    } catch (error) {
+      // The link is still live: say so, and keep offering to stop it.
+      setShareError(`Not stopped: ${error instanceof Error ? error.message : "the daemon did not answer"}`);
+    }
+  };
+  const copyShare = async () => {
+    if (!share) return;
+    try {
+      await navigator.clipboard.writeText(share.url);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // the link stays selectable
+    }
+  };
+
+  const unregister = async () => {
+    if (!window.confirm(`Unregister @${peerLabel(peer)}? This retires the current peer identity, even if its agent process is still running.`)) return;
+    setUnregistering(true);
+    setUnregisterError(null);
+    try {
+      const res = await fetch(`${apiBase}/peers/${encodeURIComponent(peer.peer_id)}`, { method: "DELETE", credentials: "include" });
+      if (!res.ok) throw new Error((await res.text()) || `Error ${res.status}`);
+      onChanged();
+      onUnregistered();
+    } catch (error) {
+      setUnregisterError(error instanceof Error ? error.message : "Failed to unregister peer");
+    } finally {
+      setUnregistering(false);
+    }
+  };
+
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-info">
+      <div className="sticky top-[var(--topbar-offset)] z-10 flex items-center gap-3 border-b border-border-faint bg-surface-dim px-4 py-3 md:static md:px-6">
+        <button onClick={onBack} aria-label="Back to the thread" className="flex h-8 w-8 items-center justify-center rounded-full text-outline hover:bg-surface-container-high hover:text-on-surface">
+          <ArrowLeft className="h-4 w-4" />
+        </button>
+        <h2 className="text-sm font-semibold text-on-surface">@{peerLabel(peer)}</h2>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 md:px-6">
+        <dl>
+          <InfoRow label="Status">{activityLabel(peer)}</InfoRow>
+          <InfoRow label="Focus">{peer.description}</InfoRow>
+          <InfoRow label="Machine">{peer.machine}</InfoRow>
+          <InfoRow label="Folder">{peer.path}</InfoRow>
+          <InfoRow label="Circle">{peer.circle}</InfoRow>
+          <InfoRow label="Address">@{peerLabel(peer)}</InfoRow>
+          <InfoRow label="Runtime">{peer.backend}</InfoRow>
+          <InfoRow label="Model">{peer.model}</InfoRow>
+          <InfoRow label="Peer ID">{peer.peer_id}</InfoRow>
+        </dl>
+
+        <div className="mt-4 space-y-2">
+          {share ? (
+            <div className="rounded-md border border-border-faint bg-surface-container-low p-2 text-xs">
+              <p className="mb-1 text-outline">Read-only link to this conversation:</p>
+              <p className="select-all break-all font-mono text-on-surface">{share.url}</p>
+              <div className="mt-2 flex gap-3">
+                <button onClick={() => void copyShare()} className="inline-flex items-center gap-1 text-primary hover:underline">
+                  <Copy className="h-3 w-3" /> {copied ? "copied" : "copy"}
+                </button>
+                <button onClick={() => void stopSharing()} className="text-outline hover:text-error">stop sharing</button>
+              </div>
+            </div>
+          ) : (
+            <button onClick={() => void createShare()} disabled={sharing} className="inline-flex items-center gap-2 text-sm text-primary hover:underline disabled:opacity-50">
+              <Link2 className="h-4 w-4" /> {sharing ? "Creating a link…" : "Share a link to this conversation"}
+            </button>
+          )}
+          {shareError && <p role="alert" className="text-xs text-error">{shareError}</p>}
+        </div>
+
+        <details open={openOnMount || undefined} className="group mt-6 rounded-md border border-border-faint">
+          <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm text-outline hover:text-on-surface">
+            <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" /> Advanced
+          </summary>
+          <div className="space-y-3 border-t border-border-faint px-3 py-3">
+            <PeerDescription key={peer.peer_id} peer={peer} apiBase={apiBase} onSaved={onChanged} startEditing={openOnMount} />
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-outline">
+              {peer.path ? <PathCopyButton path={peer.path} parent={parent} folder={folder} /> : null}
+              <GitStatusBadge status={peer.metadata?.git_status} />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <CopyPeerName peer={peer} />
+              {peer.path ? <OpenInEditorButton path={peer.path} /> : null}
+              <ForkBackendControl peer={peer} apiBase={apiBase} onForked={onChanged} />
+              <RestartPeerControl peer={peer} apiBase={apiBase} onRestarted={onChanged} />
+              <button
+                onClick={() => void unregister()}
+                disabled={unregistering}
+                aria-label="Unregister peer"
+                title="Unregister peer"
+                className="flex h-8 w-8 items-center justify-center rounded border border-border text-outline transition-colors hover:border-error/50 hover:bg-error/10 hover:text-error disabled:cursor-wait disabled:opacity-50"
+              >
+                {unregistering ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+              </button>
+            </div>
+            {unregisterError && <p role="alert" className="font-mono text-xs text-error">{unregisterError}</p>}
+            <nav className="flex flex-col divide-y divide-border-faint rounded border border-border-faint text-sm">
+              <button onClick={onSearch} className="px-3 py-2 text-left text-on-surface hover:bg-surface-container-high">Search the thread</button>
+              <button onClick={() => onOpen("history")} className="px-3 py-2 text-left text-on-surface hover:bg-surface-container-high">History</button>
+              <button onClick={() => onOpen("messages")} className="px-3 py-2 text-left text-on-surface hover:bg-surface-container-high">Messages</button>
+              <button onClick={() => onOpen("mcp")} className="px-3 py-2 text-left text-on-surface hover:bg-surface-container-high">MCP servers</button>
+            </nav>
+          </div>
+        </details>
+      </div>
+    </div>
   );
 }
 
@@ -1164,40 +1397,6 @@ function ThreadItem({
       <span className="text-on-surface-variant">{label}</span>
       <span className="truncate">{event.text}</span>
       <AttachmentChips attachments={event.attachments} apiBase={apiBase} compact />
-    </div>
-  );
-}
-
-function AttachmentChips({
-  attachments,
-  apiBase,
-  compact = false,
-}: {
-  attachments?: AttachmentRef[];
-  apiBase: string;
-  compact?: boolean;
-}) {
-  if (!attachments || attachments.length === 0) return null;
-  return (
-    <div className={cn("mt-2 flex flex-wrap gap-1.5", compact && "mt-0")}>
-      {attachments.map((attachment, index) => {
-        const label = attachment.filename || attachment.path?.split("/").pop() || attachment.id || "attachment";
-        const href = attachment.id ? `${apiBase}/attachments/${encodeURIComponent(attachment.id)}` : undefined;
-        const chip = (
-          <span className="inline-flex max-w-64 items-center gap-1.5 truncate rounded border border-border-faint bg-surface-container-low px-2 py-1 font-mono text-[11px] text-on-surface-variant">
-            <Paperclip className="h-3 w-3 shrink-0 text-outline" aria-hidden="true" />
-            <span className="truncate">{label}</span>
-            {attachment.size ? <span className="shrink-0 text-outline">{Math.ceil(attachment.size / 1024)}KB</span> : null}
-          </span>
-        );
-        return href ? (
-          <a key={`${attachment.id}-${index}`} href={href} className="hover:brightness-110">
-            {chip}
-          </a>
-        ) : (
-          <span key={`${label}-${index}`}>{chip}</span>
-        );
-      })}
     </div>
   );
 }
@@ -1751,9 +1950,10 @@ function ComposeBar({
   // Bumped on send/clear so the "clear history" affordance re-evaluates (the
   // history store is a plain module, not a reactive source).
   const [historyTick, setHistoryTick] = useState(0);
-  const [showTemplates, setShowTemplates] = useState(false);
-  // Composer mode: "ask" (tracked, ack lifecycle) or "notify" (fire-and-forget).
-  const [mode, setMode] = useState<"ask" | "notify">("ask");
+  const [showSchedule, setShowSchedule] = useState(false);
+  // A human send is always tracked, as an ask (Prass, ask-69a8c432: Send,
+  // Reply and Forward, no ask/notify choice where a human types).
+  const mode = "ask" as const;
   const [notifyStatus, setNotifyStatus] = useState<{ ok: boolean; text: string } | null>(null);
   // Reset to the safe default on peer switch — the component may not remount on
   // a peer prop change, and a sticky "notify" would be a surprise-send footgun.
@@ -1768,19 +1968,12 @@ function ComposeBar({
   const composerPeer = useRef(peer.peer_id); // the peer this composer shows now
   useEffect(() => {
     composerPeer.current = peer.peer_id;
-    setMode("ask");
     setNotifyStatus(null);
     setSchedule((c) => ({ ...c, when: "now" }));
   }, [peer.peer_id]);
 
   // Insert a template into the draft: into an empty composer as-is, else
   // appended (never silently clobber unsent text).
-  const insertTemplate = (tplText: string) => {
-    setText(text.trim() ? `${text}\n\n${tplText}` : tplText);
-    historyIdx.current = null;
-    setShowTemplates(false);
-    textareaRef.current?.focus();
-  };
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -1947,36 +2140,6 @@ function ComposeBar({
         }
       }
 
-      if (mode === "notify") {
-        // Fire-and-forget: no ack lifecycle, no pending-ask card.
-        const res = await fetch(`${apiBase}/notify`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            from_peer: "dashboard",
-            to_peer: peer.peer_id,
-            text: msg,
-            attachments,
-            bypass_circle: true,
-            in_reply_to: inReplyTo,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || data.error) {
-          // Preserve the draft so the send can be retried.
-          setError(data.error || data.detail || `Error ${res.status}`);
-        } else {
-          setNotifyStatus({ ok: true, text: "notified" });
-          pushHistory(peer.peer_id, text);
-          historyIdx.current = null;
-          setHistoryTick((t) => t + 1);
-          clearDraft(peer.peer_id);
-          if (sentPick) onClearReplyPick?.(peer.peer_id, sentPick);
-          onSent?.();
-        }
-        return;
-      }
-
       const res = await fetch(`${apiBase}/ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2087,35 +2250,10 @@ function ComposeBar({
   const visibleAsks = pendingAsks.filter((a) => a.to_peer_id === peer.peer_id);
   // historyTick is read so a send/clear re-evaluates this (history is a plain module).
   void historyTick;
-  const hasHistory = getHistory(peer.peer_id).length > 0;
 
   return (
     <div className="sticky bottom-0 z-10 border-t border-border-faint bg-surface-dim p-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] md:static md:p-4">
-      <div className="mb-2 flex items-center gap-2">
-        {replying?.via !== "inbox" && (
-        <div className="inline-flex overflow-hidden rounded border border-border-faint" role="group" aria-label="composer mode">
-          {(["ask", "notify"] as const).map((m) => (
-            <button
-              key={m}
-              data-testid={`mode-${m}`}
-              onClick={() => {
-                setMode(m);
-                setNotifyStatus(null);
-              }}
-              aria-pressed={mode === m}
-              className={cn(
-                "px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] transition-colors",
-                mode === m ? "bg-surface-container-high text-on-surface" : "text-outline hover:text-on-surface",
-              )}
-            >
-              {m}
-            </button>
-          ))}
-        </div>
-        )}
-        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-outline">
-          &rarr; {peerLabel(peer)}
-        </span>
+      <div className="mb-2 flex items-center gap-2 empty:hidden">
         {notifyStatus && (
           <span
             data-testid="notify-status"
@@ -2127,38 +2265,6 @@ function ComposeBar({
             {notifyStatus.text}
           </span>
         )}
-        {hasHistory && (
-          <button
-            data-testid="clear-history"
-            onClick={() => {
-              clearHistory(peer.peer_id);
-              historyIdx.current = null;
-              setHistoryTick((t) => t + 1);
-            }}
-            title="Clear this peer's command history"
-            className="font-mono text-[9px] uppercase tracking-[0.14em] text-outline hover:text-on-surface"
-          >
-            clear history
-          </button>
-        )}
-        <div className="relative">
-          <button
-            data-testid="templates-toggle"
-            onClick={() => setShowTemplates((v) => !v)}
-            aria-expanded={showTemplates}
-            title="Ask templates"
-            className="font-mono text-[9px] uppercase tracking-[0.14em] text-outline hover:text-on-surface"
-          >
-            templates
-          </button>
-          {showTemplates && (
-            <TemplatesMenu
-              draft={text}
-              onInsert={insertTemplate}
-              onClose={() => setShowTemplates(false)}
-            />
-          )}
-        </div>
         {isDirty && (
           <span
             data-testid="compose-draft-pill"
@@ -2192,9 +2298,9 @@ function ComposeBar({
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
-      ) : (
+      ) : showSchedule ? (
         <ScheduleControls choice={schedule} onChange={setSchedule} mode={mode} peer={peer} />
-      )}
+      ) : null}
 
       {file && (
         <div className="mb-2 flex items-center gap-2 border border-border-faint bg-surface-container-lowest px-2 py-1.5 font-mono text-xs text-on-surface-variant">
@@ -2208,13 +2314,19 @@ function ComposeBar({
       )}
 
       <div className="flex items-end gap-3">
-        <button
-          onClick={() => fileRef.current?.click()}
-          aria-label="Attach file"
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface"
-        >
-          <Paperclip className="h-4 w-4" />
-        </button>
+        <ComposerPlus
+          onAttach={() => fileRef.current?.click()}
+          scheduling={showSchedule}
+          onSchedule={
+            replying
+              ? undefined
+              : () => {
+                  // Closing it sends now again.
+                  if (showSchedule) setSchedule((c) => ({ ...c, when: "now" }));
+                  setShowSchedule(!showSchedule);
+                }
+          }
+        />
         <input
           ref={fileRef}
           type="file"
@@ -2247,7 +2359,7 @@ function ComposeBar({
           placeholder={
             replying
               ? replying.closesAsk ? `reply to ${peerLabel(peer)}; this closes their ask` : `reply to ${peerLabel(peer)}`
-              : `${mode} ${peerLabel(peer)} something...`
+              : `Message ${peerLabel(peer)}`
           }
           rows={1}
           className={cn(
@@ -2258,7 +2370,7 @@ function ComposeBar({
         <button
           onClick={submit}
           disabled={(!text.trim() && !file) || isPending}
-          aria-label={schedule.when !== "now" ? `Schedule ${mode}` : mode === "notify" ? "Notify peer" : "Ask peer"}
+          aria-label={schedule.when !== "now" ? `Schedule ${mode}` : "Ask peer"}
           aria-busy={isPending}
           className={cn(
             "flex h-10 w-10 shrink-0 items-center justify-center rounded transition-[filter,transform] active:scale-[0.98]",
@@ -2339,6 +2451,70 @@ function ComposeBar({
   );
 }
 
+/**
+ * The composer's "+": attach a file or photo, and, on the web only, schedule
+ * the send. A human send is always tracked (an ask); there is no choice.
+ */
+function ComposerPlus({
+  onAttach,
+  scheduling,
+  onSchedule,
+}: {
+  onAttach: () => void;
+  scheduling: boolean;
+  onSchedule?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const escape = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+  const run = (f: () => void) => () => {
+    setOpen(false);
+    f();
+  };
+  return (
+    <div ref={ref} className="relative shrink-0">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        aria-label="More options"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={cn(
+          "flex h-10 w-10 items-center justify-center rounded text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface",
+          scheduling && "text-primary",
+        )}
+      >
+        <Plus className="h-4 w-4" />
+      </button>
+      {open && (
+        <div role="menu" aria-label="More options" className="absolute bottom-12 left-0 z-20 w-64 overflow-hidden rounded-lg border border-border bg-surface py-1 shadow-lg">
+          <button role="menuitem" onClick={run(onAttach)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-on-surface hover:bg-surface-container-high">
+            <Paperclip className="h-4 w-4 text-outline" /> Attach a file or photo
+          </button>
+          {onSchedule && (
+            <button role="menuitemcheckbox" aria-checked={scheduling} onClick={run(onSchedule)} className="flex w-full items-center gap-2 border-t border-border-faint px-3 py-2 text-left text-sm text-on-surface hover:bg-surface-container-high">
+              <Clock className="h-4 w-4 text-outline" /> {scheduling ? "Send now instead" : "Schedule…"}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function GitStatusBadge({ status }: { status?: { ahead: number; behind: number; dirty: number; staged: number } }) {
   if (!status) return null;
   const { ahead, behind, dirty, staged } = status;
@@ -2358,24 +2534,6 @@ function GitStatusBadge({ status }: { status?: { ahead: number; behind: number; 
       aria-label={tooltip}
       className={cn("inline-block h-2 w-2 shrink-0 rounded-full", color)}
     />
-  );
-}
-
-function TabButton({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
-  return (
-    <button
-      role="tab"
-      aria-selected={active}
-      onClick={onClick}
-      className={cn(
-        "border-b-2 px-3 py-2 font-mono text-[11px] uppercase tracking-[0.14em]",
-        active
-          ? "border-primary text-on-surface"
-          : "border-transparent text-outline hover:text-on-surface"
-      )}
-    >
-      {label}
-    </button>
   );
 }
 
@@ -3177,86 +3335,6 @@ function CopyPeerName({ peer }: { peer: Peer }) {
     >
       {copied ? <Check className="h-3.5 w-3.5 text-secondary" /> : <Copy className="h-3.5 w-3.5" />}
     </button>
-  );
-}
-
-function TemplatesMenu({
-  draft,
-  onInsert,
-  onClose,
-}: {
-  draft: string;
-  onInsert: (text: string) => void;
-  onClose: () => void;
-}) {
-  const [tick, setTick] = useState(0);
-  const [name, setName] = useState("");
-  void tick; // re-render trigger; templates store is a plain module
-  const templates = listTemplates();
-
-  const save = () => {
-    const result = saveTemplate(name, draft);
-    if (result !== "rejected") {
-      setName("");
-      setTick((t) => t + 1);
-    }
-  };
-
-  return (
-    <div
-      data-testid="templates-menu"
-      className="absolute bottom-full left-0 z-20 mb-1 w-72 rounded border border-border bg-surface-container-low p-2 shadow-lg"
-    >
-      <div className="mb-1.5 flex items-center justify-between">
-        <span className="font-mono text-[9px] uppercase tracking-[0.14em] text-outline">Ask templates</span>
-        <button onClick={onClose} aria-label="Close templates" className="text-outline hover:text-on-surface">
-          <X className="h-3 w-3" />
-        </button>
-      </div>
-      <div className="max-h-48 overflow-y-auto">
-        {templates.length === 0 ? (
-          <p className="px-1 py-2 font-mono text-[11px] text-outline">No templates yet.</p>
-        ) : (
-          templates.map((t: Template) => (
-            <div key={t.id} className="flex items-center gap-1.5 px-1 py-1 hover:bg-surface-container-high">
-              <button
-                onClick={() => onInsert(t.text)}
-                title={t.text}
-                className="min-w-0 flex-1 truncate text-left font-mono text-[11px] text-on-surface-variant hover:text-on-surface"
-              >
-                {t.name}
-              </button>
-              <button
-                onClick={() => {
-                  deleteTemplate(t.id);
-                  setTick((x) => x + 1);
-                }}
-                aria-label={`Delete template ${t.name}`}
-                className="shrink-0 text-outline hover:text-error"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          ))
-        )}
-      </div>
-      <div className="mt-2 flex items-center gap-1.5 border-t border-border-faint pt-2">
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="save draft as…"
-          aria-label="Template name"
-          className="min-w-0 flex-1 rounded border border-border-faint bg-surface-container-lowest px-1.5 py-1 font-mono text-[11px] text-on-surface outline-none placeholder:text-outline focus:border-primary"
-        />
-        <button
-          onClick={save}
-          disabled={!name.trim() || !draft.trim()}
-          className="shrink-0 rounded bg-primary px-2 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-on-primary disabled:opacity-40"
-        >
-          Save
-        </button>
-      </div>
-    </div>
   );
 }
 

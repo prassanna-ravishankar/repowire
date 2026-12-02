@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Dashboard from "./page";
 
@@ -59,6 +59,8 @@ describe("Dashboard inbox", () => {
     act(() => FakeEventSource.instances[1].onopen?.());
 
     await waitFor(() => expect(inboxFetches.length).toBeGreaterThan(before));
-    expect(await screen.findByRole("button", { name: "Inbox" })).toBeInTheDocument();
+    // The top bar's places (the phone's tab bar repeats them).
+    const places = (await screen.findAllByRole("navigation", { name: "Places" }))[0];
+    expect(await within(places).findByRole("button", { name: "Inbox" })).toBeInTheDocument();
   });
 });

@@ -1,29 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { cn } from "./lib/utils";
 import { useEventStream } from "./lib/useEventStream";
 import { useInbox } from "./lib/useInbox";
-import { activeRuntimeCircles } from "./lib/orchestrators";
 import { BroadcastDialog } from "./components/BroadcastDialog";
 import { ConversationView, INITIAL_TALK, talkAt, type TalkState } from "./components/ConversationView";
 import { SettingsDialog, SpawnDialog } from "./components/DashboardDialogs";
+import { AgentsView } from "./components/AgentsView";
 import { InboxView } from "./components/InboxView";
 import { JobsView } from "./components/JobsView";
-import { MeshFeed } from "./components/MeshFeed";
 import { MobileTabs, type MobileTab } from "./components/MobileTabs";
-import { PeerRoster } from "./components/PeerRoster";
 import { PeerView } from "./components/PeerView";
-import { PendingQuestions, type PendingQuestion } from "./components/PendingQuestions";
 import { TopBar } from "./components/TopBar";
-import { WireTrace } from "./components/WireTrace";
-import type { Event, OrchestratorStatus, Peer } from "./types";
+import type { Event, Peer } from "./types";
 import { isConversationEvent, isInboxEvent, isLifecycleEvent, peerLabel } from "./types";
 import { CommandPalette, useCommandShortcut, type Command } from "./components/CommandPalette";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
 
-type MainView = "talk" | "mesh" | "inbox" | "jobs";
+/** The three places, as in the app; Agents holds Jobs and each agent's thread. */
+type MainView = "talk" | "inbox" | "agents";
 
 const RELAY_DASHBOARD_URL = "https://relay.repowire.io/dashboard";
 
@@ -44,15 +40,12 @@ export default function Dashboard() {
 
 function DashboardInner() {
   const [peers, setPeers] = useState<Peer[]>([]);
+  const [peersLoaded, setPeersLoaded] = useState(false);
   const [events, setEvents] = useState<Event[]>([]);
-  const [orchestrators, setOrchestrators] = useState<OrchestratorStatus[]>([]);
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
-  // Set only by the banner's jump; any other peer selection clears it.
-  const [focusAsk, setFocusAsk] = useState<{ correlationId: string; seq: number } | null>(null);
-  const [filter, setFilter] = useState("");
-  const [mobileTab, setMobileTab] = useState<MobileTab>("talk");
   const [mainView, setMainView] = useState<MainView>("talk");
+  // Inside Agents: the list, or Jobs (an agent's thread is selectedPeerId).
+  const [agentsPage, setAgentsPage] = useState<"list" | "jobs">("list");
   // Conversation signals, coalesced: a burst (an answer, its read, its
   // resolution) rereads the conversation once.
   const [convSignal, setConvSignal] = useState(0);
@@ -79,48 +72,6 @@ function DashboardInner() {
   useCommandShortcut(setShowPalette, !showSpawn && !showBroadcast && !showSettings);
   const eventIdsRef = useRef<Set<string>>(new Set());
   const lastSeenIdRef = useRef<string | null>(null);
-  const peersRef = useRef<Peer[]>([]);
-
-  const fetchOrchestrators = useCallback(async (nextPeers?: Peer[]) => {
-    const sourcePeers = nextPeers ?? peersRef.current;
-    const circles = activeRuntimeCircles(sourcePeers);
-
-    if (circles.length === 0) {
-      setOrchestrators([]);
-      return;
-    }
-
-    const statuses = await Promise.all(
-      circles.map(async (circle): Promise<OrchestratorStatus> => {
-        try {
-          const res = await fetch(`${API_BASE}/circles/${encodeURIComponent(circle)}/orchestrator`);
-          if (res.ok) {
-            const data = await res.json();
-            return { circle, ...data };
-          }
-        } catch (error) {
-          console.debug("Falling back to peer-list orchestrator status:", error);
-        }
-
-        const peer = sourcePeers.find(
-          (candidate) =>
-            (candidate.circle || "default") === circle &&
-            candidate.role === "orchestrator" &&
-            (candidate.status === "online" || candidate.status === "busy")
-        );
-        return {
-          circle,
-          present: Boolean(peer),
-          peer_id: peer?.peer_id ?? null,
-          peer_name: peer?.name ?? null,
-          display_name: peer?.display_name ?? null,
-          last_seen: peer?.last_seen ?? null,
-          stale_after: null,
-        };
-      })
-    );
-    setOrchestrators(statuses);
-  }, []);
 
   const fetchPeers = useCallback(async () => {
     try {
@@ -128,14 +79,13 @@ function DashboardInner() {
       if (res.ok) {
         const data = await res.json();
         const nextPeers: Peer[] = data.peers || data;
-        peersRef.current = nextPeers;
         setPeers(nextPeers);
-        await fetchOrchestrators(nextPeers);
+        setPeersLoaded(true);
       }
     } catch (error) {
       console.error("Failed to fetch peers:", error);
     }
-  }, [fetchOrchestrators]);
+  }, []);
 
   const fetchEvents = useCallback(async () => {
     try {
@@ -190,10 +140,8 @@ function DashboardInner() {
   });
 
   const refreshData = useCallback(async () => {
-    setIsRefreshing(true);
     await Promise.all([fetchPeers(), fetchEvents()]);
     setRefreshSignal((value) => value + 1);
-    setIsRefreshing(false);
   }, [fetchEvents, fetchPeers]);
 
   useEffect(() => {
@@ -207,169 +155,106 @@ function DashboardInner() {
     [peers, selectedPeerId]
   );
 
+  // The agents a person talks to: not the bridges, not the human.
   const visiblePeers = useMemo(
-    // The human is who the dashboard speaks for, not an agent in the mesh.
     () => peers.filter((peer) => peer.role !== "service" && peer.role !== "human"),
     [peers]
   );
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      void fetchOrchestrators();
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, [fetchOrchestrators]);
+  // Every agent sends to an orchestrator: a live one, else a known one (the
+  // message waits for it), else none at all (the send is refused). Say so
+  // only when none is live.
+  const orchestratorNotice = useMemo(() => {
+    if (!peersLoaded) return null; // not before the first read
+    const known = peers.filter((peer) => peer.role === "orchestrator");
+    if (known.some((peer) => peer.status === "online" || peer.status === "busy")) return null;
+    return known.length > 0
+      ? "The orchestrator is offline: messages to Every agent wait until it is back."
+      : "No orchestrator is running: start one with repowire orchestrator start, or pick an agent.";
+  }, [peers, peersLoaded]);
 
-  const missingOrchestrators = useMemo(
-    () => orchestrators.filter((status) => !status.present),
-    [orchestrators]
-  );
-
-  const filteredPeers = useMemo(() => {
-    const term = filter.trim().toLowerCase();
-    if (!term) return visiblePeers;
-    return visiblePeers.filter((peer) => {
-      const haystack = [
-        peer.name,
-        peer.display_name,
-        peer.circle,
-        peer.backend,
-        peer.model ?? "",
-        peer.path,
-        peer.description,
-        String(peer.metadata?.branch ?? ""),
-        peer.source ?? "",
-        peer.initiator ?? "",
-        peer.metadata?.agent_nickname ?? "",
-        peer.addressable === false ? "no-input sub-agent" : "",
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      return haystack.includes(term);
-    });
-  }, [filter, visiblePeers]);
-
-  const counts = useMemo(() => {
-    const count = { online: 0, busy: 0, offline: 0 };
-    for (const peer of visiblePeers) count[peer.status] += 1;
-    return count;
-  }, [visiblePeers]);
-
-  const selectPeer = useCallback((peer: Peer) => {
-    setSelectedPeerId(peer.peer_id);
-    setFocusAsk(null);
-    setMainView("mesh");
-    setMobileTab("mesh");
-  }, []);
-
-  // The banner's jump: the asking peer's thread, scrolled to its question.
-  const jumpToQuestion = useCallback(
-    (question: PendingQuestion) => {
-      const asker = peers.find((peer) => (question.from_peer_id ? peer.peer_id === question.from_peer_id : peer.name === question.from));
-      if (!asker) return;
-      selectPeer(asker);
-      setFocusAsk((prev) => ({ correlationId: question.correlation_id, seq: (prev?.seq ?? 0) + 1 }));
+  // Each place keeps where it was, as the app's tabs do; choosing Agents
+  // again while on it goes back to the list.
+  const go = useCallback(
+    (view: MainView) => {
+      if (view === "agents" && mainView === "agents") {
+        setSelectedPeerId(null);
+        setAgentsPage("list");
+      }
+      if (view === "inbox") setInboxNeedsYou(false);
+      setMainView(view);
     },
-    [peers, selectPeer],
+    [mainView],
   );
 
-  const closePeer = useCallback(() => {
-    setSelectedPeerId(null);
-    setMainView("mesh");
-    setMobileTab("peers");
+  const openAgent = useCallback((peer: Peer) => {
+    setSelectedPeerId(peer.peer_id);
+    setAgentsPage("list");
+    setMainView("agents");
   }, []);
 
   const openJobs = useCallback(() => {
     setSelectedPeerId(null);
-    setMainView("jobs");
-    setMobileTab("jobs");
-  }, []);
-
-  const openInbox = useCallback(() => {
-    setSelectedPeerId(null);
-    setInboxNeedsYou(false);
-    setMainView("inbox");
-    setMobileTab("inbox");
+    setAgentsPage("jobs");
+    setMainView("agents");
   }, []);
 
   // The pill: the Inbox at what needs the human.
   const openNeedsYou = useCallback(() => {
-    setSelectedPeerId(null);
     setInboxNeedsYou(true);
     setMainView("inbox");
-    setMobileTab("inbox");
   }, []);
 
-  const openTalk = useCallback(() => {
-    setSelectedPeerId(null);
-    setMainView("talk");
-    setMobileTab("talk");
-  }, []);
-
-  // An Inbox item's home: the Every agent view, centred on it.
+  // An Inbox item's home: the Every agent view, held at it.
   const openInConversation = useCallback((id: string) => {
-    setSelectedPeerId(null);
     setTalk((prev) => talkAt(prev, id));
     setMainView("talk");
-    setMobileTab("talk");
   }, []);
 
-  const openMesh = useCallback(() => {
-    setSelectedPeerId(null);
-    setMainView("mesh");
-    setMobileTab("mesh");
-  }, []);
-
-  // The palette's commands: the dashboard's own actions, one per visible
-  // peer, and, with a peer open, its description. runCommand runs them with
-  // the handlers the buttons use.
+  // The palette's commands: the three places, what the Agents header holds,
+  // and one per agent.
   const commands = useMemo<Command[]>(() => {
     const list: Command[] = [
-      { id: "broadcast", label: "Broadcast to the mesh…" },
-      { id: "spawn", label: "Spawn a peer…" },
-      { id: "talk", label: "Go to conversations" },
+      { id: "talk", label: "Go to conversation" },
       { id: "inbox", label: "Go to inbox", hint: inbox.unread ? `${inbox.unread} unread` : undefined },
+      { id: "agents", label: "Go to agents" },
       { id: "jobs", label: "Go to jobs" },
-      { id: "mesh", label: "Go to mesh feed" },
       { id: "settings", label: "Settings…" },
+      { id: "spawn", label: "Spawn an agent…" },
+      { id: "broadcast", label: "Broadcast to the mesh…" },
       { id: "refresh", label: "Refresh" },
     ];
-    if (selectedPeer) list.unshift({ id: "describe", label: `Set description of @${peerLabel(selectedPeer)}…` });
+    if (selectedPeer && mainView === "agents") list.unshift({ id: "describe", label: `Set description of @${peerLabel(selectedPeer)}…` });
     for (const peer of visiblePeers) {
       list.push({ id: "peer:" + peer.peer_id, label: `Open @${peerLabel(peer)}`, hint: `${peer.circle || "default"} · ${peer.status}` });
     }
     return list;
-  }, [selectedPeer, visiblePeers, inbox.unread]);
+  }, [selectedPeer, mainView, visiblePeers, inbox.unread]);
 
   const runCommand = useCallback(
     (id: string) => {
       if (id.startsWith("peer:")) {
         const peer = visiblePeers.find((p) => p.peer_id === id.slice("peer:".length));
-        if (peer) selectPeer(peer);
+        if (peer) openAgent(peer);
         return;
       }
       switch (id) {
-        case "broadcast":
-          setShowBroadcast(true);
-          break;
-        case "spawn":
-          setShowSpawn(true);
-          break;
         case "talk":
-          openTalk();
-          break;
         case "inbox":
-          openInbox();
+        case "agents":
+          go(id);
           break;
         case "jobs":
           openJobs();
           break;
-        case "mesh":
-          openMesh();
-          break;
         case "settings":
           setShowSettings(true);
+          break;
+        case "spawn":
+          setShowSpawn(true);
+          break;
+        case "broadcast":
+          setShowBroadcast(true);
           break;
         case "refresh":
           void refreshData();
@@ -379,94 +264,25 @@ function DashboardInner() {
           break;
       }
     },
-    [visiblePeers, selectPeer, openTalk, openInbox, openJobs, openMesh, refreshData],
+    [visiblePeers, openAgent, go, openJobs, refreshData],
   );
-
-  const handleMobileTab = useCallback((tab: MobileTab) => {
-    setMobileTab(tab);
-    if (tab === "talk" || tab === "mesh" || tab === "jobs" || tab === "inbox") {
-      setSelectedPeerId(null);
-      if (tab === "inbox") setInboxNeedsYou(false);
-      setMainView(tab);
-    }
-  }, []);
 
   return (
     <div className="bg-surface text-on-surface font-body mesh-bg md:h-dvh md:overflow-hidden">
-      <div className="flex min-h-dvh flex-col md:grid md:h-full md:min-h-0 md:grid-cols-[420px_1fr] md:grid-rows-[52px_auto_1fr]">
-        <TopBar
-          counts={counts}
-          connection={connection}
-          isRefreshing={isRefreshing}
-          activeView={mainView}
-          unread={inbox.unread}
-          onRefresh={refreshData}
-          onTalk={openTalk}
-          onMesh={openMesh}
-          onInbox={openInbox}
-          onJobs={openJobs}
-          onSpawn={() => setShowSpawn(true)}
-          onBroadcast={() => setShowBroadcast(true)}
-          onSettings={() => setShowSettings(true)}
-        />
+      <div className="flex min-h-dvh flex-col md:h-full md:min-h-0">
+        <TopBar connection={connection} activeView={mainView} unread={inbox.unread} onChange={(view) => go(view as MainView)} />
 
-        {/* One banner row, always present (empty when there is no banner), so
-            the roster and main pane always land in the 1fr row and fill the
-            viewport. */}
-        <div className="col-span-full">
-          <PendingQuestions events={events} apiBase={API_BASE} onJump={jumpToQuestion} />
-
-          {missingOrchestrators.length > 0 && (
-            <div className="col-span-full border-b border-error/30 bg-error-container px-3 py-2 text-on-error-container md:px-5">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] leading-5">
-                <span className="font-bold uppercase tracking-[0.16em]">orchestrator offline</span>
-                {missingOrchestrators.map((status) => (
-                  <span key={status.circle} className="rounded border border-danger/35 bg-surface px-2 py-0.5 text-danger">
-                    circle / {status.circle}
-                  </span>
-                ))}
-                <span>
-                  spawn one with <code className="font-bold">repowire orchestrator start</code>
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div className={cn("min-h-0 flex-1 md:block", selectedPeer || mobileTab !== "peers" ? "hidden" : "block")}>
-          <PeerRoster
-            peers={filteredPeers}
-            allCount={visiblePeers.length}
-            selectedPeerId={selectedPeerId}
-            filter={filter}
-            onFilter={setFilter}
-            onSelectPeer={selectPeer}
-          />
-        </div>
-
-        <main className={cn("relative min-h-0 flex-1 border-l border-border-faint bg-surface-dim md:overflow-hidden", !selectedPeer && mobileTab === "peers" ? "hidden md:flex" : "flex", "flex-col")}>
-          <WireTrace active={Boolean(selectedPeer)} />
-          {selectedPeer ? (
-            <PeerView
-              peer={selectedPeer}
-              events={events}
-              apiBase={API_BASE}
-              onClose={closePeer}
-              onSent={refreshData}
-              editDescriptionSignal={descriptionSignal}
-              inboxItems={inbox.items}
-              onInboxReply={inbox.reply}
-              focusAsk={focusAsk}
-            />
-          ) : mainView === "talk" ? (
+        <main className="relative flex min-h-0 flex-1 flex-col bg-surface-dim md:overflow-hidden">
+          {mainView === "talk" ? (
             <ConversationView
-              apiBase={API_BASE}
-              signal={convSignal + refreshSignal}
-              talk={talk}
-              onTalk={setTalk}
-              onNeedsYou={openNeedsYou}
-              onMarkRead={inbox.markRead}
-            />
+                apiBase={API_BASE}
+                signal={convSignal + refreshSignal}
+                talk={talk}
+                onTalk={setTalk}
+                onNeedsYou={openNeedsYou}
+                onMarkRead={inbox.markRead}
+                notice={orchestratorNotice}
+              />
           ) : mainView === "inbox" ? (
             <InboxView
               key={inboxNeedsYou ? "needs-you" : "all"}
@@ -475,30 +291,36 @@ function DashboardInner() {
               needsYou={inboxNeedsYou}
               onOpenConversation={openInConversation}
             />
-          ) : mainView === "jobs" ? (
-            <JobsView
-              apiBase={API_BASE}
-              refreshSignal={refreshSignal}
-            />
-          ) : (
-            <MeshFeed
+          ) : mainView === "agents" && selectedPeer ? (
+            <PeerView
+              peer={selectedPeer}
               events={events}
-              peers={visiblePeers}
               apiBase={API_BASE}
-              onPickPeer={selectPeer}
+              onClose={() => setSelectedPeerId(null)}
+              onSent={refreshData}
+              editDescriptionSignal={descriptionSignal}
+              inboxItems={inbox.items}
+              onInboxReply={inbox.reply}
+            />
+          ) : agentsPage === "jobs" ? (
+            <>
+              <BackBar label="Agents" onBack={() => setAgentsPage("list")} />
+              <JobsView apiBase={API_BASE} refreshSignal={refreshSignal} />
+            </>
+          ) : (
+            <AgentsView
+              peers={visiblePeers}
+              inboxItems={inbox.items}
+              onOpen={openAgent}
+              onJobs={openJobs}
+              onSettings={() => setShowSettings(true)}
+              onSpawn={() => setShowSpawn(true)}
+              onBroadcast={() => setShowBroadcast(true)}
             />
           )}
         </main>
 
-        {!selectedPeer && (
-          <MobileTabs
-            activeTab={mobileTab}
-            counts={counts}
-            eventCount={events.length}
-            unread={inbox.unread}
-            onChange={handleMobileTab}
-          />
-        )}
+        <MobileTabs activeTab={mainView as MobileTab} unread={inbox.unread} onChange={(tab) => go(tab as MainView)} />
       </div>
 
       {showPalette && <CommandPalette commands={commands} onRun={runCommand} onClose={() => setShowPalette(false)} />}
@@ -519,5 +341,17 @@ function DashboardInner() {
         />
       )}
     </div>
+  );
+}
+
+/** A page inside a stack, with the way back. */
+function BackBar({ label, onBack }: { label: string; onBack: () => void }) {
+  return (
+    <button
+      onClick={onBack}
+      className="flex items-center gap-1.5 border-b border-border-faint bg-surface-dim px-4 py-2 text-left font-mono text-[11px] uppercase tracking-[0.12em] text-outline hover:text-on-surface md:px-6"
+    >
+      ← {label}
+    </button>
   );
 }
