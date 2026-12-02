@@ -44,7 +44,7 @@ name a machine.
   request that names no machine gets `home_offline`, with when home was last
   seen and the machines that are online. The relay never sends it to
   another machine's inbox instead. Every human surface says it in one
-  sentence: "Your home machine, X, is offline (last seen 2 hours ago).
+  sentence: "Your home machine, X, is offline (last seen <relative>).
   Your inbox and messages wait there until it is back." `repowire
   machines` then prints the way to move it on its own line.
 - Move it on purpose:
