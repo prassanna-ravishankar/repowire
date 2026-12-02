@@ -5,7 +5,7 @@ metadata:
   type: feedback
 ---
 
-Messages to the human via `notify_peer` (telegram-claude-code / @telegram) must be Telegram-worthy: short, scannable on a phone, a few lines max. Lead with the point; drop the multi-section walls of bullets.
+Messages to the human via `notify_peer('human', …)` or `ask('human', …)` (they reach every surface: app, web, Telegram, Slack) must be phone-worthy: short, scannable on a phone, a few lines max. Lead with the point; drop the multi-section walls of bullets.
 
 **Why:** Prass reads these on a phone (2026-05-31 callout). Long structured status dumps that work in a terminal are unreadable on Telegram.
 

@@ -73,7 +73,7 @@ Key modules:
 - `daemon-go/mcpstdio/` — thin per-session identity proxy from MCP stdio to daemon HTTP MCP
 - `daemon-go/service/agent_backends.go` — per-backend command, capability, and resume configuration
 - `daemon-go/relayserver/` + `daemon-go/relay/client.go` — hosted relay server plus daemon relay client
-- `daemon-go/mobile/` — native Telegram and Slack bot peers (Socket Mode / inline buttons), sticky routing; `@telegram`/`@dashboard` are the human
+- `daemon-go/mobile/` — native Telegram and Slack bridges (Socket Mode / inline buttons): the Direct view on `POST /conversation`, shared chat commands in `commands.go`; surfaces are doors to the one human, whom agents address as `human`
 
 ### Transport mechanics worth knowing
 
