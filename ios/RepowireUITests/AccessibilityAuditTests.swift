@@ -26,10 +26,6 @@ final class AccessibilityAuditTests: XCTestCase {
         let app = XCUIApplication.fixtures(appearance: appearance)
         app.launch()
         app.buttons["conversation.talkingTo"].waitToAppear()
-        // The picker can appear while the screen is still settling: on 12-02 one
-        // run failed contrast on every text on home, colours that pass on every
-        // other run. The audit measures pixels, so let it settle first.
-        Thread.sleep(forTimeInterval: 1)
         try audit(app, "home")
 
         app.tab("Inbox")
@@ -57,6 +53,11 @@ final class AccessibilityAuditTests: XCTestCase {
     }
 
     private func audit(_ app: XCUIApplication, _ screen: String) throws {
+        // A screen's key element can appear while it is still settling (a tab
+        // or push transition): on 12-02 two runs failed contrast on every text
+        // of one screen (home, then Agents), colours that pass on every other
+        // run. The audit measures pixels, so let the screen settle first.
+        Thread.sleep(forTimeInterval: 1)
         // Content between the navigation bar and the tab bar is what you read;
         // above or below it, it is under translucent chrome.
         let nav = app.navigationBars.firstMatch
