@@ -102,12 +102,11 @@ function DashboardInner() {
     })();
     const [home, ...elsewhere] = await Promise.all([homeRows, ...others.map((m) => peersOn(API_BASE, m))]);
     if (mine !== peersGen.current) return;
-    // Home unreachable and no other machine either: keep what is shown.
-    if (home === null && others.length === 0) return;
     if (home !== null) homePeersRef.current = home;
-    // Home unreachable: its rows stay as last read (the banner says why).
+    // Home unreachable: its rows stay as last read (the banner says why), and
+    // only its: a machine no longer online takes its rows with it.
     setPeers(mergePeers(home ?? homePeersRef.current, elsewhere));
-    setPeersLoaded(true);
+    if (home !== null || others.length > 0) setPeersLoaded(true);
   }, []);
   const othersKey = machines.others.join(",");
   const lastOthersKey = useRef("");
@@ -196,8 +195,13 @@ function DashboardInner() {
 
   // Who an item can be forwarded to: every agent that takes input.
   const forwardTargets = useMemo(
-    () => visiblePeers.filter((peer) => peer.addressable !== false).map((peer) => ({ peer_id: peer.peer_id, name: peerLabel(peer) })),
-    [visiblePeers],
+    // Forwarding goes through home's /conversation, which can't forward to
+    // another machine yet: only agents where requests land are offered.
+    () =>
+      visiblePeers
+        .filter((peer) => peer.addressable !== false && !targetOf(peer, machines.selfId))
+        .map((peer) => ({ peer_id: peer.peer_id, name: peerLabel(peer) })),
+    [visiblePeers, machines.selfId],
   );
 
   // Every agent sends to an orchestrator: a live one, else a known one (the

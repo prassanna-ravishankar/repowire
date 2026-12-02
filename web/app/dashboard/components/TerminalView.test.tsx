@@ -64,3 +64,12 @@ describe("TerminalView on another machine", () => {
     expect(screen.getByText("desk is offline.")).toBeTruthy();
   });
 });
+
+describe("TerminalView aimed through a daemon reached directly", () => {
+  it("says the dashboard can't reach that machine, from the daemon's 421", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ error: "machine_mismatch", self: "laptop", machine: "desk" }, 421)));
+    render(<TerminalView peer={PEER} apiBase="" machine="desk" onBack={() => {}} />);
+    expect(await screen.findByText("Another machine")).toBeTruthy();
+    expect(screen.getByText(/open it through the relay to see desk's terminal/)).toBeTruthy();
+  });
+});

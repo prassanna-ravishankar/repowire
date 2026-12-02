@@ -848,6 +848,8 @@ function SubPage({ title, onBack, children }: { title: string; onBack: () => voi
 async function readError(res: Response, machine?: string): Promise<string> {
   const body = (await res.json().catch(() => null)) as { error?: string } | null;
   if (body?.error === "machine_offline") return `${machine ?? "That machine"} is offline`;
+  // A daemon reached directly (not through the relay) refuses a read aimed at another machine.
+  if (body?.error === "machine_mismatch") return `This dashboard talks to one machine directly; open it through the relay to read ${machine ?? "that machine"}`;
   return `Error ${res.status}`;
 }
 

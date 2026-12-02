@@ -31,6 +31,7 @@ const REFUSAL_TITLE: Record<string, string> = {
   too_large: "Too large to show",
   unsupported: "Update Repowire",
   machine_offline: "Machine offline",
+  machine_mismatch: "Another machine",
 };
 
 export function TerminalView({
@@ -79,7 +80,13 @@ export function TerminalView({
           return;
         }
         // Another machine that went away: say which, as the thread does.
-        take(body.error === "machine_offline" ? { error: "machine_offline", hint: `${machine ?? "That machine"} is offline.` } : body);
+        take(
+          body.error === "machine_offline"
+            ? { error: "machine_offline", hint: `${machine ?? "That machine"} is offline.` }
+            : body.error === "machine_mismatch"
+              ? { error: "machine_mismatch", hint: `This dashboard talks to one machine directly; open it through the relay to see ${machine ?? "that machine"}'s terminal.` }
+              : body,
+        );
         if (!res.ok || typeof EventSource === "undefined") return;
         source = new EventSource(onMachine(`${url}/stream`, machine));
         source.onopen = () => setLive(true);
