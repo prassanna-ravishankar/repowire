@@ -250,7 +250,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.buttons["peer.web"].waitToAppear().tap()
+        app.reveal(app.buttons["peer.web"]).tap()
 
         let field = app.textViews["composer.text"].waitToAppear()
         XCTAssertFalse(app.buttons["composer.send"].isEnabled, "Send waits for text")
@@ -283,9 +283,9 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        let circle = app.reveal(app.element("circle.1@build-box"))
+        let circle = app.reveal(app.element("circle.1@build-box").firstMatch)
         XCTAssertTrue(circle.label.contains("Session 1 on build-box"), "The local circle names its machine: \(circle.label)")
-        app.element("circle.localOnly").firstMatch.waitToAppear()
+        XCTAssertTrue(circle.label.contains("Local only"), "A tmux session's circle stays on its machine: \(circle.label)")
         let row = app.reveal(app.buttons["peer.gpu-runner"])
         XCTAssertTrue(row.label.contains("build-box"), "The row names its machine: \(row.label)")
     }

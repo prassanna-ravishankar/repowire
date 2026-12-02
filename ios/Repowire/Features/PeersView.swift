@@ -39,7 +39,8 @@ struct PeersView: View {
             return peer.circleShared == false && model.showsMachines ? "\(circle)@\(model.machineName(peer) ?? "")" : circle
         }
         .map { (name: $0.key, peers: $0.value) }
-        .sorted { $0.name < $1.name }
+        // Shared circles first; each machine's own circles after them.
+        .sorted { ($0.name.contains("@") ? 1 : 0, $0.name) < ($1.name.contains("@") ? 1 : 0, $1.name) }
     }
 
     @State private var showSettings = false
@@ -148,7 +149,8 @@ struct CircleHeader: View {
         HeaderRow {
             HStack(spacing: Theme.Space.s) {
                 Text(title).foregroundStyle(Theme.Palette.muted)
-                if localOnly { Badge(text: "Local only").accessibilityIdentifier("circle.localOnly") }
+                // Plain words in the header's own grey: a badge there failed contrast.
+                if localOnly { Text("· Local only").foregroundStyle(Theme.Palette.muted).accessibilityIdentifier("circle.localOnly") }
             }
         } trailing: {
             HStack(spacing: Theme.Space.s) {
@@ -182,12 +184,8 @@ struct PeerRow: View {
                         .font(.body.weight(.semibold))
                         .foregroundStyle(peer.status == .offline ? Theme.Palette.muted : Theme.Palette.foreground)
                 } trailing: {
-                    HStack(spacing: Theme.Space.xs) {
-                        // Where it runs, once there is more than one machine.
-                        if model.showsMachines, let machine = model.machineName(peer) {
-                            Badge(text: machine).accessibilityIdentifier("peer.machine")
-                        }
-                        if let backend = peer.backend { Badge(text: backend) }
+                    if let backend = peer.backend {
+                        Badge(text: backend)
                     }
                 }
                 Text(line)
@@ -208,7 +206,13 @@ struct PeerRow: View {
     private var waitsOnYou: Bool { question != nil || peer.turnState == "awaiting_input" }
 
     /// What it is doing; its description when it is idle. A question for you first.
+    /// Where it runs, once there is more than one machine, then what it does.
     private var line: String {
+        guard model.showsMachines, let machine = model.machineName(peer) else { return activity }
+        return "\(machine) · \(activity)"
+    }
+
+    private var activity: String {
         if let question { return "Needs you: \(question.text)" }
         if peer.isWorking || peer.turnState == "awaiting_input" {
             return [peer.activityLabel, peer.description].compactMap(\.self).joined(separator: " · ")
