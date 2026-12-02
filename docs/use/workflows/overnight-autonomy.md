@@ -8,7 +8,7 @@ Three properties of repowire combine to make overnight work tractable:
 
 1. **Lazy repair, no polling.** Idle peers do not burn CPU or rate limits. A peer that finished in the first hour sits at `online` cheaply until the next event.
 2. **Persistent registration.** Peers and their state persist across daemon restarts. If your laptop sleeps and reconnects, the registry survives.
-3. **Telegram delivery.** `notify_peer("telegram", "...")` reaches you regardless of whether you're at the machine. Push notifications wake you only when something needs you.
+3. **Delivery to your phone.** `notify_peer("human", "...")` reaches you on every surface (the app, Telegram, Slack) regardless of whether you're at the machine. Push notifications wake you only when something needs you.
 
 ## Setup
 
