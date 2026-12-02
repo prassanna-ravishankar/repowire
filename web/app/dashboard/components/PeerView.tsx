@@ -1948,8 +1948,9 @@ function ComposeBar({
   // history store is a plain module, not a reactive source).
   const [historyTick, setHistoryTick] = useState(0);
   const [showSchedule, setShowSchedule] = useState(false);
-  // Composer mode: "ask" (tracked, ack lifecycle) or "notify" (fire-and-forget).
-  const [mode, setMode] = useState<"ask" | "notify">("ask");
+  // A human send is always tracked, as an ask (Prass, ask-69a8c432: Send,
+  // Reply and Forward, no ask/notify choice where a human types).
+  const mode = "ask" as const;
   const [notifyStatus, setNotifyStatus] = useState<{ ok: boolean; text: string } | null>(null);
   // Reset to the safe default on peer switch — the component may not remount on
   // a peer prop change, and a sticky "notify" would be a surprise-send footgun.
@@ -1964,7 +1965,6 @@ function ComposeBar({
   const composerPeer = useRef(peer.peer_id); // the peer this composer shows now
   useEffect(() => {
     composerPeer.current = peer.peer_id;
-    setMode("ask");
     setNotifyStatus(null);
     setSchedule((c) => ({ ...c, when: "now" }));
   }, [peer.peer_id]);
@@ -2135,36 +2135,6 @@ function ComposeBar({
             ? `${msg}\n[Attachment: ${attachment.path}]`
             : `[Attachment: ${attachment.path}]`;
         }
-      }
-
-      if (mode === "notify") {
-        // Fire-and-forget: no ack lifecycle, no pending-ask card.
-        const res = await fetch(`${apiBase}/notify`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            from_peer: "dashboard",
-            to_peer: peer.peer_id,
-            text: msg,
-            attachments,
-            bypass_circle: true,
-            in_reply_to: inReplyTo,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || data.error) {
-          // Preserve the draft so the send can be retried.
-          setError(data.error || data.detail || `Error ${res.status}`);
-        } else {
-          setNotifyStatus({ ok: true, text: "notified" });
-          pushHistory(peer.peer_id, text);
-          historyIdx.current = null;
-          setHistoryTick((t) => t + 1);
-          clearDraft(peer.peer_id);
-          if (sentPick) onClearReplyPick?.(peer.peer_id, sentPick);
-          onSent?.();
-        }
-        return;
       }
 
       const res = await fetch(`${apiBase}/ask`, {
@@ -2342,11 +2312,6 @@ function ComposeBar({
 
       <div className="flex items-end gap-3">
         <ComposerPlus
-          mode={replying?.via === "inbox" ? null : mode}
-          onMode={(m) => {
-            setMode(m);
-            setNotifyStatus(null);
-          }}
           onAttach={() => fileRef.current?.click()}
           scheduling={showSchedule}
           onSchedule={
@@ -2391,7 +2356,7 @@ function ComposeBar({
           placeholder={
             replying
               ? replying.closesAsk ? `reply to ${peerLabel(peer)}; this closes their ask` : `reply to ${peerLabel(peer)}`
-              : mode === "notify" ? `Notify ${peerLabel(peer)} (no reply needed)` : `Message ${peerLabel(peer)}`
+              : `Message ${peerLabel(peer)}`
           }
           rows={1}
           className={cn(
@@ -2402,7 +2367,7 @@ function ComposeBar({
         <button
           onClick={submit}
           disabled={(!text.trim() && !file) || isPending}
-          aria-label={schedule.when !== "now" ? `Schedule ${mode}` : mode === "notify" ? "Notify peer" : "Ask peer"}
+          aria-label={schedule.when !== "now" ? `Schedule ${mode}` : "Ask peer"}
           aria-busy={isPending}
           className={cn(
             "flex h-10 w-10 shrink-0 items-center justify-center rounded transition-[filter,transform] active:scale-[0.98]",
@@ -2484,19 +2449,14 @@ function ComposeBar({
 }
 
 /**
- * The composer's "+", as the app's: attach a file or photo, choose how the
- * message is sent (an ask expects a reply; a notify doesn't), and, on the
- * web only, schedule it. mode is null while the composer answers an ask.
+ * The composer's "+": attach a file or photo, and, on the web only, schedule
+ * the send. A human send is always tracked (an ask); there is no choice.
  */
 function ComposerPlus({
-  mode,
-  onMode,
   onAttach,
   scheduling,
   onSchedule,
 }: {
-  mode: "ask" | "notify" | null;
-  onMode: (mode: "ask" | "notify") => void;
   onAttach: () => void;
   scheduling: boolean;
   onSchedule?: () => void;
@@ -2531,7 +2491,7 @@ function ComposerPlus({
         aria-expanded={open}
         className={cn(
           "flex h-10 w-10 items-center justify-center rounded text-outline transition-colors hover:bg-surface-container-high hover:text-on-surface",
-          (mode === "notify" || scheduling) && "text-primary",
+          scheduling && "text-primary",
         )}
       >
         <Plus className="h-4 w-4" />
@@ -2541,28 +2501,6 @@ function ComposerPlus({
           <button role="menuitem" onClick={run(onAttach)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-on-surface hover:bg-surface-container-high">
             <Paperclip className="h-4 w-4 text-outline" /> Attach a file or photo
           </button>
-          {mode && (
-            <>
-              <p className="px-3 pt-2 font-mono text-[10px] uppercase tracking-[0.14em] text-outline">Send as</p>
-              {(
-                [
-                  ["ask", "Ask, expect a reply"],
-                  ["notify", "Notify, no reply needed"],
-                ] as const
-              ).map(([m, label]) => (
-                <button
-                  key={m}
-                  role="menuitemradio"
-                  aria-checked={mode === m}
-                  data-testid={`mode-${m}`}
-                  onClick={run(() => onMode(m))}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-on-surface hover:bg-surface-container-high"
-                >
-                  <Check className={cn("h-4 w-4", mode === m ? "text-primary" : "invisible")} /> {label}
-                </button>
-              ))}
-            </>
-          )}
           {onSchedule && (
             <button role="menuitemcheckbox" aria-checked={scheduling} onClick={run(onSchedule)} className="flex w-full items-center gap-2 border-t border-border-faint px-3 py-2 text-left text-sm text-on-surface hover:bg-surface-container-high">
               <Clock className="h-4 w-4 text-outline" /> {scheduling ? "Send now instead" : "Schedule…"}
