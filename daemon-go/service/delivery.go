@@ -1020,13 +1020,25 @@ func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, t
 	if err != nil {
 		return "", err
 	}
+	// The human's scheduled ask waits for an offline agent, as every other
+	// send from the human does (#762 item 2).
+	fromHuman := false
+	if d.router != nil && d.router.human != nil {
+		// The sender as a send resolves it: a peer id, a name, or a surface
+		// alias for the human ("dashboard", "telegram").
+		if human, _ := d.router.human.Human(); human != "" {
+			from, _, _ := d.reg.CheckAccess(ctx, fromPeer, fromPeer, true, nil)
+			fromHuman = fromID == human || (from != nil && from.PeerID == human)
+		}
+	}
 	if _, err := d.DeliverAsk(ctx, DeliverAskParams{
-		FromPeer:      fromPeer,
-		ToPeer:        toPeer,
-		Text:          text,
-		CorrelationID: cid,
-		Circle:        circle,
-		Scheduled:     true,
+		FromPeer:         fromPeer,
+		ToPeer:           toPeer,
+		Text:             text,
+		CorrelationID:    cid,
+		Circle:           circle,
+		Scheduled:        true,
+		DeferUnreachable: fromHuman,
 	}); err != nil {
 		_, _ = d.asks.Close(ctx, cid, "send_failed")
 		return "", err

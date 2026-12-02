@@ -447,10 +447,6 @@ type AskRequest struct {
 	// turn id. Stored and returned with the message, never resolved. Unlike
 	// ReplyTo it closes nothing.
 	InReplyTo string `json:"in_reply_to,omitempty"`
-	// deferUnreachable keeps the ask open for an agent with no live
-	// connection (service.DeliverAskParams.DeferUnreachable). Internal: the
-	// human's sends through POST /conversation set it.
-	deferUnreachable bool
 }
 
 // AskOrigin is where the human typed an ask.
@@ -535,6 +531,10 @@ type AskResponse struct {
 	Inbox *InboxReceipt `json:"inbox,omitempty"`
 	// MessageID names the agent recipient's message record.
 	MessageID string `json:"message_id,omitempty"`
+	// Deferred is true when the ask was not delivered yet and waits: for the
+	// target's next turn (a busy agent) or its reconnect (a human's send to
+	// an agent with no live connection, #762 item 2). The ask is open.
+	Deferred bool `json:"deferred,omitempty"`
 }
 
 // InboxReceipt is the human inbox's synchronous receipt: the stored item and
@@ -702,9 +702,11 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	if surface == "" {
 		surface = service.HumanSurfaceAlias(req.FromPeer)
 	}
+	human, _ := h.inbox.Human()
+	fromHuman := human != "" && fromID == human
 	// The human's own ask is recorded before delivery, so an immediate answer
 	// finds its thread anchor.
-	if human, _ := h.inbox.Human(); human != "" && fromID == human {
+	if fromHuman {
 		ref := ""
 		if req.Origin != nil {
 			ref = req.Origin.Ref
@@ -713,7 +715,7 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	}
 	tracked, _ := h.ask.asks.Get(cid)
 	created := map[string]any{"to_peer": req.ToPeer, "from_peer": req.FromPeer, "text": clipTraceText(req.Text)}
-	if human, _ := h.inbox.Human(); human != "" && fromID == human {
+	if fromHuman {
 		// The human, whichever surface it wrote from (#740).
 		created["from_peer"] = "human"
 		if surface != "" {
@@ -743,8 +745,9 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		Question:      req.Question,
 		InReplyTo:     req.InReplyTo,
 		Surface:       surface,
-		// The human's send waits for an unreachable agent (POST /conversation).
-		DeferUnreachable: req.deferUnreachable,
+		// Whatever surface the human sent from, the send waits for an agent
+		// with no live connection rather than failing (#762 item 2).
+		DeferUnreachable: fromHuman,
 	})
 	if err != nil {
 		if di, ok := service.AsDeliveryInjection(err); ok {
@@ -785,7 +788,7 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 	if closePrior {
 		_, _ = h.ask.asks.Close(ctx, *req.ReplyTo, "reply_to")
 	}
-	return AskResponse{CorrelationID: cid, Routing: routedSummary(res.selection, target), Inbox: inboxReceipt(deliveryResult.Inbox), MessageID: deliveryResult.MessageID}, nil
+	return AskResponse{CorrelationID: cid, Routing: routedSummary(res.selection, target), Inbox: inboxReceipt(deliveryResult.Inbox), MessageID: deliveryResult.MessageID, Deferred: deliveryResult.Transport == "deferred"}, nil
 }
 
 // resolveAskTarget resolves and authorizes an ask's target exactly as the

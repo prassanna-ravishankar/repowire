@@ -4,7 +4,8 @@
     "stub": 0
   },
   "body": {
-    "correlation_id": "\u003ccid1\u003e"
+    "correlation_id": "\u003ccid1\u003e",
+    "deferred": true
   },
   "calls": [
     "--- request",
