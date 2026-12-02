@@ -19,17 +19,25 @@ A relay deploy restarts the relay, which briefly cuts every daemon's tunnel and
 every phone or dashboard session. The hosted relay (`.github/workflows/relay.yml`)
 therefore deploys on purpose:
 
-- **A push to `main`** deploys at once only when it changes the relay server
+- **A push to `main`** deploys at once when it changes the relay server
   (`daemon-go/relayserver/**`), the entry file and Go dependencies
-  (`daemon-go/main.go`, `go.mod`, `go.sum`), the `Dockerfile` and
-  `.dockerignore`, the chart, or the workflow.
-- **Everything else in the image** waits for the next deploy. That covers the
-  hosted dashboard (`web/`), the CLI, config and daemon packages. The next deploy
-  is one of:
+  (`daemon-go/main.go`, `go.mod`, `go.sum`), the hosted dashboard (`web/**`),
+  the `Dockerfile` and `.dockerignore`, the chart, or the workflow.
+- **The hosted dashboard is the relay's.** `repowire.io/dashboard` hands off to
+  the relay, which serves the dashboard built into its image. `web.yml` deploys
+  the landing site (`repowire-web`), not the dashboard you sign in to. A merge
+  that touches `web/` therefore deploys the relay.
+- **Everything else in the image** (the CLI, config and daemon packages) waits
+  for the next deploy, which is one of:
   - a release tag (`v*`);
   - a manual run (`gh workflow run relay.yml`);
-  - the daily run at 04:00 UTC, which deploys only if the image's inputs changed
-    since the commit that is live.
+  - the daily run, scheduled for 04:00 UTC, which deploys only if the image's
+    inputs changed since the commit that is live. GitHub may run a schedule
+    hours late or skip it under load (on 2026-12-01 it ran at 22:11 UTC; on
+    2026-12-02 it did not run), so treat it as a backstop, not a deadline.
+- **Check what is served, not the run.** After a deploy, open the hosted
+  dashboard and look for something only the new build has; a green run or a 200
+  does not show which build is serving.
 - **Every deploy:**
   - builds and deploys one commit;
   - runs one at a time;
