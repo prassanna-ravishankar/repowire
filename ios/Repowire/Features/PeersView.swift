@@ -182,7 +182,7 @@ struct PeerRow: View {
 
     /// What it is doing; its description when it is idle. A question for you first.
     private var line: String {
-        if let question { return "Waiting for you: \(question.text)" }
+        if let question { return "Needs you: \(question.text)" }
         if peer.isWorking || peer.turnState == "awaiting_input" {
             return [peer.activityLabel, peer.description].compactMap(\.self).joined(separator: " · ")
         }

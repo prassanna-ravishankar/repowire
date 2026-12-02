@@ -274,22 +274,23 @@ public struct RelayAPI: MeshService {
         return try Self.decoder.decode(ConversationPageWire.self, from: data).page
     }
 
-    public func conversations() async throws -> [ConversationSummary] {
-        try Self.decoder.decode(ConversationsWire.self, from: try await projection(request("conversations"))).conversations.elements
+    public func conversations() async throws -> ConversationList {
+        let wire = try Self.decoder.decode(ConversationsWire.self, from: try await projection(request("conversations")))
+        return ConversationList(
+            conversations: wire.conversations.elements, canForward: wire.capabilities?["forward"] == true,
+            hasOutboundState: wire.capabilities?["outbound_state"] == true)
     }
 
-    /// The front door (gateway step 2): `to` is the viewed peer, or nil in the
-    /// every agent view (the orchestrator). A reply passes nil with
-    /// `inReplyTo`, so it goes to the item's agent (an explicit `to` wins over
-    /// it). The response's `peer` is the conversation the message sits in.
-    /// Reuse `idempotencyKey` on a retry.
-    public func postConversation(
-        text: String, to peerId: String?, inReplyTo: String?, idempotencyKey: String, attachments: [AttachmentRef]
-    ) async throws -> ConversationSent {
-        var body: [String: Any] = ["text": text, "idempotency_key": idempotencyKey, "surface": Self.inboxSurface]
-        if let peerId { body["to"] = peerId }
-        if let inReplyTo { body["in_reply_to"] = inReplyTo }
-        if !attachments.isEmpty { body["attachments"] = attachments.map(\.payload) }
+    /// The front door (gateway step 2; a tracked ask since daemon #753). A
+    /// reply passes no `to` with `inReplyTo`, so it goes to the item's agent
+    /// (an explicit `to` wins over it). The response's `peer` is the
+    /// conversation the message sits in.
+    public func postConversation(_ post: ConversationPost) async throws -> ConversationSent {
+        var body: [String: Any] = ["text": post.text, "idempotency_key": post.idempotencyKey, "surface": Self.inboxSurface]
+        if let to = post.to { body["to"] = to }
+        if let inReplyTo = post.inReplyTo { body["in_reply_to"] = inReplyTo }
+        if let forward = post.forward { body["forward"] = forward }
+        if !post.attachments.isEmpty { body["attachments"] = post.attachments.map(\.payload) }
         let data = try await projection(request("conversation", method: "POST", body: body))
         return try Self.decoder.decode(ConversationSent.self, from: data)
     }

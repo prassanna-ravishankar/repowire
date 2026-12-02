@@ -127,6 +127,7 @@ struct ConversationTab: View {
                 .navigationDestination(for: ConversationLink.self) { ConversationView(peerId: $0.peerId) }
                 .sheet(isPresented: $showInfo) { if let peer = model.peer(id: feed.peer) { AgentInfo(peer: peer) } }
                 .sheet(item: $replies.sheetText) { ReadTextSheet(item: $0) }
+                .forwardSheet($replies)
                 .sheet(item: $replies.replyTarget) { target in
                     if let peer = replyPeer(target) { ReplySheet(peer: peer, target: target) }
                 }
@@ -561,7 +562,8 @@ struct ItemRow: View {
         switch item.state {
         case "answered": return .init(text: "Answered", symbol: "checkmark", tint: Theme.Palette.muted)
         case "expired": return .init(text: "Expired", symbol: "clock", tint: Theme.Palette.muted)
-        case "closed", "lost": return .init(text: "Closed without your reply", symbol: "minus.circle", tint: Theme.Palette.muted)
+        case "lost": return .init(text: "Lost", symbol: "minus.circle", tint: Theme.Palette.muted)
+        case "closed": return .init(text: "Closed without your reply", symbol: "minus.circle", tint: Theme.Palette.muted)
         default: return nil
         }
     }

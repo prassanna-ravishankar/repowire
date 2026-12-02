@@ -106,6 +106,10 @@ import Testing
         #expect(try state(#""answerable":false,"reply_text":"repowire.io""#) == .answered)
         #expect(try state(#""answerable":false"#) == .closed)
         #expect(try state(#""answerable":false,"resolution":"withdrawn","resolved_by":"repow-1-docs""#) == .withdrawn(by: "repow-1-docs"))
+        // The daemon's closes without you (#733), in the web's and Telegram's words.
+        #expect(try state(#""answerable":false,"resolution":"expired","resolved_by":"daemon""#) == .expired)
+        #expect(try state(#""answerable":false,"resolution":"lost","resolved_by":"daemon""#) == .lost)
+        #expect(try state(#""answerable":false,"resolution":"closed","resolved_by":"daemon""#) == .closed)
         let note = try decoder.decode(
             InboxItem.self,
             from: Data(#"{"id":"inb-2","kind":"notify","from":"docs","text":"Done","created_at":"","read":true,"replied":false}"#.utf8))

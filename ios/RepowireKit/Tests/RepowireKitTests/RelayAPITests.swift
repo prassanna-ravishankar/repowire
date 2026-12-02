@@ -236,6 +236,16 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(try await api.inbox().map(\.id) == ["new", "old"])
     }
 
+    @Test func `forward shows only when the daemon says it can`() async throws {
+        let current = StubProtocol.api("caps-new.test") { _ in
+            (200, json(#"{"conversations":[],"capabilities":{"forward":true,"outbound_state":true}}"#))
+        }
+        let list = try await current.conversations()
+        #expect(list.canForward && list.hasOutboundState)
+        let older = StubProtocol.api("caps-old.test") { _ in (200, json(#"{"conversations":[]}"#)) }
+        #expect(try await older.conversations() == ConversationList(conversations: []))
+    }
+
     @Test func `a daemon without conversations says it needs an update`() async throws {
         let old = StubProtocol.api("conv-old.test") { _ in (404, Data("404 page not found\n".utf8)) }
         await #expect(throws: ConversationUnsupported.self) {
@@ -253,12 +263,25 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         let api = StubProtocol.api("conv-post.test") { _ in
             (200, json(#"{"ok":true,"id":"inb-1","peer":"p1","answered":"acked","correlation_id":"ask-1","duplicate":false}"#))
         }
-        let sent = try await api.postConversation(text: "yes", to: nil, inReplyTo: "inb-1", idempotencyKey: "k1", attachments: [])
+        let sent = try await api.postConversation(ConversationPost(text: "yes", to: nil, inReplyTo: "inb-1", idempotencyKey: "k1"))
         #expect(sent.answered == "acked" && sent.correlationId == "ask-1" && sent.duplicate == false)
         let request = try #require(StubProtocol.requests("conv-post.test").first)
         let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
         #expect(request.httpMethod == "POST" && request.url?.path() == "/conversation")
         #expect(body["idempotency_key"] as? String == "k1" && body["surface"] as? String == "ios" && body["to"] == nil)
+    }
+
+    @Test func `a forward names the item, the agent and the note`() async throws {
+        let api = StubProtocol.api("conv-fwd.test") { _ in
+            (200, json(#"{"ok":true,"id":"inb-9","peer":"p2","forwarded":"delegated","correlation_id":"ask-9","duplicate":false}"#))
+        }
+        let sent = try await api.postConversation(
+            ConversationPost(text: "can you take this?", to: "p1", forward: "inb-9", idempotencyKey: "k2"))
+        #expect(sent.forwarded == "delegated" && sent.correlationId == "ask-9")
+        let request = try #require(StubProtocol.requests("conv-fwd.test").first)
+        let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        #expect(body["forward"] as? String == "inb-9" && body["to"] as? String == "p1" && body["text"] as? String == "can you take this?")
+        #expect(body["in_reply_to"] == nil && body["surface"] as? String == "ios")
     }
 
     @Test func `a reply that answered an ask says so`() async throws {

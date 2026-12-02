@@ -10,6 +10,8 @@ public actor FixtureMesh: MeshService {
     private var inboxItems: [InboxItem]
     private var continuations: [UUID: AsyncThrowingStream<MeshEvent, Error>.Continuation] = [:]
     private var sequence = 0
+    /// Each idempotency key's first result, as the daemon keeps them.
+    private var posted: [String: ConversationSent] = [:]
     public private(set) var registeredDevices: [String] = []
 
     public init(now: Date = .now) {
@@ -261,6 +263,36 @@ public actor FixtureMesh: MeshService {
         return SendResult(correlationId: cid)
     }
 
+    /// The daemon's front door: a send is a tracked ask; a forward hands on
+    /// an open ask you hold (`delegated`) or quotes anything else (`sent`).
+    public func postConversation(_ post: ConversationPost) async throws -> ConversationSent {
+        if var first = posted[post.idempotencyKey] {
+            first.duplicate = true
+            return first
+        }
+        let to = post.to ?? peerList.first(where: \.isOrchestrator)?.peerId ?? ""
+        var result: ConversationSent
+        if let forward = post.forward {
+            guard let item = inboxItems.first(where: { $0.id == forward }), peerList.contains(where: { $0.peerId == to }) else {
+                throw MeshError.server(status: 404, message: "no item \(forward) to forward")
+            }
+            if item.needsReply {
+                markReplied(item.id)
+                result = ConversationSent(id: item.id, peer: item.fromPeerId, forwarded: "delegated", correlationId: item.correlationId)
+            } else {
+                let note = post.text.isEmpty ? "" : "\(post.text)\n\n"
+                let sent = try await send(
+                    "\(note)Forwarded from @\(item.from):\n> \(item.text)", to: to, mode: .ask, attachments: [], inReplyTo: nil)
+                result = ConversationSent(peer: to, forwarded: "sent", correlationId: sent.correlationId)
+            }
+        } else {
+            let sent = try await send(post.text, to: to, mode: .ask, attachments: post.attachments, inReplyTo: post.inReplyTo)
+            result = ConversationSent(peer: to, answered: sent.answered, correlationId: sent.correlationId)
+        }
+        posted[post.idempotencyKey] = result
+        return result
+    }
+
     /// An online peer acks a fixture ask with a reply a moment later, the way a
     /// real agent's `ack(cid, message)` lands in the human's inbox.
     private func answerLater(_ cid: String, from peer: Peer) async {
@@ -292,6 +324,8 @@ public actor FixtureMesh: MeshService {
                 case .open: "open"
                 case .answered: "answered"
                 case .withdrawn: "withdrawn"
+                case .expired: "expired"
+                case .lost: "lost"
                 case .closed: "closed"
                 case nil: nil
                 }
@@ -307,7 +341,7 @@ public actor FixtureMesh: MeshService {
         return ConversationPage(peer: peer, zoom: zoom, items: Array(items.suffix(limit)), older: nil, openAsks: openAsks())
     }
 
-    public func conversations() async throws -> [ConversationSummary] {
+    public func conversations() async throws -> ConversationList {
         let asks = openAsks()
         let unread = inboxItems.filter { !$0.read }
         var rows = [
@@ -321,7 +355,7 @@ public actor FixtureMesh: MeshService {
                     unreadCount: unread.filter { $0.fromPeerId == peer.peerId }.count,
                     openAsksCount: asks.filter { $0.peer == peer.peerId }.count))
         }
-        return rows
+        return ConversationList(conversations: rows, canForward: true, hasOutboundState: true)
     }
 
     private func openAsks() -> [OpenAsk] {
