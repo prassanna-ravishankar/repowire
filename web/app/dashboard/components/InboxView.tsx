@@ -15,6 +15,7 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: "needsYou", label: "Needs you" },
   { id: "unread", label: "Unread" },
 ];
+import { useNameOf, type Party } from "../lib/names";
 import type { InboxItem, InboxReply } from "../types";
 import { EmptyState } from "../../ui";
 import { AttachmentChips } from "./AttachmentChips";
@@ -34,6 +35,11 @@ function kindTone(kind: InboxItem["kind"]): string {
 
 function preview(text: string): string {
   return text.replace(/\s+/g, " ").trim();
+}
+
+/** Who sent it, by the one naming rule (lib/names). */
+function senderOf(item: InboxItem): Party {
+  return { name: item.from, remote: item.from_remote, peer_id: item.from_peer_id };
 }
 
 export function InboxView({
@@ -176,6 +182,7 @@ export function InboxView({
 }
 
 function InboxRow({ item, active, onClick }: { item: InboxItem; active: boolean; onClick: () => void }) {
+  const name = useNameOf();
   return (
     <button
       onClick={onClick}
@@ -192,7 +199,7 @@ function InboxRow({ item, active, onClick }: { item: InboxItem; active: boolean;
           className={cn("h-2 w-2 shrink-0 rounded-full", item.read ? "bg-transparent" : "bg-primary")}
         />
         <span className={cn("min-w-0 flex-1 truncate font-mono text-[13px]", item.read ? "text-on-surface-variant" : "font-semibold text-on-surface")}>
-          @{item.from}
+          {name(senderOf(item))}
         </span>
         <span className="shrink-0 font-mono text-[11px] text-outline">{timeAgo(item.created_at)}</span>
       </div>
@@ -240,6 +247,7 @@ function InboxDetail({
   onAnswer: (answer: AskAnswer) => Promise<{ action?: string; error?: string }>;
   onOpenConversation?: () => void;
 }) {
+  const name = useNameOf();
   const [text, setText] = useState("");
   const [forwarding, setForwarding] = useState(false);
   const [pending, setPending] = useState(false);
@@ -257,7 +265,7 @@ function InboxDetail({
       return;
     }
     setText("");
-    const done: Record<string, string> = { acked: "answered", answered: "answered", denied: "denied", asked: `sent to @${item.from}`, read: "marked read" };
+    const done: Record<string, string> = { acked: "answered", answered: "answered", denied: "denied", asked: `sent to ${name(senderOf(item))}`, read: "marked read" };
     setStatus({ ok: true, message: done[result.action ?? ""] ?? "sent" });
   };
 
@@ -272,7 +280,7 @@ function InboxDetail({
             <p className="mb-1 font-mono text-[10px] uppercase tracking-[0.18em] text-outline">
               {KIND_LABEL[item.kind]} / {new Date(item.created_at).toLocaleString([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" })}
             </p>
-            <h2 className="break-words font-headline text-xl font-semibold text-on-surface">@{item.from}</h2>
+            <h2 className="break-words font-headline text-xl font-semibold text-on-surface">{name(senderOf(item))}</h2>
             <div className="flex flex-wrap items-center gap-x-4">
               {onOpenConversation && (
                 <button
@@ -288,7 +296,7 @@ function InboxDetail({
           <span className={cn("shrink-0 border px-2 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.14em]", kindTone(item.kind))}>
             {openAsk
               ? "needs you"
-              : resolutionLabel(item, humanPeerId) ?? (item.replied ? repliedLabel(item) : KIND_LABEL[item.kind])}
+              : resolutionLabel(item, humanPeerId, name) ?? (item.replied ? repliedLabel(item) : KIND_LABEL[item.kind])}
           </span>
         </div>
         <div className="prose prose-sm max-w-none break-words font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere] [&_pre]:overflow-x-auto">
@@ -296,9 +304,9 @@ function InboxDetail({
         </div>
         <AttachmentChips attachments={item.attachments} apiBase={apiBase} />
         {forwarding && <ForwardPanel itemId={item.id} fromPeer={item.from_remote?.peer_id ?? item.from_peer_id} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />}
-        {resolutionLabel(item, humanPeerId) && (
+        {resolutionLabel(item, humanPeerId, name) && (
           <p role="status" data-testid="inbox-resolution" className="mt-3 border-l-2 border-outline/50 pl-2 font-mono text-[11px] leading-5 text-outline">
-            {resolutionLabel(item, humanPeerId)}
+            {resolutionLabel(item, humanPeerId, name)}
             {item.resolution_reason ? `: ${item.resolution_reason}` : ""}
           </p>
         )}
@@ -328,8 +336,8 @@ function InboxDetail({
             }}
             disabled={pending}
             rows={2}
-            aria-label={`Reply to @${item.from}`}
-            placeholder={openAsk ? `Reply to @${item.from}; this closes their ask` : `Reply to @${item.from}; this asks them back`}
+            aria-label={`Reply to ${name(senderOf(item))}`}
+            placeholder={openAsk ? `Reply to ${name(senderOf(item))}; this closes their ask` : `Reply to ${name(senderOf(item))}; this asks them back`}
             className="max-h-40 min-h-8 flex-1 resize-y rounded border border-border-faint bg-surface-container-lowest px-2.5 py-1.5 font-mono text-xs text-on-surface outline-none placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-50"
           />
           <button

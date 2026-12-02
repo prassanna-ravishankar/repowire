@@ -1,4 +1,5 @@
 import type { Event, InboxItem } from "../types";
+import { nameOf, type Party } from "./names";
 import { isAgent } from "./machines";
 
 /** An inbox item from the viewed peer, placed in its thread at the time it was sent. */
@@ -26,7 +27,7 @@ export function isOpenAsk(item: InboxItem): boolean {
  * case reads "an orchestrator" unless the daemon sends resolved_by_name.
  * null for an item the human handled or still open.
  */
-export function resolutionLabel(item: InboxItem, humanPeerId?: string): string | null {
+export function resolutionLabel(item: InboxItem, humanPeerId?: string, name: (party: Party) => string = (party) => nameOf(party)): string | null {
   if (!item.resolution) return null;
   const verb = { withdrawn: "Withdrawn", resolved: "Resolved", expired: "Expired", closed: "Closed", lost: "Lost" }[item.resolution] ?? "Closed";
   // The daemon's own closes name no one.
@@ -38,7 +39,7 @@ export function resolutionLabel(item: InboxItem, humanPeerId?: string): string |
       : humanPeerId && item.resolved_by === humanPeerId
         ? "you"
         : !item.resolved_by || item.resolved_by === item.from_peer_id
-          ? `@${item.from}`
+          ? name({ name: item.from, remote: item.from_remote, peer_id: item.from_peer_id })
           : item.resolved_by_name
             ? `@${item.resolved_by_name}`
             : "an orchestrator";

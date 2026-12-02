@@ -11,6 +11,7 @@ import { InboxView } from "./components/InboxView";
 import { JobsView } from "./components/JobsView";
 import { MachinesView } from "./components/MachinesView";
 import { mergePeers, peersOn, sendAddress, targetOf, useMachines } from "./lib/machines";
+import { LoadedAgents } from "./lib/names";
 import { HomeOfflineBanner, UnreadMachinesNotice } from "./components/HomeOfflineBanner";
 import { MobileTabs, type MobileTab } from "./components/MobileTabs";
 import { PeerView } from "./components/PeerView";
@@ -339,6 +340,7 @@ function DashboardInner() {
   );
 
   return (
+    <LoadedAgents.Provider value={peers}>
     <div className="bg-surface text-on-surface font-body mesh-bg md:h-dvh md:overflow-hidden">
       <div className="flex min-h-dvh flex-col md:h-full md:min-h-0">
         <TopBar connection={connection} activeView={mainView} needsYou={inbox.needsYou.length} onChange={(view) => go(view as MainView)} />
@@ -434,6 +436,7 @@ function DashboardInner() {
         />
       )}
     </div>
+    </LoadedAgents.Provider>
   );
 }
 

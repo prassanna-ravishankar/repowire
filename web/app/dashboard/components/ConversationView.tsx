@@ -22,11 +22,18 @@ import {
   useConversations,
   type Anchor,
   type ConvItem,
+  type ConvParty,
   type ConversationRow,
   type OpenAsk,
   type Zoom,
 } from "../lib/conversation";
-import { noAddressText, recordHandle, sendAddress } from "../lib/machines";
+import { noAddressText, sendAddress } from "../lib/machines";
+import { useNameOf, type Party } from "../lib/names";
+
+/** A conversation row as a party: its recorded name, its parts elsewhere, its peer id here. */
+function rowParty(row: ConversationRow | undefined, peer: string): Party {
+  return row?.remote ? { name: row.display_name, remote: row.remote } : { name: row?.display_name, peer_id: peer };
+}
 import { EmptyState } from "../../ui";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
@@ -74,6 +81,7 @@ export function ConversationView({
   agents?: ForwardTarget[];
 }) {
   const { peer, zoom, types, anchor } = talk;
+  const nameOf = useNameOf();
   // Any change of view lets go of the anchor.
   const view = useCallback((change: Partial<TalkState>) => onTalk({ ...talk, anchor: null, ...change }), [talk, onTalk]);
 
@@ -138,8 +146,7 @@ export function ConversationView({
           apiBase={apiBase}
           peer={peer}
           to={row ? sendAddress(row.peer, { remote: row.remote }) : peer}
-          peerName={peer === ALL_PEERS ? "the orchestrator" : `@${row?.display_name ?? peer}`}
-          unreachableAs={recordHandle(row?.display_name ?? peer, row?.remote)}
+          peerName={peer === ALL_PEERS ? "the orchestrator" : nameOf(rowParty(row, peer))}
           openAsk={peer === ALL_PEERS ? null : newestOpenAsk(conv.openAsks, peer)}
           replyTo={replyTo}
           onClearReply={() => setReplyTo(null)}
@@ -179,9 +186,10 @@ function TalkingTo({ rows, peer, onPick }: { rows: ConversationRow[]; peer: stri
       document.removeEventListener("keydown", escape);
     };
   }, [open]);
+  const nameOf = useNameOf();
   const current = rows.find((r) => r.peer === peer);
   // An agent reads as @name here, as in the rows below it.
-  const name = peer === ALL_PEERS ? "Every agent" : `@${current?.display_name ?? peer}`;
+  const name = peer === ALL_PEERS ? "Every agent" : nameOf(rowParty(current, peer));
   // Every agent always leads, even before the list loads.
   const list = rows.some((r) => r.peer === ALL_PEERS)
     ? rows
@@ -220,7 +228,7 @@ function TalkingTo({ rows, peer, onPick }: { rows: ConversationRow[]; peer: stri
                   {r.peer === ALL_PEERS ? <Users className="h-4 w-4 shrink-0 text-outline" /> : <span className={cn("h-2 w-2 shrink-0 rounded-full", r.online ? "bg-success" : "bg-outline/50")} />}
                   <span className="min-w-0 flex-1">
                     <span className={cn("block truncate text-sm text-on-surface", r.unread_count > 0 ? "font-semibold" : "font-normal")}>
-                      {r.peer === ALL_PEERS ? "Every agent" : `@${r.display_name}`}
+                      {r.peer === ALL_PEERS ? "Every agent" : nameOf(rowParty(r, r.peer))}
                     </span>
                     <span className="block truncate font-mono text-[11px] text-outline">
                       {r.peer === ALL_PEERS ? "Everything to and from you, all agents" : (r.description || r.role || (r.last_item_at ? `last ${timeAgo(r.last_item_at)}` : ""))}
@@ -469,16 +477,16 @@ function SeenItem({ id, onSeen, className, children }: { id: string; onSeen?: (i
   );
 }
 
-function partyName(party?: { name: string; role?: string }): string {
+function partyName(name: (party: Party) => string, party?: ConvParty): string {
   if (!party) return "";
   if (party.role === "human") return "You";
-  return party.name ? `@${party.name}` : "";
+  return name(party);
 }
 
-/** "@a → @b", either side left out when unnamed. */
-function parties(item: ConvItem): string {
-  const from = partyName(item.from);
-  const to = partyName(item.to);
+/** "@a → @b". */
+function parties(name: (party: Party) => string, item: ConvItem): string {
+  const from = partyName(name, item.from);
+  const to = partyName(name, item.to);
   return from && to ? `${from} → ${to}` : from || to;
 }
 
@@ -501,6 +509,7 @@ function MessageRow({
   onReply?: (item: ConvItem) => void;
   agents: ForwardTarget[];
 }) {
+  const name = useNameOf();
   const [forwarding, setForwarding] = useState(false);
   const mine = fromHuman(item);
   const [body, setBody] = useState<string | null>(null);
@@ -536,8 +545,8 @@ function MessageRow({
         )}
       >
         <div className="mb-1 flex flex-wrap items-center gap-2 font-mono text-[10px] text-outline">
-          <span className={cn("font-semibold", item.unread ? "text-on-surface" : "text-outline")}>{partyName(item.from)}</span>
-          {mine && item.to && <span>→ {partyName(item.to)}</span>}
+          <span className={cn("font-semibold", item.unread ? "text-on-surface" : "text-outline")}>{partyName(name, item.from)}</span>
+          {mine && item.to && <span>→ {partyName(name, item.to)}</span>}
           {showPeer && homeLabel(item) && <span>{homeLabel(item)}</span>}
           {item.kind === "ask" && <span className="rounded border border-warning/40 px-1 uppercase text-warning">ask</span>}
           {item.kind === "notice" && <span className="rounded border border-border px-1 uppercase">notice</span>}
@@ -579,7 +588,7 @@ function MessageRow({
         <div className="flex gap-3">
           {/* An open choice is answered by its chips; text can't answer it. */}
           {onReply && !mine && !(openAsk && item.question_kind === "choice") && (
-            <button onClick={() => onReply(item)} aria-label={`Reply to ${partyName(item.from) || "this"}: ${item.excerpt.slice(0, 40)}`} className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] text-outline hover:text-on-surface">
+            <button onClick={() => onReply(item)} aria-label={`Reply to ${partyName(name, item.from) || "this"}: ${item.excerpt.slice(0, 40)}`} className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] text-outline hover:text-on-surface">
               <CornerDownRight className="h-3 w-3" /> reply
             </button>
           )}
@@ -617,10 +626,11 @@ function resolutionText(item: ConvItem): string {
 }
 
 function ActivityRow({ item, showPeer }: { item: ConvItem; showPeer: boolean }) {
+  const name = useNameOf();
   return (
     <div className="flex items-baseline gap-2 border-l border-border-faint pl-3 font-mono text-[11px] text-outline">
       <span className="shrink-0 uppercase tracking-[0.1em]">{item.type}</span>
-      {parties(item) && <span className="shrink-0">{parties(item)}</span>}
+      {parties(name, item) && <span className="shrink-0">{parties(name, item)}</span>}
       {showPeer && homeLabel(item) && <span className="shrink-0">{homeLabel(item)}</span>}
       <span className="min-w-0 flex-1 truncate text-on-surface-variant">{item.excerpt}</span>
       <span className="shrink-0" title={item.created_at}>{timeAgo(item.created_at)}</span>
@@ -633,7 +643,6 @@ function Composer({
   peer,
   to,
   peerName,
-  unreachableAs,
   openAsk,
   replyTo,
   onClearReply,
@@ -643,9 +652,8 @@ function Composer({
   /** Where a new message goes: the address the agent's daemon gives; null
    *  for an agent on another machine whose machine gave none. */
   to: string | null;
+  /** How it is named (recordHandle), here and in the no-address sentence. */
   peerName: string;
-  /** How the no-address sentence names it (recordHandle). */
-  unreachableAs: string;
   openAsk: OpenAsk | null;
   replyTo: ConvItem | null;
   onClearReply: () => void;
@@ -685,7 +693,7 @@ function Composer({
     const body = text.trim();
     if (!body || sending) return;
     if (!target && peer !== ALL_PEERS && to === null) {
-      setStatus({ ok: false, message: noAddressText(unreachableAs) });
+      setStatus({ ok: false, message: noAddressText(peerName) });
       return;
     }
     setSending(true);

@@ -63,6 +63,17 @@ describe("InboxView", () => {
     vi.unstubAllGlobals();
   });
 
+  it("an agent on another machine with no recorded name reads as an agent on its machine", async () => {
+    const far: InboxItem = { ...NOTIFY, id: "inb-far", from: "", from_peer_id: "remote:desk:peer-9", from_remote: { machine: "desk", peer_id: "peer-9" }, text: "desk is green" };
+    stubFetch([far]);
+    render(<Harness />);
+    const row = within(await screen.findByRole("list", { name: "Inbox" })).getAllByRole("button")[0];
+    expect(row.textContent).toContain("an agent on desk");
+    fireEvent.click(row);
+    expect((await screen.findByRole("heading", { level: 2 })).textContent).toBe("an agent on desk");
+    expect(document.body.textContent).not.toMatch(/remote:desk|@peer-9/);
+  });
+
   it("lists items newest first with kind, sender and unread state", async () => {
     stubFetch([ASK, NOTIFY, OLD_READ]);
     render(<Harness />);
