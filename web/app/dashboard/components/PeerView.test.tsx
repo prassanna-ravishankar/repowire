@@ -2258,7 +2258,8 @@ describe("PeerView for an agent on another machine", () => {
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "status?" } });
     fireEvent.click(screen.getByLabelText("Send"));
     await waitFor(() => expect(posts).toHaveLength(1));
-    expect(posts[0]).toMatchObject({ to: "alice@desk", text: "status?" });
+    // By peer_id: display names collide across same-path agents; identity doesn't.
+    expect(posts[0]).toMatchObject({ to: "peer-1@desk", text: "status?" });
     // Nothing else (inbox, messages, sends) was aimed at the machine.
     expect(urls.filter((u) => !u.includes("/transcript") && !u.includes("/timeline")).every((u) => aimed[u] === null && !u.includes("machine="))).toBe(true);
   });

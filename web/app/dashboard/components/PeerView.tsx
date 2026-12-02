@@ -2197,7 +2197,7 @@ function ComposeBar({
       const data = await sendConversation(apiBase, {
         text: msg,
         // Another machine's agent is addressed as name@machine; home carries it there.
-        to: target ? `${peer.display_name || peer.name}@${target}` : peer.peer_id,
+        to: target ? `${peer.peer_id}@${target}` : peer.peer_id,
         in_reply_to: inReplyTo,
         attachments: attachments as unknown as Record<string, unknown>[],
       });

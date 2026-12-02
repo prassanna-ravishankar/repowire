@@ -65,7 +65,7 @@ The **Machines** button in the Agents header (and **Go to machines** in the comm
 
 Through the relay, the Agents list also shows the agents on your other online machines: each machine's `/peers`, read through the tunnel with the `X-Repowire-Machine` header (the terminal stream uses `?machine=`, since EventSource can't send a header), with every peers read. Nothing polls them, so another machine's agent's status can lag until the next read. Opening one shows its usual agent view:
 - **Read on its machine:** its transcript, history, search and terminal.
-- **On home:** what you send (addressed `name@machine`), your inbox and messages.
+- **On home:** what you send (addressed `peer_id@machine`, so agents sharing a name stay distinct), your inbox and messages.
 - **Not offered from here:** what acts on its own machine (session controls, schedules, share links, description, fork, restart, unregister, MCP servers, the editor). The info sheet says where it runs instead.
 - **Machine gone:** if that machine goes offline, its rows drop at the next read, and its views say "<machine> is offline".
 
