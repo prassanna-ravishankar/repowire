@@ -74,8 +74,8 @@ If unsure whether a gate applies, surface the risk once.
 Do not use harness-local `AskUserQuestion` / `askuserquestion` for the remote human.
 The user usually reaches the orchestrator through Telegram or another mesh surface and
 will not see that local prompt. Route clarification and approval requests through the
-mesh human peer instead, usually `ask("telegram", ...)` or `notify_peer("telegram", ...)`
-following `comms.md`.
+mesh human peer instead: `ask("human", ...)` or `notify_peer("human", ...)`, kept as short
+as `comms.md` says.
 
 Keep the human's inbox honest: ack your own stale asks and notices to close them.
 When an ask or notice you sent no longer needs the human (you found the answer, the

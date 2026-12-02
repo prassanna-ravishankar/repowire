@@ -6,7 +6,7 @@ The Slack bot is a human control surface that registers as the `slack` peer and 
 
 ## When to use it
 
-Use Slack when a team channel should be able to select peers, send tracked asks, or send fire-and-forget FYIs into the mesh.
+Use Slack when a team channel should be able to select peers and send tracked messages into the mesh (every message is tracked until it is answered; there is no notify or FYI).
 
 Use Telegram for personal phone control and file uploads. Use the dashboard for timelines, jobs, and richer inspection.
 
@@ -47,8 +47,6 @@ In the configured channel:
 | `select <peer>` or `switch <peer>` | Sticky-route messages to that peer |
 | `@peer message` | Open an ask to a specific peer |
 | Plain text after `select` | Open an ask to the sticky target |
-| `notify [@peer] message` | Fire-and-forget notification; uses sticky target if omitted |
-| `fyi [@peer] message` | Alias for `notify` |
 | Tap a Block Kit peer button | Equivalent to `select` |
 
 The bot posts peer picker buttons on demand, similar to the Telegram inline keyboard.
@@ -61,7 +59,7 @@ Run:
 repowire slack start
 ```
 
-The bot uses the daemon's normal peer registration, ask, notify, and event routes. Messages sent from Slack are the human's (agents see `@human`) and are framed as human input to the receiving agent, and human inbound Slack messages open tracked asks by default. `slack` resolves to the [human inbox](../../concepts/human-inbox.md), so a message to `slack` is stored there even when the bot is down, and Slack is one of its surfaces (see below).
+The bot uses the daemon's normal peer registration, ask, notify, and event routes. Messages sent from Slack are the human's (agents see `@human`) and are framed as human input to the receiving agent, and every message from Slack is tracked until it is answered. `slack` resolves to the [human inbox](../../concepts/human-inbox.md), so a message to `slack` is stored there even when the bot is down, and Slack is one of its surfaces (see below).
 
 ## Slack as an inbox surface
 

@@ -683,6 +683,9 @@ func formatPeersContext(peers []map[string]any, me string) string {
 		if name == me || (stringValue(peer, "status") != "online" && stringValue(peer, "status") != "busy") {
 			continue
 		}
+		if role := stringValue(peer, "role"); role == "service" || role == "human" {
+			continue // surfaces and bridges are doors to the human, not peers to work with
+		}
 		branch := ""
 		if meta, ok := peer["metadata"].(map[string]any); ok {
 			branch = stringValue(meta, "branch")
@@ -700,7 +703,7 @@ func formatPeersContext(peers []map[string]any, me string) string {
 	if len(lines) == 1 {
 		return ""
 	}
-	lines = append(lines, "", "Use another peer only when its ownership, context, or independent work materially helps. Do not contact peers reflexively; they may be occupied with another task. Use ask() only when explicit closure is needed and notify_peer() for a necessary fire-and-forget update.", "Use notify_peer('telegram', msg) to send updates to the user's phone.", "Call set_description(\"brief task summary\") early - it becomes your title in the dashboard and peer list.", "Peer list may be outdated - use list_peers() to refresh.", "NOTE: Claude Code's SendMessage addresses its native Claude roster. To reach Repowire mesh peers listed above, use repowire tools: ask(), ack(), notify_peer(), broadcast().")
+	lines = append(lines, "", "Use another peer only when its ownership, context, or independent work materially helps. Do not contact peers reflexively; they may be occupied with another task. Use ask() only when explicit closure is needed and notify_peer() for a necessary fire-and-forget update.", "To reach the user, address human: ask('human', ...) when you need an answer, notify_peer('human', msg) for an update. It reaches them on every surface (app, web, Telegram).", "Call set_description(\"brief task summary\") early - it becomes your title in the dashboard and peer list.", "Peer list may be outdated - use list_peers() to refresh.", "NOTE: Claude Code's SendMessage addresses its native Claude roster. To reach Repowire mesh peers listed above, use repowire tools: ask(), ack(), notify_peer(), broadcast().")
 	return strings.Join(lines, "\n")
 }
 

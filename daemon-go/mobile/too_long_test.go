@@ -57,9 +57,6 @@ func TestBridgesTellTheHumanAMessageIsTooLong(t *testing.T) {
 	if len(sent) != 1 || !strings.Contains(sent[0], "Too long to send to @worker") || !strings.Contains(sent[0], "Split it") || strings.Contains(sent[0], "retry") {
 		t.Fatalf("Telegram replies = %q", sent)
 	}
-	if p := tg.takePending(); p != nil {
-		t.Fatalf("a too-long message must not be kept for a retry: %+v", p)
-	}
 
 	slackAPI, slackSent := recorder(t, "text")
 	sl := NewSlack("xoxb", "xapp", "C1", NewDaemonPeer(refusingDaemon(t).URL, "", "slack", "/slack", "default"))

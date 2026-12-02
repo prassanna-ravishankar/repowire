@@ -275,6 +275,10 @@ func (b *Slack) onText(ctx context.Context, text, root string) error {
 		parts := strings.SplitN(text, " ", 2)
 		b.setTarget(strings.TrimPrefix(strings.TrimSpace(parts[1]), "@"))
 		return b.send(ctx, "Now talking to *@"+escapeSlack(b.targetName())+"*.", nil)
+	case retiredSlackNotify(lower):
+		// No ask/notify choice where the human types (#762 item 3): say so
+		// rather than send the command word to someone as a message.
+		return b.send(ctx, "`notify` and `fyi` are gone: every message is tracked until it is answered. Send it as `@name message`, or as plain text to the current conversation.", nil)
 	}
 	mode, target, message, targeted := parseTargeted(text, false)
 	if !targeted {
@@ -356,4 +360,15 @@ func escapeSlack(text string) string {
 	text = strings.ReplaceAll(text, "&", "&amp;")
 	text = strings.ReplaceAll(text, "<", "&lt;")
 	return strings.ReplaceAll(text, ">", "&gt;")
+}
+
+// retiredSlackNotify is the old notify command: the bare word, or the word
+// followed by @name. "fyi the deploy is green" is ordinary text and is sent.
+func retiredSlackNotify(lower string) bool {
+	for _, word := range []string{"notify", "fyi"} {
+		if lower == word || strings.HasPrefix(lower, word+" @") {
+			return true
+		}
+	}
+	return false
 }

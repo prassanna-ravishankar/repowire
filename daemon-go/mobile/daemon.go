@@ -244,6 +244,16 @@ func (p *DaemonPeer) JSON(ctx context.Context, method, path string, input, outpu
 	return resp, nil
 }
 
+// Conversation posts the human's message to POST /conversation, the front
+// door every surface shares (#740): a send (to the orchestrator unless to
+// names a peer), a reply, or a forward. result holds the daemon's answer,
+// its error body included; a transport error is err.
+func (p *DaemonPeer) Conversation(ctx context.Context, payload map[string]any) (map[string]any, *http.Response, error) {
+	var result map[string]any
+	resp, err := p.JSON(ctx, http.MethodPost, "/conversation", payload, &result)
+	return result, resp, err
+}
+
 func (p *DaemonPeer) Send(ctx context.Context, target, message, mode string, attachments []map[string]any) (map[string]any, error) {
 	return p.SendFrom(ctx, target, message, mode, attachments, nil)
 }
@@ -442,27 +452,9 @@ func peerTarget(peer map[string]any) string {
 }
 
 func parseTargeted(text string, slash bool) (mode, target, message string, ok bool) {
+	// There is no ask/notify choice where the human types (#762 item 3): a
+	// message is a send, addressed with a leading @name.
 	trimmed := strings.TrimSpace(text)
-	command := trimmed
-	if slash {
-		command = strings.TrimPrefix(command, "/")
-	}
-	lower := strings.ToLower(command)
-	for _, prefix := range []string{"notify", "fyi"} {
-		if lower == prefix || strings.HasPrefix(lower, prefix+" ") {
-			body := strings.TrimSpace(command[len(prefix):])
-			if strings.HasPrefix(body, "@") {
-				parts := strings.SplitN(body, " ", 2)
-				target = strings.TrimPrefix(parts[0], "@")
-				if len(parts) == 2 {
-					body = strings.TrimSpace(parts[1])
-				} else {
-					body = ""
-				}
-			}
-			return "notify", target, body, true
-		}
-	}
 	if strings.HasPrefix(trimmed, "@") {
 		parts := strings.SplitN(trimmed, " ", 2)
 		if len(parts) == 2 {

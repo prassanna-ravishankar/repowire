@@ -278,21 +278,21 @@ func TestTelegramReplyToAnInboxMessageRepliesThroughTheInbox(t *testing.T) {
 	}
 }
 
-func TestTelegramReplyToAnythingElseFallsBackToAnAskWithOrigin(t *testing.T) {
+func TestTelegramReplyToAnythingElseIsANewMessage(t *testing.T) {
 	api := newFakeTelegramAPI(t, nil)
 	daemon, requests := fakeInboxDaemon(t, http.StatusNotFound)
 	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
-	bot.setTarget("repow-1-orch")
 	if err := bot.onUpdate(context.Background(), replyUpdate(9)); err != nil {
 		t.Fatal(err)
 	}
 	if req := nextAction(requests); req.path != "/inbox/reply" {
 		t.Fatalf("first request = %+v", req)
 	}
-	ask := <-requests
-	origin, _ := ask.payload["origin"].(map[string]any)
-	if ask.path != "/ask" || ask.payload["to_peer"] != "repow-1-orch" || origin["surface"] != "telegram" || origin["ref"] != "500" {
-		t.Fatalf("fallback ask = %+v", ask)
+	// Nothing to reply to: a new message through the front door, to the
+	// orchestrator, carrying its own Telegram id so an answer threads under it.
+	send := <-requests
+	if send.path != "/conversation" || send.payload["to"] != nil || send.payload["surface"] != "telegram" || send.payload["ref"] != "500" || send.payload["idempotency_key"] != "telegram:500" {
+		t.Fatalf("fallback send = %+v", send)
 	}
 }
 
@@ -376,7 +376,6 @@ func TestTelegramInboundMessageMarksPushedItemsRead(t *testing.T) {
 		{"id":"inb-e","pushes":[{"surface":"telegram","status":"pushed","surface_ref":"900"}]}]}`
 	daemon, requests := fakeInboxDaemon(t, http.StatusOK, unread)
 	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
-	bot.setTarget("repow-1-orch")
 	update := map[string]any{"update_id": float64(2), "message": map[string]any{
 		"message_id": float64(501), "text": "on it", "chat": map[string]any{"id": float64(42)},
 	}}
@@ -567,7 +566,6 @@ func TestTelegramPlainTextAnswersTheAskRightAboveIt(t *testing.T) {
 	api := newFakeTelegramAPI(t, nil)
 	daemon, requests := fakeInboxDaemon(t, http.StatusOK)
 	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
-	bot.setTarget("repow-1-orch")
 	if err := bot.onUpdate(context.Background(), plainUpdate(501, "go")); err != nil {
 		t.Fatal(err)
 	}
@@ -583,50 +581,47 @@ func TestTelegramPlainTextAnswersTheAskRightAboveIt(t *testing.T) {
 	}
 }
 
-// When the message above is not an open ask, plain text goes to the current
-// target as before.
+// When the message above is not an open ask, plain text is a new message to
+// the orchestrator.
 func TestTelegramPlainTextWithNoAskAboveIsANewMessage(t *testing.T) {
 	api := newFakeTelegramAPI(t, nil)
 	daemon, requests := fakeInboxDaemon(t, http.StatusNotFound)
 	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
-	bot.setTarget("repow-1-orch")
 	if err := bot.onUpdate(context.Background(), plainUpdate(501, "new topic")); err != nil {
 		t.Fatal(err)
 	}
 	if req := nextAction(requests); req.path != "/inbox/reply" || req.payload["answer_only"] != true {
 		t.Fatalf("first request = %+v", req)
 	}
-	if ask := nextAction(requests); ask.path != "/ask" || ask.payload["to_peer"] != "repow-1-orch" || ask.payload["text"] != "new topic" {
-		t.Fatalf("fallback = %+v", ask)
+	if send := nextAction(requests); send.path != "/conversation" || send.payload["to"] != nil || send.payload["text"] != "new topic" {
+		t.Fatalf("fallback = %+v", send)
 	}
 }
 
 // A plain answer the daemon refuses for any reason (a choice question needs
-// an option) never loses the message: it goes to the target.
+// an option) never loses the message: it goes on as a new message.
 func TestTelegramRefusedPlainAnswerStillSendsTheMessage(t *testing.T) {
 	api := newFakeTelegramAPI(t, nil)
 	daemon, requests := fakeInboxDaemon(t, http.StatusUnprocessableEntity)
 	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
-	bot.setTarget("repow-1-orch")
 	if err := bot.onUpdate(context.Background(), plainUpdate(501, "what's the status?")); err != nil {
 		t.Fatal(err)
 	}
 	if req := nextAction(requests); req.path != "/inbox/reply" {
 		t.Fatalf("first request = %+v", req)
 	}
-	if ask := nextAction(requests); ask.path != "/ask" || ask.payload["text"] != "what's the status?" {
-		t.Fatalf("fallback = %+v", ask)
+	if send := nextAction(requests); send.path != "/conversation" || send.payload["text"] != "what's the status?" {
+		t.Fatalf("fallback = %+v", send)
 	}
 }
 
 // Addressed text, commands and a swipe-reply that matched nothing never try
 // the message above.
 func TestTelegramPlainAnswerSkipsAddressedText(t *testing.T) {
-	for _, update := range []map[string]any{plainUpdate(501, "@beta hi"), plainUpdate(501, "notify @beta hi"), plainUpdate(501, "/peers"), replyUpdate(9)} {
+	for _, update := range []map[string]any{plainUpdate(501, "@beta hi"), plainUpdate(501, "/peers"), replyUpdate(9)} {
 		api := newFakeTelegramAPI(t, nil)
 		daemon, requests := fakeInboxDaemon(t, http.StatusNotFound)
 		bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
-		bot.setTarget("repow-1-orch")
 		if err := bot.onUpdate(context.Background(), update); err != nil {
 			t.Fatal(err)
 		}
