@@ -80,6 +80,16 @@ type remoteDaemon struct {
 
 func newRemoteDaemon(t *testing.T, mesh *meshLink, id, dbPath string) *remoteDaemon {
 	t.Helper()
+	return startDaemon(t, mesh, id, dbPath, daemonStart{relay: true})
+}
+
+// daemonStart picks how a test daemon starts: restore puts back the asks the
+// last run persisted and writes through from then on (as main does before
+// anything else); relay joins the mesh (WithRemote), else the run is local.
+type daemonStart struct{ restore, relay bool }
+
+func startDaemon(t *testing.T, mesh *meshLink, id, dbPath string, start daemonStart) *remoteDaemon {
+	t.Helper()
 	ctx := context.Background()
 	store, err := state.NewStore(dbPath)
 	if err != nil {
@@ -94,16 +104,26 @@ func newRemoteDaemon(t *testing.T, mesh *meshLink, id, dbPath string) *remoteDae
 	asks := service.NewAskTracker(0)
 	// The production queue store, so a fallback queue would show up.
 	delivery := service.NewPeerDelivery(reg, h.Router(), transport, asks, store)
+	if start.restore {
+		if _, err := asks.Restore(ctx, store); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h.WithReadDeps(asks, store).WithAskLifecycle(asks, delivery, reg).WithMessaging(delivery, store)
-	if err := h.WithRemote(ctx, mesh.from(id), id); err != nil {
-		t.Fatal(err)
+	h.GuardRemoteCloses()
+	if start.relay {
+		if err := h.WithRemote(ctx, mesh.from(id), id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	mux := http.NewServeMux()
 	h.Routes(mux)
 	d := &remoteDaemon{id: id, db: dbPath, h: h, srv: httptest.NewServer(mux), store: store, asks: asks}
-	mesh.mu.Lock()
-	mesh.daemons[id] = d
-	mesh.mu.Unlock()
+	if start.relay {
+		mesh.mu.Lock()
+		mesh.daemons[id] = d
+		mesh.mu.Unlock()
+	}
 	t.Cleanup(func() { d.close() })
 	return d
 }
@@ -404,6 +424,52 @@ func TestRemoteTargetRestartKeepsTheAsk(t *testing.T) {
 		t.Fatalf("ack after restart %d %v", status, body)
 	}
 	asker.next(t, "] back")
+}
+
+// TestRemoteAskAnsweredWithTheRelayOffStaysAnswered: a remote-origin ask
+// restored on a run with the relay off and answered there is settled in
+// remote_inbound, so the next relay-on start does not bring it back open
+// (#729).
+func TestRemoteAskAnsweredWithTheRelayOffStaysAnswered(t *testing.T) {
+	mesh := newMesh()
+	dir := t.TempDir()
+	alpha := newRemoteDaemon(t, mesh, "alpha", filepath.Join(dir, "alpha.db"))
+	betaDB := filepath.Join(dir, "beta.db")
+	beta := startDaemon(t, mesh, "beta", betaDB, daemonStart{restore: true, relay: true})
+	asker := alpha.agent(t, "asker", "proj", nil)
+	bob := beta.agent(t, "bob", "proj", nil)
+	_, sent := alpha.post(t, "/ask", map[string]any{"from_peer": string(asker.id), "to_peer": bob.name + "@beta", "text": "offline answer"})
+	cid := sent["correlation_id"].(string)
+	bob.next(t, "offline answer")
+
+	restart := func(start daemonStart) {
+		_ = bob.conn.CloseNow()
+		if err := beta.asks.Flush(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		beta.close()
+		mesh.mu.Lock()
+		delete(mesh.daemons, "beta")
+		mesh.mu.Unlock()
+		beta = startDaemon(t, mesh, "beta", betaDB, start)
+	}
+	restart(daemonStart{restore: true})
+	if ask, ok := beta.asks.Get(cid); !ok || ask.Closed {
+		t.Fatalf("relay off: the remote-origin ask was not restored: %+v", ask)
+	}
+	bob = beta.agent(t, "bob", "proj", &bob.id)
+	if status, body := beta.post(t, "/ack", map[string]any{"correlation_id": cid, "message": "done offline", "from_peer": string(bob.id)}); status != 200 {
+		t.Fatalf("ack with the relay off %d %v", status, body)
+	}
+	open, err := beta.store.InboundInStates(context.Background(), state.RemoteDispatching, state.RemoteOpen)
+	if err != nil || len(open) != 0 {
+		t.Fatalf("remote_inbound still open after the answer: %+v %v", open, err)
+	}
+
+	restart(daemonStart{restore: true, relay: true})
+	if ask, ok := beta.asks.Get(cid); ok && !ask.Closed {
+		t.Fatalf("the answered ask came back open on the relay-on start: %+v", ask)
+	}
 }
 
 func TestRemoteDiscoveryNotifyAndBroadcast(t *testing.T) {
