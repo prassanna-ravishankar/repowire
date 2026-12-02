@@ -303,10 +303,13 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
     }
 
     @Test func `a machine is named on every request to it, home on none`() async throws {
-        let api = StubProtocol.api("machine-header.test") { _ in (200, json(#"{"peers":[{"peer_id":"p1","name":"a","status":"online"}]}"#))
-        }
+        let rows =
+            #"{"peers":[{"peer_id":"p1","name":"a","status":"online","machine":"build-box"},"#
+            + #"{"peer_id":"p2","name":"b","status":"online","machine":"studio"}]}"#
+        let api = StubProtocol.api("machine-header.test") { _ in (200, json(rows)) }
         let remote = try await api.peers(machine: "build-box")
-        #expect(remote.first?.machineId == "build-box")
+        // Only the machine asked for, even from a daemon that ignored the header.
+        #expect(remote.map(\.peerId) == ["p1"] && remote.first?.machineId == "build-box")
         _ = try await api.peers()
         let sent = StubProtocol.requests("machine-header.test")
         #expect(sent.first?.value(forHTTPHeaderField: "X-Repowire-Machine") == "build-box")
