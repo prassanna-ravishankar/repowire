@@ -210,6 +210,9 @@ func TestTunnelTargetsAMachine(t *testing.T) {
 	if machines, _ := out["machines"].([]any); code != 503 || out["error"] != "home_offline" || out["home_id"] != "laptop" || len(machines) != 1 || machines[0] != "vm" {
 		t.Fatalf("home offline = %d %+v", code, out)
 	}
+	if detail, _ := out["detail"].(string); !strings.HasPrefix(detail, "Home machine laptop is offline (last seen ") || out["home_seen_at"] == nil {
+		t.Fatalf("home offline wording = %+v", out)
+	}
 }
 
 // Daemons too old to say hello pin no home: requests go to the earliest
@@ -327,6 +330,9 @@ func TestRelayClientHelloAndHome(t *testing.T) {
 	}
 	if caps, _ := rows[0]["capabilities"].(map[string]any); caps["spawn"] != true {
 		t.Fatalf("capabilities = %+v", rows[0]["capabilities"])
+	}
+	if _, homeID, seen, err := client.HomeStatus(ctx); err != nil || homeID != "laptop" || seen == "" {
+		t.Fatalf("home status = %q %q %v", homeID, seen, err)
 	}
 	// Another install with this hostname never displaces it.
 	twin := relay.NewClient(url, key, "laptop", "http://127.0.0.1:1").WithMachine("inst-b", hello)

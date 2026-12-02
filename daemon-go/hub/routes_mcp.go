@@ -339,7 +339,7 @@ func (h *Hub) mcpListPeers(ctx context.Context, args mcpListPeersArgs, caller st
 	// Peers on the owner's other machines share only the caller's own shared
 	// circle; "*" and other circles stay local.
 	if h.remote != nil && me != nil && effectiveCircle == me.Circle && proto.SharedCircle(me.Circle) && !me.Role.BypassesCircles() && args.Source == "" {
-		_, from, _ := h.remoteCaller(caller)
+		_, from, _ := h.remoteCaller(caller, false, false)
 		text += remotePeerTSV(h.discoverRemote(ctx, from))
 	}
 	return textResult(text)

@@ -56,9 +56,16 @@ type ConversationPostResponse struct {
 	Answered string `json:"answered,omitempty"`
 	// Forwarded is how a forward went: "delegated" (the open ask moved) or
 	// "sent" (a new send quoting the item).
-	Forwarded     string `json:"forwarded,omitempty"`
+	Forwarded string `json:"forwarded,omitempty"`
+	// KeptAsk names the human's open ask a cross-machine forward copied
+	// without handing it off (#812): the copy went to the agent, the ask
+	// is still the human's to answer. Surfaces say "Copy sent to @x;
+	// still yours to answer".
+	KeptAsk       string `json:"kept_ask,omitempty"`
 	CorrelationID string `json:"correlation_id,omitempty"`
 	Duplicate     bool   `json:"duplicate"`
+	// Warning says a send was accepted with an outcome not yet known.
+	Warning string `json:"warning,omitempty"`
 }
 
 // idempotencyTTL is how long a key returns its first result.
@@ -277,15 +284,22 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
 	opened, err := h.openAsk(ctx, AskRequest{
 		FromPeer: string(human), ToPeer: to, Text: text, Attachments: attachments,
-		InReplyTo: inReplyTo, BypassCircle: true, Origin: &AskOrigin{Surface: surface, Ref: ref},
+		InReplyTo: inReplyTo, BypassCircle: true, Origin: &AskOrigin{Surface: surface, Ref: ref}, asHuman: true,
 	})
 	if err != nil {
 		return ConversationPostResponse{}, err
 	}
-	if opened.Error != nil {
+	if opened.Error != nil && opened.CorrelationID == "" {
 		return ConversationPostResponse{}, routeErr(http.StatusConflict, *opened.Error)
 	}
 	resp := ConversationPostResponse{OK: true, Peer: to, CorrelationID: opened.CorrelationID, Answered: opened.Answered}
+	if opened.Error != nil {
+		// A cross-machine send whose outcome is not known yet: it was
+		// recorded and may have landed, so it is accepted (a retry under
+		// the same key is answered from it, never sent again) and the next
+		// check settles it.
+		resp.Warning = *opened.Error
+	}
 	if id, peer := h.sentItem(ctx, opened.CorrelationID); id != "" {
 		resp.ID, resp.Peer = id, peer
 	}
@@ -298,16 +312,19 @@ func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string
 // that quotes it and links back to it.
 func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto.PeerID, req ConversationPostRequest) (ConversationPostResponse, error) {
 	to := req.To
-	if _, _, err := h.remoteAddress(ctx, to); err == nil {
-		return ConversationPostResponse{}, routeErr(http.StatusUnprocessableEntity, "a peer on another machine is not a conversation here; use POST /notify")
-	}
-	if p := h.senderPeer(&to); p != nil {
+	// An agent on another machine: the forward is sent on, quoted, as the
+	// human's cross-machine send. An open ask the human holds stays with
+	// the human (an ask is not delegated across machines yet, #812).
+	_, _, remoteErr := h.remoteAddress(ctx, to)
+	remote := remoteErr == nil
+	if p := h.senderPeer(&to); !remote && p != nil {
 		if p.PeerID == human {
 			return ConversationPostResponse{}, routeErr(http.StatusUnprocessableEntity, "forward to an agent, not to yourself")
 		}
 		to = string(p.PeerID)
 	}
-	if item := h.heldAsk(ctx, req.Forward, human); item != nil {
+	held := h.heldAsk(ctx, req.Forward, human)
+	if item := held; item != nil && !remote {
 		from := string(human)
 		if _, err := h.delegateAsk(ctx, item.CorrelationID, DelegateRequest{ToPeer: to, Note: strings.TrimSpace(req.Text), FromPeer: &from}); err != nil {
 			return ConversationPostResponse{}, err
@@ -335,6 +352,9 @@ func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto
 		return ConversationPostResponse{}, err
 	}
 	resp.Forwarded = "sent"
+	if held != nil {
+		resp.KeptAsk = held.CorrelationID
+	}
 	return resp, nil
 }
 
@@ -426,8 +446,10 @@ func (h *Hub) sentItem(ctx context.Context, traceID string) (id, peer string) {
 // addressed to someone else is a message to them.
 func (h *Hub) conversationTarget(ctx context.Context, ix convIndex, req ConversationPostRequest) (string, error) {
 	if req.To != "" {
+		// An agent on another machine (name@machine): the send goes there
+		// as the human's cross-machine ask (rfcs/machines.md).
 		if _, _, err := h.remoteAddress(ctx, req.To); err == nil {
-			return "", routeErr(http.StatusUnprocessableEntity, "a peer on another machine is not a conversation here; use POST /notify")
+			return req.To, nil
 		}
 		to := req.To
 		if p := h.senderPeer(&to); p != nil {

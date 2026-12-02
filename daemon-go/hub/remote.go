@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -38,10 +39,12 @@ type machineLink interface {
 }
 
 type remoteMesh struct {
-	link  machineLink
-	store *state.Store
-	self  string // this machine's daemon_id
-	epoch string
+	// humanRepair is when repairHumanRemote last ran (unix nanos).
+	humanRepair atomic.Int64
+	link        machineLink
+	store       *state.Store
+	self        string // this machine's daemon_id
+	epoch       string
 
 	checking sync.Map // outbound ids being read back, single-flight
 
@@ -147,6 +150,11 @@ type remoteCreateRequest struct {
 	ToPeer        string                `json:"to_peer"`
 	Text          string                `json:"text"`
 	ExpectedEpoch string                `json:"expected_epoch"`
+	// Thread and InReplyTo ride along at dispatch (not stored): a note to
+	// the human threads under the human's ask here, and either may say
+	// what it replies to (rfcs/machines.md).
+	Thread    string `json:"thread,omitempty"`
+	InReplyTo string `json:"in_reply_to,omitempty"`
 }
 
 type remoteReadRequest struct {
@@ -167,20 +175,41 @@ func (m *remoteMesh) receipt(r state.RemoteInbound, responder string) remoteRece
 
 // remoteTarget is a local peer a remote principal may reach: in the
 // principal's shared circle, addressable, and with no circle-bypassing role.
+// remoteTarget is whether from may reach p here. The owner's human, on
+// this machine or another, is reached by any of the owner's agents; the
+// human principal reaches any agent, whatever its circle (it is the
+// owner); an agent reaches only its own shared circle (rfcs/machines.md).
 func (h *Hub) remoteTarget(from state.RemotePrincipal, p *proto.Peer) bool {
-	return p != nil && p.Circle == from.Circle && !p.Role.BypassesCircles() &&
-		proto.RequireAddressable(nil, p) == nil && h.listedByDefault(p) &&
-		(p.Status == proto.StatusOnline || p.Status == proto.StatusBusy)
+	if p == nil {
+		return false
+	}
+	if human, _ := h.humanPeer(); human != "" && p.PeerID == human {
+		return !from.IsHuman()
+	}
+	if p.Role.BypassesCircles() || proto.RequireAddressable(nil, p) != nil || !h.listedByDefault(p) ||
+		(p.Status != proto.StatusOnline && p.Status != proto.StatusBusy) {
+		return false
+	}
+	return from.IsHuman() || (proto.SharedCircle(from.Circle) && p.Circle == from.Circle)
 }
 
 func validPrincipal(from state.RemotePrincipal) error {
 	if from.PeerID == "" || from.DisplayName == "" {
 		return errors.New("from must name the sending peer")
 	}
-	if !proto.SharedCircle(from.Circle) {
-		return fmt.Errorf("circle %q is local to its machine", from.Circle)
-	}
 	return nil
+}
+
+// remoteNameMatches is whether a lookup by name finds p: its display name
+// or peer_id, or "human" for the owner's human whatever it is called here.
+// The human is found only by name: a listing (discovery, a broadcast's
+// fan-out) never includes it, as a local broadcast never reaches it.
+func (h *Hub) remoteNameMatches(name string, p *proto.Peer) bool {
+	human, _ := h.humanPeer()
+	if human != "" && p.PeerID == human {
+		return name == remoteHumanName || name == string(human)
+	}
+	return name == "" || string(p.DisplayName) == name || string(p.PeerID) == name
 }
 
 func (h *Hub) remotePeers(w http.ResponseWriter, r *http.Request) {
@@ -194,7 +223,7 @@ func (h *Hub) remotePeers(w http.ResponseWriter, r *http.Request) {
 	}
 	peers := []remotePeer{}
 	for _, p := range h.reg.GetAllPeers() {
-		if !h.remoteTarget(req.From, p) || (req.Name != "" && string(p.DisplayName) != req.Name && string(p.PeerID) != req.Name) {
+		if !h.remoteTarget(req.From, p) || !h.remoteNameMatches(req.Name, p) {
 			continue
 		}
 		project, _ := p.Metadata["project"].(string)
@@ -269,7 +298,7 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 		}
 		target, found := h.reg.GetPeer(proto.PeerID(req.ToPeer))
 		if !found || !h.remoteTarget(req.From, target) {
-			writeJSONError(w, http.StatusNotFound, "no reachable peer "+req.ToPeer+" in circle "+req.From.Circle)
+			writeJSONError(w, http.StatusNotFound, "no reachable peer "+req.ToPeer+" for "+req.From.DisplayName)
 			return
 		}
 		record, fresh, err := h.store.CreateInbound(ctx, state.RemoteInbound{
@@ -287,7 +316,7 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 		if fresh {
 			// Dispatch is not cut short by the caller going away: a send
 			// abandoned halfway is exactly the ambiguity to avoid.
-			if record, err = h.dispatchRemote(context.WithoutCancel(ctx), record, target); err != nil {
+			if record, err = h.dispatchRemote(context.WithoutCancel(ctx), record, target, req.Thread, req.InReplyTo); err != nil {
 				writeJSONError(w, http.StatusInternalServerError, "outcome not recorded: "+err.Error())
 				return
 			}
@@ -301,19 +330,38 @@ func remoteSender(from state.RemotePrincipal, machine string) string {
 	return from.DisplayName + "@" + machine
 }
 
+// deliverySender is who a remote request is delivered as: the owner's
+// human as this machine's human (the agent sees @human, and the answer
+// still settles back to the source through the registered ask), anyone
+// else as name@machine.
+func deliverySender(from state.RemotePrincipal, machine string) string {
+	if from.IsHuman() {
+		return remoteHumanName
+	}
+	return remoteSender(from, machine)
+}
+
 // dispatchRemote hands a freshly recorded request to the local transport,
 // once, and returns the record as committed afterwards. A definite refusal
 // settles it not_delivered; a send that may have landed never does: an ask
 // stays open for its recipient (the TTL ends it if nothing came through) and
 // a notify settles uncertain. A failed write is an error, so the source
 // treats the outcome as unknown rather than trusting a receipt nobody kept.
-func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, target *proto.Peer) (state.RemoteInbound, error) {
+func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, target *proto.Peer, thread, inReplyTo string) (state.RemoteInbound, error) {
 	// Inside the relay's own deadline, so the source hears the outcome.
 	ctx, cancel := context.WithTimeout(ctx, remoteWaitCap)
 	defer cancel()
-	sender := remoteSender(record.From, record.FromMachine)
+	sender := deliverySender(record.From, record.FromMachine)
+	// An agent on another machine is named in the human's inbox by its
+	// remote id, so the human can reply to it and its items join its
+	// conversation.
+	var senderID proto.PeerID
+	if !record.From.IsHuman() {
+		senderID = proto.RemotePeerID(record.FromMachine, record.From.PeerID)
+	}
 	if record.Kind == "notify" {
-		res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: sender, ToPeer: string(target.PeerID), Text: record.Text, BypassCircle: true, DeliveryID: record.ID, NoFallbackQueue: true})
+		res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: sender, ToPeer: string(target.PeerID), Text: record.Text, BypassCircle: true, DeliveryID: record.ID, NoFallbackQueue: true,
+			ThreadID: thread, InReplyTo: inReplyTo, SenderID: senderID})
 		switch {
 		case err == nil && res.Queued():
 			// Held for a busy recipient's next turn: accepted here, not yet seen.
@@ -343,7 +391,7 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 	}
 	_, err := h.ask.delivery.DeliverAsk(ctx, service.DeliverAskParams{
 		FromPeer: sender, ToPeer: string(target.PeerID), Text: record.Text,
-		CorrelationID: record.ID, BypassCircle: true,
+		CorrelationID: record.ID, BypassCircle: true, InReplyTo: inReplyTo, SenderID: senderID,
 	})
 	if err != nil && !ambiguousSend(err) {
 		// The guard commits not_delivered as the ask closes.

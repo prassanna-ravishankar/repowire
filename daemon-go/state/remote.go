@@ -40,6 +40,15 @@ type RemotePrincipal struct {
 	Circle      string `json:"circle"`
 }
 
+// RemoteHumanCircle marks the owner's human as a cross-machine principal
+// (rfcs/machines.md). It sits in the circle field, which is stored, so it
+// survives a restart with no schema change; the sending daemon never lets an
+// agent claim it.
+const RemoteHumanCircle = "@human"
+
+// IsHuman reports whether p is the owner's human, vouched for by its daemon.
+func (p RemotePrincipal) IsHuman() bool { return p.Circle == RemoteHumanCircle }
+
 // RemoteInbound is a request another machine sent here.
 type RemoteInbound struct {
 	ID          string

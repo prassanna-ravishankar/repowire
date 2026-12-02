@@ -167,6 +167,7 @@ func (h *Hub) handleConversation(w http.ResponseWriter, r *http.Request) {
 	if !h.inboxReady(w) {
 		return
 	}
+	h.repairHumanRemote(r.Context())
 	q := r.URL.Query()
 	query := conversationQuery{peer: q.Get("peer"), zoom: q.Get("zoom"), before: q.Get("before"), after: q.Get("after"),
 		around: q.Get("around"), types: q.Get("types"), limit: conversationPageDefault}

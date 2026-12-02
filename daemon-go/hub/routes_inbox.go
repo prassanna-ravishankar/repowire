@@ -82,6 +82,7 @@ func (h *Hub) handleInboxList(w http.ResponseWriter, r *http.Request) {
 	if !h.inboxReady(w) {
 		return
 	}
+	h.repairHumanRemote(r.Context())
 	query := r.URL.Query()
 	limit, _ := strconv.Atoi(query.Get("limit"))
 	throughRef, _ := strconv.ParseInt(query.Get("through_ref"), 10, 64)
@@ -350,7 +351,7 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 	human, _ := h.inbox.Human()
 	opened, err := h.openAsk(ctx, AskRequest{
 		FromPeer: string(human), ToPeer: to, Text: req.Text, Attachments: req.Attachments,
-		Origin: &AskOrigin{Surface: surface, Ref: req.Ref},
+		Origin: &AskOrigin{Surface: surface, Ref: req.Ref}, asHuman: true,
 		// The human answered this item: the new ask links back to it.
 		InReplyTo: item.ID,
 	})

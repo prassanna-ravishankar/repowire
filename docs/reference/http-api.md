@@ -38,6 +38,10 @@ A machine is where agents run: a daemon on the relay, described in a registry ([
 | `PUT /machines/home` | `{id}` moves the home machine on purpose, through the relay; 503 when the relay is off (this machine is then home). |
 | `GET /machines` | The owner's online machines: `{machines: [...], home_id, self}`. Each row has `id` (the `@machine` part of an address), `kind`, `backends` (what it can spawn), `capabilities` (an object of flags such as `spawn`, `inbox`, `push`, `schedules`, `conversation`, `remote`), `version`, `schema`, `home`, `connected_at`, and `self` on this machine's row. With the relay off this machine is alone and home; with the relay configured but not answering it is alone, `home_id` is empty, and `relay_error` says why. |
 
+Across machines, the owner's human is one person with one inbox, on the home machine. `POST /conversation` with `to: name@machine` sends to an agent on another machine, whatever its circle; the agent hears it from `@human`, and its answer and the send's state come back to the human's conversation. An agent on a machine that is not home that asks or notifies `human` reaches the home machine's inbox (Needs you), and the human's reply there reaches the agent. With the relay off, or before the relay has said which machine is home, `human` is this machine's inbox as before; while home is offline such an ask or note fails at once with 503 `{error: "home_offline", home_id, home_seen_at}` and the same sentence the relay uses ("Home machine X is offline (last seen T).").
+
+Forward to an agent on another machine (`to: name@machine` or `peer_id@machine`) sends the item on, quoted, as the human's cross-machine send (`forwarded: "sent"`). An open ask the human holds is not handed off across machines yet (#812): it stays the human's to answer, and the response names it in `kept_ask`; surfaces say "Copy sent to @x; still yours to answer".
+
 The relay serves the same registry to an owner's surfaces:
 
 | Relay route | Purpose |

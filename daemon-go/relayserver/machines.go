@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 // Machines as a primitive (rfcs/machines.md). A daemon describes itself in a
@@ -193,10 +195,14 @@ func (s *Server) target(userID, named string) (*daemonConn, int, any) {
 		online = append(online, conn.daemonID)
 	}
 	sort.Strings(online)
-	body := map[string]any{"error": "home_offline", "home_id": home, "machines": online,
-		"detail": "Home machine " + home + " is not connected; name one of the online machines, or move home (repowire machines home ID)"}
+	seen := ""
 	if !row.SeenAt.IsZero() {
-		body["home_seen_at"] = row.SeenAt.Format(time.RFC3339)
+		seen = row.SeenAt.Format(time.RFC3339)
+	}
+	body := map[string]any{"error": "home_offline", "home_id": home, "machines": online,
+		"detail": proto.HomeOfflineDetail(home, seen) + " Name one of the online machines, or move home (repowire machines home ID)."}
+	if seen != "" {
+		body["home_seen_at"] = seen
 	}
 	return nil, http.StatusServiceUnavailable, body
 }

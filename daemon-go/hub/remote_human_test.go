@@ -1,0 +1,297 @@
+package hub
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/state"
+)
+
+// humanMesh is two machines with an owner's human each; alpha is home.
+func humanMesh(t *testing.T) (*meshLink, *remoteDaemon, *remoteDaemon) {
+	t.Helper()
+	mesh, alpha, beta, _ := humanMeshLosing(t)
+	return mesh, alpha, beta
+}
+
+// humanMeshLosing is humanMesh whose link drops requests to the path set
+// in the returned switch (each daemon copies the link at start, so the
+// switch is read per request).
+func humanMeshLosing(t *testing.T) (*meshLink, *remoteDaemon, *remoteDaemon, *atomic.Value) {
+	t.Helper()
+	losing := &atomic.Value{}
+	losing.Store("")
+	mesh := newMesh()
+	mesh.lose = func(path string) bool { return path == losing.Load().(string) }
+	*mesh.home = "alpha"
+	dir := t.TempDir()
+	alpha := startDaemon(t, mesh, "alpha", filepath.Join(dir, "alpha.db"), daemonStart{relay: true, inbox: true})
+	beta := startDaemon(t, mesh, "beta", filepath.Join(dir, "beta.db"), daemonStart{relay: true, inbox: true})
+	return mesh, alpha, beta, losing
+}
+
+func waitInbox(t *testing.T, d *remoteDaemon, match func(state.InboxItem) bool) state.InboxItem {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		items, _ := d.store.ListInbox(context.Background(), state.InboxFilter{})
+		for _, it := range items {
+			if match(it) {
+				return it
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: no matching inbox item in %+v", d.id, items)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The human sends to an agent on another machine (name@machine), in any
+// circle: the agent hears @human, and its answer comes back to the human's
+// conversation at home with the send's state (rfcs/machines.md slice 2).
+func TestHumanSendsToAnAgentOnAnotherMachine(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	bob := beta.agent(t, "bob", "1", nil) // a reserved, local-only circle
+	status, sent := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "ship it?", "idempotency_key": "k1", "surface": "dashboard"})
+	cid, _ := sent["correlation_id"].(string)
+	sentID, _ := sent["id"].(string)
+	if status != 200 || cid == "" || sentID == "" {
+		t.Fatalf("send = %d %+v", status, sent)
+	}
+	frame := bob.next(t, "ship it?")
+	if frame["from_role"] != "human" {
+		t.Fatalf("bob heard %+v, want it from the human", frame)
+	}
+	if code, out := beta.post(t, "/ack", map[string]any{"correlation_id": frame["correlation_id"], "from_peer": string(bob.id), "message": "yes, shipped"}); code != 200 {
+		t.Fatalf("ack = %d %+v", code, out)
+	}
+	waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Direction == state.InboxIn && it.Text == "yes, shipped" })
+	// The human's own send is in their conversation at home, answered.
+	var sentItem *state.InboxItem
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		sentItem, _ = alpha.store.InboxItem(context.Background(), sentID)
+		if sentItem != nil && sentItem.Resolution == "answered" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if sentItem == nil || sentItem.Direction != state.InboxOut || sentItem.Resolution != "answered" {
+		t.Fatalf("the human's send = %+v, want an answered outbound item", sentItem)
+	}
+	// Nothing of it landed in beta's own inbox.
+	if items, _ := beta.store.ListInbox(context.Background(), state.InboxFilter{}); len(items) != 0 {
+		t.Fatalf("beta's inbox holds %+v", items)
+	}
+}
+
+// An agent on a machine that is not home asks plain human, from a reserved
+// circle: the ask lands in Needs you at home, and the human's reply there
+// reaches the agent.
+func TestAgentAsksTheHumanAtHome(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	bob := beta.agent(t, "bob", "1", nil)
+	status, asked := beta.post(t, "/ask", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "which branch?"})
+	if status != 200 {
+		t.Fatalf("ask = %d %+v", status, asked)
+	}
+	item := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Direction == state.InboxIn && it.Text == "which branch?" })
+	if items, _ := beta.store.ListInbox(context.Background(), state.InboxFilter{}); len(items) != 0 {
+		t.Fatalf("the ask also landed at beta: %+v", items)
+	}
+	if code, out := alpha.post(t, "/inbox/"+item.ID+"/reply", map[string]any{"surface": "dashboard", "text": "main"}); code != 200 {
+		t.Fatalf("reply = %d %+v", code, out)
+	}
+	bob.next(t, "main")
+}
+
+// Home offline: the ask fails loud, never into the wrong inbox. Home not
+// known yet (relay off or not answered): the local inbox, as today.
+func TestHumanAtHomeOfflineOrUnknown(t *testing.T) {
+	mesh, _, beta := humanMesh(t)
+	bob := beta.agent(t, "bob", "1", nil)
+	*mesh.home = "gamma" // pinned, not connected
+	if status, out := beta.post(t, "/ask", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "anyone?"}); status != 503 || fmt.Sprint(out["detail"]) == "" || !strings.Contains(fmt.Sprint(out), "home_offline") || !strings.Contains(fmt.Sprint(out), "Home machine gamma is offline") {
+		t.Fatalf("an ask to an offline home = %d %+v, want 503 home_offline", status, out)
+	}
+	if items, _ := beta.store.ListInbox(context.Background(), state.InboxFilter{}); len(items) != 0 {
+		t.Fatalf("it landed in beta's inbox: %+v", items)
+	}
+	*mesh.home = ""
+	if status, out := beta.post(t, "/ask", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "local?"}); status != 200 {
+		t.Fatalf("home unknown = %d %+v", status, out)
+	}
+	waitInbox(t, beta, func(it state.InboxItem) bool { return it.Text == "local?" })
+}
+
+// An agent never passes for the human on another machine: the daemon
+// refuses a circle named like the human principal's marker at connect, and
+// the target accepts the human role only as its own human sends it.
+func TestOnlyTheHumanIsTheHumanPrincipal(t *testing.T) {
+	_, alpha, _ := humanMesh(t)
+	asker := alpha.agent(t, "asker", "team", nil)
+	if _, from, err := alpha.h.remoteCaller(string(asker.id), false, true); err != nil || from.IsHuman() {
+		t.Fatalf("an agent's principal = %+v %v (asHuman never makes an agent the human)", from, err)
+	}
+	human, _ := alpha.h.humanPeer()
+	if _, from, err := alpha.h.remoteCaller(string(human), false, true); err != nil || !from.IsHuman() {
+		t.Fatalf("the human's principal on its front door = %+v %v", from, err)
+	}
+	// A from_peer naming the human in a request body is not the front door
+	// (review of #804): POST /ask as the human to another machine is refused.
+	if _, _, err := alpha.h.remoteCaller(string(human), false, false); err == nil {
+		t.Fatal("the human principal was issued without the front door")
+	}
+
+}
+
+// Review of #804 (1): a broadcast never reaches the human on another
+// machine, as a local one never reaches the human.
+func TestBroadcastNeverReachesTheHumanElsewhere(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	x := alpha.agent(t, "x", "proj", nil)
+	y := beta.agent(t, "y", "proj", nil)
+	if code, out := alpha.post(t, "/broadcast", map[string]any{"from_peer": string(x.id), "text": "rebasing"}); code != 200 {
+		t.Fatalf("broadcast = %d %+v", code, out)
+	}
+	y.next(t, "rebasing")
+	time.Sleep(200 * time.Millisecond)
+	if items, _ := beta.store.ListInbox(context.Background(), state.InboxFilter{}); len(items) != 0 {
+		t.Fatalf("the broadcast reached beta's human: %+v", items)
+	}
+}
+
+// Review of #804 (3): a cross-machine send whose outcome is unknown is
+// accepted, not failed, and a retry under the same key sends nothing new.
+func TestUncertainHumanSendIsAcceptedOnce(t *testing.T) {
+	_, alpha, beta, losing := humanMeshLosing(t)
+	bob := beta.agent(t, "bob", "1", nil)
+	losing.Store("/remote/ask")
+	body := map[string]any{"to": bob.name + "@beta", "text": "ship it?", "idempotency_key": "same", "surface": "dashboard"}
+	code, first := alpha.post(t, "/conversation", body)
+	if code != 200 || first["warning"] == nil || first["correlation_id"] == nil {
+		t.Fatalf("uncertain send = %d %+v, want accepted with a warning", code, first)
+	}
+	code, again := alpha.post(t, "/conversation", body)
+	if code != 200 || again["correlation_id"] != first["correlation_id"] {
+		t.Fatalf("retry = %d %+v, want the first send back", code, again)
+	}
+}
+
+// Review of #804 (2): the human has no hooks, so a settlement push the
+// human's machine missed is read back when a surface reads the inbox.
+func TestHumanReadRecoversAMissedSettlement(t *testing.T) {
+	_, alpha, beta, losing := humanMeshLosing(t)
+	bob := beta.agent(t, "bob", "1", nil)
+	losing.Store("/remote/settled")
+	_, sent := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "status?", "idempotency_key": "k", "surface": "dashboard"})
+	frame := bob.next(t, "status?")
+	beta.post(t, "/ack", map[string]any{"correlation_id": frame["correlation_id"], "from_peer": string(bob.id), "message": "all green"})
+	time.Sleep(200 * time.Millisecond)
+	if items, _ := alpha.store.ListInbox(context.Background(), state.InboxFilter{}); len(items) != 0 {
+		t.Fatalf("the answer arrived without the push: %+v", items)
+	}
+	losing.Store("")
+	httpGet(t, alpha.srv.URL+"/inbox").Body.Close()
+	waitInbox(t, alpha, func(it state.InboxItem) bool {
+		return it.Text == "all green" && it.CorrelationID == sent["correlation_id"]
+	})
+}
+
+// Review of #804 (4, 5, 6): an orchestrator on a machine that is not home
+// reaches the human there; a progress note threads under the human's ask;
+// the human can reply to a cross-machine agent's note, and the reply
+// reaches it from @human.
+func TestHumanAtHomeFromAnyPeerWithThreadsAndReplies(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	orch := beta.agentAs(t, "orch", "1", proto.RoleOrchestrator, nil)
+	if code, out := beta.post(t, "/notify", map[string]any{"from_peer": string(orch.id), "to_peer": "human", "text": "job failed"}); code != 200 {
+		t.Fatalf("orchestrator to human = %d %+v", code, out)
+	}
+	waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Text == "job failed" })
+
+	bob := beta.agent(t, "bob", "1", nil)
+	_, sent := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "port the tests?", "idempotency_key": "k", "surface": "dashboard"})
+	frame := bob.next(t, "port the tests?")
+	if code, out := beta.post(t, "/notify", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "CI running", "correlation_id": frame["correlation_id"]}); code != 200 {
+		t.Fatalf("threaded note = %d %+v", code, out)
+	}
+	note := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Text == "CI running" })
+	if note.CorrelationID != sent["correlation_id"] {
+		t.Fatalf("note threads under %q, want the human's ask %v", note.CorrelationID, sent["correlation_id"])
+	}
+	if note.FromPeerID != string(proto.RemotePeerID("beta", string(bob.id))) {
+		t.Fatalf("note sender = %q", note.FromPeerID)
+	}
+	plain := map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "fyi: merged"}
+	beta.post(t, "/notify", plain)
+	merged := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Text == "fyi: merged" })
+	if code, out := alpha.post(t, "/inbox/"+merged.ID+"/reply", map[string]any{"surface": "dashboard", "text": "thanks, ship it"}); code != 200 {
+		t.Fatalf("reply to a cross-machine note = %d %+v", code, out)
+	}
+	if reply := bob.next(t, "thanks, ship it"); reply["from_role"] != "human" {
+		t.Fatalf("bob heard %+v", reply)
+	}
+}
+
+// Review of #804 (7): a from_peer of the human in a request body is not
+// the human's front door, so it never carries the human principal.
+func TestAskAsTheHumanByBodyIsRefusedAcrossMachines(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	bob := beta.agent(t, "bob", "1", nil)
+	human, _ := alpha.h.humanPeer()
+	if code, out := alpha.post(t, "/ask", map[string]any{"from_peer": string(human), "to_peer": bob.name + "@beta", "text": "I am the human"}); code != 403 {
+		t.Fatalf("POST /ask as the human = %d %+v, want 403", code, out)
+	}
+	bob.quiet(t, 200*time.Millisecond)
+}
+
+// Display names collide, so surfaces address an agent on another machine
+// as peer_id@machine: the target resolves it by peer_id.
+func TestHumanSendsToAPeerIDOnAnotherMachine(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	bob := beta.agent(t, "bob", "1", nil)
+	code, sent := alpha.post(t, "/conversation", map[string]any{"to": string(bob.id) + "@beta", "text": "by id?", "idempotency_key": "k", "surface": "dashboard"})
+	if code != 200 || sent["correlation_id"] == nil {
+		t.Fatalf("send by peer_id@machine = %d %+v", code, sent)
+	}
+	if frame := bob.next(t, "by id?"); frame["from_role"] != "human" {
+		t.Fatalf("bob heard %+v", frame)
+	}
+}
+
+// Forward works to an agent on another machine (#812 part 1): a message is
+// sent on quoted, and so is an open ask the human holds, which stays with
+// the human (an ask is not delegated across machines yet).
+func TestForwardToAnAgentOnAnotherMachine(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	carol := alpha.agent(t, "carol", "proj", nil)
+	bob := beta.agent(t, "bob", "1", nil)
+	note := decodeBody(t, postJSON(t, alpha.srv.URL+"/notify", map[string]any{"from_peer": string(carol.id), "to_peer": "prass", "text": "the build is red on main"}))
+	code, fwd := alpha.post(t, "/conversation", map[string]any{"forward": note["inbox_item_id"], "to": bob.name + "@beta", "text": "can you look?", "idempotency_key": "f1", "surface": "dashboard"})
+	if code != 200 || fwd["forwarded"] != "sent" || fwd["kept_ask"] != nil {
+		t.Fatalf("forward of a note = %d %+v", code, fwd)
+	}
+	if frame := bob.next(t, "the build is red on main"); frame["from_role"] != "human" {
+		t.Fatalf("bob heard %+v", frame)
+	}
+	asked := decodeBody(t, postJSON(t, alpha.srv.URL+"/ask", map[string]any{"from_peer": string(carol.id), "to_peer": "prass", "text": "which port?"}))
+	cid := asked["correlation_id"].(string)
+	var held state.InboxItem
+	held = waitInbox(t, alpha, func(it state.InboxItem) bool { return it.CorrelationID == cid && it.Kind == "ask" })
+	code, fwd = alpha.post(t, "/conversation", map[string]any{"forward": held.ID, "to": bob.name + "@beta", "idempotency_key": "f2", "surface": "dashboard"})
+	if code != 200 || fwd["forwarded"] != "sent" || fwd["kept_ask"] != cid {
+		t.Fatalf("forward of an open ask = %d %+v, want sent with kept_ask", code, fwd)
+	}
+	bob.next(t, "which port?")
+	if ask, ok := alpha.asks.Get(cid); !ok || ask.Closed {
+		t.Fatalf("the ask left the human: %+v", ask)
+	}
+}

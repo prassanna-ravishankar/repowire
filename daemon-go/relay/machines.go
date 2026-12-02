@@ -103,6 +103,27 @@ func (c *Client) MachineDescriptors(ctx context.Context) ([]map[string]any, stri
 	return out.Descriptors, out.HomeID, nil
 }
 
+// HomeStatus is the relay's view of home: which machines are online (this
+// one excluded), the home machine's id and when it was last seen.
+func (c *Client) HomeStatus(ctx context.Context) (online []string, homeID, seenAt string, err error) {
+	status, body, err := c.machineFrame(ctx, map[string]any{"type": "machine_list"})
+	if err != nil {
+		return nil, "", "", err
+	}
+	if status != http.StatusOK {
+		return nil, "", "", fmt.Errorf("relay machine list returned %d", status)
+	}
+	var out struct {
+		Machines   []string `json:"machines"`
+		HomeID     string   `json:"home_id"`
+		HomeSeenAt string   `json:"home_seen_at"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, "", "", err
+	}
+	return out.Machines, out.HomeID, out.HomeSeenAt, nil
+}
+
 func (c *Client) machineFrame(ctx context.Context, frame map[string]any) (int, []byte, error) {
 	r, err := c.roundTrip(ctx, frame)
 	if err != nil {
