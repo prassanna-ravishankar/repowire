@@ -205,7 +205,8 @@ function DashboardInner() {
   // daemon forwards. No targets, no Forward, in every view.
   const forwardTargets = useMemo(
     // A forward goes to the address the agent's daemon gives, through home's
-    // /conversation (#804); an agent on another machine is shown as name@machine.
+    // /conversation (#804); an agent on another machine is already named
+    // name@machine by its daemon.
     () =>
       !canForward ? [] : visiblePeers
         .filter((peer) => peer.addressable !== false)
@@ -213,7 +214,7 @@ function DashboardInner() {
           const far = targetOf(peer);
           return {
             peer_id: peer.peer_id,
-            name: far ? `${peerLabel(peer)}@${far}` : peerLabel(peer),
+            name: peerLabel(peer),
             label: labelOf(peer),
             to: sendAddress(peer.peer_id, { address: peer.address, elsewhere: Boolean(far) }),
           };

@@ -228,6 +228,27 @@ describe("Dashboard forward", () => {
     expect(await screen.findByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
   });
 
+  it("lists another machine's agent in Forward as its daemon names it, the machine once", async () => {
+    Element.prototype.scrollIntoView = () => {};
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/peers?machines=all") return jsonResponse({ self: "laptop", peers: [
+        { peer_id: "orch-1", name: "orchestrator", display_name: "orchestrator", status: "online", role: "agent", circle: "default", machine: "laptop" },
+        { peer_id: "bob-1", name: "bob@desk", display_name: "bob@desk", status: "online", role: "agent", circle: "default", machine: "desk", address: "bob-1@desk" },
+      ] });
+      if (url === "/conversations") return jsonResponse({ conversations: [], capabilities: { forward: true, outbound_state: true } });
+      if (url.startsWith("/conversation?")) return jsonResponse({ items: [NOTE], older: null, newer: null, open_asks: [] });
+      if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
+      if (url.startsWith("/events")) return jsonResponse([]);
+      return jsonResponse({});
+    }));
+    render(<Dashboard />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Forward:/ }));
+    const options = Array.from((await screen.findByLabelText("Forward to") as HTMLSelectElement).options).map((o) => o.textContent ?? "");
+    expect(options.some((o) => o.includes("@bob@desk"))).toBe(true);
+    expect(options.some((o) => o.includes("@desk@desk"))).toBe(false);
+  });
+
   it("offers no Forward when the daemon does not forward (forward false, or no capabilities: an older daemon)", async () => {
     for (const caps of [{ forward: false, outbound_state: true }, undefined]) {
       stubDaemon(caps);

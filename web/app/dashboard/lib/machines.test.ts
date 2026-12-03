@@ -108,7 +108,7 @@ describe("peersOn", () => {
       return new Response(JSON.stringify({ peers: [
         { peer_id: "a", name: "a", machine: "desk", label: "A" },
         { peer_id: "b", name: "b", machine: "laptop" },
-        { peer_id: "c", name: "c" },
+        { peer_id: "c", name: "c", display_name: "api-codex", label: "api-codex" },
       ] }), { status: 200 });
     }));
     const rows = await peersOn("", "desk");
@@ -116,7 +116,8 @@ describe("peersOn", () => {
     // A row's machine is its host's name, kept as given; readOn is the machine id.
     expect(rows?.map((p) => [p.peer_id, p.machine, p.readOn])).toEqual([["a", "desk", "desk"], ["b", "laptop", "desk"], ["c", undefined, "desk"]]);
     // Named and labelled as home's daemon names another machine's agents.
-    expect(rows?.map((p) => [p.name, p.label])).toEqual([["a@desk", "A on desk"], ["b@desk", undefined], ["c@desk", undefined]]);
+    // A label desk fell back to on a collision (its name) reads name@machine, as home's daemon labels it.
+    expect(rows?.map((p) => [p.name, p.label])).toEqual([["a@desk", "A on desk"], ["b@desk", undefined], ["c@desk", "api-codex@desk"]]);
   });
 
   it("an offline machine (404 machine_offline), or a direct daemon that refuses another (421), gives no rows", async () => {

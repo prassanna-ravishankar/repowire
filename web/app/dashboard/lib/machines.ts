@@ -242,7 +242,10 @@ export async function peersOn(apiBase: string, machine: string): Promise<Peer[] 
     const data = (await res.json()) as { peers?: Peer[] } | Peer[];
     const rows = Array.isArray(data) ? data : data.peers ?? [];
     const at = (name: string) => (name ? `${name}@${machine}` : name);
-    return rows.map((p) => ({ ...p, readOn: machine, name: at(p.name), display_name: at(p.display_name), label: p.label ? `${p.label} on ${machine}` : undefined }));
+    // A label its daemon fell back to on a collision is its name: it becomes
+    // name@machine, as home's daemon labels it.
+    const labelled = (p: Peer) => (!p.label ? undefined : p.label === p.display_name ? at(p.label) : `${p.label} on ${machine}`);
+    return rows.map((p) => ({ ...p, readOn: machine, name: at(p.name), display_name: at(p.display_name), label: labelled(p) }));
   } catch {
     return null;
   }
