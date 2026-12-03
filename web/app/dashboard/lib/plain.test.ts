@@ -19,6 +19,12 @@ describe("plainPreview", () => {
     expect(plainPreview("raw <b>html</b> stays")).toBe("raw <b>html</b> stays");
   });
 
+  it("an image reads as MessageBody shows it: its alt text, else its URL; reference images too", () => {
+    expect(plainPreview("![](https://example.com/image.png)")).toBe("https://example.com/image.png");
+    expect(plainPreview("![screenshot][shot]\n\n[shot]: https://example.com/s.png")).toBe("screenshot");
+    expect(plainPreview("![][shot]\n\n[shot]: https://example.com/s.png")).toBe("https://example.com/s.png");
+  });
+
   it("leaves plain text as it is, arithmetic and snake_case included", () => {
     expect(plainPreview("2 * 3 * 4 = 24, see peer_id and file_name")).toBe("2 * 3 * 4 = 24, see peer_id and file_name");
     expect(plainPreview("  one\n\n two  ")).toBe("one two");
