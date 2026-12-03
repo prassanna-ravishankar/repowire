@@ -500,15 +500,17 @@ struct ItemRow: View {
         if item.isFromHuman {
             VStack(alignment: .trailing, spacing: Theme.Space.xxs) {
                 Bubble(
-                    text: item.excerpt, style: .mine, sender: "You", caption: humanCaption, date: item.date, inReplyTo: item.inReplyTo,
-                    messageId: item.id)
+                    text: model.body(of: item), style: .mine, sender: "You", caption: humanCaption, date: item.date,
+                    inReplyTo: item.inReplyTo, messageId: item.id)
+                ShowAll(item: item)
             }
         } else {
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 if labelled { AgentLabel(name: sender, seed: item.from.peerId ?? item.from.name) }
                 Bubble(
-                    text: item.excerpt, style: .agent, sender: sender, tag: resolvedTag, date: item.date, inReplyTo: replyLink,
+                    text: model.body(of: item), style: .agent, sender: sender, tag: resolvedTag, date: item.date, inReplyTo: replyLink,
                     messageId: item.id)
+                ShowAll(item: item)
             }
         }
     }
@@ -545,7 +547,8 @@ struct ItemRow: View {
             if item.isOpenAsk, let open = model.needsYou.first(where: { $0.correlationId == item.correlationId }) {
                 AskBubble(item: open, sender: sender)
             } else {
-                Bubble(text: item.excerpt, style: .agent, sender: sender, tag: resolvedTag, date: item.date, messageId: item.id)
+                Bubble(text: model.body(of: item), style: .agent, sender: sender, tag: resolvedTag, date: item.date, messageId: item.id)
+                ShowAll(item: item)
                 if let answer = item.answer?.text {
                     Bubble(
                         text: answer, style: .mine, sender: "You", caption: answer.isEmpty ? nil : "Your answer", date: nil,
@@ -642,4 +645,33 @@ struct ActivityRow: View {
 
 extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+/// Under a bubble the daemon cut to its excerpt: pulls the full text by id
+/// and shows it in place, as the web's "show all" does.
+private struct ShowAll: View {
+    @Environment(AppModel.self) private var model
+    let item: ConversationItem
+    @State private var loading = false
+    @State private var failed = false
+
+    var body: some View {
+        if model.isCut(item) {
+            Button(loading ? "Loading…" : failed ? "Couldn't load it. Try again" : "Show all") {
+                Task {
+                    loading = true
+                    defer { loading = false }
+                    do {
+                        try await model.expand(item)
+                        failed = false
+                    } catch {
+                        failed = true
+                    }
+                }
+            }
+            .font(.footnote.weight(.medium))
+            .disabled(loading)
+            .accessibilityIdentifier("item.showAll")
+        }
+    }
 }

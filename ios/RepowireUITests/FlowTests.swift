@@ -398,6 +398,28 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(id.exists, "Never its id")
     }
 
+    /// A long reply shows in full: the daemon sends its text (v0.22.0).
+    func testALongReplyShowsInFull() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        let end = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Nothing else is blocked'")).firstMatch
+        app.reveal(end).waitToAppear()
+        XCTAssertFalse(app.buttons["item.showAll"].exists, "Nothing to pull")
+    }
+
+    /// From a daemon that sends only the excerpt, a cut reply offers Show
+    /// all, which pulls the rest by id, in place (build 24 ended at "a flag …").
+    func testACutReplyShowsAllOnTap() {
+        let app = XCUIApplication.fixtures(extra: ["-excerptOnly"])
+        app.launch()
+        let end = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Nothing else is blocked'")).firstMatch
+        let showAll = app.reveal(app.buttons["item.showAll"].firstMatch)
+        XCTAssertFalse(end.exists, "Cut to the daemon's excerpt")
+        showAll.tap()
+        app.reveal(end).waitToAppear(10)
+        XCTAssertFalse(app.buttons["item.showAll"].exists, "Shown in full, nothing left to show")
+    }
+
     func testCollapsingACircleHidesItsPeers() {
         let app = XCUIApplication.fixtures()
         app.launch()

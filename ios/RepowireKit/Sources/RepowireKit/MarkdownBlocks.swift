@@ -1,0 +1,176 @@
+import Foundation
+
+/// A message body as blocks, for one renderer on every screen that shows a
+/// body (the web's react-markdown with GFM): Foundation's cmark-gfm parser,
+/// flattened to the blocks a bubble draws in order. Inline styling (strong,
+/// emphasis, code, strikethrough, links) stays in each block's text.
+public struct MarkdownBlock: Hashable, Sendable {
+    public enum Kind: Hashable, Sendable {
+        case paragraph
+        /// 1 to 6.
+        case heading(Int)
+        case code(language: String?)
+        case rule
+        /// Header row first.
+        case table(rows: [[AttributedString]], alignments: [Alignment])
+        /// Raw HTML, shown as its source.
+        case html
+    }
+
+    public enum Alignment: Hashable, Sendable { case leading, center, trailing }
+
+    public var kind: Kind
+    public var text: AttributedString
+    /// Nesting: lists (0 outside any), and quotes.
+    public var listDepth: Int
+    public var quoteDepth: Int
+    /// The list marker on an item's first block: "•", or "3." in an ordered list.
+    public var marker: String?
+}
+
+public enum MarkdownBlocks {
+    /// Links open only for these schemes; others read as plain text.
+    static let linkSchemes: Set<String> = ["http", "https", "mailto"]
+
+    public static func parse(_ markdown: String) -> [MarkdownBlock] {
+        let options = AttributedString.MarkdownParsingOptions(
+            allowsExtendedAttributes: false, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
+        guard let parsed = try? AttributedString(markdown: markdown, options: options) else {
+            return [MarkdownBlock(kind: .paragraph, text: AttributedString(markdown), listDepth: 0, quoteDepth: 0)]
+        }
+        var blocks: [MarkdownBlock] = []
+        var leafKey: Int?
+        var markedItems = Set<Int>()
+        // Each table's block index, and the row its last cell went into.
+        var tables: [Int: Int] = [:]
+        var tableRows: [Int: Int] = [:]
+
+        for run in parsed.runs {
+            var piece = AttributedString(parsed[run.range])
+            sanitize(&piece)
+            let components = run.presentationIntent?.components ?? []
+            // Raw HTML outside any block: its source, as text.
+            if components.isEmpty {
+                if run.inlinePresentationIntent?.contains(.blockHTML) == true {
+                    blocks.append(MarkdownBlock(kind: .html, text: trimmed(piece), listDepth: 0, quoteDepth: 0))
+                    leafKey = nil
+                } else if let last = blocks.indices.last, leafKey == -1 {
+                    blocks[last].text += piece
+                } else {
+                    blocks.append(MarkdownBlock(kind: .paragraph, text: piece, listDepth: 0, quoteDepth: 0))
+                    leafKey = -1
+                }
+                continue
+            }
+            let listDepth = components.filter { if case .listItem = $0.kind { true } else { false } }.count
+            let quoteDepth = components.filter { $0.kind == .blockQuote }.count
+
+            // A table: cells gathered into rows under one block.
+            if let tableIndex = components.firstIndex(where: { if case .table = $0.kind { true } else { false } }),
+                case .table(let columns) = components[tableIndex].kind
+            {
+                let table = components[tableIndex].identity
+                let cell = components.first { if case .tableCell = $0.kind { true } else { false } }
+                let row = components.first {
+                    switch $0.kind {
+                    case .tableHeaderRow, .tableRow: true
+                    default: false
+                    }
+                }
+                guard case .tableCell(let column) = cell?.kind, let row else { continue }
+                if tables[table] == nil {
+                    let alignments = columns.map { column -> MarkdownBlock.Alignment in
+                        switch column.alignment {
+                        case .center: .center
+                        case .right: .trailing
+                        default: .leading
+                        }
+                    }
+                    blocks.append(
+                        MarkdownBlock(
+                            kind: .table(rows: [], alignments: alignments), text: "", listDepth: listDepth, quoteDepth: quoteDepth))
+                    tables[table] = blocks.count - 1
+                }
+                guard let index = tables[table], case .table(var rows, let alignments) = blocks[index].kind else { continue }
+                if rows.isEmpty || tableRows[table] != row.identity {
+                    rows.append(Array(repeating: AttributedString(), count: max(alignments.count, 1)))
+                    tableRows[table] = row.identity
+                }
+                if column < rows[rows.count - 1].count { rows[rows.count - 1][column] += piece }
+                blocks[index].kind = .table(rows: rows, alignments: alignments)
+                leafKey = nil
+                continue
+            }
+
+            guard let leaf = components.first(where: isLeaf) else { continue }
+            if leafKey == leaf.identity, let last = blocks.indices.last {
+                blocks[last].text += piece
+                continue
+            }
+            leafKey = leaf.identity
+            var marker: String?
+            // Components run innermost first: the item's own list follows it.
+            if let at = components.firstIndex(where: { if case .listItem = $0.kind { true } else { false } }),
+                case .listItem(let ordinal) = components[at].kind, markedItems.insert(components[at].identity).inserted
+            {
+                let ordered = components[(at + 1)...].first { $0.kind == .orderedList || $0.kind == .unorderedList }?.kind == .orderedList
+                marker = ordered ? "\(ordinal)." : "•"
+            }
+            let kind: MarkdownBlock.Kind =
+                switch leaf.kind {
+                case .header(let level): .heading(level)
+                case .codeBlock(let language): .code(language: language)
+                case .thematicBreak: .rule
+                default: .paragraph
+                }
+            var block = MarkdownBlock(kind: kind, text: piece, listDepth: listDepth, quoteDepth: quoteDepth, marker: marker)
+            if marker != nil { checkbox(&block.text) }
+            blocks.append(block)
+        }
+        return blocks.map { block in
+            var block = block
+            if case .code = block.kind { block.text = trimmed(block.text) }
+            return block
+        }
+    }
+
+    private static func isLeaf(_ component: PresentationIntent.IntentType) -> Bool {
+        switch component.kind {
+        case .paragraph, .header, .codeBlock, .thematicBreak: true
+        default: false
+        }
+    }
+
+    /// Images become links to them (never loaded); links keep only the
+    /// allowed schemes; raw inline HTML stays as its source text.
+    private static func sanitize(_ text: inout AttributedString) {
+        for run in text.runs {
+            if let image = run.imageURL {
+                text[run.range].imageURL = nil
+                text[run.range].link = image
+            }
+        }
+        for run in text.runs {
+            guard let link = text[run.range].link else { continue }
+            if !linkSchemes.contains(link.scheme?.lowercased() ?? "") { text[run.range].link = nil }
+        }
+    }
+
+    /// A task list item's "[ ]" or "[x]" reads as a box, as on GitHub.
+    private static func checkbox(_ text: inout AttributedString) {
+        let plain = String(text.characters)
+        for (source, box) in [("[ ] ", "☐ "), ("[x] ", "☑ "), ("[X] ", "☑ ")] where plain.hasPrefix(source) {
+            let end = text.index(text.startIndex, offsetByCharacters: source.count)
+            text.replaceSubrange(text.startIndex..<end, with: AttributedString(box))
+            return
+        }
+    }
+
+    private static func trimmed(_ text: AttributedString) -> AttributedString {
+        var text = text
+        while let last = text.characters.last, last.isNewline {
+            text.removeSubrange(text.index(beforeCharacter: text.endIndex)..<text.endIndex)
+        }
+        return text
+    }
+}

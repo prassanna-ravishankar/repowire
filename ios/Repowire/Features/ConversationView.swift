@@ -755,7 +755,7 @@ private struct AgentRun: View {
                 if open {
                     VStack(alignment: .leading, spacing: Theme.Space.s) {
                         ForEach(earlier) { turn in
-                            Text(markdown: turn.text)
+                            MarkdownBody(turn.text)
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.Palette.muted)
                         }
@@ -777,7 +777,7 @@ private struct AgentRun: View {
             if let last, !last.text.isEmpty {
                 let reply = QuotedReply.split(last.text)
                 if let quote = reply.quote { ReplyHint(quoted: quote, mine: false) }
-                Text(markdown: reply.body)
+                MarkdownBody(reply.body)
                     .font(.body)
                     .foregroundStyle(Theme.Palette.foreground)
                     .padding(.horizontal, Theme.Space.m)
@@ -1067,7 +1067,7 @@ struct Bubble: View {
                 }
                 VStack(alignment: .leading, spacing: Theme.Space.s) {
                     if !parts.text.isEmpty {
-                        Text(markdown: parts.text)
+                        MarkdownBody(parts.text)
                             .font(.body)
                             .foregroundStyle(mine ? Theme.Palette.onBubble : Theme.Palette.foreground)
                     }
@@ -1132,7 +1132,7 @@ private struct PeerMessageRow: View {
             Label("\(name) \(verb)", systemImage: envelope.kind == .ask ? "questionmark.bubble" : "arrow.down.left")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.Palette.muted)
-            Text(markdown: text)
+            MarkdownBody(text)
                 .font(.subheadline)
                 .foregroundStyle(Theme.Palette.foreground)
         }
