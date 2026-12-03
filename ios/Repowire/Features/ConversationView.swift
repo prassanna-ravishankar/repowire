@@ -276,21 +276,18 @@ struct ConversationView<Top: View>: View {
                     AskStatusLine(ask: ask, status: model.status(of: ask, on: peer), peer: peer)
                 }
             }
-            .padding(.horizontal, Theme.Space.l)
             .padding(.vertical, Theme.Space.s)
             .scrollTargetLayout()
-            // Exactly the thread's width, never wider: while the lazy stack
-            // still measured its rows it read wider than the screen, and an
-            // edge scroll (opening at the newest message, Send, the jump
-            // chip) centred it, leaving the thread 16 pt to the side with its
-            // left edge clipped (build 25; the a11y audit, CI A/B on #849).
-            .containerRelativeFrame(.horizontal)
         }
+        // The side inset is the scroll view's own margin, not padding on the
+        // stack: scrolling a row into view (the audit's, VoiceOver's) aligned
+        // its leading edge with the screen's and left the thread 16 pt to the
+        // side, the padding's width (CI, #872: x offset 16, no element
+        // overflowing at any text size).
+        .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
         .scrollPosition($position)
         // UI tests read the thread's sideways offset (whole points): the audit
-        // checks it is 0 afterwards. Nothing resets it: a reset moved the
-        // content under the audit and looped on fractions (#846, #872); the
-        // fix is no element overflowing the column.
+        // checks it is 0 afterwards.
         .onScrollGeometryChange(for: Int.self) { geometry in
             Theme.Motion.still ? Int(geometry.contentOffset.x.rounded()) : 0
         } action: { _, x in
