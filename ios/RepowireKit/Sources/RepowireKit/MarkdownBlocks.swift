@@ -124,7 +124,8 @@ public enum MarkdownBlocks {
                 default: .paragraph
                 }
             var block = MarkdownBlock(kind: kind, text: piece, listDepth: listDepth, quoteDepth: quoteDepth, marker: marker)
-            if marker != nil { checkbox(&block.text) }
+            // A task item's box is its marker, in place of the bullet (GitHub, the web).
+            if marker != nil, let box = checkbox(&block.text) { block.marker = box }
             blocks.append(block)
         }
         return blocks.map { block in
@@ -187,14 +188,15 @@ public enum MarkdownBlocks {
         }
     }
 
-    /// A task list item's "[ ]" or "[x]" reads as a box, as on GitHub.
-    private static func checkbox(_ text: inout AttributedString) {
+    /// A task list item's leading "[ ]" or "[x]": removed from its text and
+    /// returned as its box, as GitHub shows it.
+    private static func checkbox(_ text: inout AttributedString) -> String? {
         let plain = String(text.characters)
-        for (source, box) in [("[ ] ", "☐ "), ("[x] ", "☑ "), ("[X] ", "☑ ")] where plain.hasPrefix(source) {
-            let end = text.index(text.startIndex, offsetByCharacters: source.count)
-            text.replaceSubrange(text.startIndex..<end, with: AttributedString(box))
-            return
+        for (source, box) in [("[ ] ", "☐"), ("[x] ", "☑"), ("[X] ", "☑")] where plain.hasPrefix(source) {
+            text.removeSubrange(text.startIndex..<text.index(text.startIndex, offsetByCharacters: source.count))
+            return box
         }
+        return nil
     }
 
     private static func trimmed(_ text: AttributedString) -> AttributedString {

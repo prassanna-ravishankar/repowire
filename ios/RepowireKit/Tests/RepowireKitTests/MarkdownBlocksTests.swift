@@ -58,9 +58,11 @@ import Testing
         #expect(try #require(block(containing: "Switch the daemon")).marker == "3.")
     }
 
-    @Test func `task items read as boxes`() throws {
-        #expect(String(try #require(block(containing: "review the docs")).text.characters) == "☐ review the docs")
-        #expect(String(try #require(block(containing: "run the rehearsal")).text.characters) == "☑ run the rehearsal")
+    @Test func `task items show the box alone, in place of the bullet`() throws {
+        let todo = try #require(block(containing: "review the docs"))
+        #expect(todo.marker == "☐" && String(todo.text.characters) == "review the docs")
+        let done = try #require(block(containing: "run the rehearsal"))
+        #expect(done.marker == "☑" && String(done.text.characters) == "run the rehearsal")
     }
 
     @Test func `quotes, rules, code and raw HTML`() throws {
