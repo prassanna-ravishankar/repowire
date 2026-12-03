@@ -90,7 +90,10 @@ struct PeersView: View {
             .sensoryFeedback(.selection, trigger: collapsedStorage)
             .pageBackground()
             .overlay {
-                if model.lastUpdated != nil && model.listedPeers.isEmpty {
+                if !model.hasReadPeers && model.listedPeers.isEmpty {
+                    // As the web says it until the first answer arrives (#873).
+                    ProgressView("Reading agents").accessibilityIdentifier("agents.reading")
+                } else if model.listedPeers.isEmpty {
                     CalmEmpty(
                         title: "No agents yet", line: "Your agents appear here when they start.",
                         detail: "Start a session on a computer running `repowire up`.")
