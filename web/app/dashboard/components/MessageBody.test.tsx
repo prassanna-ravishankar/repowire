@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { MessageBody } from "./MessageBody";
@@ -92,5 +94,72 @@ describe("MessageBody: one GFM renderer for every message body", () => {
     expect(el.querySelector("b")).toBeNull();
     expect(el.textContent).toContain("<script>alert(1)</script>");
     expect(el.textContent).toContain("<b>not bold</b>");
+  });
+});
+
+// The sample iOS and web both check (testdata/markdown/gfm-sample.md, from the repo root).
+describe("MessageBody on the shared GFM sample", () => {
+  const SHARED = readFileSync(resolve(__dirname, "../../../../testdata/markdown/gfm-sample.md"), "utf8");
+  function shared() {
+    render(<MessageBody text={SHARED} />);
+    return screen.getByTestId("message-body");
+  }
+
+  it("heading levels 1, 2, 3 and 4", () => {
+    const el = shared();
+    expect(["h1", "h2", "h3", "h4"].map((h) => el.querySelector(h)?.textContent)).toEqual(["Release status", "What shipped", "Steps", "Small heading"]);
+  });
+
+  it("the javascript: link is unlinked but keeps its text; the image is a link; the others open", () => {
+    const el = shared();
+    const links = [...el.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]);
+    expect(links.some(([, href]) => href?.startsWith("javascript:"))).toBe(false);
+    expect(el.textContent).toContain("a script");
+    expect(el.querySelector("img")).toBeNull();
+    expect(links).toContainEqual(["relay diagram", "https://example.com/relay.png"]);
+    expect(links).toContainEqual(["docs", "https://repowire.io/docs"]);
+    // A CommonMark autolink shows its whole URL, scheme included.
+    expect(links).toContainEqual(["mailto:team@example.com", "mailto:team@example.com"]);
+    expect(links).toContainEqual(["https://example.com/a?b=1", "https://example.com/a?b=1"]);
+  });
+
+  it("a single newline is a line break", () => {
+    const el = shared();
+    const p = [...el.querySelectorAll("p")].find((x) => x.textContent?.includes("A single newline"))!;
+    expect(p.querySelector("br")).toBeTruthy();
+  });
+
+  it("\"write the notes\" is a bullet nested one level under 2.", () => {
+    const el = shared();
+    const second = el.querySelectorAll("ol > li")[1];
+    expect(second.firstChild?.textContent?.trim()).toBe("Tag the release");
+    expect([...second.querySelectorAll(":scope > ul > li")].map((li) => li.textContent)).toEqual(["write the notes", "post them"]);
+  });
+
+  it("task boxes: unchecked for review the docs, checked for run the rehearsal", () => {
+    const el = shared();
+    const box = (text: string) => [...el.querySelectorAll("li")].find((li) => li.textContent?.includes(text))?.querySelector<HTMLInputElement>("input[type=checkbox]");
+    expect(box("review the docs")?.checked).toBe(false);
+    expect(box("run the rehearsal")?.checked).toBe(true);
+  });
+
+  it("the table's alignments are left, center, right", () => {
+    const el = shared();
+    const heads = [...el.querySelectorAll("th")];
+    expect(heads.map((th) => th.textContent)).toEqual(["Machine", "Home", "Version"]);
+    expect(heads.map((th) => th.style.textAlign || th.getAttribute("align"))).toEqual(["left", "center", "right"]);
+  });
+
+  it("the swift fence and the indented code are code blocks", () => {
+    const el = shared();
+    const blocks = [...el.querySelectorAll("pre code")];
+    expect(blocks.map((c) => c.textContent)).toEqual(["let ok = true\nprint(ok)\n", "indented code block\n"]);
+    expect(blocks[0].className).toContain("language-swift");
+  });
+
+  it("the <div> shows as text", () => {
+    const el = shared();
+    expect(el.querySelector("div div, b")).toBeNull();
+    expect(el.textContent).toContain("<div>raw <b>html</b> stays as text</div>");
   });
 });
