@@ -20,7 +20,7 @@ import type { Event, Peer } from "./types";
 import { isConversationEvent, isInboxEvent, isLifecycleEvent, labelOf, peerLabel } from "./types";
 import { CommandPalette, useCommandShortcut, type Command } from "./components/CommandPalette";
 import { useConversations } from "./lib/conversation";
-import { applyPeerEvent, turnUnknown } from "./lib/peerEvents";
+import { peerEventEffect } from "./lib/peerEvents";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
 
@@ -194,18 +194,16 @@ function DashboardInner() {
         return next.length > 500 ? next.slice(-500) : next;
       });
       if (isLifecycleEvent(event)) {
-        // A status change is applied to its row; anything else (an agent
-        // joining, renamed, removed, its details changed) reads the list again.
-        const patched = applyPeerEvent(lastPeersRef.current, event);
-        if (patched) {
-          lastPeersRef.current = patched;
-          setPeers(patched);
+        // A status event patches its row; a roster event (or a status event
+        // for an agent not listed) reads the list again; a notice does neither.
+        const effect = peerEventEffect(lastPeersRef.current, event);
+        if (effect === "read") {
+          requestPeers();
+        } else if (effect) {
+          lastPeersRef.current = effect.patch;
+          setPeers(effect.patch);
           // A read in flight may answer from before this change: read once more after it.
           if (peersInFlight.current) peersAgain.current = true;
-          // Online without its turn (idle or awaiting input): the daemon knows; read, coalesced.
-          if (turnUnknown(event)) requestPeers();
-        } else {
-          requestPeers();
         }
         bumpConversation();
       }

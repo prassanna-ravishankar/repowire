@@ -345,7 +345,7 @@ describe("Dashboard reads of the agents (#865)", () => {
     act(() => FakeEventSource.instances[0].onopen?.());
     act(() => event(1, "peer_renamed", { peer_id: "p1" }));
     await waitFor(() => expect(reads.count).toBe(2));
-    act(() => event(2, "peer_status", { peer_id: "p1", status: "busy" }));
+    act(() => event(2, "peer_status", { peer_id: "p1", status: "busy", turn_state: "working" }));
     expect(within(screen.getByRole("button", { name: /^Open alpha:/ })).getByTestId("badge-working")).toBeInTheDocument();
     // The read in flight answers from before the change; the one after it has it.
     await act(async () => release[0](jsonResponse({ self: "laptop", peers: [row("p1", "alpha")] })));
@@ -354,7 +354,7 @@ describe("Dashboard reads of the agents (#865)", () => {
     expect(await within(screen.getByRole("button", { name: /^Open alpha:/ })).findByTestId("badge-working")).toBeInTheDocument();
   });
 
-  it("a burst of 20 events costs at most 2 reads; status changes that carry their turn cost none: they are applied to the row", async () => {
+  it("a burst of 20 events costs at most 2 reads; status changes and notices cost none", async () => {
     const reads = stubPeers(() => jsonResponse({ self: "laptop", peers: [row("p1", "alpha"), row("p2", "bravo")] }));
     await openAgents();
     expect(await screen.findByRole("button", { name: /^Open alpha:/ })).toBeInTheDocument();
@@ -378,15 +378,26 @@ describe("Dashboard reads of the agents (#865)", () => {
     expect(within(screen.getByRole("button", { name: /^Open alpha:/ })).queryByTestId("badge-working")).toBeNull();
     expect(reads.count).toBe(1);
 
-    // Today's daemon sends no turn_state: online is idle or awaiting input, which
-    // only the daemon knows. Twenty such changes cost one coalesced read.
-    const beforeStatus = reads.count;
-    act(() => {
-      for (let n = 60; n < 80; n++) event(n, "peer_status", { peer_id: "p2", status: n % 2 ? "busy" : "online" });
-    });
-    await waitFor(() => expect(reads.count).toBeGreaterThan(beforeStatus));
+    // Without turn_state (an older daemon) the row keeps its turn, never a
+    // guess, and still costs no read.
+    // bravo's last turn was working (event 20); idle, then busy with no turn,
+    // keeps idle: a guess would have said working.
+    act(() => event(23, "peer_status", { peer_id: "p2", status: "online", turn_state: "idle" }));
+    act(() => event(24, "peer_status", { peer_id: "p2", status: "busy" }));
     await settle(400);
-    expect(reads.count - beforeStatus).toBeLessThanOrEqual(2);
+    expect(reads.count).toBe(1);
+    const bravo = screen.getByRole("button", { name: /^Open bravo:/ });
+    expect(within(bravo).queryByTestId("badge-working")).toBeNull();
+    expect(within(bravo).getByTestId("badge-online")).toBeInTheDocument();
+
+    // Notices (a contradiction, an agent not addressable) cost nothing.
+    act(() => {
+      event(25, "peer_contradiction", { peer_id: "p1" });
+      event(26, "peer_not_addressable", { peer_id: "p2" });
+      event(27, "offline_peer_still_has_runtime_evidence", { peer_id: "p1" });
+    });
+    await settle(400);
+    expect(reads.count).toBe(1);
 
     // 20 changes in who is listed: coalesced into one read (two at most).
     const before = reads.count;
