@@ -434,6 +434,14 @@ struct ConversationView<Top: View>: View {
             loadError = (error as? MeshError) ?? .server(status: 0, message: error.localizedDescription)
         }
         loading = false
+        // Tall bubbles (full text, markdown) settle after the lazy stack's
+        // first height estimate, which left the thread short of the newest
+        // message (build 25 CI: the bubble 85 pt below the screen). Land on
+        // it once the rows are in, unless you are reading higher up.
+        if !reading {
+            try? await Task.sleep(for: .milliseconds(50))
+            if !reading { position.scrollTo(edge: .bottom) }
+        }
     }
 
     private func loadOlder(_ peer: Peer) async {
