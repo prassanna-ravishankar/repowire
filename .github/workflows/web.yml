@@ -31,6 +31,11 @@ jobs:
         working-directory: web
         run: npm ci
 
+      # Deploy needs this job: a failing test stops the hosted dashboard deploy.
+      - name: Test
+        working-directory: web
+        run: npm test -- --run
+
       - name: Build static export
         working-directory: web
         env:
