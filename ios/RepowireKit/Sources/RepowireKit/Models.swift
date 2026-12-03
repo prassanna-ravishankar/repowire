@@ -35,6 +35,8 @@ public struct Peer: Codable, Identifiable, Hashable, Sendable {
     /// Read from its own machine (home unreachable): the label as every other
     /// machine shows it ("Bob on desk"), to use as given.
     public var remoteLabel: String?
+    /// The same row's ready-made handle from other machines (`name@machine`).
+    public var remoteName: String?
     /// What to send to to reach it (`peer_id@machine` for one on another
     /// machine), as the daemon says; the client never builds it. Nil from
     /// older daemons.

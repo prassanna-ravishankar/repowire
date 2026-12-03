@@ -436,6 +436,11 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         let api = StubProtocol.api("remote-label.test") { _ in (200, json(rows)) }
         let peer = try #require(try await api.peers(machine: "desk").first)
         #expect(peer.label == "Bob on desk" && peer.address == "p2@desk" && peer.machineId == "desk")
+        let named = #"{"peers":[{"peer_id":"p3","name":"ann","status":"online","remote_name":"ann@desk"}]}"#
+        let given = StubProtocol.api("remote-name.test") { _ in (200, json(named)) }
+        #expect(try await given.peers(machine: "desk").first?.remoteName == "ann@desk")
+        // A daemon too old to send remote_name: made once, in the read.
+        #expect(peer.remoteName == "bob@desk")
     }
 
     @Test func `machine lists join with and, no serial comma`() {

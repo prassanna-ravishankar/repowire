@@ -753,10 +753,10 @@ final class AppModel {
     /// How the web names an agent in a sentence: `@name`, and `@machine`
     /// after it for one on another machine. Never its peer_id.
     func handle(_ peer: Peer) -> String {
-        // Home's all-machines rows already read name@machine; a row read on
-        // its own machine (home unreachable) does not.
-        guard isRemote(peer), !peer.wireName.contains("@"), let machine = peer.machineId else { return "@\(peer.wireName)" }
-        return "@\(peer.wireName)@\(machine)"
+        // Another machine's agent: its remote_name as given (a direct read);
+        // home's all-machines rows already name it name@machine.
+        guard isRemote(peer), let remote = peer.remoteName?.nilIfEmpty else { return "@\(peer.wireName)" }
+        return "@\(remote)"
     }
 
     /// The same for any id: a loaded agent's handle; else the name home

@@ -144,8 +144,13 @@ public struct RelayAPI: MeshService {
         try await on(machine).peers().map { peer in
             var peer = peer
             peer.machineId = machine
-            // Read on its own machine: the label every other machine shows.
-            if machine != nil, let remote = peer.remoteLabel, !remote.isEmpty { peer.label = remote }
+            // Read on its own machine: the label and handle every other machine
+            // shows, as given. A daemon too old to send remote_name: its
+            // name@machine, made here once.
+            if let machine {
+                if let remote = peer.remoteLabel, !remote.isEmpty { peer.label = remote }
+                if peer.remoteName?.isEmpty != false { peer.remoteName = "\(peer.wireName)@\(machine)" }
+            }
             return peer
         }
     }

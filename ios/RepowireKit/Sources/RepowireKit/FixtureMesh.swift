@@ -594,6 +594,7 @@ public actor FixtureMesh: MeshService {
         // As the build box itself serves it; everyPeer shows the cross-machine form.
         peer.label = "Gpu runner"
         peer.remoteLabel = "Gpu runner on build-box"
+        peer.remoteName = "gpu-runner@build-box"
         peer.circleShared = false
         peer.path = "~/bench"
         return peer
