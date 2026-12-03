@@ -519,6 +519,26 @@ describe("ConversationView follows the newest item", () => {
   });
 });
 
+describe("ConversationView All rows", () => {
+  it("a row with no recipient names the sender alone; its excerpt reads as one plain line", async () => {
+    const TURN: ConvItem = { ...ASK, id: "turn-1", source: "turn", kind: "activity", type: "turn", state: undefined, correlation_id: undefined, unread: false, from: { peer_id: ORCH.peer_id, name: "orchestrator" }, to: { name: "" }, excerpt: "Prass asked why **All** looks sparser" };
+    stubFetch({ items: [TURN], openAsks: [] });
+    render(<Harness />);
+    const row = (await inThread("Prass asked why All looks sparser")).parentElement!;
+    expect(row.textContent).toContain("@orchestrator");
+    expect(row.textContent).not.toContain("→");
+    expect(row.textContent).not.toContain("an agent");
+  });
+
+  it("a nameless agent with an id is still a recipient: an agent", async () => {
+    const SENT: ConvItem = { ...ASK, id: "ev-2", source: "event", kind: "activity", type: "delivery", state: undefined, correlation_id: undefined, unread: false, from: { peer_id: ORCH.peer_id, name: "orchestrator" }, to: { peer_id: "repow-gone-1", name: "" }, excerpt: "notify queued" };
+    stubFetch({ items: [SENT], openAsks: [] });
+    render(<Harness />);
+    const row = (await inThread("notify queued")).parentElement!;
+    expect(row.textContent).toContain("@orchestrator → an agent");
+  });
+});
+
 describe("ConversationView forward", () => {
   it("forwards an item to the chosen agent with a note", async () => {
     const { calls } = stubFetch();

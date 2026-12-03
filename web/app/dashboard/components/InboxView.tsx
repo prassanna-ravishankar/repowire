@@ -19,6 +19,7 @@ import { EmptyState } from "../../ui";
 import { AttachmentChips } from "./AttachmentChips";
 import { HOME_OFFLINE } from "../lib/conversation";
 import { MessageBody } from "./MessageBody";
+import { plainPreview } from "../lib/plain";
 
 const KIND_LABEL: Record<InboxItem["kind"], string> = {
   notify: "Message",
@@ -33,9 +34,6 @@ function kindTone(kind: InboxItem["kind"]): string {
   return "border-border-faint bg-surface-container-low text-outline";
 }
 
-function preview(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
-}
 
 /** Who sent it, by the one naming rule (lib/names). */
 function senderOf(item: InboxItem): Party {
@@ -218,7 +216,7 @@ function InboxRow({ item, active, onClick }: { item: InboxItem; active: boolean;
             re #{item.correlation_id}
           </span>
         )}
-        <span className="min-w-0 flex-1 truncate font-mono text-[11px] leading-5 text-outline">{preview(item.text)}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-[11px] leading-5 text-outline">{plainPreview(item.text)}</span>
         {item.replied && <span className="shrink-0 font-mono text-[11px] text-outline" title="replied">↩</span>}
       </div>
     </button>
