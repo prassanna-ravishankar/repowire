@@ -31,6 +31,9 @@ func parkRig(t *testing.T) (*Hub, *state.Store, proto.PeerID, *http.ServeMux) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
+	// Registered after the store's, so it runs first: a replay still writing
+	// when the test returns finishes before the store closes (#825, as #839).
+	t.Cleanup(h.wsHandlers.Wait)
 	h.WithReadDeps(service.NewAskTracker(0), store)
 	h.WithSessionRoutes(h.reg, store)
 	path := "/work/app"
