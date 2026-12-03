@@ -57,6 +57,22 @@ final class AccessibilityAuditTests: XCTestCase {
         try audit(app, "settings")
     }
 
+    /// An open thread goes idle: no animation, scroll guard or timer keeps the
+    /// app busy (the first sideways guard did, and hung CI). XCTCPUMetric
+    /// records the app's CPU time over 5 idle seconds; the job log carries it.
+    func testALongThreadGoesIdle() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.openOrchestrator()
+        app.textViews["composer.text"].waitToAppear()
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTCPUMetric(application: app)], options: options) {
+            // Idle on purpose: this is the interval being measured.
+            Thread.sleep(forTimeInterval: 5)
+        }
+    }
+
     /// At the largest accessibility text size every element of a thread stays
     /// inside the screen's width: the audit's Dynamic Type pass found one that
     /// overflowed (its scroll-to-visible moved the thread 16 pt sideways, #846).
