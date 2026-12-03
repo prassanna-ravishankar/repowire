@@ -622,13 +622,16 @@ export function PeerView({
   // rewraps a table) keep a reader at the newest message there, not short of
   // it; one reading further up stays put.
   useEffect(() => {
+    // The rows (which grow) and the scroller round them (which a resize changes).
     const content = bottomRef.current?.parentElement;
-    if (!content || typeof ResizeObserver === "undefined") return;
+    const viewport = content?.parentElement;
+    if (!content || !viewport || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
       if (protectedNow || holdJumpRef.current || bottomSeenRef.current === false) return;
       toNewest();
     });
     observer.observe(content);
+    observer.observe(viewport);
     return () => observer.disconnect();
   }, [activeTab, protectedNow]);
 
@@ -743,6 +746,7 @@ export function PeerView({
               onJump={jumpToSearchResult}
             />
             )}
+            <div data-testid="thread-content">
             {thread.length === 0 ? (
               <div className="py-10 font-mono text-xs leading-6 text-outline">
                 {timelineLoading && !timelineInitialized ? (
@@ -793,6 +797,7 @@ export function PeerView({
               })
             )}
             <div ref={bottomRef} />
+            </div>
           </div>
 
           {/* Session controls act on the agent's own machine: home can't. */}

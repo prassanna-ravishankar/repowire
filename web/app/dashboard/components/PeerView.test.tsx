@@ -1841,15 +1841,18 @@ describe("PeerView asks to the human: closed and answered (#706 review)", () => 
       disconnect() {}
     });
     let grow: () => void = () => {};
+    const observed: Element[] = [];
     vi.stubGlobal("ResizeObserver", class {
       constructor(cb: () => void) {
         grow = () => act(() => cb());
       }
-      observe() {}
+      observe(el: Element) { observed.push(el); }
       disconnect() {}
     });
     render(<PeerView peer={PEER} apiBase="" onClose={() => {}} onSent={() => {}} events={[chatTurn("e1", "a long table", "2025-01-01T00:00:01Z")]} />);
     await screen.findByText("a long table");
+    // The rows themselves are watched (they grow; the scroller round them doesn't).
+    expect(observed).toContain(screen.getByTestId("thread-content"));
     report(true);
     scrollSpy.mockClear();
     grow(); // the table rewrapped
