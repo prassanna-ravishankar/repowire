@@ -115,8 +115,8 @@ describe("peersOn", () => {
     expect(urls).toEqual(["/peers desk"]);
     // A row's machine is its host's name, kept as given; readOn is the machine id.
     expect(rows?.map((p) => [p.peer_id, p.machine, p.readOn])).toEqual([["a", "desk", "desk"], ["b", "laptop", "desk"], ["c", undefined, "desk"]]);
-    // Labelled as the daemon labels another machine's agents.
-    expect(rows?.map((p) => p.label)).toEqual(["A on desk", undefined, undefined]);
+    // Named and labelled as home's daemon names another machine's agents.
+    expect(rows?.map((p) => [p.name, p.label])).toEqual([["a@desk", "A on desk"], ["b@desk", undefined], ["c@desk", undefined]]);
   });
 
   it("an offline machine (404 machine_offline), or a direct daemon that refuses another (421), gives no rows", async () => {

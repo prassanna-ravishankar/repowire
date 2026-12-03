@@ -357,7 +357,7 @@ export function PeerView({
     setSearchDegradation(null);
     try {
       const url = new URL(
-        `${apiBase}/peers/${encodeURIComponent(peer.name)}/timeline/search`,
+        `${apiBase}/peers/${encodeURIComponent(peer.peer_id)}/timeline/search`,
         window.location.origin,
       );
       url.searchParams.set("q", q);
@@ -434,7 +434,7 @@ export function PeerView({
       setTimelineError(null);
       try {
         const url = new URL(
-          `${apiBase}/peers/${encodeURIComponent(peer.name)}/transcript`,
+          `${apiBase}/peers/${encodeURIComponent(peer.peer_id)}/transcript`,
           window.location.origin,
         );
         url.searchParams.set("limit", sessionId ? "50" : "1");
@@ -1508,7 +1508,7 @@ function HistoryPane({ peer, apiBase, target }: { peer: Peer; apiBase: string; t
     setLoading(true);
     setError(null);
     try {
-      const url = new URL(`${apiBase}/peers/${encodeURIComponent(peer.name)}/transcript`, window.location.origin);
+      const url = new URL(`${apiBase}/peers/${encodeURIComponent(peer.peer_id)}/transcript`, window.location.origin);
       url.searchParams.set("limit", "50");
       if (before) url.searchParams.set("before", before);
       const res = await fetchOn(url.toString().replace(window.location.origin, ""), target, {
@@ -2217,7 +2217,7 @@ function ComposeBar({
       // another machine without one can't be sent to (the web never builds one).
       const to = sendAddress(peer.peer_id, { address: peer.address, elsewhere: Boolean(target) });
       if (to === null) {
-        setError(noAddressText(`@${peerLabel(peer)}@${target}`));
+        setError(noAddressText(`@${peerLabel(peer)}`));
         return;
       }
       if (file) {
@@ -2698,7 +2698,7 @@ function McpPanel({ peer, apiBase }: { peer: Peer; apiBase: string }) {
       setCrossHost(false);
       setUnsupported(false);
       try {
-        const r = await fetch(`${apiBase}/peers/${encodeURIComponent(peer.name)}/mcp`);
+        const r = await fetch(`${apiBase}/peers/${encodeURIComponent(peer.peer_id)}/mcp`);
         if (r.status === 409) {
           const body = await r.json().catch(() => ({}));
           if (body?.detail?.error === "cross_host") {
@@ -2738,7 +2738,7 @@ function McpPanel({ peer, apiBase }: { peer: Peer; apiBase: string }) {
   async function handleRemove(name: string) {
     if (!confirm(`Remove MCP server "${name}"?`)) return;
     const r = await fetch(
-      `${apiBase}/peers/${encodeURIComponent(peer.name)}/mcp/${encodeURIComponent(name)}`,
+      `${apiBase}/peers/${encodeURIComponent(peer.peer_id)}/mcp/${encodeURIComponent(name)}`,
       { method: "DELETE" }
     );
     if (!r.ok) {
@@ -2902,7 +2902,7 @@ function AddMcpForm({
     setSubmitting(true);
     try {
       const r = await fetch(
-        `${apiBase}/peers/${encodeURIComponent(peer.name)}/mcp?scope=${scope}`,
+        `${apiBase}/peers/${encodeURIComponent(peer.peer_id)}/mcp?scope=${scope}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },

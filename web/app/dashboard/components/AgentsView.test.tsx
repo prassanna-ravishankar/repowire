@@ -68,7 +68,7 @@ describe("agentSections", () => {
 describe("AgentsView: an agent on another machine that needs you", () => {
   it("shows its open ask, matched by from_remote (the id is opaque)", () => {
     // Remote because it was read from desk, not because its host's name differs.
-    const far = peer({ name: "far", machine: "desk.local", readOn: "desk" });
+    const far = peer({ name: "far@desk", machine: "desk", readOn: "desk" });
     const near = peer({ name: "near", machine: "laptop.local" });
     const ask: InboxItem = { ...ASK, id: "inb-far", from: "far", from_peer_id: "opaque-7f3", from_remote: { machine: "desk", peer_id: far.peer_id }, text: "ship desk?" };
     view([far, near], [ask]);
@@ -110,7 +110,8 @@ describe("AgentsView without /machines (an older daemon)", () => {
 
 describe("AgentsView across machines", () => {
   const LAPTOP = peer({ name: "a", machine: "laptop.local", circle: "team" });
-  const DESK = peer({ name: "b", machine: "desk.local", readOn: "desk", circle: "team" });
+  // As GET /peers?machines=all gives another machine's agent: its name says where.
+  const DESK = peer({ name: "b@desk", machine: "desk", readOn: "desk", circle: "team" });
 
   it("on one machine: no grouping choice and no machine on rows", () => {
     window.localStorage.clear();
@@ -123,7 +124,9 @@ describe("AgentsView across machines", () => {
     window.localStorage.clear();
     const { unmount } = view([LAPTOP, DESK]);
     expect(screen.getByRole("button", { name: /^Open @a@laptop:/ })).toBeTruthy();
-    expect(screen.getAllByTestId("row-machine").map((e) => e.textContent).sort()).toEqual(["@desk", "@laptop"]);
+    expect(screen.getByRole("button", { name: /^Open @b@desk:/ })).toBeTruthy();
+    // This machine's row adds where it runs; the other's name already says it.
+    expect(screen.getAllByTestId("row-machine").map((e) => e.textContent)).toEqual(["@laptop"]);
     expect(screen.getByRole("region", { name: "All agents" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("radio", { name: "By machine" }));
@@ -141,9 +144,11 @@ describe("AgentsView across machines", () => {
   it("by machine, a row keeps its machine where the section doesn't name one (the orchestrator, a lone group)", () => {
     window.localStorage.setItem("repowire.agents.groupBy", "machine");
     const O1 = peer({ name: "orch", peer_id: "repow-o1", role: "orchestrator", machine: "laptop.local" });
-    const O2 = peer({ name: "orch", peer_id: "repow-o2", role: "orchestrator", machine: "desk.local", readOn: "desk" });
+    const O2 = peer({ name: "orch@desk", peer_id: "repow-o2", role: "orchestrator", machine: "desk", readOn: "desk" });
     view([O1, O2, LAPTOP, DESK]);
-    expect(within(screen.getByRole("region", { name: "Orchestrator" })).getAllByTestId("row-machine").map((e) => e.textContent).sort()).toEqual(["@desk", "@laptop"]);
+    const orchestrators = within(screen.getByRole("region", { name: "Orchestrator" }));
+    expect(orchestrators.getAllByTestId("row-machine").map((e) => e.textContent)).toEqual(["@laptop"]);
+    expect(orchestrators.getByRole("button", { name: /^Open @orch@desk:/ })).toBeTruthy();
     expect(within(screen.getByRole("region", { name: "desk" })).queryByTestId("row-machine")).toBeNull();
     // A search that leaves one machine's group: its title is "All agents", so the row names its machine again.
     fireEvent.change(screen.getByLabelText("Search agents"), { target: { value: "laptop" } });
@@ -259,7 +264,7 @@ describe("AgentsView", () => {
 describe("AgentsView labels (#832)", () => {
   it("a row reads by its label, its machine beside it as on desk; no label, the handle", () => {
     const LAB = peer({ name: "repowire-3-claude-code", label: "Repowire 3", machine: "laptop.local" });
-    const FAR = peer({ name: "bob-claude-code", label: "Bob", machine: "desk.local", readOn: "desk" });
+    const FAR = peer({ name: "bob-claude-code@desk", label: "Bob on desk", machine: "desk", readOn: "desk" });
     const PLAIN = peer({ name: "plain" });
     view([LAB, FAR, PLAIN]);
     expect(screen.getByRole("button", { name: /^Open Repowire 3 on laptop:/ }).textContent).toContain("R3");

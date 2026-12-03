@@ -163,14 +163,10 @@ export function peerLabel(peer: Peer): string {
   return peer.display_name || peer.name;
 }
 
-/** An agent's label as this dashboard reads it. A row read from another
- *  machine carries that machine's own label ("Bob"), so it gains the machine,
- *  as home's daemon names it ("Bob on desk"). Once the dashboard reads
- *  GET /peers?machines=all (#820), whose rows are labelled so already, use
- *  the row's label as given. */
+/** An agent's label as this dashboard reads it: the daemon's, as given. The
+ *  daemon labels every machine's agents together (GET /peers?machines=all,
+ *  #820), so one on another machine already reads "Bob on desk". */
 export function labelOf(peer: Peer): string | undefined {
-  // The daemon labels every machine's agents together (GET /peers?machines=all):
-  // one on another machine already reads "Bob on desk".
   return peer.label || undefined;
 }
 

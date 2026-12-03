@@ -225,8 +225,9 @@ export function keepUnread(read: PeersEverywhere, last: Peer[]): Peer[] {
 /**
  * Another machine's agents read from it directly (GET /peers through the
  * tunnel), for when home cannot read them (home unreachable). Each is marked
- * with its machine (readOn) and labelled as the daemon labels it ("Bob on
- * desk"). An offline machine (404 machine_offline) gives none, and so does a
+ * with its machine (readOn) and named and labelled as home's daemon names
+ * another machine's agents (bob@desk, "Bob on desk"), so every remote row has
+ * one shape. An offline machine (404 machine_offline) gives none, and so does a
  * daemon reached directly that refuses another machine (421
  * machine_mismatch). A read that fails any other way gives null, so the
  * caller can keep what it last read and say so.
@@ -240,7 +241,8 @@ export async function peersOn(apiBase: string, machine: string): Promise<Peer[] 
     }
     const data = (await res.json()) as { peers?: Peer[] } | Peer[];
     const rows = Array.isArray(data) ? data : data.peers ?? [];
-    return rows.map((p) => ({ ...p, readOn: machine, label: p.label ? `${p.label} on ${machine}` : undefined }));
+    const at = (name: string) => (name ? `${name}@${machine}` : name);
+    return rows.map((p) => ({ ...p, readOn: machine, name: at(p.name), display_name: at(p.display_name), label: p.label ? `${p.label} on ${machine}` : undefined }));
   } catch {
     return null;
   }
