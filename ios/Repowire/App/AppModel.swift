@@ -525,13 +525,16 @@ final class AppModel {
         async let events = service.events(since: nil)
         async let jobs: Void = loadJobsIfVisible()
         async let inbox = service.inbox()
+        async let conversations = service.conversations()
         var failure: Error?
         do { self.peers = try await peers } catch { failure = error }
         do { self.events = Array(try await events.suffix(Self.eventWindow)) } catch { failure = failure ?? error }
         do { try await jobs } catch { failure = failure ?? error }
+        // What the daemon offers (Forward) before the items it applies to: a
+        // question's menu read without Forward while the list still loaded.
+        if let list = try? await conversations { apply(list) }
         // A daemon without a human peer answers 503 here; the rest still works.
         do { self.inboxItems = try await inbox } catch { log.error("inbox: \(error.localizedDescription, privacy: .public)") }
-        await reloadConversations()
         if let failure {
             lastError = failure.localizedDescription
             if case MeshError.unauthorized = failure { connection = .failed(failure.localizedDescription) }
@@ -594,6 +597,10 @@ final class AppModel {
 
     func reloadConversations() async {
         guard let list = try? await service?.conversations() else { return }
+        apply(list)
+    }
+
+    private func apply(_ list: ConversationList) {
         // Only on a change: every message's menu reads these, and an
         // @Observable set redraws its readers even when the value is the same.
         learn(list.conversations.map { ($0.peer, $0.remote) })
