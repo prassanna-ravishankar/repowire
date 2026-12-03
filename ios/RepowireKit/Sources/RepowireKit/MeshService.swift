@@ -73,6 +73,9 @@ public protocol MeshService: Sendable {
     func machines() async throws -> [Machine]
     /// One machine's agents, each marked with that machine.
     func peers(machine: String?) async throws -> [Peer]
+    /// Every machine's agents in one read (`GET /peers?machines=all`, #820):
+    /// nil from a daemon before it, which lists only its own.
+    func everyPeer() async throws -> EveryPeer?
     func transcript(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TranscriptPage
     func pane(peerId: String, machine: String?) async throws -> PaneSnapshot
     func paneStream(peerId: String, machine: String?) -> AsyncThrowingStream<PaneSnapshot, Error>

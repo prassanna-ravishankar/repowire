@@ -113,6 +113,29 @@ public struct RelayAPI: MeshService {
         return list.sorted { ($0.isHome ? 0 : 1, $0.id) < ($1.isHome ? 0 : 1, $1.id) }
     }
 
+    public func everyPeer() async throws -> EveryPeer? {
+        struct Wire: Decodable {
+            var peers: Lossy<Peer>
+            var selfId: String?
+            var partial: [String]?
+            enum CodingKeys: String, CodingKey {
+                case peers
+                case selfId = "self"
+                case partial
+            }
+        }
+        let query = [URLQueryItem(name: "machines", value: "all")]
+        let wire = try Self.decoder.decode(Wire.self, from: await data(for: request("peers", query: query)))
+        // A daemon before #820 ignores the query and names no `self`.
+        guard let selfId = wire.selfId, !selfId.isEmpty else { return nil }
+        let peers = wire.peers.elements.map { peer in
+            var peer = peer
+            if let machine = peer.machine, machine != selfId { peer.machineId = machine }
+            return peer
+        }
+        return EveryPeer(peers: peers, selfId: selfId, partial: wire.partial ?? [])
+    }
+
     /// That machine's agents, each marked with where it runs.
     public func peers(machine: String?) async throws -> [Peer] {
         // Every row is that machine's: a row's `machine` is its host, which
@@ -121,6 +144,8 @@ public struct RelayAPI: MeshService {
         try await on(machine).peers().map { peer in
             var peer = peer
             peer.machineId = machine
+            // Read on its own machine: the label every other machine shows.
+            if machine != nil, let remote = peer.remoteLabel, !remote.isEmpty { peer.label = remote }
             return peer
         }
     }

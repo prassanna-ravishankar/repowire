@@ -32,6 +32,9 @@ public struct Peer: Codable, Identifiable, Hashable, Sendable {
     /// The friendly name the daemon computes for lists and titles ("Repowire
     /// 3", "Bob on desk"); nil from older daemons and for the human and bridges.
     public var label: String?
+    /// Read from its own machine (home unreachable): the label as every other
+    /// machine shows it ("Bob on desk"), to use as given.
+    public var remoteLabel: String?
     /// What to send to to reach it (`peer_id@machine` for one on another
     /// machine), as the daemon says; the client never builds it. Nil from
     /// older daemons.

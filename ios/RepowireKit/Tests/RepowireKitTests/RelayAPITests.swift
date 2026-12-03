@@ -412,6 +412,32 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(human.label == nil, "The human and bridges get no label")
     }
 
+    @Test func `every machine's agents come in one read, the other machine's marked by self (#820)`() async throws {
+        let body =
+            #"{"self":"studio","partial":["spare"],"peers":[{"peer_id":"p1","name":"web","status":"online","machine":"studio","label":"Web"},"#
+            + #"{"peer_id":"p2","name":"bob@desk","display_name":"bob@desk","status":"online","machine":"desk","#
+            + #""address":"p2@desk","label":"Bob on desk"}]}"#
+        let api = StubProtocol.api("every-peer.test") { _ in (200, json(body)) }
+        let every = try #require(try await api.everyPeer())
+        #expect(every.selfId == "studio" && every.partial == ["spare"])
+        #expect(every.peers.map(\.machineId) == [nil, "desk"])
+        #expect(every.peers[1].label == "Bob on desk" && every.peers[1].address == "p2@desk" && every.peers[1].wireName == "bob@desk")
+        #expect(StubProtocol.requests("every-peer.test").first?.url?.query == "machines=all")
+        // A daemon before #820 ignores the query: no self, so the app reads each machine.
+        let old = StubProtocol.api("every-peer-old.test") { _ in
+            (200, json(#"{"peers":[{"peer_id":"p1","name":"web","status":"online"}]}"#))
+        }
+        #expect(try await old.everyPeer() == nil)
+    }
+
+    @Test func `a row read on its own machine takes the label every other machine shows`() async throws {
+        let rows =
+            #"{"peers":[{"peer_id":"p2","name":"bob","status":"online","label":"Bob","remote_label":"Bob on desk","address":"p2@desk"}]}"#
+        let api = StubProtocol.api("remote-label.test") { _ in (200, json(rows)) }
+        let peer = try #require(try await api.peers(machine: "desk").first)
+        #expect(peer.label == "Bob on desk" && peer.address == "p2@desk" && peer.machineId == "desk")
+    }
+
     @Test func `machine lists join with and, no serial comma`() {
         #expect([String]().joinedWithAnd == "" && ["a"].joinedWithAnd == "a")
         #expect(["a", "b"].joinedWithAnd == "a and b" && ["a", "b", "c"].joinedWithAnd == "a, b and c")
