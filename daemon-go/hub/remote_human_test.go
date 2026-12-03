@@ -408,7 +408,7 @@ func TestSendToAnOfflineAgentOnAnotherMachine(t *testing.T) {
 	localDetail := fmt.Sprint(local["detail"])
 	code2, far := alpha.post(t, "/ask", map[string]any{"from_peer": string(carol.id), "to_peer": bob.name + "@beta", "text": "ping"})
 	farDetail := fmt.Sprint(far["detail"])
-	if code != code2 || strings.NewReplacer(dave.name, bob.name+"@beta", string(dave.id), string(bob.id)).Replace(localDetail) != farDetail {
+	if code != 503 || code != code2 || localDetail != "Peer "+dave.name+" has no live connection." || farDetail != "Peer "+bob.name+"@beta has no live connection." {
 		t.Fatalf("an agent's ask to an offline agent: here %d %q, elsewhere %d %q", code, localDetail, code2, farDetail)
 	}
 
