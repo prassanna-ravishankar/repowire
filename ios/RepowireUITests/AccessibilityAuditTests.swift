@@ -57,6 +57,25 @@ final class AccessibilityAuditTests: XCTestCase {
         try audit(app, "settings")
     }
 
+    /// At the largest accessibility text size every element of a thread stays
+    /// inside the screen's width: the audit's Dynamic Type pass found one that
+    /// overflowed (its scroll-to-visible moved the thread 16 pt sideways, #846).
+    func testTheLargestTextStaysInTheColumn() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        app.textViews["composer.text"].waitToAppear()
+        let width = app.windows.firstMatch.frame.width
+        var over: [String] = []
+        for element in app.descendants(matching: .any).allElementsBoundByIndex where element.exists {
+            let frame = element.frame
+            guard !frame.isEmpty, frame.height > 1, frame.minX < -0.5 || frame.maxX > width + 0.5 else { continue }
+            over.append("'\(element.label.prefix(40))' type \(element.elementType.rawValue) id '\(element.identifier)' \(frame)")
+        }
+        XCTAssertTrue(over.isEmpty, "Past the screen's edge at the largest text size:\n" + over.prefix(12).joined(separator: "\n"))
+    }
+
     private func audit(_ app: XCUIApplication, _ screen: String) throws {
         // The audit measures pixels: a screen mid-transition failed contrast
         // on every text (12-02, 12-03). Under -stillMotion nothing animates,
