@@ -296,6 +296,10 @@ describe("Dashboard reads of the agents (#865)", () => {
     fireEvent.click(within(places).getByRole("button", { name: "Agents" }));
   }
 
+  // Waits in act: the page's debounce timers (the conversation's, the agents')
+  // fire during them, and their updates must land inside act.
+  const settle = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+
   const event = (n: number, type: string, extra: Record<string, unknown> = {}) =>
     FakeEventSource.instances[0].onmessage?.({ data: JSON.stringify({ id: `ev-${n}`, type, timestamp: `2026-12-03T10:00:${String(n % 60).padStart(2, "0")}Z`, ...extra }) });
 
@@ -308,7 +312,7 @@ describe("Dashboard reads of the agents (#865)", () => {
     act(() => FakeEventSource.instances[0].onopen?.());
     act(() => event(1, "peer_online", { peer_id: "p9" })); // one not listed yet: read again
     await waitFor(() => expect(reads.count).toBe(2));
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
     expect(screen.getByRole("button", { name: /^Open alpha:/ })).toBeInTheDocument();
     expect(screen.queryByText("no agents yet")).toBeNull();
   });
@@ -323,13 +327,13 @@ describe("Dashboard reads of the agents (#865)", () => {
     act(() => FakeEventSource.instances[0].onopen?.());
     act(() => event(1, "peer_online", { peer_id: "p2" }));
     act(() => event(2, "peer_renamed", { peer_id: "p1" }));
-    await new Promise((r) => setTimeout(r, 400)); // past the debounce: still the one read in flight
+    await settle(400); // past the debounce: still the one read in flight
     expect(reads.count).toBe(1);
     await act(async () => release[0](jsonResponse({ self: "laptop", peers: [row("p1", "alpha")] })));
     await waitFor(() => expect(reads.count).toBe(2));
     await act(async () => release[1](jsonResponse({ self: "laptop", peers: [row("p1", "alpha"), row("p2", "bravo")] })));
     expect(await screen.findByRole("button", { name: /^Open bravo:/ })).toBeInTheDocument();
-    await new Promise((r) => setTimeout(r, 20));
+    await settle(20);
     expect(reads.count).toBe(2);
   });
 
@@ -366,7 +370,7 @@ describe("Dashboard reads of the agents (#865)", () => {
       }
       event(21, "peer_status", { peer_id: "p1", status: "busy", turn_state: "working" });
     });
-    await new Promise((r) => setTimeout(r, 400));
+    await settle(400);
     expect(reads.count).toBe(1);
     const alpha = screen.getByRole("button", { name: /^Open alpha:/ });
     expect(within(alpha).getByTestId("badge-working")).toBeInTheDocument();
@@ -381,7 +385,7 @@ describe("Dashboard reads of the agents (#865)", () => {
       for (let n = 60; n < 80; n++) event(n, "peer_status", { peer_id: "p2", status: n % 2 ? "busy" : "online" });
     });
     await waitFor(() => expect(reads.count).toBeGreaterThan(beforeStatus));
-    await new Promise((r) => setTimeout(r, 400));
+    await settle(400);
     expect(reads.count - beforeStatus).toBeLessThanOrEqual(2);
 
     // 20 changes in who is listed: coalesced into one read (two at most).
@@ -390,7 +394,7 @@ describe("Dashboard reads of the agents (#865)", () => {
       for (let n = 30; n < 50; n++) event(n, n % 2 ? "peer_renamed" : "peer_updated", { peer_id: "p2" });
     });
     await waitFor(() => expect(reads.count).toBeGreaterThan(before));
-    await new Promise((r) => setTimeout(r, 400));
+    await settle(400);
     expect(reads.count - before).toBeLessThanOrEqual(2);
   });
 });
