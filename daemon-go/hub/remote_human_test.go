@@ -606,3 +606,47 @@ func TestLocalRowWithoutANameIsUnnamed(t *testing.T) {
 		t.Fatalf("display_name = %q", row.DisplayName)
 	}
 }
+
+// A notify queued for an agent that is away shows "queued for its next
+// turn" at All while it waits, and the row goes once it is delivered. The
+// human's own presence never shows, even under the Peers filter.
+func TestQueuedRowShowsOnlyWhileWaiting(t *testing.T) {
+	_, alpha, _ := humanMesh(t)
+	carol := alpha.agent(t, "carol", "proj", nil)
+	dave := alpha.agent(t, "dave", "proj", nil)
+	offline(t, alpha, dave)
+	sent := decodeBody(t, postJSON(t, alpha.srv.URL+"/notify", map[string]any{"from_peer": string(carol.id), "to_peer": dave.name, "text": "when you're back"}))
+	if sent["delivery_state"] != "queued" {
+		t.Fatalf("notify = %+v", sent)
+	}
+	queuedRows := func() int {
+		n := 0
+		for _, q := range []string{"", "&types=delivery"} {
+			for _, raw := range anyList(decodeBody(t, httpGet(t, alpha.srv.URL+"/conversation?peer="+string(dave.id)+"&zoom=all&limit=200"+q))["items"]) {
+				if it := raw.(map[string]any); it["excerpt"] == "queued for its next turn" && it["type"] == "delivery" {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	if n := queuedRows(); n != 2 {
+		t.Fatalf("queued rows while waiting = %d, want one in the default view and one under types=delivery", n)
+	}
+	back := alpha.agent(t, "dave", "proj", &dave.id)
+	back.next(t, "when you're back")
+	deadline := time.Now().Add(3 * time.Second)
+	for queuedRows() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the queued row stayed after delivery")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	humanID, _ := alpha.h.humanPeer()
+	for _, raw := range anyList(decodeBody(t, httpGet(t, alpha.srv.URL+"/conversation?peer=*&zoom=all&types=peer&limit=200"))["items"]) {
+		it := raw.(map[string]any)
+		if from, _ := it["from"].(map[string]any); from["peer_id"] == string(humanID) {
+			t.Fatalf("the human's presence is shown: %+v", it)
+		}
+	}
+}
