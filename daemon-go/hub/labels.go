@@ -11,7 +11,7 @@ import (
 // labelMemo is one request's labels (#832), computed once.
 type labelMemo struct {
 	once   sync.Once
-	labels map[string]string
+	labels map[string]proto.Label
 }
 
 // peerLabels are the labels of every peer the registry knows (but the human
@@ -25,7 +25,7 @@ type labelMemo struct {
 // its own agents is reproduced only if home has recorded both of them; with
 // one, home reads "Bob on desk" where desk's remote_label says
 // bob-claude-code@desk. Storing remote_label with the record closes it.
-func (h *Hub) peerLabels(ctx context.Context) map[string]string {
+func (h *Hub) peerLabels(ctx context.Context) map[string]proto.Label {
 	var local []proto.LabelPeer
 	human, _ := h.humanPeer()
 	if h.reg != nil {
@@ -60,7 +60,7 @@ func (h *Hub) peerLabels(ctx context.Context) map[string]string {
 		labels := proto.Labels(roster)
 		for _, p := range roster {
 			if label := proto.RemoteLabel(labels[p.ID], p.Name, machine); label != "" {
-				out[p.ID] = label
+				out[p.ID] = proto.Label{Text: label}
 			}
 		}
 	}
@@ -72,9 +72,12 @@ func (h *Hub) lookup() convLookup { return convLookup{h: h, memo: &labelMemo{}} 
 
 // Label is a peer's label, "" for the human, a surface, or a peer with no
 // name (none of them is in the roster).
-func (l convLookup) Label(id string) string {
+func (l convLookup) Label(id string) string { return l.labelOf(id).Text }
+
+// labelOf is a peer's label with whether it fell back, for remote_label.
+func (l convLookup) labelOf(id string) proto.Label {
 	if id == "" {
-		return ""
+		return proto.Label{}
 	}
 	if l.memo == nil {
 		return l.h.peerLabels(context.Background())[id]
