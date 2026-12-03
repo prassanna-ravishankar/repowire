@@ -34,6 +34,8 @@ struct ConversationView<Top: View>: View {
     @State private var reading = false
     /// The thread has landed on its newest message after opening.
     @State private var landed = false
+    /// UI tests only: the thread's horizontal offset, read by the audit test.
+    @State private var sidewaysProbe = ""
     /// New entries that arrived while scrolled up, shown on the jump button.
     @State private var unseen = 0
     @State private var olderFailed = false
@@ -285,6 +287,24 @@ struct ConversationView<Top: View>: View {
             .containerRelativeFrame(.horizontal)
         }
         .scrollPosition($position)
+        // The thread scrolls up and down only. An accessibility scroll to an
+        // element (the audit's, VoiceOver's) moved it 16 pt sideways and it
+        // stayed: offset 0,44 became 16,128 with content and container both
+        // 402 wide (CI, #846). Any sideways offset goes back to 0, y kept.
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            geometry.contentOffset.x
+        } action: { _, x in
+            if x != 0 { position.scrollTo(x: 0) }
+            if Theme.Motion.still { sidewaysProbe = "\(Int(x))" }
+        }
+        .overlay(alignment: .topLeading) {
+            if Theme.Motion.still {
+                Color.clear.frame(width: Theme.Stroke.hairline, height: Theme.Stroke.hairline)
+                    .accessibilityElement()
+                    .accessibilityIdentifier("conversation.sideways")
+                    .accessibilityValue(sidewaysProbe)
+            }
+        }
         .environment(replies)
         .environment(\.offersShareLink, !model.isRemote(peer))
         // Links in messages keep the accent; only the chrome is monochrome.

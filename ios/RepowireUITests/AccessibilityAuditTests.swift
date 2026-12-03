@@ -39,6 +39,11 @@ final class AccessibilityAuditTests: XCTestCase {
         app.buttons["peer.backend"].tap()
         app.textViews["composer.text"].waitToAppear()
         try audit(app, "peer detail")
+        // The audit's own scroll moved the thread sideways once (#846): it
+        // must come back to its column.
+        let sideways = app.descendants(matching: .any)["conversation.sideways"]
+        XCTAssertTrue(
+            [nil, "", "0"].contains(sideways.value as? String), "The thread stays in its column: x offset \(sideways.value ?? "?")")
         // A pushed conversation hides the tab bar: put the keyboard away and go back.
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
