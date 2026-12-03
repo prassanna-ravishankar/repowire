@@ -40,6 +40,8 @@ import Testing
         #expect(links.contains { $0.hasPrefix("mailto:") })
         #expect(!links.contains { $0.hasPrefix("javascript:") })
         #expect(String(text.characters).contains("a script"), "The text stays, unlinked")
+        // A CommonMark autolink shows its whole URL, as the web does.
+        #expect(String(text.characters).contains("mailto:team@example.com"))
     }
 
     @Test func `an image is a link to it, never loaded`() throws {
