@@ -38,10 +38,10 @@ type sessionRegistry interface {
 	// circle scope, never through the human's surface aliases (these routes
 	// change a peer's state); err is the ambiguous-name rejection.
 	ResolvePeer(name string, circle *string) (*proto.Peer, error)
-	// UpdateStatus / UpdateTurnState mutate by canonical peer_id (the wire status
-	// frame path through the FSM). Resolve the identifier first.
-	UpdateStatus(ctx context.Context, id proto.PeerID, status proto.PeerStatus) error
-	UpdateTurnState(ctx context.Context, id proto.PeerID, ts proto.TurnState)
+	// ReportStatus applies a runtime's turn state and status by canonical
+	// peer_id (through the FSM) and records one peer_status carrying both.
+	// Resolve the identifier first.
+	ReportStatus(ctx context.Context, id proto.PeerID, status *proto.PeerStatus, ts *proto.TurnState) error
 	// UpdateModelByName / UpdateMetadataByName resolve an addressing string and
 	// patch the field, returning (found, err). err is the ambiguous-name reject.
 	UpdateModelByName(ctx context.Context, identifier, model string) (found bool, err error)
@@ -178,11 +178,17 @@ func (h *Hub) handleSessionUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var status *proto.PeerStatus
 	if req.Status != nil {
-		_ = h.session.reg.UpdateStatus(ctx, resolved, peerStatus)
+		status = &peerStatus
 	}
+	var turn *proto.TurnState
 	if req.TurnState != nil {
-		h.session.reg.UpdateTurnState(ctx, resolved, proto.TurnState(*req.TurnState))
+		ts := proto.TurnState(*req.TurnState)
+		turn = &ts
+	}
+	if status != nil || turn != nil {
+		_ = h.session.reg.ReportStatus(ctx, resolved, status, turn)
 	}
 	if req.Model != nil {
 		if _, err := h.session.reg.UpdateModelByName(ctx, identifier, *req.Model); err != nil {

@@ -410,7 +410,7 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 // turnStateRegistry is the optional seam for seeding pending_first_turn after a
 // CLI-fallback pre-registration; *peer.Registry satisfies it (UpdateTurnState).
 type turnStateRegistry interface {
-	UpdateTurnState(ctx context.Context, id proto.PeerID, ts proto.TurnState)
+	UpdateTurnState(ctx context.Context, id proto.PeerID, ts proto.TurnState) bool
 }
 
 // resolveLegacyCommand maps a legacy command string to a backend whose configured
