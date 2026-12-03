@@ -39,6 +39,7 @@ import { EmptyState } from "../../ui";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
 import { ForwardButton, ForwardPanel, type ForwardTarget } from "./Forward";
+import { MessageBody } from "./MessageBody";
 
 /** What the Talk view shows. The page keeps it, so it survives tab switches. */
 export interface TalkState {
@@ -557,7 +558,7 @@ function MessageRow({
           {item.surface && <span>via {item.surface}</span>}
           <span className="ml-auto" title={item.created_at}>{timeAgo(item.created_at)}</span>
         </div>
-        <p className="whitespace-pre-wrap break-words text-sm text-on-surface [overflow-wrap:anywhere]">{body ?? item.excerpt}</p>
+        <MessageBody text={body ?? item.text ?? item.excerpt} className="text-sm text-on-surface" />
         {body === null && isCut(item) && (
           <button onClick={() => void expand()} disabled={expanding} className="mt-1 block font-mono text-[10px] uppercase tracking-[0.12em] text-primary hover:underline">
             {expanding ? "loading" : "show all"}
@@ -566,7 +567,7 @@ function MessageRow({
         {item.answer && (
           <div className="mt-2 border-l-2 border-success/50 pl-2 text-sm text-on-surface">
             <span className="font-mono text-[10px] text-outline">You{item.answer.surface ? ` via ${item.answer.surface}` : ""}: </span>
-            {answerText(item)}
+            <MessageBody text={answerText(item)} className="inline-block align-top" />
           </div>
         )}
         {resolutionText(item) && (

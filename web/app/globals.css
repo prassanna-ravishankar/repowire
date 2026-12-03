@@ -409,8 +409,40 @@ button:disabled {
   font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 24;
 }
 
+/* The typography plugin's palette is a light page's; every message body takes
+   the app's tokens instead, so it reads in either theme. */
 .prose {
   color: var(--fg-muted);
+  --tw-prose-body: var(--fg-muted);
+  --tw-prose-headings: var(--fg);
+  --tw-prose-lead: var(--fg-muted);
+  --tw-prose-links: var(--accent);
+  --tw-prose-bold: var(--fg);
+  --tw-prose-counters: var(--fg-subtle);
+  --tw-prose-bullets: var(--fg-subtle);
+  --tw-prose-hr: var(--rds-border-strong);
+  --tw-prose-quotes: var(--fg-muted);
+  --tw-prose-quote-borders: var(--rds-border-strong);
+  --tw-prose-captions: var(--fg-subtle);
+  --tw-prose-kbd: var(--fg);
+  --tw-prose-code: var(--accent);
+  --tw-prose-pre-code: var(--fg);
+  --tw-prose-pre-bg: var(--surface-sunken);
+  --tw-prose-th-borders: var(--rds-border-strong);
+  --tw-prose-td-borders: var(--rds-border);
+}
+
+/* A body reads as written: no backticks the plugin adds around inline code,
+   no quote marks around a blockquote. */
+.prose :where(code):not(:where([class~="not-prose"] *))::before,
+.prose :where(code):not(:where([class~="not-prose"] *))::after,
+.prose :where(blockquote p):not(:where([class~="not-prose"] *))::before,
+.prose :where(blockquote p):not(:where([class~="not-prose"] *))::after {
+  content: none;
+}
+
+.prose :where(blockquote):not(:where([class~="not-prose"] *)) {
+  font-style: normal;
 }
 
 .prose :where(a):not(:where([class~="not-prose"] *)) {
