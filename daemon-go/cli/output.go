@@ -173,7 +173,9 @@ func renderMachinePeers(w io.Writer, result map[string]any) {
 		_ = tw.Flush()
 	}
 	if partial := stringList(result["partial"]); len(partial) > 0 {
-		fmt.Fprintf(w, "\nCould not read the agents on %s just now.\n", joinAnd(partial))
+		// The CLI keeps no last read, so it says they are missing; the
+		// clients, which keep one, say "they show as last read".
+		fmt.Fprintf(w, "\nCould not read the agents on %s just now; they're not listed.\n", joinAnd(partial))
 	}
 	if stringValue(result, "relay_error") != "" {
 		fmt.Fprintln(w, "\n"+relayNotAnswering)

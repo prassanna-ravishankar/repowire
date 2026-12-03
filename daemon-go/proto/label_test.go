@@ -38,11 +38,17 @@ func TestLabelsFallBackOnACollision(t *testing.T) {
 	}
 }
 
-// An agent on another machine reads "Bob on desk"; on a collision it keeps
-// name@machine. Its machine never makes it an orchestrator label.
-func TestRemoteLabels(t *testing.T) {
-	got := Labels([]LabelPeer{{ID: "r1", Name: "bob-claude-code", Machine: "desk"}, {ID: "r2", Name: "bob-codex", Machine: "desk"}, {ID: "r3", Name: "api-pi", Machine: "vm"}, {ID: "l", Name: "api-claude-code"}})
-	if got["r1"] != "bob-claude-code@desk" || got["r2"] != "bob-codex@desk" || got["r3"] != "Api on vm" || got["l"] != "Api" {
-		t.Fatalf("labels = %v", got)
+// An agent on another machine reads "Bob on desk"; one whose label fell back
+// on a collision there keeps name@machine; no label, none.
+func TestRemoteLabel(t *testing.T) {
+	desk := Labels([]LabelPeer{{ID: "b1", Name: "bob-claude-code"}, {ID: "b2", Name: "bob-codex"}, {ID: "t", Name: "trainer-codex"}, {ID: "o", Name: "orchestrator-claude-code", Orchestrator: true}})
+	for id, want := range map[string]string{"b1": "bob-claude-code@desk", "t": "Trainer on desk", "o": "Orchestrator on desk"} {
+		name := map[string]string{"b1": "bob-claude-code", "t": "trainer-codex", "o": "orchestrator-claude-code"}[id]
+		if got := RemoteLabel(desk[id], name, "desk"); got != want {
+			t.Errorf("%s: RemoteLabel = %q, want %q", id, got, want)
+		}
+	}
+	if RemoteLabel("", "human", "desk") != "" || RemoteLabel("Bob", "bob", "") != "" || RemoteName("bob", "desk") != "bob@desk" {
+		t.Fatal("no label, no machine, or the handle")
 	}
 }
