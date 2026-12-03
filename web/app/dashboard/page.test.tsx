@@ -41,7 +41,7 @@ describe("Dashboard inbox", () => {
             created_at: "2026-10-13T10:00:00Z", read: readElsewhere, replied: readElsewhere };
           return jsonResponse({ items: url.includes("needs_reply=1") && readElsewhere ? [] : [ask] });
         }
-        if (url === "/peers") return jsonResponse({ peers: [] });
+        if (url.startsWith("/peers")) return jsonResponse({ peers: [] });
         if (url.startsWith("/events")) return jsonResponse([{ id: "ev-1", type: "peer_online", timestamp: "2026-10-13T10:00:00Z" }]);
         return jsonResponse({});
       }),
@@ -85,14 +85,19 @@ describe("Dashboard across machines", () => {
   const agent = (peer_id: string, machine: string) =>
     ({ peer_id, name: peer_id, display_name: peer_id, machine, status: "online", role: "agent", circle: "default" });
 
-  function stubMesh(desk: () => Response) {
+  // Home's daemon as GET /peers?machines=all answers: its own rows, desk's
+  // rows marked desk, desk in partial when it could not read it, nothing
+  // from desk when desk went offline.
+  function stubMesh(desk: { rows: ReturnType<typeof agent>[] } | "offline" | "unreadable") {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string, init?: RequestInit) => {
-        const aimed = new Headers(init?.headers).get("X-Repowire-Machine");
+      vi.fn(async (url: string) => {
         if (url === "/machines") return jsonResponse(MACHINES);
-        if (url === "/peers") return aimed === "desk" ? desk() : jsonResponse({ peers: [agent("here-1", "laptop")] });
+        if (url === "/peers?machines=all") {
+          const far = typeof desk === "object" ? desk.rows : [];
+          return jsonResponse({ self: "laptop", peers: [agent("here-1", "laptop"), ...far], ...(desk === "unreadable" ? { partial: ["desk"] } : {}) });
+        }
         if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
         if (url.startsWith("/events")) return jsonResponse([]);
         return jsonResponse({});
@@ -101,7 +106,7 @@ describe("Dashboard across machines", () => {
   }
 
   it("says when a machine still online could not be read, instead of dropping it silently", async () => {
-    stubMesh(() => new Response(JSON.stringify({ error: "boom" }), { status: 500 }));
+    stubMesh("unreadable");
     render(<Dashboard />);
     expect((await screen.findByTestId("machines-unread")).textContent).toBe(
       "Could not read the agents on desk just now; they show as last read.",
@@ -109,9 +114,9 @@ describe("Dashboard across machines", () => {
   });
 
   it("a machine reported offline gives no rows and no notice", async () => {
-    stubMesh(() => new Response(JSON.stringify({ error: "machine_offline" }), { status: 404 }));
+    stubMesh("offline");
     render(<Dashboard />);
-    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => new Headers(init?.headers).get("X-Repowire-Machine") === "desk")).toBe(true));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => url === "/peers?machines=all")).toBe(true));
     expect(screen.queryByTestId("machines-unread")).toBeNull();
   });
 
@@ -119,7 +124,7 @@ describe("Dashboard across machines", () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       if (url === "/machines") return new Response("404 page not found", { status: 404 });
-      if (url === "/peers") return jsonResponse({ peers: [agent("here-1", "my-laptop.local"), agent("here-2", "my-laptop.local")] });
+      if (url.startsWith("/peers")) return jsonResponse({ peers: [agent("here-1", "my-laptop.local"), agent("here-2", "my-laptop.local")] });
       if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
       if (url.startsWith("/events")) return jsonResponse([]);
       return jsonResponse({});
@@ -139,7 +144,7 @@ describe("Dashboard across machines", () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       if (url === "/machines") return jsonResponse({ machines: [{ id: "laptop", kind: "daemon", backends: [], capabilities: { conversation: true }, home: true, self: true }], home_id: "laptop", self: "laptop" });
-      if (url === "/peers") return jsonResponse({ peers: [agent("here-1", "my-laptop.local"), agent("boxed", "3f9c2a1b7d0e")] });
+      if (url.startsWith("/peers")) return jsonResponse({ peers: [agent("here-1", "my-laptop.local"), agent("boxed", "3f9c2a1b7d0e")] });
       if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
       if (url.startsWith("/events")) return jsonResponse([]);
       return jsonResponse({});
@@ -155,8 +160,25 @@ describe("Dashboard across machines", () => {
     expect(audience.textContent).toContain("boxed");
   });
 
+  it("with home unreachable, the machines still online are read directly and their agents stay listed", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const homeOffline = { error: "home_offline", home_id: "laptop", home_seen_at: "2026-12-03T10:00:00Z", machines: ["desk"] };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const aimed = new Headers(init?.headers).get("X-Repowire-Machine");
+      if (url === "/peers" && aimed === "desk") return jsonResponse({ peers: [{ ...agent("far-1", "desk"), label: "Far 1" }] });
+      if (url === "/machines" || url.startsWith("/peers")) return new Response(JSON.stringify(homeOffline), { status: 503 });
+      if (url.startsWith("/inbox")) return new Response(JSON.stringify(homeOffline), { status: 503 });
+      if (url.startsWith("/events")) return jsonResponse([]);
+      return jsonResponse({});
+    }));
+    render(<Dashboard />);
+    const places = (await screen.findAllByRole("navigation", { name: "Places" }))[0];
+    fireEvent.click(within(places).getByRole("button", { name: "Agents" }));
+    expect((await screen.findAllByText(/Far 1 on desk/)).length).toBeGreaterThan(0);
+  });
+
   it("the broadcast counts only this machine's agents, the ones /broadcast reaches", async () => {
-    stubMesh(() => jsonResponse({ peers: [agent("far-1", "desk")] }));
+    stubMesh({ rows: [agent("far-1", "desk")] });
     render(<Dashboard />);
     const places = (await screen.findAllByRole("navigation", { name: "Places" }))[0];
     fireEvent.click(within(places).getByRole("button", { name: "Agents" }));
@@ -186,7 +208,7 @@ describe("Dashboard forward", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
-        if (url === "/peers") return jsonResponse({ peers: [
+        if (url.startsWith("/peers")) return jsonResponse({ peers: [
           { peer_id: "orch-1", name: "orchestrator", display_name: "orchestrator", status: "online", role: "agent", circle: "default" },
           { peer_id: "rev-1", name: "reviewer", display_name: "reviewer", status: "online", role: "agent", circle: "default" },
         ] });
@@ -204,6 +226,27 @@ describe("Dashboard forward", () => {
     render(<Dashboard />);
     expect(await screen.findByText("the release is tagged")).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
+  });
+
+  it("lists another machine's agent in Forward as its daemon names it, the machine once", async () => {
+    Element.prototype.scrollIntoView = () => {};
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/peers?machines=all") return jsonResponse({ self: "laptop", peers: [
+        { peer_id: "orch-1", name: "orchestrator", display_name: "orchestrator", status: "online", role: "agent", circle: "default", machine: "laptop" },
+        { peer_id: "bob-1", name: "bob@desk", display_name: "bob@desk", status: "online", role: "agent", circle: "default", machine: "desk", address: "bob-1@desk" },
+      ] });
+      if (url === "/conversations") return jsonResponse({ conversations: [], capabilities: { forward: true, outbound_state: true } });
+      if (url.startsWith("/conversation?")) return jsonResponse({ items: [NOTE], older: null, newer: null, open_asks: [] });
+      if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
+      if (url.startsWith("/events")) return jsonResponse([]);
+      return jsonResponse({});
+    }));
+    render(<Dashboard />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Forward:/ }));
+    const options = Array.from((await screen.findByLabelText("Forward to") as HTMLSelectElement).options).map((o) => o.textContent ?? "");
+    expect(options.some((o) => o.includes("@bob@desk"))).toBe(true);
+    expect(options.some((o) => o.includes("@desk@desk"))).toBe(false);
   });
 
   it("offers no Forward when the daemon does not forward (forward false, or no capabilities: an older daemon)", async () => {

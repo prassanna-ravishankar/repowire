@@ -377,10 +377,11 @@ function AgentRow({
   machine?: string | null;
   onOpen: () => void;
 }) {
-  // The label as its own daemon gives it; the row adds where it runs, as
-  // " on desk" beside a label and "@desk" beside a handle.
+  // The label as the daemon gives it. One on another machine already says
+  // where ("Bob on desk", @bob@desk); for this machine's, the row adds it, as
+  // " on alpha" beside a label and "@alpha" beside a handle.
   const name = peer.label || `@${peerLabel(peer)}`;
-  const where = machine ? (peer.label ? ` on ${machine}` : `@${machine}`) : "";
+  const where = machine && !peer.readOn ? (peer.label ? ` on ${machine}` : `@${machine}`) : "";
   const offline = peer.status === "offline";
   const working = !offline && peer.turn_state === "working";
   const asking = Boolean(waiting) || (!offline && peer.turn_state === "awaiting_input");

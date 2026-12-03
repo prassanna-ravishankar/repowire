@@ -8,7 +8,7 @@ const agent = (over: Partial<Peer>): Peer => ({ peer_id: "p", name: "p", display
 
 describe("nameOf: one rule for every sender and party", () => {
   it("a loaded agent's name first: home's by peer_id, another machine's by its parts, as name@machine", () => {
-    const loaded = [agent({ peer_id: "repow-a", display_name: "alpha" }), agent({ peer_id: "peer-9", display_name: "bravo", readOn: "desk" })];
+    const loaded = [agent({ peer_id: "repow-a", display_name: "alpha" }), agent({ peer_id: "peer-9", display_name: "bravo@desk", readOn: "desk" })];
     expect(nameOf({ name: "old-alpha", peer_id: "repow-a" }, loaded)).toBe("@alpha");
     expect(nameOf({ name: "", remote: desk, peer_id: "remote:desk:peer-9" }, loaded)).toBe("@bravo@desk");
     // An agent elsewhere is never matched by its opaque id, nor a home agent by a remote's parts.
@@ -45,7 +45,8 @@ describe("labels (#832): the name a person reads, the handle kept for addresses"
   });
 
   it("an agent read from another machine reads with it, as home's daemon names it", () => {
-    const bob = agent({ peer_id: "peer-9", display_name: "bob-claude-code", label: "Bob", readOn: "desk" });
+    // As GET /peers?machines=all (or peersOn) gives it: labelled with its machine.
+    const bob = agent({ peer_id: "peer-9", display_name: "bob-claude-code@desk", label: "Bob on desk", readOn: "desk" });
     expect(labelOf(bob)).toBe("Bob on desk");
     expect(peerName(bob)).toBe("Bob on desk");
     expect(nameOf({ name: "", remote: desk, peer_id: "remote:desk:peer-9" }, [bob])).toBe("Bob on desk");

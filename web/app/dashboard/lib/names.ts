@@ -30,7 +30,8 @@ export function nameOf(party: Party, agents: Peer[] = [], labels = true): string
       : undefined;
   const loadedLabel = loaded && labelOf(loaded);
   if (labels && loadedLabel) return loadedLabel;
-  if (loaded) return remote ? `@${peerLabel(loaded)}@${remote.machine}` : `@${peerLabel(loaded)}`;
+  // A loaded agent on another machine is named as its daemon names it (bob@desk).
+  if (loaded) return `@${peerLabel(loaded)}`;
   if (labels && party.label) return party.label;
   if (party.name) return `@${party.name}`;
   return remote ? `an agent on ${remote.machine}` : "an agent";

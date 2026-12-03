@@ -149,7 +149,11 @@ func TestPeersOnEveryMachine(t *testing.T) {
 		}
 		switch machine {
 		case "vm":
-			_ = json.NewEncoder(w).Encode(map[string]any{"peers": []any{map[string]any{"peer_id": "p-gpu", "display_name": "trainer", "machine": "vm-container", "circle": "team"}}})
+			// vm's daemon labelled its agent and, as every daemon does, not its human.
+			_ = json.NewEncoder(w).Encode(map[string]any{"peers": []any{
+				map[string]any{"peer_id": "p-gpu", "display_name": "trainer", "label": "Trainer", "machine": "vm-container", "circle": "team"},
+				map[string]any{"peer_id": "p-human", "display_name": "human", "role": "human", "machine": "vm-container", "circle": "team"},
+			}})
 		case "gone":
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "machine_offline"})
@@ -170,16 +174,21 @@ func TestPeersOnEveryMachine(t *testing.T) {
 	defer srv.Close()
 	out := decodeBody(t, httpGet(t, srv.URL+"/peers?machines=all&circle=team"))
 	rows := anyList(out["peers"])
-	if len(rows) != 2 {
+	if len(rows) != 3 {
 		t.Fatalf("rows = %+v", out)
 	}
 	mine, _ := rows[0].(map[string]any)
 	theirs, _ := rows[1].(map[string]any)
-	if mine["machine"] != "laptop" {
+	if mine["machine"] != "laptop" || out["self"] != "laptop" {
 		t.Fatalf("this machine's row = %+v, want machine laptop", mine)
 	}
-	if theirs["machine"] != "vm" || theirs["address"] != "p-gpu@vm" || theirs["display_name"] != "trainer@vm" || theirs["peer_id"] != "p-gpu" {
+	if theirs["machine"] != "vm" || theirs["address"] != "p-gpu@vm" || theirs["display_name"] != "trainer@vm" || theirs["peer_id"] != "p-gpu" || theirs["label"] != "Trainer on vm" {
 		t.Fatalf("vm's row = %+v", theirs)
+	}
+	// The human anywhere has no label: only rows their own machine labelled
+	// are labelled across machines.
+	if human, _ := rows[2].(map[string]any); human["role"] != "human" || human["label"] != nil {
+		t.Fatalf("vm's human = %+v", human)
 	}
 	if partial := anyList(out["partial"]); len(partial) != 1 || partial[0] != "broken" {
 		t.Fatalf("partial = %+v, want only broken", out["partial"])

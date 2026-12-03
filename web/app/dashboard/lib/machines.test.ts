@@ -2,7 +2,7 @@ import type { Peer } from "../types";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sendConversation } from "./conversation";
-import { capabilitiesOf, fetchOn, isAgent, homeOfflineText, mergePeers, noAddressText, onMachine, peersOn, sendAddress, setHome, targetOf, useMachines } from "./machines";
+import { capabilitiesOf, fetchOn, isAgent, homeOfflineText, keepUnread, mergePeers, noAddressText, onMachine, peersEverywhere, peersOn, sendAddress, setHome, targetOf, useMachines } from "./machines";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -68,21 +68,56 @@ describe("aiming reads at a machine", () => {
   });
 });
 
+describe("peersEverywhere", () => {
+  it("reads every machine's agents from home in one request and marks the rows that are not home's own", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      urls.push(url);
+      return new Response(JSON.stringify({ self: "laptop", partial: ["box"], peers: [
+        { peer_id: "a", name: "a", machine: "laptop", label: "A" },
+        { peer_id: "b", name: "b@desk", machine: "desk", label: "B on desk" },
+      ] }), { status: 200 });
+    }));
+    const read = await peersEverywhere("");
+    expect(urls).toEqual(["/peers?machines=all"]);
+    expect(read?.partial).toEqual(["box"]);
+    // The daemon's label is used as given; a row from another machine is aimed there.
+    expect(read?.peers.map((p) => [p.peer_id, p.readOn, p.label])).toEqual([["a", undefined, "A"], ["b", "desk", "B on desk"]]);
+  });
+
+  it("a daemon without the relay (no self) lists only its own rows; a failed read is null", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ peers: [{ peer_id: "a", name: "a", machine: "host-a" }] }), { status: 200 })));
+    expect((await peersEverywhere(""))?.peers.map((p) => p.readOn)).toEqual([undefined]);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "home_offline" }), { status: 503 })));
+    expect(await peersEverywhere("")).toBeNull();
+  });
+
+  it("a machine home could not read keeps its rows as last read; one that went offline takes them with it", () => {
+    const row = (peer_id: string, readOn?: string) => ({ peer_id, name: peer_id, display_name: peer_id, status: "online", path: "/w", circle: "c", readOn }) as Peer;
+    const last = [row("a"), row("b", "desk"), row("c", "box")];
+    expect(keepUnread({ peers: [row("a2")], partial: ["box"] }, last).map((p) => p.peer_id)).toEqual(["a2", "c"]);
+    expect(keepUnread({ peers: [row("a2")], partial: [] }, last).map((p) => p.peer_id)).toEqual(["a2"]);
+  });
+});
+
 describe("peersOn", () => {
   it("reads a machine's /peers and marks each row with the machine it was read from", async () => {
     const urls: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       urls.push(`${url} ${new Headers(init?.headers).get("X-Repowire-Machine")}`);
       return new Response(JSON.stringify({ peers: [
-        { peer_id: "a", name: "a", machine: "desk" },
+        { peer_id: "a", name: "a", machine: "desk", label: "A" },
         { peer_id: "b", name: "b", machine: "laptop" },
-        { peer_id: "c", name: "c" },
+        { peer_id: "c", name: "c", display_name: "api-codex", label: "api-codex" },
       ] }), { status: 200 });
     }));
     const rows = await peersOn("", "desk");
     expect(urls).toEqual(["/peers desk"]);
     // A row's machine is its host's name, kept as given; readOn is the machine id.
     expect(rows?.map((p) => [p.peer_id, p.machine, p.readOn])).toEqual([["a", "desk", "desk"], ["b", "laptop", "desk"], ["c", undefined, "desk"]]);
+    // Named and labelled as home's daemon names another machine's agents.
+    // A label desk fell back to on a collision (its name) reads name@machine, as home's daemon labels it.
+    expect(rows?.map((p) => [p.name, p.label])).toEqual([["a@desk", "A on desk"], ["b@desk", undefined], ["c@desk", "api-codex@desk"]]);
   });
 
   it("an offline machine (404 machine_offline), or a direct daemon that refuses another (421), gives no rows", async () => {

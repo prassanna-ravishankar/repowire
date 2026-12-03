@@ -177,6 +177,11 @@ func (h *Hub) peersEverywhere(ctx context.Context, local []PeerInfo, query url.V
 	if !ok {
 		return out
 	}
+	// Which rows are this machine's, so a client marks the rest as another
+	// machine's without asking the relay itself (#820).
+	if selfID != "" {
+		out["self"] = selfID
+	}
 	if why, _ := answer["relay_error"].(string); why != "" {
 		out["relay_error"] = why
 		return out
@@ -207,10 +212,14 @@ func (h *Hub) peersEverywhere(ctx context.Context, local []PeerInfo, query url.V
 	wg.Wait()
 	var partial []string
 	// One labelling for the whole list, so a label two machines' agents
-	// would share falls back for both (#832); this machine's rows are in it.
+	// would share falls back for both (#832). Only rows their own machine
+	// labelled take part: each daemon already left out the human, the
+	// bridges and nameless agents (and an older daemon labels none).
 	roster := make([]proto.LabelPeer, 0, len(rows))
 	for _, row := range rows {
-		roster = append(roster, proto.LabelPeer{ID: stringOf(row["peer_id"]), Name: stringOf(row["display_name"]), Orchestrator: row["role"] == string(proto.RoleOrchestrator)})
+		if stringOf(row["label"]) != "" {
+			roster = append(roster, proto.LabelPeer{ID: stringOf(row["peer_id"]), Name: stringOf(row["display_name"]), Orchestrator: row["role"] == string(proto.RoleOrchestrator)})
+		}
 	}
 	for i, id := range others {
 		if failed[i] {
@@ -219,7 +228,9 @@ func (h *Hub) peersEverywhere(ctx context.Context, local []PeerInfo, query url.V
 		}
 		for _, row := range read[i] {
 			peerID, name := stringOf(row["peer_id"]), stringOf(row["display_name"])
-			roster = append(roster, proto.LabelPeer{ID: proto.Address(peerID, id), Name: name, Machine: id})
+			if stringOf(row["label"]) != "" {
+				roster = append(roster, proto.LabelPeer{ID: proto.Address(peerID, id), Name: name, Machine: id, Orchestrator: row["role"] == string(proto.RoleOrchestrator)})
+			}
 			row["machine"] = id
 			row["address"] = proto.Address(peerID, id)
 			if name != "" {

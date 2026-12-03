@@ -829,7 +829,7 @@ describe("PeerView MCP config scope", () => {
   it("labels Codex MCP edits as global backend config before adding", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes("/peers/alice/mcp")) {
+      if (url.includes("/peers/peer-1/mcp")) {
         return new Response(
           JSON.stringify({
             servers: [],
@@ -881,7 +881,7 @@ describe("PeerView MCP config scope", () => {
   it("shows cross-host scope metadata without crashing", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes("/peers/alice/mcp")) {
+      if (url.includes("/peers/peer-1/mcp")) {
         return new Response(
           JSON.stringify({
             detail: {
@@ -1756,7 +1756,7 @@ describe("PeerView asks to the human: closed and answered (#706 review)", () => 
       "fetch",
       vi.fn((input: RequestInfo | URL) => {
         const url = String(input);
-        if (!url.includes("/peers/alice/transcript")) return new Promise<Response>(() => {});
+        if (!url.includes("/peers/peer-1/transcript")) return new Promise<Response>(() => {});
         const body = () => new Response(JSON.stringify({ turns: [turn("t0", "2025-01-01T00:00:00Z")], next_before: null }), { status: 200 });
         if (pending && url.includes("session_id=s1")) return new Promise<Response>((resolve) => (release = resolve));
         return Promise.resolve(body());
@@ -2282,7 +2282,8 @@ describe("PeerView reply that answers an open ask (#734)", () => {
 
 describe("PeerView for an agent on another machine", () => {
   // Its daemon gives its address (#818); the web sends it as given.
-  const FAR: Peer = { ...PEER, machine: "desk", address: "peer-1@desk" };
+  // As GET /peers?machines=all gives another machine's agent.
+  const FAR: Peer = { ...PEER, name: "alice@desk", display_name: "alice@desk", machine: "desk", address: "peer-1@desk", readOn: "desk" };
   // Its chat events come from its machine's stream (home's has none of them).
   class FarStream {
     static all: FarStream[] = [];
@@ -2354,7 +2355,7 @@ describe("PeerView for an agent on another machine", () => {
       return new Promise<Response>(() => {});
     }));
     render(<PeerView peer={FAR} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} target="desk" />);
-    await waitFor(() => expect(urls.some((u) => u.startsWith("/peers/alice/transcript"))).toBe(true));
+    await waitFor(() => expect(urls.some((u) => u.startsWith("/peers/peer-1/transcript"))).toBe(true));
     // Aimed with the header, as every client sends it; never the query parameter.
     expect(urls.filter((u) => u.includes("/transcript")).every((u) => aimed[u] === "desk" && !u.includes("machine="))).toBe(true);
     // Session controls act on the agent's own machine: not offered from here.
