@@ -155,6 +155,9 @@ public enum MarkdownBlocks {
             }
             let next = index + 1 < lines.count ? lines[index + 1] : ""
             let code = line.hasPrefix("    ") || line.hasPrefix("\t")
+            // An image with no alt text reads as its URL, as on the web
+            // (Foundation would show a placeholder, or drop a linked one).
+            let line = code ? line : line.replacing(/!\[\]\(([^)\s]+)\)/) { "![\($0.1)](\($0.1))" }
             let breaks = !trimmed.isEmpty && !next.trimmingCharacters(in: .whitespaces).isEmpty && !code && !trimmed.hasPrefix("|")
             out.append(breaks && !line.hasSuffix("  ") ? line + "  " : line)
         }
@@ -172,9 +175,10 @@ public enum MarkdownBlocks {
     /// allowed schemes; raw inline HTML stays as its source text.
     private static func sanitize(_ text: inout AttributedString) {
         for run in text.runs {
+            // A linked image (a badge) keeps its outer link: one link.
             if let image = run.imageURL {
                 text[run.range].imageURL = nil
-                text[run.range].link = image
+                if text[run.range].link == nil { text[run.range].link = image }
             }
         }
         for run in text.runs {

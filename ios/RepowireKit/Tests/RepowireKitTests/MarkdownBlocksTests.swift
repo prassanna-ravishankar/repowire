@@ -94,6 +94,19 @@ import Testing
         #expect(MarkdownBlocks.keepingLineBreaks("| a |\n|---|") == "| a |\n|---|")
     }
 
+    @Test func `a linked image is one link to the outer destination, and empty alt reads as the URL`() {
+        func runs(_ markdown: String) -> [(String, String?)] {
+            MarkdownBlocks.parse(markdown).flatMap { block in
+                block.text.runs.map { (String(block.text[$0.range].characters), $0.link?.absoluteString) }
+            }
+        }
+        #expect(runs("[![build](https://x/badge.svg)](https://ci/build)").map(\.0) == ["build"])
+        #expect(runs("[![build](https://x/badge.svg)](https://ci/build)").map(\.1) == ["https://ci/build"])
+        #expect(runs("![](https://x/i.png)").map(\.0) == ["https://x/i.png"])
+        #expect(runs("[![](https://x/b.svg)](https://ci/b)").map(\.1) == ["https://ci/b"])
+        #expect(runs("[![](https://x/b.svg)](https://ci/b)").map(\.0) == ["https://x/b.svg"])
+    }
+
     @Test func `plain text is one paragraph`() {
         let plain = MarkdownBlocks.parse("just words")
         #expect(plain.count == 1 && plain[0].kind == .paragraph && String(plain[0].text.characters) == "just words")
