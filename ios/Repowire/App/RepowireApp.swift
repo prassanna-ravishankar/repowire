@@ -33,12 +33,11 @@ struct RepowireApp: App {
                 // The accent is kept for the primary action and for state.
                 .tint(Theme.Palette.foreground)
                 .preferredColorScheme(scheme)
-                // UI tests: every SwiftUI change lands at once (#794).
-                .transaction { transaction in
-                    guard Theme.Motion.still else { return }
-                    transaction.disablesAnimations = true
-                    transaction.animation = nil
-                }
+                // UI tests: every SwiftUI change lands at once (#794). Only
+                // there: SwiftUI runs a transaction closure off the main thread,
+                // and one inferred @MainActor from this body trapped on every
+                // keystroke in build 26 (TestFlight crash, 12-03).
+                .modifier(StillMotion())
                 .onAppear {
                     delegate.model = model
                     #if DEBUG
@@ -155,5 +154,21 @@ extension View {
     /// composer room without hiding the way to the inbox.
     fileprivate func minimizingTabBarOnScroll() -> some View {
         tabBarMinimizeBehavior(.onScrollDown)
+    }
+}
+
+/// Under `-stillMotion` (UI tests) no SwiftUI change animates. Nonisolated,
+/// and installs nothing otherwise: SwiftUI calls a transaction closure off
+/// the main thread, so it must not be main-actor isolated.
+nonisolated struct StillMotion: ViewModifier {
+    func body(content: Content) -> some View {
+        if Theme.Motion.still {
+            content.transaction { transaction in
+                transaction.disablesAnimations = true
+                transaction.animation = nil
+            }
+        } else {
+            content
+        }
     }
 }
