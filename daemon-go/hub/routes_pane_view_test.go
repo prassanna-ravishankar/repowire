@@ -298,17 +298,35 @@ func TestPaneStreamCapturesAtMostEveryInterval(t *testing.T) {
 			time.Sleep(600 * time.Millisecond) // a slow first capture
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2200*time.Millisecond)
+	// Stream until three captures started (or 10 s): the check is their
+	// spacing, not how many fit a fixed window, which a loaded machine's
+	// slower tmux captures made flaky.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/peers/"+string(p.PeerID)+"/pane/stream", nil)
-	if resp, err := http.DefaultClient.Do(req); err == nil {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/peers/"+string(p.PeerID)+"/pane/stream", nil)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+	}()
+	for ctx.Err() == nil {
+		mu.Lock()
+		n := len(starts)
+		mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
+	cancel()
+	<-done
 	mu.Lock()
 	defer mu.Unlock()
 	if len(starts) < 3 {
-		t.Fatalf("only %d captures", len(starts))
+		t.Fatalf("only %d captures in 10s", len(starts))
 	}
 	for i := 1; i < len(starts); i++ {
 		if gap := starts[i].Sub(starts[i-1]); gap < paneStreamInterval-20*time.Millisecond {
