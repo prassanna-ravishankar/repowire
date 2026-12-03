@@ -50,6 +50,10 @@ export interface ConvItem {
   from?: ConvParty;
   to?: ConvParty;
   excerpt: string;
+  /** The whole body, up to 8 KB, on a Direct item (newer daemons); text_cut
+   *  when the daemon cut it there. Absent: only the excerpt came. */
+  text?: string;
+  text_cut?: boolean;
   created_at: string;
   unread?: boolean;
   state?: string;
@@ -468,7 +472,9 @@ export async function itemBody(apiBase: string, item: ConvItem): Promise<string 
   return null;
 }
 
-/** An excerpt the daemon cut short ends in an ellipsis. */
+/** More of the body than the item carries: its text was cut at 8 KB, or,
+ *  from a daemon without text, its excerpt was cut short (an ellipsis). */
 export function isCut(item: ConvItem): boolean {
+  if (item.text !== undefined) return item.text_cut === true;
   return item.excerpt.endsWith("…");
 }

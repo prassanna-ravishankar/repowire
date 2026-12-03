@@ -222,6 +222,40 @@ describe("ConversationView", () => {
     expect(posts(calls)[0].in_reply_to).toBeUndefined();
   });
 
+  it("a Direct item's text is the whole body, as markdown; no show all unless the daemon cut it", async () => {
+    const NOTE: ConvItem = { ...ASK, id: "inb-long", kind: "message", state: undefined, correlation_id: undefined, unread: false, excerpt: "Status: all green…", text: "Status: **all green**\n\n- api\n- web" };
+    const { calls } = stubFetch({ items: [NOTE], openAsks: [] });
+    render(<Harness />);
+    const strong = await within(await screen.findByTestId("conversation-thread")).findByText("all green");
+    expect(strong.tagName).toBe("STRONG");
+    const bubble = strong.closest("[data-testid=message-body]")!;
+    expect(bubble.querySelectorAll("li")).toHaveLength(2);
+    expect(screen.queryByText("show all")).toBeNull();
+    expect(calls.some((c) => c.url.startsWith("/inbox/"))).toBe(false);
+  });
+
+  it("text cut at 8 KB: shows it, and show all reads the whole item", async () => {
+    const CUT: ConvItem = { ...ASK, id: "inb-cut", kind: "message", state: undefined, correlation_id: undefined, unread: false, excerpt: "first part…", text: "first part of a long body", text_cut: true };
+    stubFetch({ items: [CUT], openAsks: [] });
+    const base = globalThis.fetch as (url: string, init?: RequestInit) => Promise<Response>;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) =>
+      url === "/inbox/inb-cut" ? jsonResponse({ text: "first part of a long body, and **the rest**" }) : base(url, init)));
+    render(<Harness />);
+    expect(await inThread("first part of a long body")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("show all"));
+    expect((await screen.findByText("the rest")).tagName).toBe("STRONG");
+    expect(screen.queryByText("show all")).toBeNull();
+  });
+
+  it("from a daemon without text: the excerpt, and show all only when it was cut short", async () => {
+    const OLD_CUT: ConvItem = { ...ASK, id: "inb-old1", kind: "message", state: undefined, correlation_id: undefined, unread: false, excerpt: "an older long note…" };
+    const OLD_WHOLE: ConvItem = { ...OLD_CUT, id: "inb-old2", excerpt: "short and whole" };
+    stubFetch({ items: [OLD_CUT, OLD_WHOLE], openAsks: [] });
+    render(<Harness />);
+    expect(await inThread("short and whole")).toBeInTheDocument();
+    expect(screen.getAllByText("show all")).toHaveLength(1);
+  });
+
   it("home offline (503 home_offline): the panel adds nothing under the banner", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: "home_offline", detail: "Home machine alpha is offline (last seen 2026-12-02T23:36:20Z). Name one of the online machines, or move home (repowire machines home MACHINE_ID).", home_id: "alpha", home_seen_at: "2026-12-02T23:36:20Z" }, 503)));
     render(<Harness />);

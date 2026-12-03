@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { AlertCircle, ArrowLeft, Bell, Check, ChevronDown, Clock, Copy, CornerUpLeft, Info, Link2, Paperclip, Plus, Reply, Play, RefreshCw, RotateCcw, RotateCw, Search, Send, TerminalSquare, Trash2, X } from "lucide-react";
 import { cn, shortPath, statusDot, timeAgo } from "../lib/utils";
 import { sendConversation, sendState, stateLabel } from "../lib/conversation";
@@ -25,6 +23,7 @@ import { formatTime } from "./status";
 import { fetchOn, isAgent, noAddressText, sendAddress } from "../lib/machines";
 import { useNameOf, type Party } from "../lib/names";
 import { useMachineChat } from "../lib/useEventStream";
+import { MessageBody } from "./MessageBody";
 
 interface TranscriptTurn {
   role: "user" | "assistant";
@@ -1279,7 +1278,7 @@ function HumanReplyItem({ item, onJump }: { item: InboxItem; onJump: (correlatio
             <span className="truncate">{excerpt(item.text)}</span>
           </button>
         ) : null}
-        <p className="whitespace-pre-wrap break-words">{item.reply_text}</p>
+        <MessageBody text={item.reply_text ?? ""} />
       </div>
     </div>
   );
@@ -1359,9 +1358,7 @@ function InboxThreadItem({
           open ? "border-warning" : "border-primary/40",
         )}
       >
-        <div className="prose prose-sm max-w-none break-words [&_pre]:overflow-x-auto">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown>
-        </div>
+        <MessageBody text={item.text} />
         <AttachmentChips attachments={item.attachments} apiBase={apiBase} />
       </div>
       {open && onReply && (
@@ -1417,13 +1414,7 @@ function ThreadItem({
               : "border-l-2 border-primary/70 bg-surface-container-high"
           )}
       >
-        {isUser ? (
-          <p className="whitespace-pre-wrap break-words">{event.text}</p>
-          ) : (
-            <div className="prose prose-sm max-w-none break-words [&_pre]:overflow-x-auto">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{event.text}</ReactMarkdown>
-            </div>
-          )}
+        <MessageBody text={event.text ?? ""} />
           <AttachmentChips attachments={event.attachments} apiBase={apiBase} />
         </div>
         {!isUser && event.tool_calls && event.tool_calls.length > 0 && (
@@ -1619,13 +1610,11 @@ function HistoryTurn({
         {view ? (
           <>
             {repliesTo && onJump ? <ReplyHint link={replyLink ?? null} onJump={onJump} /> : null}
-            {view.body ? <p className="whitespace-pre-wrap break-words">{view.body}</p> : null}
+            {view.body ? <MessageBody text={view.body} /> : null}
             <AttachmentChips attachments={view.attachments} apiBase={apiBase} />
           </>
         ) : (
-          <div className="prose prose-sm max-w-none break-words [&_pre]:overflow-x-auto">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.text}</ReactMarkdown>
-          </div>
+          <MessageBody text={turn.text} />
         )}
       </div>
       {!isUser && turn.tool_calls.length > 0 && <ToolCallBlock toolCalls={turn.tool_calls} />}
@@ -3348,9 +3337,7 @@ function StreamingTurnItem({ group, peer }: { group: ChatTurnDeltaGroup; peer: P
       </div>
       {group.text && (
         <div className="max-w-[82%] min-w-0 rounded border-l-2 border-primary/70 bg-surface-container-high p-3 font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere]">
-          <div className="prose prose-sm max-w-none break-words [&_pre]:overflow-x-auto">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{group.text}</ReactMarkdown>
-          </div>
+          <MessageBody text={group.text} />
         </div>
       )}
       {group.tool_calls.length > 0 && <ToolCallBlock toolCalls={group.tool_calls} />}

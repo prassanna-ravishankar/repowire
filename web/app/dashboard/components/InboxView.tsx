@@ -1,6 +1,4 @@
 import { useEffect, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import { ArrowLeft, Inbox, MessageSquare, RefreshCw, Send, XCircle } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
 import { isApproval, isOpenAsk, resolutionLabel } from "../lib/peerAsks";
@@ -20,6 +18,7 @@ import type { InboxItem, InboxReply } from "../types";
 import { EmptyState } from "../../ui";
 import { AttachmentChips } from "./AttachmentChips";
 import { HOME_OFFLINE } from "../lib/conversation";
+import { MessageBody } from "./MessageBody";
 
 const KIND_LABEL: Record<InboxItem["kind"], string> = {
   notify: "Message",
@@ -303,9 +302,7 @@ function InboxDetail({
               : resolutionLabel(item, humanPeerId, name) ?? (item.replied ? repliedLabel(item) : KIND_LABEL[item.kind])}
           </span>
         </div>
-        <div className="prose prose-sm max-w-none break-words font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere] [&_pre]:overflow-x-auto">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{item.text}</ReactMarkdown>
-        </div>
+        <MessageBody text={item.text} className="font-mono text-[13px] leading-6 text-on-surface" />
         <AttachmentChips attachments={item.attachments} apiBase={apiBase} />
         {forwarding && <ForwardPanel itemId={item.id} fromPeer={item.from_remote?.peer_id ?? item.from_peer_id} apiBase={apiBase} agents={agents} onDone={() => setForwarding(false)} />}
         {resolutionLabel(item, humanPeerId, name) && (

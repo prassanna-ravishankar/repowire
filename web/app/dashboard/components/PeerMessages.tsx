@@ -5,6 +5,7 @@ import { fetchOn } from "../lib/machines";
 import type { Peer } from "../types";
 import { peerLabel } from "../types";
 import { formatTime } from "./status";
+import { MessageBody } from "./MessageBody";
 
 // MessageView mirrors hub.MessageView: a listing carries the preview, a
 // fetched message also its text.
@@ -216,7 +217,7 @@ function MessageRow({ message, peer, apiBase, target }: { message: MessageView; 
           </div>
           {error && <div className="text-error">{error}</div>}
           {!error && !body && <div className="text-outline">loading…</div>}
-          {body && <p className="whitespace-pre-wrap break-words text-on-surface [overflow-wrap:anywhere]">{body.text}</p>}
+          {body && <MessageBody text={body.text ?? ""} className="text-on-surface" />}
           {body && attachments.length > 0 && (
             <ul className="mt-2 text-[11px] text-outline">
               {attachments.map((a, i) => (
