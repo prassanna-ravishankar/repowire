@@ -159,7 +159,7 @@ final class AppModel {
             }
         #endif
         if fixtures {
-            attach(FixtureMesh(), host: "relay.repowire.io")
+            attach(FixtureMesh(registry: Self.fixtureRegistry, nameless: Self.fixtureNameless), host: "relay.repowire.io")
         } else if let saved = store.load() {
             attach(RelayAPI(baseURL: saved.relayURL, key: saved.key), host: saved.relayURL.host() ?? "relay")
         }
@@ -211,17 +211,42 @@ final class AppModel {
 
     var workingPeers: [Peer] { listedPeers.filter { $0.isWorking && !$0.isOrchestrator } }
 
-    func peer(id: String) -> Peer? { peers.first { $0.peerId == id } }
+    /// Home's ids for agents on other machines (`remote:…`), as opaque keys,
+    /// and the agent each names: the daemon says so beside every one
+    /// (`remote`, `from_remote`, `to_remote`), and this keeps what it said.
+    private(set) var remoteKeys: [String: RemoteRef] = [:]
+
+    private func learn(_ pairs: [(String?, RemoteRef?)]) {
+        for case (let id?, let ref?) in pairs where remoteKeys[id] != ref { remoteKeys[id] = ref }
+    }
+
+    /// By id: an agent's own, or home's key for one on another machine.
+    func peer(id: String) -> Peer? {
+        if let ref = remoteKeys[id] { return peers.first { $0.peerId == ref.peerId && $0.machineId == ref.machine } }
+        return peers.first { $0.peerId == id }
+    }
+
+    /// Whether an id in home's records names this agent.
+    func names(_ id: String?, _ peer: Peer) -> Bool {
+        guard let id else { return false }
+        if let ref = remoteKeys[id] { return ref.peerId == peer.peerId && ref.machine == peer.machineId }
+        return id == peer.peerId && !isRemote(peer)
+    }
 
     /// Falls back to a name only for items that predate `from_peer_id`.
     func peer(for item: InboxItem) -> Peer? {
-        item.fromPeerId.flatMap(peer(id:)) ?? peers.first { $0.name == item.from || $0.label == item.from }
+        item.fromPeerId.flatMap(peer(id:)) ?? (item.from.isEmpty ? nil : peers.first { $0.name == item.from || $0.label == item.from })
+    }
+
+    /// The agent's open questions for you, under the id home files them by.
+    func needsYou(from peer: Peer) -> [NeedsYou] {
+        needsYou.filter { names($0.fromPeerId, peer) }
     }
 
     /// Replies and notes a peer sent the human, oldest first, for its thread.
     func messages(from peer: Peer) -> [InboxItem] {
         // A question you answered stays where it was asked, collapsed to text.
-        inboxItems.filter { ["answer", "notify", "ask"].contains($0.kind) && !$0.needsReply && $0.fromPeerId == peer.peerId }
+        inboxItems.filter { ["answer", "notify", "ask"].contains($0.kind) && !$0.needsReply && names($0.fromPeerId, peer) }
             .sorted { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
     }
 
@@ -316,13 +341,13 @@ final class AppModel {
 
     func pane(for peer: Peer) async throws -> PaneSnapshot {
         guard let service else { throw MeshError.noDaemon }
-        return try await service.pane(peerId: peer.peerId)
+        return try await service.pane(peerId: peer.peerId, machine: peer.machineId)
     }
 
     /// The pane as it changes, while someone is looking.
     func paneStream(for peer: Peer) -> AsyncThrowingStream<PaneSnapshot, Error> {
         guard let service else { return AsyncThrowingStream { $0.finish(throwing: MeshError.noDaemon) } }
-        return service.paneStream(peerId: peer.peerId)
+        return service.paneStream(peerId: peer.peerId, machine: peer.machineId)
     }
 
     /// Reminds the agent of an open ask (the daemon's wire nudge).
@@ -335,12 +360,16 @@ final class AppModel {
     func name(_ peer: Peer) -> String { names[peer.peerId] ?? peer.label }
 
     /// The name for a sender known by id and by display name.
+    /// An agent on another machine with no recorded name (an empty name,
+    /// daemon #829) reads "an agent on <machine>", never its id.
     func name(id: String?, fallback: String) -> String {
-        id.flatMap(peer(id:)).map(name) ?? peers.first { $0.name == fallback || $0.label == fallback }.map(name) ?? fallback
+        if let peer = id.flatMap(peer(id:)) { return name(peer) }
+        if !fallback.isEmpty, let peer = peers.first(where: { $0.name == fallback || $0.label == fallback }) { return name(peer) }
+        return id.map { name(key: $0, recorded: fallback) } ?? (fallback.isEmpty ? "an agent" : fallback)
     }
 
     /// The name for whoever sent an inbox item: the peer's, when it is known.
-    func name(from item: InboxItem) -> String { peer(for: item).map(name) ?? item.from }
+    func name(from item: InboxItem) -> String { name(id: item.fromPeerId, fallback: item.from) }
 
     /// By activity, as Linear lists what moves: working agents first, then
     /// ones waiting for input, online, busy, offline; the most recently seen
@@ -355,11 +384,16 @@ final class AppModel {
     // MARK: Connection
 
     /// Validates credentials against the relay before keeping them.
+    /// `-noMachines`: fixtures as a relay without the machine registry.
+    private static var fixtureRegistry: Bool { !ProcessInfo.processInfo.arguments.contains("-noMachines") }
+    /// `-namelessAgent`: adds a note from an agent home recorded no name for.
+    private static var fixtureNameless: Bool { ProcessInfo.processInfo.arguments.contains("-namelessAgent") }
+
     func connect(relay: URL, key: String) async throws {
         if fixtures {
             try await Task.sleep(for: .milliseconds(300))
             guard key.hasSuffix("demo") else { throw MeshError.unauthorized }
-            attach(FixtureMesh(), host: relay.host() ?? "relay")
+            attach(FixtureMesh(registry: Self.fixtureRegistry, nameless: Self.fixtureNameless), host: relay.host() ?? "relay")
             return
         }
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -480,7 +514,7 @@ final class AppModel {
     /// never looks like "nothing here"; `lastError` says what went wrong.
     func refresh() async {
         guard let service else { return }
-        async let peers = service.peers()
+        async let peers = loadPeers(service)
         async let events = service.events(since: nil)
         async let jobs: Void = loadJobsIfVisible()
         async let inbox = service.inbox()
@@ -509,8 +543,9 @@ final class AppModel {
         events.append(contentsOf: fresh)
         if events.count > Self.eventWindow { events.removeFirst(events.count - Self.eventWindow) }
         lastUpdated = .now
+        learn(fresh.flatMap { [($0.peerId, $0.remote), ($0.fromPeerId, $0.fromRemote), ($0.toPeerId, $0.toRemote)] })
         for event in fresh {
-            for id in [event.peerId, event.fromPeerId, event.toPeerId].compactMap(\.self) { activity[id, default: 0] += 1 }
+            for id in [event.peerId, event.fromPeerId, event.toPeerId].compactMap(\.self) { bump(id) }
         }
         if fresh.contains(where: \.isLifecycle) { Task { await reloadPeers() } }
         if jobsVisible, fresh.contains(where: { $0.type == "job_state_changed" }) { Task { await reloadJobs() } }
@@ -524,6 +559,11 @@ final class AppModel {
                 await reloadConversations()
             }
         }
+    }
+
+    /// Keyed by the bare id: home names an agent elsewhere by its remote one.
+    private func bump(_ id: String) {
+        activity[remoteKeys[id]?.peerId ?? id, default: 0] += 1
     }
 
     private func bumpAll() {
@@ -549,6 +589,7 @@ final class AppModel {
         guard let list = try? await service?.conversations() else { return }
         // Only on a change: every message's menu reads these, and an
         // @Observable set redraws its readers even when the value is the same.
+        learn(list.conversations.map { ($0.peer, $0.remote) })
         if conversations != list.conversations { conversations = list.conversations }
         if canForward != list.canForward { canForward = list.canForward }
     }
@@ -558,7 +599,8 @@ final class AppModel {
     func forward(_ itemId: String, to peerId: String, note: String, key: String) async throws -> ConversationSent {
         guard let service else { throw MeshError.server(status: 0, message: "Not connected") }
         let post = ConversationPost(
-            text: note.trimmingCharacters(in: .whitespacesAndNewlines), to: peerId, forward: itemId, idempotencyKey: key)
+            text: note.trimmingCharacters(in: .whitespacesAndNewlines), to: try address(id: peerId), forward: itemId,
+            idempotencyKey: key)
         let sent = try await Blip.ride { try await service.postConversation(post) }
         activity[peerId, default: 0] += 1
         await reloadInbox()
@@ -570,20 +612,206 @@ final class AppModel {
         -> ConversationPage
     {
         guard let service else { throw MeshError.server(status: 0, message: "Not connected") }
-        return try await service.conversation(peer: peer, zoom: zoom, types: types, cursor: cursor, limit: 50)
+        let page = try await service.conversation(peer: peer, zoom: zoom, types: types, cursor: cursor, limit: 50)
+        learn(
+            page.items.flatMap { [($0.peer, $0.remote), ($0.from.peerId, $0.from.remote), ($0.to?.peerId, $0.to?.remote)] }
+                + page.openAsks.map { ($0.peer, $0.remote) })
+        return page
     }
 
     func reloadInbox() async {
         guard let items = try? await service?.inbox() else { return }
         let before = Set(inboxItems.map(\.id))
+        learn(items.map { ($0.fromPeerId, $0.fromRemote) })
         inboxItems = items
         for item in items where !before.contains(item.id) {
-            if let id = item.fromPeerId { activity[id, default: 0] += 1 }
+            if let id = item.fromPeerId { bump(id) }
         }
     }
 
     private func reloadPeers() async {
-        if let peers = try? await service?.peers() { self.peers = peers }
+        guard let service else { return }
+        if let peers = try? await loadPeers(service) { self.peers = peers }
+    }
+
+    // MARK: Machines (rfcs/machines.md)
+
+    /// The owner's online machines, home first.
+    private(set) var machines: [Machine] = []
+    /// Set while the home machine is offline: the online ones, to show instead.
+    private(set) var homeOffline: HomeOffline?
+
+    var homeMachine: Machine? { machines.first(where: \.isHome) }
+    /// Machines whose agents could not be read on the last load (not offline):
+    /// their agents show as last read.
+    private(set) var unreadMachines: [String] = []
+    /// The web's sentence for them.
+    var unreadMachinesText: String? {
+        unreadMachines.isEmpty
+            ? nil : "Could not read the agents on \(unreadMachines.joinedWithAnd) just now; they show as last read."
+    }
+    /// Rows name their machine only when there is more than one.
+    /// Only once the relay has named home: a relay without the registry
+    /// lists bare daemons, and home's agents are then simply the agents.
+    var showsMachines: Bool { (homeMachine != nil || homeOffline != nil) && machines.count > 1 }
+    /// Where a spawn can go. With home named: the machines that say they
+    /// can spawn, and those too old to say (no capabilities), whose own spawn
+    /// config decides. With home unknown there is one machine, where
+    /// untargeted requests land, as the web spawns there.
+    var spawnMachines: [Machine] {
+        guard homeMachine != nil || homeOffline != nil else {
+            // Named for sentences such as "Spawn is disabled on X.": the one
+            // daemon the relay lists, else this machine.
+            return [Machine(id: machines.count == 1 ? machines[0].id : "this machine", kind: nil, home: true)]
+        }
+        return machines.filter { $0.canSpawn || ($0.capabilities ?? [:]).isEmpty }
+    }
+
+    /// An agent on a machine other than home: what acts on that machine
+    /// (nudge, share links) is not offered, as on the web.
+    func isRemote(_ peer: Peer) -> Bool { peer.machineId != nil && peer.machineId != homeMachine?.id }
+
+    /// Where an agent runs: its machine, else home.
+    /// Never the row's own `machine` (a hostname, not a machine id): with
+    /// home unknown there is one machine and no name for it.
+    func machineName(_ peer: Peer) -> String? { peer.machineId ?? homeMachine?.id }
+
+    /// Where the front door sends to reach an agent, one path for all: the
+    /// address its row gives. A home agent from an older daemon's row (no
+    /// address) is sent to by its id; one on another machine falls back to a
+    /// record's `remote.address`. Never built here and never home's `remote:`
+    /// key: with neither, it is unknown (nil).
+    func address(_ peer: Peer) -> String? {
+        if let address = peer.address { return address }
+        guard isRemote(peer) else { return peer.peerId }
+        return remoteKeys.values.first { $0.peerId == peer.peerId && $0.machine == peer.machineId }?.address
+    }
+
+    /// Home's stream does not carry chat from another machine: while an
+    /// agent there is open, follow that machine's stream for its events, as the
+    /// web does. Each (re)open counts as activity, so a gap is re-read.
+    func follow(_ peer: Peer) async {
+        guard isRemote(peer), let machine = peer.machineId else { return }
+        var backoff: Double = 1
+        while !Task.isCancelled, let service {
+            do {
+                activity[peer.peerId, default: 0] += 1
+                for try await event in service.eventStream(since: nil, machine: machine)
+                where [event.peerId, event.fromPeerId, event.toPeerId].contains(peer.peerId) {
+                    activity[peer.peerId, default: 0] += 1
+                    backoff = 1
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                log.error("\(machine, privacy: .public) stream dropped: \(error.localizedDescription, privacy: .public)")
+            }
+            try? await Task.sleep(for: .seconds(backoff))
+            backoff = min(backoff * 2, 8)
+        }
+    }
+
+    /// How the web names an agent in a sentence: `@name`, and `@machine`
+    /// after it for one on another machine. Never its peer_id.
+    func handle(_ peer: Peer) -> String {
+        isRemote(peer) ? "@\(peer.label)@\(peer.machineId ?? "")" : "@\(peer.label)"
+    }
+
+    /// The same for any id: a loaded agent's handle; else the name home
+    /// recorded, with `@machine` when the record's remote{} says it is on
+    /// another machine; with no name, "an agent on <machine>" or "an agent".
+    /// Never a peer_id.
+    func handle(id: String) -> String {
+        if let peer = peer(id: id) { return handle(peer) }
+        let named = recordedName(id)
+        guard let ref = remoteKeys[id] else { return named.map { "@\($0)" } ?? "an agent" }
+        guard let named else { return "an agent on \(ref.machine)" }
+        // Home records a remote agent as name@machine; remote{} names the machine.
+        let suffix = "@\(ref.machine)"
+        return "@\(named.hasSuffix(suffix) ? String(named.dropLast(suffix.count)) : named)\(suffix)"
+    }
+
+    /// The name home recorded for a key: its conversation row's, else an
+    /// item's. Never a remote: id.
+    private func recordedName(_ id: String) -> String? {
+        let row = conversations.first { $0.peer == id }?.displayName.nilIfEmpty
+        let named = row ?? inboxItems.first { $0.fromPeerId == id }?.from.nilIfEmpty
+        return named?.hasPrefix("remote:") == true ? nil : named
+    }
+
+    /// What to call whoever a conversation key names, as the web does: the
+    /// loaded agent's current name, else the name home recorded; with
+    /// neither (the daemon leaves the name empty), "an agent on <machine>"
+    /// from remote{}, else "an agent". Never an id.
+    func name(key: String, recorded: String?) -> String {
+        if let peer = peer(id: key) { return name(peer) }
+        if let recorded = recorded?.nilIfEmpty, !recorded.hasPrefix("remote:") { return recorded }
+        if let ref = remoteKeys[key] { return "an agent on \(ref.machine)" }
+        return "an agent"
+    }
+
+    /// What to send to for an id from any record: never home's `remote:`
+    /// key, which home refuses as `to`, but the address it stands for.
+    func address(id: String) throws -> String {
+        if let peer = peer(id: id) {
+            guard let address = address(peer) else { throw MeshError.unaddressable(handle(peer)) }
+            return address
+        }
+        if let ref = remoteKeys[id] {
+            guard let address = ref.address else { throw MeshError.unaddressable(handle(id: id)) }
+            return address
+        }
+        return id
+    }
+
+    /// Every online machine's agents: home's, then each other machine's, read
+    /// through the tunnel with its name. A relay without the registry names no
+    /// home, and its tunnel picks any daemon, so only home is read then.
+    private func loadPeers(_ service: any MeshService) async throws -> [Peer] {
+        if let list = try? await service.machines() { machines = list }
+        var all: [Peer] = []
+        do {
+            all = try await service.peers()
+            homeOffline = nil
+        } catch let offline as HomeOffline {
+            homeOffline = offline
+            if machines.isEmpty { machines = offline.machines }
+        }
+        var unread: [String] = []
+        if homeMachine != nil || homeOffline != nil {
+            for machine in machines where !machine.isHome {
+                do {
+                    all += try await service.peers(machine: machine.id)
+                } catch MeshError.machineOffline {
+                    // Gone: its agents go with it.
+                } catch {
+                    // A read that failed any other way keeps what was last read, and says so.
+                    unread.append(machine.id)
+                    all += peers.filter { $0.machineId == machine.id }
+                }
+            }
+        }
+        if unreadMachines != unread { unreadMachines = unread }
+        if all.isEmpty, let homeOffline { throw homeOffline }
+        var seen = Set<String>()
+        return all.filter { seen.insert($0.peerId).inserted }
+    }
+
+    /// What a machine lets you spawn.
+    func spawnConfig(_ machine: Machine) async throws -> SpawnConfig {
+        guard let service else { throw MeshError.noDaemon }
+        return try await service.spawnConfig(machine: machine.isHome ? nil : machine.id)
+    }
+
+    /// Starts an agent on a machine; it appears in Agents once it registers.
+    func spawn(_ request: SpawnRequest, on machine: Machine) async throws -> String? {
+        guard let service else { throw MeshError.noDaemon }
+        let name = try await service.spawn(request, machine: machine.isHome ? nil : machine.id)
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            await reloadPeers()
+        }
+        return name
     }
 
     func reloadJobs() async {
@@ -647,7 +875,8 @@ final class AppModel {
 
     /// Your answer as your own message in the agent's thread, linked to its question.
     private func record(answer item: NeedsYou, text: String?, optionId: String?, outcome: String?) {
-        guard let peerId = item.fromPeerId else { return }
+        // Sent rows are keyed by the bare id, as `send` keys them.
+        guard let peerId = item.fromPeerId.map({ remoteKeys[$0]?.peerId ?? $0 }) else { return }
         let shown =
             text
             ?? item.options.first { $0.id == optionId }?.title
@@ -768,8 +997,9 @@ final class AppModel {
             }
             // The front door, as the human on this phone (surface "ios"). The
             // local id is the idempotency key, so a retry never sends twice.
+            guard let to = address(peer) else { throw MeshError.unaddressable(handle(peer)) }
             let post = ConversationPost(
-                text: text, to: peer.peerId, inReplyTo: pending.inReplyTo, idempotencyKey: localId, attachments: refs)
+                text: text, to: to, inReplyTo: pending.inReplyTo, idempotencyKey: localId, attachments: refs)
             let result: SendResult
             do {
                 let sent = try await Blip.ride { try await service.postConversation(post) }
@@ -805,6 +1035,13 @@ final class AppModel {
             }
         } catch {
             log.error("send failed: \(error.localizedDescription, privacy: .public)")
+            // Nowhere to send, or the daemon's own reason: say it, as the web
+            // does. A network blip only marks the message for retry.
+            if case MeshError.unaddressable = error {
+                lastError = error.localizedDescription
+            } else if let said = (error as? MeshError)?.said {
+                lastError = said
+            }
             update(localId) { $0.delivery = .failed }
             failedSends += 1
         }
@@ -861,7 +1098,7 @@ final class AppModel {
     /// A page of a peer's conversation by peer_id; `before` pages back.
     func transcript(for peer: Peer, before: String? = nil) async throws -> TranscriptPage {
         guard let service else { return TranscriptPage(turns: [], nextBefore: nil, repowireSessionId: nil) }
-        return try await service.transcript(peerId: peer.peerId, limit: 50, before: before)
+        return try await service.transcript(peerId: peer.peerId, limit: 50, before: before, machine: peer.machineId)
     }
 
     /// Answers the relay's possession challenge for this device's token.

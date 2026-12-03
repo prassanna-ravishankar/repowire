@@ -23,6 +23,16 @@ public struct Peer: Codable, Identifiable, Hashable, Sendable {
     public var initiator: String?
     public var parentRuntimeId: String?
     public var lastSeen: String?
+    /// False for a circle that never leaves its machine (a reserved name such
+    /// as a tmux session number); the daemon decides (`circle_shared`).
+    public var circleShared: Bool?
+    /// The machine it was read from, when that is not home (rfcs/machines.md).
+    /// Set by the client, not sent by the daemon.
+    public var machineId: String?
+    /// What to send to to reach it (`peer_id@machine` for one on another
+    /// machine), as the daemon says; the client never builds it. Nil from
+    /// older daemons.
+    public var address: String?
     public var lastSeenDate: Date? { lastSeen.flatMap(MeshEvent.parseDate) }
 
     public var id: String { peerId }
@@ -90,6 +100,11 @@ public struct MeshEvent: Codable, Identifiable, Hashable, Sendable {
     public var to: String?
     public var fromPeerId: String?
     public var toPeerId: String?
+    /// Which agent `peer_id`, `from_peer_id` and `to_peer_id` name when they
+    /// are home's `remote:` ids.
+    public var remote: RemoteRef?
+    public var fromRemote: RemoteRef?
+    public var toRemote: RemoteRef?
     public var text: String?
     public var correlationId: String?
     public var question: AskQuestion?
@@ -159,6 +174,8 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
     public var kind: String
     public var from: String
     public var fromPeerId: String?
+    /// Which agent `from_peer_id` names when it is home's `remote:` id.
+    public var fromRemote: RemoteRef?
     public var correlationId: String?
     public var text: String
     public var createdAt: String

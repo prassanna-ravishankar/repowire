@@ -25,19 +25,27 @@ struct PeersView: View {
             })
     }
 
-    private var circles: [(name: String, peers: [Peer])] {
+    private var circles: [(group: CircleGroup, peers: [Peer])] {
         let matches = model.listedPeers.filter { !$0.isOrchestrator }.filter { peer in
             query.isEmpty
                 || [peer.label, model.name(peer), peer.description ?? "", peer.circle ?? ""].contains {
                     $0.localizedCaseInsensitiveContains(query)
                 }
         }
-        return Dictionary(grouping: matches) { $0.circle ?? "global" }
-            .map { (name: $0.key, peers: $0.value) }
-            .sorted { $0.name < $1.name }
+        // A local-only circle is its machine's own: "1" on two machines is
+        // two circles (rfcs/machines.md).
+        return Dictionary(grouping: matches) { peer in
+            CircleGroup(
+                circle: peer.circle ?? "global",
+                machine: peer.circleShared == false && model.showsMachines ? model.machineName(peer) : nil)
+        }
+        .map { (group: $0.key, peers: $0.value) }
+        // Shared circles first; each machine's own circles after them.
+        .sorted { $0.group < $1.group }
     }
 
     @State private var showSettings = false
+    @State private var spawning = false
 
     private func rows(_ peers: [Peer]) -> some View {
         ForEach(peers) { peer in
@@ -66,14 +74,14 @@ struct PeersView: View {
                     Section {
                         rows(circle.peers)
                     } header: {
-                        CircleHeader(name: circle.name, title: "All agents", peers: circle.peers)
+                        CircleHeader(group: circle.group, title: "All agents", peers: circle.peers)
                     }
                 } else {
-                    ForEach(circles, id: \.name) { circle in
-                        Section(isExpanded: expanded(circle.name)) {
+                    ForEach(circles, id: \.group) { circle in
+                        Section(isExpanded: expanded(circle.group.key)) {
                             rows(circle.peers)
                         } header: {
-                            CircleHeader(name: circle.name, title: CircleHeader.title(circle.name), peers: circle.peers)
+                            CircleHeader(group: circle.group, title: circle.group.title, peers: circle.peers)
                         }
                     }
                 }
@@ -94,6 +102,13 @@ struct PeersView: View {
             .refreshable { await model.refresh() }
             .navigationTitle("Agents")
             .toolbar {
+                // A machine that can spawn: start an agent there.
+                if !model.spawnMachines.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("New agent", systemImage: "plus") { spawning = true }
+                            .accessibilityIdentifier("agents.spawn")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink(value: AgentsDestination.jobs) { Label("Jobs", systemImage: "checklist") }
                         .accessibilityIdentifier("agents.jobs")
@@ -104,29 +119,54 @@ struct PeersView: View {
                 }
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
+            .sheet(isPresented: $spawning) { SpawnSheet() }
             .navigationDestination(for: ConversationLink.self) { ConversationView(peerId: $0.peerId) }
             .navigationDestination(for: AgentsDestination.self) { _ in JobsView() }
         }
     }
 }
 
+/// A circle as Agents groups it: a shared circle by its name; a local-only
+/// one per machine, since "1" on two machines is two circles.
+nonisolated struct CircleGroup: Hashable, Comparable {
+    var circle: String
+    /// Set only for a local-only circle shown per machine.
+    var machine: String?
+
+    /// Remembers its fold and names it for UI tests (`1@build-box`).
+    var key: String { machine.map { "\(circle)@\($0)" } ?? circle }
+
+    /// A circle named by a bare number is a tmux session ("1"): say so. A
+    /// local-only circle shown per machine reads "Session 1 on build-box".
+    var title: String {
+        let named = !circle.isEmpty && circle.allSatisfy(\.isNumber) ? "Session \(circle)" : circle
+        return machine.map { "\(named) on \($0)" } ?? named
+    }
+
+    /// Shared circles first, then each machine's own.
+    static func < (lhs: CircleGroup, rhs: CircleGroup) -> Bool {
+        (lhs.machine == nil ? 0 : 1, lhs.machine ?? "", lhs.circle) < (rhs.machine == nil ? 0 : 1, rhs.machine ?? "", rhs.circle)
+    }
+}
+
 /// A circle's name, how many agents it holds, and how many are working.
 struct CircleHeader: View {
-    let name: String
+    let group: CircleGroup
     let title: String
     let peers: [Peer]
 
-    /// A circle named by a bare number is a tmux session ("1"): say so.
-    static func title(_ name: String) -> String {
-        !name.isEmpty && name.allSatisfy(\.isNumber) ? "Session \(name)" : name
-    }
-
     private var working: Int { peers.filter(\.isWorking).count }
+    /// The daemon's word that this circle never leaves its machine.
+    private var localOnly: Bool { peers.contains { $0.circleShared == false } }
 
     var body: some View {
         // Stacks at accessibility sizes, so a circle's name never breaks mid-word.
         HeaderRow {
-            Text(title).foregroundStyle(Theme.Palette.muted)
+            HStack(spacing: Theme.Space.s) {
+                Text(title).foregroundStyle(Theme.Palette.muted)
+                // Plain words in the header's own grey: a badge there failed contrast.
+                if localOnly { Text("· local only").foregroundStyle(Theme.Palette.muted).accessibilityIdentifier("circle.localOnly") }
+            }
         } trailing: {
             HStack(spacing: Theme.Space.s) {
                 if working > 0 { Text("\(working) working").foregroundStyle(Theme.Palette.muted) }
@@ -134,7 +174,7 @@ struct CircleHeader: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("circle.\(name)")
+        .accessibilityIdentifier("circle.\(group.key)")
     }
 }
 
@@ -176,12 +216,18 @@ struct PeerRow: View {
 
     /// Its newest open question for you, so a thread with one is findable
     /// from the list (Prass, build 18).
-    private var question: AppModel.NeedsYou? { model.needsYou.first { $0.fromPeerId == peer.peerId } }
+    private var question: AppModel.NeedsYou? { model.needsYou(from: peer).first }
 
     private var waitsOnYou: Bool { question != nil || peer.turnState == "awaiting_input" }
 
     /// What it is doing; its description when it is idle. A question for you first.
+    /// Where it runs, once there is more than one machine, then what it does.
     private var line: String {
+        guard model.showsMachines, let machine = model.machineName(peer) else { return activity }
+        return "\(machine) · \(activity)"
+    }
+
+    private var activity: String {
         if let question { return "Needs you: \(question.text)" }
         if peer.isWorking || peer.turnState == "awaiting_input" {
             return [peer.activityLabel, peer.description].compactMap(\.self).joined(separator: " · ")

@@ -56,7 +56,14 @@ struct ForwardSheet: View {
                     Section("To") {
                         Picker("Forward to", selection: $to) {
                             ForEach(agents) { peer in
-                                Text(model.name(peer)).tag(Optional(peer.peerId))
+                                // No address: not a target; say why, as the web does.
+                                if model.address(peer) == nil {
+                                    Text(MeshError.unaddressable(model.handle(peer)).errorDescription ?? model.name(peer))
+                                        .tag(Optional(peer.peerId))
+                                        .selectionDisabled()
+                                } else {
+                                    Text(model.name(peer)).tag(Optional(peer.peerId))
+                                }
                             }
                         }
                         .accessibilityIdentifier("forward.to")
@@ -89,7 +96,9 @@ struct ForwardSheet: View {
             }
             .sensoryFeedback(.success, trigger: outcome) { _, new in new != nil }
         }
-        .onAppear { if to == nil { to = model.orchestrator?.peerId ?? agents.first?.peerId } }
+        .onAppear {
+            if to == nil { to = model.orchestrator?.peerId ?? agents.first { model.address($0) != nil }?.peerId }
+        }
         .accessibilityIdentifier("forward.sheet")
     }
 
@@ -99,13 +108,20 @@ struct ForwardSheet: View {
         defer { sending = false }
         do {
             let sent = try await model.forward(target.itemId, to: to, note: note, key: key)
-            let name = model.name(id: to, fallback: to)
-            // The web's words, in a sentence.
+            let name = model.handle(id: to)
+            // The web's three, word for word.
             outcome =
-                sent.forwarded == "delegated" ? "Handed to \(name). You'll get a copy of the answer." : "Forwarded to \(name)."
+                if sent.keptAsk != nil {
+                    "Copy sent to \(name); still yours to answer"
+                } else if sent.forwarded == "delegated" {
+                    "Handed to \(name); you'll get a copy of the answer"
+                } else {
+                    "Forwarded to \(name)"
+                }
             error = nil
         } catch {
-            self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            // The daemon's own reason, as given (as the web shows it).
+            self.error = (error as? MeshError)?.said ?? (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
     }
 }

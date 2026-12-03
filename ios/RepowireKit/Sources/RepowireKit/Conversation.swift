@@ -29,6 +29,8 @@ public enum ActivityType: String, Sendable, CaseIterable, Codable {
 /// One side of an item: a peer, or the human (always `name: "human"`).
 public struct Party: Codable, Hashable, Sendable {
     public var peerId: String?
+    /// Which agent `peer_id` names when it is home's `remote:` id.
+    public var remote: RemoteRef?
     public var name: String
     public var role: String?
 
@@ -103,6 +105,8 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
     public var type: ActivityType
     /// The conversation it belongs to (its thread root's other party).
     public var peer: String
+    /// Which agent `peer` names when it is home's `remote:` id.
+    public var remote: RemoteRef?
     public var peerName: String?
     public var from: Party
     public var to: Party?
@@ -162,6 +166,7 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
 public struct OpenAsk: Codable, Hashable, Sendable, Identifiable {
     public var id: String
     public var peer: String
+    public var remote: RemoteRef?
     public var peerName: String?
     public var correlationId: String?
     public var excerpt: String
@@ -208,6 +213,8 @@ public struct ConversationPage: Sendable {
 /// A row of the Talking to picker. The first is always Every agent (`*`).
 public struct ConversationSummary: Codable, Hashable, Sendable, Identifiable {
     public var peer: String
+    /// Which agent `peer` names when it is home's `remote:` id.
+    public var remote: RemoteRef?
     public var displayName: String
     public var role: String?
     public var online: Bool?
@@ -322,17 +329,21 @@ public struct ConversationSent: Codable, Hashable, Sendable {
     /// How a forward went: `delegated` (an open ask you held moved, and you
     /// get a copy of its answer) or `sent` (a new send quoting the item).
     public var forwarded: String?
+    /// A forward to another machine copies an open ask you hold, and the ask
+    /// stays yours: its correlation id.
+    public var keptAsk: String?
     public var correlationId: String?
     public var duplicate: Bool?
 
     public init(
-        id: String? = nil, peer: String? = nil, answered: String? = nil, forwarded: String? = nil, correlationId: String? = nil,
-        duplicate: Bool? = nil
+        id: String? = nil, peer: String? = nil, answered: String? = nil, forwarded: String? = nil, keptAsk: String? = nil,
+        correlationId: String? = nil, duplicate: Bool? = nil
     ) {
         self.id = id
         self.peer = peer
         self.answered = answered
         self.forwarded = forwarded
+        self.keptAsk = keptAsk
         self.correlationId = correlationId
         self.duplicate = duplicate
     }

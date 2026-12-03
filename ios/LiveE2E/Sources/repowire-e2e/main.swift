@@ -577,6 +577,61 @@ if wanted.contains("forward") {
     }
 }
 
+/// Machines (rfcs/machines.md), against a rehearsal relay with two daemons
+/// only: the registry, each machine's agents through the header, spawn
+/// there, an agent's reads on its machine, machine_offline, and home_offline
+/// (E2E_STOP_HOME is a command that stops home, E2E_START_HOME restarts it).
+if wanted.contains("machines") {
+    await check("machines") {
+        let machines = try await api.machines()
+        guard let home = machines.first, home.isHome else { throw Failure("no home first: \(machines.map(\.id))") }
+        guard let other = machines.first(where: { !$0.isHome }) else { throw Failure("one machine only") }
+        let theirs = try await api.peers(machine: other.id).filter { $0.backend != "human" }
+        guard let agent = theirs.first, agent.machineId == other.id else { throw Failure("no agent on \(other.id)") }
+        let mine = try await api.peers().map(\.peerId)
+        guard !mine.contains(agent.peerId) else { throw Failure("home lists \(other.id)'s agent") }
+        let config = try await api.spawnConfig(machine: other.id)
+        guard other.canSpawn, !config.backends.isEmpty else { throw Failure("\(other.id) offers no spawn") }
+        let started = try await api.spawn(
+            SpawnRequest(
+                path: config.allowedPaths?.first ?? "/tmp", backend: config.backends[0], circle: config.defaultCircle?.nilIfBlank ?? "e2e"),
+            machine: other.id)
+        // A remote agent's pane is read on its machine: a reason, not machine_offline.
+        var pane = "read"
+        do { _ = try await api.pane(peerId: agent.peerId, machine: other.id) } catch let error as PaneUnavailable { pane = error.code }
+        var offline = "accepted"
+        do { _ = try await api.peers(machine: "nowhere") } catch MeshError.machineOffline(let machine) {
+            offline = "machine_offline \(machine)"
+        }
+        guard offline == "machine_offline nowhere" else { throw Failure("an offline machine answered \(offline)") }
+        var homeOff = "not tried"
+        let env = ProcessInfo.processInfo.environment
+        if let stop = env["E2E_STOP_HOME"], let start = env["E2E_START_HOME"] {
+            func shell(_ command: String) throws {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/bin/sh")
+                process.arguments = ["-c", command]
+                try process.run()
+                process.waitUntilExit()
+            }
+            try shell(stop)
+            defer { try? shell(start) }
+            try await Task.sleep(for: .seconds(2))
+            do {
+                _ = try await api.peers()
+                homeOff = "home still answered"
+            } catch let error as HomeOffline {
+                homeOff = "home_offline, online: \(error.machines.map(\.id))"
+            }
+            guard homeOff.hasPrefix("home_offline") else { throw Failure(homeOff) }
+            let still = try await api.peers(machine: other.id)
+            guard !still.isEmpty else { throw Failure("\(other.id)'s agents went with home") }
+        }
+        return
+            "home \(home.id), \(other.id) can spawn \(config.backends); its agent \(agent.label) (circle \(agent.circle ?? "?"), shared \(agent.circleShared.map(String.init) ?? "nil")) only there; spawned \(started ?? "?") on \(other.id); its pane: \(pane); nowhere: \(offline); \(homeOff)"
+    }
+}
+
 if wanted.contains("conversation") {
     await check("conversation") {
         guard let token = ProcessInfo.processInfo.environment["E2E_BEARER"] else { throw Failure("rehearsal only: set E2E_URL") }
@@ -650,3 +705,8 @@ if wanted.contains("conversation") {
 
 print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)
+
+extension String {
+    /// Nil for an empty string: the daemon's "no suggestion".
+    var nilIfBlank: String? { isEmpty ? nil : self }
+}

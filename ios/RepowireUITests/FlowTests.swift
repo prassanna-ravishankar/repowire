@@ -39,7 +39,8 @@ final class FlowTests: XCTestCase {
         talking.tap()
         app.buttons["picker.all"].waitToAppear()
         app.buttons["picker.docs"].waitToAppear().tap()
-        XCTAssertTrue(app.buttons["conversation.talkingTo"].waitToAppear().label.contains("docs"))
+        // The agent's current friendly name, as Agents shows it.
+        XCTAssertTrue(app.buttons["conversation.talkingTo"].waitToAppear().label.localizedCaseInsensitiveContains("docs"))
         // The pill counts what needs you everywhere and opens the Inbox on it.
         app.buttons["conversation.needPill"].tap()
         app.element("question.ask-backend-1").waitToAppear()
@@ -250,7 +251,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
-        app.buttons["peer.web"].waitToAppear().tap()
+        app.reveal(app.buttons["peer.web"]).tap()
 
         let field = app.textViews["composer.text"].waitToAppear()
         XCTAssertFalse(app.buttons["composer.send"].isEnabled, "Send waits for text")
@@ -275,6 +276,126 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["composer.send"].waitToAppear().isEnabled, "An offline agent can be messaged")
         app.buttons["composer.send"].tap()
         app.bubble("Are you there?").waitToAppear()
+    }
+
+    /// Machines (rfcs/machines.md): each row says where its agent runs; a
+    /// tmux session's circle is its machine's own and says "local only".
+    func testAgentsShowTheirMachineAndLocalOnlyCircles() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        let circle = app.reveal(app.element("circle.1@build-box").firstMatch)
+        XCTAssertTrue(circle.label.contains("Session 1 on build-box"), "The local circle names its machine: \(circle.label)")
+        XCTAssertTrue(circle.label.contains("local only"), "A tmux session's circle stays on its machine: \(circle.label)")
+        let row = app.reveal(app.buttons["peer.gpu-runner"])
+        XCTAssertTrue(row.label.contains("build-box"), "The row names its machine: \(row.label)")
+    }
+
+    /// Spawn picks the machine, then a runtime it has, then a folder.
+    func testSpawningOnAnotherMachine() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.buttons["agents.spawn"].waitToAppear().tap()
+        app.element("spawn.sheet").waitToAppear()
+        app.buttons["spawn.machine"].firstMatch.tap()
+        app.buttons["build-box"].firstMatch.waitToAppear().tap()
+        app.buttons["~/bench"].firstMatch.waitToAppear().tap()
+        app.buttons["spawn.start"].firstMatch.tap()
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Started'")).firstMatch.waitToAppear(10)
+        app.buttons["Done"].firstMatch.tap()
+        app.reveal(app.buttons["peer.bench-claude-code"]).waitToAppear(10)
+    }
+
+    /// An agent on another machine: home files its answer under
+    /// `remote:build-box:p-gpu`, and its later chat is only on the build box's
+    /// stream. Both land in its thread.
+    func testAnAgentOnAnotherMachineAnswersInItsThread() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.gpu-runner"]).tap()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("How fast is the relay?")
+        app.buttons["composer.send"].tap()
+        app.bubble("How fast is the relay?").waitToAppear()
+        app.bubble("Looking now").waitToAppear(10)
+        app.bubble("Benchmarks done").waitToAppear(10)
+    }
+
+    /// Replying to an agent on another machine goes to `peer_id@machine`
+    /// (the fixture, like home, refuses its `remote:` key as the target).
+    func testReplyingToAnAgentOnAnotherMachine() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.gpu-runner"]).tap()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("Start the benchmark")
+        app.buttons["composer.send"].tap()
+        let answer = app.bubble("Looking now").waitToAppear(10)
+        answer.press(forDuration: 1)
+        app.buttons["Reply"].waitToAppear().tap()
+        app.element("reply.original").waitToAppear()
+        app.keyboards.firstMatch.waitToAppear()
+        app.textViews["composer.text"].firstMatch.typeText("Thanks, post the numbers")
+        app.buttons["composer.send"].firstMatch.tap()
+        app.bubble("Thanks, post the numbers").waitToAppear(10)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'no peer'")).firstMatch.exists, "Sent to its address")
+    }
+
+    /// A relay without the machine registry (#821 on the web): the rows' host
+    /// is not a machine id, so nothing is on another machine. No machine
+    /// names, local actions stay, and a send goes to the agent's own id.
+    func testWithoutTheRegistryEveryAgentIsLocal() {
+        let app = XCUIApplication.fixtures(extra: ["-noMachines"])
+        app.launch()
+        app.tab("Agents")
+        let row = app.reveal(app.buttons["peer.web"])
+        XCTAssertFalse(row.label.contains("desk.local"), "No machine from the row's host: \(row.label)")
+        XCTAssertFalse(app.buttons["peer.gpu-runner"].exists, "Another machine's agents load only once home is named")
+        row.tap()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("Local after all")
+        app.buttons["composer.send"].tap()
+        app.bubble("Local after all").waitToAppear()
+        // peer_id@host would be refused (404) and offer a retry.
+        sleep(2)
+        XCTAssertFalse(app.element("conversation.retry").exists, "Sent to its own id")
+    }
+
+    /// An old daemon (no registry, no default_circle) still spawns, as build
+    /// 23's web did: where requests land, no circle named or sent.
+    func testWithoutTheRegistrySpawnGoesWhereRequestsLand() {
+        let app = XCUIApplication.fixtures(extra: ["-noMachines"])
+        app.launch()
+        app.tab("Agents")
+        app.buttons["agents.spawn"].waitToAppear().tap()
+        app.element("spawn.sheet").waitToAppear()
+        let circle = app.textFields["spawn.circle"].firstMatch.waitToAppear()
+        XCTAssertEqual(circle.placeholderValue, "the machine's default")
+        app.buttons["~/bench"].firstMatch.waitToAppear().tap()
+        XCTAssertTrue(app.buttons["spawn.start"].firstMatch.isEnabled, "No circle needed: the daemon picks")
+        app.buttons["spawn.start"].firstMatch.tap()
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Started'")).firstMatch.waitToAppear(10)
+        app.buttons["Done"].firstMatch.tap()
+        app.reveal(app.buttons["peer.bench-claude-code"]).waitToAppear(10)
+    }
+
+    /// An agent on another machine home recorded no name for (daemon #829):
+    /// "an agent on <machine>" from remote{}, never its id.
+    func testANamelessAgentReadsAsAnAgentOnItsMachine() {
+        let app = XCUIApplication.fixtures(extra: ["-namelessAgent"])
+        app.launch()
+        app.tab("Inbox")
+        // Rows read as one element; match the name inside.
+        let named = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'an agent on spare-box'")).firstMatch
+        app.reveal(named).waitToAppear()
+        let id = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'p-old'")).firstMatch
+        XCTAssertFalse(id.exists, "Never its id")
     }
 
     func testCollapsingACircleHidesItsPeers() {
@@ -319,6 +440,24 @@ final class FlowTests: XCTestCase {
         app.buttons["forward.send"].firstMatch.tap()
         // An open ask you hold is handed on, not quoted.
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Handed to'")).firstMatch.waitToAppear(10)
+        app.buttons["Done"].firstMatch.tap()
+    }
+
+    /// Forwarding an open ask to an agent on another machine copies it, and
+    /// the ask stays yours.
+    func testForwardingToAnotherMachineKeepsTheAsk() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Inbox")
+        let question = app.reveal(app.staticTexts["Can I tear down the old staging relay tonight?"])
+        question.press(forDuration: 1)
+        app.buttons["Forward"].waitToAppear().tap()
+        app.element("forward.original").waitToAppear()
+        app.buttons["forward.to"].firstMatch.tap()
+        // Listed by its friendly name, as in Agents.
+        app.buttons["Gpu runner"].firstMatch.waitToAppear().tap()
+        app.buttons["forward.send"].firstMatch.tap()
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Copy sent to @gpu-runner'")).firstMatch.waitToAppear(10)
         app.buttons["Done"].firstMatch.tap()
     }
 

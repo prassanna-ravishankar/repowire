@@ -10,11 +10,21 @@ public struct RelayAPI: MeshService {
     public let baseURL: URL
     let key: String
     let session: URLSession
+    /// The machine every tunnel request goes to (`X-Repowire-Machine`); nil
+    /// is the owner's home machine, the relay's default (rfcs/machines.md).
+    public private(set) var machine: String?
 
     public init(baseURL: URL, key: String, session: URLSession = .shared) {
         self.baseURL = baseURL
         self.key = key
         self.session = session
+    }
+
+    /// The same client, aimed at one machine; nil for home.
+    public func on(_ machine: String?) -> RelayAPI {
+        var copy = self
+        copy.machine = machine
+        return copy
     }
 
     static let decoder: JSONDecoder = {
@@ -38,6 +48,7 @@ public struct RelayAPI: MeshService {
         request.setValue("rw_token=\(key)", forHTTPHeaderField: "Cookie")
         request.httpShouldHandleCookies = false
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let machine { request.setValue(machine, forHTTPHeaderField: "X-Repowire-Machine") }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -57,6 +68,16 @@ public struct RelayAPI: MeshService {
         case 200..<300: return
         case 401, 403: throw MeshError.unauthorized
         case 502 where String(decoding: data, as: UTF8.self).contains("No daemon"): throw MeshError.noDaemon
+        case 421:
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            throw MeshError.machineMismatch(
+                reached: object?["self"] as? String ?? "another computer", asked: object?["machine"] as? String ?? "that computer")
+        case 404 where (try? Self.decoder.decode(HomeOfflineWire.self, from: data))?.error == "machine_offline":
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            throw MeshError.machineOffline(object?["machine"] as? String ?? "That computer")
+        case 503 where (try? Self.decoder.decode(HomeOfflineWire.self, from: data))?.error == "home_offline":
+            let wire = try? Self.decoder.decode(HomeOfflineWire.self, from: data)
+            throw HomeOffline(machines: (wire?.machines ?? []).map { Machine(id: $0) }, homeId: wire?.homeId, homeSeenAt: wire?.homeSeenAt)
         default:
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let message = (object?["detail"] ?? object?["error"]) as? String ?? ""
@@ -70,6 +91,71 @@ public struct RelayAPI: MeshService {
         let data = try await data(for: request("api/v1/daemons"))
         let daemons = try JSONSerialization.jsonObject(with: data) as? [Any] ?? []
         if daemons.isEmpty { throw MeshError.noDaemon }
+    }
+
+    /// The owner's machines, home first. A relay from before the registry
+    /// lists its daemons, which become bare machines.
+    public func machines() async throws -> [Machine] {
+        let list: [Machine]
+        do {
+            let data = try await data(for: on(nil).request("api/v1/machines"))
+            let wire = try Self.decoder.decode(MachinesWire.self, from: data)
+            // `home_id` is the relay's answer; a row's own flag agrees with it.
+            list = wire.machines.elements.map { machine in
+                var machine = machine
+                if let home = wire.homeId { machine.home = machine.id == home }
+                return machine
+            }
+        } catch MeshError.server(status: 404, _) {
+            let data = try await data(for: on(nil).request("api/v1/daemons"))
+            list = try Self.decoder.decode([LegacyDaemon].self, from: data).map { Machine(id: $0.daemonId, connectedAt: $0.connectedAt) }
+        }
+        return list.sorted { ($0.isHome ? 0 : 1, $0.id) < ($1.isHome ? 0 : 1, $1.id) }
+    }
+
+    /// That machine's agents, each marked with where it runs.
+    public func peers(machine: String?) async throws -> [Peer] {
+        // Every row is that machine's: a row's `machine` is its host, which
+        // need not be the machine id (containers, a configured daemon_id). A
+        // daemon reached directly refuses another machine's name (421).
+        try await on(machine).peers().map { peer in
+            var peer = peer
+            peer.machineId = machine
+            return peer
+        }
+    }
+
+    public func transcript(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TranscriptPage {
+        try await on(machine).transcript(peerId: peerId, limit: limit, before: before)
+    }
+
+    public func pane(peerId: String, machine: String?) async throws -> PaneSnapshot {
+        try await on(machine).pane(peerId: peerId)
+    }
+
+    public func paneStream(peerId: String, machine: String?) -> AsyncThrowingStream<PaneSnapshot, Error> {
+        on(machine).paneStream(peerId: peerId)
+    }
+
+    /// Through the tunnel with the header: the app's stream is URLSession, not
+    /// EventSource, so it never needs `?machine=`.
+    public func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error> {
+        on(machine).eventStream(since: since)
+    }
+
+    public func spawnConfig(machine: String?) async throws -> SpawnConfig {
+        try Self.decoder.decode(SpawnConfig.self, from: await on(machine).data(for: on(machine).request("spawn/config")))
+    }
+
+    /// Starts an agent on that machine (its own `POST /spawn`, through the tunnel).
+    public func spawn(_ spawn: SpawnRequest, machine: String?) async throws -> String? {
+        var body: [String: Any] = ["path": spawn.path, "backend": spawn.backend]
+        if let profile = spawn.profile { body["profile"] = profile }
+        if let circle = spawn.circle, !circle.isEmpty { body["circle"] = circle }
+        let data = try await data(for: on(machine).request("spawn", method: "POST", body: body))
+        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if object?["ok"] as? Bool == false { throw MeshError.server(status: 200, message: object?["error"] as? String ?? "") }
+        return object?["display_name"] as? String
     }
 
     public func peers() async throws -> [Peer] {

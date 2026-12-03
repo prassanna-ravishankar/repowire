@@ -64,6 +64,22 @@ public protocol MeshService: Sendable {
     /// Echoes the nonce the relay sent this device in a background push, which
     /// proves the app holds the token it registered.
     func verifyDevice(token: String, nonce: String) async throws
+
+    // Machines (rfcs/machines.md). A nil machine is the owner's home machine.
+    /// The owner's online machines, home first.
+    func machines() async throws -> [Machine]
+    /// One machine's agents, each marked with that machine.
+    func peers(machine: String?) async throws -> [Peer]
+    func transcript(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TranscriptPage
+    func pane(peerId: String, machine: String?) async throws -> PaneSnapshot
+    func paneStream(peerId: String, machine: String?) -> AsyncThrowingStream<PaneSnapshot, Error>
+    /// That machine's own event stream. Home's stream does not carry another
+    /// machine's chat, so an open thread with an agent there follows this.
+    func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error>
+    /// What that machine lets you spawn.
+    func spawnConfig(machine: String?) async throws -> SpawnConfig
+    /// Starts an agent there; its display name when the daemon gives one.
+    func spawn(_ spawn: SpawnRequest, machine: String?) async throws -> String?
 }
 
 public enum MeshError: LocalizedError, Equatable {
@@ -72,6 +88,15 @@ public enum MeshError: LocalizedError, Equatable {
     case server(status: Int, message: String)
     case invalidURL
     case attachmentTooLarge(bytes: Int)
+    /// The machine a request named is not connected (404 `machine_offline`).
+    case machineOffline(String)
+    /// The daemon reached is not the machine named (421 `machine_mismatch`):
+    /// a daemon reached directly, not through the relay. Nothing ran.
+    case machineMismatch(reached: String, asked: String)
+    /// An agent on another machine with no address from the daemon: where to
+    /// send is unknown, and the app does not guess. Its handle, as the web
+    /// writes it: `@name@machine`.
+    case unaddressable(String)
 
     /// One plain sentence a person can act on. The relay's own text, when there
     /// is any, stays in `detail`.
@@ -80,6 +105,9 @@ public enum MeshError: LocalizedError, Equatable {
         case .unauthorized: "The relay didn't accept this key. Check it in Settings."
         case .noDaemon: "Your computer isn't connected to the relay. Is the Repowire daemon running?"
         case .invalidURL: "That relay address isn't valid."
+        case .machineOffline(let machine): "\(machine) is offline."
+        case .machineMismatch(let reached, let asked): "That reached \(reached), not \(asked). Open it through the relay."
+        case .unaddressable(let name): "Can't send to \(name): its machine didn't say where. Update Repowire there."
         case .attachmentTooLarge(let bytes):
             "That file is \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)). Attachments can be up to 10 MB."
         case .server(let status, let message):
@@ -87,6 +115,8 @@ public enum MeshError: LocalizedError, Equatable {
             case 502 where message.contains("larger than the relay carries"): "That was too much to send to your phone at once."
             case 502, 503: "Your computer didn't answer through the relay. Try again in a moment."
             case 504: "Your computer took too long to answer."
+            // The daemon's own sentence, as every surface shows it (#818).
+            case 404 where message.hasPrefix("Unknown peer: "): message
             case 404: "That isn't there any more."
             case 413: "That file is too big to send. Attachments can be up to 10 MB."
             case 507: "Your computer's attachment space is full. Old attachments clear out after a while."
@@ -99,8 +129,17 @@ public enum MeshError: LocalizedError, Equatable {
     }
 
     /// The raw reason behind the sentence, for a "Details" disclosure.
+    /// What the daemon said (its `detail`), as given: failed sends show it,
+    /// as the web does.
+    public var said: String? {
+        if case .server(_, let message) = self, !message.isEmpty { return message }
+        return nil
+    }
+
     public var detail: String? {
         switch self {
+        // Status 0 wraps the app's own sentence: nothing more to show.
+        case .server(0, _): nil
         case .server(let status, let message): message.isEmpty ? "HTTP \(status)" : "HTTP \(status): \(message)"
         default: nil
         }

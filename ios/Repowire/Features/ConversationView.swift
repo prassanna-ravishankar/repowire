@@ -59,7 +59,7 @@ struct ConversationView<Top: View>: View {
     /// in a long thread one scrolls away and is hard to find (Prass, build 18).
     private func unseenAsks(_ peer: Peer) -> [AppModel.NeedsYou] {
         guard !loading else { return [] }
-        return model.needsYou.filter { $0.fromPeerId == peer.peerId && !visibleAsks.contains(Entry.questionId($0.correlationId)) }
+        return model.needsYou(from: peer).filter { !visibleAsks.contains(Entry.questionId($0.correlationId)) }
     }
 
     var body: some View {
@@ -158,10 +158,10 @@ struct ConversationView<Top: View>: View {
             // Only a new last row animates (a send, an arrival): not the first
             // load, not older pages above. None under Reduce Motion.
             .animation(reduceMotion || loading ? nil : Theme.Motion.standard, value: rows.last?.id)
-            .sensoryFeedback(.success, trigger: model.needsYou.filter { $0.fromPeerId == peer.peerId }.count) { old, new in new < old }
+            .sensoryFeedback(.success, trigger: model.needsYou(from: peer).count) { old, new in new < old }
             // A reply begun from the Inbox's long-press menu continues here.
             .task {
-                guard let handoff = model.replyHandoff, handoff.peerId == peerId else { return }
+                guard let handoff = model.replyHandoff, model.peer(id: handoff.peerId)?.peerId == peer.peerId else { return }
                 model.replyHandoff = nil
                 replies.dismissedReply = nil
                 if let target = handoff.target {
@@ -175,6 +175,8 @@ struct ConversationView<Top: View>: View {
                 await load(peer)
                 await model.markRead(from: peer)
             }
+            // An agent on another machine: its chat is on that machine's stream.
+            .task(id: peer.peerId) { await model.follow(peer) }
             .task {
                 guard Self.tourScrollsToTop else { return }
                 try? await Task.sleep(for: .seconds(1))
@@ -225,7 +227,7 @@ struct ConversationView<Top: View>: View {
     /// The newest open ask from this agent that takes a written answer
     /// (approvals take their chips), unless you dismissed it.
     private func replyTarget(_ peer: Peer) -> AppModel.NeedsYou? {
-        let open = model.needsYou.filter { $0.fromPeerId == peer.peerId && !$0.isApproval && $0.correlationId != replies.dismissedReply }
+        let open = model.needsYou(from: peer).filter { !$0.isApproval && $0.correlationId != replies.dismissedReply }
         return open.first { $0.correlationId == replies.chosenReply } ?? open.first
     }
 
@@ -276,6 +278,7 @@ struct ConversationView<Top: View>: View {
         }
         .scrollPosition($position)
         .environment(replies)
+        .environment(\.offersShareLink, !model.isRemote(peer))
         // Links in messages keep the accent; only the chrome is monochrome.
         .tint(Theme.Palette.accent)
         // Open at the newest message and stay pinned there as messages arrive,
@@ -393,7 +396,7 @@ struct ConversationView<Top: View>: View {
         let yourWords = Set(
             model.sent(to: peer).map { normalized($0.text) } + fromDaemon.compactMap { $0.text.map(normalized) })
         let answers = model.inboxItems
-            .filter { $0.fromPeerId == peer.peerId && $0.kind == "ask" && $0.replyText != nil }
+            .filter { model.names($0.fromPeerId, peer) && $0.kind == "ask" && $0.replyText != nil }
             .compactMap { item -> Entry? in
                 guard let cid = item.correlationId, !answeredHere.contains(cid), !carried.contains(cid), let text = item.replyText,
                     !yourWords.contains(normalized(text))
@@ -403,7 +406,7 @@ struct ConversationView<Top: View>: View {
                         correlationId: "answer-\(cid)", peerId: peer.peerId, text: text,
                         sentAt: item.repliedDate ?? item.date ?? .now, closed: true, answers: cid, question: item.text))
             }
-        let questions = model.needsYou.filter { $0.fromPeerId == peer.peerId }.map { Entry.question($0) }
+        let questions = model.needsYou(from: peer).map { Entry.question($0) }
         // One ordering rule: every kind of entry sorts by its own time.
         // The daemon's record of an answer the thread already shows.
         let received = fromDaemon.filter { !($0.correlationId.map(carried.contains) ?? false) }.map { Entry.received($0) }
@@ -424,6 +427,9 @@ struct ConversationView<Top: View>: View {
             if older == nil || turns.count <= page.turns.count { older = page.nextBefore }
             loadError = nil
             Task { await model.loadMessageTexts(for: page.turns, peer: peer) }
+        } catch is HomeOffline {
+            // The banner says it, in the one sentence: no second panel.
+            loadError = nil
         } catch {
             loadError = (error as? MeshError) ?? .server(status: 0, message: error.localizedDescription)
         }
@@ -1173,10 +1179,12 @@ private struct AskStatusLine: View {
                         Text("Not answered yet, sent \(since.ago(relativeTo: context.date))")
                     }
                     Spacer(minLength: Theme.Space.s)
-                    Button(nudged > 0 ? "Nudged" : "Nudge", action: nudge)
-                        .font(.footnote.weight(.semibold))
-                        .disabled(nudging || nudged > 0)
-                        .accessibilityIdentifier("conversation.nudge")
+                    if !model.isRemote(peer) {
+                        Button(nudged > 0 ? "Nudged" : "Nudge", action: nudge)
+                            .font(.footnote.weight(.semibold))
+                            .disabled(nudging || nudged > 0)
+                            .accessibilityIdentifier("conversation.nudge")
+                    }
                 }
                 .frame(maxWidth: .infinity)
             default:
@@ -1293,23 +1301,41 @@ struct AgentInfo: View {
                     }
                 }
                 Section {
-                    if let machine = peer.machine { LabeledContent("Machine", value: machine) }
+                    // Where it runs (rfcs/machines.md): the machine, its kind and version.
+                    if let id = model.machineName(peer) {
+                        let machine = model.machines.first { $0.id == id }
+                        LabeledContent("Machine", value: machine?.isHome == true ? "\(id) (home)" : id)
+                            .accessibilityIdentifier("info.machine")
+                        if let kind = machine?.kind, kind != "daemon" { LabeledContent("Kind", value: kind) }
+                        if let version = machine?.version { LabeledContent("Repowire", value: version) }
+                    }
                     if let path = peer.path {
                         LabeledContent("Folder") { Text(path).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                     }
-                    if let circle = peer.circle { LabeledContent("Circle", value: circle) }
+                    if let circle = peer.circle {
+                        LabeledContent(
+                            "Circle", value: peer.circleShared == false ? "\(CircleGroup(circle: circle).title), local only" : circle)
+                    }
                 }
                 Section {
                     // The name agents and the CLI address it by.
-                    LabeledContent("Address") { Text("@\(peer.label)").font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+                    LabeledContent("Address") {
+                        // The daemon's address as given; an older daemon gives none.
+                        Text(peer.address ?? "@\(peer.label)").font(
+                            Theme.Typeface.mono(.footnote)
+                        ).textSelection(.enabled)
+                    }
                     if let backend = peer.backend { LabeledContent("Runtime", value: backend) }
                     if let runtimeModel = peer.model { LabeledContent("Model", value: runtimeModel) }
                     LabeledContent("Peer ID") { Text(peer.peerId).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                 }
-                Section {
-                    // Repowire's own read-only link, as `repowire share` makes it.
-                    Button("Share a link to this conversation", systemImage: "link") { sharing = true }
-                        .accessibilityIdentifier("info.share")
+                // Repowire's own read-only link, as `repowire share` makes it; a
+                // link belongs to the agent's machine, so only home offers it here.
+                if !model.isRemote(peer) {
+                    Section {
+                        Button("Share a link to this conversation", systemImage: "link") { sharing = true }
+                            .accessibilityIdentifier("info.share")
+                    }
                 }
             }
             .sheet(isPresented: $sharing) { ShareConversationSheet(peer: peer) }

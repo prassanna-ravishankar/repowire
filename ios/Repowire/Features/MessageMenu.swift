@@ -72,6 +72,12 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether a message's menu offers a share link: not for an agent on
+    /// another machine, whose links its own machine makes.
+    @Entry var offersShareLink = true
+}
+
 /// Text shown in a sheet: "Select text" in the body font, "Original" in mono.
 nonisolated struct ReadText: Identifiable {
     var title: String
@@ -85,6 +91,8 @@ nonisolated struct ReadText: Identifiable {
 /// under it, and an open ask's answers.
 struct MessageMenu: View {
     @Environment(ThreadReplies.self) private var replies: ThreadReplies?
+    /// False in the thread of an agent on another machine.
+    @Environment(\.offersShareLink) private var offersShareLink
     @Environment(AppModel.self) private var model
     let text: String
     let date: Date?
@@ -114,12 +122,15 @@ struct MessageMenu: View {
                 }
             }
             // Forward, as in email: to another agent, with a note (daemon #753).
-            if model.canForward, let target = ForwardTarget.make(itemId: ask?.itemId ?? messageId, text: text, from: ask?.from) {
+            let sender = ask.map { model.name(id: $0.fromPeerId, fallback: $0.from) }
+            if model.canForward, let target = ForwardTarget.make(itemId: ask?.itemId ?? messageId, text: text, from: sender) {
                 Button("Forward", systemImage: "arrowshape.turn.up.right") { replies?.forwarding = target }
             }
             // Repowire's own link to the conversation, as `repowire share`
             // makes it; the text alone goes through the share sheet.
-            Button("Share link", systemImage: "link") { replies?.share(peerId: ask?.fromPeerId ?? peerId) }
+            if offersShareLink, (ask?.fromPeerId ?? peerId).flatMap(model.peer(id:)).map(model.isRemote) != true {
+                Button("Share link", systemImage: "link") { replies?.share(peerId: ask?.fromPeerId ?? peerId) }
+            }
             ShareLink(item: text) { Label("Share text", systemImage: "square.and.arrow.up") }
             if let original {
                 Button("View original", systemImage: "text.alignleft") {

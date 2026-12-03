@@ -8,13 +8,20 @@ public actor FixtureMesh: MeshService {
     private var transcripts: [String: [TranscriptTurn]]
     private var jobList: [Job]
     private var inboxItems: [InboxItem]
-    private var continuations: [UUID: AsyncThrowingStream<MeshEvent, Error>.Continuation] = [:]
+    /// Each stream and the machine it follows (nil: home).
+    private var continuations: [UUID: (machine: String?, continuation: AsyncThrowingStream<MeshEvent, Error>.Continuation)] = [:]
     private var sequence = 0
+    /// The second machine's agents (rfcs/machines.md); home's are `peerList`.
+    private var remotePeers: [Peer] = [FixtureMesh.remote()]
     /// Each idempotency key's first result, as the daemon keeps them.
     private var posted: [String: ConversationSent] = [:]
     public private(set) var registeredDevices: [String] = []
+    /// False: a relay without the machine registry, listing bare daemons with
+    /// no home, its rows naming their host in `machine` (rfcs/machines.md).
+    private let registry: Bool
 
-    public init(now: Date = .now) {
+    public init(now: Date = .now, registry: Bool = true, nameless: Bool = false) {
+        self.registry = registry
         let stamp = { (minutesAgo: Double) in FixtureMesh.iso(now.addingTimeInterval(-minutesAgo * 60)) }
         var orchestrator = FixtureMesh.peer(
             "p-orch", "orchestrator", .busy, "repowire", "Coordinating the iOS redesign and the relay fix rollout", backend: "claude-code",
@@ -144,10 +151,27 @@ public actor FixtureMesh: MeshService {
                 jobId: "job-3", title: "Flaky test triage", kind: "work", state: "completed",
                 resultSummary: "Fixed a race in the demotion test.", assignedPeerId: "p-backend", updatedAt: stamp(180)),
         ]
+        if nameless {
+            // A record home holds no name for (daemon #829): its naming items
+            // aged out. Only remote{} says who: an agent on spare-box.
+            var item = InboxItem(
+                id: "inb-nameless", kind: "notify", from: "", text: "Nightly benchmark finished: no regressions.", createdAt: stamp(30),
+                fromPeerId: "remote:spare-box:p-old")
+            item.fromRemote = RemoteRef(machine: "spare-box", peerId: "p-old", address: "p-old@spare-box")
+            inboxItems.append(item)
+        }
     }
 
     public func validate() async throws {}
-    public func peers() async throws -> [Peer] { peerList }
+    public func peers() async throws -> [Peer] {
+        // Without the registry each row still names its host.
+        guard !registry else { return peerList }
+        return peerList.map { peer in
+            var row = peer
+            row.machine = "desk.local"
+            return row
+        }
+    }
 
     public func events(since: String?) async throws -> [MeshEvent] {
         guard let since, let index = log.firstIndex(where: { $0.id == since }) else { return log }
@@ -155,15 +179,22 @@ public actor FixtureMesh: MeshService {
     }
 
     public nonisolated func eventStream(since: String?) -> AsyncThrowingStream<MeshEvent, Error> {
-        AsyncThrowingStream { continuation in
+        eventStream(since: since, machine: nil)
+    }
+
+    /// Home's log, or another machine's live events (its chat), which home's
+    /// stream never carries.
+    public nonisolated func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error> {
+        let machine = machine == "studio" ? nil : machine
+        return AsyncThrowingStream { continuation in
             let id = UUID()
-            Task { await self.subscribe(id, continuation) }
+            Task { await self.subscribe(id, machine, continuation) }
             continuation.onTermination = { _ in Task { await self.unsubscribe(id) } }
         }
     }
 
     public func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage {
-        let name = peerList.first { $0.peerId == peerId }?.name ?? peerId
+        let name = (peerList + remotePeers).first { $0.peerId == peerId }?.name ?? peerId
         return TranscriptPage(turns: Array((transcripts[name] ?? []).suffix(limit)), nextBefore: nil, repowireSessionId: nil)
     }
 
@@ -271,19 +302,34 @@ public actor FixtureMesh: MeshService {
             return first
         }
         let to = post.to ?? peerList.first(where: \.isOrchestrator)?.peerId ?? ""
+        // As home does: a remote: id is a record key, never an address.
+        if to.hasPrefix("remote:") { throw MeshError.server(status: 404, message: "no peer \(to)") }
         var result: ConversationSent
-        if let forward = post.forward {
-            guard let item = inboxItems.first(where: { $0.id == forward }), peerList.contains(where: { $0.peerId == to }) else {
+        if post.forward == nil, let remote = remotePeer(to) {
+            result = sendAcross(post.text, to: remote)
+        } else if let forward = post.forward {
+            let remote = remotePeer(to)
+            guard let item = inboxItems.first(where: { $0.id == forward }), remote != nil || peerList.contains(where: { $0.peerId == to })
+            else {
                 throw MeshError.server(status: 404, message: "no item \(forward) to forward")
             }
-            if item.needsReply {
+            let shownAs = remote.map { "remote:build-box:\($0.peerId)" } ?? to
+            if item.needsReply, remote != nil || item.fromRemote != nil {
+                // Across machines an open ask is copied, and stays yours.
+                result = ConversationSent(peer: shownAs, forwarded: "sent", keptAsk: item.correlationId, correlationId: "ask-\(nextID())")
+            } else if item.needsReply {
                 markReplied(item.id)
                 result = ConversationSent(id: item.id, peer: item.fromPeerId, forwarded: "delegated", correlationId: item.correlationId)
             } else {
                 let note = post.text.isEmpty ? "" : "\(post.text)\n\n"
-                let sent = try await send(
-                    "\(note)Forwarded from @\(item.from):\n> \(item.text)", to: to, mode: .ask, attachments: [], inReplyTo: nil)
-                result = ConversationSent(peer: to, forwarded: "sent", correlationId: sent.correlationId)
+                let quoted = "\(note)Forwarded from @\(item.from):\n> \(item.text)"
+                if let remote {
+                    result = sendAcross(quoted, to: remote)
+                    result.forwarded = "sent"
+                } else {
+                    let sent = try await send(quoted, to: to, mode: .ask, attachments: [], inReplyTo: nil)
+                    result = ConversationSent(peer: to, forwarded: "sent", correlationId: sent.correlationId)
+                }
             }
         } else {
             let sent = try await send(post.text, to: to, mode: .ask, attachments: post.attachments, inReplyTo: post.inReplyTo)
@@ -293,14 +339,56 @@ public actor FixtureMesh: MeshService {
         return result
     }
 
+    /// `peer_id@build-box`, the only way home addresses an agent there.
+    private func remotePeer(_ to: String) -> Peer? {
+        let parts = to.split(separator: "@", maxSplits: 1).map(String.init)
+        guard parts.count == 2, parts[1] == "build-box" else { return nil }
+        return remotePeers.first { $0.peerId == parts[0] }
+    }
+
+    /// A send to an agent on the build box, as home relays it (daemon #804):
+    /// home records it under `remote:build-box:<peer_id>`, and the agent's
+    /// chat is on the build box's stream alone. Its answer comes to home's
+    /// inbox under the same remote id; later it says more, on its own machine.
+    private func sendAcross(_ text: String, to peer: Peer) -> ConversationSent {
+        let cid = "ask-\(nextID())"
+        let remoteId = "remote:build-box:\(peer.peerId)"
+        let ref = RemoteRef(machine: "build-box", peerId: peer.peerId, address: "\(peer.peerId)@build-box")
+        chat(peer, "user", "@\(RelayAPI.senderName) → @\(peer.name): \(text)")
+        var query = MeshEvent(
+            id: nextID(), type: "query", timestamp: FixtureMesh.iso(.now), from: RelayAPI.senderName, to: peer.name, text: text,
+            correlationId: cid)
+        query.toPeerId = remoteId
+        query.toRemote = ref
+        append(query)
+        Task {
+            await self.answerLater(cid, from: peer, as: (remoteId, ref))
+            try? await Task.sleep(for: .milliseconds(1500))
+            self.chat(peer, "assistant", "Benchmarks done: relay p50 is 41 ms.")
+        }
+        return ConversationSent(peer: remoteId, correlationId: cid)
+    }
+
+    /// A turn in a build-box agent's transcript, and its `chat_turn` on that
+    /// machine's stream only.
+    private func chat(_ peer: Peer, _ role: String, _ text: String) {
+        var turns = transcripts[peer.name] ?? []
+        turns.append(FixtureMesh.turn(peer.name, turns.count + 1, role, text, FixtureMesh.iso(.now)))
+        transcripts[peer.name] = turns
+        var event = MeshEvent(id: nextID(), type: "chat_turn", timestamp: FixtureMesh.iso(.now), from: peer.name, text: text)
+        event.peerId = peer.peerId
+        append(event, on: "build-box")
+    }
+
     /// An online peer acks a fixture ask with a reply a moment later, the way a
     /// real agent's `ack(cid, message)` lands in the human's inbox.
-    private func answerLater(_ cid: String, from peer: Peer) async {
+    private func answerLater(_ cid: String, from peer: Peer, as remote: (id: String, ref: RemoteRef)? = nil) async {
         try? await Task.sleep(for: .milliseconds(1200))
-        inboxItems.append(
-            InboxItem(
-                id: nextID(), kind: "answer", from: peer.name, text: "Got it. Looking now; I'll report back here.",
-                createdAt: FixtureMesh.iso(.now), correlationId: cid, fromPeerId: peer.peerId))
+        var item = InboxItem(
+            id: nextID(), kind: "answer", from: peer.name, text: "Got it. Looking now; I'll report back here.",
+            createdAt: FixtureMesh.iso(.now), correlationId: cid, fromPeerId: remote?.id ?? peer.peerId)
+        item.fromRemote = remote?.ref
+        inboxItems.append(item)
         append(MeshEvent(id: nextID(), type: "ack", timestamp: FixtureMesh.iso(.now), from: peer.name, correlationId: cid))
         append(MeshEvent(id: nextID(), type: "inbox_item", timestamp: FixtureMesh.iso(.now)))
     }
@@ -329,13 +417,17 @@ public actor FixtureMesh: MeshService {
                 case .closed: "closed"
                 case nil: nil
                 }
-            return ConversationItem(
+            var from = Party(peerId: peerId, name: item.from, role: "agent")
+            from.remote = item.fromRemote
+            var projected = ConversationItem(
                 id: item.id, source: "inbox", kind: item.kind == "ask" ? .ask : .message, peer: peerId, peerName: item.from,
-                from: Party(peerId: peerId, name: item.from, role: "agent"), to: human, excerpt: item.text, createdAt: item.createdAt,
+                from: from, to: human, excerpt: item.text, createdAt: item.createdAt,
                 unread: !item.read, state: state, correlationId: item.correlationId, threadId: item.correlationId,
                 questionKind: item.question.map { $0.kind },
                 options: item.question?.options.map { $0.map { ItemOption(id: $0.id, title: $0.title) } },
                 answer: item.replyText.map { ItemAnswer(text: $0) })
+            projected.remote = item.fromRemote
+            return projected
         }
         .sorted { $0.createdAt < $1.createdAt }
         return ConversationPage(peer: peer, zoom: zoom, items: Array(items.suffix(limit)), older: nil, openAsks: openAsks())
@@ -355,15 +447,27 @@ public actor FixtureMesh: MeshService {
                     unreadCount: unread.filter { $0.fromPeerId == peer.peerId }.count,
                     openAsksCount: asks.filter { $0.peer == peer.peerId }.count))
         }
+        // An agent on another machine you have heard from, under home's remote: id.
+        var listed = Set<String>()
+        for item in inboxItems {
+            guard let ref = item.fromRemote, let id = item.fromPeerId, listed.insert(id).inserted else { continue }
+            var row = ConversationSummary(
+                peer: id, displayName: item.from, online: true, unreadCount: unread.filter { $0.fromPeerId == id }.count,
+                openAsksCount: asks.filter { $0.peer == id }.count)
+            row.remote = ref
+            rows.append(row)
+        }
         return ConversationList(conversations: rows, canForward: true, hasOutboundState: true)
     }
 
     private func openAsks() -> [OpenAsk] {
         inboxItems.filter(\.needsReply).compactMap { item in
             guard let peerId = item.fromPeerId else { return nil }
-            return OpenAsk(
+            var ask = OpenAsk(
                 id: item.id, peer: peerId, peerName: item.from, correlationId: item.correlationId, excerpt: item.text,
                 createdAt: item.createdAt, questionKind: item.question?.kind)
+            ask.remote = item.fromRemote
+            return ask
         }
     }
 
@@ -413,17 +517,19 @@ public actor FixtureMesh: MeshService {
 
     public func verifyDevice(token: String, nonce: String) async throws {}
 
-    private func subscribe(_ id: UUID, _ continuation: AsyncThrowingStream<MeshEvent, Error>.Continuation) {
-        continuations[id] = continuation
+    private func subscribe(_ id: UUID, _ machine: String?, _ continuation: AsyncThrowingStream<MeshEvent, Error>.Continuation) {
+        continuations[id] = (machine, continuation)
     }
 
     private func unsubscribe(_ id: UUID) {
         continuations[id] = nil
     }
 
-    private func append(_ event: MeshEvent) {
-        log.append(event)
-        for continuation in continuations.values { continuation.yield(event) }
+    /// Home's events are logged for `/events`; another machine's only reach
+    /// its own streams.
+    private func append(_ event: MeshEvent, on machine: String? = nil) {
+        if machine == nil { log.append(event) }
+        for stream in continuations.values where stream.machine == machine { stream.continuation.yield(event) }
     }
 
     private func nextID() -> String {
@@ -435,6 +541,73 @@ public actor FixtureMesh: MeshService {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.string(from: date)
+    }
+
+    /// The owner's two machines: home, and a build box that can spawn.
+    public static let machineList = [
+        Machine(
+            id: "studio", backends: ["claude-code", "codex"],
+            capabilities: ["conversation": true, "inbox": true, "remote": true, "spawn": true],
+            version: "0.22.0", schema: 24, home: true),
+        Machine(
+            id: "build-box", backends: ["claude-code", "pi"], capabilities: ["conversation": true, "remote": true, "spawn": true],
+            version: "0.22.0", schema: 24),
+    ]
+
+    /// An agent on the build box, in a tmux session's circle, which never
+    /// leaves its machine.
+    static func remote() -> Peer {
+        var peer = peer("p-gpu", "gpu-runner", .online, "1", "Benchmarks the relay", backend: "claude-code", model: "sonnet", turn: "idle")
+        peer.machine = "build-box"
+        peer.machineId = "build-box"
+        peer.address = "p-gpu@build-box"
+        peer.circleShared = false
+        peer.path = "~/bench"
+        return peer
+    }
+
+    public func machines() async throws -> [Machine] {
+        registry ? Self.machineList : [Machine(id: "desk.local", kind: nil), Machine(id: "build-box", kind: nil)]
+    }
+
+    public func peers(machine: String?) async throws -> [Peer] {
+        machine == nil || machine == "studio" ? peerList : machine == "build-box" ? remotePeers : []
+    }
+
+    public func transcript(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TranscriptPage {
+        try await transcript(peerId: peerId, limit: limit, before: before)
+    }
+
+    public func pane(peerId: String, machine: String?) async throws -> PaneSnapshot { try await pane(peerId: peerId) }
+
+    public nonisolated func paneStream(peerId: String, machine: String?) -> AsyncThrowingStream<PaneSnapshot, Error> {
+        paneStream(peerId: peerId)
+    }
+
+    public func spawnConfig(machine: String?) async throws -> SpawnConfig {
+        let backends = Self.machineList.first { $0.id == (machine ?? "studio") }?.backends ?? []
+        return SpawnConfig(
+            commands: Dictionary(uniqueKeysWithValues: backends.map { ($0, $0) }),
+            profiles: ["claude-code": ["review": SpawnProfile(description: "Read-only reviewer")]],
+            // A daemon from before default_circle names none.
+            allowedPaths: ["~/src/repowire", "~/bench"], defaultCircle: registry ? "repowire" : nil)
+    }
+
+    public func spawn(_ spawn: SpawnRequest, machine: String?) async throws -> String? {
+        let name = (spawn.path.split(separator: "/").last.map(String.init) ?? "agent") + "-" + spawn.backend
+        var peer = Self.peer(
+            nextID(), name, .online, spawn.circle ?? "default", "Just started", backend: spawn.backend, model: nil, turn: "idle")
+        peer.path = spawn.path
+        if let machine, machine != "studio" {
+            peer.machine = machine
+            peer.machineId = machine
+            peer.address = "\(peer.peerId)@\(machine)"
+            remotePeers.append(peer)
+        } else {
+            peerList.append(peer)
+        }
+        append(MeshEvent(id: nextID(), type: "peer_connected", timestamp: FixtureMesh.iso(.now), from: name))
+        return name
     }
 
     static func peer(
