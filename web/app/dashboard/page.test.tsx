@@ -169,3 +169,54 @@ describe("Dashboard across machines", () => {
   });
 });
 
+
+describe("Dashboard forward", () => {
+  afterEach(() => {
+    FakeEventSource.instances = [];
+    vi.unstubAllGlobals();
+  });
+
+  const NOTE = { id: "inb-9", source: "inbox", kind: "message", type: "message", peer: "orch-1", peer_name: "orchestrator",
+    from: { peer_id: "orch-1", name: "orchestrator", role: "agent" }, to: { name: "human", role: "human" },
+    excerpt: "the release is tagged", text: "the release is tagged", created_at: "2026-12-03T10:00:00Z", unread: false };
+
+  function stubDaemon(capabilities: Record<string, boolean> | undefined) {
+    Element.prototype.scrollIntoView = () => {};
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/peers") return jsonResponse({ peers: [
+          { peer_id: "orch-1", name: "orchestrator", display_name: "orchestrator", status: "online", role: "agent", circle: "default" },
+          { peer_id: "rev-1", name: "reviewer", display_name: "reviewer", status: "online", role: "agent", circle: "default" },
+        ] });
+        if (url === "/conversations") return jsonResponse({ conversations: [], ...(capabilities ? { capabilities } : {}) });
+        if (url.startsWith("/conversation?")) return jsonResponse({ items: [NOTE], older: null, newer: null, open_asks: [] });
+        if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
+        if (url.startsWith("/events")) return jsonResponse([]);
+        return jsonResponse({});
+      }),
+    );
+  }
+
+  it("offers Forward when the daemon says it forwards", async () => {
+    stubDaemon({ forward: true, outbound_state: true });
+    render(<Dashboard />);
+    expect(await screen.findByText("the release is tagged")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
+  });
+
+  it("offers no Forward when the daemon does not forward (forward false, or no capabilities: an older daemon)", async () => {
+    for (const caps of [{ forward: false, outbound_state: true }, undefined]) {
+      stubDaemon(caps);
+      const { unmount } = render(<Dashboard />);
+      expect(await screen.findByText("the release is tagged")).toBeInTheDocument();
+      // The daemon has answered /conversations: the item is in, Forward stays out.
+      await waitFor(() => expect((globalThis.fetch as unknown as { mock: { calls: string[][] } }).mock.calls.some(([u]) => u === "/conversations")).toBe(true));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(screen.queryByRole("button", { name: /^Forward:/ })).toBeNull();
+      unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+});
