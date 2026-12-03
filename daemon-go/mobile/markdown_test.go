@@ -1,0 +1,135 @@
+package mobile
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+func TestTelegramMarkdown(t *testing.T) {
+	cases := map[string]string{
+		"**bold** and *it* and `a<b>` & ~~gone~~":                  "<b>bold</b> and <i>it</i> and <code>a&lt;b&gt;</code> &amp; <s>gone</s>",
+		"see [the PR](https://x.io/pull/1?a=1&b=2)":                `see <a href="https://x.io/pull/1?a=1&amp;b=2">the PR</a>`,
+		"![chart](https://x.io/c.png) and ![](https://x.io/d.png)": `<a href="https://x.io/c.png">chart</a> and <a href="https://x.io/d.png">image</a>`,
+		"keep snake_case_names and 2*3*4":                          "keep snake_case_names and 2<i>3</i>4",
+		"_word_ stays italic":                                      "<i>word</i> stays italic",
+		"## Heading **x**":                                         "<b>Heading <b>x</b></b>",
+		"- one\n- **two**\n  - nested\n3. three":                   "• one\n• <b>two</b>\n  • nested\n3. three",
+		"> quoted <b>\n> more":                                     "<blockquote>quoted &lt;b&gt;\nmore</blockquote>",
+		"```go\nif a < b {}\n```":                                  "<pre>if a &lt; b {}</pre>",
+		"a | b\nno table here":                                     "a | b\nno table here",
+		"para one\n\npara two":                                     "para one\n\npara two",
+		"line one\nline two\n**three**\nfour":                      "line one\nline two\n<b>three</b>\nfour",
+		"unclosed **bold and `tick":                                "unclosed **bold and `tick",
+	}
+	for in, want := range cases {
+		var got []string
+		for _, b := range mdBlocks(in) {
+			got = append(got, telegramStyle.render(b))
+		}
+		if g := strings.Join(got, "\n"); g != want {
+			t.Errorf("%q\n got  %q\n want %q", in, g, want)
+		}
+	}
+}
+
+// A table has no Telegram or Slack form: it goes monospace, as typed.
+func TestTablesAreMonospace(t *testing.T) {
+	in := "Results:\n| test | ok |\n|------|----|\n| a<b  | ✓  |\nafter"
+	blocks := mdBlocks(in)
+	if len(blocks) != 3 || blocks[1].kind != "table" || len(blocks[1].lines) != 3 {
+		t.Fatalf("blocks = %+v", blocks)
+	}
+	if got := telegramStyle.render(blocks[1]); got != "<pre>| test | ok |\n|------|----|\n| a&lt;b  | ✓  |</pre>" {
+		t.Fatalf("telegram table = %q", got)
+	}
+	if got := slackStyle.render(blocks[1]); got != "```\n| test | ok |\n|------|----|\n| a&lt;b  | ✓  |\n```" {
+		t.Fatalf("slack table = %q", got)
+	}
+}
+
+func TestSlackMarkdown(t *testing.T) {
+	cases := map[string]string{
+		"**bold** and *it* and `x` ~~y~~":   "*bold* and _it_ and `x` ~y~",
+		"[a|b](https://x.io/q?a=1|2) <tag>": "<https://x.io/q?a=1%7C2|a|b> &lt;tag&gt;",
+		"# Title":                           "*Title*",
+		"> one\n> two":                      "> one\n> two",
+		"* item":                            "• item",
+		"![alt](https://x.io/i.png)":        "<https://x.io/i.png|alt>",
+	}
+	for in, want := range cases {
+		var got []string
+		for _, b := range mdBlocks(in) {
+			got = append(got, slackStyle.render(b))
+		}
+		if g := strings.Join(got, "\n"); g != want {
+			t.Errorf("%q\n got  %q\n want %q", in, g, want)
+		}
+	}
+}
+
+// A long body splits between blocks, never inside a tag; a block longer
+// than a message is cut by lines into blocks of its own kind. Every chunk
+// keeps the plain text it came from.
+func TestChunksNeverSplitATag(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 60; i++ {
+		b.WriteString("**bold line** with `code` and <angle>\n\n")
+	}
+	b.WriteString("```\n" + strings.Repeat("x <y> & z\n", 400) + "```\n")
+	chunks := mdChunks(telegramStyle, "<b>@bob</b>", "@bob", b.String(), 1000)
+	if len(chunks) < 3 {
+		t.Fatalf("chunks = %d", len(chunks))
+	}
+	for i, c := range chunks {
+		if n := utf8.RuneCountInString(c.rich); n > 1000 {
+			t.Fatalf("chunk %d is %d runes", i, n)
+		}
+		for _, tag := range []string{"b", "code", "pre"} {
+			if strings.Count(c.rich, "<"+tag+">") != strings.Count(c.rich, "</"+tag+">") {
+				t.Fatalf("chunk %d splits <%s>: %q", i, tag, c.rich)
+			}
+		}
+		if c.plain == "" {
+			t.Fatalf("chunk %d has no plain text", i)
+		}
+	}
+	if !strings.HasPrefix(chunks[0].rich, "<b>@bob</b>\n") || !strings.HasPrefix(chunks[0].plain, "@bob\n") {
+		t.Fatalf("header = %q / %q", chunks[0].rich[:20], chunks[0].plain[:10])
+	}
+	if one := mdChunks(telegramStyle, "h", "h", "", 1000); len(one) != 1 || one[0].rich != "h" {
+		t.Fatalf("empty body = %+v", one)
+	}
+}
+
+// An inbox push goes as Telegram HTML; a chunk Telegram refuses ("can't
+// parse entities") goes once more as the plain text the agent wrote.
+func TestTelegramPushRendersAndFallsBack(t *testing.T) {
+	refuse := true
+	api := newFakeTelegramAPI(t, func(n int, call telegramCall) string {
+		if call.method == "sendMessage" && call.payload["parse_mode"] == "HTML" && refuse {
+			refuse = false
+			return `{"ok":false,"error_code":400,"description":"Bad Request: can't parse entities: unclosed tag"}`
+		}
+		return ""
+	})
+	bot, _ := newSurfaceBot(t, api.URL, "http://127.0.0.1:1")
+	item := map[string]any{"id": "inb-1", "kind": "notify", "from": "bob", "text": "**done**\nsee `x<y>`"}
+	if _, err := bot.pushInboxItem(context.Background(), item, ""); err != nil {
+		t.Fatal(err)
+	}
+	sent := api.sent()
+	if len(sent) != 2 {
+		t.Fatalf("sends = %d", len(sent))
+	}
+	if sent[0].payload["text"] != "@bob\n<b>done</b>\nsee <code>x&lt;y&gt;</code>" || sent[0].payload["parse_mode"] != "HTML" {
+		t.Fatalf("first send = %+v", sent[0].payload)
+	}
+	if sent[1].payload["text"] != "@bob\n**done**\nsee `x<y>`" || sent[1].payload["parse_mode"] != nil {
+		t.Fatalf("plain resend = %+v", sent[1].payload)
+	}
+	if _, err := bot.pushInboxItem(context.Background(), item, ""); err != nil || len(api.sent()) != 3 {
+		t.Fatalf("a second push resends nothing: %v, %d sends", err, len(api.sent()))
+	}
+}

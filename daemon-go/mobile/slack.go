@@ -144,7 +144,12 @@ func (b *Slack) onDaemon(ctx context.Context, message map[string]any) error {
 			text += "\n[ask #" + shortID(cid) + "]"
 		}
 	}
-	return b.send(ctx, prefix+"*@"+escapeSlack(from)+"*\n"+escapeSlack(text), nil)
+	for _, c := range mdChunks(slackStyle, prefix+"*@"+escapeSlack(from)+"*", "", text, slackMessageLimit) {
+		if err := b.send(ctx, c.rich, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *Slack) socketLoop(ctx context.Context) error {

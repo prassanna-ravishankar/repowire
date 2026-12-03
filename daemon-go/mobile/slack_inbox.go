@@ -142,10 +142,11 @@ func (b *Slack) writeReceipt(ctx context.Context, deliveryID string, refs []stri
 // posted there, which is what a Slack thread reply means.
 func (b *Slack) pushInboxItem(ctx context.Context, item map[string]any, replyToRef string) ([]string, error) {
 	id := textField(item, "id")
-	chunks := splitMessage(slackInboxHeader(item)+"\n"+escapeSlack(textField(item, "text")), slackMessageLimit)
+	chunks := mdChunks(slackStyle, slackInboxHeader(item), "", textField(item, "text"), slackMessageLimit)
 	thread := replyToRef
 	var refs []string
-	for index, chunk := range chunks {
+	for index, c := range chunks {
+		chunk := c.rich
 		payload := map[string]any{"channel": b.channel, "text": chunk}
 		if thread != "" {
 			payload["thread_ts"] = thread
