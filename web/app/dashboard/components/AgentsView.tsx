@@ -174,6 +174,7 @@ export function AgentsView({
       [
         p.name,
         p.display_name,
+        p.label ?? "",
         p.metadata?.agent_nickname ?? "",
         p.description ?? "",
         p.circle,

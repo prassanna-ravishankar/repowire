@@ -275,3 +275,14 @@ describe("AgentsView without labels (a daemon before #832)", () => {
     expect(screen.getByRole("button", { name: /^Open @blank:/ }).textContent).toContain("@blank");
   });
 });
+
+describe("AgentsView search with labels (#832)", () => {
+  it("finds an agent by the label its row shows, and still by its handle", () => {
+    view([peer({ name: "repowire-3-claude-code", label: "Repowire 3" }), peer({ name: "plain" })]);
+    fireEvent.change(screen.getByLabelText("Search agents"), { target: { value: "Repowire 3" } });
+    expect(screen.getByRole("button", { name: /^Open Repowire 3:/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Open @plain:/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Search agents"), { target: { value: "repowire-3" } });
+    expect(screen.getByRole("button", { name: /^Open Repowire 3:/ })).toBeTruthy();
+  });
+});

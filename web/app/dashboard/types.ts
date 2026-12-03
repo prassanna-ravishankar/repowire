@@ -165,7 +165,9 @@ export function peerLabel(peer: Peer): string {
 
 /** An agent's label as this dashboard reads it. A row read from another
  *  machine carries that machine's own label ("Bob"), so it gains the machine,
- *  as home's daemon names it ("Bob on desk"). */
+ *  as home's daemon names it ("Bob on desk"). Once the dashboard reads
+ *  GET /peers?machines=all (#820), whose rows are labelled so already, use
+ *  the row's label as given. */
 export function labelOf(peer: Peer): string | undefined {
   if (!peer.label) return undefined;
   return peer.readOn ? `${peer.label} on ${peer.readOn}` : peer.label;
