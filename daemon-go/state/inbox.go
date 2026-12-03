@@ -136,7 +136,7 @@ func (s *Store) InsertInboxItem(ctx context.Context, item *InboxItem) error {
 		item.ID = NewInboxItemID()
 	}
 	if item.CreatedAt == "" {
-		item.CreatedAt = s.inboxClock.next(ctx, s.db, time.Now())
+		item.CreatedAt = s.inboxClock.next(ctx, s.db, "inbox_items", time.Now())
 	}
 	if item.Direction == "" {
 		item.Direction = InboxIn
@@ -672,24 +672,27 @@ func readSurfaceFor(by string) string {
 	return "sender"
 }
 
-// inboxClock mints inbox items' created_at so that every one is after the
-// last (#844). Items are ordered by (created_at, id) everywhere, in the
-// conversation index, its merge and its page cursors, and ids are random:
-// two items in the same millisecond would list in random order. A stamp
-// that is not after the last becomes the last plus a millisecond. The last
-// is read from the table once, so the order holds across restarts.
-type inboxClock struct {
+// stampClock mints a table's created_at so that every row is after the
+// last (#844). Inbox items and peer messages are ordered by (created_at, id)
+// everywhere, in the conversation's index, its merge and its page cursors,
+// and ids are random: two rows in the same millisecond would list in random
+// order. A stamp that is not after the last becomes the last plus a
+// millisecond. The last is read from the table once, so the order holds
+// across restarts. One clock per table: rows of different tables share a
+// millisecond only across sources, which the merge orders by id prefix.
+type stampClock struct {
 	mu   sync.Mutex
 	last string
 	read bool
 }
 
-func (c *inboxClock) next(ctx context.Context, db *sql.DB, now time.Time) string {
+// next is the next created_at for table (its name is code's, never input).
+func (c *stampClock) next(ctx context.Context, db *sql.DB, table string, now time.Time) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.read {
 		var last sql.NullString
-		if err := db.QueryRowContext(ctx, `SELECT MAX(created_at) FROM inbox_items`).Scan(&last); err == nil {
+		if err := db.QueryRowContext(ctx, `SELECT MAX(created_at) FROM `+table).Scan(&last); err == nil {
 			c.last = last.String
 			c.read = true
 		}

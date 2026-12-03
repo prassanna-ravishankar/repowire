@@ -9,7 +9,6 @@ package conversation
 
 import (
 	"encoding/json"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -481,27 +480,4 @@ func OpenAsks(items []state.InboxItem, place map[string]string, look Lookup) []O
 		})
 	}
 	return out
-}
-
-var (
-	mdLinePrefix = regexp.MustCompile(`(?m)^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+)`)
-	mdImageLink  = regexp.MustCompile(`!?\[([^\]]*)\]\([^)\s]*\)`)
-	mdFenceLine  = regexp.MustCompile("(?m)^\\s*(```|~~~)[^\\n]*$")
-	mdStrong     = regexp.MustCompile(`(\*\*|__|~~)(\S(?:.*?\S)?)(\*\*|__|~~)`)
-	mdEmphasis   = regexp.MustCompile(`(^|[^\w*])\*(\S(?:[^*]*\S)?)\*`)
-	mdUnderline  = regexp.MustCompile(`(^|[^\w])_(\S(?:[^_]*\S)?)_([^\w]|$)`)
-)
-
-// plainMarkdown is text without its markdown markers, for one-line
-// previews: headings, quotes and list markers at line starts, fences,
-// links and images (their label kept), bold, italic, strike and code
-// ticks. snake_case words keep their underscores.
-func plainMarkdown(text string) string {
-	text = mdFenceLine.ReplaceAllString(text, "")
-	text = mdLinePrefix.ReplaceAllString(text, "")
-	text = mdImageLink.ReplaceAllString(text, "$1")
-	text = mdStrong.ReplaceAllString(text, "$2")
-	text = mdEmphasis.ReplaceAllString(text, "$1$2")
-	text = mdUnderline.ReplaceAllString(text, "$1$2$3")
-	return strings.ReplaceAll(text, "`", "")
 }

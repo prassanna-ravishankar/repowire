@@ -73,7 +73,7 @@ func (s *Store) InsertPeerMessage(ctx context.Context, msg *PeerMessage) error {
 		msg.ID = NewPeerMessageID()
 	}
 	if msg.CreatedAt == "" {
-		msg.CreatedAt = time.Now().UTC().Format(tsLayout)
+		msg.CreatedAt = s.messageClock.next(ctx, s.db, "peer_messages", time.Now())
 	}
 	attachments := msg.Attachments
 	if attachments == nil {
