@@ -264,3 +264,68 @@ describe("Dashboard forward", () => {
     }
   });
 });
+
+describe("Dashboard first load of the agents (#865)", () => {
+  afterEach(() => {
+    FakeEventSource.instances = [];
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps a read's agents when a newer read fails: an overloaded relay never leaves the list empty", async () => {
+    Element.prototype.scrollIntoView = () => {};
+    let releaseFirst: (r: Response) => void = () => {};
+    let peerReads = 0;
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/peers?machines=all") {
+        peerReads += 1;
+        // The first read is slow; the one a replayed event starts meanwhile is refused (crossmachine 429).
+        if (peerReads === 1) return new Promise<Response>((resolve) => { releaseFirst = resolve; });
+        return new Response(JSON.stringify({ error: "overloaded, not processed" }), { status: 429 });
+      }
+      if (url === "/machines") return jsonResponse({ machines: [{ id: "laptop", kind: "daemon", backends: [], capabilities: {}, home: true, self: true }], home_id: "laptop", self: "laptop" });
+      if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
+      if (url.startsWith("/events")) return jsonResponse([]);
+      return jsonResponse({});
+    }));
+    render(<Dashboard />);
+    const places = (await screen.findAllByRole("navigation", { name: "Places" }))[0];
+    fireEvent.click(within(places).getByRole("button", { name: "Agents" }));
+    await waitFor(() => expect(peerReads).toBe(1));
+    act(() => FakeEventSource.instances[0].onopen?.());
+    act(() => FakeEventSource.instances[0].onmessage?.({ data: JSON.stringify({ id: "ev-1", type: "peer_online", timestamp: "2026-12-03T10:00:00Z" }) }));
+    await waitFor(() => expect(peerReads).toBe(2));
+    await act(async () => releaseFirst(jsonResponse({ self: "laptop", peers: [{ peer_id: "p1", name: "alpha", display_name: "alpha", machine: "laptop", status: "online", role: "agent", circle: "default" }] })));
+    expect(await screen.findByRole("button", { name: /^Open alpha:/ })).toBeInTheDocument();
+    expect(screen.queryByText("no agents yet")).toBeNull();
+  });
+
+  it("an older read that lands after a newer one does not overwrite it; before any lands, Agents is reading, not empty", async () => {
+    Element.prototype.scrollIntoView = () => {};
+    const release: ((r: Response) => void)[] = [];
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/peers?machines=all") return new Promise<Response>((resolve) => { release.push(resolve); });
+      if (url === "/machines") return jsonResponse({ machines: [{ id: "laptop", kind: "daemon", backends: [], capabilities: {}, home: true, self: true }], home_id: "laptop", self: "laptop" });
+      if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
+      if (url.startsWith("/events")) return jsonResponse([]);
+      return jsonResponse({});
+    }));
+    const row = (peer_id: string, name: string) => ({ peer_id, name, display_name: name, machine: "laptop", status: "online", role: "agent", circle: "default" });
+    render(<Dashboard />);
+    const places = (await screen.findAllByRole("navigation", { name: "Places" }))[0];
+    fireEvent.click(within(places).getByRole("button", { name: "Agents" }));
+    await waitFor(() => expect(release).toHaveLength(1));
+    expect(screen.getByText("reading agents")).toBeInTheDocument();
+    expect(screen.queryByText("no agents yet")).toBeNull();
+    act(() => FakeEventSource.instances[0].onopen?.());
+    act(() => FakeEventSource.instances[0].onmessage?.({ data: JSON.stringify({ id: "ev-1", type: "peer_online", timestamp: "2026-12-03T10:00:00Z" }) }));
+    await waitFor(() => expect(release).toHaveLength(2));
+    // The newer read lands first, with bravo; the older one, with alpha only, lands after it.
+    await act(async () => release[1](jsonResponse({ self: "laptop", peers: [row("p1", "alpha"), row("p2", "bravo")] })));
+    expect(await screen.findByRole("button", { name: /^Open bravo:/ })).toBeInTheDocument();
+    await act(async () => release[0](jsonResponse({ self: "laptop", peers: [row("p1", "alpha")] })));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole("button", { name: /^Open bravo:/ })).toBeInTheDocument();
+  });
+});

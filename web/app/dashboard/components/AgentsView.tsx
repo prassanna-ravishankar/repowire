@@ -126,8 +126,12 @@ export function AgentsView({
   onSpawn,
   onBroadcast,
   selfId = "",
+  loaded = true,
 }: {
   peers: Peer[];
+  /** False until the first read of the agents has landed: the list is not
+   *  "no agents yet" before anyone has looked. */
+  loaded?: boolean;
   /** The machine answering (GET /machines self): home's agents run there. "" without /machines. */
   selfId?: string;
   inboxItems: InboxItem[];
@@ -249,7 +253,11 @@ export function AgentsView({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {sections.length === 0 ? (
+        {sections.length === 0 && !loaded && !query ? (
+          <EmptyState icon={<Search className="h-5 w-5" />} title="reading agents">
+            the list appears once the daemon answers
+          </EmptyState>
+        ) : sections.length === 0 ? (
           <EmptyState icon={<Search className="h-5 w-5" />} title={query ? "no agents match" : "no agents yet"}>
             {query ? "try another name, circle or description" : "start an agent session and it shows up here"}
           </EmptyState>

@@ -62,6 +62,8 @@ When no orchestrator is online, a quiet line under the header says so: messages 
 
 The **Agents** list matches the app's. The orchestrator is pinned on top, then one section per circle (a bare-number circle reads "Session N"; with only one circle the section reads "All agents" and does not collapse). Within a section, agents that are working come first, then those awaiting input, online, busy and offline.
 
+Until the daemon first answers, the list reads **reading agents**, not "no agents yet". A read that fails (the relay refusing a burst, a machine timing out) keeps the agents already shown.
+
 When the list spans more than one machine, an agent on another machine says where by its own name ("Bob on desk", `bob@desk`) and this machine's agents add nothing; **By circle** / **By machine** above the list regroups the sections by machine; the choice is remembered in this browser. A circle is the team and a machine is where an agent runs (see `rfcs/machines.md`). With one machine the list looks as above. Machines are named by their ids from `GET /machines`: home's agents by the machine answering, the others by the machine they were read from. A row's host name is never shown, and without `GET /machines` no machine is named.
 
 A section that names a reserved circle (a bare-number tmux session, `default` and the other reserved names) carries a **local only** badge: its agents don't share that circle with your other machines. Name the tmux session to share it. The badge comes from each agent's `circle_shared`; a daemon that does not send it shows no badge.
