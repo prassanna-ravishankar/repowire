@@ -628,7 +628,7 @@ if wanted.contains("machines") {
             guard !still.isEmpty else { throw Failure("\(other.id)'s agents went with home") }
         }
         return
-            "home \(home.id), \(other.id) can spawn \(config.backends); its agent \(agent.label) (circle \(agent.circle ?? "?"), shared \(agent.circleShared.map(String.init) ?? "nil")) only there; spawned \(started ?? "?") on \(other.id); its pane: \(pane); nowhere: \(offline); \(homeOff)"
+            "home \(home.id), \(other.id) can spawn \(config.backends); its agent \(agent.wireName) (circle \(agent.circle ?? "?"), shared \(agent.circleShared.map(String.init) ?? "nil")) only there; spawned \(started ?? "?") on \(other.id); its pane: \(pane); nowhere: \(offline); \(homeOff)"
     }
 }
 

@@ -387,6 +387,31 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(remote.isRecipient)
     }
 
+    @Test func `the daemon's friendly labels decode everywhere a name shows (#857)`() throws {
+        let peer = try RelayAPI.decoder.decode(
+            Peer.self, from: Data(#"{"peer_id":"p1","name":"repowire-3-claude-code","status":"online","label":"Repowire 3"}"#.utf8))
+        #expect(peer.label == "Repowire 3" && peer.wireName == "repowire-3-claude-code")
+        let item = try RelayAPI.decoder.decode(
+            InboxItem.self,
+            from: Data(
+                #"{"id":"inb-1","kind":"notify","from":"bob-claude-code@desk","from_label":"Bob on desk","text":"","created_at":"","#
+                    .appending(#""read":false,"replied":false}"#).utf8))
+        #expect(item.fromLabel == "Bob on desk")
+        let row = try RelayAPI.decoder.decode(
+            ConversationSummary.self,
+            from: Data(
+                #"{"peer":"p1","display_name":"repowire-3-claude-code","label":"Repowire 3","unread_count":0,"open_asks_count":0}"#.utf8))
+        #expect(row.label == "Repowire 3")
+        let conv = try RelayAPI.decoder.decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"i","source":"inbox","kind":"message","type":"message","peer":"p1","peer_label":"Repowire 3","#
+                    .appending(#""from":{"name":"repowire-3-claude-code","label":"Repowire 3"},"excerpt":"","created_at":""}"#).utf8))
+        #expect(conv.peerLabel == "Repowire 3" && conv.from.label == "Repowire 3")
+        let human = try RelayAPI.decoder.decode(Peer.self, from: Data(#"{"peer_id":"h","name":"human","status":"online"}"#.utf8))
+        #expect(human.label == nil, "The human and bridges get no label")
+    }
+
     @Test func `machine lists join with and, no serial comma`() {
         #expect([String]().joinedWithAnd == "" && ["a"].joinedWithAnd == "a")
         #expect(["a", "b"].joinedWithAnd == "a and b" && ["a", "b", "c"].joinedWithAnd == "a, b and c")

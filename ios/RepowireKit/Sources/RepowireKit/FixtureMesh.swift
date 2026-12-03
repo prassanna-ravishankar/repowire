@@ -591,6 +591,7 @@ public actor FixtureMesh: MeshService {
         peer.machine = "build-box"
         peer.machineId = "build-box"
         peer.address = "p-gpu@build-box"
+        peer.label = "Gpu runner on build-box"
         peer.circleShared = false
         peer.path = "~/bench"
         return peer
@@ -651,6 +652,10 @@ public actor FixtureMesh: MeshService {
         peer.machine = "studio"
         peer.path = "~/src/repowire"
         peer.role = "agent"
+        // The daemon's friendly label (#857): the name without its runtime
+        // suffix, in words; the orchestrator reads "Orchestrator".
+        let words = name.split(separator: "-").joined(separator: " ")
+        peer.label = name == "orchestrator" ? "Orchestrator" : words.prefix(1).uppercased() + words.dropFirst()
         return peer
     }
 

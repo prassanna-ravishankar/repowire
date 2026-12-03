@@ -77,11 +77,7 @@ final class AppModel {
 
     private(set) var phase: Phase = .onboarding
     private(set) var connection: Connection = .connecting
-    private(set) var peers: [Peer] = [] {
-        didSet { names = PeerName.friendly(for: peers) }
-    }
-    /// Friendly names by peer id (`PeerName`), kept with the roster.
-    private(set) var names: [String: String] = [:]
+    private(set) var peers: [Peer] = []
     private(set) var events: [MeshEvent] = []
     /// Jobs by the daemon's own groups; Recent pages with `closedCursor`.
     private(set) var jobGroups: [JobGroup: [Job]] = [:]
@@ -235,7 +231,7 @@ final class AppModel {
 
     /// Falls back to a name only for items that predate `from_peer_id`.
     func peer(for item: InboxItem) -> Peer? {
-        item.fromPeerId.flatMap(peer(id:)) ?? (item.from.isEmpty ? nil : peers.first { $0.name == item.from || $0.label == item.from })
+        item.fromPeerId.flatMap(peer(id:)) ?? (item.from.isEmpty ? nil : peers.first { $0.name == item.from || $0.wireName == item.from })
     }
 
     /// The agent's open questions for you, under the id home files them by.
@@ -357,19 +353,24 @@ final class AppModel {
     }
 
     /// The name a person reads for a peer.
-    func name(_ peer: Peer) -> String { names[peer.peerId] ?? peer.label }
+    /// What to call an agent in lists and titles: the friendly label the
+    /// daemon computes (#857), else its display name, else "an agent".
+    /// Handles and @mentions use `wireName`.
+    func name(_ peer: Peer) -> String { peer.label?.nilIfEmpty ?? peer.wireName.nilIfEmpty ?? "an agent" }
 
     /// The name for a sender known by id and by display name.
     /// An agent on another machine with no recorded name (an empty name,
     /// daemon #829) reads "an agent on <machine>", never its id.
-    func name(id: String?, fallback: String) -> String {
+    func name(id: String?, fallback: String, label: String? = nil) -> String {
         if let peer = id.flatMap(peer(id:)) { return name(peer) }
-        if !fallback.isEmpty, let peer = peers.first(where: { $0.name == fallback || $0.label == fallback }) { return name(peer) }
+        // The daemon's friendly label for whoever the record names (#857).
+        if let label = label?.nilIfEmpty { return label }
+        if !fallback.isEmpty, let peer = peers.first(where: { $0.name == fallback || $0.wireName == fallback }) { return name(peer) }
         return id.map { name(key: $0, recorded: fallback) } ?? (fallback.isEmpty ? "an agent" : fallback)
     }
 
     /// The name for whoever sent an inbox item: the peer's, when it is known.
-    func name(from item: InboxItem) -> String { name(id: item.fromPeerId, fallback: item.from) }
+    func name(from item: InboxItem) -> String { name(id: item.fromPeerId, fallback: item.from, label: item.fromLabel) }
 
     /// By activity, as Linear lists what moves: working agents first, then
     /// ones waiting for input, online, busy, offline; the most recently seen
@@ -378,7 +379,7 @@ final class AppModel {
         if lhs.activityRank != rhs.activityRank { return lhs.activityRank < rhs.activityRank }
         let seen = (lhs.lastSeenDate ?? .distantPast, rhs.lastSeenDate ?? .distantPast)
         if seen.0 != seen.1 { return seen.0 > seen.1 }
-        return lhs.label < rhs.label
+        return lhs.wireName < rhs.wireName
     }
 
     // MARK: Connection
@@ -752,7 +753,7 @@ final class AppModel {
     /// How the web names an agent in a sentence: `@name`, and `@machine`
     /// after it for one on another machine. Never its peer_id.
     func handle(_ peer: Peer) -> String {
-        isRemote(peer) ? "@\(peer.label)@\(peer.machineId ?? "")" : "@\(peer.label)"
+        isRemote(peer) ? "@\(peer.wireName)@\(peer.machineId ?? "")" : "@\(peer.wireName)"
     }
 
     /// The same for any id: a loaded agent's handle; else the name home
@@ -781,8 +782,9 @@ final class AppModel {
     /// loaded agent's current name, else the name home recorded; with
     /// neither (the daemon leaves the name empty), "an agent on <machine>"
     /// from remote{}, else "an agent". Never an id.
-    func name(key: String, recorded: String?) -> String {
+    func name(key: String, recorded: String?, label: String? = nil) -> String {
         if let peer = peer(id: key) { return name(peer) }
+        if let label = label?.nilIfEmpty { return label }
         if let recorded = recorded?.nilIfEmpty, !recorded.hasPrefix("remote:") { return recorded }
         if let ref = remoteKeys[key] { return "an agent on \(ref.machine)" }
         return "an agent"
