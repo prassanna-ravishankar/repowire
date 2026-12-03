@@ -1,0 +1,46 @@
+*Release status*
+
+*What shipped*
+
+Some *bold*, some _italic_, some `inline code`, and ~struck~ text.
+A single newline keeps this on its own line.
+
+Links: <https://repowire.io/docs|docs>, <mailto:team@example.com|mailto:team@example.com>, a bare https://example.com/a?b=1, and a script that must not open.
+
+<https://example.com/relay.png|relay diagram>
+
+*Steps*
+
+1. Merge the fix
+2. Tag the release
+   • write the notes
+   • post them
+3. Switch the daemon
+
+• ☐ review the docs
+• ☑ run the rehearsal
+
+> Quoted from the orchestrator:
+> nothing else is blocked.
+
+──────────
+
+```
+| Machine | Home | Version |
+|:--------|:----:|--------:|
+| studio | yes | 0.22.0 |
+| build-box | no | 0.21.3 |
+```
+
+```
+let ok = true
+print(ok)
+```
+
+```
+indented code block
+```
+
+&lt;div&gt;raw &lt;b&gt;html&lt;/b&gt; stays as text&lt;/div&gt;
+
+*Small heading*
