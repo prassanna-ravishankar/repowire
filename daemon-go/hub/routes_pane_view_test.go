@@ -304,6 +304,7 @@ func TestPaneStreamCapturesAtMostEveryInterval(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	done := make(chan struct{})
+	requested := time.Now()
 	go func() {
 		defer close(done)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/peers/"+string(p.PeerID)+"/pane/stream", nil)
@@ -325,8 +326,19 @@ func TestPaneStreamCapturesAtMostEveryInterval(t *testing.T) {
 	<-done
 	mu.Lock()
 	defer mu.Unlock()
+	// The gap between capture starts is the interval plus the previous
+	// capture's own time; logged so a slow tmux shows in the numbers.
+	var gaps []string
+	for i := 1; i < len(starts); i++ {
+		gaps = append(gaps, starts[i].Sub(starts[i-1]).Round(time.Millisecond).String())
+	}
+	first := "none"
+	if len(starts) > 0 {
+		first = starts[0].Sub(requested).Round(time.Millisecond).String()
+	}
+	t.Logf("first capture %s after the request; capture start gaps (interval %s + capture time): %v", first, paneStreamInterval, gaps)
 	if len(starts) < 3 {
-		t.Fatalf("only %d captures in 10s", len(starts))
+		t.Fatalf("only %d captures in 10s (first %s after the request, gaps %v)", len(starts), first, gaps)
 	}
 	for i := 1; i < len(starts); i++ {
 		if gap := starts[i].Sub(starts[i-1]); gap < paneStreamInterval-20*time.Millisecond {
