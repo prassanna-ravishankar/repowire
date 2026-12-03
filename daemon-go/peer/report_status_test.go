@@ -60,3 +60,38 @@ func TestReportStatusCarriesTurnState(t *testing.T) {
 		t.Fatalf("an unchanged turn state recorded an event: %v", err)
 	}
 }
+
+// peer_online carries the peer's status and turn state (#865), so a surface
+// adds or patches the row from the event instead of rereading /peers.
+func TestPeerOnlineCarriesStatus(t *testing.T) {
+	r, _ := newRegistry(t)
+	ctx := context.Background()
+	path := "/w/b"
+	working := proto.TurnState("working")
+	id, _, err := r.AllocateAndRegister(ctx, AllocateParams{Circle: "c", Backend: proto.AgentClaudeCode, Path: &path, Role: proto.RoleAgent, TurnState: &working})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var online map[string]any
+	for _, e := range r.EventsSince("") {
+		if e["type"] == "peer_online" && e["peer_id"] == string(id) {
+			online = e
+		}
+	}
+	if online == nil || online["status"] != "online" || online["turn_state"] != "working" {
+		t.Fatalf("peer_online = %+v", online)
+	}
+}
+
+// withPeerStatus keeps the payload's own fields and adds status and turn
+// state; a nil payload gets a map.
+func TestWithPeerStatus(t *testing.T) {
+	p := &proto.Peer{Status: proto.StatusOffline}
+	got := withPeerStatus(map[string]any{"reason": "no_websocket_no_pane"}, p)
+	if got["reason"] != "no_websocket_no_pane" || got["status"] != "offline" || got["turn_state"] != nil {
+		t.Fatalf("payload = %+v", got)
+	}
+	if got := withPeerStatus(nil, &proto.Peer{Status: proto.StatusOnline, TurnState: "idle"}); got["status"] != "online" || got["turn_state"] != "idle" {
+		t.Fatalf("nil payload = %+v", got)
+	}
+}
