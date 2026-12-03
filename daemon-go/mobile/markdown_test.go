@@ -167,7 +167,7 @@ func TestIndentedCodeRulesAndTasks(t *testing.T) {
 	for _, b := range mdBlocks(in) {
 		got = append(got, telegramStyle.render(b))
 	}
-	want := "Text:\n\n<pre>a * b _c_ &lt;d&gt;\nsecond</pre>\n\nafter\n\n──────────\n\n• ☐ todo\n• ☑ done"
+	want := "Text:\n\n<pre>a * b _c_ &lt;d&gt;\nsecond</pre>\n\nafter\n\n──────────\n\n☐ todo\n☑ done"
 	if g := strings.Join(got, "\n"); g != want {
 		t.Fatalf("got  %q\nwant %q", g, want)
 	}
@@ -192,6 +192,27 @@ func TestGFMSample(t *testing.T) {
 		chunks := mdChunks(st, "", "", string(raw), 1<<20)
 		if len(chunks) != 1 || chunks[0].rich != string(want) {
 			t.Errorf("%s differs:\n%s", file, chunks[0].rich)
+		}
+	}
+}
+
+// A paragraph underlined with === or --- is a heading (GFM setext); ---
+// after a blank line is still a rule, and === alone is text.
+func TestSetextHeadings(t *testing.T) {
+	cases := map[string]string{
+		"Title\n=====\nbody":   "<b>Title</b>\nbody",
+		"Two line\ntitle\n---": "<b>Two line title</b>",
+		"para\n\n---":          "para\n\n──────────",
+		"===":                  "===",
+		"- [ ] a\n1. [x] b":    "☐ a\n1. ☑ b",
+	}
+	for in, want := range cases {
+		var got []string
+		for _, b := range mdBlocks(in) {
+			got = append(got, telegramStyle.render(b))
+		}
+		if g := strings.Join(got, "\n"); g != want {
+			t.Errorf("%q\n got  %q\n want %q", in, g, want)
 		}
 	}
 }
