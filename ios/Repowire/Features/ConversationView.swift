@@ -439,9 +439,10 @@ struct ConversationView<Top: View>: View {
         // Opening the thread: tall bubbles (full text, markdown) settle after
         // the lazy stack's first height estimate, which left it short of the
         // newest message (build 25 CI: the bubble 85 pt below the screen).
-        // Land on it once, when the first rows are in; later arrivals follow
-        // the bottom anchor, and a scroll up stays where you put it.
-        if !landed, !turns.isEmpty {
+        // Land on it once, right after the first load, whatever it returned;
+        // later arrivals follow the bottom anchor, and a scroll up stays where
+        // you put it (a later jump moved the thread under a long-press).
+        if !landed {
             landed = true
             try? await Task.sleep(for: .milliseconds(50))
             if !reading { position.scrollTo(edge: .bottom) }
