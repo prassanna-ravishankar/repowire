@@ -29,7 +29,7 @@ import {
   HOME_OFFLINE,
 } from "../lib/conversation";
 import { noAddressText, sendAddress } from "../lib/machines";
-import { useNameOf, type Party } from "../lib/names";
+import { useHandleOf, useNameOf, type Party } from "../lib/names";
 
 /** A conversation row as a party: its recorded name, its parts elsewhere, its peer id here. */
 function rowParty(row: ConversationRow | undefined, peer: string): Party {
@@ -86,6 +86,7 @@ export function ConversationView({
 }) {
   const { peer, zoom, types, anchor } = talk;
   const nameOf = useNameOf();
+  const handleOf = useHandleOf();
   // Any change of view lets go of the anchor.
   const view = useCallback((change: Partial<TalkState>) => onTalk({ ...talk, anchor: null, ...change }), [talk, onTalk]);
 
@@ -151,6 +152,7 @@ export function ConversationView({
           peer={peer}
           to={row ? sendAddress(row.peer, { remote: row.remote }) : peer}
           peerName={peer === ALL_PEERS ? "the orchestrator" : nameOf(rowParty(row, peer))}
+          peerHandle={peer === ALL_PEERS ? "the orchestrator" : handleOf(rowParty(row, peer))}
           openAsk={peer === ALL_PEERS ? null : newestOpenAsk(conv.openAsks, peer)}
           replyTo={replyTo}
           onClearReply={() => setReplyTo(null)}
@@ -556,7 +558,7 @@ function parties(name: (party: Party) => string, item: ConvItem): string {
 /** The conversation, named only when no party already names it. */
 function homeLabel(item: ConvItem): string | null {
   if (!item.peer_name || item.from?.name === item.peer_name || item.to?.name === item.peer_name) return null;
-  return item.peer_label ? `in ${item.peer_label}` : `in @${item.peer_name}`;
+  return `in ${item.peer_label || item.peer_name}`;
 }
 
 function MessageRow({
@@ -682,7 +684,7 @@ function resolutionText(item: ConvItem): string {
   if (!r) return "";
   // An answer is its own label; it is named only when someone else (a
   // delegate) answered for the agent it went to.
-  if (r.state === "answered") return r.by && r.by !== item.to?.peer_id && r.by_name ? `Answered by @${r.by_name}` : "";
+  if (r.state === "answered") return r.by && r.by !== item.to?.peer_id && r.by_name ? `Answered by ${r.by_name}` : "";
   const verb = { withdrawn: "Withdrawn", resolved: "Resolved", declined: "Declined", expired: "Expired", closed: "Closed", lost: "Lost" }[r.state] ?? "Closed";
   if (r.by === "daemon") return verb;
   if (r.by === "operator") return `${verb} by the operator`;
@@ -710,6 +712,7 @@ function Composer({
   peer,
   to,
   peerName,
+  peerHandle,
   openAsk,
   replyTo,
   onClearReply,
@@ -719,8 +722,10 @@ function Composer({
   /** Where a new message goes: the address the agent's daemon gives; null
    *  for an agent on another machine whose machine gave none. */
   to: string | null;
-  /** How it is named (recordHandle), here and in the no-address sentence. */
+  /** How it is named in the composer: its name (nameOf). */
   peerName: string;
+  /** Its handle (handleOf), for the no-address sentence. */
+  peerHandle: string;
   openAsk: OpenAsk | null;
   replyTo: ConvItem | null;
   onClearReply: () => void;
@@ -760,7 +765,7 @@ function Composer({
     const body = text.trim();
     if (!body || sending) return;
     if (!target && peer !== ALL_PEERS && to === null) {
-      setStatus({ ok: false, message: noAddressText(peerName) });
+      setStatus({ ok: false, message: noAddressText(peerHandle) });
       return;
     }
     setSending(true);

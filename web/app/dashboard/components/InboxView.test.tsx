@@ -86,8 +86,8 @@ describe("InboxView", () => {
     const list = await screen.findByRole("list", { name: "Inbox" });
     const rows = within(list).getAllByRole("button");
     expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining("@reviewer"),
-      expect.stringContaining("@orchestrator"),
+      expect.stringContaining("reviewer"),
+      expect.stringContaining("orchestrator"),
       expect.stringContaining("old news"),
     ]);
     expect(rows[0]).toHaveTextContent("Ask");
@@ -112,7 +112,7 @@ describe("InboxView", () => {
     }));
     const { rerender } = render(<Harness signal={0} />);
     fireEvent.click(await screen.findByRole("radio", { name: "Unread" }));
-    fireEvent.click(await screen.findByRole("button", { name: /@orchestrator/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /orchestrator/ }));
     await waitFor(() => expect(read).toBe(true));
     // The inbox event for the read reloads Unread without the item.
     rerender(<Harness signal={1} />);
@@ -134,7 +134,7 @@ describe("InboxView", () => {
     }));
     const { rerender } = render(<Harness signal={0} />);
     fireEvent.click(await screen.findByRole("radio", { name: "Needs you" }));
-    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
     expect(await screen.findByRole("group", { name: "Quick answers" })).toBeInTheDocument();
     // Answered on another surface; the inbox event reloads.
     answered = true;
@@ -154,9 +154,9 @@ describe("InboxView", () => {
     }));
     const { rerender } = render(<Harness signal={0} />);
     fireEvent.click(await screen.findByRole("radio", { name: "Unread" }));
-    await screen.findByRole("button", { name: /@reviewer/ });
+    await screen.findByRole("button", { name: /reviewer/ });
     fireEvent.click(screen.getByRole("radio", { name: "Needs you" }));
-    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
     await screen.findByRole("group", { name: "Quick answers" });
     answered = true;
     rerender(<Harness signal={1} />);
@@ -173,7 +173,7 @@ describe("InboxView", () => {
     }));
     const { rerender } = render(<Harness signal={0} />);
     fireEvent.click(await screen.findByRole("radio", { name: "Needs you" }));
-    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
     await screen.findByRole("group", { name: "Quick answers" });
     gone = true;
     rerender(<Harness signal={1} />);
@@ -204,7 +204,7 @@ describe("InboxView", () => {
       return <InboxView inbox={inbox} apiBase="" agents={[{ peer_id: "repow-r", name: "reviewer", to: "repow-r" }, { peer_id: "repow-o", name: "orchestrator", to: "repow-o" }]} />;
     }
     render(<WithAgents />);
-    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
     fireEvent.click(screen.getByRole("button", { name: /Forward: merge #12\?/ }));
     fireEvent.change(screen.getByRole("combobox", { name: "Forward to" }), { target: { value: "repow-o" } });
     fireEvent.click(screen.getByRole("button", { name: "Forward" }));
@@ -217,7 +217,7 @@ describe("InboxView", () => {
   it("an answered ask reads Answered via the surface", async () => {
     stubFetch([{ ...ASK, read: true, replied: true, answerable: false, reply_surface: "app" }]);
     render(<Harness />);
-    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
     expect(await screen.findByText("Answered via app")).toBeInTheDocument();
     expect(screen.queryByText(/replied via/i)).toBeNull();
   });
@@ -279,12 +279,12 @@ describe("InboxView", () => {
   it("opening an item marks it read as the dashboard surface", async () => {
     const calls = stubFetch([NOTIFY]);
     render(<Harness />);
-    fireEvent.click(await screen.findByRole("button", { name: /@orchestrator/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /orchestrator/ }));
     await waitFor(() => expect(calls.some((c) => c.url === "/inbox/inb-1/read")).toBe(true));
     const read = calls.find((c) => c.url === "/inbox/inb-1/read")!;
     expect(read.init?.method).toBe("POST");
     expect(JSON.parse(String(read.init?.body))).toEqual({ surface: "dashboard" });
-    expect(screen.getByRole("button", { name: /@orchestrator/ })).not.toHaveAttribute("data-unread");
+    expect(screen.getByRole("button", { name: /orchestrator/ })).not.toHaveAttribute("data-unread");
     expect(screen.getByRole("link", { name: "https://example.test/1" })).toBeInTheDocument();
   });
 
@@ -292,7 +292,7 @@ describe("InboxView", () => {
     const withdrawn: InboxItem = { ...CHOICE, read: true, answerable: false, resolution: "withdrawn", resolved_by: "operator", resolution_reason: "stale" };
     stubFetch([withdrawn]);
     render(<Harness />);
-    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
     expect(await screen.findByTestId("inbox-resolution")).toHaveTextContent("Withdrawn by the operator: stale");
     expect(screen.getByText("Withdrawn by the operator")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
@@ -301,16 +301,16 @@ describe("InboxView", () => {
   it("opening a read item does not mark it again", async () => {
     const calls = stubFetch([OLD_READ]);
     render(<Harness />);
-    fireEvent.click(await screen.findByRole("button", { name: /@orchestrator/ }));
-    await screen.findByLabelText("Reply to @orchestrator");
+    fireEvent.click(await screen.findByRole("button", { name: /orchestrator/ }));
+    await screen.findByLabelText("Reply to orchestrator");
     expect(calls.some((c) => c.url.endsWith("/read"))).toBe(false);
   });
 
   it("replies to an open ask through the inbox reply route", async () => {
     const calls = stubFetch([ASK], { ok: true, action: "acked", correlation_id: "ask-2" });
     render(<Harness />);
-    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
-    const box = await screen.findByLabelText("Reply to @reviewer");
+    fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
+    const box = await screen.findByLabelText("Reply to reviewer");
     expect(box).toHaveAttribute("placeholder", expect.stringContaining("closes their ask"));
     fireEvent.change(box, { target: { value: "yes, merge" } });
     fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
@@ -322,7 +322,7 @@ describe("InboxView", () => {
   it("offers a choice question's options and answers with the option id", async () => {
     const calls = stubFetch([CHOICE], { ok: true, action: "answered" });
     render(<Harness />);
-    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
     fireEvent.click(await screen.findByRole("button", { name: "No" }));
     await screen.findByText(/answered/);
     const reply = calls.find((c) => c.url === "/inbox/inb-3/reply")!;
@@ -339,7 +339,7 @@ describe("InboxView", () => {
     };
     const calls = stubFetch([approval]);
     render(<Harness />);
-    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
     const chips = within(await screen.findByRole("group", { name: "Quick answers" })).getAllByRole("button");
     expect(chips.map((b) => b.textContent)).toEqual(["Deny", "Allow once"]);
     fireEvent.click(chips[0]);
@@ -351,7 +351,7 @@ describe("InboxView", () => {
   it("closes an ask with no options in one tap: Got it", async () => {
     const calls = stubFetch([ASK], { ok: true, action: "acked" });
     render(<Harness />);
-    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
     await screen.findByText("✓ answered");
     const reply = calls.find((c) => c.url === "/inbox/inb-2/reply")!;
@@ -364,8 +364,8 @@ describe("InboxView", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     render(<Harness />);
-    fireEvent.click(await screen.findByRole("button", { name: /@reviewer/ }));
-    fireEvent.change(await screen.findByLabelText("Reply to @reviewer"), { target: { value: "ok" } });
+    fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
+    fireEvent.change(await screen.findByLabelText("Reply to reviewer"), { target: { value: "ok" } });
     fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     expect(await screen.findByRole("status")).toHaveTextContent("ask already closed");
   });
@@ -508,12 +508,13 @@ describe("InboxView labels (#832)", () => {
     expect(screen.getByLabelText("Reply to Orchestrator")).toBeInTheDocument();
   });
 
-  it("no label, or a blank one: the handle, as before, in the list and the item", async () => {
+  it("no label, or a blank one: the display name, bare, in the list and the item; @ is for handles", async () => {
     stubFetch([{ ...NOTIFY, from_label: "" }]);
     render(<Harness />);
     const row = within(await screen.findByRole("list", { name: "Inbox" })).getAllByRole("button")[0];
-    expect(row.textContent).toContain("@orchestrator");
+    expect(row.textContent).toContain("orchestrator");
+    expect(row.textContent).not.toContain("@");
     fireEvent.click(row);
-    expect((await screen.findByRole("heading", { level: 2 })).textContent).toBe("@orchestrator");
+    expect((await screen.findByRole("heading", { level: 2 })).textContent).toBe("orchestrator");
   });
 });

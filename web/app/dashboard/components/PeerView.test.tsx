@@ -1099,7 +1099,7 @@ describe("PeerView session controls", () => {
     ).toBeInTheDocument();
     expect(screen.getByPlaceholderText("Nudges need a running agent")).toBeDisabled();
     expect(screen.getByLabelText("Send session nudge")).toBeDisabled();
-    expect(await screen.findByText(/no messages with @alice/i)).toBeInTheDocument();
+    expect(await screen.findByText(/no messages with alice/i)).toBeInTheDocument();
 
     await act(async () => {
       rerender(
@@ -1531,11 +1531,11 @@ describe("transcript provenance", () => {
   const base = { text: "raw envelope text" };
 
   it("names each sender from provenance, and keeps the old label without it", () => {
-    expect(userTurnView(base)).toEqual({ label: "@user", body: "raw envelope text", tone: "human", unverified: false, attachments: [] });
+    expect(userTurnView(base)).toEqual({ label: "user", body: "raw envelope text", tone: "human", unverified: false, attachments: [] });
     expect(userTurnView({ ...base, provenance: { sender: { kind: "peer", name: "orchestrator" }, verified: true, body: "Run the gates" } }))
-      .toEqual({ label: "@orchestrator", body: "Run the gates", tone: "peer", unverified: false, attachments: [] });
+      .toEqual({ label: "orchestrator", body: "Run the gates", tone: "peer", unverified: false, attachments: [] });
     expect(userTurnView({ ...base, provenance: { sender: { kind: "human", name: "human", surface: "telegram" }, verified: true, body: "ship it" } }))
-      .toEqual({ label: "@human via telegram", body: "ship it", tone: "human", unverified: false, attachments: [] });
+      .toEqual({ label: "human via telegram", body: "ship it", tone: "human", unverified: false, attachments: [] });
     // An empty body is the message's own (attachment-only): never the raw envelope.
     for (const kind of ["peer", "human"] as const) {
       expect(userTurnView({ ...base, provenance: { sender: { kind, name: "x" }, verified: true, body: "", attachments: [{ id: "att-1", filename: "plan.pdf" }] } }))
@@ -1571,9 +1571,9 @@ describe("transcript provenance", () => {
 
     expect(await screen.findByText("Run the gates")).toBeInTheDocument();
     expect(screen.queryByText("<peer-message …>")).not.toBeInTheDocument();
-    expect(screen.getByText(/@orchestrator/)).toBeInTheDocument();
+    expect(screen.getByText(/^orchestrator ·/)).toBeInTheDocument();
     expect(screen.getByText("ship it")).toBeInTheDocument();
-    expect(screen.getByText(/@impostor/).textContent).toContain("unverified");
+    expect(screen.getByText(/^impostor/).textContent).toContain("unverified");
     expect(screen.getByTestId("system-turn")).toHaveTextContent("compaction");
     expect(screen.queryByText("summary")).not.toBeInTheDocument();
   });
@@ -2541,11 +2541,11 @@ describe("PeerView labels (#832)", () => {
 
 describe("PeerView without labels (a daemon before #832)", () => {
   afterEach(() => vi.unstubAllGlobals());
-  it("titles the agent by its handle as before, a blank label included", () => {
+  it("titles the agent by its display name, bare (@ is for handles), a blank label included", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
     for (const peer of [PEER, { ...PEER, label: "" }]) {
       const { unmount } = render(<PeerView peer={peer} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
-      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("@alice");
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("alice");
       unmount();
     }
   });

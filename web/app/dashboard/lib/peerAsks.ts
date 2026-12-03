@@ -21,7 +21,7 @@ export function isOpenAsk(item: InboxItem): boolean {
 
 /**
  * How an item closed by someone other than the human reads (#732):
- * "Withdrawn by @x" or "Resolved by @x", with the sender's name when they
+ * "Withdrawn by x" or "Resolved by x", with the sender's name when they
  * closed it themselves. Only the sender, the operator or an orchestrator can
  * close one, and the record names a third party by peer id only, so that
  * case reads "an orchestrator" unless the daemon sends resolved_by_name.
@@ -32,7 +32,7 @@ export function resolutionLabel(item: InboxItem, humanPeerId?: string, name: (pa
   const verb = { withdrawn: "Withdrawn", resolved: "Resolved", expired: "Expired", closed: "Closed", lost: "Lost" }[item.resolution] ?? "Closed";
   // The daemon's own closes name no one.
   if (item.resolved_by === "daemon") return verb;
-  // Named as Conversation names a closer: "by @name", "by you", "by the operator".
+  // Named as Conversation names a closer: "by name", "by you", "by the operator".
   const by =
     item.resolved_by === "operator" || item.resolved_by_name === "operator"
       ? "the operator"
@@ -41,7 +41,7 @@ export function resolutionLabel(item: InboxItem, humanPeerId?: string, name: (pa
         : !item.resolved_by || item.resolved_by === item.from_peer_id
           ? name({ name: item.from, label: item.from_label, remote: item.from_remote, peer_id: item.from_peer_id })
           : item.resolved_by_name
-            ? `@${item.resolved_by_name}`
+            ? item.resolved_by_name
             : "an orchestrator";
   return `${verb} by ${by}`;
 }

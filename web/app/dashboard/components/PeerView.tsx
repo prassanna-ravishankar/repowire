@@ -12,7 +12,7 @@ import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
 import { When } from "./When";
 import { ForwardButton, ForwardPanel, type ForwardTarget } from "./Forward";
-import { labelOf, peerLabel, peerName } from "../types";
+import { peerLabel, peerName } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
 import { PeerDescription } from "./PeerDescription";
 import { PeerMessages } from "./PeerMessages";
@@ -70,7 +70,7 @@ export interface UserTurnView {
  */
 export function userTurnView(turn: { text: string; provenance?: Provenance }): UserTurnView {
   const p = turn.provenance;
-  if (!p) return { label: "@user", body: turn.text, tone: "human", unverified: false, attachments: [] };
+  if (!p) return { label: "user", body: turn.text, tone: "human", unverified: false, attachments: [] };
   // The body is used as given, even when empty (an attachment-only message);
   // only a malformed payload without one falls back to the raw text.
   const body = p.body ?? turn.text;
@@ -79,13 +79,13 @@ export function userTurnView(turn: { text: string; provenance?: Provenance }): U
     case "system":
       return { label: (p.system_kind || "system").replace(/_/g, " "), body, tone: "system", unverified: false, attachments };
     case "terminal":
-      return { label: "@terminal", body, tone: "terminal", unverified: false, attachments };
+      return { label: "terminal", body, tone: "terminal", unverified: false, attachments };
     case "human": {
       const via = p.sender.surface ? ` via ${p.sender.surface}` : "";
-      return { label: `@${p.sender.name || "human"}${via}`, body, tone: "human", unverified: !p.verified, attachments };
+      return { label: `${p.sender.name || "human"}${via}`, body, tone: "human", unverified: !p.verified, attachments };
     }
     case "peer":
-      return { label: `@${p.sender.name || "peer"}`, body, tone: "peer", unverified: !p.verified, attachments };
+      return { label: p.sender.name || "peer", body, tone: "peer", unverified: !p.verified, attachments };
     default:
       return { label: "unknown sender", body, tone: "unknown", unverified: true, attachments };
   }
@@ -1077,7 +1077,7 @@ function AgentInfo({
 
         {remote && (
           <p className="mt-4 text-xs text-outline" data-testid="remote-note">
-            @{peerLabel(peer)} runs on {onMachine}. You can read and message it from here; to share, restart, fork or
+            {peerName(peer)} runs on {onMachine}. You can read and message it from here; to share, restart, fork or
             change it, use the dashboard on {onMachine}.
           </p>
         )}
@@ -1372,7 +1372,7 @@ function InboxThreadItem({
         </span>
         {/* An open choice (an approval included) is answered by its chips; text can't answer it. */}
         {onPickReply && !(open && item.question?.kind === "choice") && (
-          <ReplyButton label={`${labelOf(peer) ?? peerLabel(peer)}: ${excerpt(item.text)}`} onClick={() => onPickReply(replyTargetFromInbox(item))} />
+          <ReplyButton label={`${peerName(peer)}: ${excerpt(item.text)}`} onClick={() => onPickReply(replyTargetFromInbox(item))} />
         )}
         {agents.length > 0 && !forwarding && <ForwardButton excerpt={item.text} onClick={() => setForwarding(true)} />}
       </div>
@@ -1421,11 +1421,11 @@ function ThreadItem({
       <div className={cn("group mb-4 flex flex-col", isUser ? "items-end" : "items-start")}>
         <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
           <span>
-            {isUser ? "@user" : peerName(peer)} · <When at={event.timestamp} />
+            {isUser ? "user" : peerName(peer)} · <When at={event.timestamp} />
           </span>
           {!isUser && turnId && onPickReply && (
             <ReplyButton
-              label={`${labelOf(peer) ?? peerLabel(peer)}: ${excerpt(event.text ?? "")}`}
+              label={`${peerName(peer)}: ${excerpt(event.text ?? "")}`}
               onClick={() => onPickReply(replyTargetFromTurn({ turn_id: turnId, text: event.text ?? "", timestamp: event.timestamp }))}
             />
           )}
@@ -1618,7 +1618,7 @@ function HistoryTurn({
           {view?.unverified ? <span className="text-error"> · unverified</span> : null} · {when}
         </span>
         {!isUser && turn.turn_id && onPickReply && (
-          <ReplyButton label={`${labelOf(peer) ?? peerLabel(peer)}: ${excerpt(turn.text)}`} onClick={() => onPickReply(replyTargetFromTurn(turn))} />
+          <ReplyButton label={`${peerName(peer)}: ${excerpt(turn.text)}`} onClick={() => onPickReply(replyTargetFromTurn(turn))} />
         )}
       </div>
       <div
