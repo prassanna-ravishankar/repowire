@@ -82,9 +82,14 @@ final class AccessibilityAuditTests: XCTestCase {
         app.tab("Agents")
         app.reveal(app.buttons["peer.backend"]).tap()
         app.textViews["composer.text"].waitToAppear()
-        let width = app.windows.firstMatch.frame.width
+        // One snapshot, walked here: a query per element took the job past its
+        // hour at this text size.
+        guard let window = try? app.windows.firstMatch.snapshot() else { return XCTFail("No window snapshot") }
+        let width = window.frame.width
         var over: [String] = []
-        for element in app.descendants(matching: .any).allElementsBoundByIndex where element.exists {
+        var stack: [XCUIElementSnapshot] = [window]
+        while let element = stack.popLast() {
+            stack += element.children
             let frame = element.frame
             guard !frame.isEmpty, frame.height > 1, frame.minX < -0.5 || frame.maxX > width + 0.5 else { continue }
             over.append("'\(element.label.prefix(40))' type \(element.elementType.rawValue) id '\(element.identifier)' \(frame)")

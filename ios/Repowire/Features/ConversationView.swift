@@ -287,17 +287,14 @@ struct ConversationView<Top: View>: View {
             .containerRelativeFrame(.horizontal)
         }
         .scrollPosition($position)
-        // The thread scrolls up and down only. An accessibility scroll to an
-        // element (the audit's, VoiceOver's) moved it 16 pt sideways and it
-        // stayed: offset 0,44 became 16,128 with content and container both
-        // 402 wide (CI, #846). Any sideways offset goes back to 0, y kept.
-        // Whole points only: a fractional offset is layout noise, and resetting
-        // it on every change kept the run loop busy (UI queries timed out).
+        // UI tests read the thread's sideways offset (whole points): the audit
+        // checks it is 0 afterwards. Nothing resets it: a reset moved the
+        // content under the audit and looped on fractions (#846, #872); the
+        // fix is no element overflowing the column.
         .onScrollGeometryChange(for: Int.self) { geometry in
-            Int(geometry.contentOffset.x.rounded())
+            Theme.Motion.still ? Int(geometry.contentOffset.x.rounded()) : 0
         } action: { _, x in
-            if x != 0 { position.scrollTo(x: 0) }
-            if Theme.Motion.still { sidewaysProbe = "\(x)" }
+            sidewaysProbe = "\(x)"
         }
         .overlay(alignment: .topLeading) {
             if Theme.Motion.still {
