@@ -5,9 +5,12 @@ name: Deploy Relay
 # - a push to main deploys at once the changes that alter the hosted relay or
 #   its runtime security (the hosted dashboard is repowire-web's, web.yml,
 #   and never restarts the relay: #768);
-# - everything else in the image (the CLI, config and daemon packages) is
-#   batched: a release tag, a manual dispatch, or the daily run, which deploys
-#   only when the image inputs changed since the live commit.
+# - a release tag or a manual dispatch deploys the commit;
+# - the daily run deploys only when what the relay runs changed since the live
+#   commit: the Go packages the relay server imports (go list -deps
+#   ./relayserver, tests excluded), the external modules it imports and the Go
+#   version, main.go, the Dockerfile and the chart. A change to the CLI, the daemon or the web never restarts the
+#   relay on its own (#833).
 # The pull-request image build is the "image" job in ci.yml (no credentials).
 on:
   push:
@@ -16,8 +19,6 @@ on:
     paths:
       - "daemon-go/relayserver/**"
       - "daemon-go/main.go"
-      # The hosted dashboard is served from this image (repowire.io/dashboard
-      # hands off to the relay), so a dashboard change deploys it.
       - "daemon-go/go.mod"
       - "daemon-go/go.sum"
       - "Dockerfile"
@@ -64,10 +65,17 @@ jobs:
           cluster_name: ${{ secrets.GKE_CLUSTER }}
           location: ${{ secrets.GKE_REGION }}
 
+      # The daily run lists the relay's own packages with go list (Decide).
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon-go/go.mod
+          cache: false
+
       # The candidate is this run's commit. Deploy it only if it is newer than
       # the live one, so a queued older run cannot roll a deploy back; skip it
-      # when it is already live (unless forced) or, on the daily run, when the
-      # image inputs have not changed. A live tag that cannot be read fails.
+      # when it is already live (unless forced) or, on the daily run, when
+      # nothing the relay runs has changed. A live tag that cannot be read
+      # fails.
       - name: Decide
         id: decide
         env:
@@ -93,9 +101,30 @@ jobs:
             echo "::error::candidate $CANDIDATE is not newer than live $live; refusing to roll back"
             exit 1
           fi
-          if [ "$EVENT" = "schedule" ] && git diff --quiet "$live" "$CANDIDATE" -- daemon-go Dockerfile .dockerignore charts/repowire-relay; then
-            echo "deploy=false" >> "$GITHUB_OUTPUT"; echo "no image change since the live commit"
-            exit 0
+          if [ "$EVENT" = "schedule" ]; then
+            # What the relay runs: the packages relayserver imports from this
+            # module (their non-test files), the external modules it imports
+            # at their versions, the Go version, main.go, the image and the
+            # chart. A new dependency for the CLI or the daemon changes
+            # go.mod but not the relay, so the module files are not compared
+            # as files.
+            relay_modules() {
+              (cd "$1/daemon-go" && go list -deps -f '{{with .Module}}{{.Path}} {{.Version}}{{end}}' ./relayserver | sort -u && grep -E '^(go|toolchain) ' go.mod)
+            }
+            pkgs="$(cd daemon-go && go list -deps ./relayserver | sed -n 's|^github.com/repowire/repowire/daemon-go/|daemon-go/|p')"
+            [ -n "$pkgs" ] || { echo "::error::could not list the relay's packages"; exit 1; }
+            # shellcheck disable=SC2086
+            changed="$(git diff --name-only "$live" "$CANDIDATE" -- $pkgs daemon-go/main.go Dockerfile .dockerignore charts/repowire-relay | grep -v '_test\.go$' || true)"
+            git worktree add -q "$RUNNER_TEMP/live" "$live"
+            if [ "$(relay_modules "$RUNNER_TEMP/live")" != "$(relay_modules .)" ]; then
+              changed="$changed
+          the relay's modules or Go version"
+            fi
+            if [ -z "$changed" ]; then
+              echo "deploy=false" >> "$GITHUB_OUTPUT"; echo "nothing the relay runs changed since the live commit"
+              exit 0
+            fi
+            echo "relay inputs changed:"; echo "$changed"
           fi
           echo "deploy=true" >> "$GITHUB_OUTPUT"
 
