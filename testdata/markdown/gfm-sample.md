@@ -3,7 +3,7 @@
 ## What shipped
 
 Some **bold**, some *italic*, some `inline code`, and ~~struck~~ text.
-A soft break joins this line to the one before.
+A single newline keeps this on its own line.
 
 Links: [docs](https://repowire.io/docs), <mailto:team@example.com>, a bare https://example.com/a?b=1, and [a script](javascript:alert(1)) that must not open.
 

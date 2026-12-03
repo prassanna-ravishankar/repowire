@@ -48,10 +48,8 @@ struct MarkdownBody: View {
         case .paragraph:
             Text(block.text).fixedSize(horizontal: false, vertical: true)
         case .heading(let level):
-            // Sized modestly: a bubble is not a document.
             Text(block.text)
-                .font(level == 1 ? .title3.weight(.semibold) : level == 2 ? .headline : nil)
-                .fontWeight(.semibold)
+                .font(Theme.Typeface.heading(level))
                 .fixedSize(horizontal: false, vertical: true)
         case .code:
             Text(block.text)

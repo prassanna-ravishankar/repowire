@@ -30,7 +30,7 @@ import Testing
         let intents = text.runs.compactMap(\.inlinePresentationIntent)
         #expect(intents.contains(.stronglyEmphasized) && intents.contains(.emphasized))
         #expect(intents.contains(.code) && intents.contains(.strikethrough))
-        #expect(!String(text.characters).contains("\n"), "A soft break is a space, as on the web")
+        #expect(String(text.characters).contains("text.\nA single newline"), "A newline stays a line break, as on the web")
     }
 
     @Test func `links open only for http, https and mailto`() throws {
@@ -82,6 +82,14 @@ import Testing
             rows.map { $0.map { String($0.characters) } } == [
                 ["Machine", "Home", "Version"], ["studio", "yes", "0.22.0"], ["build-box", "no", "0.21.3"],
             ])
+    }
+
+    @Test func `line breaks are kept, code and tables untouched`() {
+        let typed = MarkdownBlocks.parse("Hi,\nthe build is up.\n\nThanks")
+        #expect(typed.map { String($0.text.characters) } == ["Hi,\nthe build is up.", "Thanks"])
+        #expect(MarkdownBlocks.keepingLineBreaks("```\na\nb\n```") == "```\na\nb\n```")
+        #expect(MarkdownBlocks.keepingLineBreaks("    a\n    b") == "    a\n    b")
+        #expect(MarkdownBlocks.keepingLineBreaks("| a |\n|---|") == "| a |\n|---|")
     }
 
     @Test func `plain text is one paragraph`() {

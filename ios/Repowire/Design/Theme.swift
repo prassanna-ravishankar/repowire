@@ -144,6 +144,14 @@ nonisolated enum Theme {
         }
 
         static let eyebrow = Font.system(.caption2, design: .monospaced, weight: .semibold)
+
+        /// A markdown heading in a body, as the web sizes it: h1 1.25x the body
+        /// size, h2 1.15x, h3 1.05x, h4 to h6 the body size; all semibold.
+        /// Follows Dynamic Type through the body size.
+        static func heading(_ level: Int) -> Font {
+            let scale: CGFloat = [1: 1.25, 2: 1.15, 3: 1.05][level] ?? 1
+            return .system(size: UIFont.preferredFont(forTextStyle: .body).pointSize * scale, weight: .semibold)
+        }
     }
 }
 

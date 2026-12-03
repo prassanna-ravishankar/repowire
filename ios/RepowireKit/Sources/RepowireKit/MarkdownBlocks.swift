@@ -35,7 +35,7 @@ public enum MarkdownBlocks {
     public static func parse(_ markdown: String) -> [MarkdownBlock] {
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
-        guard let parsed = try? AttributedString(markdown: markdown, options: options) else {
+        guard let parsed = try? AttributedString(markdown: keepingLineBreaks(markdown), options: options) else {
             return [MarkdownBlock(kind: .paragraph, text: AttributedString(markdown), listDepth: 0, quoteDepth: 0)]
         }
         var blocks: [MarkdownBlock] = []
@@ -132,6 +132,33 @@ public enum MarkdownBlocks {
             if case .code = block.kind { block.text = trimmed(block.text) }
             return block
         }
+    }
+
+    /// A newline inside a paragraph stays a line break, as typed (the web's
+    /// remark-breaks): each such line ends in a hard break. Code, fenced or
+    /// indented, keeps its lines untouched.
+    static func keepingLineBreaks(_ markdown: String) -> String {
+        let lines = markdown.components(separatedBy: "\n")
+        var out: [String] = []
+        var fence: String?
+        for (index, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let open = fence {
+                if trimmed.hasPrefix(open) { fence = nil }
+                out.append(line)
+                continue
+            }
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                fence = String(trimmed.prefix(3))
+                out.append(line)
+                continue
+            }
+            let next = index + 1 < lines.count ? lines[index + 1] : ""
+            let code = line.hasPrefix("    ") || line.hasPrefix("\t")
+            let breaks = !trimmed.isEmpty && !next.trimmingCharacters(in: .whitespaces).isEmpty && !code && !trimmed.hasPrefix("|")
+            out.append(breaks && !line.hasSuffix("  ") ? line + "  " : line)
+        }
+        return out.joined(separator: "\n")
     }
 
     private static func isLeaf(_ component: PresentationIntent.IntentType) -> Bool {
