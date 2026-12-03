@@ -3,6 +3,7 @@ package peer
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -58,5 +59,78 @@ func TestReportStatusCarriesTurnState(t *testing.T) {
 	// The same turn state again records nothing.
 	if err := r.ReportStatus(ctx, id, nil, &working); err != nil || len(statusEvents()) != n+1 {
 		t.Fatalf("an unchanged turn state recorded an event: %v", err)
+	}
+}
+
+// peer_online carries the peer's status and turn state (#865), so a surface
+// adds or patches the row from the event instead of rereading /peers.
+func TestPeerOnlineCarriesStatus(t *testing.T) {
+	r, _ := newRegistry(t)
+	ctx := context.Background()
+	path := "/w/b"
+	working := proto.TurnState("working")
+	id, _, err := r.AllocateAndRegister(ctx, AllocateParams{Circle: "c", Backend: proto.AgentClaudeCode, Path: &path, Role: proto.RoleAgent, TurnState: &working})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var online map[string]any
+	for _, e := range r.EventsSince("") {
+		if e["type"] == "peer_online" && e["peer_id"] == string(id) {
+			online = e
+		}
+	}
+	if online == nil || online["status"] != "online" || online["turn_state"] != "working" {
+		t.Fatalf("peer_online = %+v", online)
+	}
+}
+
+// withPeerStatus keeps the payload's own fields and adds status and turn
+// state; a nil payload gets a map.
+func TestWithPeerStatus(t *testing.T) {
+	p := &proto.Peer{Status: proto.StatusOffline}
+	got := withPeerStatus(map[string]any{"reason": "no_websocket_no_pane"}, p)
+	if got["reason"] != "no_websocket_no_pane" || got["status"] != "offline" || got["turn_state"] != nil {
+		t.Fatalf("payload = %+v", got)
+	}
+	if got := withPeerStatus(nil, &proto.Peer{Status: proto.StatusOnline, TurnState: "idle"}); got["status"] != "online" || got["turn_state"] != "idle" {
+		t.Fatalf("nil payload = %+v", got)
+	}
+}
+
+// A stale-busy repair sets the turn idle and says so in its event: under the
+// clients' rule (never guess a turn, keep the row's when absent) an event
+// without it would leave the agent shown as working.
+func TestStaleBusyRepairCarriesIdleTurn(t *testing.T) {
+	r, _ := newRegistry(t)
+	ctx := context.Background()
+	path := "/w/c"
+	id, _, err := r.AllocateAndRegister(ctx, AllocateParams{Circle: "c", Backend: proto.AgentClaudeCode, Path: &path, Role: proto.RoleAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy, working := proto.StatusBusy, proto.TurnWorking
+	if err := r.ReportStatus(ctx, id, &busy, &working); err != nil {
+		t.Fatal(err)
+	}
+	r.rec.staleBusyTTL = time.Minute
+	old := time.Now().UTC().Add(-time.Hour)
+	r.mu.Lock()
+	for pid, ps := range r.peers {
+		if pid == id {
+			ps.peer.LastSeen = &old
+		}
+	}
+	r.mu.Unlock()
+	if n := r.repairStaleBusyPeers(ctx); n != 1 {
+		t.Fatalf("repaired %d, want 1", n)
+	}
+	var last map[string]any
+	for _, e := range r.EventsSince("") {
+		if e["type"] == "peer_status" && e["peer_id"] == string(id) {
+			last = e
+		}
+	}
+	if last == nil || last["reason"] != "stale_busy_repair" || last["status"] != "online" || last["turn_state"] != "idle" {
+		t.Fatalf("repair event = %+v", last)
 	}
 }

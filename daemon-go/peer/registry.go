@@ -567,7 +567,7 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 			r.rec.clearSpared(id)
 		}
 		r.deciding.kind = "reconnect"
-		r.appendEvent(ctx, Event{Type: "peer_online", Timestamp: now, PeerID: id, PeerName: existing.peer.DisplayName, SessionID: id, Payload: r.decisionRefLocked()})
+		r.appendEvent(ctx, Event{Type: "peer_online", Timestamp: now, PeerID: id, PeerName: existing.peer.DisplayName, SessionID: id, Payload: withPeerStatus(r.decisionRefLocked(), existing.peer)})
 		r.scheduleRedelivery(ctx, id)
 		return id, existing.peer.DisplayName, nil
 	}
@@ -611,8 +611,10 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 				if params.Model != nil {
 					h.peer.Model = params.Model
 				}
-				if params.TurnState != nil {
+				if params.TurnState != nil && h.peer.TurnState != *params.TurnState {
 					h.peer.TurnState = *params.TurnState
+					r.appendEvent(ctx, Event{Type: "peer_status", Timestamp: now, PeerID: h.peer.PeerID, PeerName: h.peer.DisplayName, SessionID: h.peer.PeerID,
+						Payload: withPeerStatus(nil, h.peer)})
 				}
 				r.noteLocked(stepPane, "selected", h.peer.PeerID, "sticky_orchestrator_pane")
 				r.deciding.kind = "sticky_orchestrator"
@@ -720,7 +722,7 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 	r.markMappingsDirtyLocked()
 
 	r.deciding.kind = "registered"
-	r.appendEvent(ctx, Event{Type: "peer_online", Timestamp: now, PeerID: id, PeerName: displayName, SessionID: id, Payload: r.decisionRefLocked()})
+	r.appendEvent(ctx, Event{Type: "peer_online", Timestamp: now, PeerID: id, PeerName: displayName, SessionID: id, Payload: withPeerStatus(r.decisionRefLocked(), p)})
 	r.scheduleRedelivery(ctx, id)
 	return id, displayName, nil
 }
@@ -1002,7 +1004,7 @@ func (r *Registry) releasePaneLocked(ctx context.Context, paneID string, newID p
 		ps.peer.PaneID = nil
 		ps.peer.LastSeen = &now
 		r.appendEvent(ctx, Event{Type: "peer_offline", Timestamp: now, PeerID: ps.peer.PeerID, PeerName: ps.peer.DisplayName, SessionID: ps.peer.PeerID,
-			Payload: map[string]any{"reason": "pane_displaced", "pane_id": paneID, "new_peer_id": string(newID)}})
+			Payload: withPeerStatus(map[string]any{"reason": "pane_displaced", "pane_id": paneID, "new_peer_id": string(newID)}, ps.peer)})
 	}
 }
 
@@ -1533,6 +1535,25 @@ func (r *Registry) ReportStatus(ctx context.Context, id proto.PeerID, status *pr
 	return nil
 }
 
+// withPeerStatus adds the peer's status and, when it has one, its turn state
+// to an event's payload, so a surface patches the peer from the event rather
+// than rereading /peers (#865). Called with the registry lock held.
+func withPeerStatus(payload map[string]any, p *proto.Peer) map[string]any {
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	if p == nil {
+		return payload
+	}
+	if p.Status != "" {
+		payload["status"] = string(p.Status)
+	}
+	if p.TurnState != "" {
+		payload["turn_state"] = string(p.TurnState)
+	}
+	return payload
+}
+
 // statusPayload is a peer_status event's payload: the status, and the turn
 // state when the peer has one.
 func statusPayload(status string, turn proto.TurnState) map[string]any {
@@ -1820,9 +1841,10 @@ func (r *Registry) demoteDisconnected(ctx context.Context) {
 
 	now := time.Now().UTC()
 	type demoted struct {
-		id     proto.PeerID
-		name   proto.DisplayName
-		reason string
+		id      proto.PeerID
+		name    proto.DisplayName
+		reason  string
+		payload map[string]any
 	}
 	var done []demoted
 	r.mu.Lock()
@@ -1854,13 +1876,13 @@ func (r *Registry) demoteDisconnected(ctx context.Context) {
 		if isPaneDead {
 			reason = "no_websocket_no_runtime_evidence"
 		}
-		done = append(done, demoted{id, ps.peer.DisplayName, reason})
+		done = append(done, demoted{id, ps.peer.DisplayName, reason, withPeerStatus(map[string]any{"reason": reason}, ps.peer)})
 	}
 	r.mu.Unlock()
 
 	for _, d := range done {
 		r.appendEvent(ctx, Event{Type: "peer_offline", Timestamp: now, PeerID: d.id, PeerName: d.name, SessionID: d.id,
-			Payload: map[string]any{"reason": d.reason}})
+			Payload: d.payload})
 	}
 }
 

@@ -394,12 +394,11 @@ func writeError(w http.ResponseWriter, status int, detail string) {
 	writeJSON(w, status, map[string]any{"detail": detail})
 }
 
-// writeJSONError emits the {"detail": ...} envelope for a structured (map)
-// detail. A plain string detail is routed through writeError.
-// writeJSONError writes an error body. A structured one is flat (#871): its
-// fields at the top (error, hint, correlation_id, ...), with detail the
-// sentence a person reads (its own detail, else its hint, message or error
-// code), so every error reads the same way: {"detail": "...", "error": ...}.
+// writeJSONError writes an error body; a plain string detail goes through
+// writeError. A structured one is flat (#871): its fields at the top (error,
+// hint, correlation_id, ...), with detail the sentence a person reads (its
+// own detail, else its hint, message or error code), so every error reads the
+// same way: {"detail": "...", "error": ...}.
 func writeJSONError(w http.ResponseWriter, status int, detail any) {
 	switch d := detail.(type) {
 	case string:

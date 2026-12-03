@@ -363,7 +363,8 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 		// registry FSM-orthogonal field (mirrors the Python turn_state arg).
 		if req.Message != nil {
 			if reg, ok := h.spawn.reg.(turnStateRegistry); ok {
-				reg.UpdateTurnState(ctx, peerID, proto.TurnPendingFirstTurn)
+				pending := proto.TurnPendingFirstTurn
+				_ = reg.ReportStatus(ctx, peerID, nil, &pending) // records peer_status with it
 			}
 		}
 		// Re-record ownership now that we know the assigned peer_id (so the durable
@@ -410,7 +411,7 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 // turnStateRegistry is the optional seam for seeding pending_first_turn after a
 // CLI-fallback pre-registration; *peer.Registry satisfies it (UpdateTurnState).
 type turnStateRegistry interface {
-	UpdateTurnState(ctx context.Context, id proto.PeerID, ts proto.TurnState) bool
+	ReportStatus(ctx context.Context, id proto.PeerID, status *proto.PeerStatus, ts *proto.TurnState) error
 }
 
 // resolveLegacyCommand maps a legacy command string to a backend whose configured
