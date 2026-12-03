@@ -443,6 +443,15 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(peer.remoteName == "bob@desk")
     }
 
+    @Test func `a peer_status event carries its new status at the top level`() throws {
+        let event = try RelayAPI.decoder.decode(
+            MeshEvent.self,
+            from: Data(
+                #"{"id":"e9","type":"peer_status","timestamp":"2026-12-03T10:00:00Z","peer_id":"p1","peer_name":"web","status":"busy"}"#
+                    .utf8))
+        #expect(event.status == "busy" && event.peerId == "p1" && event.isLifecycle)
+    }
+
     @Test func `machine lists join with and, no serial comma`() {
         #expect([String]().joinedWithAnd == "" && ["a"].joinedWithAnd == "a")
         #expect(["a", "b"].joinedWithAnd == "a and b" && ["a", "b", "c"].joinedWithAnd == "a, b and c")

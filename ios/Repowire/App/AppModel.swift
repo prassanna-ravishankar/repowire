@@ -561,7 +561,10 @@ final class AppModel {
         for event in fresh {
             for id in [event.peerId, event.fromPeerId, event.toPeerId].compactMap(\.self) { bump(id) }
         }
-        if fresh.contains(where: \.isLifecycle) { Task { await reloadPeers() } }
+        // A status change patches its row; only a roster change reads the list
+        // again, once per burst. Since #820 a read fans out to every machine on
+        // home, so per-event reloads spent the tunnel budget (429s).
+        if fresh.filter(\.isLifecycle).map(patchRoster).contains(true) { scheduleRosterReload() }
         if jobsVisible, fresh.contains(where: { $0.type == "job_state_changed" }) { Task { await reloadJobs() } }
         // An ack closes an ask; a peer starting or ending a turn moves it along.
         if fresh.contains(where: { $0.type == "ack" || $0.isLifecycle }) { Task { await reconcileSentAsks() } }
@@ -644,6 +647,39 @@ final class AppModel {
         inboxItems = items
         for item in items where !before.contains(item.id) {
             if let id = item.fromPeerId { bump(id) }
+        }
+    }
+
+    /// Applies a lifecycle event to the rows: true when the roster itself
+    /// changed (or the row is unknown) and the list must be read again.
+    private func patchRoster(_ event: MeshEvent) -> Bool {
+        switch event.type {
+        case "peer_status", "peer_offline", "status_change":
+            let raw = event.type == "peer_offline" ? "offline" : event.status ?? event.newStatus
+            guard let id = event.peerId, let status = raw.flatMap(Peer.Status.init(rawValue:)),
+                let index = peers.firstIndex(where: { $0.peerId == id && $0.machineId == nil })
+            else { return event.type == "peer_offline" }
+            if peers[index].status != status { peers[index].status = status }
+            peers[index].lastSeen = event.timestamp
+            return false
+        case "peer_online", "peer_reaped", "peer_renamed", "peer_updated", "peer_connected", "peer_disconnected":
+            return true
+        default:
+            // Notices about a peer (contradictions, addressability) change no row.
+            return false
+        }
+    }
+
+    /// One read for a burst of roster changes, however many events it holds.
+    private var rosterReloadPending = false
+
+    private func scheduleRosterReload() {
+        guard !rosterReloadPending else { return }
+        rosterReloadPending = true
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            rosterReloadPending = false
+            await reloadPeers()
         }
     }
 

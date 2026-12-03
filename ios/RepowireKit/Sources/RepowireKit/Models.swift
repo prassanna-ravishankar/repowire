@@ -123,6 +123,8 @@ public struct MeshEvent: Codable, Identifiable, Hashable, Sendable {
     public var role: String?
     public var sessionId: String?
     public var newStatus: String?
+    /// A `peer_status` event's new status (its payload, at the top level).
+    public var status: String?
 
     public init(
         id: String, type: String, timestamp: String = "", from: String? = nil, to: String? = nil, text: String? = nil,
