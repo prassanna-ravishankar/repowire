@@ -135,6 +135,21 @@ public enum MarkdownBlocks {
         }
     }
 
+    /// A body as one plain line, for rows and previews: the text the blocks
+    /// show, markers gone (no ** or #), whitespace collapsed. A daemon
+    /// excerpt cut mid-markup keeps whatever is left unmatched.
+    public static func plainLine(_ markdown: String) -> String {
+        let pieces = parse(markdown).flatMap { block -> [String] in
+            switch block.kind {
+            case .table(let rows, _): return rows.flatMap { $0.map { String($0.characters) } }
+            // Foundation gives a rule a "⸻" of its own: a preview has none.
+            case .rule: return []
+            default: return [String(block.text.characters)]
+            }
+        }
+        return pieces.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
     /// A newline inside a paragraph stays a line break, as typed (the web's
     /// remark-breaks): each such line ends in a hard break. Code, fenced or
     /// indented, keeps its lines untouched.
@@ -175,6 +190,17 @@ public enum MarkdownBlocks {
     /// Images become links to them (never loaded); links keep only the
     /// allowed schemes; raw inline HTML stays as its source text.
     private static func sanitize(_ text: inout AttributedString) {
+        // An image with no alt (a reference one too) is Foundation's
+        // placeholder character: it reads as the image's URL instead.
+        let placeholders = text.runs.compactMap { run -> (Range<AttributedString.Index>, URL)? in
+            guard let image = run.imageURL, String(text[run.range].characters) == "\u{FFFC}" else { return nil }
+            return (run.range, image)
+        }
+        for (range, image) in placeholders.reversed() {
+            var url = AttributedString(image.absoluteString)
+            url.link = text[range].link ?? image
+            text.replaceSubrange(range, with: url)
+        }
         for run in text.runs {
             // A linked image (a badge) keeps its outer link: one link.
             if let image = run.imageURL {

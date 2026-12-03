@@ -180,7 +180,7 @@ struct MessageRow: View {
                 } trailing: {
                     Timestamp(date: item.date)
                 }
-                Text(markdown: item.text)
+                Text(MarkdownBlocks.plainLine(item.text))
                     .font(.subheadline)
                     .foregroundStyle(Theme.Palette.muted)
                     .lineLimit(2)

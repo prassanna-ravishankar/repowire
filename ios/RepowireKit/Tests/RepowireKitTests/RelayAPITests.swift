@@ -377,6 +377,16 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(long.count == 200 && long.hasSuffix("…"))
     }
 
+    @Test func `a party with nothing to name it is no recipient`() {
+        #expect(!Party(peerId: nil, name: "", role: nil).isRecipient)
+        #expect(Party(peerId: "p1", name: "", role: nil).isRecipient)
+        #expect(Party(peerId: nil, name: "docs", role: nil).isRecipient)
+        #expect(Party(peerId: nil, name: "", role: "human").isRecipient)
+        var remote = Party(peerId: nil, name: "", role: nil)
+        remote.remote = RemoteRef(machine: "build-box", peerId: "p9")
+        #expect(remote.isRecipient)
+    }
+
     @Test func `machine lists join with and, no serial comma`() {
         #expect([String]().joinedWithAnd == "" && ["a"].joinedWithAnd == "a")
         #expect(["a", "b"].joinedWithAnd == "a and b" && ["a", "b", "c"].joinedWithAnd == "a, b and c")

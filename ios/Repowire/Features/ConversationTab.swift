@@ -486,7 +486,7 @@ struct ItemRow: View {
         case .ask: ask
         case .message: message
         case .notice:
-            Label(item.excerpt, systemImage: "megaphone")
+            Label(MarkdownBlocks.plainLine(item.excerpt), systemImage: "megaphone")
                 .font(.footnote)
                 .foregroundStyle(Theme.Palette.muted)
                 .frame(maxWidth: .infinity)
@@ -612,7 +612,7 @@ struct ActivityRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 Text(route).font(.footnote.weight(.semibold)).foregroundStyle(Theme.Palette.foreground)
-                Text(item.excerpt).font(.footnote).foregroundStyle(Theme.Palette.muted).lineLimit(3)
+                Text(MarkdownBlocks.plainLine(item.excerpt)).font(.footnote).foregroundStyle(Theme.Palette.muted).lineLimit(3)
                 if item.type == .turn, let peerId = item.from.peerId {
                     NavigationLink("Open transcript", value: ConversationLink(peerId: peerId))
                         .font(.caption.weight(.semibold))
@@ -627,7 +627,8 @@ struct ActivityRow: View {
 
     private var route: String {
         let from = model.name(id: item.from.peerId, fallback: item.from.name)
-        guard let to = item.to else { return from }
+        // No recipient (a transcript turn's `to`): the sender alone, never "→ an agent".
+        guard let to = item.to, to.isRecipient else { return from }
         return "\(from) → \(model.name(id: to.peerId, fallback: to.name))"
     }
 

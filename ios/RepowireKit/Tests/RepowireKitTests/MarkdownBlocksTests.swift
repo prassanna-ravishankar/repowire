@@ -109,6 +109,37 @@ import Testing
         #expect(runs("[![](https://x/b.svg)](https://ci/b)").map(\.0) == ["https://x/b.svg"])
     }
 
+    @Test func `a row shows a body as one plain line, no markers`() {
+        #expect(MarkdownBlocks.plainLine("## Status\n\nThe **relay** is `up`.\n- one\n- two") == "Status The relay is up. one two")
+        #expect(MarkdownBlocks.plainLine("plain words") == "plain words")
+        #expect(MarkdownBlocks.plainLine("") == "")
+        // The web's edge cases (#847): code keeps every character, images read
+        // as alt else URL, raw HTML stays as its source, cells read as spaces.
+        #expect(MarkdownBlocks.plainLine("run `cat log | grep error` now") == "run cat log | grep error now")
+        #expect(MarkdownBlocks.plainLine("see ![diagram](https://x/d.png) and ![](https://x/e.png)") == "see diagram and https://x/e.png")
+        #expect(MarkdownBlocks.plainLine("a <b>bold</b> tag") == "a <b>bold</b> tag")
+        #expect(MarkdownBlocks.plainLine("| a | b |\n|---|---|\n| 1 | 2 |") == "a b 1 2")
+        // Reference images (#847): alt text, else the definition's URL.
+        #expect(MarkdownBlocks.plainLine("see ![chart][c]\n\n[c]: https://x/c.png") == "see chart")
+        #expect(MarkdownBlocks.plainLine("see ![][c]\n\n[c]: https://x/c.png") == "see https://x/c.png")
+        // A mailto autolink keeps its scheme, as the body shows it.
+        #expect(MarkdownBlocks.plainLine("mail <mailto:team@example.com>") == "mail mailto:team@example.com")
+    }
+
+    /// web/app/dashboard/lib/plain.test.ts, case for case.
+    @Test func `previews match the web's plainPreview`() {
+        #expect(
+            MarkdownBlocks.plainLine("Some **bold**, *italic*, __under__, _it_, ~~gone~~ and `code`.")
+                == "Some bold, italic, under, it, gone and code.")
+        #expect(MarkdownBlocks.plainLine("## Status\n> quoted\n- one\n1. two\n- [x] done\n- [ ] todo") == "Status quoted one two done todo")
+        #expect(
+            MarkdownBlocks.plainLine("[docs](https://repowire.io/docs) and ![diagram](https://x.y/d.png) and <mailto:a@b.c>")
+                == "docs and diagram and mailto:a@b.c")
+        #expect(MarkdownBlocks.plainLine("```go\ngo test ./...\n```") == "go test ./...")
+        #expect(MarkdownBlocks.plainLine("| a | b |\n|:--|--:|\n| 1 | 2 |") == "a b 1 2")
+        #expect(MarkdownBlocks.plainLine("before\n\n---\n\nafter") == "before after")
+    }
+
     @Test func `plain text is one paragraph`() {
         let plain = MarkdownBlocks.parse("just words")
         #expect(plain.count == 1 && plain[0].kind == .paragraph && String(plain[0].text.characters) == "just words")

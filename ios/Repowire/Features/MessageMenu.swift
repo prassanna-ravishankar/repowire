@@ -304,7 +304,7 @@ struct ReplySheet: View {
                             .frame(maxWidth: .infinity)
                     }
                     // A preview, as the web's chip: one plain line.
-                    Text(target.text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+                    Text(MarkdownBlocks.plainLine(target.text))
                         .font(.body)
                         .foregroundStyle(Theme.Palette.foreground)
                         .lineLimit(1)
