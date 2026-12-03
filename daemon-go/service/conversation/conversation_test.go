@@ -13,6 +13,10 @@ type fakeLook struct{ open map[string]bool }
 
 func (fakeLook) Human() string { return "h" }
 
+func (fakeLook) Label(id string) string {
+	return map[string]string{"a": "Orchestrator", "b": "Beta"}[id]
+}
+
 func (fakeLook) IsHuman(id string) bool { return id == "h" || id == "dashboard" }
 func (fakeLook) Peer(id string) (string, string, bool) {
 	names := map[string][2]string{"a": {"alpha", "orchestrator"}, "b": {"beta", "agent"}}

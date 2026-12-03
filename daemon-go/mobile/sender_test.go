@@ -20,7 +20,22 @@ func TestSenderOfANamelessRemoteAgent(t *testing.T) {
 	if got := inboxHeader(named); got != "❓ @bob@build-box" {
 		t.Fatalf("named header = %q", got)
 	}
-	if got := senderLabel("", nil); got != "an agent" {
+	if got := senderLabel("", "", nil); got != "an agent" {
 		t.Fatalf("unknown = %q", got)
+	}
+}
+
+// A label, when the daemon gives one, is how lists and titles name the
+// sender (#832).
+func TestSenderLabelPrefersTheLabel(t *testing.T) {
+	item := map[string]any{"kind": "ask", "from": "repowire-3-claude-code", "from_label": "Repowire 3"}
+	if got := inboxHeader(item); got != "❓ Repowire 3" {
+		t.Fatalf("telegram header = %q", got)
+	}
+	if got := slackInboxHeader(item); got != ":question: *Repowire 3*" {
+		t.Fatalf("slack header = %q", got)
+	}
+	if got := senderLabel("", "bob", nil); got != "@bob" {
+		t.Fatalf("no label = %q", got)
 	}
 }

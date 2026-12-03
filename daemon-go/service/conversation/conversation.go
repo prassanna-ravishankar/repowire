@@ -38,6 +38,8 @@ type Party struct {
 	PeerID string `json:"peer_id,omitempty"`
 	Name   string `json:"name"`
 	Role   string `json:"role,omitempty"`
+	// Label is the name a person reads for the party (proto.Labels).
+	Label string `json:"label,omitempty"`
 }
 
 // Answer is the human's answer to an ask, folded under it.
@@ -72,7 +74,9 @@ type Item struct {
 	Type     string `json:"type"`
 	Peer     string `json:"peer"`
 	PeerName string `json:"peer_name"`
-	From     Party  `json:"from"`
+	// PeerLabel is the item's agent as a person reads it (proto.Labels).
+	PeerLabel string `json:"peer_label,omitempty"`
+	From      Party  `json:"from"`
 	// To is omitted when the item has no recipient (a transcript turn, a
 	// peer event), so no surface draws an arrow to "an agent".
 	To      *Party `json:"to,omitempty"`
@@ -135,6 +139,7 @@ type OpenAsk struct {
 	ID            string `json:"id"`
 	Peer          string `json:"peer"`
 	PeerName      string `json:"peer_name"`
+	PeerLabel     string `json:"peer_label,omitempty"`
 	CorrelationID string `json:"correlation_id"`
 	Excerpt       string `json:"excerpt"`
 	CreatedAt     string `json:"created_at"`
@@ -150,6 +155,9 @@ type Lookup interface {
 	// id the daemon does not know (a retired peer); the record's own name
 	// is used then.
 	Peer(id string) (name, role string, ok bool)
+	// Label is a peer's label (proto.Labels: the name a person reads, the
+	// same on every surface), "" for the human or a peer with no name.
+	Label(id string) string
 	// OpenAsk reports whether the human can still answer the ask item.
 	OpenAsk(item *state.InboxItem) bool
 	// SendState is the human's own send's state as the tracker knows it:
@@ -299,7 +307,7 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 	human := humanParty(look)
 	out := Item{
 		ID: item.ID, Source: "inbox", Type: "message",
-		Peer: peer, PeerName: peerName(peer, item, look),
+		Peer: peer, PeerName: peerName(peer, item, look), PeerLabel: look.Label(peer),
 		Excerpt: Excerpt(item.Text), CreatedAt: item.CreatedAt,
 		CorrelationID: item.CorrelationID, InReplyTo: item.InReplyTo,
 	}
@@ -422,9 +430,9 @@ func question(q map[string]any) (kind, scope string, options []Option) {
 
 func party(id, recorded string, look Lookup) Party {
 	if name, role, ok := look.Peer(id); ok {
-		return Party{PeerID: id, Name: name, Role: role}
+		return Party{PeerID: id, Name: name, Role: role, Label: look.Label(id)}
 	}
-	return Party{PeerID: id, Name: recorded}
+	return Party{PeerID: id, Name: recorded, Label: look.Label(id)}
 }
 
 func peerName(peer string, item *state.InboxItem, look Lookup) string {
@@ -474,7 +482,7 @@ func OpenAsks(items []state.InboxItem, place map[string]string, look Lookup) []O
 			peer = it.FromPeerID
 		}
 		out = append(out, OpenAsk{
-			ID: it.ID, Peer: peer, PeerName: peerName(peer, it, look),
+			ID: it.ID, Peer: peer, PeerName: peerName(peer, it, look), PeerLabel: look.Label(peer),
 			CorrelationID: it.CorrelationID, Excerpt: Excerpt(it.Text), CreatedAt: it.CreatedAt, QuestionKind: kind,
 			QuestionScope: scope,
 		})

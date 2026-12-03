@@ -382,7 +382,7 @@ func (h *Hub) forwardedBody(ctx context.Context, id string) (from, body string, 
 			return "", "", err
 		} else if m != nil {
 			from = m.FromName
-			if (convLookup{h}).IsHuman(m.FromPeerID) {
+			if (convLookup{h: h}).IsHuman(m.FromPeerID) {
 				from = "human"
 			}
 			return from, m.Text, nil
@@ -506,7 +506,7 @@ func (h *Hub) replyPeer(ctx context.Context, ix convIndex, ref string) string {
 	}
 	if strings.HasPrefix(ref, "msg-") {
 		if m, err := h.store.PeerMessage(ctx, ref); err == nil && m != nil {
-			if look := (convLookup{h}); look.IsHuman(m.FromPeerID) || (m.FromPeerID == "" && look.IsHuman(m.FromName)) {
+			if look := (convLookup{h: h}); look.IsHuman(m.FromPeerID) || (m.FromPeerID == "" && look.IsHuman(m.FromName)) {
 				return m.PeerID
 			}
 			return m.FromPeerID

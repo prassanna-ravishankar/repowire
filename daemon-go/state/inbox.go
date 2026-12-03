@@ -708,3 +708,29 @@ func (c *stampClock) next(ctx context.Context, db *sql.DB, table string, now tim
 	}
 	return stamp
 }
+
+// RemoteNames are the agents on other machines the inbox has recorded, by
+// their remote: id, each with the newest name recorded for it (its display
+// name, without the @machine some records add).
+func (s *Store) RemoteNames(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name FROM (
+		SELECT from_peer_id AS id, from_name AS name, created_at FROM inbox_items WHERE from_peer_id LIKE 'remote:%'
+		UNION ALL
+		SELECT to_peer_id, to_name, created_at FROM inbox_items WHERE to_peer_id LIKE 'remote:%'
+	) ORDER BY created_at`)
+	if err != nil {
+		return nil, fmt.Errorf("remote names: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		if name != "" {
+			out[id] = name
+		}
+	}
+	return out, rows.Err()
+}

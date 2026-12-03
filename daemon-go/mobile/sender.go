@@ -1,10 +1,14 @@
 package mobile
 
-// senderLabel is how a bridge names who sent an item: @name, or, with no
-// name recorded, "an agent on <machine>" from the daemon's remote parts for
-// one on another machine and "an agent" otherwise, as the web and the app
-// say it.
-func senderLabel(name string, remote any) string {
+// senderLabel is how a bridge names who sent an item in a list or a title:
+// the daemon's label (the name a person reads, the same on every surface,
+// #832), else @name, or, with no name recorded, "an agent on <machine>" from
+// the daemon's remote parts for one on another machine and "an agent"
+// otherwise, as the web and the app say it. Handles keep @name.
+func senderLabel(label, name string, remote any) string {
+	if label != "" {
+		return label
+	}
 	if name != "" {
 		return "@" + name
 	}

@@ -40,7 +40,10 @@ func (h *Hub) registerConversationRoutes(mux *http.ServeMux) {
 }
 
 // convLookup answers what only live state knows, for the projection.
-type convLookup struct{ h *Hub }
+type convLookup struct {
+	h    *Hub
+	memo *labelMemo // nil: labels are computed on each call
+}
 
 func (l convLookup) Human() string {
 	human, _ := l.h.humanPeer()
@@ -269,7 +272,7 @@ func (h *Hub) conversation(ctx context.Context, q conversationQuery) (Conversati
 		}
 		after = &c
 	}
-	look := convLookup{h}
+	look := h.lookup()
 
 	resp := ConversationResponse{Peer: peer, Zoom: q.zoom}
 	if q.zoom == conversation.ZoomAll {
@@ -613,6 +616,7 @@ func (h *Hub) itemTime(ctx context.Context, id string) (string, error) {
 type ConversationRow struct {
 	Peer          string  `json:"peer"`
 	DisplayName   string  `json:"display_name"`
+	Label         string  `json:"label,omitempty"`
 	Role          string  `json:"role,omitempty"`
 	Online        *bool   `json:"online,omitempty"`
 	LastItemAt    *string `json:"last_item_at"`
@@ -666,7 +670,7 @@ func (h *Hub) conversations(ctx context.Context) ([]ConversationRow, error) {
 		openBy[ix.place[it.ID]]++
 	}
 	human, _ := h.humanPeer()
-	look := convLookup{h}
+	look := h.lookup()
 	all := ConversationRow{Peer: conversation.AllPeers, DisplayName: "Every agent", OpenAsksCount: len(open)}
 	byPeer := map[string]*ConversationRow{}
 	var order []string
@@ -738,5 +742,6 @@ func (h *Hub) conversationRow(peer, recorded string, look convLookup) Conversati
 		online := p.Status == proto.StatusOnline || p.Status == proto.StatusBusy
 		row.Online = &online
 	}
+	row.Label = look.Label(peer)
 	return row
 }

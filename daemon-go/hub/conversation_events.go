@@ -134,7 +134,7 @@ func (h *Hub) announceItem(ctx context.Context, id, op string) {
 	if row == nil {
 		return
 	}
-	items, err := h.loadDirect(ctx, []state.InboxIndexRow{*row}, ix, convLookup{h})
+	items, err := h.loadDirect(ctx, []state.InboxIndexRow{*row}, ix, h.lookup())
 	if err != nil || len(items) != 1 {
 		return
 	}
@@ -160,7 +160,7 @@ func (h *Hub) announceItem(ctx context.Context, id, op string) {
 // human's own messages and messages to the human are their inbox items, and
 // are announced as conversation_item instead.
 func (h *Hub) announceMessage(ctx context.Context, m state.PeerMessage) {
-	look := convLookup{h}
+	look := h.lookup()
 	if conversation.HumanCopy(&m, look) {
 		return
 	}
