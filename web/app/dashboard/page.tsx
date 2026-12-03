@@ -20,6 +20,7 @@ import type { Event, Peer } from "./types";
 import { isConversationEvent, isInboxEvent, isLifecycleEvent, labelOf, peerLabel } from "./types";
 import { CommandPalette, useCommandShortcut, type Command } from "./components/CommandPalette";
 import { useConversations } from "./lib/conversation";
+import { applyPeerEvent } from "./lib/peerEvents";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
 
@@ -117,6 +118,40 @@ function DashboardInner() {
     setPeers(peers);
     setPeersLoaded(true);
   }, []);
+  // One read of the agents at a time: asked for while one is in flight, it
+  // runs once more after it (however many asked), so a burst costs at most
+  // two reads. The daemon's tunnel queue is small; reads that pile up are
+  // refused (429) and leave the list stale (#865).
+  const peersInFlight = useRef<Promise<void> | null>(null);
+  const peersAgain = useRef(false);
+  const readPeers = useCallback((): Promise<void> => {
+    if (peersInFlight.current) {
+      peersAgain.current = true;
+      return peersInFlight.current;
+    }
+    const run = (async () => {
+      try {
+        do {
+          peersAgain.current = false;
+          await fetchPeers();
+        } while (peersAgain.current);
+      } finally {
+        peersInFlight.current = null;
+      }
+    })();
+    peersInFlight.current = run;
+    return run;
+  }, [fetchPeers]);
+  // A change in who is listed, from an event: read again once the burst
+  // settles, as the conversation does (bumpConversation).
+  const peersTimerRef = useRef<number | null>(null);
+  const requestPeers = useCallback(() => {
+    if (peersTimerRef.current !== null) return;
+    peersTimerRef.current = window.setTimeout(() => {
+      peersTimerRef.current = null;
+      void readPeers();
+    }, 250);
+  }, [readPeers]);
   const othersKey = machines.others.join(",");
   const lastOthersKey = useRef("");
   useEffect(() => {
@@ -125,8 +160,8 @@ function DashboardInner() {
     othersRef.current = othersKey ? othersKey.split(",") : [];
     if (othersKey === lastOthersKey.current) return;
     lastOthersKey.current = othersKey;
-    void fetchPeers();
-  }, [othersKey, fetchPeers]);
+    void readPeers();
+  }, [othersKey, readPeers]);
 
   const fetchEvents = useCallback(async () => {
     try {
@@ -159,12 +194,22 @@ function DashboardInner() {
         return next.length > 500 ? next.slice(-500) : next;
       });
       if (isLifecycleEvent(event)) {
-        void fetchPeers();
+        // A status change is applied to its row; anything else (an agent
+        // joining, renamed, removed, its details changed) reads the list again.
+        const patched = applyPeerEvent(lastPeersRef.current, event);
+        if (patched) {
+          lastPeersRef.current = patched;
+          setPeers(patched);
+          // A read in flight may answer from before this change: read once more after it.
+          if (peersInFlight.current) peersAgain.current = true;
+        } else {
+          requestPeers();
+        }
         bumpConversation();
       }
       if (isInboxEvent(event)) setInboxSignal((value) => value + 1);
     },
-    [fetchPeers, bumpConversation],
+    [requestPeers, bumpConversation],
   );
 
   const connection = useEventStream({
@@ -181,15 +226,15 @@ function DashboardInner() {
   });
 
   const refreshData = useCallback(async () => {
-    await Promise.all([fetchPeers(), fetchEvents()]);
+    await Promise.all([readPeers(), fetchEvents()]);
     setRefreshSignal((value) => value + 1);
-  }, [fetchEvents, fetchPeers]);
+  }, [fetchEvents, readPeers]);
 
   useEffect(() => {
     queueMicrotask(() => {
-      void Promise.all([fetchPeers(), fetchEvents()]);
+      void Promise.all([readPeers(), fetchEvents()]);
     });
-  }, [fetchEvents, fetchPeers]);
+  }, [fetchEvents, readPeers]);
 
   const selectedPeer = useMemo(
     () => (selectedPeerId ? peers.find((peer) => peer.peer_id === selectedPeerId) ?? null : null),

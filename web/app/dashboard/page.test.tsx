@@ -265,67 +265,118 @@ describe("Dashboard forward", () => {
   });
 });
 
-describe("Dashboard first load of the agents (#865)", () => {
+describe("Dashboard reads of the agents (#865)", () => {
   afterEach(() => {
     FakeEventSource.instances = [];
     vi.unstubAllGlobals();
   });
 
-  it("keeps a read's agents when a newer read fails: an overloaded relay never leaves the list empty", async () => {
+  const row = (peer_id: string, name: string, extra: Record<string, unknown> = {}) =>
+    ({ peer_id, name, display_name: name, machine: "laptop", status: "online", role: "agent", circle: "default", ...extra });
+  const ONE_MACHINE = { machines: [{ id: "laptop", kind: "daemon", backends: [], capabilities: {}, home: true, self: true }], home_id: "laptop", self: "laptop" };
+
+  /** A daemon whose GET /peers?machines=all answers with `answer(n)` for the nth read. */
+  function stubPeers(answer: (n: number) => Response | Promise<Response>) {
     Element.prototype.scrollIntoView = () => {};
-    let releaseFirst: (r: Response) => void = () => {};
-    let peerReads = 0;
+    const reads = { count: 0 };
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      if (url === "/peers?machines=all") {
-        peerReads += 1;
-        // The first read is slow; the one a replayed event starts meanwhile is refused (crossmachine 429).
-        if (peerReads === 1) return new Promise<Response>((resolve) => { releaseFirst = resolve; });
-        return new Response(JSON.stringify({ error: "overloaded, not processed" }), { status: 429 });
-      }
-      if (url === "/machines") return jsonResponse({ machines: [{ id: "laptop", kind: "daemon", backends: [], capabilities: {}, home: true, self: true }], home_id: "laptop", self: "laptop" });
+      if (url === "/peers?machines=all") return answer(++reads.count);
+      if (url === "/machines") return jsonResponse(ONE_MACHINE);
       if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
       if (url.startsWith("/events")) return jsonResponse([]);
       return jsonResponse({});
     }));
+    return reads;
+  }
+
+  async function openAgents() {
     render(<Dashboard />);
     const places = (await screen.findAllByRole("navigation", { name: "Places" }))[0];
     fireEvent.click(within(places).getByRole("button", { name: "Agents" }));
-    await waitFor(() => expect(peerReads).toBe(1));
-    act(() => FakeEventSource.instances[0].onopen?.());
-    act(() => FakeEventSource.instances[0].onmessage?.({ data: JSON.stringify({ id: "ev-1", type: "peer_online", timestamp: "2026-12-03T10:00:00Z" }) }));
-    await waitFor(() => expect(peerReads).toBe(2));
-    await act(async () => releaseFirst(jsonResponse({ self: "laptop", peers: [{ peer_id: "p1", name: "alpha", display_name: "alpha", machine: "laptop", status: "online", role: "agent", circle: "default" }] })));
+  }
+
+  const event = (n: number, type: string, extra: Record<string, unknown> = {}) =>
+    FakeEventSource.instances[0].onmessage?.({ data: JSON.stringify({ id: `ev-${n}`, type, timestamp: `2026-12-03T10:00:${String(n % 60).padStart(2, "0")}Z`, ...extra }) });
+
+  it("a read that fails keeps the agents already shown: an overloaded relay never empties the list", async () => {
+    const reads = stubPeers((n) => n === 1
+      ? jsonResponse({ self: "laptop", peers: [row("p1", "alpha")] })
+      : new Response(JSON.stringify({ error: "overloaded, not processed" }), { status: 429 }));
+    await openAgents();
     expect(await screen.findByRole("button", { name: /^Open alpha:/ })).toBeInTheDocument();
+    act(() => FakeEventSource.instances[0].onopen?.());
+    act(() => event(1, "peer_online", { peer_id: "p9" })); // one not listed yet: read again
+    await waitFor(() => expect(reads.count).toBe(2));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByRole("button", { name: /^Open alpha:/ })).toBeInTheDocument();
     expect(screen.queryByText("no agents yet")).toBeNull();
   });
 
-  it("an older read that lands after a newer one does not overwrite it; before any lands, Agents is reading, not empty", async () => {
-    Element.prototype.scrollIntoView = () => {};
+  it("one read at a time: before the first lands Agents is reading, not empty, and what asked meanwhile is one read after it", async () => {
     const release: ((r: Response) => void)[] = [];
-    vi.stubGlobal("EventSource", FakeEventSource);
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      if (url === "/peers?machines=all") return new Promise<Response>((resolve) => { release.push(resolve); });
-      if (url === "/machines") return jsonResponse({ machines: [{ id: "laptop", kind: "daemon", backends: [], capabilities: {}, home: true, self: true }], home_id: "laptop", self: "laptop" });
-      if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
-      if (url.startsWith("/events")) return jsonResponse([]);
-      return jsonResponse({});
-    }));
-    const row = (peer_id: string, name: string) => ({ peer_id, name, display_name: name, machine: "laptop", status: "online", role: "agent", circle: "default" });
-    render(<Dashboard />);
-    const places = (await screen.findAllByRole("navigation", { name: "Places" }))[0];
-    fireEvent.click(within(places).getByRole("button", { name: "Agents" }));
-    await waitFor(() => expect(release).toHaveLength(1));
+    const reads = stubPeers(() => new Promise<Response>((resolve) => { release.push(resolve); }));
+    await openAgents();
+    await waitFor(() => expect(reads.count).toBe(1));
     expect(screen.getByText("reading agents")).toBeInTheDocument();
     expect(screen.queryByText("no agents yet")).toBeNull();
     act(() => FakeEventSource.instances[0].onopen?.());
-    act(() => FakeEventSource.instances[0].onmessage?.({ data: JSON.stringify({ id: "ev-1", type: "peer_online", timestamp: "2026-12-03T10:00:00Z" }) }));
-    await waitFor(() => expect(release).toHaveLength(2));
-    // The newer read lands first, with bravo; the older one, with alpha only, lands after it.
+    act(() => event(1, "peer_online", { peer_id: "p2" }));
+    act(() => event(2, "peer_renamed", { peer_id: "p1" }));
+    await new Promise((r) => setTimeout(r, 400)); // past the debounce: still the one read in flight
+    expect(reads.count).toBe(1);
+    await act(async () => release[0](jsonResponse({ self: "laptop", peers: [row("p1", "alpha")] })));
+    await waitFor(() => expect(reads.count).toBe(2));
     await act(async () => release[1](jsonResponse({ self: "laptop", peers: [row("p1", "alpha"), row("p2", "bravo")] })));
     expect(await screen.findByRole("button", { name: /^Open bravo:/ })).toBeInTheDocument();
-    await act(async () => release[0](jsonResponse({ self: "laptop", peers: [row("p1", "alpha")] })));
     await new Promise((r) => setTimeout(r, 20));
-    expect(screen.getByRole("button", { name: /^Open bravo:/ })).toBeInTheDocument();
+    expect(reads.count).toBe(2);
+  });
+
+  it("a status change while a read is in flight is applied, and read once more after it (that read may predate it)", async () => {
+    const release: ((r: Response) => void)[] = [];
+    const reads = stubPeers((n) => n === 1 ? jsonResponse({ self: "laptop", peers: [row("p1", "alpha")] }) : new Promise<Response>((resolve) => { release.push(resolve); }));
+    await openAgents();
+    expect(await screen.findByRole("button", { name: /^Open alpha:/ })).toBeInTheDocument();
+    act(() => FakeEventSource.instances[0].onopen?.());
+    act(() => event(1, "peer_renamed", { peer_id: "p1" }));
+    await waitFor(() => expect(reads.count).toBe(2));
+    act(() => event(2, "peer_status", { peer_id: "p1", status: "busy" }));
+    expect(within(screen.getByRole("button", { name: /^Open alpha:/ })).getByTestId("badge-working")).toBeInTheDocument();
+    // The read in flight answers from before the change; the one after it has it.
+    await act(async () => release[0](jsonResponse({ self: "laptop", peers: [row("p1", "alpha")] })));
+    await waitFor(() => expect(reads.count).toBe(3));
+    await act(async () => release[1](jsonResponse({ self: "laptop", peers: [row("p1", "alpha", { status: "busy", turn_state: "working" })] })));
+    expect(await within(screen.getByRole("button", { name: /^Open alpha:/ })).findByTestId("badge-working")).toBeInTheDocument();
+  });
+
+  it("a burst of 20 events costs at most 2 reads, and status changes cost none: they are applied to the row", async () => {
+    const reads = stubPeers(() => jsonResponse({ self: "laptop", peers: [row("p1", "alpha"), row("p2", "bravo")] }));
+    await openAgents();
+    expect(await screen.findByRole("button", { name: /^Open alpha:/ })).toBeInTheDocument();
+    await waitFor(() => expect(reads.count).toBe(1));
+    act(() => FakeEventSource.instances[0].onopen?.());
+
+    // 20 status changes: busy and back, for both agents. No read; the rows follow.
+    act(() => {
+      for (let n = 1; n <= 20; n++) event(n, "peer_status", { peer_id: n % 2 ? "p1" : "p2", status: n % 4 < 2 ? "busy" : "online" });
+      event(21, "peer_status", { peer_id: "p1", status: "busy" });
+    });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(reads.count).toBe(1);
+    const alpha = screen.getByRole("button", { name: /^Open alpha:/ });
+    expect(within(alpha).getByTestId("badge-working")).toBeInTheDocument();
+    act(() => event(22, "peer_offline", { peer_id: "p1" }));
+    expect(within(screen.getByRole("button", { name: /^Open alpha:/ })).queryByTestId("badge-working")).toBeNull();
+    expect(reads.count).toBe(1);
+
+    // 20 changes in who is listed: coalesced into one read (two at most).
+    const before = reads.count;
+    act(() => {
+      for (let n = 30; n < 50; n++) event(n, n % 2 ? "peer_renamed" : "peer_updated", { peer_id: "p2" });
+    });
+    await waitFor(() => expect(reads.count).toBeGreaterThan(before));
+    await new Promise((r) => setTimeout(r, 400));
+    expect(reads.count - before).toBeLessThanOrEqual(2);
   });
 });
