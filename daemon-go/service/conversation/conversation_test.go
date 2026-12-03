@@ -196,7 +196,7 @@ func TestDirectItemsCarryTheirText(t *testing.T) {
 // A transcript turn has no recipient, so no `to`; peer events read in
 // plain words; internal events are never items.
 func TestEventItemsArePlain(t *testing.T) {
-	turn, ok := EventItem(Event{ID: "1", Type: "chat_turn", PeerID: "a", PeerName: "alpha", Text: "**Did** it", At: "1"})
+	turn, ok := EventItem(Event{ID: "1", Type: "chat_turn", PeerID: "a", PeerName: "alpha", Text: "**Did** it", At: "1"}, fakeLook{})
 	if !ok || turn.To != nil || turn.Excerpt != "Did it" {
 		t.Fatalf("turn = %+v", turn)
 	}
@@ -204,16 +204,26 @@ func TestEventItemsArePlain(t *testing.T) {
 	if strings.Contains(string(raw), `"to"`) {
 		t.Fatalf("turn json has to: %s", raw)
 	}
-	if on, ok := EventItem(Event{ID: "2", Type: "peer_online", PeerID: "a", At: "1"}); !ok || on.Excerpt != "came online" || on.Type != "peer" {
+	if on, ok := EventItem(Event{ID: "2", Type: "peer_online", PeerID: "a", At: "1"}, fakeLook{}); !ok || on.Excerpt != "came online" || on.Type != "peer" {
 		t.Fatalf("peer_online = %+v", on)
 	}
-	if off, _ := EventItem(Event{ID: "3", Type: "peer_offline", At: "1"}); off.Excerpt != "went offline" {
+	if off, _ := EventItem(Event{ID: "3", Type: "peer_offline", At: "1"}, fakeLook{}); off.Excerpt != "went offline" {
 		t.Fatalf("peer_offline = %+v", off)
 	}
 	for _, typ := range []string{"peer_contradiction", "retention_swept", "inbox_read", "ask"} {
-		if _, ok := EventItem(Event{ID: "4", Type: typ, At: "1"}); ok {
+		if _, ok := EventItem(Event{ID: "4", Type: typ, At: "1"}, fakeLook{}); ok {
 			t.Fatalf("%s is shown", typ)
 		}
+	}
+	// The human's own presence is not shown; an agent's names its role.
+	if _, ok := EventItem(Event{ID: "5", Type: "peer_online", PeerID: "h", PeerName: "human", At: "1"}, fakeLook{}); ok {
+		t.Fatal("the human's presence is shown")
+	}
+	if on, _ := EventItem(Event{ID: "6", Type: "peer_online", PeerID: "a", PeerName: "alpha", At: "1"}, fakeLook{}); on.From.Role != "orchestrator" || on.From.Name != "alpha" {
+		t.Fatalf("agent presence from = %+v", on.From)
+	}
+	if !Queued("pending") || Queued("created") {
+		t.Fatal("pending is the queued stage")
 	}
 	if DefaultTypes["peer"] || DefaultTypes["system"] || !DefaultTypes["message"] || !DefaultTypes["turn"] {
 		t.Fatalf("default types = %v", DefaultTypes)

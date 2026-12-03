@@ -245,3 +245,37 @@ func (s *Store) InboxItemsByID(ctx context.Context, ids []string) ([]InboxItem, 
 	}
 	return s.inboxItemsWhere(ctx, `id IN (`+placeholders(len(ids))+`)`, anyList(ids)...)
 }
+
+// traceSettledStages are the stages after which a queued delivery is no
+// longer waiting: drained from the queue, delivered, or closed.
+var traceSettledStages = []string{"dequeued", "thread_input_accepted", "websocket_sent", "hook_received", "pane_injected", "delivered", "closed", "acked", "dropped_not_addressable", "send_failed", "not_delivered"}
+
+// SettledTraces reports which of the trace ids have a stage after which a
+// queued delivery is no longer waiting (traceSettledStages), so a "queued"
+// row shows only while something is still waiting.
+func (s *Store) SettledTraces(ctx context.Context, ids []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, len(ids)+len(traceSettledStages))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	for _, st := range traceSettledStages {
+		args = append(args, st)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT trace_id FROM delivery_traces WHERE trace_id IN (`+placeholders(len(ids))+`) AND stage IN (`+placeholders(len(traceSettledStages))+`)`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("settled traces: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}

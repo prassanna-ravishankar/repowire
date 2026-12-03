@@ -520,7 +520,21 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 		if err != nil {
 			return nil, nil, err
 		}
+		// A queued row shows only while the delivery still waits.
+		var queued []string
 		for _, t := range traces {
+			if conversation.Queued(t.Stage) {
+				queued = append(queued, t.TraceID)
+			}
+		}
+		settled, err := h.store.SettledTraces(ctx, queued)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, t := range traces {
+			if conversation.Queued(t.Stage) && settled[t.TraceID] {
+				continue
+			}
 			if it, shown := conversation.TraceItem(t, look); shown {
 				all = append(all, it)
 			}
@@ -538,7 +552,7 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 		return nil, nil, err
 	}
 	for _, e := range events {
-		if it, ok := conversation.EventItem(e); ok {
+		if it, ok := conversation.EventItem(e, look); ok {
 			all = append(all, it)
 		}
 	}

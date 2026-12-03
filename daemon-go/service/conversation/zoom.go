@@ -85,12 +85,16 @@ func fromHuman(m *state.PeerMessage, look Lookup) bool {
 // (created, routed, route_decision, route_shadow, resolved_peer,
 // thread_input_accepted, inbox_*, ...) is internal and never shown.
 var traceLabels = map[string]string{
-	"queued": "queued for its next turn", "deferred": "queued for its next turn", "remote_queued": "queued for its next turn",
+	"pending": "queued for its next turn", "queued": "queued for its next turn", "deferred": "queued for its next turn", "remote_queued": "queued for its next turn",
 	"send_failed": "not delivered", "not_delivered": "not delivered", "route_failed": "not delivered",
 	"no_connection": "not delivered", "injection_failed": "not delivered", "delivery_parked": "not delivered",
 	"uncertain": "not delivered", "restore_failed": "not delivered", "pending_reply_lost": "not delivered",
 	"delegated": "handed to another agent", "reassigned": "reassigned", "nudged": "nudged", "cancelled": "withdrawn",
 }
+
+// Queued reports whether a trace stage is a delivery waiting for its
+// recipient; the caller shows it only while the trace has not settled.
+func Queued(stage string) bool { return traceLabels[stage] == "queued for its next turn" }
 
 // TraceItem is a trace stage as an activity item, false for a stage no human
 // sees (traceLabels). Its conversation is the agent it involves: the
@@ -147,9 +151,11 @@ var eventHidden = map[string]bool{"peer_contradiction": true, "retention_swept":
 var DefaultTypes = map[string]bool{"message": true, "turn": true, "delivery": true, "ask_flow": true}
 
 // EventItem is a journal event as an item; false for a type All leaves out.
-func EventItem(e Event) (Item, bool) {
+// The human's own presence (a surface connecting) is not shown: it is not
+// part of a conversation with an agent.
+func EventItem(e Event, look Lookup) (Item, bool) {
 	typ, ok := EventTypes[e.Type]
-	if !ok || eventHidden[e.Type] {
+	if !ok || eventHidden[e.Type] || (typ == "peer" && e.PeerID != "" && look.IsHuman(e.PeerID)) {
 		return Item{}, false
 	}
 	kind := "activity"
@@ -163,7 +169,7 @@ func EventItem(e Event) (Item, bool) {
 	return Item{
 		ID: "ev-" + e.ID, Source: "event", Kind: kind, Type: typ,
 		Peer: e.PeerID, PeerName: e.PeerName,
-		From: Party{PeerID: e.PeerID, Name: e.PeerName}, Excerpt: excerpt, CreatedAt: e.At,
+		From: party(e.PeerID, e.PeerName, look), Excerpt: excerpt, CreatedAt: e.At,
 	}, true
 }
 
