@@ -627,9 +627,8 @@ struct ActivityRow: View {
 
     private var route: String {
         let from = model.name(id: item.from.peerId, fallback: item.from.name)
-        // No recipient (a transcript turn's `to` is nameless and id-less):
-        // the sender alone, never "→ an agent".
-        guard let to = item.to, to.peerId != nil || !to.name.isEmpty else { return from }
+        // No recipient (a transcript turn's `to`): the sender alone, never "→ an agent".
+        guard let to = item.to, to.isRecipient else { return from }
         return "\(from) → \(model.name(id: to.peerId, fallback: to.name))"
     }
 

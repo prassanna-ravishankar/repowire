@@ -113,6 +113,17 @@ import Testing
         #expect(MarkdownBlocks.plainLine("## Status\n\nThe **relay** is `up`.\n- one\n- two") == "Status The relay is up. one two")
         #expect(MarkdownBlocks.plainLine("plain words") == "plain words")
         #expect(MarkdownBlocks.plainLine("") == "")
+        // The web's edge cases (#847): code keeps every character, images read
+        // as alt else URL, raw HTML stays as its source, cells read as spaces.
+        #expect(MarkdownBlocks.plainLine("run `cat log | grep error` now") == "run cat log | grep error now")
+        #expect(MarkdownBlocks.plainLine("see ![diagram](https://x/d.png) and ![](https://x/e.png)") == "see diagram and https://x/e.png")
+        #expect(MarkdownBlocks.plainLine("a <b>bold</b> tag") == "a <b>bold</b> tag")
+        #expect(MarkdownBlocks.plainLine("| a | b |\n|---|---|\n| 1 | 2 |") == "a b 1 2")
+        // Reference images (#847): alt text, else the definition's URL.
+        #expect(MarkdownBlocks.plainLine("see ![chart][c]\n\n[c]: https://x/c.png") == "see chart")
+        #expect(MarkdownBlocks.plainLine("see ![][c]\n\n[c]: https://x/c.png") == "see https://x/c.png")
+        // A mailto autolink keeps its scheme, as the body shows it.
+        #expect(MarkdownBlocks.plainLine("mail <mailto:team@example.com>") == "mail mailto:team@example.com")
     }
 
     @Test func `plain text is one paragraph`() {
