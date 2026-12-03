@@ -20,7 +20,7 @@ func TestInboxCreatedAtStrictlyIncreases(t *testing.T) {
 	frozen := time.Date(2026, 12, 3, 11, 0, 0, 0, time.UTC)
 	var stamps []string
 	for i := 0; i < 5; i++ {
-		item := &InboxItem{Kind: "notify", Text: "x", CreatedAt: s.inboxClock.next(ctx, s.db, frozen)}
+		item := &InboxItem{Kind: "notify", Text: "x", CreatedAt: s.inboxClock.next(ctx, s.db, "inbox_items", frozen)}
 		if err := s.InsertInboxItem(ctx, item); err != nil {
 			t.Fatal(err)
 		}
@@ -47,7 +47,28 @@ func TestInboxCreatedAtStrictlyIncreases(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s2.Close()
-	if got := s2.inboxClock.next(ctx, s2.db, time.Now()); got != "2099-01-01T00:00:00.002Z" {
+	if got := s2.inboxClock.next(ctx, s2.db, "inbox_items", time.Now()); got != "2099-01-01T00:00:00.002Z" {
 		t.Fatalf("after a restart = %q", got)
+	}
+}
+
+// Peer messages get the same strictly increasing created_at (#844).
+func TestPeerMessageCreatedAtStrictlyIncreases(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	prev := ""
+	for i := 0; i < 50; i++ {
+		msg := &PeerMessage{Kind: "notify", PeerID: "b", FromPeerID: "a", Text: "x"}
+		if err := s.InsertPeerMessage(ctx, msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg.CreatedAt <= prev {
+			t.Fatalf("message %d at %s, not after %s", i, msg.CreatedAt, prev)
+		}
+		prev = msg.CreatedAt
 	}
 }
