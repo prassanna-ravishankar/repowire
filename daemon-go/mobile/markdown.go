@@ -27,6 +27,7 @@ var (
 	mdTableRule = regexp.MustCompile(`^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$`)
 	mdRule      = regexp.MustCompile(`^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$`)
 	mdIndented  = regexp.MustCompile(`^(?: {4}|\t)`)
+	mdSetext    = regexp.MustCompile(`^\s{0,3}(?:=+|-+)\s*$`)
 )
 
 // mdBlocks cuts text into blocks: fenced code, tables (a header row and its
@@ -90,7 +91,14 @@ func mdBlocks(text string) []mdBlock {
 				kind, match = "list", mdListItem
 			}
 			j := i + 1
+			setext := false
 			for j < len(lines) && strings.TrimSpace(lines[j]) != "" && !mdStartsBlock(lines, j) {
+				// A paragraph underlined with === or --- is a heading (GFM
+				// setext), as the web and the app render it.
+				if kind == "para" && mdSetext.MatchString(lines[j]) {
+					setext = true
+					break
+				}
 				if match != nil && !match.MatchString(lines[j]) && kind == "quote" {
 					break
 				}
@@ -98,6 +106,11 @@ func mdBlocks(text string) []mdBlock {
 					break
 				}
 				j++
+			}
+			if setext {
+				out = append(out, mdBlock{kind: "heading", lines: []string{strings.TrimSpace(strings.Join(lines[i:j], " "))}})
+				i = j + 1
+				continue
 			}
 			out = append(out, mdBlock{kind: kind, lines: lines[i:j]})
 			i = j
@@ -188,13 +201,22 @@ func (st mdStyle) render(b mdBlock) string {
 					marker = st.bullet
 				}
 				item := line[len(m[0]):]
+				box := ""
 				switch {
 				case strings.HasPrefix(item, "[ ] "):
-					item = "☐ " + item[4:]
+					box, item = "☐", item[4:]
 				case strings.HasPrefix(item, "[x] "), strings.HasPrefix(item, "[X] "):
-					item = "☑ " + item[4:]
+					box, item = "☑", item[4:]
 				}
-				lines = append(lines, m[1]+marker+" "+st.inline(item))
+				switch {
+				case box != "" && marker == st.bullet:
+					// A task item shows its box alone, as GitHub and the web do.
+					lines = append(lines, m[1]+box+" "+st.inline(item))
+				case box != "":
+					lines = append(lines, m[1]+marker+" "+box+" "+st.inline(item))
+				default:
+					lines = append(lines, m[1]+marker+" "+st.inline(item))
+				}
 				continue
 			}
 			lines = append(lines, st.inline(line))

@@ -17,8 +17,8 @@ Links: <https://repowire.io/docs|docs>, <mailto:team@example.com|mailto:team@exa
    • post them
 3. Switch the daemon
 
-• ☐ review the docs
-• ☑ run the rehearsal
+☐ review the docs
+☑ run the rehearsal
 
 > Quoted from the orchestrator:
 > nothing else is blocked.
