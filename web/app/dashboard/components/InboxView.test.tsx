@@ -508,10 +508,12 @@ describe("InboxView labels (#832)", () => {
     expect(screen.getByLabelText("Reply to Orchestrator")).toBeInTheDocument();
   });
 
-  it("no label: the handle, as before", async () => {
-    stubFetch([NOTIFY]);
+  it("no label, or a blank one: the handle, as before, in the list and the item", async () => {
+    stubFetch([{ ...NOTIFY, from_label: "" }]);
     render(<Harness />);
     const row = within(await screen.findByRole("list", { name: "Inbox" })).getAllByRole("button")[0];
     expect(row.textContent).toContain("@orchestrator");
+    fireEvent.click(row);
+    expect((await screen.findByRole("heading", { level: 2 })).textContent).toBe("@orchestrator");
   });
 });

@@ -56,6 +56,9 @@ describe("labels (#832): the name a person reads, the handle kept for addresses"
   it("no label: the handle; no name either: an agent", () => {
     expect(peerName(agent({ display_name: "alpha" }))).toBe("@alpha");
     expect(nameOf({ name: "", label: "", remote: desk })).toBe("an agent on desk");
+    // A blank label is no label: never an empty name.
+    expect(nameOf({ name: "reviewer", label: "", peer_id: "rev" })).toBe("@reviewer");
+    expect(nameOf({ name: "x", peer_id: "orch-1" }, [agent({ peer_id: "orch-1", display_name: "orchestrator", label: "" })])).toBe("@orchestrator");
   });
 
   it("handleOf never uses the label: outcomes say who was addressed", () => {

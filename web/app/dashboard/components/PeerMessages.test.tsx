@@ -166,3 +166,15 @@ describe("PeerMessages", () => {
   });
 });
 
+
+describe("PeerMessages without labels (a daemon before #832)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("names the agent by its display name as before, a blank label included", async () => {
+    for (const peer of [PEER, { ...PEER, label: "" }]) {
+      vi.stubGlobal("fetch", vi.fn(() => json({ delivery: "push", messages: [] })));
+      const { unmount } = render(<PeerMessages peer={peer} apiBase="/api" />);
+      expect((await screen.findByText(/no messages for/)).textContent).toContain("no messages for beta.");
+      unmount();
+    }
+  });
+});

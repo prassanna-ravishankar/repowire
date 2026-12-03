@@ -267,3 +267,11 @@ describe("AgentsView labels (#832)", () => {
     expect(screen.getByRole("button", { name: /^Open @plain@laptop:/ })).toBeTruthy();
   });
 });
+
+describe("AgentsView without labels (a daemon before #832)", () => {
+  it("a row reads by its handle as before, a blank label included", () => {
+    view([peer({ name: "plain" }), peer({ name: "blank", label: "" })]);
+    expect(screen.getByRole("button", { name: /^Open @plain:/ }).textContent).toContain("@plain");
+    expect(screen.getByRole("button", { name: /^Open @blank:/ }).textContent).toContain("@blank");
+  });
+});
