@@ -27,6 +27,9 @@ public protocol MeshService: Sendable {
     func messages(to peerId: String, limit: Int) async throws -> [PeerMessage]
     /// One message's body, without marking it read.
     func messageBody(id: String, peerId: String) async throws -> String
+    /// A conversation item's full text by its id (`inb-` from /inbox/{id},
+    /// `msg-` from /messages/{id}); nil for an item with no body to pull.
+    func itemBody(id: String) async throws -> String?
     /// The stages the daemon recorded for an ask, oldest first.
     func trace(correlationId: String) async throws -> [String]
     /// Where an ask stands: delivered or queued, open or closed.

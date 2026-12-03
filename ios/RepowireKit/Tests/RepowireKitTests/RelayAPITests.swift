@@ -351,6 +351,32 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(row.remote == RemoteRef(machine: "a", peerId: "p1"))
     }
 
+    @Test func `a cut item's full text is pulled by its id`() async throws {
+        let api = StubProtocol.api("item-body.test") { request in
+            request.url?.path.hasSuffix("/inbox/inb-7") == true
+                ? (200, json(#"{"id":"inb-7","text":"the whole reply"}"#)) : (200, json(#"{"id":"msg-7","body":"the whole message"}"#))
+        }
+        #expect(try await api.itemBody(id: "inb-7") == "the whole reply")
+        #expect(try await api.itemBody(id: "msg-7") == "the whole message")
+        #expect(try await api.itemBody(id: "turn-7") == nil)
+        #expect(StubProtocol.requests("item-body.test").compactMap(\.url?.path) == ["/inbox/inb-7", "/messages/msg-7"])
+    }
+
+    @Test func `a conversation item carries its full text and whether it was cut`() throws {
+        let item = try RelayAPI.decoder.decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"inb-9","source":"inbox","kind":"message","type":"message","peer":"p1","from":{"name":"a"},"#
+                    .appending(#""excerpt":"Status …","text":"Status on everything","text_cut":true,"created_at":""}"#).utf8))
+        #expect(item.text == "Status on everything" && item.textCut == true)
+    }
+
+    @Test func `the fixture cuts excerpts as the daemon does`() {
+        #expect(FixtureMesh.excerpt("short\nand two lines") == "short and two lines")
+        let long = FixtureMesh.excerpt(String(repeating: "a ", count: 300))
+        #expect(long.count == 200 && long.hasSuffix("…"))
+    }
+
     @Test func `machine lists join with and, no serial comma`() {
         #expect([String]().joinedWithAnd == "" && ["a"].joinedWithAnd == "a")
         #expect(["a", "b"].joinedWithAnd == "a and b" && ["a", "b", "c"].joinedWithAnd == "a, b and c")

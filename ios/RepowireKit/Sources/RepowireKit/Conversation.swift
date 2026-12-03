@@ -111,6 +111,11 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
     public var from: Party
     public var to: Party?
     public var excerpt: String
+    /// The full body (daemon v0.22.0, Direct items, up to 8 KB); nil from an
+    /// older daemon, which sends only the excerpt.
+    public var text: String?
+    /// The body was longer than even that: the rest is pulled by id.
+    public var textCut: Bool?
     public var createdAt: String
     public var unread: Bool?
     /// An ask's `open | answered | withdrawn | expired | closed | lost`; a

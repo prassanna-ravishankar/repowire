@@ -39,7 +39,7 @@ struct QuestionCard: View {
                 Timestamp(date: item.askedAt)
             }
 
-            Text(markdown: item.text)
+            MarkdownBody(item.text)
                 .font(compact ? .subheadline : .body)
                 .foregroundStyle(Theme.Palette.foreground)
                 .fixedSize(horizontal: false, vertical: true)

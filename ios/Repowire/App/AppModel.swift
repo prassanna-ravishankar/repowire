@@ -159,7 +159,7 @@ final class AppModel {
             }
         #endif
         if fixtures {
-            attach(FixtureMesh(registry: Self.fixtureRegistry, nameless: Self.fixtureNameless), host: "relay.repowire.io")
+            attach(Self.fixtureMesh(), host: "relay.repowire.io")
         } else if let saved = store.load() {
             attach(RelayAPI(baseURL: saved.relayURL, key: saved.key), host: saved.relayURL.host() ?? "relay")
         }
@@ -386,6 +386,13 @@ final class AppModel {
     /// Validates credentials against the relay before keeping them.
     /// `-noMachines`: fixtures as a relay without the machine registry.
     private static var fixtureRegistry: Bool { !ProcessInfo.processInfo.arguments.contains("-noMachines") }
+    /// The fixture mesh, shaped by the launch arguments below.
+    private static func fixtureMesh() -> FixtureMesh {
+        FixtureMesh(registry: fixtureRegistry, nameless: fixtureNameless, excerptOnly: fixtureExcerptOnly)
+    }
+
+    /// `-excerptOnly`: /conversation as a daemon before v0.22.0 serves it.
+    private static var fixtureExcerptOnly: Bool { ProcessInfo.processInfo.arguments.contains("-excerptOnly") }
     /// `-namelessAgent`: adds a note from an agent home recorded no name for.
     private static var fixtureNameless: Bool { ProcessInfo.processInfo.arguments.contains("-namelessAgent") }
 
@@ -393,7 +400,7 @@ final class AppModel {
         if fixtures {
             try await Task.sleep(for: .milliseconds(300))
             guard key.hasSuffix("demo") else { throw MeshError.unauthorized }
-            attach(FixtureMesh(registry: Self.fixtureRegistry, nameless: Self.fixtureNameless), host: relay.host() ?? "relay")
+            attach(Self.fixtureMesh(), host: relay.host() ?? "relay")
             return
         }
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1080,6 +1087,28 @@ final class AppModel {
     }
 
     /// A message's own text by id, once read (`loadMessageTexts`).
+    /// Full texts of conversation items the daemon cut to an excerpt, pulled
+    /// on Show all, by item id.
+    private(set) var itemBodies: [String: String] = [:]
+
+    /// What a conversation bubble shows: the full text once pulled, else the
+    /// body the daemon sent (`text`), else its excerpt (an older daemon).
+    func body(of item: ConversationItem) -> String { itemBodies[item.id] ?? item.text ?? item.excerpt }
+
+    /// More than the bubble holds, pullable by id, as the web's "show all":
+    /// the daemon says the text was cut, or an older daemon sent only an
+    /// excerpt that ends in "…" (conversation.ExcerptLen).
+    func isCut(_ item: ConversationItem) -> Bool {
+        guard itemBodies[item.id] == nil, item.id.hasPrefix("inb-") || item.id.hasPrefix("msg-") else { return false }
+        return item.textCut == true || (item.text == nil && item.excerpt.hasSuffix("…"))
+    }
+
+    /// Pulls a cut item's full text (on tap, never up front).
+    func expand(_ item: ConversationItem) async throws {
+        guard let service else { throw MeshError.noDaemon }
+        if let text = try await service.itemBody(id: item.id), !text.isEmpty { itemBodies[item.id] = text }
+    }
+
     func messageText(_ id: String) -> String? {
         messageBodies[id].map { MessageEnvelope.make(sender: .terminal, kind: .message, body: $0).body }
     }

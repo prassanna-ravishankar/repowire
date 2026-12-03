@@ -19,9 +19,12 @@ public actor FixtureMesh: MeshService {
     /// False: a relay without the machine registry, listing bare daemons with
     /// no home, its rows naming their host in `machine` (rfcs/machines.md).
     private let registry: Bool
+    /// True: /conversation as a daemon before v0.22.0, excerpts only.
+    private let excerptOnly: Bool
 
-    public init(now: Date = .now, registry: Bool = true, nameless: Bool = false) {
+    public init(now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false) {
         self.registry = registry
+        self.excerptOnly = excerptOnly
         let stamp = { (minutesAgo: Double) in FixtureMesh.iso(now.addingTimeInterval(-minutesAgo * 60)) }
         var orchestrator = FixtureMesh.peer(
             "p-orch", "orchestrator", .busy, "repowire", "Coordinating the iOS redesign and the relay fix rollout", backend: "claude-code",
@@ -151,6 +154,19 @@ public actor FixtureMesh: MeshService {
                 jobId: "job-3", title: "Flaky test triage", kind: "work", state: "completed",
                 resultSummary: "Fixed a race in the demotion test.", assignedPeerId: "p-backend", updatedAt: stamp(180)),
         ]
+        // A reply longer than the daemon's excerpt: the Conversation tab shows
+        // it cut, with Show all (build 24's "a flag …").
+        inboxItems.append(
+            InboxItem(
+                id: "inb-long", kind: "notify", from: "orchestrator",
+                text: """
+                    Status on the redesign rollout. The relay fix is merged and deployed; staging has been green for an hour. \
+                    The iOS build is with internal testers and the web dashboard picked up the same wording. Two things wait on you. \
+                    First, the push guide needs a host for its examples; docs asked in your inbox. Second, backend wants approval to \
+                    clear old fixtures before the race tests, which is behind a flag in the CI config. Once both are settled I will \
+                    tag the release, post the notes, and switch the hosted daemon. Nothing else is blocked.
+                    """,
+                createdAt: stamp(20), read: true, fromPeerId: "p-orch"))
         if nameless {
             // A record home holds no name for (daemon #829): its naming items
             // aged out. Only remote{} says who: an agent on spare-box.
@@ -201,6 +217,8 @@ public actor FixtureMesh: MeshService {
     public func messages(to peerId: String, limit: Int) async throws -> [PeerMessage] { [] }
 
     public func messageBody(id: String, peerId: String) async throws -> String { "" }
+
+    public func itemBody(id: String) async throws -> String? { inboxItems.first { $0.id == id }?.text }
 
     public func trace(correlationId: String) async throws -> [String] {
         log.contains { $0.type == "ack" && $0.correlationId == correlationId } ? ["delivered", "acked", "closed"] : ["delivered"]
@@ -421,12 +439,17 @@ public actor FixtureMesh: MeshService {
             from.remote = item.fromRemote
             var projected = ConversationItem(
                 id: item.id, source: "inbox", kind: item.kind == "ask" ? .ask : .message, peer: peerId, peerName: item.from,
-                from: from, to: human, excerpt: item.text, createdAt: item.createdAt,
+                from: from, to: human, excerpt: Self.excerpt(item.text), createdAt: item.createdAt,
                 unread: !item.read, state: state, correlationId: item.correlationId, threadId: item.correlationId,
                 questionKind: item.question.map { $0.kind },
                 options: item.question?.options.map { $0.map { ItemOption(id: $0.id, title: $0.title) } },
                 answer: item.replyText.map { ItemAnswer(text: $0) })
             projected.remote = item.fromRemote
+            // The full body up to 8 KB, as the daemon sends it from v0.22.0.
+            if !excerptOnly {
+                projected.text = String(item.text.prefix(8192))
+                projected.textCut = item.text.count > 8192
+            }
             return projected
         }
         .sorted { $0.createdAt < $1.createdAt }
@@ -464,7 +487,7 @@ public actor FixtureMesh: MeshService {
         inboxItems.filter(\.needsReply).compactMap { item in
             guard let peerId = item.fromPeerId else { return nil }
             var ask = OpenAsk(
-                id: item.id, peer: peerId, peerName: item.from, correlationId: item.correlationId, excerpt: item.text,
+                id: item.id, peer: peerId, peerName: item.from, correlationId: item.correlationId, excerpt: Self.excerpt(item.text),
                 createdAt: item.createdAt, questionKind: item.question?.kind)
             ask.remote = item.fromRemote
             return ask
@@ -535,6 +558,13 @@ public actor FixtureMesh: MeshService {
     private func nextID() -> String {
         sequence += 1
         return "fx-\(sequence)"
+    }
+
+    /// The daemon's excerpt (conversation.ExcerptLen): the text on one line,
+    /// at most 200 characters, a cut one ending in "…"; bodies are pulled by id.
+    static func excerpt(_ text: String) -> String {
+        let flat = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return flat.count <= 200 ? flat : String(flat.prefix(199)) + "…"
     }
 
     static func iso(_ date: Date) -> String {

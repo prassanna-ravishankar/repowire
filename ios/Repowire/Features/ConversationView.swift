@@ -32,6 +32,8 @@ struct ConversationView<Top: View>: View {
     @State private var atBottom = true
     /// You scrolled up yourself: stop following new messages until you return.
     @State private var reading = false
+    /// The thread has landed on its newest message after opening.
+    @State private var landed = false
     /// New entries that arrived while scrolled up, shown on the jump button.
     @State private var unseen = 0
     @State private var olderFailed = false
@@ -434,6 +436,17 @@ struct ConversationView<Top: View>: View {
             loadError = (error as? MeshError) ?? .server(status: 0, message: error.localizedDescription)
         }
         loading = false
+        // Opening the thread: tall bubbles (full text, markdown) settle after
+        // the lazy stack's first height estimate, which left it short of the
+        // newest message (build 25 CI: the bubble 85 pt below the screen).
+        // Land on it once, right after the first load, whatever it returned;
+        // later arrivals follow the bottom anchor, and a scroll up stays where
+        // you put it (a later jump moved the thread under a long-press).
+        if !landed {
+            landed = true
+            try? await Task.sleep(for: .milliseconds(50))
+            if !reading { position.scrollTo(edge: .bottom) }
+        }
     }
 
     private func loadOlder(_ peer: Peer) async {
@@ -755,7 +768,7 @@ private struct AgentRun: View {
                 if open {
                     VStack(alignment: .leading, spacing: Theme.Space.s) {
                         ForEach(earlier) { turn in
-                            Text(markdown: turn.text)
+                            MarkdownBody(turn.text)
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.Palette.muted)
                         }
@@ -777,7 +790,7 @@ private struct AgentRun: View {
             if let last, !last.text.isEmpty {
                 let reply = QuotedReply.split(last.text)
                 if let quote = reply.quote { ReplyHint(quoted: quote, mine: false) }
-                Text(markdown: reply.body)
+                MarkdownBody(reply.body)
                     .font(.body)
                     .foregroundStyle(Theme.Palette.foreground)
                     .padding(.horizontal, Theme.Space.m)
@@ -1067,7 +1080,7 @@ struct Bubble: View {
                 }
                 VStack(alignment: .leading, spacing: Theme.Space.s) {
                     if !parts.text.isEmpty {
-                        Text(markdown: parts.text)
+                        MarkdownBody(parts.text)
                             .font(.body)
                             .foregroundStyle(mine ? Theme.Palette.onBubble : Theme.Palette.foreground)
                     }
@@ -1132,7 +1145,7 @@ private struct PeerMessageRow: View {
             Label("\(name) \(verb)", systemImage: envelope.kind == .ask ? "questionmark.bubble" : "arrow.down.left")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.Palette.muted)
-            Text(markdown: text)
+            MarkdownBody(text)
                 .font(.subheadline)
                 .foregroundStyle(Theme.Palette.foreground)
         }

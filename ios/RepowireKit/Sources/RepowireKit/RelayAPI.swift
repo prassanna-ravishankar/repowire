@@ -228,6 +228,23 @@ public struct RelayAPI: MeshService {
         }
     }
 
+    public func itemBody(id: String) async throws -> String? {
+        struct One: Decodable {
+            var body: String?
+            var text: String?
+        }
+        let path: String
+        if id.hasPrefix("inb-") {
+            path = "inbox/\(id)"
+        } else if id.hasPrefix("msg-") {
+            path = "messages/\(id)"
+        } else {
+            return nil
+        }
+        let one = try Self.decoder.decode(One.self, from: await data(for: request(path)))
+        return one.text ?? one.body
+    }
+
     public func messageBody(id: String, peerId: String) async throws -> String {
         struct One: Decodable {
             var body: String?
