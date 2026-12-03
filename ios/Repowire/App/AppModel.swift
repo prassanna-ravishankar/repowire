@@ -564,7 +564,13 @@ final class AppModel {
         // A status change patches its row; only a roster change reads the list
         // again, once per burst. Since #820 a read fans out to every machine on
         // home, so per-event reloads spent the tunnel budget (429s).
-        if fresh.filter(\.isLifecycle).map(patchRoster).contains(true) { scheduleRosterReload() }
+        let lifecycle = fresh.filter(\.isLifecycle)
+        if lifecycle.map(patchRoster).contains(true) {
+            scheduleRosterReload()
+        } else if !lifecycle.isEmpty, rosterReadInFlight {
+            // A patch landed during a read whose answer may predate it.
+            rosterReadQueued = true
+        }
         if jobsVisible, fresh.contains(where: { $0.type == "job_state_changed" }) { Task { await reloadJobs() } }
         // An ack closes an ask; a peer starting or ending a turn moves it along.
         if fresh.contains(where: { $0.type == "ack" || $0.isLifecycle }) { Task { await reconcileSentAsks() } }
@@ -668,10 +674,12 @@ final class AppModel {
             if let turn = event.turnState, peers[index].turnState != turn { peers[index].turnState = turn }
             peers[index].lastSeen = event.timestamp
             return false
-        case "peer_reaped", "peer_renamed", "peer_updated", "peer_connected", "peer_disconnected":
+        case "peer_reaped", "peer_renamed", "peer_updated":
             return true
         default:
-            // Notices about a peer (contradictions, addressability) change no row.
+            // Notices (peer_contradiction, peer_not_addressable,
+            // peer_restart_offline_ignored, offline_peer_still_has_runtime_evidence)
+            // and any other type change no row, as on the web (#883).
             return false
         }
     }
@@ -687,15 +695,29 @@ final class AppModel {
     }
 
     /// One read for a burst of roster changes, however many events it holds.
+    /// As the web coalesces it (#883): a 250 ms debounce, one read in flight
+    /// and at most one queued behind it, so a burst costs at most two reads.
     private var rosterReloadPending = false
+    private var rosterReadInFlight = false
+    private var rosterReadQueued = false
 
     private func scheduleRosterReload() {
+        if rosterReadInFlight {
+            rosterReadQueued = true
+            return
+        }
         guard !rosterReloadPending else { return }
         rosterReloadPending = true
         Task {
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: .milliseconds(250))
             rosterReloadPending = false
+            rosterReadInFlight = true
             await reloadPeers()
+            rosterReadInFlight = false
+            if rosterReadQueued {
+                rosterReadQueued = false
+                scheduleRosterReload()
+            }
         }
     }
 

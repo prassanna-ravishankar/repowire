@@ -659,7 +659,8 @@ public actor FixtureMesh: MeshService {
         } else {
             peerList.append(peer)
         }
-        append(MeshEvent(id: nextID(), type: "peer_connected", timestamp: FixtureMesh.iso(.now), from: name))
+        // What the daemon emits when an agent registers (no status yet: a roster change).
+        append(MeshEvent(id: nextID(), type: "peer_online", timestamp: FixtureMesh.iso(.now), from: name))
         return name
     }
 
