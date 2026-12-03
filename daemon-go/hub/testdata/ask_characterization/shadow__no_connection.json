@@ -4,7 +4,7 @@
     "stub": 0
   },
   "body": {
-    "detail": "Peer beta has no live connection: hub: peer not connected"
+    "detail": "Peer beta has no live connection."
   },
   "calls": [
     "--- request",

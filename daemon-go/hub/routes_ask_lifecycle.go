@@ -777,7 +777,7 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 			h.traceAsk(ctx, cid, "no_connection", "fail", tracked, map[string]any{"error": err.Error()})
 			h.traceSendFailed(ctx, tracked, "")
 			return AskResponse{}, routeErr(http.StatusServiceUnavailable,
-				fmt.Sprintf("Peer %s has no live connection: %s", addressed, err))
+				fmt.Sprintf("Peer %s has no live connection.", addressed))
 		}
 		h.traceAsk(ctx, cid, "route_failed", "fail", tracked, map[string]any{"error": err.Error()})
 		h.traceSendFailed(ctx, tracked, "")

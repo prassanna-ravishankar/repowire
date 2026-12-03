@@ -278,7 +278,7 @@ func delegateDeliveryErr(cid string, hop service.Delegation, err error) error {
 	}
 	if errors.Is(err, service.ErrNotConnected) || errors.Is(err, service.ErrTransportUnavailable) {
 		return routeErr(http.StatusServiceUnavailable, fmt.Sprintf(
-			"Peer %s has no live connection: %s. The ask stays with you.", hop.ToName, err))
+			"Peer %s has no live connection. The ask stays with you.", hop.ToName))
 	}
 	return routeErr(http.StatusNotFound, err.Error()+"; the ask stays with you")
 }

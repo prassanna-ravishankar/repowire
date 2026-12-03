@@ -285,7 +285,7 @@ func (mr *MessagingRoutes) writeNotifyError(w http.ResponseWriter, ctx context.C
 			"delivered":      false,
 			"queued":         false,
 			"reason":         "no_live_transport",
-			"detail":         "Peer " + req.ToPeer + " has no live connection: " + msg,
+			"detail":         "Peer " + req.ToPeer + " has no live connection.",
 			"from_peer_name": req.FromPeer,
 			"to_peer_name":   req.ToPeer,
 		})

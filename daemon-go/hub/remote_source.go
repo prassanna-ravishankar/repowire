@@ -162,7 +162,7 @@ func (h *Hub) openRemoteAsk(ctx context.Context, req AskRequest, name, machine s
 	// An agent's ask to an agent with no live connection fails as a local
 	// one does; the human's waits for it (the other machine defers it).
 	if !from.IsHuman() && target.Status == string(proto.StatusOffline) {
-		return AskResponse{}, routeErr(http.StatusServiceUnavailable, fmt.Sprintf("Peer %s has no live connection: %s: %s", toName, service.ErrNotConnected, target.PeerID))
+		return AskResponse{}, routeErr(http.StatusServiceUnavailable, fmt.Sprintf("Peer %s has no live connection.", toName))
 	}
 	row := state.RemoteOutbound{
 		ID: newRemoteID("ask"), Machine: machine, StoreEpoch: epoch, ToPeerID: target.PeerID, ToName: toName,
