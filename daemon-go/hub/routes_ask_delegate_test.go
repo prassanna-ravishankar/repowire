@@ -225,7 +225,7 @@ func TestDelegatedAskReplyReachesAskerExactlyOnce(t *testing.T) {
 		t.Fatalf("gamma's pending = %+v", theirs)
 	}
 
-	if status, out := r.ack(t, cid, beta, "I'll take it back"); status != http.StatusConflict || out["detail"].(map[string]any)["error"] != "ask_delegated" {
+	if status, out := r.ack(t, cid, beta, "I'll take it back"); status != http.StatusConflict || out["error"] != "ask_delegated" {
 		t.Fatalf("former holder ack: %d %v", status, out)
 	}
 	if status, out := r.ack(t, cid, gamma, "done"); status != http.StatusOK {
@@ -391,7 +391,7 @@ func TestDelegateRefusals(t *testing.T) {
 	if _, err := r.store.CreateWork(context.Background(), state.WorkCreate{Title: "nightly", CorrelationID: &jobCid}); err != nil {
 		t.Fatal(err)
 	}
-	if status, out := r.delegate(t, jobCid, beta, gamma, ""); status != http.StatusConflict || out["detail"].(map[string]any)["error"] != "job_ask" {
+	if status, out := r.delegate(t, jobCid, beta, gamma, ""); status != http.StatusConflict || out["error"] != "job_ask" {
 		t.Fatalf("job ask: %d %v", status, out)
 	}
 
@@ -462,7 +462,7 @@ func TestReplyToRespectsDelegation(t *testing.T) {
 		t.Fatal("delegate failed")
 	}
 	status, out := r.post(t, "/ask", AskRequest{FromPeer: string(beta.PeerID), ToPeer: "alpha", Text: "follow-up", ReplyTo: &cid})
-	if status != http.StatusConflict || out["detail"].(map[string]any)["error"] != "ask_delegated" {
+	if status != http.StatusConflict || out["error"] != "ask_delegated" {
 		t.Fatalf("former holder's reply_to: %d %v", status, out)
 	}
 	if ask, _ := r.asks.Get(cid); ask.Closed || ask.ToPeerID != gamma.PeerID {
@@ -501,7 +501,7 @@ func TestDelegationHasNoWayBackAndFormerHoldersStayRefused(t *testing.T) {
 		t.Fatalf("first hop: %d %v", status, out)
 	}
 	status, out := r.delegate(t, cid, gamma, beta, "")
-	if detail, _ := out["detail"].(map[string]any); status != http.StatusUnprocessableEntity || detail["error"] != "former_holder" {
+	if status != http.StatusUnprocessableEntity || out["error"] != "former_holder" {
 		t.Fatalf("back to beta: %d %v", status, out)
 	}
 	if ask, _ := r.asks.Get(cid); ask.ToPeerID != gamma.PeerID || ask.Generation != 1 {

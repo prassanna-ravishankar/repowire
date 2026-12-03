@@ -2,6 +2,8 @@
 
 The daemon exposes HTTP routes for the dashboard, hooks, CLI helpers, and external integrations. The stable public client surfaces are the CLI and MCP tools; raw HTTP routes may move faster.
 
+An error body is flat: `detail` is the sentence to show a person, and a structured error carries its machine-readable fields beside it, for example `{"detail": "beta holds it now.", "error": "ask_moved", "holder": "beta", "correlation_id": "..."}`. Branch on `error` (or `code`), show `detail`. Daemons before v0.22.2 nested a structured error under `detail` (`{"detail": {"error": ..., "hint": ...}}`); a client that talks to older daemons reads both.
+
 ## Primary route groups
 
 - `/health` and status routes for daemon checks.

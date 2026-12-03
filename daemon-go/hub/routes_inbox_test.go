@@ -682,7 +682,7 @@ func TestHumanInboxReplyToAMovedAskIsRefused(t *testing.T) {
 	var body map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&body)
 	resp.Body.Close()
-	if detail, _ := body["detail"].(map[string]any); resp.StatusCode != http.StatusConflict || detail["error"] != "ask_moved" || detail["holder"] != "beta-claude-code" {
+	if resp.StatusCode != http.StatusConflict || body["error"] != "ask_moved" || body["holder"] != "beta-claude-code" {
 		t.Fatalf("reply to a moved ask: %d %+v", resp.StatusCode, body)
 	}
 	if view := decodeBody(t, httpGet(t, s.srv.URL+"/inbox/"+itemID)); view["answerable"] != false {

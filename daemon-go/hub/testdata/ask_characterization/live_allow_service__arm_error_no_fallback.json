@@ -4,12 +4,11 @@
     "stub": 1
   },
   "body": {
-    "detail": {
-      "arm": "stub",
-      "error": "router_unavailable",
-      "hint": "The router could not choose a peer and no fallback_to was given; nothing was delivered. Name a peer, or retry with fallback_to.",
-      "reason": "error"
-    }
+    "arm": "stub",
+    "detail": "The router could not choose a peer and no fallback_to was given; nothing was delivered. Name a peer, or retry with fallback_to.",
+    "error": "router_unavailable",
+    "hint": "The router could not choose a peer and no fallback_to was given; nothing was delivered. Name a peer, or retry with fallback_to.",
+    "reason": "error"
   },
   "calls": [
     "--- request",

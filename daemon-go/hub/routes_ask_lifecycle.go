@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -395,12 +396,35 @@ func writeError(w http.ResponseWriter, status int, detail string) {
 
 // writeJSONError emits the {"detail": ...} envelope for a structured (map)
 // detail. A plain string detail is routed through writeError.
+// writeJSONError writes an error body. A structured one is flat (#871): its
+// fields at the top (error, hint, correlation_id, ...), with detail the
+// sentence a person reads (its own detail, else its hint, message or error
+// code), so every error reads the same way: {"detail": "...", "error": ...}.
 func writeJSONError(w http.ResponseWriter, status int, detail any) {
-	if s, ok := detail.(string); ok {
-		writeError(w, status, s)
+	switch d := detail.(type) {
+	case string:
+		writeError(w, status, d)
+		return
+	case map[string]any:
+		body := maps.Clone(d)
+		if s, _ := body["detail"].(string); s == "" {
+			body["detail"] = errorSentence(body)
+		}
+		writeJSON(w, status, body)
 		return
 	}
 	writeJSON(w, status, map[string]any{"detail": detail})
+}
+
+// errorSentence is a structured error's words for a person: its hint, else
+// its message, else its error code.
+func errorSentence(body map[string]any) string {
+	for _, key := range []string{"hint", "message", "error"} {
+		if s, _ := body[key].(string); s != "" {
+			return s
+		}
+	}
+	return "Request failed."
 }
 
 // decodeJSON reads the request body into dst, 400 on malformed JSON.

@@ -2701,7 +2701,7 @@ function McpPanel({ peer, apiBase }: { peer: Peer; apiBase: string }) {
         const r = await fetch(`${apiBase}/peers/${encodeURIComponent(peer.peer_id)}/mcp`);
         if (r.status === 409) {
           const body = await r.json().catch(() => ({}));
-          if (body?.detail?.error === "cross_host") {
+          if ((body?.error ?? body?.detail?.error) === "cross_host") { // flat since #871; nested from an older daemon
             if (!cancelled) {
               setConfigScope(body.detail.config_scope || peerScopeFallback);
               setCrossHost(true);

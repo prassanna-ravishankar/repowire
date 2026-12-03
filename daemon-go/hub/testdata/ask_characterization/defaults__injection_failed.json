@@ -4,11 +4,10 @@
     "stub": 0
   },
   "body": {
-    "detail": {
-      "correlation_id": "\u003ccid1\u003e",
-      "error": "injection_failed",
-      "hint": "Ask injection failed for beta: ask injection rejected: pane not safe"
-    }
+    "correlation_id": "\u003ccid1\u003e",
+    "detail": "Ask injection failed for beta: ask injection rejected: pane not safe",
+    "error": "injection_failed",
+    "hint": "Ask injection failed for beta: ask injection rejected: pane not safe"
   },
   "calls": [
     "--- request",

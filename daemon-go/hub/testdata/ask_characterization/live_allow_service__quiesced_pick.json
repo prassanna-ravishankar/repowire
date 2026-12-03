@@ -4,10 +4,9 @@
     "stub": 1
   },
   "body": {
-    "detail": {
-      "error": "peer_switching",
-      "hint": "Peer gamma is mid-switch; retry shortly."
-    }
+    "detail": "Peer gamma is mid-switch; retry shortly.",
+    "error": "peer_switching",
+    "hint": "Peer gamma is mid-switch; retry shortly."
   },
   "calls": [
     "--- request",

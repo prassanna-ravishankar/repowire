@@ -72,8 +72,8 @@ func TestKillPeerKeepsAPlugOwnedPeerItCouldNotStop(t *testing.T) {
 	}
 	var body map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&body)
-	if detail, _ := body["detail"].(map[string]any); detail["error"] != "kill_failed" || detail["container"] != "hosted" {
-		t.Fatalf("body %v, want detail.error kill_failed from the hosted container", body)
+	if body["error"] != "kill_failed" || body["container"] != "hosted" || body["detail"] != "runtime unreachable" {
+		t.Fatalf("body %v, want a flat kill_failed from the hosted container (#871)", body)
 	}
 	if len(reg.closed) != 0 || len(reg.unregistered) != 0 {
 		t.Fatalf("closed %v unregistered %v; want the peer kept", reg.closed, reg.unregistered)
