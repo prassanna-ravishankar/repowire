@@ -438,6 +438,87 @@ describe("ConversationView", () => {
   });
 });
 
+// jsdom lays nothing out: each scroller gets the geometry a browser would give it.
+function geometry(el: Element, g: { height: number; client: number; top: number }) {
+  Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => g.height });
+  Object.defineProperty(el, "clientHeight", { configurable: true, get: () => g.client });
+  Object.defineProperty(el, "scrollTop", { configurable: true, get: () => g.top, set: (v: number) => { g.top = Math.max(0, Math.min(v, g.height - g.client)); } });
+  return g;
+}
+
+describe("ConversationView follows the newest item", () => {
+  let resized: (() => void)[] = [];
+  beforeEach(() => {
+    resized = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: () => void) { resized.push(cb); }
+      observe() {}
+      disconnect() {}
+    });
+  });
+  const resize = () => act(() => resized.forEach((cb) => cb()));
+  const scrolled = (el: Element, g: { top: number }, top: number) => { g.top = top; fireEvent.scroll(el); };
+
+  async function openThread() {
+    const NOTES: ConvItem[] = [1, 2, 3].map((n) => ({ ...ASK, id: `inb-n${n}`, kind: "message", state: undefined, correlation_id: undefined, unread: false, excerpt: `note ${n}` }));
+    stubFetch({ items: NOTES, openAsks: [] });
+    render(<Harness />);
+    await inThread("note 3");
+    return screen.getByTestId("conversation-thread");
+  }
+
+  it("rows that grow after the first paint keep a reader at the end there", async () => {
+    const thread = await openThread();
+    const g = geometry(thread, { height: 1000, client: 400, top: 0 });
+    scrolled(thread, g, 600);
+    g.height = 1600; // a table rewrapped, a font swapped in
+    resize();
+    expect(g.top).toBe(1200);
+  });
+
+  it("a reader who scrolled up stays put", async () => {
+    const thread = await openThread();
+    const g = geometry(thread, { height: 1000, client: 400, top: 0 });
+    scrolled(thread, g, 600);
+    scrolled(thread, g, 200);
+    g.height = 1600;
+    resize();
+    expect(g.top).toBe(200);
+  });
+
+  it("a scroll the browser makes on a resize does not count as leaving the end", async () => {
+    const thread = await openThread();
+    const g = geometry(thread, { height: 1000, client: 400, top: 0 });
+    scrolled(thread, g, 600);
+    g.client = 200; // the window got shorter; the browser nudged the thread down
+    scrolled(thread, g, 640);
+    resize();
+    expect(g.top).toBe(800);
+  });
+
+  it("on a phone, where the page scrolls, the page goes to its end, where the composer is", async () => {
+    // jsdom has no scrollingElement; a browser's is the root element.
+    const page = document.documentElement;
+    Object.defineProperty(document, "scrollingElement", { configurable: true, get: () => page });
+    const pg = geometry(page, { height: 3000, client: 800, top: 0 });
+    const NOTES: ConvItem[] = [1, 2].map((n) => ({ ...ASK, id: `inb-p${n}`, kind: "message", state: undefined, correlation_id: undefined, unread: false, excerpt: `phone note ${n}` }));
+    stubFetch({ items: NOTES, openAsks: [] });
+    render(<Harness />);
+    await inThread("phone note 2");
+    expect(pg.top).toBe(2200);
+    // Reading up the page, a grown row leaves the reader there.
+    pg.top = 900;
+    fireEvent.scroll(window);
+    pg.height = 3600;
+    resize();
+    expect(pg.top).toBe(900);
+    delete (page as unknown as Record<string, unknown>).scrollHeight;
+    delete (page as unknown as Record<string, unknown>).clientHeight;
+    delete (page as unknown as Record<string, unknown>).scrollTop;
+    delete (document as unknown as Record<string, unknown>).scrollingElement;
+  });
+});
+
 describe("ConversationView forward", () => {
   it("forwards an item to the chosen agent with a note", async () => {
     const { calls } = stubFetch();

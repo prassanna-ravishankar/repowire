@@ -40,6 +40,7 @@ import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
 import { ForwardButton, ForwardPanel, type ForwardTarget } from "./Forward";
 import { MessageBody } from "./MessageBody";
+import { gapToEnd, pageToEnd, scrollingPage } from "../lib/scroll";
 
 /** What the Talk view shows. The page keeps it, so it survives tab switches. */
 export interface TalkState {
@@ -350,8 +351,14 @@ function Thread({
   // Held at an anchor, the thread never jumps to the bottom on its own.
   const pinned = useRef(!onLatest);
   const centredSeq = useRef<number | null>(null);
+  // Where the thread and the page last were, to tell which way a scroll went.
+  const lastTop = useRef({ thread: 0, page: 0 });
+  const follow = (el: HTMLElement) => {
+    toEnd(el);
+    lastTop.current = { thread: el.scrollTop, page: scrollingPage()?.scrollTop ?? 0 };
+  };
 
-  // Follow the newest item while the reader is at the bottom; a jump centres
+  // Follow the newest item while the reader is at the end; a jump centres
   // its item once (an item folded into another row is not looked for again).
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -363,8 +370,43 @@ function Thread({
       pinned.current = false;
       return;
     }
-    if (pinned.current) el.scrollTop = el.scrollHeight;
+    if (pinned.current) follow(el);
   }, [items, centred]);
+
+  // Rows that grow after the first paint (a font swapping in, a resize that
+  // rewraps a table) keep a reader at the end there, not short of it.
+  const list = useRef<HTMLOListElement>(null);
+  const shown = items.length > 0;
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (pinned.current) follow(el);
+    });
+    observer.observe(el);
+    if (list.current) observer.observe(list.current);
+    return () => observer.disconnect();
+  }, [shown]);
+
+  // Where the reader is. Only what scrolls says (the thread on a wide screen,
+  // the page on a phone), and only by direction: moving up leaves the end,
+  // reaching it rejoins. A scroll the browser makes on a resize or a layout
+  // switch moves nothing up the reader chose to leave.
+  const track = (key: "thread" | "page", top: number) => {
+    const el = scroller.current;
+    if (!el) return;
+    if (atEnd(el)) pinned.current = true;
+    else if (top < lastTop.current[key]) pinned.current = false;
+    lastTop.current[key] = top;
+  };
+  useEffect(() => {
+    const onPageScroll = () => {
+      const p = scrollingPage();
+      if (p) track("page", p.scrollTop);
+    };
+    window.addEventListener("scroll", onPageScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onPageScroll);
+  }, []);
 
   // Reading on any surface clears it everywhere: an item is read once it has
   // been on screen in a tab in front, never just for being loaded.
@@ -380,8 +422,7 @@ function Thread({
 
   const onScroll = () => {
     const el = scroller.current;
-    if (!el) return;
-    pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    if (el && el.scrollHeight > el.clientHeight) track("thread", el.scrollTop);
   };
 
   // Home offline: the banner above says so; nothing more here.
@@ -422,7 +463,7 @@ function Thread({
           </button>
         </div>
       )}
-      <ol className="space-y-2" aria-label="Conversation">
+      <ol ref={list} className="space-y-2" aria-label="Conversation">
         {items.map((item) => (
           <SeenItem
             key={item.id}
@@ -450,6 +491,17 @@ function Thread({
       )}
     </div>
   );
+}
+
+/** At the end of the thread: of the thread, and of the page where it scrolls. */
+function atEnd(thread: HTMLElement): boolean {
+  const p = scrollingPage();
+  return gapToEnd(thread) < 48 && (!p || gapToEnd(p) < 48);
+}
+
+function toEnd(thread: HTMLElement) {
+  thread.scrollTop = thread.scrollHeight;
+  pageToEnd();
 }
 
 /**

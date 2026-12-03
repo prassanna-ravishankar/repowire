@@ -24,6 +24,7 @@ import { fetchOn, isAgent, noAddressText, sendAddress } from "../lib/machines";
 import { useNameOf, type Party } from "../lib/names";
 import { useMachineChat } from "../lib/useEventStream";
 import { MessageBody } from "./MessageBody";
+import { pageToEnd } from "../lib/scroll";
 
 interface TranscriptTurn {
   role: "user" | "assistant";
@@ -592,6 +593,10 @@ export function PeerView({
   // until the reader scrolls back down to the newest message.
   const holdJumpRef = useRef(false);
   const bottomSeenRef = useRef<boolean | null>(null);
+  const toNewest = () => {
+    bottomRef.current?.scrollIntoView({ block: "end" });
+    pageToEnd();
+  };
   useEffect(() => {
     const el = bottomRef.current;
     if (!el || typeof IntersectionObserver === "undefined") return;
@@ -610,8 +615,25 @@ export function PeerView({
 
   useEffect(() => {
     if (protectedNow || holdJumpRef.current) return;
-    bottomRef.current?.scrollIntoView({ block: "end" });
+    toNewest();
   }, [thread.length, protectedNow]);
+
+  // Rows that grow after the first paint (a font swapping in, a resize that
+  // rewraps a table) keep a reader at the newest message there, not short of
+  // it; one reading further up stays put.
+  useEffect(() => {
+    // The rows (which grow) and the scroller round them (which a resize changes).
+    const content = bottomRef.current?.parentElement;
+    const viewport = content?.parentElement;
+    if (!content || !viewport || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (protectedNow || holdJumpRef.current || bottomSeenRef.current === false) return;
+      toNewest();
+    });
+    observer.observe(content);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [activeTab, protectedNow]);
 
   // The banner's jump: the chat tab, scrolled to the ask and ringed. An effect
   // declared after the peer-change reset above, which clears the highlight.
@@ -724,6 +746,7 @@ export function PeerView({
               onJump={jumpToSearchResult}
             />
             )}
+            <div data-testid="thread-content">
             {thread.length === 0 ? (
               <div className="py-10 font-mono text-xs leading-6 text-outline">
                 {timelineLoading && !timelineInitialized ? (
@@ -774,6 +797,7 @@ export function PeerView({
               })
             )}
             <div ref={bottomRef} />
+            </div>
           </div>
 
           {/* Session controls act on the agent's own machine: home can't. */}
