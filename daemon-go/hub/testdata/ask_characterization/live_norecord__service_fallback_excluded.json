@@ -4,12 +4,11 @@
     "stub": 1
   },
   "body": {
-    "detail": {
-      "error": "service_excluded",
-      "hint": "A routed ask is never delivered to a service or human peer unless routing.allow_service_targets is set. Name the peer to reach it.",
-      "peer": "beta",
-      "role": "service"
-    }
+    "detail": "A routed ask is never delivered to a service or human peer unless routing.allow_service_targets is set. Name the peer to reach it.",
+    "error": "service_excluded",
+    "hint": "A routed ask is never delivered to a service or human peer unless routing.allow_service_targets is set. Name the peer to reach it.",
+    "peer": "beta",
+    "role": "service"
   },
   "calls": [
     "--- request",

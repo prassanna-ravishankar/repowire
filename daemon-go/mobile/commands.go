@@ -54,8 +54,9 @@ func chatSend(ctx context.Context, d *DaemonPeer, surface, messageID, ref string
 		}
 		return "Too long to send to " + who + ": " + daemonDetail(result, resp, nil), nil
 	case resp.StatusCode >= 300:
+		// The code is flat (#871); an older daemon nests it under detail.
 		detail, _ := result["detail"].(map[string]any)
-		if textField(result, "code") == "no_orchestrator" || textField(detail, "error") == "no_orchestrator" {
+		if textField(result, "code") == "no_orchestrator" || textField(result, "error") == "no_orchestrator" || textField(detail, "error") == "no_orchestrator" {
 			return "No orchestrator is running. Start the message with @name to send it to an agent.", nil
 		}
 		return "Not sent: " + daemonDetail(result, resp, nil), nil

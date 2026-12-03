@@ -4,10 +4,9 @@
     "stub": 0
   },
   "body": {
-    "detail": {
-      "error": "no_target",
-      "hint": "No to_peer was given and routing.strategy is static, so nothing chooses a recipient. Name a peer."
-    }
+    "detail": "No to_peer was given and routing.strategy is static, so nothing chooses a recipient. Name a peer.",
+    "error": "no_target",
+    "hint": "No to_peer was given and routing.strategy is static, so nothing chooses a recipient. Name a peer."
   },
   "calls": [
     "--- request"
