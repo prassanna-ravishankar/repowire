@@ -73,3 +73,15 @@ describe("TerminalView aimed through a daemon reached directly", () => {
     expect(screen.getByText(/open it through the relay to see desk's terminal/)).toBeTruthy();
   });
 });
+
+describe("TerminalView without labels (a daemon before #832)", () => {
+  it("titles the terminal by the handle as before, a blank label included; by the label when there is one", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    for (const [peer, title] of [[PEER, "Terminal · @alpha"], [{ ...PEER, label: "" }, "Terminal · @alpha"], [{ ...PEER, label: "Alpha" }, "Terminal · Alpha"]] as const) {
+      const { unmount } = render(<TerminalView peer={peer} apiBase="" onBack={() => {}} />);
+      expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(title);
+      unmount();
+    }
+    vi.unstubAllGlobals();
+  });
+});

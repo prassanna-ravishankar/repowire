@@ -47,3 +47,15 @@ describe("BroadcastDialog", () => {
     expect((screen.getByRole("button", { name: "No one to reach here" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+describe("BroadcastDialog without labels (a daemon before #832)", () => {
+  it("lists agents by display name as before, a blank label included; a label when there is one", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    render(<BroadcastDialog apiBase="/api" peers={[peer({ peer_id: "a", display_name: "alpha" }), peer({ peer_id: "b", display_name: "beta", label: "" }), peer({ peer_id: "r", display_name: "repowire-3-claude-code", label: "Repowire 3" })]} onClose={() => {}} />);
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("dev / alpha");
+    expect(text).toContain("dev / beta");
+    expect(text).toContain("dev / Repowire 3");
+    expect(text).not.toMatch(/dev \/ @/);
+  });
+});

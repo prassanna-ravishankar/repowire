@@ -33,7 +33,7 @@ import { useNameOf, type Party } from "../lib/names";
 
 /** A conversation row as a party: its recorded name, its parts elsewhere, its peer id here. */
 function rowParty(row: ConversationRow | undefined, peer: string): Party {
-  return row?.remote ? { name: row.display_name, remote: row.remote } : { name: row?.display_name, peer_id: peer };
+  return row?.remote ? { name: row.display_name, label: row.label, remote: row.remote } : { name: row?.display_name, label: row?.label, peer_id: peer };
 }
 import { EmptyState } from "../../ui";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
@@ -556,7 +556,7 @@ function parties(name: (party: Party) => string, item: ConvItem): string {
 /** The conversation, named only when no party already names it. */
 function homeLabel(item: ConvItem): string | null {
   if (!item.peer_name || item.from?.name === item.peer_name || item.to?.name === item.peer_name) return null;
-  return `in @${item.peer_name}`;
+  return item.peer_label ? `in ${item.peer_label}` : `in @${item.peer_name}`;
 }
 
 function MessageRow({

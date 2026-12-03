@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Megaphone, RefreshCw } from "lucide-react";
 import { Button, Modal } from "../../ui";
 import type { Peer } from "../types";
-import { peerAddressable, peerLabel } from "../types";
+import { labelOf, peerAddressable, peerLabel } from "../types";
 
 // A broadcast from the dashboard (#453). It is mesh-wide, so it lives on its
 // own surface, never in a peer's composer: the dialog shows who it will
@@ -16,7 +16,7 @@ import { peerAddressable, peerLabel } from "../types";
 export function broadcastAudience(peers: Peer[]): Peer[] {
   return peers
     .filter((p) => (p.status === "online" || p.status === "busy") && (p.role === "agent" || p.role === "orchestrator" || p.role === undefined) && peerAddressable(p))
-    .sort((a, b) => (a.circle || "").localeCompare(b.circle || "") || peerLabel(a).localeCompare(peerLabel(b)));
+    .sort((a, b) => (a.circle || "").localeCompare(b.circle || "") || (labelOf(a) ?? peerLabel(a)).localeCompare(labelOf(b) ?? peerLabel(b)));
 }
 
 interface BroadcastResult {
@@ -128,7 +128,7 @@ export function BroadcastDialog({ apiBase, peers, onClose }: { apiBase: string; 
         <ul className="mt-2 max-h-32 overflow-y-auto font-mono text-[11px] text-on-surface-variant" aria-label="broadcast audience">
           {audience.map((p) => (
             <li key={p.peer_id}>
-              <span className="text-outline">{p.circle || "default"} /</span> {peerLabel(p)}
+              <span className="text-outline">{p.circle || "default"} /</span> {labelOf(p) ?? peerLabel(p)}
             </li>
           ))}
         </ul>

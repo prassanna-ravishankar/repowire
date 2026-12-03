@@ -694,3 +694,41 @@ describe("newestOpenAsk", () => {
     expect(newestOpenAsk([older], ALPHA.peer_id)).toBeNull();
   });
 });
+
+describe("ConversationView labels (#832)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("names an agent by its label in the header, its row and its items, and messages it at its handle's address", async () => {
+    const calls: Call[] = [];
+    const far = { peer: "opaque-7f3", remote: { machine: "desk", peer_id: "peer-9" }, display_name: "bob-claude-code@desk", label: "Bob on desk", role: "agent", online: true, unread_count: 0, open_asks_count: 0 };
+    const said: ConvItem = { ...ASK, id: "inb-far", peer: far.peer, peer_name: "bob-claude-code@desk", peer_label: "Bob on desk", from: { peer_id: far.peer, name: "bob-claude-code@desk", label: "Bob on desk", role: "agent", remote: far.remote }, excerpt: "desk is green", state: undefined, correlation_id: undefined, unread: false };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.startsWith("/conversations")) return jsonResponse({ conversations: [...ROWS.conversations, far] });
+      if (url.startsWith("/conversation?")) return jsonResponse({ peer: far.peer, remote: far.remote, zoom: "direct", items: [said], older: null, newer: null, open_asks: [] });
+      return jsonResponse({ ok: true });
+    }));
+    render(<Harness initial={{ ...INITIAL_TALK, peer: far.peer }} />);
+    expect(await screen.findByLabelText("Message Bob on desk")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /TALKING TO/i }).textContent).toContain("Bob on desk");
+    const li = (await screen.findByText("desk is green")).closest("li");
+    expect(li?.textContent).toContain("Bob on desk");
+    expect(li?.textContent).not.toContain("@bob-claude-code");
+    fireEvent.click(screen.getByRole("button", { name: /TALKING TO/i }));
+    const option = within(await screen.findByRole("listbox", { name: "Talking to" })).getAllByRole("option").find((o) => o.getAttribute("aria-selected") === "true");
+    expect(option?.textContent).toContain("Bob on desk");
+  });
+
+  it("an item in another agent's conversation says so by label", async () => {
+    const elsewhere: ConvItem = { ...ASK, id: "inb-x", peer: "repow-r3", peer_name: "repowire-3-claude-code", peer_label: "Repowire 3", from: { peer_id: "repow-o", name: "orchestrator-claude-code", label: "Orchestrator", role: "orchestrator" }, to: { name: "human", role: "human" }, excerpt: "tag is out", state: undefined, correlation_id: undefined, unread: false };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.startsWith("/conversations")) return jsonResponse(ROWS);
+      if (url.startsWith("/conversation?")) return jsonResponse({ peer: "*", zoom: "direct", items: [elsewhere], older: null, newer: null, open_asks: [] });
+      return jsonResponse({ ok: true });
+    }));
+    render(<Harness />);
+    const li = (await screen.findByText("tag is out")).closest("li");
+    expect(li?.textContent).toContain("Orchestrator");
+    expect(li?.textContent).toContain("in Repowire 3");
+  });
+});

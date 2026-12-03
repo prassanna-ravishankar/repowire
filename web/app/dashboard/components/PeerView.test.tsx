@@ -2526,3 +2526,26 @@ describe("PeerView composer: a human sends, no ask/notify choice", () => {
     expect(menu.textContent).not.toMatch(/notify/i);
   });
 });
+
+describe("PeerView labels (#832)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("titles the agent by its label and keeps its handle as the address", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    render(<PeerView peer={{ ...PEER, display_name: "orchestrator-claude-code", label: "Orchestrator" }} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Orchestrator");
+    expect(screen.getByPlaceholderText(/orchestrator-claude-code/)).toBeInTheDocument();
+  });
+});
+
+describe("PeerView without labels (a daemon before #832)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("titles the agent by its handle as before, a blank label included", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    for (const peer of [PEER, { ...PEER, label: "" }]) {
+      const { unmount } = render(<PeerView peer={peer} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+      expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("@alice");
+      unmount();
+    }
+  });
+});

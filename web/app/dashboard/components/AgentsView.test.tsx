@@ -255,3 +255,34 @@ describe("AgentsView", () => {
     expect(screen.getByRole("button", { name: /^Open @other:/ })).toBeTruthy();
   });
 });
+
+describe("AgentsView labels (#832)", () => {
+  it("a row reads by its label, its machine beside it as on desk; no label, the handle", () => {
+    const LAB = peer({ name: "repowire-3-claude-code", label: "Repowire 3", machine: "laptop.local" });
+    const FAR = peer({ name: "bob-claude-code", label: "Bob", machine: "desk.local", readOn: "desk" });
+    const PLAIN = peer({ name: "plain" });
+    view([LAB, FAR, PLAIN]);
+    expect(screen.getByRole("button", { name: /^Open Repowire 3 on laptop:/ }).textContent).toContain("R3");
+    expect(screen.getByRole("button", { name: /^Open Bob on desk:/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Open @plain@laptop:/ })).toBeTruthy();
+  });
+});
+
+describe("AgentsView without labels (a daemon before #832)", () => {
+  it("a row reads by its handle as before, a blank label included", () => {
+    view([peer({ name: "plain" }), peer({ name: "blank", label: "" })]);
+    expect(screen.getByRole("button", { name: /^Open @plain:/ }).textContent).toContain("@plain");
+    expect(screen.getByRole("button", { name: /^Open @blank:/ }).textContent).toContain("@blank");
+  });
+});
+
+describe("AgentsView search with labels (#832)", () => {
+  it("finds an agent by the label its row shows, and still by its handle", () => {
+    view([peer({ name: "repowire-3-claude-code", label: "Repowire 3" }), peer({ name: "plain" })]);
+    fireEvent.change(screen.getByLabelText("Search agents"), { target: { value: "Repowire 3" } });
+    expect(screen.getByRole("button", { name: /^Open Repowire 3:/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Open @plain:/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Search agents"), { target: { value: "repowire-3" } });
+    expect(screen.getByRole("button", { name: /^Open Repowire 3:/ })).toBeTruthy();
+  });
+});

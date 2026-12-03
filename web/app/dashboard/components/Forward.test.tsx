@@ -56,3 +56,19 @@ describe("ForwardPanel: an agent whose machine gave no address", () => {
     expect(posts[0]).toMatchObject({ to: "repow-a", forward: "inb-3" });
   });
 });
+
+describe("ForwardPanel labels (#832)", () => {
+  it("lists agents by label and says where it went by handle", async () => {
+    answer({ forwarded: "sent" });
+    const agents = [
+      { peer_id: "repow-a", name: "alpha", to: "repow-a@laptop" },
+      { peer_id: "repow-r", name: "repowire-3-claude-code", label: "Repowire 3", to: "repow-r@laptop" },
+    ];
+    render(<ForwardPanel itemId="inb-1" apiBase="" agents={agents} onDone={() => {}} />);
+    const options = Array.from((screen.getByLabelText("Forward to") as HTMLSelectElement).options).map((o) => o.textContent);
+    expect(options).toEqual(["@alpha", "Repowire 3"]);
+    fireEvent.change(screen.getByLabelText("Forward to"), { target: { value: "repow-r" } });
+    fireEvent.click(screen.getByRole("button", { name: "Forward" }));
+    expect((await screen.findByRole("status")).textContent).toBe("Forwarded to @repowire-3-claude-code");
+  });
+});
