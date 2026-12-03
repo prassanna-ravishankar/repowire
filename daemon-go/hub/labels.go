@@ -8,41 +8,63 @@ import (
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
-// labelMemo is one request's labels (#832): the roster is every peer the
-// registry knows (not the human) and every agent on another machine the inbox
-// has recorded, labelled together so a shared label falls back for both.
+// labelMemo is one request's labels (#832), computed once.
 type labelMemo struct {
 	once   sync.Once
 	labels map[string]string
 }
 
+// peerLabels are the labels of every peer the registry knows (but the human
+// and the surfaces, which have none) and of every agent on another machine
+// the inbox has recorded. Each machine's agents are labelled among
+// themselves, as each daemon labels its own: an agent on another machine
+// reads as that machine's daemon publishes it (remote_label), derived here
+// with the same helpers from the name the inbox recorded.
+//
+// Known gap (#866): a label that machine fell back to on a collision among
+// its own agents is reproduced only if home has recorded both of them; with
+// one, home reads "Bob on desk" where desk's remote_label says
+// bob-claude-code@desk. Storing remote_label with the record closes it.
 func (h *Hub) peerLabels(ctx context.Context) map[string]string {
-	var roster []proto.LabelPeer
+	var local []proto.LabelPeer
 	human, _ := h.humanPeer()
 	if h.reg != nil {
 		for _, p := range h.reg.GetAllPeers() {
 			if p.PeerID == human || p.Role == proto.RoleHuman || proto.IsInboxSurface(p) {
 				continue
 			}
-			roster = append(roster, proto.LabelPeer{ID: string(p.PeerID), Name: string(p.DisplayName), Orchestrator: p.Role == proto.RoleOrchestrator})
+			local = append(local, proto.LabelPeer{ID: string(p.PeerID), Name: string(p.DisplayName), Orchestrator: p.Role == proto.RoleOrchestrator})
 		}
 	}
-	if h.store != nil {
-		if remote, err := h.store.RemoteNames(ctx); err == nil {
-			for id, name := range remote {
-				ref := proto.Remote(id)
-				if ref == nil {
-					continue
-				}
-				name = strings.TrimSuffix(name, "@"+ref.Machine)
-				if proto.Remote(name) != nil {
-					continue // a record that kept the id, not a name
-				}
-				roster = append(roster, proto.LabelPeer{ID: id, Name: name, Machine: ref.Machine})
+	out := proto.Labels(local)
+	if h.store == nil {
+		return out
+	}
+	remote, err := h.store.RemoteNames(ctx)
+	if err != nil {
+		return out
+	}
+	byMachine := map[string][]proto.LabelPeer{}
+	for id, name := range remote {
+		ref := proto.Remote(id)
+		if ref == nil {
+			continue
+		}
+		name = strings.TrimSuffix(name, "@"+ref.Machine)
+		if proto.Remote(name) != nil {
+			continue // a record that kept the id, not a name
+		}
+		byMachine[ref.Machine] = append(byMachine[ref.Machine], proto.LabelPeer{ID: id, Name: name})
+	}
+	for machine, roster := range byMachine {
+		labels := proto.Labels(roster)
+		for _, p := range roster {
+			if label := proto.RemoteLabel(labels[p.ID], p.Name, machine); label != "" {
+				out[p.ID] = label
 			}
 		}
 	}
-	return proto.Labels(roster)
+	return out
 }
 
 // lookup is the projection's view of live state, labels included.

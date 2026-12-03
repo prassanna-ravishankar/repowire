@@ -211,44 +211,29 @@ func (h *Hub) peersEverywhere(ctx context.Context, local []PeerInfo, query url.V
 	}
 	wg.Wait()
 	var partial []string
-	// One labelling for the whole list, so a label two machines' agents
-	// would share falls back for both (#832). Only rows their own machine
-	// labelled take part: each daemon already left out the human, the
-	// bridges and nameless agents (and an older daemon labels none).
-	roster := make([]proto.LabelPeer, 0, len(rows))
-	for _, row := range rows {
-		if stringOf(row["label"]) != "" {
-			roster = append(roster, proto.LabelPeer{ID: stringOf(row["peer_id"]), Name: stringOf(row["display_name"]), Orchestrator: row["role"] == string(proto.RoleOrchestrator)})
-		}
-	}
 	for i, id := range others {
 		if failed[i] {
 			partial = append(partial, id)
 			continue
 		}
 		for _, row := range read[i] {
+			// Another machine's row reads as its daemon publishes it for a
+			// viewer elsewhere (remote_label, remote_name: #832); a daemon
+			// before them gives no label and the handle is built here.
 			peerID, name := stringOf(row["peer_id"]), stringOf(row["display_name"])
-			if stringOf(row["label"]) != "" {
-				roster = append(roster, proto.LabelPeer{ID: proto.Address(peerID, id), Name: name, Machine: id, Orchestrator: row["role"] == string(proto.RoleOrchestrator)})
-			}
 			row["machine"] = id
 			row["address"] = proto.Address(peerID, id)
-			if name != "" {
-				row["display_name"], row["name"] = name+"@"+id, name+"@"+id
+			if remote := stringOf(row["remote_name"]); remote != "" {
+				row["display_name"], row["name"] = remote, remote
+			} else if name != "" {
+				row["display_name"], row["name"] = proto.RemoteName(name, id), proto.RemoteName(name, id)
+			}
+			if label := stringOf(row["remote_label"]); label != "" {
+				row["label"] = label
+			} else {
+				delete(row, "label")
 			}
 			rows = append(rows, row)
-		}
-	}
-	labels := proto.Labels(roster)
-	for _, row := range rows {
-		key := stringOf(row["peer_id"])
-		if id := stringOf(row["machine"]); id != "" && id != selfID {
-			key = proto.Address(key, id)
-		}
-		if label := labels[key]; label != "" {
-			row["label"] = label
-		} else {
-			delete(row, "label")
 		}
 	}
 	out["peers"] = rows

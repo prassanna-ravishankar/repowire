@@ -42,34 +42,26 @@ func FriendlyName(name string, orchestrator bool) string {
 	return string(unicode.ToUpper(r)) + text[size:]
 }
 
-// LabelPeer is one roster entry: the peer's id, its display name, whether it
-// is an orchestrator, and its machine when it runs on another machine.
+// LabelPeer is one roster entry: the peer's id, its display name, and
+// whether it is an orchestrator. A roster is one machine's agents: each
+// machine labels only its own, and a viewer on another machine reads them
+// through RemoteLabel, whose " on <machine>" keeps them apart from its own.
 type LabelPeer struct {
-	ID, Name, Machine string
-	Orchestrator      bool
-}
-
-// label is the entry's friendly label, and fallback the name it keeps on a
-// collision: an agent on another machine reads "Bob on desk", else
-// bob-claude-code@desk.
-func (p LabelPeer) label() (label, fallback string) {
-	if p.Machine == "" {
-		return FriendlyName(p.Name, p.Orchestrator), p.Name
-	}
-	return FriendlyName(p.Name, false) + " on " + p.Machine, p.Name + "@" + p.Machine
+	ID, Name     string
+	Orchestrator bool
 }
 
 // Labels are the roster's labels by peer id. A label two peers would share
 // (case-insensitively) falls back to each one's display name; a peer with no
 // name has no label.
 func Labels(roster []LabelPeer) map[string]string {
-	friendly, fallback := make([]string, len(roster)), make([]string, len(roster))
+	friendly := make([]string, len(roster))
 	counts := map[string]int{}
 	for i, p := range roster {
 		if p.Name == "" {
 			continue
 		}
-		friendly[i], fallback[i] = p.label()
+		friendly[i] = FriendlyName(p.Name, p.Orchestrator)
 		counts[strings.ToLower(friendly[i])]++
 	}
 	out := make(map[string]string, len(roster))
@@ -77,10 +69,32 @@ func Labels(roster []LabelPeer) map[string]string {
 		switch {
 		case p.Name == "":
 		case counts[strings.ToLower(friendly[i])] > 1:
-			out[p.ID] = fallback[i]
+			out[p.ID] = p.Name
 		default:
 			out[p.ID] = friendly[i]
 		}
 	}
 	return out
+}
+
+// RemoteLabel is how a viewer on another machine reads an agent's label:
+// "Bob on desk", or name@machine when the label fell back to the name on a
+// collision on its own machine. No label, none.
+func RemoteLabel(label, name, machine string) string {
+	switch {
+	case label == "" || machine == "":
+		return ""
+	case label == name:
+		return RemoteName(name, machine)
+	}
+	return label + " on " + machine
+}
+
+// RemoteName is an agent's handle as a viewer on another machine reads it:
+// name@machine.
+func RemoteName(name, machine string) string {
+	if name == "" || machine == "" {
+		return name
+	}
+	return name + "@" + machine
 }

@@ -149,10 +149,12 @@ func TestPeersOnEveryMachine(t *testing.T) {
 		}
 		switch machine {
 		case "vm":
-			// vm's daemon labelled its agent and, as every daemon does, not its human.
+			// vm's daemon labels its agent for a viewer elsewhere and, as every
+			// daemon does, not its human; a daemon before #832 publishes neither.
 			_ = json.NewEncoder(w).Encode(map[string]any{"peers": []any{
-				map[string]any{"peer_id": "p-gpu", "display_name": "trainer", "label": "Trainer", "machine": "vm-container", "circle": "team"},
-				map[string]any{"peer_id": "p-human", "display_name": "human", "role": "human", "machine": "vm-container", "circle": "team"},
+				map[string]any{"peer_id": "p-gpu", "display_name": "trainer", "label": "Trainer", "remote_label": "Trainer on vm", "remote_name": "trainer@vm", "machine": "vm-container", "circle": "team"},
+				map[string]any{"peer_id": "p-human", "display_name": "human", "role": "human", "remote_name": "human@vm", "machine": "vm-container", "circle": "team"},
+				map[string]any{"peer_id": "p-old", "display_name": "legacy", "machine": "vm-container", "circle": "team"},
 			}})
 		case "gone":
 			w.WriteHeader(http.StatusNotFound)
@@ -174,7 +176,7 @@ func TestPeersOnEveryMachine(t *testing.T) {
 	defer srv.Close()
 	out := decodeBody(t, httpGet(t, srv.URL+"/peers?machines=all&circle=team"))
 	rows := anyList(out["peers"])
-	if len(rows) != 3 {
+	if len(rows) != 4 {
 		t.Fatalf("rows = %+v", out)
 	}
 	mine, _ := rows[0].(map[string]any)
@@ -187,8 +189,11 @@ func TestPeersOnEveryMachine(t *testing.T) {
 	}
 	// The human anywhere has no label: only rows their own machine labelled
 	// are labelled across machines.
-	if human, _ := rows[2].(map[string]any); human["role"] != "human" || human["label"] != nil {
+	if human, _ := rows[2].(map[string]any); human["role"] != "human" || human["label"] != nil || human["display_name"] != "human@vm" {
 		t.Fatalf("vm's human = %+v", human)
+	}
+	if old, _ := rows[3].(map[string]any); old["display_name"] != "legacy@vm" || old["label"] != nil {
+		t.Fatalf("an older daemon's row = %+v", old)
 	}
 	if partial := anyList(out["partial"]); len(partial) != 1 || partial[0] != "broken" {
 		t.Fatalf("partial = %+v, want only broken", out["partial"])

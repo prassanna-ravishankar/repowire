@@ -107,7 +107,7 @@ func TestRenderMachinePeers(t *testing.T) {
 	want := "MACHINE  NAME        STATUS  ROLE   BACKEND      CIRCLE  PEER_ID\n" +
 		"laptop   api         online  agent  claude-code  team    p-1\n" +
 		"vm       trainer@vm  busy    agent  pi           team    p-gpu\n" +
-		"\nCould not read the agents on broken just now.\n"
+		"\nCould not read the agents on broken just now; they're not listed.\n"
 	if b.String() != want {
 		t.Fatalf("output =\n%s\nwant\n%s", b.String(), want)
 	}
@@ -144,7 +144,7 @@ func TestJoinAnd(t *testing.T) {
 	}
 	var b strings.Builder
 	renderMachinePeers(&b, map[string]any{"partial": []any{"vm", "gpu", "ci"}})
-	if !strings.HasSuffix(b.String(), "\nCould not read the agents on vm, gpu and ci just now.\n") {
+	if !strings.HasSuffix(b.String(), "\nCould not read the agents on vm, gpu and ci just now; they're not listed.\n") {
 		t.Fatalf("notice = %q", b.String())
 	}
 }

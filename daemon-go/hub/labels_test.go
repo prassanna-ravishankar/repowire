@@ -29,8 +29,15 @@ func TestLabelsAreTheSameEverywhere(t *testing.T) {
 	for _, raw := range anyList(decodeBody(t, httpGet(t, alpha.srv.URL+"/peers"))["peers"]) {
 		row := raw.(map[string]any)
 		labels[fmt.Sprint(row["peer_id"])] = fmt.Sprint(row["label"])
-		if row["role"] == "human" && row["label"] != nil {
+		if row["role"] == "human" && (row["label"] != nil || row["remote_label"] != nil) {
 			t.Fatalf("the human has a label: %+v", row)
+		}
+		// As a viewer on another machine reads it, built here (#832).
+		if row["peer_id"] == string(carol.id) && (row["remote_label"] != "Repowire 3 on alpha" || row["remote_name"] != carol.name+"@alpha") {
+			t.Fatalf("carol's row for a viewer elsewhere = %v / %v", row["remote_label"], row["remote_name"])
+		}
+		if row["peer_id"] == string(apiA.id) && row["remote_label"] != apiA.name+"@alpha" {
+			t.Fatalf("a label that fell back reads name@machine elsewhere: %v", row["remote_label"])
 		}
 	}
 	if labels[string(carol.id)] != "Repowire 3" {

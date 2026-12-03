@@ -63,6 +63,12 @@ type PeerInfo struct {
 	CircleShared bool `json:"circle_shared"`
 	// Label is the name a person reads for the peer (proto.Labels, #832).
 	Label string `json:"label,omitempty"`
+	// RemoteLabel and RemoteName are the label and the handle as a viewer on
+	// another machine reads them ("Bob on desk", bob-claude-code@desk), with
+	// the relay on: what ?machines=all and a client reading this machine
+	// directly show, as given.
+	RemoteLabel string `json:"remote_label,omitempty"`
+	RemoteName  string `json:"remote_name,omitempty"`
 	// Address is how home routes to this peer across machines,
 	// peer_id@machine, with the relay on; clients send to it as given.
 	Address     string           `json:"address,omitempty"`
@@ -295,6 +301,10 @@ func (h *Hub) listPeers(w http.ResponseWriter, r *http.Request) {
 	for _, p := range peers {
 		info := h.peerToInfoWithHealth(ctx, p, injectionTimes)
 		info.Label = look.Label(string(p.PeerID))
+		if h.remote != nil && h.remote.self != "" {
+			info.RemoteLabel = proto.RemoteLabel(info.Label, string(p.DisplayName), h.remote.self)
+			info.RemoteName = proto.RemoteName(string(p.DisplayName), h.remote.self)
+		}
 		infos = append(infos, info)
 	}
 	if q.Get("machines") == "all" {
