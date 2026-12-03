@@ -25,6 +25,7 @@ import { useNameOf, type Party } from "../lib/names";
 import { useMachineChat } from "../lib/useEventStream";
 import { MessageBody } from "./MessageBody";
 import { pageToEnd } from "../lib/scroll";
+import { plainPreview } from "../lib/plain";
 
 interface TranscriptTurn {
   role: "user" | "assistant";
@@ -1232,8 +1233,7 @@ function inboxTag(item: InboxItem, humanPeerId: string | undefined, name: (party
 
 /** The first words of a message, for a reply's hint row. */
 function excerpt(text: string, max = 60): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+  return plainPreview(text, max);
 }
 
 /** Reply on one message: the composer then answers that message. */
@@ -2251,7 +2251,7 @@ function ComposeBar({
           // The reply answered the peer's open ask instead of opening one.
           setNotifyStatus({ ok: true, text: "answered" });
         } else if (data.correlation_id) {
-          const preview = msg.length > 60 ? msg.slice(0, 60) + "…" : msg;
+          const preview = plainPreview(msg, 60);
           const cid = data.correlation_id;
           const itemId = data.id || undefined;
           setPendingAsks((prev) => [

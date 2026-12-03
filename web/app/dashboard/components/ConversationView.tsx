@@ -41,6 +41,7 @@ import { AskAnswers } from "./AskAnswers";
 import { ForwardButton, ForwardPanel, type ForwardTarget } from "./Forward";
 import { MessageBody } from "./MessageBody";
 import { gapToEnd, pageToEnd, scrollingPage } from "../lib/scroll";
+import { plainPreview } from "../lib/plain";
 
 /** What the Talk view shows. The page keeps it, so it survives tab switches. */
 export interface TalkState {
@@ -533,8 +534,14 @@ function SeenItem({ id, onSeen, className, children }: { id: string; onSeen?: (i
   );
 }
 
+/** Someone, not an empty `to` (a transcript turn has no recipient): a name,
+ *  an id, a machine or the human. The app's rule. */
+function isParty(party?: ConvParty): party is ConvParty {
+  return Boolean(party && (party.name || party.peer_id || party.remote || party.role === "human"));
+}
+
 function partyName(name: (party: Party) => string, party?: ConvParty): string {
-  if (!party) return "";
+  if (!isParty(party)) return "";
   if (party.role === "human") return "You";
   return name(party);
 }
@@ -606,7 +613,7 @@ function MessageRow({
       >
         <div className="mb-1 flex flex-wrap items-center gap-2 font-mono text-[10px] text-outline">
           <span className={cn("font-semibold", item.unread ? "text-on-surface" : "text-outline")}>{partyName(name, item.from)}</span>
-          {mine && item.to && <span>→ {partyName(name, item.to)}</span>}
+          {mine && isParty(item.to) && <span>→ {partyName(name, item.to)}</span>}
           {showPeer && homeLabel(item) && <span>{homeLabel(item)}</span>}
           {item.kind === "ask" && <span className="rounded border border-warning/40 px-1 uppercase text-warning">ask</span>}
           {item.kind === "notice" && <span className="rounded border border-border px-1 uppercase">notice</span>}
@@ -648,7 +655,7 @@ function MessageRow({
         <div className="flex gap-3">
           {/* An open choice is answered by its chips; text can't answer it. */}
           {onReply && !mine && !(openAsk && item.question_kind === "choice") && (
-            <button onClick={() => onReply(item)} aria-label={`Reply to ${partyName(name, item.from) || "this"}: ${item.excerpt.slice(0, 40)}`} className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] text-outline hover:text-on-surface">
+            <button onClick={() => onReply(item)} aria-label={`Reply to ${partyName(name, item.from) || "this"}: ${plainPreview(item.excerpt, 40)}`} className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] text-outline hover:text-on-surface">
               <CornerDownRight className="h-3 w-3" /> reply
             </button>
           )}
@@ -692,7 +699,7 @@ function ActivityRow({ item, showPeer }: { item: ConvItem; showPeer: boolean }) 
       <span className="shrink-0 uppercase tracking-[0.1em]">{item.type}</span>
       {parties(name, item) && <span className="shrink-0">{parties(name, item)}</span>}
       {showPeer && homeLabel(item) && <span className="shrink-0">{homeLabel(item)}</span>}
-      <span className="min-w-0 flex-1 truncate text-on-surface-variant">{item.excerpt}</span>
+      <span className="min-w-0 flex-1 truncate text-on-surface-variant">{plainPreview(item.excerpt)}</span>
       <span className="shrink-0" title={item.created_at}>{timeAgo(item.created_at)}</span>
     </div>
   );

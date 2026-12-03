@@ -5,6 +5,7 @@ import { Forward } from "lucide-react";
 import { cn } from "../lib/utils";
 import { sendConversation } from "../lib/conversation";
 import { noAddressText } from "../lib/machines";
+import { plainPreview } from "../lib/plain";
 
 /** An agent an item can be forwarded to. */
 export interface ForwardTarget {
@@ -18,7 +19,7 @@ export interface ForwardTarget {
 /** The "forward" action under an item, the same in every view. */
 export function ForwardButton({ excerpt, onClick }: { excerpt: string; onClick: () => void }) {
   return (
-    <button onClick={onClick} aria-label={`Forward: ${excerpt.slice(0, 40)}`} className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] text-outline hover:text-on-surface">
+    <button onClick={onClick} aria-label={`Forward: ${plainPreview(excerpt, 40)}`} className="mt-1 inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.12em] text-outline hover:text-on-surface">
       <Forward className="h-3 w-3" /> forward
     </button>
   );

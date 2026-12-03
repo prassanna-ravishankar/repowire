@@ -74,6 +74,12 @@ describe("InboxView", () => {
     expect(document.body.textContent).not.toMatch(/remote:desk|@peer-9/);
   });
 
+  it("a list row is the message as one plain line, without its markdown markers", async () => {
+    stubFetch([{ ...NOTIFY, id: "inb-md", text: "## Status\n**all green**, see [the run](https://ci.example/1)\n- api\n- web" }]);
+    render(<Harness />);
+    expect(await screen.findByText("Status all green, see the run api web")).toBeInTheDocument();
+  });
+
   it("lists items newest first with kind, sender and unread state", async () => {
     stubFetch([ASK, NOTIFY, OLD_READ]);
     render(<Harness />);
