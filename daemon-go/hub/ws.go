@@ -564,10 +564,12 @@ func (h *Hub) dispatch(ctx context.Context, id proto.PeerID, raw []byte) {
 			log.Printf("ws: bad status frame from %s: %v", id, err)
 			return
 		}
-		_ = h.reg.UpdateStatus(ctx, id, normalizeStatus(f.Status))
+		status := normalizeStatus(f.Status)
+		var turn *proto.TurnState
 		if f.TurnState != nil && validTurnState(*f.TurnState) {
-			h.reg.UpdateTurnState(ctx, id, *f.TurnState)
+			turn = f.TurnState
 		}
+		_ = h.reg.ReportStatus(ctx, id, &status, turn)
 
 	case proto.FramePong:
 		h.transport.ResolvePong(id, decodeMap(raw))

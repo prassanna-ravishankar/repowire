@@ -69,13 +69,14 @@ func (r *sessionFakeRegistry) ResolvePeer(name string, circle *string) (*proto.P
 	return nil, nil
 }
 
-func (r *sessionFakeRegistry) UpdateStatus(ctx context.Context, id proto.PeerID, status proto.PeerStatus) error {
-	r.statusSet[id] = status
+func (r *sessionFakeRegistry) ReportStatus(ctx context.Context, id proto.PeerID, status *proto.PeerStatus, ts *proto.TurnState) error {
+	if ts != nil {
+		r.turnSet[id] = *ts
+	}
+	if status != nil {
+		r.statusSet[id] = *status
+	}
 	return nil
-}
-
-func (r *sessionFakeRegistry) UpdateTurnState(ctx context.Context, id proto.PeerID, ts proto.TurnState) {
-	r.turnSet[id] = ts
 }
 
 func (r *sessionFakeRegistry) UpdateModelByName(ctx context.Context, identifier, model string) (bool, error) {

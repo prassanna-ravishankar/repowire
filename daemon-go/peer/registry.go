@@ -1407,23 +1407,30 @@ func (r *Registry) markOffline(ctx context.Context, id proto.PeerID, terminal bo
 // target PeerStatus; we translate it to the matching lifecycle event so illegal
 // moves still fail loud.
 func (r *Registry) UpdateStatus(ctx context.Context, id proto.PeerID, status proto.PeerStatus) error {
+	_, err := r.updateStatus(ctx, id, status)
+	return err
+}
+
+// updateStatus applies a status and records peer_status, carrying the peer's
+// turn state, reporting whether it recorded one.
+func (r *Registry) updateStatus(ctx context.Context, id proto.PeerID, status proto.PeerStatus) (bool, error) {
 	r.mu.Lock()
 	ps, ok := r.peers[id]
 	if !ok {
 		r.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	event, ok := statusToEvent(status)
 	if !ok {
 		r.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	old := ps.state
 	next, err := Apply(ps.state, event)
 	if err != nil {
 		r.emitContradiction(ctx, id, ps.peer.DisplayName, ps.state, event)
 		r.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	now := time.Now().UTC()
 	ps.state = next
@@ -1431,10 +1438,10 @@ func (r *Registry) UpdateStatus(ctx context.Context, id proto.PeerID, status pro
 		ps.peer.Status = s
 	}
 	ps.peer.LastSeen = &now
-	name := ps.peer.DisplayName
+	name, turn := ps.peer.DisplayName, ps.peer.TurnState
 	r.mu.Unlock()
 
-	r.appendEvent(ctx, Event{Type: "peer_status", Timestamp: now, PeerID: id, PeerName: name, SessionID: id, Payload: map[string]any{"status": string(status)}})
+	r.appendEvent(ctx, Event{Type: "peer_status", Timestamp: now, PeerID: id, PeerName: name, SessionID: id, Payload: statusPayload(string(status), turn)})
 
 	// OFFLINE->(ONLINE|BUSY) drains any stashed replies owed to this asker.
 	// Redelivery is NOT ACP-specific (it was wrongly gated on the experiment flag,
@@ -1443,7 +1450,7 @@ func (r *Registry) UpdateStatus(ctx context.Context, id proto.PeerID, status pro
 	if old == StateOffline && (next == StateOnline || next == StateBusy) {
 		r.scheduleRedelivery(ctx, id)
 	}
-	return nil
+	return true, nil
 }
 
 // SocketAttached ends the attaching window AllocateAndRegister opened for a
@@ -1481,15 +1488,59 @@ func statusToEvent(status proto.PeerStatus) (LifecycleEvent, bool) {
 	return "", false
 }
 
-// UpdateTurnState updates per-turn progress (orthogonal to lifecycle status).
-func (r *Registry) UpdateTurnState(ctx context.Context, id proto.PeerID, ts proto.TurnState) {
+// UpdateTurnState updates per-turn progress (orthogonal to lifecycle status)
+// and reports whether it changed. It records no event; ReportStatus does.
+func (r *Registry) UpdateTurnState(ctx context.Context, id proto.PeerID, ts proto.TurnState) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if ps, ok := r.peers[id]; ok {
-		ps.peer.TurnState = ts
-		now := time.Now().UTC()
-		ps.peer.LastSeen = &now
+	ps, ok := r.peers[id]
+	if !ok {
+		return false
 	}
+	changed := ps.peer.TurnState != ts
+	ps.peer.TurnState = ts
+	now := time.Now().UTC()
+	ps.peer.LastSeen = &now
+	return changed
+}
+
+// ReportStatus applies a runtime's report (a session update or a status
+// frame): its turn state first, then its status, so the one peer_status it
+// records carries both (#865: a surface applies the event in place instead of
+// rereading every peer). A turn state that changed with no status records one
+// too, with the status the peer has.
+func (r *Registry) ReportStatus(ctx context.Context, id proto.PeerID, status *proto.PeerStatus, ts *proto.TurnState) error {
+	turnChanged := ts != nil && r.UpdateTurnState(ctx, id, *ts)
+	if status != nil {
+		recorded, err := r.updateStatus(ctx, id, *status)
+		if err != nil || recorded {
+			return err
+		}
+	}
+	if !turnChanged {
+		return nil
+	}
+	r.mu.Lock()
+	ps, ok := r.peers[id]
+	if !ok {
+		r.mu.Unlock()
+		return nil
+	}
+	name, now := ps.peer.DisplayName, time.Now().UTC()
+	payload := statusPayload(string(ps.peer.Status), ps.peer.TurnState)
+	r.mu.Unlock()
+	r.appendEvent(ctx, Event{Type: "peer_status", Timestamp: now, PeerID: id, PeerName: name, SessionID: id, Payload: payload})
+	return nil
+}
+
+// statusPayload is a peer_status event's payload: the status, and the turn
+// state when the peer has one.
+func statusPayload(status string, turn proto.TurnState) map[string]any {
+	payload := map[string]any{"status": status}
+	if turn != "" {
+		payload["turn_state"] = string(turn)
+	}
+	return payload
 }
 
 // SetCircle moves a peer between circles, keeping the durable mapping in sync —
