@@ -479,7 +479,12 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 	if peer == conversation.AllPeers {
 		filter = ""
 	}
-	want := func(t string) bool { return len(types) == 0 || types[t] }
+	// No filter is the default view: the conversation and what needs
+	// attention, not peer and system events (conversation.DefaultTypes).
+	if len(types) == 0 {
+		types = conversation.DefaultTypes
+	}
+	want := func(t string) bool { return types[t] }
 	n := limit + 1
 	var all []conversation.Item
 	var pageMsgs []state.PeerMessage
@@ -516,7 +521,9 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 			return nil, nil, err
 		}
 		for _, t := range traces {
-			all = append(all, conversation.TraceItem(t, look))
+			if it, shown := conversation.TraceItem(t, look); shown {
+				all = append(all, it)
+			}
 		}
 	}
 	var eventTypes []string

@@ -7,7 +7,6 @@ package conversation
 
 import (
 	"sort"
-	"strings"
 
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -49,10 +48,11 @@ func MessageItem(m *state.PeerMessage, look Lookup) Item {
 	it := Item{
 		ID: m.ID, Source: "message", Kind: kind, Type: "message",
 		Peer: m.FromPeerID, PeerName: m.FromName,
-		From: party(m.FromPeerID, m.FromName, look), To: party(m.PeerID, m.PeerName, look),
+		From: party(m.FromPeerID, m.FromName, look), To: partyPtr(party(m.PeerID, m.PeerName, look)),
 		Excerpt: Excerpt(m.Text), CreatedAt: m.CreatedAt,
 		CorrelationID: m.CorrelationID, ThreadID: m.CorrelationID, InReplyTo: m.InReplyTo,
 	}
+	it.Text, it.TextCut = Body(m.Text)
 	if fromHuman(m, look) {
 		it.From, it.Peer, it.PeerName = humanParty(look), m.PeerID, it.To.Name
 		it.Surface = Surface(firstNonEmpty(m.Surface, legacySurface(m.FromName)))
@@ -78,10 +78,29 @@ func fromHuman(m *state.PeerMessage, look Lookup) bool {
 	return look.IsHuman(m.FromName)
 }
 
-// TraceItem is a trace stage as an activity item. Its conversation is the
-// agent it involves: the recipient, or the sender when the recipient is the
-// human (empty when neither is known; the caller places it by its anchor).
-func TraceItem(t Trace, look Lookup) Item {
+// traceLabels are the trace stages a human ever sees, in plain words. A
+// delivery shows as state on its message (as at Direct), so a delivery row
+// appears only when it needs attention; an ask's outcome is state on the ask
+// too, so ask_flow rows are the moves someone made. Every other stage
+// (created, routed, route_decision, route_shadow, resolved_peer,
+// thread_input_accepted, inbox_*, ...) is internal and never shown.
+var traceLabels = map[string]string{
+	"queued": "queued for its next turn", "deferred": "queued for its next turn", "remote_queued": "queued for its next turn",
+	"send_failed": "not delivered", "not_delivered": "not delivered", "route_failed": "not delivered",
+	"no_connection": "not delivered", "injection_failed": "not delivered", "delivery_parked": "not delivered",
+	"uncertain": "not delivered", "restore_failed": "not delivered", "pending_reply_lost": "not delivered",
+	"delegated": "handed to another agent", "reassigned": "reassigned", "nudged": "nudged", "cancelled": "withdrawn",
+}
+
+// TraceItem is a trace stage as an activity item, false for a stage no human
+// sees (traceLabels). Its conversation is the agent it involves: the
+// recipient, or the sender when the recipient is the human (empty when
+// neither is known; the caller places it by its anchor).
+func TraceItem(t Trace, look Lookup) (Item, bool) {
+	label, shown := traceLabels[t.Stage]
+	if !shown {
+		return Item{}, false
+	}
 	typ := "delivery"
 	if askFlow[t.Stage] {
 		typ = "ask_flow"
@@ -96,25 +115,49 @@ func TraceItem(t Trace, look Lookup) Item {
 	it := Item{
 		ID: "tr-" + t.ID, Source: "event", Kind: "activity", Type: typ,
 		Peer: peer, PeerName: name(peer, look),
-		From: traceParty(t.FromPeerID, look), To: traceParty(t.PeerID, look),
-		Excerpt: strings.TrimSpace(t.Kind + " " + t.Stage), CreatedAt: t.TS, State: t.Status,
+		From: traceParty(t.FromPeerID, look), Excerpt: label, CreatedAt: t.TS, State: t.Status,
 		ThreadID: t.TraceID,
+	}
+	if t.PeerID != "" {
+		it.To = partyPtr(traceParty(t.PeerID, look))
 	}
 	if t.Kind == "ask" {
 		it.CorrelationID = t.TraceID
 	}
-	return it
+	return it, true
 }
+
+func partyPtr(p Party) *Party { return &p }
+
+// eventLabels are the journal events a human sees under the Peers and
+// System filters, in plain words; a type with no label shows its own text
+// (a job's or a schedule's note, a transcript turn). peer_contradiction and
+// retention_swept are internal and never shown.
+var eventLabels = map[string]string{
+	"peer_online": "came online", "peer_offline": "went offline", "peer_renamed": "was renamed", "peer_reaped": "was removed",
+	"relay_connected": "relay connected", "relay_disconnected": "relay disconnected", "daemon_started": "daemon started",
+}
+
+var eventHidden = map[string]bool{"peer_contradiction": true, "retention_swept": true}
+
+// DefaultTypes are the types All shows when the filter names none: the
+// conversation (messages, turns) and what needs attention (delivery and
+// ask_flow rows, which are attention or a person's move only). Peer and
+// system events show under their own filters.
+var DefaultTypes = map[string]bool{"message": true, "turn": true, "delivery": true, "ask_flow": true}
 
 // EventItem is a journal event as an item; false for a type All leaves out.
 func EventItem(e Event) (Item, bool) {
 	typ, ok := EventTypes[e.Type]
-	if !ok {
+	if !ok || eventHidden[e.Type] {
 		return Item{}, false
 	}
 	kind := "activity"
-	excerpt := strings.ReplaceAll(e.Type, "_", " ")
-	if e.Text != "" {
+	excerpt, labelled := eventLabels[e.Type]
+	if !labelled {
+		if e.Text == "" {
+			return Item{}, false
+		}
 		excerpt = Excerpt(e.Text)
 	}
 	return Item{
@@ -270,7 +313,9 @@ func Chatter(direct []Item, l Linked, msgs []state.PeerMessage, traces []Trace, 
 	}
 	for _, t := range traces {
 		if anchor := l.Refs[t.TraceID]; anchor != "" && askFlow[t.Stage] {
-			out = append(out, place(TraceItem(t, look), anchor))
+			if it, shown := TraceItem(t, look); shown {
+				out = append(out, place(it, anchor))
+			}
 		}
 	}
 	SortOldestFirst(out)
