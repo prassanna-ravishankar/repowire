@@ -2489,8 +2489,8 @@ function ComposeBar({
                 {a.preview}
               </div>
               {a.state === "answered" && a.reply && (
-                <div className="mt-1.5 max-h-24 overflow-y-auto whitespace-pre-wrap pl-5 text-on-surface-variant">
-                  {a.reply}
+                <div className="mt-1.5 max-h-24 overflow-y-auto pl-5 text-on-surface-variant" data-testid="ask-reply">
+                  <MessageBody text={a.reply} />
                 </div>
               )}
               <div className="pl-5">

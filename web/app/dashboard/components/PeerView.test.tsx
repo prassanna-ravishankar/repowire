@@ -1479,6 +1479,23 @@ describe("PeerView composer modes (ask | notify)", () => {
     expect(await screen.findByText("the cache is warm")).toBeInTheDocument();
   });
 
+  it("an answer's full reply under your asks renders as markdown, like every message body", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/conversation" && init?.method === "POST") return new Response(JSON.stringify({ ok: true, id: "inb-m", correlation_id: "ask-66" }), { status: 200 });
+      return new Response(JSON.stringify({}), { status: 200 });
+    }));
+    const { rerender } = render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} conversationSignal={0} />);
+    fireEvent.change(textarea(), { target: { value: "status?" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    await waitFor(() => expect(screen.getByTestId("send-state")).toBeInTheDocument());
+    const frame = { id: "ev-2", type: "notification", text: `[ack #ask-66 from @${PEER.display_name}] all **green**\n- api\n- web`, timestamp: "2026-12-02T10:00:05Z" } as unknown as Event;
+    rerender(<PeerView peer={PEER} events={[frame]} apiBase="" onClose={() => {}} onSent={() => {}} conversationSignal={0} />);
+    const reply = await screen.findByTestId("ask-reply");
+    expect(within(reply).getByText("green").tagName).toBe("STRONG");
+    expect(within(reply).getAllByRole("listitem")).toHaveLength(2);
+  });
+
   it("a declined send says so, with the agent's reason", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
