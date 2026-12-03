@@ -320,9 +320,10 @@ An item is `{id, source, kind, type, peer, peer_name, from, to, excerpt, created
 - `question_kind`, and `options` for a choice;
 - `answer: {text, option_id, surface, at}`, the human's answer folded under an ask;
 - `resolution: {state, by, by_name, reason, at}`;
-- `surface`.
+- `surface`;
+- `text` on Direct items (`source: "inbox"`): the whole body, up to 8,192 bytes, cut at a character boundary beyond that, with `text_cut: true`. Chatter and All items carry only the 200-character `excerpt`.
 
-`from` and `to` are `{peer_id, name, role}`, and the human is always `{name: "human", role: "human"}`. Surface names are mapped when read: `ios` reads `app`, `dashboard` reads `web`. Bodies are not included; fetch them with `GET /inbox/{id}`.
+`from` and `to` are `{peer_id, name, role}`, and the human is always `{name: "human", role: "human"}`. Surface names are mapped when read: `ios` reads `app`, `dashboard` reads `web`. Direct items carry their body as `text` (above); a body over 8,192 bytes is whole in `GET /inbox/{id}`.
 
 Errors: **400** for a missing `peer`, an unknown `zoom` or `types` value, `types` below `all`, more than one cursor, or a bad `limit`; **404** for an unknown `peer` (a retired peer with items still opens) or an `around` item outside the conversation; **503** when the inbox is off. `open_asks` entries are `{id, peer, peer_name, correlation_id, excerpt, created_at, question_kind}`, placed like items. The `*` row and unknown peers have no `role` or `online`.
 

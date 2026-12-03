@@ -29,6 +29,10 @@ const AllPeers = "*"
 // ExcerptLen bounds an item's excerpt, in runes; bodies are pulled by id.
 const ExcerptLen = 200
 
+// TextCap is the most of a Direct item's body an item carries as text, in
+// bytes; a longer body is cut at a rune boundary and says text_cut.
+const TextCap = 8192
+
 // Party is one end of an item.
 type Party struct {
 	PeerID string `json:"peer_id,omitempty"`
@@ -62,15 +66,20 @@ type Option struct {
 
 // Item is one entry of a conversation (design section 2a).
 type Item struct {
-	ID            string `json:"id"`
-	Source        string `json:"source"`
-	Kind          string `json:"kind"`
-	Type          string `json:"type"`
-	Peer          string `json:"peer"`
-	PeerName      string `json:"peer_name"`
-	From          Party  `json:"from"`
-	To            Party  `json:"to"`
-	Excerpt       string `json:"excerpt"`
+	ID       string `json:"id"`
+	Source   string `json:"source"`
+	Kind     string `json:"kind"`
+	Type     string `json:"type"`
+	Peer     string `json:"peer"`
+	PeerName string `json:"peer_name"`
+	From     Party  `json:"from"`
+	To       Party  `json:"to"`
+	Excerpt  string `json:"excerpt"`
+	// Text is a Direct item's whole body, up to TextCap bytes; TextCut is
+	// true when even that was cut. Chatter and All items carry only the
+	// excerpt.
+	Text          string `json:"text,omitempty"`
+	TextCut       bool   `json:"text_cut,omitempty"`
 	CreatedAt     string `json:"created_at"`
 	Unread        bool   `json:"unread"`
 	State         string `json:"state,omitempty"`
@@ -169,6 +178,19 @@ func Surface(name string) string {
 }
 
 // Excerpt is text's first ExcerptLen runes on one line.
+// Body is text as a Direct item carries it: whole up to TextCap bytes,
+// else cut at the last rune boundary within the cap, and cut reports it.
+func Body(text string) (body string, cut bool) {
+	if len(text) <= TextCap {
+		return text, false
+	}
+	end := TextCap
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end], true
+}
+
 func Excerpt(text string) string {
 	flat := strings.Join(strings.Fields(text), " ")
 	if utf8.RuneCountInString(flat) <= ExcerptLen {
@@ -276,6 +298,7 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 		Excerpt: Excerpt(item.Text), CreatedAt: item.CreatedAt,
 		CorrelationID: item.CorrelationID, InReplyTo: item.InReplyTo,
 	}
+	out.Text, out.TextCut = Body(item.Text)
 	if item.Direction == state.InboxOut {
 		out.Kind = "message"
 		out.From = human
