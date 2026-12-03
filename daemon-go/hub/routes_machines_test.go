@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -208,5 +210,61 @@ func TestPeersOnEveryMachine(t *testing.T) {
 	// Without machines=all, /peers is this machine's, unchanged.
 	if plain := decodeBody(t, httpGet(t, srv.URL+"/peers")); len(anyList(plain["peers"])) != 1 || plain["partial"] != nil {
 		t.Fatalf("plain /peers = %+v", plain)
+	}
+}
+
+// countingRelay answers MachineDescriptors once released, counting calls.
+type countingRelay struct {
+	fakeMachinesRelay
+	calls   atomic.Int32
+	release chan struct{}
+}
+
+func (c *countingRelay) MachineDescriptors(ctx context.Context) ([]map[string]any, string, string, error) {
+	c.calls.Add(1)
+	<-c.release
+	return c.fakeMachinesRelay.MachineDescriptors(ctx)
+}
+
+// Concurrent machine reads share one relay round trip (#865), and each gets
+// its own rows: one caller marking its row never touches another's.
+func TestConcurrentMachineReadsShareOneRoundTrip(t *testing.T) {
+	relay := &countingRelay{fakeMachinesRelay: fakeMachinesRelay{home: "laptop", rows: []map[string]any{{"id": "laptop"}, {"id": "vm"}}}, release: make(chan struct{})}
+	h := newTestHub(t)
+	var entered atomic.Int32 // machinesAnswer reads self just before the shared call
+	h.WithMachines(func() map[string]any { entered.Add(1); return map[string]any{"id": "laptop", "kind": "daemon"} }, relay)
+	const n = 10
+	answers := make([]map[string]any, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			answers[i], _ = h.machinesAnswer(context.Background())
+		}()
+	}
+	for entered.Load() < n || relay.calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond) // from self() into the call in flight
+	close(relay.release)
+	wg.Wait()
+	if got := relay.calls.Load(); got != 1 {
+		t.Fatalf("relay round trips = %d, want 1", got)
+	}
+	first := answers[0]["machines"].([]map[string]any)
+	first[0]["mutated"] = true
+	for i, a := range answers[1:] {
+		rows := a["machines"].([]map[string]any)
+		if rows[0]["mutated"] != nil || rows[0]["self"] != true || len(rows) != 2 {
+			t.Fatalf("answer %d shares rows or lost its marks: %+v", i+1, rows)
+		}
+	}
+	// Once it returned, the next read asks the relay again: nothing is kept.
+	relay.release = make(chan struct{})
+	close(relay.release)
+	h.machinesAnswer(context.Background())
+	if got := relay.calls.Load(); got != 2 {
+		t.Fatalf("a later read must ask again (no cache): %d round trips", got)
 	}
 }

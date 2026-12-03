@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"golang.org/x/sync/singleflight"
 	"io"
 	"maps"
 	"net/http"
@@ -27,6 +28,10 @@ type machinesRelay interface {
 type machinesDeps struct {
 	self  func() map[string]any
 	relay machinesRelay
+	// describe shares one relay round trip among concurrent machine reads
+	// (#865's burst): N GET /peers?machines=all at once cost one
+	// machine_list, never a cache; each caller gets its own copy.
+	describe singleflight.Group
 }
 
 // WithMachines wires GET /machines. self describes this machine; relay is
@@ -94,6 +99,31 @@ func (h *Hub) handleMachines(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, answer)
 }
 
+// describedMachines is one relay answer, shared by the callers that asked
+// while it was in flight.
+type describedMachines struct {
+	rows       []map[string]any
+	home, seen string
+}
+
+// describeMachines is the relay's machine list. Concurrent callers share one
+// round trip, bounded by its own timeout so a caller that gives up does not
+// fail the others; each gets its own copy of the rows to mark.
+func (h *Hub) describeMachines(ctx context.Context) ([]map[string]any, string, string, error) {
+	v, err, _ := h.machines.describe.Do("machines", func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		rows, home, seen, err := h.machines.relay.MachineDescriptors(ctx)
+		return describedMachines{rows, home, seen}, err
+	})
+	d, _ := v.(describedMachines)
+	rows := make([]map[string]any, len(d.rows))
+	for i, row := range d.rows {
+		rows[i] = cloneMap(row)
+	}
+	return rows, d.home, d.seen, err
+}
+
 // machinesAnswer is GET /machines' answer, and the MCP list_machines tool's
 // before its rows are projected; ok is false when machines are not wired.
 func (h *Hub) machinesAnswer(ctx context.Context) (map[string]any, bool) {
@@ -103,9 +133,7 @@ func (h *Hub) machinesAnswer(ctx context.Context) (map[string]any, bool) {
 	self := h.machines.self()
 	id, _ := self["id"].(string)
 	if h.machines.relay != nil {
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		rows, home, seen, err := h.machines.relay.MachineDescriptors(ctx)
+		rows, home, seen, err := h.describeMachines(ctx)
 		if err == nil {
 			found := false
 			for _, row := range rows {
