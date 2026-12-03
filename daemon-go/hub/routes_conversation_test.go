@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -149,7 +150,7 @@ func TestConversationChatterAndAll(t *testing.T) {
 	}
 	anchor := itemIDs(direct)[0]
 	chatter := s.conversation(t, "peer="+string(alpha.id)+"&zoom=chatter")
-	var sawAsk, sawReply, sawClose bool
+	var sawAsk, sawReply bool
 	for _, raw := range anyList(chatter["items"]) {
 		it := raw.(map[string]any)
 		if it["source"] == "inbox" {
@@ -163,12 +164,13 @@ func TestConversationChatterAndAll(t *testing.T) {
 			sawAsk = true
 		case it["source"] == "message" && it["correlation_id"] == subCID:
 			sawReply = true
-		case it["type"] == "ask_flow" && it["excerpt"] == "ask closed":
-			sawClose = true
+		case it["type"] == "ask_flow":
+			// An ask's close is state on the ask, not a row (v0.22.1).
+			t.Fatalf("chatter shows an ask outcome as a row: %+v", it)
 		}
 	}
-	if !sawAsk || !sawReply || !sawClose {
-		t.Fatalf("chatter missed the sub-ask (%v), its reply (%v) or its close (%v): %+v", sawAsk, sawReply, sawClose, chatter["items"])
+	if !sawAsk || !sawReply {
+		t.Fatalf("chatter missed the sub-ask (%v) or its reply (%v): %+v", sawAsk, sawReply, chatter["items"])
 	}
 
 	// The human's own messages are inbox items only: no msg- copy at Chatter
@@ -179,7 +181,8 @@ func TestConversationChatterAndAll(t *testing.T) {
 		for _, raw := range anyList(s.conversation(t, q)["items"]) {
 			it := raw.(map[string]any)
 			from := it["from"].(map[string]any)["peer_id"]
-			to, _ := it["to"].(map[string]any)["peer_id"]
+			toParty, _ := it["to"].(map[string]any)
+			to := toParty["peer_id"]
 			if it["source"] == "message" && (from == string(humanID) || to == string(humanID)) {
 				t.Fatalf("%s: a copy of the human's message: %+v", q, it)
 			}
@@ -204,7 +207,9 @@ func TestConversationChatterAndAll(t *testing.T) {
 			t.Fatalf("an all item after a direct item has no anchor: %+v", it)
 		}
 	}
-	if !types["message"] || !types["ask_flow"] || !types["delivery"] {
+	// By default All is the conversation and what needs attention: no peer
+	// or system events, and delivery only as an attention row.
+	if !types["message"] || types["peer"] || types["system"] {
 		t.Fatalf("all types = %v", types)
 	}
 	for _, raw := range anyList(s.conversation(t, "peer="+string(alpha.id)+"&zoom=all&types=ask_flow")["items"]) {
@@ -212,8 +217,12 @@ func TestConversationChatterAndAll(t *testing.T) {
 			t.Fatalf("types filter let through %+v", raw)
 		}
 	}
-	page := s.conversation(t, "peer="+string(alpha.id)+"&zoom=all&limit=3")
-	if len(itemIDs(page)) != 3 || page["older"] == nil {
+	n := len(itemIDs(all))
+	if n < 2 {
+		t.Fatalf("all has %d items", n)
+	}
+	page := s.conversation(t, "peer="+string(alpha.id)+"&zoom=all&limit="+strconv.Itoa(n-1))
+	if len(itemIDs(page)) != n-1 || page["older"] == nil {
 		t.Fatalf("all page = %+v", page)
 	}
 	if around := s.conversation(t, "peer="+string(alpha.id)+"&zoom=all&around="+anchor); itemIDs(around)[len(itemIDs(around))-1] != anchor {
@@ -512,5 +521,80 @@ func TestDeniedApprovalReadsDenied(t *testing.T) {
 			t.Fatal("no answer recorded")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// internalStages are the trace stage and event names no human surface may
+// show (v0.22.1).
+var internalStages = []string{"route_decision", "route_shadow", "resolved_peer", "thread_input_accepted", "created", "routed",
+	"websocket_sent", "hook_received", "inbox_stored", "inbox_read", "surface_pushed", "peer_contradiction", "retention_swept"}
+
+// All is a superset of Direct: every Direct item is in All, with the same
+// text, whatever the stage noise around it. No item at any zoom or filter
+// carries an internal stage name, a nameless recipient, or a raw markdown
+// marker in its excerpt.
+func TestAllIsASupersetOfDirect(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	beta := s.connect(t, map[string]any{"display_name": "beta", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/beta"}, nil)
+
+	ask := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": "prass", "to_peer": string(alpha.id), "text": "We good?"}))
+	cid := ask["correlation_id"].(string)
+	alpha.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
+	decodeBody(t, postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": cid, "from_peer": string(alpha.id), "message": "**Yes**, all good:\n- `main` green\n- [docs](https://x.io)"}))
+	postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "## Done\nshipped"}).Body.Close()
+	// Stage noise between agents: each send writes several trace stages.
+	for i := 0; i < 15; i++ {
+		postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": string(beta.id), "text": fmt.Sprintf("chatter %d", i)}).Body.Close()
+	}
+
+	for _, peer := range []string{"*", string(alpha.id)} {
+		direct := s.conversation(t, "peer="+peer+"&limit=200")
+		all := s.conversation(t, "peer="+peer+"&zoom=all&limit=200")
+		inAll := map[string]map[string]any{}
+		for _, raw := range anyList(all["items"]) {
+			it := raw.(map[string]any)
+			inAll[it["id"].(string)] = it
+		}
+		directItems := anyList(direct["items"])
+		if len(directItems) < 3 {
+			t.Fatalf("%s: direct = %v", peer, itemIDs(direct))
+		}
+		for _, raw := range directItems {
+			it := raw.(map[string]any)
+			got, ok := inAll[it["id"].(string)]
+			if !ok {
+				t.Fatalf("%s: direct item %s (%v) is not in all", peer, it["id"], it["excerpt"])
+			}
+			if got["text"] != it["text"] || it["text"] == nil {
+				t.Fatalf("%s: %s text differs: direct %q, all %q", peer, it["id"], it["text"], got["text"])
+			}
+		}
+	}
+
+	for _, q := range []string{"zoom=direct", "zoom=chatter", "zoom=all", "zoom=all&types=delivery", "zoom=all&types=ask_flow", "zoom=all&types=peer", "zoom=all&types=system", "zoom=all&types=turn"} {
+		for _, peer := range []string{"*", string(alpha.id)} {
+			if peer == "*" && q == "zoom=chatter" {
+				continue
+			}
+			for _, raw := range anyList(s.conversation(t, "peer="+peer+"&"+q+"&limit=200")["items"]) {
+				it := raw.(map[string]any)
+				excerpt, _ := it["excerpt"].(string)
+				for _, stage := range internalStages {
+					if strings.Contains(excerpt, stage) {
+						t.Fatalf("%s %s: %s shows the stage %q: %q", peer, q, it["id"], stage, excerpt)
+					}
+				}
+				if strings.Contains(excerpt, "**") || strings.Contains(excerpt, "`") || strings.HasPrefix(excerpt, "#") {
+					t.Fatalf("%s %s: %s excerpt keeps markdown: %q", peer, q, it["id"], excerpt)
+				}
+				if to, present := it["to"].(map[string]any); present && to["name"] == "" && to["peer_id"] == "" {
+					t.Fatalf("%s %s: %s has an empty recipient: %+v", peer, q, it["id"], it)
+				}
+			}
+		}
 	}
 }

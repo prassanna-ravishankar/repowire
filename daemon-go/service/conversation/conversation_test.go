@@ -1,6 +1,7 @@
 package conversation
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -119,7 +120,7 @@ func TestLinksAndAnchors(t *testing.T) {
 	if l.Anchor["m1"] != "i1" || l.Anchor["m2"] != "i1" || l.Anchor["mx"] != "" {
 		t.Fatalf("anchors = %+v", l.Anchor)
 	}
-	items := Chatter(direct, l, append(hop1, hop2...), []Trace{{ID: "t1", TraceID: "ask-sub", Kind: "ask", Stage: "closed", TS: "4"}, {ID: "t2", TraceID: "ask-sub", Kind: "ask", Stage: "routed", TS: "4"}}, fakeLook{})
+	items := Chatter(direct, l, append(hop1, hop2...), []Trace{{ID: "t1", TraceID: "ask-sub", Kind: "ask", Stage: "nudged", TS: "4"}, {ID: "t2", TraceID: "ask-sub", Kind: "ask", Stage: "routed", TS: "4"}}, fakeLook{})
 	if len(items) != 4 || items[3].ID != "tr-t1" || items[3].DirectAnchor != "i1" {
 		t.Fatalf("chatter = %+v", items)
 	}
@@ -140,9 +141,12 @@ func TestLegacyHumanRowsAndLeadingAnchors(t *testing.T) {
 	if m.From.Role != "human" || m.Peer != "a" || m.Surface != "web" {
 		t.Fatalf("legacy web message = %+v", m)
 	}
-	tr := TraceItem(Trace{ID: "t1", TraceID: "ask-1", Kind: "ask", Stage: "created", PeerID: "a", FromPeerID: "dashboard"}, look)
-	if tr.From.Role != "human" || tr.Peer != "a" {
+	tr, shown := TraceItem(Trace{ID: "t1", TraceID: "ask-1", Kind: "ask", Stage: "queued", PeerID: "a", FromPeerID: "dashboard"}, look)
+	if !shown || tr.From.Role != "human" || tr.Peer != "a" || tr.Excerpt != "queued for its next turn" {
 		t.Fatalf("legacy trace = %+v", tr)
+	}
+	if _, shown := TraceItem(Trace{ID: "t2", TraceID: "ask-1", Kind: "ask", Stage: "created", PeerID: "a"}, look); shown {
+		t.Fatal("an internal stage is shown")
 	}
 	page := []Item{{ID: "e0", Source: "event", CreatedAt: "0"}, {ID: "i1", Source: "inbox", Peer: "a", CreatedAt: "1"}}
 	AnchorAll(page, nil, nil)
@@ -186,5 +190,32 @@ func TestDirectItemsCarryTheirText(t *testing.T) {
 	}
 	if got, cut := Body("x" + strings.Repeat("é", TextCap/2)); !cut || len(got) != TextCap-1 || !utf8.ValidString(got) {
 		t.Fatalf("cap inside a rune: cut=%v len=%d", cut, len(got))
+	}
+}
+
+// A transcript turn has no recipient, so no `to`; peer events read in
+// plain words; internal events are never items.
+func TestEventItemsArePlain(t *testing.T) {
+	turn, ok := EventItem(Event{ID: "1", Type: "chat_turn", PeerID: "a", PeerName: "alpha", Text: "**Did** it", At: "1"})
+	if !ok || turn.To != nil || turn.Excerpt != "Did it" {
+		t.Fatalf("turn = %+v", turn)
+	}
+	raw, _ := json.Marshal(turn)
+	if strings.Contains(string(raw), `"to"`) {
+		t.Fatalf("turn json has to: %s", raw)
+	}
+	if on, ok := EventItem(Event{ID: "2", Type: "peer_online", PeerID: "a", At: "1"}); !ok || on.Excerpt != "came online" || on.Type != "peer" {
+		t.Fatalf("peer_online = %+v", on)
+	}
+	if off, _ := EventItem(Event{ID: "3", Type: "peer_offline", At: "1"}); off.Excerpt != "went offline" {
+		t.Fatalf("peer_offline = %+v", off)
+	}
+	for _, typ := range []string{"peer_contradiction", "retention_swept", "inbox_read", "ask"} {
+		if _, ok := EventItem(Event{ID: "4", Type: typ, At: "1"}); ok {
+			t.Fatalf("%s is shown", typ)
+		}
+	}
+	if DefaultTypes["peer"] || DefaultTypes["system"] || !DefaultTypes["message"] || !DefaultTypes["turn"] {
+		t.Fatalf("default types = %v", DefaultTypes)
 	}
 }

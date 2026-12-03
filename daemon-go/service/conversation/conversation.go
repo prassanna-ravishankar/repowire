@@ -9,6 +9,7 @@ package conversation
 
 import (
 	"encoding/json"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -73,8 +74,10 @@ type Item struct {
 	Peer     string `json:"peer"`
 	PeerName string `json:"peer_name"`
 	From     Party  `json:"from"`
-	To       Party  `json:"to"`
-	Excerpt  string `json:"excerpt"`
+	// To is omitted when the item has no recipient (a transcript turn, a
+	// peer event), so no surface draws an arrow to "an agent".
+	To      *Party `json:"to,omitempty"`
+	Excerpt string `json:"excerpt"`
 	// Text is a Direct item's whole body, up to TextCap bytes; TextCut is
 	// true when even that was cut. Chatter and All items carry only the
 	// excerpt.
@@ -191,8 +194,11 @@ func Body(text string) (body string, cut bool) {
 	return text[:end], true
 }
 
+// Excerpt is a one-line plain-text preview of text: markdown markers
+// stripped (plainMarkdown; the item's text keeps them), whitespace
+// flattened, and cut at ExcerptLen runes.
 func Excerpt(text string) string {
-	flat := strings.Join(strings.Fields(text), " ")
+	flat := strings.Join(strings.Fields(plainMarkdown(text)), " ")
 	if utf8.RuneCountInString(flat) <= ExcerptLen {
 		return flat
 	}
@@ -302,7 +308,8 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 	if item.Direction == state.InboxOut {
 		out.Kind = "message"
 		out.From = human
-		out.To = party(item.ToPeerID, item.ToName, look)
+		to := party(item.ToPeerID, item.ToName, look)
+		out.To = &to
 		for _, push := range item.Pushes {
 			if push.Surface != "" {
 				out.Surface = Surface(push.Surface)
@@ -324,7 +331,7 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 		return out
 	}
 	out.From = party(item.FromPeerID, item.FromName, look)
-	out.To = human
+	out.To = &human
 	out.Unread = item.ReadAt == ""
 	switch item.Kind {
 	case "ask":
@@ -474,4 +481,27 @@ func OpenAsks(items []state.InboxItem, place map[string]string, look Lookup) []O
 		})
 	}
 	return out
+}
+
+var (
+	mdLinePrefix = regexp.MustCompile(`(?m)^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+)`)
+	mdImageLink  = regexp.MustCompile(`!?\[([^\]]*)\]\([^)\s]*\)`)
+	mdFenceLine  = regexp.MustCompile("(?m)^\\s*(```|~~~)[^\\n]*$")
+	mdStrong     = regexp.MustCompile(`(\*\*|__|~~)(\S(?:.*?\S)?)(\*\*|__|~~)`)
+	mdEmphasis   = regexp.MustCompile(`(^|[^\w*])\*(\S(?:[^*]*\S)?)\*`)
+	mdUnderline  = regexp.MustCompile(`(^|[^\w])_(\S(?:[^_]*\S)?)_([^\w]|$)`)
+)
+
+// plainMarkdown is text without its markdown markers, for one-line
+// previews: headings, quotes and list markers at line starts, fences,
+// links and images (their label kept), bold, italic, strike and code
+// ticks. snake_case words keep their underscores.
+func plainMarkdown(text string) string {
+	text = mdFenceLine.ReplaceAllString(text, "")
+	text = mdLinePrefix.ReplaceAllString(text, "")
+	text = mdImageLink.ReplaceAllString(text, "$1")
+	text = mdStrong.ReplaceAllString(text, "$2")
+	text = mdEmphasis.ReplaceAllString(text, "$1$2")
+	text = mdUnderline.ReplaceAllString(text, "$1$2$3")
+	return strings.ReplaceAll(text, "`", "")
 }
