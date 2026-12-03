@@ -611,8 +611,10 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 				if params.Model != nil {
 					h.peer.Model = params.Model
 				}
-				if params.TurnState != nil {
+				if params.TurnState != nil && h.peer.TurnState != *params.TurnState {
 					h.peer.TurnState = *params.TurnState
+					r.appendEvent(ctx, Event{Type: "peer_status", Timestamp: now, PeerID: h.peer.PeerID, PeerName: h.peer.DisplayName, SessionID: h.peer.PeerID,
+						Payload: withPeerStatus(nil, h.peer)})
 				}
 				r.noteLocked(stepPane, "selected", h.peer.PeerID, "sticky_orchestrator_pane")
 				r.deciding.kind = "sticky_orchestrator"

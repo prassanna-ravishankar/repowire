@@ -3,6 +3,7 @@ package peer
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -93,5 +94,43 @@ func TestWithPeerStatus(t *testing.T) {
 	}
 	if got := withPeerStatus(nil, &proto.Peer{Status: proto.StatusOnline, TurnState: "idle"}); got["status"] != "online" || got["turn_state"] != "idle" {
 		t.Fatalf("nil payload = %+v", got)
+	}
+}
+
+// A stale-busy repair sets the turn idle and says so in its event: under the
+// clients' rule (never guess a turn, keep the row's when absent) an event
+// without it would leave the agent shown as working.
+func TestStaleBusyRepairCarriesIdleTurn(t *testing.T) {
+	r, _ := newRegistry(t)
+	ctx := context.Background()
+	path := "/w/c"
+	id, _, err := r.AllocateAndRegister(ctx, AllocateParams{Circle: "c", Backend: proto.AgentClaudeCode, Path: &path, Role: proto.RoleAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	busy, working := proto.StatusBusy, proto.TurnWorking
+	if err := r.ReportStatus(ctx, id, &busy, &working); err != nil {
+		t.Fatal(err)
+	}
+	r.rec.staleBusyTTL = time.Minute
+	old := time.Now().UTC().Add(-time.Hour)
+	r.mu.Lock()
+	for pid, ps := range r.peers {
+		if pid == id {
+			ps.peer.LastSeen = &old
+		}
+	}
+	r.mu.Unlock()
+	if n := r.repairStaleBusyPeers(ctx); n != 1 {
+		t.Fatalf("repaired %d, want 1", n)
+	}
+	var last map[string]any
+	for _, e := range r.EventsSince("") {
+		if e["type"] == "peer_status" && e["peer_id"] == string(id) {
+			last = e
+		}
+	}
+	if last == nil || last["reason"] != "stale_busy_repair" || last["status"] != "online" || last["turn_state"] != "idle" {
+		t.Fatalf("repair event = %+v", last)
 	}
 }

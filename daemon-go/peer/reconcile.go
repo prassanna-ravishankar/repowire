@@ -455,8 +455,9 @@ func (r *Registry) repairStaleBusyPeers(ctx context.Context) int {
 
 	r.mu.Lock()
 	type repaired struct {
-		id   proto.PeerID
-		name proto.DisplayName
+		id      proto.PeerID
+		name    proto.DisplayName
+		payload map[string]any
 	}
 	var done []repaired
 	now := time.Now().UTC()
@@ -478,13 +479,13 @@ func (r *Registry) repairStaleBusyPeers(ctx context.Context) int {
 		}
 		ps.peer.TurnState = proto.TurnIdle
 		ps.peer.LastSeen = &now
-		done = append(done, repaired{id, ps.peer.DisplayName})
+		done = append(done, repaired{id, ps.peer.DisplayName, withPeerStatus(map[string]any{"reason": "stale_busy_repair"}, ps.peer)})
 	}
 	r.mu.Unlock()
 
 	for _, d := range done {
 		r.appendEvent(ctx, Event{Type: "peer_status", Timestamp: now, PeerID: d.id, PeerName: d.name, SessionID: d.id,
-			Payload: map[string]any{"status": string(proto.StatusOnline), "reason": "stale_busy_repair"}})
+			Payload: d.payload})
 	}
 	if len(done) > 0 {
 		log.Printf("repaired %d stale busy peers", len(done))
