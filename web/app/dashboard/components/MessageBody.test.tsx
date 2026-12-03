@@ -88,6 +88,18 @@ describe("MessageBody: one GFM renderer for every message body", () => {
     expect(links).toContainEqual(["https://img.example/e.png", "https://img.example/e.png"]);
   });
 
+  it("a linked image (a badge) is one link, to the outer destination, named by its alt text", () => {
+    render(<MessageBody text="[![build](https://img.example/badge.svg)](https://ci.example/build) and [![](https://img.example/x.png)](https://ci.example/x)" />);
+    const el = screen.getByTestId("message-body");
+    expect(el.querySelector("a a")).toBeNull();
+    expect(el.querySelector("img")).toBeNull();
+    const links = [...el.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]);
+    expect(links).toEqual([
+      ["build", "https://ci.example/build"],
+      ["https://img.example/x.png", "https://ci.example/x"],
+    ]);
+  });
+
   it("raw HTML shows as its text, never rendered", () => {
     const el = body();
     expect(el.querySelector("script")).toBeNull();

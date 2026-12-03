@@ -8,7 +8,7 @@
 // its text (react-markdown escapes it; nothing here adds rehype-raw). Only
 // http, https and mailto links open.
 
-import type { ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
@@ -21,22 +21,30 @@ export function openableUrl(url: string): string {
   return OPENS.test(url.trim()) ? url.trim() : "";
 }
 
+/** Inside a link already: an image there is named, not linked again. */
+const InLink = createContext(false);
+
 function Link({ href, children }: { href?: string; children?: ReactNode }) {
   if (!href) return <span>{children}</span>;
   return (
     <a href={href} target="_blank" rel="noopener noreferrer">
-      {children}
+      <InLink.Provider value={true}>{children}</InLink.Provider>
     </a>
   );
 }
 
+// An image is a link to it, named by its alt text (else its URL); never
+// loaded. Inside a link (a linked badge), the outer link is its destination.
+function Image({ src, alt }: { src?: unknown; alt?: string }) {
+  const inLink = useContext(InLink);
+  const href = typeof src === "string" ? src : "";
+  if (inLink) return <span>{alt || href}</span>;
+  return <Link href={href || undefined}>{alt || href}</Link>;
+}
+
 const COMPONENTS: Components = {
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
-  // An image is a link to it, named by its alt text; never loaded.
-  img: ({ src, alt }) => {
-    const href = typeof src === "string" ? src : "";
-    return <Link href={href || undefined}>{alt || href}</Link>;
-  },
+  img: ({ src, alt }) => <Image src={src} alt={alt} />,
 };
 
 export function MessageBody({ text, className }: { text: string; className?: string }) {
