@@ -450,6 +450,11 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
                 #"{"id":"e9","type":"peer_status","timestamp":"2026-12-03T10:00:00Z","peer_id":"p1","peer_name":"web","status":"busy"}"#
                     .utf8))
         #expect(event.status == "busy" && event.peerId == "p1" && event.isLifecycle)
+        let turn = try RelayAPI.decoder.decode(
+            MeshEvent.self,
+            from: Data(#"{"id":"e10","type":"peer_status","timestamp":"","peer_id":"p1","turn_state":"awaiting_input"}"#.utf8))
+        #expect(turn.turnState == "awaiting_input" && turn.status == nil)
+        #expect(event.turnState == nil, "Before #879: absent, so the row keeps its turn state")
     }
 
     @Test func `machine lists join with and, no serial comma`() {

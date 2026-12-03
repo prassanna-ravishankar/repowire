@@ -656,10 +656,13 @@ final class AppModel {
         switch event.type {
         case "peer_status", "peer_offline", "status_change":
             let raw = event.type == "peer_offline" ? "offline" : event.status ?? event.newStatus
-            guard let id = event.peerId, let status = raw.flatMap(Peer.Status.init(rawValue:)),
+            let status = raw.flatMap(Peer.Status.init(rawValue:))
+            guard let id = event.peerId, status != nil || event.turnState != nil,
                 let index = peers.firstIndex(where: { $0.peerId == id && $0.machineId == nil })
             else { return event.type == "peer_offline" }
-            if peers[index].status != status { peers[index].status = status }
+            if let status, peers[index].status != status { peers[index].status = status }
+            // A daemon before #879 sends no turn_state: keep what the row has.
+            if let turn = event.turnState, peers[index].turnState != turn { peers[index].turnState = turn }
             peers[index].lastSeen = event.timestamp
             return false
         case "peer_online", "peer_reaped", "peer_renamed", "peer_updated", "peer_connected", "peer_disconnected":

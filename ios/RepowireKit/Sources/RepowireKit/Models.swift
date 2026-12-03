@@ -125,6 +125,9 @@ public struct MeshEvent: Codable, Identifiable, Hashable, Sendable {
     public var newStatus: String?
     /// A `peer_status` event's new status (its payload, at the top level).
     public var status: String?
+    /// Its turn state too, from daemon v0.22.2 (#879), even when only the
+    /// turn changed; nil from older daemons.
+    public var turnState: String?
 
     public init(
         id: String, type: String, timestamp: String = "", from: String? = nil, to: String? = nil, text: String? = nil,
