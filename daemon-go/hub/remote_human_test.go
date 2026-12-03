@@ -509,10 +509,10 @@ func TestRemoteRowWithoutANameIsUnnamed(t *testing.T) {
 	_, alpha, _ := humanMesh(t)
 	h := alpha.h
 	id := string(proto.RemotePeerID("beta", "p-9"))
-	if row := h.conversationRow(id, "", convLookup{h}); row.DisplayName != "" {
+	if row := h.conversationRow(id, "", h.lookup()); row.DisplayName != "" {
 		t.Fatalf("display_name = %q", row.DisplayName)
 	}
-	if row := h.conversationRow(id, "bob@beta", convLookup{h}); row.DisplayName != "bob@beta" {
+	if row := h.conversationRow(id, "bob@beta", h.lookup()); row.DisplayName != "bob@beta" {
 		t.Fatalf("display_name = %q", row.DisplayName)
 	}
 }
@@ -599,10 +599,10 @@ func TestPeersRowsCarryTheirAddress(t *testing.T) {
 // display_name either: never its peer_id. Surfaces say "an agent".
 func TestLocalRowWithoutANameIsUnnamed(t *testing.T) {
 	_, alpha, _ := humanMesh(t)
-	if row := alpha.h.conversationRow("repow-gone-12345678", "", convLookup{alpha.h}); row.DisplayName != "" {
+	if row := alpha.h.conversationRow("repow-gone-12345678", "", alpha.h.lookup()); row.DisplayName != "" {
 		t.Fatalf("display_name = %q", row.DisplayName)
 	}
-	if row := alpha.h.conversationRow("repow-gone-12345678", "dave", convLookup{alpha.h}); row.DisplayName != "dave" {
+	if row := alpha.h.conversationRow("repow-gone-12345678", "dave", alpha.h.lookup()); row.DisplayName != "dave" {
 		t.Fatalf("display_name = %q", row.DisplayName)
 	}
 }

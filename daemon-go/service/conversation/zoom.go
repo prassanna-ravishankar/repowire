@@ -47,14 +47,14 @@ func MessageItem(m *state.PeerMessage, look Lookup) Item {
 	}
 	it := Item{
 		ID: m.ID, Source: "message", Kind: kind, Type: "message",
-		Peer: m.FromPeerID, PeerName: m.FromName,
+		Peer: m.FromPeerID, PeerName: m.FromName, PeerLabel: look.Label(m.FromPeerID),
 		From: party(m.FromPeerID, m.FromName, look), To: partyPtr(party(m.PeerID, m.PeerName, look)),
 		Excerpt: Excerpt(m.Text), CreatedAt: m.CreatedAt,
 		CorrelationID: m.CorrelationID, ThreadID: m.CorrelationID, InReplyTo: m.InReplyTo,
 	}
 	it.Text, it.TextCut = Body(m.Text)
 	if fromHuman(m, look) {
-		it.From, it.Peer, it.PeerName = humanParty(look), m.PeerID, it.To.Name
+		it.From, it.Peer, it.PeerName, it.PeerLabel = humanParty(look), m.PeerID, it.To.Name, it.To.Label
 		it.Surface = Surface(firstNonEmpty(m.Surface, legacySurface(m.FromName)))
 	}
 	return it
@@ -118,7 +118,7 @@ func TraceItem(t Trace, look Lookup) (Item, bool) {
 	}
 	it := Item{
 		ID: "tr-" + t.ID, Source: "event", Kind: "activity", Type: typ,
-		Peer: peer, PeerName: name(peer, look),
+		Peer: peer, PeerName: name(peer, look), PeerLabel: look.Label(peer),
 		From: traceParty(t.FromPeerID, look), Excerpt: label, CreatedAt: t.TS, State: t.Status,
 		ThreadID: t.TraceID,
 	}
@@ -168,7 +168,7 @@ func EventItem(e Event, look Lookup) (Item, bool) {
 	}
 	return Item{
 		ID: "ev-" + e.ID, Source: "event", Kind: kind, Type: typ,
-		Peer: e.PeerID, PeerName: e.PeerName,
+		Peer: e.PeerID, PeerName: e.PeerName, PeerLabel: look.Label(e.PeerID),
 		From: party(e.PeerID, e.PeerName, look), Excerpt: excerpt, CreatedAt: e.At,
 	}, true
 }

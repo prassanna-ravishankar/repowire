@@ -206,6 +206,12 @@ func (h *Hub) peersEverywhere(ctx context.Context, local []PeerInfo, query url.V
 	}
 	wg.Wait()
 	var partial []string
+	// One labelling for the whole list, so a label two machines' agents
+	// would share falls back for both (#832); this machine's rows are in it.
+	roster := make([]proto.LabelPeer, 0, len(rows))
+	for _, row := range rows {
+		roster = append(roster, proto.LabelPeer{ID: stringOf(row["peer_id"]), Name: stringOf(row["display_name"]), Orchestrator: row["role"] == string(proto.RoleOrchestrator)})
+	}
 	for i, id := range others {
 		if failed[i] {
 			partial = append(partial, id)
@@ -213,12 +219,25 @@ func (h *Hub) peersEverywhere(ctx context.Context, local []PeerInfo, query url.V
 		}
 		for _, row := range read[i] {
 			peerID, name := stringOf(row["peer_id"]), stringOf(row["display_name"])
+			roster = append(roster, proto.LabelPeer{ID: proto.Address(peerID, id), Name: name, Machine: id})
 			row["machine"] = id
 			row["address"] = proto.Address(peerID, id)
 			if name != "" {
 				row["display_name"], row["name"] = name+"@"+id, name+"@"+id
 			}
 			rows = append(rows, row)
+		}
+	}
+	labels := proto.Labels(roster)
+	for _, row := range rows {
+		key := stringOf(row["peer_id"])
+		if id := stringOf(row["machine"]); id != "" && id != selfID {
+			key = proto.Address(key, id)
+		}
+		if label := labels[key]; label != "" {
+			row["label"] = label
+		} else {
+			delete(row, "label")
 		}
 	}
 	out["peers"] = rows

@@ -145,8 +145,9 @@ func (h *Hub) handleInboxList(w http.ResponseWriter, r *http.Request) {
 // presence; a paged list also carries next_cursor.
 func (h *Hub) writeInboxList(w http.ResponseWriter, r *http.Request, items []state.InboxItem, paged bool, next *string) {
 	out := make([]map[string]any, 0, len(items))
+	look := h.lookup() // one roster for the page's labels
 	for i := range items {
-		out = append(out, h.inboxItemView(&items[i]))
+		out = append(out, h.inboxItemView(&items[i], look))
 	}
 	human, name := h.inbox.Human()
 	resp := map[string]any{"human_peer_id": human, "human": name, "items": out}
@@ -174,17 +175,25 @@ func (h *Hub) handleInboxGet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, h.inboxItemView(item))
+	writeJSON(w, http.StatusOK, h.inboxItemView(item, h.lookup()))
 }
 
 // inboxItemView is an item as the surfaces read it, with whether the human
 // can still answer it (an ask that closed or moved cannot be).
-func (h *Hub) inboxItemView(item *state.InboxItem) map[string]any {
+func (h *Hub) inboxItemView(item *state.InboxItem, look convLookup) map[string]any {
 	out := inboxItemJSON(item)
 	out["answerable"] = h.inbox.Answerable(item)
+	// The sender and recipient as a person reads them (#832); none for the
+	// human or a party with no name.
+	if label := look.Label(item.FromPeerID); label != "" {
+		out["from_label"] = label
+	}
+	if label := look.Label(item.ToPeerID); label != "" {
+		out["to_label"] = label
+	}
 	// Who closed it, by name (the conversation projection's by_name), so a
 	// surface can say "Withdrawn by @x" for a closer other than the sender.
-	if name := conversation.ResolverName(item, convLookup{h}); name != "" {
+	if name := conversation.ResolverName(item, look); name != "" {
 		out["resolved_by_name"] = name
 	}
 	return out

@@ -61,6 +61,8 @@ type PeerInfo struct {
 	// (proto.SharedCircle): reserved names (all digits, default, ...) are
 	// local only. Surfaces badge it from this one rule (rfcs/machines.md).
 	CircleShared bool `json:"circle_shared"`
+	// Label is the name a person reads for the peer (proto.Labels, #832).
+	Label string `json:"label,omitempty"`
 	// Address is how home routes to this peer across machines,
 	// peer_id@machine, with the relay on; clients send to it as given.
 	Address     string           `json:"address,omitempty"`
@@ -289,8 +291,11 @@ func (h *Hub) listPeers(w http.ResponseWriter, r *http.Request) {
 
 	injectionTimes := h.injectionTimesFor(ctx, peers)
 	infos := make([]PeerInfo, 0, len(peers))
+	look := h.lookup()
 	for _, p := range peers {
-		infos = append(infos, h.peerToInfoWithHealth(ctx, p, injectionTimes))
+		info := h.peerToInfoWithHealth(ctx, p, injectionTimes)
+		info.Label = look.Label(string(p.PeerID))
+		infos = append(infos, info)
 	}
 	if q.Get("machines") == "all" {
 		writeJSON(w, http.StatusOK, h.peersEverywhere(ctx, infos, q))

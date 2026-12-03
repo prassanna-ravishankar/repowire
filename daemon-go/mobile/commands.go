@@ -152,7 +152,7 @@ func inboxDigest(ctx context.Context, d *DaemonPeer) (lines []string, ok bool) {
 }
 
 func inboxLine(item map[string]any) string {
-	return "• " + senderLabel(textField(item, "from"), item["from_remote"]) + " (" + ageOf(textField(item, "created_at")) + "): " + excerptLine(textField(item, "text"))
+	return "• " + senderLabel(textField(item, "from_label"), textField(item, "from"), item["from_remote"]) + " (" + ageOf(textField(item, "created_at")) + "): " + excerptLine(textField(item, "text"))
 }
 
 // allDigest is the last n items across every agent at the All zoom: a
@@ -181,7 +181,7 @@ func allDigest(ctx context.Context, d *DaemonPeer, arg, usage string) (lines []s
 	lines = append(lines, fmt.Sprintf("Last %d, every agent:", len(page.Items)))
 	for _, item := range page.Items { // oldest first
 		from, _ := item["from"].(map[string]any)
-		who := senderLabel(firstText(textField(from, "name"), textField(item, "peer_name")), firstNonNil(from["remote"], item["remote"]))
+		who := senderLabel(firstText(textField(from, "label"), textField(item, "peer_label")), firstText(textField(from, "name"), textField(item, "peer_name")), firstNonNil(from["remote"], item["remote"]))
 		lines = append(lines, "• "+ageOf(textField(item, "created_at"))+" "+who+": "+excerptLine(textField(item, "excerpt")))
 	}
 	return lines, true

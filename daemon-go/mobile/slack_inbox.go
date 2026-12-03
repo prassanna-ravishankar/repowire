@@ -204,7 +204,7 @@ func (b *Slack) apiWithRetry(ctx context.Context, method string, payload, output
 
 func slackInboxHeader(item map[string]any) string {
 	prefix := map[string]string{"ask": ":question: ", "answer": ":leftwards_arrow_with_hook: ", "broadcast": ":loudspeaker: "}[textField(item, "kind")]
-	return prefix + "*" + escapeSlack(senderLabel(textField(item, "from"), item["from_remote"])) + "*"
+	return prefix + "*" + escapeSlack(senderLabel(textField(item, "from_label"), textField(item, "from"), item["from_remote"])) + "*"
 }
 
 // inboxBlocks is the item's text plus its buttons: a choice question's

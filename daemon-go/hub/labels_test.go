@@ -1,0 +1,76 @@
+package hub
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/state"
+)
+
+// Every surface reads the same label for an agent (#832): /peers rows,
+// conversation rows, items and their parties, and inbox items. A label two
+// agents would share falls back to each one's display name; the human has
+// none; an agent on another machine reads "<label> on <machine>".
+func TestLabelsAreTheSameEverywhere(t *testing.T) {
+	_, alpha, beta := humanMesh(t)
+	carol := alpha.agent(t, "repowire-3", "proj", nil)
+	apiA := alpha.agent(t, "api", "proj", nil)
+	apiB := alpha.agentAs(t, "api_", "proj", proto.RoleAgent, nil) // reads "Api" too
+	bob := beta.agent(t, "bob", "1", nil)
+	postJSON(t, alpha.srv.URL+"/notify", map[string]any{"from_peer": string(carol.id), "to_peer": "prass", "text": "hello"}).Body.Close()
+	if status, out := beta.post(t, "/ask", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "which branch?"}); status != 200 {
+		t.Fatalf("remote ask = %d %+v", status, out)
+	}
+	waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Text == "which branch?" })
+	remoteID := string(proto.RemotePeerID("beta", string(bob.id)))
+
+	labels := map[string]string{}
+	for _, raw := range anyList(decodeBody(t, httpGet(t, alpha.srv.URL+"/peers"))["peers"]) {
+		row := raw.(map[string]any)
+		labels[fmt.Sprint(row["peer_id"])] = fmt.Sprint(row["label"])
+		if row["role"] == "human" && row["label"] != nil {
+			t.Fatalf("the human has a label: %+v", row)
+		}
+	}
+	if labels[string(carol.id)] != "Repowire 3" {
+		t.Fatalf("carol's /peers label = %q (%s)", labels[string(carol.id)], carol.name)
+	}
+	if labels[string(apiA.id)] != apiA.name || labels[string(apiB.id)] != apiB.name {
+		t.Fatalf("a shared label must fall back: %q=%q, %q=%q", apiA.name, labels[string(apiA.id)], apiB.name, labels[string(apiB.id)])
+	}
+
+	rows := map[string]map[string]any{}
+	for _, raw := range anyList(decodeBody(t, httpGet(t, alpha.srv.URL+"/conversations"))["conversations"]) {
+		row := raw.(map[string]any)
+		rows[fmt.Sprint(row["peer"])] = row
+	}
+	if rows[string(carol.id)]["label"] != "Repowire 3" || rows[remoteID]["label"] != "Bob on beta" {
+		t.Fatalf("conversation rows: carol %+v, bob %+v", rows[string(carol.id)], rows[remoteID])
+	}
+
+	conv := decodeBody(t, httpGet(t, alpha.srv.URL+"/conversation?peer="+string(carol.id)))
+	first := anyList(conv["items"])[0].(map[string]any)
+	from := first["from"].(map[string]any)
+	to := first["to"].(map[string]any)
+	if first["peer_label"] != "Repowire 3" || from["label"] != "Repowire 3" || to["label"] != nil {
+		t.Fatalf("item = peer_label %v, from %+v, to %+v", first["peer_label"], from, to)
+	}
+
+	found := false
+	for _, raw := range anyList(decodeBody(t, httpGet(t, alpha.srv.URL+"/inbox"))["items"]) {
+		it := raw.(map[string]any)
+		if it["text"] == "which branch?" {
+			found = true
+			if it["from_label"] != "Bob on beta" || it["to_label"] != nil {
+				t.Fatalf("remote inbox item labels = %v / %v", it["from_label"], it["to_label"])
+			}
+		}
+		if it["text"] == "hello" && it["from_label"] != "Repowire 3" {
+			t.Fatalf("carol's inbox item from_label = %v", it["from_label"])
+		}
+	}
+	if !found {
+		t.Fatal("no remote inbox item")
+	}
+}
