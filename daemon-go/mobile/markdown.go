@@ -1,129 +1,178 @@
 package mobile
 
 import (
-	"regexp"
+	"sort"
+	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	extast "github.com/yuin/goldmark/extension/ast"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 // Agents write GitHub-flavoured markdown. Telegram reads a small HTML subset
 // and Slack its own mrkdwn, so the bridges convert an agent's body for the
-// surface. The body is cut into blocks first and each block renders on its
-// own: a message split into chunks never splits a tag, and a block keeps the
-// raw lines it came from, so a chunk can always be resent as plain text.
+// surface. The body is parsed once with goldmark (GFM) and cut into its
+// top-level blocks; each block renders on its own: a message split into
+// chunks never splits a tag, and a block keeps the lines it was written as,
+// so a chunk can always be resent as plain text.
 
 type mdBlock struct {
-	kind  string // para, heading, quote, list, code, table, rule, blank
-	lines []string
+	kind  string   // para, heading, quote, list, code, table, rule, html, blank
+	lines []string // the lines as written; code: its content lines
+	// written is a code block's lines as written, fences included (a block
+	// mdFit cut has none, and its plain form gets fences of its own).
+	written []string
+	refs    []parser.Reference
 }
 
-var (
-	mdFence     = regexp.MustCompile("^\\s*(```|~~~)")
-	mdHeading   = regexp.MustCompile(`^\s{0,3}#{1,6}\s+`)
-	mdQuote     = regexp.MustCompile(`^\s{0,3}>\s?`)
-	mdListItem  = regexp.MustCompile(`^(\s*)([-*+]|\d{1,9}[.)])\s+`)
-	mdTableRow  = regexp.MustCompile(`^\s*\|`)
-	mdTableRule = regexp.MustCompile(`^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$`)
-	mdRule      = regexp.MustCompile(`^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$`)
-	mdIndented  = regexp.MustCompile(`^(?: {4}|\t)`)
-	mdSetext    = regexp.MustCompile(`^\s{0,3}(?:=+|-+)\s*$`)
-)
+// mdParser is the daemon's one markdown parser (goldmark, as the plain
+// excerpt in service/conversation uses): GFM tables, strikethrough and task
+// boxes. A bare URL stays text, as the web and the app show it.
+var mdParser = goldmark.New(goldmark.WithExtensions(extension.Table, extension.Strikethrough, extension.TaskList)).Parser()
 
-// mdBlocks cuts text into blocks: fenced code, tables (a header row and its
-// rule), headings, quotes, lists, blank lines and paragraphs.
-func mdBlocks(text string) []mdBlock {
+func mdParse(src []byte, refs []parser.Reference) (ast.Node, parser.Context) {
+	ctx := parser.NewContext()
+	for _, r := range refs {
+		ctx.AddReference(r)
+	}
+	return mdParser.Parse(text.NewReader(src), parser.WithContext(ctx)), ctx
+}
+
+// mdBlocks cuts text into its top-level blocks, each with the lines it was
+// written as, and a blank block for each blank line between them.
+func mdBlocks(body string) []mdBlock {
 	// Blank lines before the first block and after the last carry nothing.
-	text = strings.Trim(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	if strings.TrimSpace(text) == "" {
+	body = strings.Trim(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
+	if strings.TrimSpace(body) == "" {
 		return nil
 	}
-	lines := strings.Split(text, "\n")
+	src := []byte(body)
+	lines := strings.Split(body, "\n")
+	starts := make([]int, len(lines))
+	for i, off := 1, len(lines[0])+1; i < len(lines); i++ {
+		starts[i], off = off, off+len(lines[i])+1
+	}
+	lineOf := func(off int) int { return sort.Search(len(starts), func(i int) bool { return starts[i] > off }) - 1 }
+	blank := func(i int) bool { return strings.TrimSpace(lines[i]) == "" }
+
+	doc, ctx := mdParse(src, nil)
+	refs := ctx.References()
 	var out []mdBlock
-	for i := 0; i < len(lines); {
-		line := lines[i]
-		switch {
-		case mdFence.MatchString(line):
-			fence := strings.TrimSpace(line)[:3]
-			j := i + 1
-			for j < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[j]), fence) {
-				j++
-			}
-			out = append(out, mdBlock{kind: "code", lines: lines[i+1 : j]})
-			i = j + 1 // past the closing fence, or the end
-		case mdTableRow.MatchString(line) && i+1 < len(lines) && mdTableRule.MatchString(lines[i+1]) && strings.Contains(lines[i+1], "-"):
-			j := i + 2
-			for j < len(lines) && mdTableRow.MatchString(lines[j]) {
-				j++
-			}
-			out = append(out, mdBlock{kind: "table", lines: lines[i:j]})
-			i = j
-		case strings.TrimSpace(line) == "":
-			out = append(out, mdBlock{kind: "blank"})
-			i++
-		case mdHeading.MatchString(line):
-			out = append(out, mdBlock{kind: "heading", lines: []string{mdHeading.ReplaceAllString(line, "")}})
-			i++
-		case mdRule.MatchString(line):
-			out = append(out, mdBlock{kind: "rule", lines: []string{line}})
-			i++
-		case mdIndented.MatchString(line) && (i == 0 || strings.TrimSpace(lines[i-1]) == ""):
-			// Indented code (it cannot interrupt a paragraph): verbatim, as
-			// fenced code is, with its indent removed.
-			j := i
-			for j < len(lines) && (mdIndented.MatchString(lines[j]) || strings.TrimSpace(lines[j]) == "") {
-				j++
-			}
-			for j > i && strings.TrimSpace(lines[j-1]) == "" {
-				j--
-			}
-			var code []string
-			for _, l := range lines[i:j] {
-				code = append(code, mdIndented.ReplaceAllString(l, ""))
-			}
-			out = append(out, mdBlock{kind: "code", lines: code})
-			i = j
-		default:
-			kind, match := "para", (*regexp.Regexp)(nil)
-			if mdQuote.MatchString(line) {
-				kind, match = "quote", mdQuote
-			} else if mdListItem.MatchString(line) {
-				kind, match = "list", mdListItem
-			}
-			j := i + 1
-			setext := false
-			for j < len(lines) && strings.TrimSpace(lines[j]) != "" && !mdStartsBlock(lines, j) {
-				// A paragraph underlined with === or --- is a heading (GFM
-				// setext), as the web and the app render it.
-				if kind == "para" && mdSetext.MatchString(lines[j]) {
-					setext = true
-					break
-				}
-				if match != nil && !match.MatchString(lines[j]) && kind == "quote" {
-					break
-				}
-				if kind == "para" && (mdQuote.MatchString(lines[j]) || mdListItem.MatchString(lines[j])) {
-					break
-				}
-				j++
-			}
-			if setext {
-				out = append(out, mdBlock{kind: "heading", lines: []string{strings.TrimSpace(strings.Join(lines[i:j], " "))}})
-				i = j + 1
-				continue
-			}
-			out = append(out, mdBlock{kind: kind, lines: lines[i:j]})
-			i = j
+	cursor := 0
+	for n := doc.FirstChild(); n != nil; n = n.NextSibling() {
+		first, last, known := mdSpan(n)
+		lo, hi := -1, -1
+		if known {
+			lo, hi = lineOf(first), lineOf(last)
 		}
+		kind := "para"
+		switch n := n.(type) {
+		case *ast.Heading:
+			kind = "heading"
+			if lo >= 0 && !strings.HasPrefix(strings.TrimSpace(lines[lo]), "#") && hi+1 < len(lines) {
+				hi++ // a setext heading's underline
+			}
+		case *ast.Blockquote:
+			kind = "quote"
+		case *ast.List:
+			kind = "list"
+		case *extast.Table:
+			kind = "table"
+		case *ast.ThematicBreak:
+			kind = "rule"
+		case *ast.HTMLBlock:
+			kind = "html"
+		case *ast.CodeBlock:
+			kind = "code"
+		case *ast.FencedCodeBlock:
+			kind = "code"
+			switch {
+			case n.Info != nil:
+				lo = lineOf(n.Info.Segment.Start)
+			case n.Lines().Len() > 0:
+				lo--
+			default:
+				lo = -1 // an empty fence: it opens at the next written line
+			}
+		}
+		// A block with no position of its own (a rule, an empty fence)
+		// starts at the next written line; so do lines no block holds, such
+		// as a link reference definition.
+		next := cursor
+		for next < len(lines) && blank(next) {
+			next++
+		}
+		if lo < 0 || next < lo {
+			lo = next
+		}
+		if hi < lo {
+			hi = lo
+		}
+		if fenced, ok := n.(*ast.FencedCodeBlock); ok {
+			// The opening fence, its content, and the closing fence when
+			// there is one (an unclosed fence runs to the end).
+			fence := strings.Repeat(strings.TrimSpace(lines[lo])[:1], 3)
+			close := lo + fenced.Lines().Len() + 1
+			hi = close - 1
+			if close < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[close]), fence) {
+				hi = close
+			}
+		}
+		for i := cursor; i < lo; i++ {
+			out = append(out, mdBlock{kind: "blank"})
+		}
+		b := mdBlock{kind: kind, lines: lines[lo : hi+1], refs: refs}
+		if kind == "code" {
+			b.written, b.lines = b.lines, nil
+			segs := n.Lines()
+			for i := 0; i < segs.Len(); i++ {
+				seg := segs.At(i)
+				b.lines = append(b.lines, strings.TrimRight(string(seg.Value(src)), "\n"))
+			}
+		}
+		out = append(out, b)
+		cursor = hi + 1
 	}
 	return out
 }
 
-// mdStartsBlock is whether line j opens a block of its own kind (a fence, a
-// table or a heading) and so ends the paragraph, list or quote before it.
-func mdStartsBlock(lines []string, j int) bool {
-	return mdFence.MatchString(lines[j]) || mdHeading.MatchString(lines[j]) ||
-		(mdTableRow.MatchString(lines[j]) && j+1 < len(lines) && mdTableRule.MatchString(lines[j+1]))
+// mdSpan is the first and last source byte a block's content occupies, and
+// whether it has any.
+func mdSpan(n ast.Node) (first, last int, ok bool) {
+	first = -1
+	note := func(start, stop int) {
+		if stop > start {
+			stop--
+		}
+		if first < 0 || start < first {
+			first = start
+		}
+		if stop > last {
+			last = stop
+		}
+	}
+	_ = ast.Walk(n, func(c ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		if c.Type() == ast.TypeBlock {
+			for i := 0; i < c.Lines().Len(); i++ {
+				seg := c.Lines().At(i)
+				note(seg.Start, seg.Stop)
+			}
+		}
+		if t, isText := c.(*ast.Text); isText {
+			note(t.Segment.Start, t.Segment.Stop)
+		}
+		return ast.WalkContinue, nil
+	})
+	return first, last, first >= 0
 }
 
 // mdStyle is how a surface writes each inline and block form.
@@ -173,6 +222,8 @@ func htmlEscape(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
 }
 
+const mdRuleLine = "──────────"
+
 // render writes one block in the style. Code and tables are monospace and
 // verbatim: a table has no Telegram or Slack equivalent, and reflowed pipes
 // read worse than the table as typed.
@@ -181,207 +232,258 @@ func (st mdStyle) render(b mdBlock) string {
 	case "blank":
 		return ""
 	case "rule":
-		return "──────────"
+		return mdRuleLine
 	case "code", "table":
 		return st.pre(b.lines)
-	case "heading":
-		return st.heading(st.inline(b.lines[0]))
-	case "quote":
-		var lines []string
-		for _, line := range b.lines {
-			lines = append(lines, st.inline(mdQuote.ReplaceAllString(line, "")))
-		}
-		return st.quote(strings.Join(lines, "\n"))
-	case "list":
-		var lines []string
-		for _, line := range b.lines {
-			if m := mdListItem.FindStringSubmatch(line); m != nil {
-				marker := m[2]
-				if strings.ContainsAny(marker, "-*+") {
-					marker = st.bullet
-				}
-				item := line[len(m[0]):]
-				box := ""
-				switch {
-				case strings.HasPrefix(item, "[ ] "):
-					box, item = "☐", item[4:]
-				case strings.HasPrefix(item, "[x] "), strings.HasPrefix(item, "[X] "):
-					box, item = "☑", item[4:]
-				}
-				switch {
-				case box != "" && marker == st.bullet:
-					// A task item shows its box alone, as GitHub and the web do.
-					lines = append(lines, m[1]+box+" "+st.inline(item))
-				case box != "":
-					lines = append(lines, m[1]+marker+" "+box+" "+st.inline(item))
-				default:
-					lines = append(lines, m[1]+marker+" "+st.inline(item))
-				}
-				continue
-			}
-			lines = append(lines, st.inline(line))
-		}
-		return strings.Join(lines, "\n")
 	}
-	var lines []string
-	for _, line := range b.lines {
-		lines = append(lines, st.inline(line))
-	}
-	return strings.Join(lines, "\n")
+	src := []byte(strings.Join(b.lines, "\n"))
+	doc, _ := mdParse(src, b.refs)
+	return st.blocks(doc, src)
 }
 
-// plain is a block as the agent wrote it, for a chunk resent without
+// inline renders a line as the surface shows it.
+func (st mdStyle) inline(s string) string {
+	src := []byte(s)
+	doc, _ := mdParse(src, nil)
+	return st.blocks(doc, src)
+}
+
+// blocks writes a container's blocks one per line, with a blank line where
+// the agent left one.
+func (st mdStyle) blocks(n ast.Node, src []byte) string {
+	var out strings.Builder
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		if prev := c.PreviousSibling(); prev != nil {
+			out.WriteString("\n")
+			if c.HasBlankPreviousLines() || mdBlankBetween(prev, c, src) {
+				out.WriteString("\n")
+			}
+		}
+		out.WriteString(st.block(c, src))
+	}
+	return out.String()
+}
+
+// mdBlankBetween is whether a line between two blocks is blank but for a
+// container's markers ("> " in a quote), which goldmark does not count as a
+// blank line.
+func mdBlankBetween(prev, next ast.Node, src []byte) bool {
+	_, end, ok1 := mdSpan(prev)
+	start, _, ok2 := mdSpan(next)
+	if !ok1 || !ok2 || start <= end {
+		return false
+	}
+	gap := strings.Split(string(src[end:start]), "\n")
+	for _, line := range gap[1 : len(gap)-1] { // whole lines only
+		if strings.Trim(line, " \t>") == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (st mdStyle) block(n ast.Node, src []byte) string {
+	switch n := n.(type) {
+	case *ast.Heading:
+		return st.heading(st.spans(n, src, " "))
+	case *ast.Paragraph, *ast.TextBlock:
+		return st.spans(n, src, "\n")
+	case *ast.Blockquote:
+		return st.quote(st.blocks(n, src))
+	case *ast.List:
+		return st.list(n, src)
+	case *ast.FencedCodeBlock, *ast.CodeBlock, *ast.HTMLBlock:
+		lines := mdLines(n, src)
+		if h, isHTML := n.(*ast.HTMLBlock); isHTML {
+			if h.HasClosure() {
+				lines = append(lines, strings.TrimRight(string(h.ClosureLine.Value(src)), "\n"))
+			}
+			return st.escape(strings.Join(lines, "\n"))
+		}
+		return st.pre(lines)
+	case *extast.Table:
+		return st.pre(mdTableLines(n, src))
+	case *ast.ThematicBreak:
+		return mdRuleLine
+	}
+	return st.blocks(n, src)
+}
+
+// list writes one line per item: its marker (a bullet, or its number) and,
+// for a task item, its box; a bullet task shows its box alone, as GitHub
+// and the web do. An item's further lines are indented under its text.
+func (st mdStyle) list(l *ast.List, src []byte) string {
+	var out []string
+	number := l.Start
+	for item := l.FirstChild(); item != nil; item = item.NextSibling() {
+		marker := st.bullet
+		if l.IsOrdered() {
+			marker = strconv.Itoa(number) + string(l.Marker)
+			number++
+		}
+		if box := mdTaskBox(item); box != "" {
+			if marker == st.bullet {
+				marker = box
+			} else {
+				marker += " " + box
+			}
+		}
+		indent := 2
+		if li, ok := item.(*ast.ListItem); ok && li.Offset > 0 {
+			indent = li.Offset
+		}
+		body := strings.ReplaceAll(st.blocks(item, src), "\n", "\n"+strings.Repeat(" ", indent))
+		if item != l.FirstChild() && item.HasBlankPreviousLines() {
+			out = append(out, "")
+		}
+		out = append(out, marker+" "+body)
+	}
+	return strings.Join(out, "\n")
+}
+
+func mdTaskBox(item ast.Node) string {
+	if first := item.FirstChild(); first != nil {
+		if box, ok := first.FirstChild().(*extast.TaskCheckBox); ok {
+			if box.IsChecked {
+				return "☑"
+			}
+			return "☐"
+		}
+	}
+	return ""
+}
+
+// spans writes a block's inline content; soft is what a soft line break
+// reads as (a newline in a paragraph, a space in a heading).
+func (st mdStyle) spans(n ast.Node, src []byte, soft string) string {
+	var out strings.Builder
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		out.WriteString(st.span(c, src, soft))
+	}
+	return out.String()
+}
+
+// span writes one inline. Only http, https and mailto become links, the
+// same rule as the web (openableUrl) and the app (linkSchemes); anything
+// else (javascript:, file:, tg:, a bare path) shows its text.
+func (st mdStyle) span(n ast.Node, src []byte, soft string) string {
+	switch n := n.(type) {
+	case *ast.Text:
+		// A backslash escape and an entity read as the character they stand
+		// for, as the web and the app render them.
+		value := n.Segment.Value(src)
+		if !n.IsRaw() {
+			value = util.ResolveEntityNames(util.ResolveNumericReferences(util.UnescapePunctuations(value)))
+		}
+		out := st.escape(string(value))
+		switch {
+		case n.HardLineBreak():
+			out += "\n"
+		case n.SoftLineBreak():
+			out += soft
+		}
+		return out
+	case *ast.String:
+		return st.escape(string(n.Value))
+	case *ast.CodeSpan:
+		return st.code(mdRawText(n, src))
+	case *ast.Emphasis:
+		if n.Level >= 2 {
+			return st.bold(st.spans(n, src, soft))
+		}
+		return st.italic(st.spans(n, src, soft))
+	case *extast.Strikethrough:
+		return st.strike(st.spans(n, src, soft))
+	case *ast.Link:
+		return st.maybeLink(st.spans(n, src, soft), string(n.Destination))
+	case *ast.Image:
+		url := string(n.Destination)
+		shown := st.spans(n, src, soft)
+		if strings.TrimSpace(mdRawText(n, src)) == "" {
+			shown = st.escape(url)
+		}
+		return st.maybeLink(shown, url)
+	case *ast.AutoLink:
+		return st.maybeLink(st.escape(string(n.Label(src))), string(n.URL(src)))
+	case *ast.RawHTML:
+		var raw strings.Builder
+		for i := 0; i < n.Segments.Len(); i++ {
+			seg := n.Segments.At(i)
+			raw.Write(seg.Value(src))
+		}
+		return st.escape(raw.String())
+	case *extast.TaskCheckBox:
+		return "" // the list writes the box
+	}
+	return st.spans(n, src, soft)
+}
+
+func (st mdStyle) maybeLink(shown, url string) string {
+	if mdOpenable(url) {
+		return st.link(shown, url)
+	}
+	return shown
+}
+
+// mdOpenable is whether a url may be a link: http, https and mailto.
+func mdOpenable(url string) bool {
+	lower := strings.ToLower(url)
+	return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "mailto:")
+}
+
+// mdRawText is an inline's text as written, without its markup.
+func mdRawText(n ast.Node, src []byte) string {
+	var out strings.Builder
+	_ = ast.Walk(n, func(c ast.Node, entering bool) (ast.WalkStatus, error) {
+		if t, ok := c.(*ast.Text); ok && entering {
+			out.Write(t.Segment.Value(src))
+			if t.SoftLineBreak() {
+				out.WriteString(" ")
+			}
+		}
+		return ast.WalkContinue, nil
+	})
+	return out.String()
+}
+
+func mdLines(n ast.Node, src []byte) []string {
+	var lines []string
+	for i := 0; i < n.Lines().Len(); i++ {
+		seg := n.Lines().At(i)
+		lines = append(lines, strings.TrimRight(string(seg.Value(src)), "\n"))
+	}
+	return lines
+}
+
+// mdTableLines are a table's source lines, for one inside a quote or a list
+// (a top-level table keeps the lines it was written as).
+func mdTableLines(n ast.Node, src []byte) []string {
+	first, last, ok := mdSpan(n)
+	if !ok {
+		return nil
+	}
+	for first > 0 && src[first-1] != '\n' {
+		first--
+	}
+	for last < len(src) && src[last] != '\n' {
+		last++
+	}
+	return strings.Split(string(src[first:last]), "\n")
+}
+
+// plainBlock is a block as the agent wrote it, for a chunk resent without
 // formatting.
 func plainBlock(b mdBlock) string {
 	switch b.kind {
 	case "blank":
 		return ""
 	case "code":
+		if b.written != nil {
+			return strings.Join(b.written, "\n")
+		}
 		return "```\n" + strings.Join(b.lines, "\n") + "\n```"
-	case "heading":
-		return b.lines[0]
 	}
 	return strings.Join(b.lines, "\n")
-}
-
-// mdLinkTail reads "](url)" at the start of s, the url with balanced
-// parentheses ("javascript:alert(1)" is one url): the url, the bytes read,
-// and whether it is one.
-func mdLinkTarget(s string) (url string, n int, ok bool) {
-	if !strings.HasPrefix(s, "](") {
-		return "", 0, false
-	}
-	depth := 0
-	for i := 2; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == ' ' || c == '\t' || c == '\n':
-			return "", 0, false
-		case c == '(':
-			depth++
-		case c == ')':
-			if depth == 0 {
-				if i == 2 {
-					return "", 0, false
-				}
-				return s[2:i], i + 1, true
-			}
-			depth--
-		}
-	}
-	return "", 0, false
-}
-
-// mdOpenable is whether a url may be a link: http, https and mailto, the
-// same rule as the web (openableUrl) and the app (linkSchemes). Anything
-// else (javascript:, file:, tg:, a bare path) shows as text.
-func mdOpenable(url string) bool {
-	lower := strings.ToLower(url)
-	return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "mailto:")
-}
-
-var mdAutolink = regexp.MustCompile(`^<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>`)
-
-// inline renders a line's spans: `code`, **bold** and __bold__, *italic* and
-// _italic_ (an underscore only at word edges, so snake_case stays as is),
-// ~~strike~~, [text](url) and ![alt](url). Anything unmatched is text.
-func (st mdStyle) inline(s string) string {
-	var out strings.Builder
-	text := func(t string) { out.WriteString(st.escape(t)) }
-	for i := 0; i < len(s); {
-		rest := s[i:]
-		switch {
-		case rest[0] == '`':
-			if end := strings.IndexByte(rest[1:], '`'); end >= 0 {
-				out.WriteString(st.code(rest[1 : 1+end]))
-				i += end + 2
-				continue
-			}
-		case strings.HasPrefix(rest, "!["), rest[0] == '[':
-			image := rest[0] == '!'
-			open := 1
-			if image {
-				open = 2
-			}
-			if close := strings.IndexByte(rest[open:], ']'); close >= 0 {
-				label := rest[open : open+close]
-				if url, n, ok := mdLinkTarget(rest[open+close:]); ok {
-					shown := st.inline(label)
-					if image && strings.TrimSpace(label) == "" {
-						shown = st.escape(url)
-					}
-					if mdOpenable(url) {
-						out.WriteString(st.link(shown, url))
-					} else {
-						out.WriteString(shown) // not a scheme a surface may open: the label, as text
-					}
-					i += open + close + n
-					continue
-				}
-			}
-		case rest[0] == '<':
-			if m := mdAutolink.FindStringSubmatch(rest); m != nil {
-				if mdOpenable(m[1]) {
-					out.WriteString(st.link(st.escape(m[1]), m[1]))
-				} else {
-					out.WriteString(st.escape(m[1]))
-				}
-				i += len(m[0])
-				continue
-			}
-		case strings.HasPrefix(rest, "**"), strings.HasPrefix(rest, "__"):
-			if inner, n, ok := mdSpan(rest, rest[:2]); ok {
-				out.WriteString(st.bold(st.inline(inner)))
-				i += n
-				continue
-			}
-		case strings.HasPrefix(rest, "~~"):
-			if inner, n, ok := mdSpan(rest, "~~"); ok {
-				out.WriteString(st.strike(st.inline(inner)))
-				i += n
-				continue
-			}
-		case rest[0] == '*' || rest[0] == '_':
-			if rest[0] == '_' && i > 0 && mdWordRune(s[:i], true) {
-				break // inside a word: snake_case
-			}
-			if inner, n, ok := mdSpan(rest, rest[:1]); ok && (rest[0] == '*' || i+n >= len(s) || !mdWordRune(s[i+n:], false)) {
-				out.WriteString(st.italic(st.inline(inner)))
-				i += n
-				continue
-			}
-		}
-		r, size := utf8.DecodeRuneInString(rest)
-		text(string(r))
-		i += size
-	}
-	return out.String()
-}
-
-// mdSpan finds a span opened by marker at the start of s and closed by the
-// next marker: its inner text, the bytes it spans, and whether it is one (a
-// span is not empty and does not start or end with a space).
-func mdSpan(s, marker string) (inner string, n int, ok bool) {
-	end := strings.Index(s[len(marker):], marker)
-	if end <= 0 {
-		return "", 0, false
-	}
-	inner = s[len(marker) : len(marker)+end]
-	if strings.TrimSpace(inner) != inner {
-		return "", 0, false
-	}
-	return inner, len(marker)*2 + end, true
-}
-
-// mdWordRune is whether the rune at the end (last) or start of s is a letter
-// or digit.
-func mdWordRune(s string, last bool) bool {
-	var r rune
-	if last {
-		r, _ = utf8.DecodeLastRuneInString(s)
-	} else {
-		r, _ = utf8.DecodeRuneInString(s)
-	}
-	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 // mdChunk is one message of a long body: rich in the surface's format, and
@@ -395,6 +497,12 @@ type mdChunk struct{ rich, plain string }
 func mdChunks(st mdStyle, header, plainHeader, body string, limit int) []mdChunk {
 	var out []mdChunk
 	rich, plain := header, plainHeader
+	join := func(acc, s string) string {
+		if acc == "" {
+			return s
+		}
+		return acc + "\n" + s
+	}
 	add := func(r, p string) {
 		sep := "\n"
 		if rich == "" {
@@ -405,15 +513,32 @@ func mdChunks(st mdStyle, header, plainHeader, body string, limit int) []mdChunk
 			rich, plain, sep = "", "", ""
 		}
 		rich += sep + r
-		if plain == "" {
-			plain = p
-		} else {
-			plain += "\n" + p
-		}
+		plain = join(plain, p)
 	}
+	// Blank lines are written only between blocks that show something: a
+	// block with nothing to show (a link reference definition) keeps its
+	// text in the plain form only.
+	blanks := 0
 	for _, b := range mdBlocks(body) {
 		for _, part := range mdFit(st, b, limit) {
-			add(st.render(part), plainBlock(part))
+			if part.kind == "blank" {
+				blanks++
+				continue
+			}
+			r := st.render(part)
+			if strings.TrimSpace(r) == "" {
+				for ; blanks > 0; blanks-- {
+					plain = join(plain, "")
+				}
+				plain = join(plain, plainBlock(part))
+				continue
+			}
+			for ; blanks > 0; blanks-- {
+				if rich != "" {
+					add("", "")
+				}
+			}
+			add(r, plainBlock(part))
 		}
 	}
 	if rich != "" || len(out) == 0 {
@@ -425,29 +550,41 @@ func mdChunks(st mdStyle, header, plainHeader, body string, limit int) []mdChunk
 // mdFit cuts a block that renders longer than limit into blocks of the same
 // kind that each fit, measured as rendered (escaping can grow a line up to
 // five times, & to &amp;). A line is cut by runes first so that one piece
-// always fits on its own.
+// always fits on its own. Each block takes the most pieces that fit, found by
+// galloping and then halving, so a long body costs a few renders per message
+// rather than one per line.
 func mdFit(st mdStyle, b mdBlock, limit int) []mdBlock {
-	if utf8.RuneCountInString(st.render(b)) <= limit || len(b.lines) == 0 {
+	fits := func(lines []string) bool {
+		return utf8.RuneCountInString(st.render(mdBlock{kind: b.kind, lines: lines, refs: b.refs})) <= limit
+	}
+	if len(b.lines) == 0 || fits(b.lines) {
 		return []mdBlock{b}
 	}
 	piece := limit/6 - 16
 	if piece < 16 {
 		piece = 16
 	}
-	var out []mdBlock
-	var cur []string
+	var parts []string
 	for _, line := range b.lines {
-		for _, part := range splitMessage(line, piece) {
-			next := append(append([]string(nil), cur...), part)
-			if len(cur) > 0 && utf8.RuneCountInString(st.render(mdBlock{kind: b.kind, lines: next})) > limit {
-				out = append(out, mdBlock{kind: b.kind, lines: cur})
-				next = []string{part}
-			}
-			cur = next
-		}
+		parts = append(parts, splitMessage(line, piece)...)
 	}
-	if len(cur) > 0 {
-		out = append(out, mdBlock{kind: b.kind, lines: cur})
+	var out []mdBlock
+	for i := 0; i < len(parts); {
+		rest := len(parts) - i
+		n := 1 // one piece always goes, fitting or not
+		for 2*n <= rest && fits(parts[i:i+2*n]) {
+			n *= 2
+		}
+		for lo, hi := n, min(2*n, rest); lo < hi; {
+			mid := (lo + hi + 1) / 2
+			if fits(parts[i : i+mid]) {
+				lo, n = mid, mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		out = append(out, mdBlock{kind: b.kind, lines: parts[i : i+n], refs: b.refs})
+		i += n
 	}
 	return out
 }
