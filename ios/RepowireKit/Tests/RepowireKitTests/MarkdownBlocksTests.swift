@@ -126,6 +126,20 @@ import Testing
         #expect(MarkdownBlocks.plainLine("mail <mailto:team@example.com>") == "mail mailto:team@example.com")
     }
 
+    /// web/app/dashboard/lib/plain.test.ts, case for case.
+    @Test func `previews match the web's plainPreview`() {
+        #expect(
+            MarkdownBlocks.plainLine("Some **bold**, *italic*, __under__, _it_, ~~gone~~ and `code`.")
+                == "Some bold, italic, under, it, gone and code.")
+        #expect(MarkdownBlocks.plainLine("## Status\n> quoted\n- one\n1. two\n- [x] done\n- [ ] todo") == "Status quoted one two done todo")
+        #expect(
+            MarkdownBlocks.plainLine("[docs](https://repowire.io/docs) and ![diagram](https://x.y/d.png) and <mailto:a@b.c>")
+                == "docs and diagram and mailto:a@b.c")
+        #expect(MarkdownBlocks.plainLine("```go\ngo test ./...\n```") == "go test ./...")
+        #expect(MarkdownBlocks.plainLine("| a | b |\n|:--|--:|\n| 1 | 2 |") == "a b 1 2")
+        #expect(MarkdownBlocks.plainLine("before\n\n---\n\nafter") == "before after")
+    }
+
     @Test func `plain text is one paragraph`() {
         let plain = MarkdownBlocks.parse("just words")
         #expect(plain.count == 1 && plain[0].kind == .paragraph && String(plain[0].text.characters) == "just words")

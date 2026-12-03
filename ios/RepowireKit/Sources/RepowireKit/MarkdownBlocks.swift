@@ -140,8 +140,12 @@ public enum MarkdownBlocks {
     /// excerpt cut mid-markup keeps whatever is left unmatched.
     public static func plainLine(_ markdown: String) -> String {
         let pieces = parse(markdown).flatMap { block -> [String] in
-            if case .table(let rows, _) = block.kind { return rows.flatMap { $0.map { String($0.characters) } } }
-            return [String(block.text.characters)]
+            switch block.kind {
+            case .table(let rows, _): return rows.flatMap { $0.map { String($0.characters) } }
+            // Foundation gives a rule a "⸻" of its own: a preview has none.
+            case .rule: return []
+            default: return [String(block.text.characters)]
+            }
         }
         return pieces.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
