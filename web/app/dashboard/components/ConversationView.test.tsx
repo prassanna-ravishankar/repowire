@@ -195,7 +195,8 @@ describe("ConversationView", () => {
     render(<Harness initial={alphaView} />);
     await inThread("merge #12?");
     expect(screen.getByTestId("replying-to").textContent).toContain("merge #12?");
-    const box = screen.getByLabelText("Message alpha");
+    // The chip's ask is one of the agent's questions: Reply to <name>, as the app.
+    const box = screen.getByLabelText("Reply to alpha");
     fireEvent.change(box, { target: { value: "yes" } });
 
     state.openAsks = [OPEN, NEWER];
@@ -212,14 +213,25 @@ describe("ConversationView", () => {
     const { calls } = stubFetch();
     render(<Harness initial={alphaView} />);
     await inThread("merge #12?");
-    const box = screen.getByLabelText("Message alpha");
+    const box = screen.getByLabelText("Reply to alpha");
     fireEvent.change(box, { target: { value: "new topic" } });
     fireEvent.click(screen.getByLabelText("Send as a new message instead"));
     expect(screen.queryByTestId("replying-to")).toBeNull();
+    // A new message again: Message <name>.
+    expect(box).toHaveAttribute("placeholder", "Message alpha");
     fireEvent.click(screen.getByLabelText("Send"));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
     expect(posts(calls)[0]).toMatchObject({ text: "new topic", to: ALPHA.peer_id });
     expect(posts(calls)[0].in_reply_to).toBeUndefined();
+  });
+
+  it("Reply on a message, not a question: the composer reads Reply, as the app", async () => {
+    const NOTE: ConvItem = { ...ASK, id: "inb-note", kind: "message", state: undefined, correlation_id: undefined, unread: false, excerpt: "build is green", text: "build is green" };
+    stubFetch({ items: [NOTE], openAsks: [] });
+    render(<Harness initial={alphaView} />);
+    expect(await screen.findByLabelText("Message alpha")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /reply to alpha/i }));
+    expect(screen.getByLabelText("Reply")).toHaveAttribute("placeholder", "Reply");
   });
 
   it("a Direct item's text is the whole body, as markdown; no show all unless the daemon cut it", async () => {
@@ -392,7 +404,8 @@ describe("ConversationView", () => {
     render(<Harness />);
     await inThread("merge #12?");
     fireEvent.click(screen.getByRole("button", { name: /reply to alpha/i }));
-    fireEvent.change(screen.getByLabelText("Message the orchestrator"), { target: { value: "on it" } });
+    // An explicit Reply on alpha's open ask, from All: named for whoever asked.
+    fireEvent.change(screen.getByLabelText("Reply to alpha"), { target: { value: "on it" } });
     fireEvent.click(screen.getByLabelText("Send"));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
     expect(posts(calls)[0]).toMatchObject({ in_reply_to: "inb-ask" });

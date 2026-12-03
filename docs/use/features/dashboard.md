@@ -36,7 +36,7 @@ The dashboard has three places, as the app does: **Inbox**, **Conversation** and
 
 Everything else is in **Cmd-K**.
 
-Agents are named by their label, the name the daemon gives for people to read ("Orchestrator", "Repowire 3"), in lists, titles and item headers, as the app does. An agent on another machine reads "Bob on desk". Without a label the dashboard shows the display name as the daemon gives it (`bob@desk` for one on another machine), and with no name at all, "an agent" or "an agent on desk". `@` marks a handle only: addresses, the sentence when a machine gave no address ("Can't send to @bob@desk: …"), the agent view's composer and outcomes such as "Forwarded to @name".
+Agents are named by their label, the name the daemon gives for people to read ("Orchestrator", "Repowire 3"), in lists, titles and item headers, as the app does. An agent on another machine reads "Bob on desk". Without a label the dashboard shows the display name as the daemon gives it (`bob@desk` for one on another machine), and with no name at all, "an agent" or "an agent on desk". `@` marks a handle only: addresses, the sentence when a machine gave no address ("Can't send to @bob@desk: …") and outcomes such as "Forwarded to @name". Both composers read as the app's: "Message <name>", "Reply to <name>" while answering one of the agent's questions (named for whoever asked), and "Reply" when replying to a quoted message.
 
 ## Conversation
 

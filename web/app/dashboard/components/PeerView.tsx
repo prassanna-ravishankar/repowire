@@ -1896,7 +1896,7 @@ function SessionCommandPanel({
             onChange={(event) => setNotifyText(event.target.value)}
             disabled={!canNotifySession || notifyPending}
             rows={1}
-            placeholder={canNotifySession ? `Nudge @${peerLabel(peer)}'s running agent…` : "Nudges need a running agent"}
+            placeholder={canNotifySession ? `Nudge ${peerName(peer)}'s running agent…` : "Nudges need a running agent"}
             className="max-h-20 min-h-8 flex-1 resize-none rounded border border-border-faint bg-surface-container-lowest px-2.5 py-1.5 font-mono text-xs text-on-surface outline-none placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-50"
           />
           <button
@@ -2359,7 +2359,7 @@ function ComposeBar({
 
       {replying ? (
         <div data-testid="replying-to" className="mb-2 flex min-w-0 items-center gap-2 rounded-full border border-primary/40 bg-primary/10 py-1 pl-3 pr-1 font-mono text-[11px] text-on-surface">
-          <span className="shrink-0 font-semibold text-primary">Replying to @{peerLabel(peer)}</span>
+          <span className="shrink-0 font-semibold text-primary">Replying to {peerName(peer)}</span>
           <span className="min-w-0 flex-1 truncate text-on-surface-variant">{replying.text.replace(/\s+/g, " ").trim()}</span>
           <button
             type="button"
@@ -2439,8 +2439,8 @@ function ComposeBar({
           onKeyDown={onKeyDown}
           placeholder={
             replying
-              ? replying.closesAsk ? `Reply to @${peerLabel(peer)}; this closes their ask` : `Reply to @${peerLabel(peer)}`
-              : `Message @${peerLabel(peer)}`
+              ? replying.closesAsk ? `Reply to ${peerName(peer)}` : "Reply"
+              : `Message ${peerName(peer)}`
           }
           rows={1}
           className={cn(

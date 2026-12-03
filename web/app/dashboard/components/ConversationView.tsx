@@ -741,10 +741,18 @@ function Composer({
   const chipAsk = openAsk && dismissed !== openAsk.id ? { id: openAsk.id, label: openAsk.excerpt } : null;
   const auto = locked === undefined ? chipAsk : locked;
   const target = useMemo(() => {
-    if (replyTo) return { id: replyTo.id, label: replyTo.excerpt, explicit: true };
-    if (auto) return { ...auto, explicit: false };
+    // answersAsk: the send answers one of the agent's questions (an explicit
+    // Reply on an open ask, or the chip's ask), not a quoted message.
+    if (replyTo) return { id: replyTo.id, label: replyTo.excerpt, explicit: true, answersAsk: replyTo.kind === "ask" && replyTo.state === "open" && replyTo.source === "inbox" };
+    if (auto) return { ...auto, explicit: false, answersAsk: true };
     return null;
   }, [replyTo, auto]);
+  // As the app: Message <name>; Reply to <name> answering a question (named
+  // for whoever asked: an explicit Reply's sender, else this conversation's
+  // agent); Reply to a quoted message.
+  const nameOf = useNameOf();
+  const asker = replyTo?.from ? nameOf(replyTo.from) : peerName;
+  const prompt = !target ? `Message ${peerName}` : target.answersAsk ? `Reply to ${asker}` : "Reply";
 
   const edit = (value: string) => {
     // An explicit Reply is the target; dismissing it then sends a new message.
@@ -816,8 +824,8 @@ function Composer({
           onChange={(e) => edit(e.target.value)}
           onKeyDown={onKey}
           rows={1}
-          placeholder={`Message ${peerName}`}
-          aria-label={`Message ${peerName}`}
+          placeholder={prompt}
+          aria-label={prompt}
           className="max-h-40 min-h-[38px] flex-1 resize-y rounded-md border border-border bg-surface px-3 py-2 text-sm text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
         />
         <button

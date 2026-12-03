@@ -984,7 +984,7 @@ describe("PeerView session controls", () => {
       expect(fetchMock.mock.calls.some((call) => String(call[0]).includes("/sessions/rw-session-a/controls/resume"))).toBe(true);
     });
     expect(screen.getByText("This captured session has a running agent attached, so nudges can be sent now.")).toBeInTheDocument();
-    const input = screen.getByPlaceholderText("Nudge @alice's running agent…");
+    const input = screen.getByPlaceholderText("Nudge alice's running agent…");
     fireEvent.change(input, { target: { value: "status please" } });
     fireEvent.click(screen.getByLabelText("Send session nudge"));
 
@@ -1915,7 +1915,7 @@ describe("PeerView composer answers the newest open ask (#710, app parity)", () 
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={items} onInboxReply={reply} />);
 
     const chip = screen.getByTestId("replying-to");
-    expect(chip).toHaveTextContent("Replying to @alice");
+    expect(chip).toHaveTextContent("Replying to alice");
     expect(chip).toHaveTextContent("question new");
 
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "yes, go ahead" } });
@@ -2155,7 +2155,8 @@ describe("PeerView Reply on a message and reply hints (#717)", () => {
     const chip = screen.getByTestId("replying-to");
     expect(chip).toHaveTextContent("Build is green on main");
     expect(screen.getByTestId("compose-textarea")).toHaveFocus();
-    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "Reply to @alice");
+    // A quoted message, not one of the agent's questions: Reply, as the app.
+    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "Reply");
 
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "nice, deploy it" } });
     fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
@@ -2184,9 +2185,10 @@ describe("PeerView Reply on a message and reply hints (#717)", () => {
     const props = { ...base, peer: PEER, events: [] as Event[], onInboxReply: vi.fn() };
     const { rerender } = render(<PeerView {...props} inboxItems={[openAsk]} />);
     fireEvent.click(screen.getByRole("button", { name: /Reply to alice: Ship it/ }));
-    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "Reply to @alice; this closes their ask");
+    // Answering one of the agent's questions: Reply to <name>; once it no longer closes, a quoted Reply.
+    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "Reply to alice");
     rerender(<PeerView {...props} inboxItems={[{ ...openAsk, replied: true, answerable: false }]} />);
-    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "Reply to @alice");
+    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "Reply");
     rerender(<PeerView {...props} inboxItems={[]} />);
     expect(screen.queryByTestId("replying-to")).not.toBeInTheDocument();
   });
@@ -2531,11 +2533,11 @@ describe("PeerView composer: a human sends, no ask/notify choice", () => {
 describe("PeerView labels (#832)", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("titles the agent by its label and keeps its handle as the address", async () => {
+  it("titles the agent by its label, and its composer reads Message <label>, as the app", async () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
     render(<PeerView peer={{ ...PEER, display_name: "orchestrator-claude-code", label: "Orchestrator" }} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Orchestrator");
-    expect(screen.getByPlaceholderText(/orchestrator-claude-code/)).toBeInTheDocument();
+    expect(screen.getByTestId("compose-textarea")).toHaveAttribute("placeholder", "Message Orchestrator");
   });
 });
 
