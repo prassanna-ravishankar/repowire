@@ -652,25 +652,38 @@ final class AppModel {
 
     /// Applies a lifecycle event to the rows: true when the roster itself
     /// changed (or the row is unknown) and the list must be read again.
+    /// One rule with the web: a status event patches the row it names; a
+    /// roster event, or a status event for no listed row, reads the list
+    /// again (coalesced); a notice changes nothing.
     private func patchRoster(_ event: MeshEvent) -> Bool {
         switch event.type {
-        case "peer_status", "peer_offline", "status_change":
+        case "peer_status", "peer_offline", "status_change", "peer_online":
             let raw = event.type == "peer_offline" ? "offline" : event.status ?? event.newStatus
             let status = raw.flatMap(Peer.Status.init(rawValue:))
-            guard let id = event.peerId, status != nil || event.turnState != nil,
-                let index = peers.firstIndex(where: { $0.peerId == id && $0.machineId == nil })
-            else { return event.type == "peer_offline" }
+            // peer_online without a status (daemons before it carries one) is a roster change.
+            if event.type == "peer_online" && status == nil { return true }
+            guard status != nil || event.turnState != nil, let index = rosterIndex(for: event) else { return true }
             if let status, peers[index].status != status { peers[index].status = status }
             // A daemon before #879 sends no turn_state: keep what the row has.
             if let turn = event.turnState, peers[index].turnState != turn { peers[index].turnState = turn }
             peers[index].lastSeen = event.timestamp
             return false
-        case "peer_online", "peer_reaped", "peer_renamed", "peer_updated", "peer_connected", "peer_disconnected":
+        case "peer_reaped", "peer_renamed", "peer_updated", "peer_connected", "peer_disconnected":
             return true
         default:
             // Notices about a peer (contradictions, addressability) change no row.
             return false
         }
+    }
+
+    /// The listed row an event names: another machine's by its remote{}
+    /// (machine and peer_id), home's by peer_id.
+    private func rosterIndex(for event: MeshEvent) -> Int? {
+        if let ref = event.remote {
+            return peers.firstIndex { $0.peerId == ref.peerId && $0.machineId == ref.machine }
+        }
+        guard let id = event.peerId else { return nil }
+        return peers.firstIndex { $0.peerId == id && $0.machineId == nil }
     }
 
     /// One read for a burst of roster changes, however many events it holds.

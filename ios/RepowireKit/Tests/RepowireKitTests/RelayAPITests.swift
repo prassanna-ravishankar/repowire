@@ -457,6 +457,15 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(event.turnState == nil, "Before #879: absent, so the row keeps its turn state")
     }
 
+    @Test func `an error's sentence: detail, else error, else a nested detail`() {
+        #expect(RelayAPI.errorSentence(Data(#"{"detail":"Unknown peer: x"}"#.utf8)) == "Unknown peer: x")
+        #expect(RelayAPI.errorSentence(Data(#"{"error":"machine_offline","detail":{"x":1}}"#.utf8)) == "machine_offline")
+        #expect(
+            RelayAPI.errorSentence(Data(#"{"detail":{"detail":"Peer x has no live connection"}}"#.utf8)) == "Peer x has no live connection")
+        #expect(RelayAPI.errorSentence(Data(#"{"detail":{"message":"held"}}"#.utf8)) == "held")
+        #expect(RelayAPI.errorSentence(Data("not json".utf8)) == nil)
+    }
+
     @Test func `machine lists join with and, no serial comma`() {
         #expect([String]().joinedWithAnd == "" && ["a"].joinedWithAnd == "a")
         #expect(["a", "b"].joinedWithAnd == "a and b" && ["a", "b", "c"].joinedWithAnd == "a, b and c")

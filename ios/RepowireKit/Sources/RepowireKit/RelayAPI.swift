@@ -79,10 +79,20 @@ public struct RelayAPI: MeshService {
             let wire = try? Self.decoder.decode(HomeOfflineWire.self, from: data)
             throw HomeOffline(machines: (wire?.machines ?? []).map { Machine(id: $0) }, homeId: wire?.homeId, homeSeenAt: wire?.homeSeenAt)
         default:
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let message = (object?["detail"] ?? object?["error"]) as? String ?? ""
+            let message = Self.errorSentence(data) ?? ""
             throw MeshError.server(status: http.statusCode, message: message)
         }
+    }
+
+    /// The sentence an error body carries: `detail` when it is a string, else
+    /// `error`, else an older daemon's nested detail (`detail.detail`,
+    /// `detail.message` or `detail.error`).
+    static func errorSentence(_ data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let detail = object["detail"] as? String { return detail }
+        if let error = object["error"] as? String { return error }
+        guard let nested = object["detail"] as? [String: Any] else { return nil }
+        return (nested["detail"] ?? nested["message"] ?? nested["error"]) as? String
     }
 
     /// The relay answers `/health` itself, so key and daemon checks use its
@@ -314,8 +324,7 @@ public struct RelayAPI: MeshService {
         // text), not an error about the agent.
         if let http = response as? HTTPURLResponse, http.statusCode == 404 {
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let detail = (object?["detail"] ?? object?["error"]) as? String
-            if object == nil || detail == "Peer route not found" { throw PaneUnavailable.unsupported }
+            if object == nil || Self.errorSentence(data) == "Peer route not found" { throw PaneUnavailable.unsupported }
         }
         try Self.check(response, data: data)
         return try Self.decoder.decode(PaneSnapshot.self, from: data)
