@@ -247,6 +247,35 @@ describe("ConversationView", () => {
     expect(screen.queryByText("show all")).toBeNull();
   });
 
+  it("a failed show all keeps the text it had and offers to try again; trying again loads it", async () => {
+    const CUT: ConvItem = { ...ASK, id: "inb-cut2", kind: "message", state: undefined, correlation_id: undefined, unread: false, excerpt: "the first part…", text: "the first 8 KB of a long body", text_cut: true };
+    stubFetch({ items: [CUT], openAsks: [] });
+    const base = globalThis.fetch as (url: string, init?: RequestInit) => Promise<Response>;
+    let up = false;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) =>
+      url === "/inbox/inb-cut2" ? (up ? jsonResponse({ text: "the first 8 KB of a long body, and **the end**" }) : jsonResponse({ detail: "down" }, 503)) : base(url, init)));
+    render(<Harness />);
+    expect(await inThread("the first 8 KB of a long body")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("show all"));
+    const retry = await screen.findByText("Couldn't load it. Try again");
+    expect(screen.getByText("the first 8 KB of a long body")).toBeInTheDocument();
+    expect(screen.queryByText("the first part…")).toBeNull();
+    up = true;
+    fireEvent.click(retry);
+    expect((await screen.findByText("the end")).tagName).toBe("STRONG");
+    expect(screen.queryByText("Couldn't load it. Try again")).toBeNull();
+    expect(screen.queryByText("show all")).toBeNull();
+  });
+
+  it("show all only for an item readable by id (inbox or message), as the app does", async () => {
+    const EVENT_CUT: ConvItem = { ...ASK, id: "ev-9", source: "event", kind: "message", state: undefined, correlation_id: undefined, unread: false, excerpt: "an event cut short…", text: "an event's text", text_cut: true };
+    const MSG_CUT: ConvItem = { ...EVENT_CUT, id: "msg-9", source: "message", excerpt: "a message cut short…", text: "a message's text" };
+    stubFetch({ items: [EVENT_CUT, MSG_CUT], openAsks: [] });
+    render(<Harness />);
+    expect(await inThread("a message's text")).toBeInTheDocument();
+    expect(screen.getAllByText("show all")).toHaveLength(1);
+  });
+
   it("from a daemon without text: the excerpt, and show all only when it was cut short", async () => {
     const OLD_CUT: ConvItem = { ...ASK, id: "inb-old1", kind: "message", state: undefined, correlation_id: undefined, unread: false, excerpt: "an older long note…" };
     const OLD_WHOLE: ConvItem = { ...OLD_CUT, id: "inb-old2", excerpt: "short and whole" };

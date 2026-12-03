@@ -518,9 +518,13 @@ function MessageRow({
   const mine = fromHuman(item);
   const [body, setBody] = useState<string | null>(null);
   const [expanding, setExpanding] = useState(false);
+  const [expandFailed, setExpandFailed] = useState(false);
+  // A failed read keeps what the item carries and offers to try again.
   const expand = async () => {
     setExpanding(true);
-    setBody((await itemBody(apiBase, item)) ?? item.excerpt);
+    const full = await itemBody(apiBase, item);
+    if (full !== null) setBody(full);
+    setExpandFailed(full === null);
     setExpanding(false);
   };
   // Answered here: the chips go at once, before the thread reloads.
@@ -561,7 +565,7 @@ function MessageRow({
         <MessageBody text={body ?? item.text ?? item.excerpt} className="text-sm text-on-surface" />
         {body === null && isCut(item) && (
           <button onClick={() => void expand()} disabled={expanding} className="mt-1 block font-mono text-[10px] uppercase tracking-[0.12em] text-primary hover:underline">
-            {expanding ? "loading" : "show all"}
+            {expanding ? "loading" : expandFailed ? "Couldn't load it. Try again" : "show all"}
           </button>
         )}
         {item.answer && (

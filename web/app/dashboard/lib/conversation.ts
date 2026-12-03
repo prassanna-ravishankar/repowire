@@ -472,9 +472,11 @@ export async function itemBody(apiBase: string, item: ConvItem): Promise<string 
   return null;
 }
 
-/** More of the body than the item carries: its text was cut at 8 KB, or,
- *  from a daemon without text, its excerpt was cut short (an ellipsis). */
+/** More of the body than the item carries, and readable by id (an inbox
+ *  item or a message): its text was cut at 8 KB, or, from a daemon without
+ *  text, its excerpt was cut short (an ellipsis). The app's rule too. */
 export function isCut(item: ConvItem): boolean {
+  if (!item.id.startsWith("inb-") && !item.id.startsWith("msg-")) return false;
   if (item.text !== undefined) return item.text_cut === true;
   return item.excerpt.endsWith("…");
 }
