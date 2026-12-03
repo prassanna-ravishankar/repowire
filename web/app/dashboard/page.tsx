@@ -20,7 +20,7 @@ import type { Event, Peer } from "./types";
 import { isConversationEvent, isInboxEvent, isLifecycleEvent, labelOf, peerLabel } from "./types";
 import { CommandPalette, useCommandShortcut, type Command } from "./components/CommandPalette";
 import { useConversations } from "./lib/conversation";
-import { applyPeerEvent } from "./lib/peerEvents";
+import { applyPeerEvent, turnUnknown } from "./lib/peerEvents";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
 
@@ -202,6 +202,8 @@ function DashboardInner() {
           setPeers(patched);
           // A read in flight may answer from before this change: read once more after it.
           if (peersInFlight.current) peersAgain.current = true;
+          // Online without its turn (idle or awaiting input): the daemon knows; read, coalesced.
+          if (turnUnknown(event)) requestPeers();
         } else {
           requestPeers();
         }

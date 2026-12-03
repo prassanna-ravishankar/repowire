@@ -350,17 +350,21 @@ describe("Dashboard reads of the agents (#865)", () => {
     expect(await within(screen.getByRole("button", { name: /^Open alpha:/ })).findByTestId("badge-working")).toBeInTheDocument();
   });
 
-  it("a burst of 20 events costs at most 2 reads, and status changes cost none: they are applied to the row", async () => {
+  it("a burst of 20 events costs at most 2 reads; status changes that carry their turn cost none: they are applied to the row", async () => {
     const reads = stubPeers(() => jsonResponse({ self: "laptop", peers: [row("p1", "alpha"), row("p2", "bravo")] }));
     await openAgents();
     expect(await screen.findByRole("button", { name: /^Open alpha:/ })).toBeInTheDocument();
     await waitFor(() => expect(reads.count).toBe(1));
     act(() => FakeEventSource.instances[0].onopen?.());
 
-    // 20 status changes: busy and back, for both agents. No read; the rows follow.
+    // 20 status changes with their turn (a daemon that sends turn_state): busy
+    // and back, for both agents. No read; the rows follow.
     act(() => {
-      for (let n = 1; n <= 20; n++) event(n, "peer_status", { peer_id: n % 2 ? "p1" : "p2", status: n % 4 < 2 ? "busy" : "online" });
-      event(21, "peer_status", { peer_id: "p1", status: "busy" });
+      for (let n = 1; n <= 20; n++) {
+        const busy = n % 4 < 2;
+        event(n, "peer_status", { peer_id: n % 2 ? "p1" : "p2", status: busy ? "busy" : "online", turn_state: busy ? "working" : "idle" });
+      }
+      event(21, "peer_status", { peer_id: "p1", status: "busy", turn_state: "working" });
     });
     await new Promise((r) => setTimeout(r, 400));
     expect(reads.count).toBe(1);
@@ -369,6 +373,16 @@ describe("Dashboard reads of the agents (#865)", () => {
     act(() => event(22, "peer_offline", { peer_id: "p1" }));
     expect(within(screen.getByRole("button", { name: /^Open alpha:/ })).queryByTestId("badge-working")).toBeNull();
     expect(reads.count).toBe(1);
+
+    // Today's daemon sends no turn_state: online is idle or awaiting input, which
+    // only the daemon knows. Twenty such changes cost one coalesced read.
+    const beforeStatus = reads.count;
+    act(() => {
+      for (let n = 60; n < 80; n++) event(n, "peer_status", { peer_id: "p2", status: n % 2 ? "busy" : "online" });
+    });
+    await waitFor(() => expect(reads.count).toBeGreaterThan(beforeStatus));
+    await new Promise((r) => setTimeout(r, 400));
+    expect(reads.count - beforeStatus).toBeLessThanOrEqual(2);
 
     // 20 changes in who is listed: coalesced into one read (two at most).
     const before = reads.count;

@@ -29,14 +29,31 @@ function isRow(peer: Peer, event: Event): boolean {
   return !peer.readOn && peer.peer_id === event.peer_id;
 }
 
-/** Its turn: as the event gives it (a daemon that sends turn_state), else
- *  what the status implies: busy is working; online ends a working turn. */
-function turnOf(peer: Peer, event: Event, status: Peer["status"]): Peer["turn_state"] {
+/** The turn the event gives, when the daemon sends it. */
+function givenTurn(event: Event): Peer["turn_state"] | undefined {
   const given = (event as { turn_state?: unknown }).turn_state;
-  if (typeof given === "string") return given as Peer["turn_state"];
+  return typeof given === "string" ? (given as Peer["turn_state"]) : undefined;
+}
+
+/** Its turn: as the event gives it, else what the status implies: busy is
+ *  working; online ends a working turn (idle or awaiting input: see
+ *  turnUnknown). */
+function turnOf(peer: Peer, event: Event, status: Peer["status"]): Peer["turn_state"] {
+  const given = givenTurn(event);
+  if (given !== undefined) return given;
   if (status === "busy") return "working";
   if (status === "online" && peer.turn_state === "working") return "idle";
   return peer.turn_state;
+}
+
+/**
+ * True when the event leaves the agent's turn unknown: it went online without
+ * a turn_state (a daemon that does not send one), which is idle after Stop and
+ * awaiting input after the idle prompt. The page then reads the list once the
+ * burst settles, coalesced, for the turn only the daemon knows.
+ */
+export function turnUnknown(event: Event): boolean {
+  return statusOf(event) === "online" && givenTurn(event) === undefined;
 }
 
 /**

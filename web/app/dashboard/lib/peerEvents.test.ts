@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyPeerEvent } from "./peerEvents";
+import { applyPeerEvent, turnUnknown } from "./peerEvents";
 import type { Event, Peer } from "../types";
 
 const peer = (over: Partial<Peer>): Peer => ({ peer_id: "p1", name: "alpha", display_name: "alpha", status: "online", machine: "laptop", path: "/w", circle: "default", ...over }) as Peer;
@@ -35,5 +35,15 @@ describe("applyPeerEvent: status changes are applied to the row, anything else r
     for (const type of ["peer_renamed", "peer_reaped", "peer_updated", "peer_not_addressable", "peer_contradiction"] as const) {
       expect(applyPeerEvent(rows, ev({ type, peer_id: "p1" }))).toBeNull();
     }
+  });
+});
+
+describe("turnUnknown: online without its turn is idle or awaiting input, which only the daemon knows", () => {
+  it("is true only for an online event without turn_state", () => {
+    expect(turnUnknown(ev({ peer_id: "p1", status: "online" }))).toBe(true);
+    expect(turnUnknown(ev({ type: "peer_online", peer_id: "p1" }))).toBe(true);
+    expect(turnUnknown(ev({ peer_id: "p1", status: "online", turn_state: "awaiting_input" }))).toBe(false);
+    expect(turnUnknown(ev({ peer_id: "p1", status: "busy" }))).toBe(false);
+    expect(turnUnknown(ev({ type: "peer_offline", peer_id: "p1" }))).toBe(false);
   });
 });
