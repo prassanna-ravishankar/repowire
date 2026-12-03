@@ -107,7 +107,8 @@ struct QuestionCard: View {
                 .accessibilityHint("Replies \"Got it\" and closes the question")
                 .accessibilityIdentifier("question.ack")
             HStack(alignment: .bottom, spacing: Theme.Space.s) {
-                TextField("Or reply to \(sender)", text: $reply, axis: .vertical)
+                // The same words on every surface: "Reply to <name>", nothing more.
+                TextField("Reply to \(sender)", text: $reply, axis: .vertical)
                     .lineLimit(1...4)
                     .padding(.horizontal, Theme.Space.m)
                     .frame(minHeight: Theme.Size.tapTarget)
