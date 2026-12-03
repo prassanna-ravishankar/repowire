@@ -1,16 +1,17 @@
 name: Deploy Relay
 
 # A relay deploy is a short outage for every daemon and phone, so it happens on
-# purpose (rfcs/relay-deploys.md):
-# - a push to main deploys at once the changes that alter the hosted relay or
-#   its runtime security (the hosted dashboard is repowire-web's, web.yml,
-#   and never restarts the relay: #768);
-# - a release tag or a manual dispatch deploys the commit;
-# - the daily run deploys only when what the relay runs changed since the live
-#   commit: the Go packages the relay server imports (go list -deps
-#   ./relayserver, tests excluded), the external modules it imports and the Go
-#   version, main.go, the Dockerfile and the chart. A change to the CLI, the daemon or the web never restarts the
-#   relay on its own (#833).
+# purpose (rfcs/relay-deploys.md). A push to main, a release tag and the daily
+# run each compare the commit with the live one and deploy only when what the
+# relay runs changed: the Go packages the relay server imports (go list -deps
+# ./relayserver, tests excluded), the external modules it imports and the Go
+# version, main.go, the Dockerfile, .dockerignore and the chart (#833). A
+# change to the CLI, the daemon or the web, or a go.mod change for a module the
+# relay doesn't import, never restarts it; a release whose relay inputs didn't
+# change keeps the running image, which is equivalent. A manual dispatch always
+# deploys (the operator's call; force redeploys a commit already live). The
+# push paths below only decide when to run that comparison. The hosted
+# dashboard is repowire-web's (web.yml) and never restarts the relay (#768).
 # The pull-request image build is the "image" job in ci.yml (no credentials).
 on:
   push:
@@ -18,6 +19,7 @@ on:
     tags: ["v*"]
     paths:
       - "daemon-go/relayserver/**"
+      - "daemon-go/proto/**"
       - "daemon-go/main.go"
       - "daemon-go/go.mod"
       - "daemon-go/go.sum"
@@ -65,7 +67,7 @@ jobs:
           cluster_name: ${{ secrets.GKE_CLUSTER }}
           location: ${{ secrets.GKE_REGION }}
 
-      # The daily run lists the relay's own packages with go list (Decide).
+      # Decide lists the relay's own packages and modules with go list.
       - uses: actions/setup-go@v5
         with:
           go-version-file: daemon-go/go.mod
@@ -73,9 +75,9 @@ jobs:
 
       # The candidate is this run's commit. Deploy it only if it is newer than
       # the live one, so a queued older run cannot roll a deploy back; skip it
-      # when it is already live (unless forced) or, on the daily run, when
-      # nothing the relay runs has changed. A live tag that cannot be read
-      # fails.
+      # when it is already live (unless forced) or, on any run but a manual
+      # dispatch, when nothing the relay runs has changed. A live tag that
+      # cannot be read fails.
       - name: Decide
         id: decide
         env:
@@ -101,7 +103,7 @@ jobs:
             echo "::error::candidate $CANDIDATE is not newer than live $live; refusing to roll back"
             exit 1
           fi
-          if [ "$EVENT" = "schedule" ]; then
+          if [ "$EVENT" != "workflow_dispatch" ]; then
             # What the relay runs: the packages relayserver imports from this
             # module (their non-test files), the external modules it imports
             # at their versions, the Go version, main.go, the image and the
