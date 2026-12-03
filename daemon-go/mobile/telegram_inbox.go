@@ -41,7 +41,7 @@ const pushAttempts = 3
 // telegramError is a Telegram failure with its class, for receipts. Its text
 // never contains the bot token.
 type telegramError struct {
-	class      string // network | rate_limited | too_long | rejected | other
+	class      string // network | rate_limited | too_long | bad_entities | rejected | other
 	msg        string
 	retryAfter time.Duration
 }
@@ -55,6 +55,10 @@ func classifyTelegramError(code int, description string, retryAfter int) error {
 		class = "rate_limited"
 	case strings.Contains(strings.ToLower(description), "too long"):
 		class = "too_long"
+	case strings.Contains(strings.ToLower(description), "can't parse entities"):
+		// The HTML a body rendered to was refused: the caller resends it
+		// as plain text, so the message is never lost to its formatting.
+		class = "bad_entities"
 	case code == http.StatusBadRequest || code == http.StatusForbidden:
 		class = "rejected"
 	}
@@ -148,10 +152,11 @@ func (b *Telegram) writeReceipt(ctx context.Context, deliveryID string, refs []s
 // message it rendered, in order.
 func (b *Telegram) pushInboxItem(ctx context.Context, item map[string]any, replyToRef string) ([]string, error) {
 	id := textField(item, "id")
-	chunks := splitMessage(inboxHeader(item)+"\n"+textField(item, "text"), telegramMessageLimit)
+	header := inboxHeader(item)
+	chunks := mdChunks(telegramStyle, htmlEscape(header), header, textField(item, "text"), telegramMessageLimit)
 	var refs []string
 	for index, chunk := range chunks {
-		payload := map[string]any{"chat_id": b.chatID, "text": chunk}
+		payload := map[string]any{"chat_id": b.chatID, "text": chunk.rich, "parse_mode": "HTML"}
 		if index == 0 && replyToRef != "" {
 			if refID, err := strconv.ParseInt(replyToRef, 10, 64); err == nil {
 				payload["reply_parameters"] = map[string]any{"message_id": refID, "allow_sending_without_reply": true}
@@ -165,7 +170,7 @@ func (b *Telegram) pushInboxItem(ctx context.Context, item map[string]any, reply
 		var sent struct {
 			MessageID int64 `json:"message_id"`
 		}
-		if err := b.callWithRetry(ctx, "sendMessage", payload, &sent); err != nil {
+		if err := b.sendFormatted(ctx, payload, chunk, &sent); err != nil {
 			return refs, err
 		}
 		refs = append(refs, strconv.FormatInt(sent.MessageID, 10))
@@ -523,4 +528,16 @@ func (b *Telegram) onInboxResolved(ctx context.Context, message map[string]any) 
 	note := resolvedNote(message)
 	return b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": note,
 		"reply_parameters": map[string]any{"message_id": refs[0], "allow_sending_without_reply": true}}, nil)
+}
+
+// sendFormatted sends a chunk as HTML, and once more as the plain text the
+// agent wrote if Telegram refuses the HTML ("can't parse entities").
+func (b *Telegram) sendFormatted(ctx context.Context, payload map[string]any, chunk mdChunk, output any) error {
+	err := b.callWithRetry(ctx, "sendMessage", payload, output)
+	if errorClass(err) != "bad_entities" {
+		return err
+	}
+	delete(payload, "parse_mode")
+	payload["text"] = chunk.plain
+	return b.callWithRetry(ctx, "sendMessage", payload, output)
 }

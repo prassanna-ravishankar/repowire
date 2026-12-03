@@ -113,6 +113,25 @@ func (b *Telegram) send(ctx context.Context, text string, markup any) error {
 	return b.call(ctx, "sendMessage", payload, nil)
 }
 
+// sendMarkdown sends an agent's body under a plain header, rendered for
+// Telegram and split when long; markup goes on the last message.
+func (b *Telegram) sendMarkdown(ctx context.Context, header, body string, markup any) error {
+	chunks := mdChunks(telegramStyle, htmlEscape(header), header, body, telegramMessageLimit)
+	for i, chunk := range chunks {
+		payload := map[string]any{"chat_id": b.chatID, "text": chunk.rich, "parse_mode": "HTML"}
+		switch {
+		case i == len(chunks)-1 && markup != nil:
+			payload["reply_markup"] = markup
+		case b.keyboardEnabled():
+			payload["reply_markup"] = b.replyKeyboard()
+		}
+		if err := b.sendFormatted(ctx, payload, chunk, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (b *Telegram) onDaemon(ctx context.Context, message map[string]any) error {
 	if textField(message, "type") == "inbox_item" {
 		return b.enqueueInboxItem(ctx, message)
@@ -140,7 +159,7 @@ func (b *Telegram) onDaemon(ctx context.Context, message map[string]any) error {
 			text += "\n[ask #" + shortID(cid) + "]"
 		}
 	}
-	if err := b.send(ctx, prefix+"@"+from+"\n"+text, markup); err != nil {
+	if err := b.sendMarkdown(ctx, prefix+"@"+from, text, markup); err != nil {
 		return err
 	}
 	if attachments, ok := message["attachments"].([]any); ok {

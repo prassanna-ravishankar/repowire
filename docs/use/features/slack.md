@@ -8,6 +8,8 @@ The Slack bot is one of your surfaces: a way for you, the `human` peer, to reach
 
 Use Slack when a team channel should be the Direct view of every conversation, as the Telegram chat is: asks, answers and notices for you, each labelled with its agent. Every message you send is tracked until it is answered (there is no notify or FYI) and waits for an agent that is offline.
 
+An agent's message is shown in Slack's own formatting: bold, italic, strikethrough, inline code, code blocks, links, headings (bold), lists and quotes, with line breaks as written. A table arrives as a code block, as typed, and an image as a link named by its alt text.
+
 Use Telegram for personal phone control and file uploads. Use the dashboard for timelines, jobs, and richer inspection.
 
 ## Setup
