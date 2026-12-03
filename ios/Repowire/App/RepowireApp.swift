@@ -15,6 +15,8 @@ struct RepowireApp: App {
             UserDefaults.standard.removeObject(forKey: "peers.collapsedCircles")
         }
         _model = State(initialValue: AppModel(fixtures: arguments.contains("-fixtures"), onboarding: arguments.contains("-onboarding")))
+        // UI tests: no UIKit animation either (pushes, sheets, menus).
+        if Theme.Motion.still { UIView.setAnimationsEnabled(false) }
         let appearance = UserDefaults.standard.string(forKey: "appearance")
         scheme = appearance == "dark" ? .dark : appearance == "light" ? .light : nil
     }
@@ -31,6 +33,12 @@ struct RepowireApp: App {
                 // The accent is kept for the primary action and for state.
                 .tint(Theme.Palette.foreground)
                 .preferredColorScheme(scheme)
+                // UI tests: every SwiftUI change lands at once (#794).
+                .transaction { transaction in
+                    guard Theme.Motion.still else { return }
+                    transaction.disablesAnimations = true
+                    transaction.animation = nil
+                }
                 .onAppear {
                     delegate.model = model
                     #if DEBUG

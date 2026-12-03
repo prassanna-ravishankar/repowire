@@ -133,8 +133,11 @@ nonisolated enum Theme {
 
     /// Critically damped by default; nothing here bounces without a gesture behind it.
     enum Motion {
-        static let standard = Animation.spring(response: 0.35, dampingFraction: 1)
-        static let quick = Animation.spring(response: 0.25, dampingFraction: 1)
+        /// UI tests launch with `-stillMotion`: nothing moves, so a query or a
+        /// long-press never races an animation or a settling layout (#794).
+        static let still = ProcessInfo.processInfo.arguments.contains("-stillMotion")
+        static let standard: Animation? = still ? nil : .spring(response: 0.35, dampingFraction: 1)
+        static let quick: Animation? = still ? nil : .spring(response: 0.25, dampingFraction: 1)
     }
 
     enum Typeface {

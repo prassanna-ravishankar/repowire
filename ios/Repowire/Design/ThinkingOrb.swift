@@ -18,9 +18,8 @@ struct ThinkingOrb: View {
     var preset: Preset = .compact
     var tint: Color = Theme.Palette.foreground
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// UI tests launch with `-stillMotion`: a breath that never ends keeps the
-    /// app from going idle, and XCUITest's queries time out waiting (#794).
-    private static let still = ProcessInfo.processInfo.arguments.contains("-stillMotion")
+    /// Still under UI tests: a breath that never ends kept the app from going idle.
+    private static let still = Theme.Motion.still
 
     var body: some View {
         Circle()
