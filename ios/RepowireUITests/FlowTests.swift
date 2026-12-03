@@ -362,9 +362,9 @@ final class FlowTests: XCTestCase {
         field.typeText("Local after all")
         app.buttons["composer.send"].tap()
         app.bubble("Local after all").waitToAppear()
-        // peer_id@host would be refused (404) and offer a retry.
-        sleep(2)
-        XCTAssertFalse(app.element("conversation.retry").exists, "Sent to its own id")
+        // peer_id@host would be refused (404) and offer a retry: wait out the
+        // send for one, rather than sleeping.
+        XCTAssertFalse(app.element("conversation.retry").waitForExistence(timeout: 3), "Sent to its own id")
     }
 
     /// An old daemon (no registry, no default_circle) still spawns, as build
@@ -542,7 +542,6 @@ final class FlowTests: XCTestCase {
             app.buttons["composer.send"].tap()
         }
         app.swipeDown()
-        Thread.sleep(forTimeInterval: 2)
         app.buttons["conversation.jump"].waitToAppear().tap()
         app.buttons["conversation.jump"].waitToDisappear(15)
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the newest message there is nothing to jump to")

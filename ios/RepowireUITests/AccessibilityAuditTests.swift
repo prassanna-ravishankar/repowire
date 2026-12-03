@@ -53,11 +53,9 @@ final class AccessibilityAuditTests: XCTestCase {
     }
 
     private func audit(_ app: XCUIApplication, _ screen: String) throws {
-        // A screen's key element can appear while it is still settling (a tab
-        // or push transition): on 12-02 two runs failed contrast on every text
-        // of one screen (home, then Agents), colours that pass on every other
-        // run. The audit measures pixels, so let the screen settle first.
-        Thread.sleep(forTimeInterval: 1)
+        // The audit measures pixels: a screen mid-transition failed contrast
+        // on every text (12-02, 12-03). Under -stillMotion nothing animates,
+        // so the screen is settled once its key element is there.
         // Content between the navigation bar and the tab bar is what you read;
         // above or below it, it is under translucent chrome.
         let nav = app.navigationBars.firstMatch

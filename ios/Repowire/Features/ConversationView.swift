@@ -277,6 +277,12 @@ struct ConversationView<Top: View>: View {
             .padding(.horizontal, Theme.Space.l)
             .padding(.vertical, Theme.Space.s)
             .scrollTargetLayout()
+            // Exactly the thread's width, never wider: while the lazy stack
+            // still measured its rows it read wider than the screen, and an
+            // edge scroll (opening at the newest message, Send, the jump
+            // chip) centred it, leaving the thread 16 pt to the side with its
+            // left edge clipped (build 25; the a11y audit, CI A/B on #849).
+            .containerRelativeFrame(.horizontal)
         }
         .scrollPosition($position)
         .environment(replies)
