@@ -298,17 +298,47 @@ func TestPaneStreamCapturesAtMostEveryInterval(t *testing.T) {
 			time.Sleep(600 * time.Millisecond) // a slow first capture
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2200*time.Millisecond)
+	// Stream until three captures started (or 10 s): the check is their
+	// spacing, not how many fit a fixed window, which a loaded machine's
+	// slower tmux captures made flaky.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/peers/"+string(p.PeerID)+"/pane/stream", nil)
-	if resp, err := http.DefaultClient.Do(req); err == nil {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
+	done := make(chan struct{})
+	requested := time.Now()
+	go func() {
+		defer close(done)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/peers/"+string(p.PeerID)+"/pane/stream", nil)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+	}()
+	for ctx.Err() == nil {
+		mu.Lock()
+		n := len(starts)
+		mu.Unlock()
+		if n >= 3 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
+	cancel()
+	<-done
 	mu.Lock()
 	defer mu.Unlock()
+	// The gap between capture starts is the interval plus the previous
+	// capture's own time; logged so a slow tmux shows in the numbers.
+	var gaps []string
+	for i := 1; i < len(starts); i++ {
+		gaps = append(gaps, starts[i].Sub(starts[i-1]).Round(time.Millisecond).String())
+	}
+	first := "none"
+	if len(starts) > 0 {
+		first = starts[0].Sub(requested).Round(time.Millisecond).String()
+	}
+	t.Logf("first capture %s after the request; capture start gaps (interval %s + capture time): %v", first, paneStreamInterval, gaps)
 	if len(starts) < 3 {
-		t.Fatalf("only %d captures", len(starts))
+		t.Fatalf("only %d captures in 10s (first %s after the request, gaps %v)", len(starts), first, gaps)
 	}
 	for i := 1; i < len(starts); i++ {
 		if gap := starts[i].Sub(starts[i-1]); gap < paneStreamInterval-20*time.Millisecond {
