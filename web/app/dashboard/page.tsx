@@ -86,7 +86,12 @@ function DashboardInner() {
   // With home unreachable, the other online machines are read one by one
   // through the tunnel, so their agents stay listed and reachable.
   const othersRef = useRef<string[]>([]);
+  // Reads are numbered as they start. One's answer is kept unless a newer
+  // one has already landed: a newer read that fails (the relay refuses a
+  // burst with 429, or a machine times out) must not throw away an older
+  // read's agents and leave the list empty (#865).
   const peersGen = useRef(0);
+  const peersApplied = useRef(0);
   // The list as last read: what stays listed while home is unreachable, and
   // where a machine home could not read just now keeps its rows from.
   const lastPeersRef = useRef<Peer[]>([]);
@@ -94,17 +99,18 @@ function DashboardInner() {
   const fetchPeers = useCallback(async () => {
     const mine = ++peersGen.current;
     let read = await peersEverywhere(API_BASE);
-    if (mine !== peersGen.current) return;
+    if (mine < peersApplied.current) return;
     if (read === null) {
       // Home unreachable (the banner says why): its agents stay as last read,
       // and each other online machine is read directly.
       const others = othersRef.current;
       if (others.length === 0) return;
       const elsewhere = await Promise.all(others.map((m) => peersOn(API_BASE, m)));
-      if (mine !== peersGen.current) return;
+      if (mine < peersApplied.current) return;
       const home = lastPeersRef.current.filter((p) => !p.readOn);
       read = { peers: mergePeers(home, elsewhere.map((rows) => rows ?? [])), partial: others.filter((_, i) => elsewhere[i] === null) };
     }
+    peersApplied.current = mine;
     const peers = keepUnread(read, lastPeersRef.current);
     lastPeersRef.current = peers;
     setUnread(read.partial);
@@ -396,6 +402,7 @@ function DashboardInner() {
           ) : (
             <AgentsView
               peers={visiblePeers}
+              loaded={peersLoaded}
               selfId={machines.selfId}
               inboxItems={inbox.needsYou}
               onOpen={openAgent}
