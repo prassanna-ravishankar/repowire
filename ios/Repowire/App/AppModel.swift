@@ -420,6 +420,8 @@ final class AppModel {
         closedCursor = nil
         inboxItems = []
         lastUpdated = nil
+        hasReadPeers = false
+        peersReadShown = peersReadsStarted
         phase = .onboarding
     }
 
@@ -521,13 +523,14 @@ final class AppModel {
     /// never looks like "nothing here"; `lastError` says what went wrong.
     func refresh() async {
         guard let service else { return }
+        let peersRead = startPeersRead()
         async let peers = loadPeers(service)
         async let events = service.events(since: nil)
         async let jobs: Void = loadJobsIfVisible()
         async let inbox = service.inbox()
         async let conversations = service.conversations()
         var failure: Error?
-        do { self.peers = try await peers } catch { failure = error }
+        do { apply(peers: try await peers, read: peersRead) } catch { failure = error }
         do { self.events = Array(try await events.suffix(Self.eventWindow)) } catch { failure = failure ?? error }
         do { try await jobs } catch { failure = failure ?? error }
         // What the daemon offers (Forward) before the items it applies to: a
@@ -645,7 +648,28 @@ final class AppModel {
 
     private func reloadPeers() async {
         guard let service else { return }
-        if let peers = try? await loadPeers(service) { self.peers = peers }
+        let read = startPeersRead()
+        if let peers = try? await loadPeers(service) { apply(peers: peers, read: read) }
+    }
+
+    /// Agent reads overlap (a refresh, a lifecycle event, a spawn): each is
+    /// numbered as it starts, and only an answer newer than the one shown
+    /// replaces it. A failed read changes nothing (as the web, #873).
+    private var peersReadsStarted = 0
+    private var peersReadShown = 0
+    /// Agents has had an answer: before it, the list says it is reading.
+    private(set) var hasReadPeers = false
+
+    private func startPeersRead() -> Int {
+        peersReadsStarted += 1
+        return peersReadsStarted
+    }
+
+    private func apply(peers: [Peer], read: Int) {
+        guard read > peersReadShown else { return }
+        peersReadShown = read
+        self.peers = peers
+        if !hasReadPeers { hasReadPeers = true }
     }
 
     // MARK: Machines (rfcs/machines.md)

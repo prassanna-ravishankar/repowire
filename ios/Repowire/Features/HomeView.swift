@@ -78,7 +78,7 @@ private struct NeedsYouPill: View {
                         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                             Text(needs.count == 1 ? "1 needs you" : "\(needs.count) need you")
                                 .font(.subheadline.weight(.semibold))
-                            Text(markdown: "\(model.name(id: first.fromPeerId, fallback: first.from)): \(first.text)")
+                            Text("\(model.name(id: first.fromPeerId, fallback: first.from)): \(MarkdownBlocks.plainLine(first.text))")
                                 .font(.footnote)
                                 .foregroundStyle(Theme.Palette.muted)
                                 .lineLimit(1)

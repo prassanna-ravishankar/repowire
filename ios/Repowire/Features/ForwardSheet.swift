@@ -38,7 +38,7 @@ struct ForwardSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text(markdown: target.text)
+                    Text(MarkdownBlocks.plainLine(target.text))
                         .font(.callout)
                         .foregroundStyle(Theme.Palette.muted)
                         .lineLimit(6)

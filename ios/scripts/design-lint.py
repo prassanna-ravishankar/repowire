@@ -34,6 +34,20 @@ def lint_identity(path: pathlib.Path):
         if IDENTITY.search(line) and "nonisolated" not in line:
             yield f"{path}:{number}: [isolated-identity] declare identity types nonisolated\n    {line.strip()}"
 
+# SwiftUI runs a transaction closure off the main thread too: one inferred
+# @MainActor (written in a view or App body) trapped on every keystroke in
+# build 26. A `.transaction {` closure belongs only in a nonisolated type.
+TYPE_DECL = re.compile(r"^\s*(?:(?:private|fileprivate|public|internal|nonisolated)\s+)*(?:struct|enum|class|extension)\s")
+TRANSACTION = re.compile(r"\.transaction\s*(\{|\()")
+
+def lint_transaction(path: pathlib.Path):
+    owner = ""
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if TYPE_DECL.search(line):
+            owner = line
+        if TRANSACTION.search(line) and not line.lstrip().startswith("//") and "nonisolated" not in owner:
+            yield f"{path}:{number}: [isolated-transaction] put transaction closures in a nonisolated type\n    {line.strip()}"
+
 def lint(path: pathlib.Path):
     for number, line in enumerate(path.read_text().splitlines(), 1):
         if line.lstrip().startswith("//"):
@@ -48,6 +62,7 @@ def main(argv):
     findings = [finding for f in files for finding in lint(f)]
     app = sorted(pathlib.Path("Repowire").rglob("*.swift")) if not argv else files
     findings += [finding for f in app for finding in lint_identity(f)]
+    findings += [finding for f in app for finding in lint_transaction(f)]
     print("\n".join(findings) if findings else f"design-lint: {len(files)} files clean")
     return 1 if findings else 0
 

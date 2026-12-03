@@ -36,6 +36,11 @@ public struct Party: Codable, Hashable, Sendable {
 
     public var isHuman: Bool { role == "human" || name == "human" }
 
+    /// Someone is there: an id, a name, an agent on another machine, or the
+    /// human. A transcript turn's `to` is none of these (no recipient), as
+    /// the web reads it (#847).
+    public var isRecipient: Bool { peerId != nil || !name.isEmpty || remote != nil || isHuman }
+
     public init(peerId: String?, name: String, role: String?) {
         self.peerId = peerId
         self.name = name

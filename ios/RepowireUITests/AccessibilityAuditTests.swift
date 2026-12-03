@@ -39,6 +39,11 @@ final class AccessibilityAuditTests: XCTestCase {
         app.buttons["peer.backend"].tap()
         app.textViews["composer.text"].waitToAppear()
         try audit(app, "peer detail")
+        // The audit's own scroll moved the thread sideways once (#846): it
+        // must come back to its column.
+        let sideways = app.descendants(matching: .any)["conversation.sideways"]
+        XCTAssertTrue(
+            [nil, "", "0"].contains(sideways.value as? String), "The thread stays in its column: x offset \(sideways.value ?? "?")")
         // A pushed conversation hides the tab bar: put the keyboard away and go back.
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
@@ -50,6 +55,46 @@ final class AccessibilityAuditTests: XCTestCase {
         app.buttons["agents.settings"].waitToAppear().tap()
         app.buttons["settings.disconnect"].waitToAppear()
         try audit(app, "settings")
+    }
+
+    /// An open thread goes idle: no animation, scroll guard or timer keeps the
+    /// app busy (the first sideways guard did, and hung CI). XCTCPUMetric
+    /// records the app's CPU time over 5 idle seconds; the job log carries it.
+    func testALongThreadGoesIdle() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.openOrchestrator()
+        app.textViews["composer.text"].waitToAppear()
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTCPUMetric(application: app)], options: options) {
+            // Idle on purpose: this is the interval being measured.
+            Thread.sleep(forTimeInterval: 5)
+        }
+    }
+
+    /// At the largest accessibility text size every element of a thread stays
+    /// inside the screen's width: the audit's Dynamic Type pass found one that
+    /// overflowed (its scroll-to-visible moved the thread 16 pt sideways, #846).
+    func testTheLargestTextStaysInTheColumn() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        app.textViews["composer.text"].waitToAppear()
+        // One snapshot, walked here: a query per element took the job past its
+        // hour at this text size.
+        guard let window = try? app.windows.firstMatch.snapshot() else { return XCTFail("No window snapshot") }
+        let width = window.frame.width
+        var over: [String] = []
+        var stack: [XCUIElementSnapshot] = [window]
+        while let element = stack.popLast() {
+            stack += element.children
+            let frame = element.frame
+            guard !frame.isEmpty, frame.height > 1, frame.minX < -0.5 || frame.maxX > width + 0.5 else { continue }
+            over.append("'\(element.label.prefix(40))' type \(element.elementType.rawValue) id '\(element.identifier)' \(frame)")
+        }
+        XCTAssertTrue(over.isEmpty, "Past the screen's edge at the largest text size:\n" + over.prefix(12).joined(separator: "\n"))
     }
 
     private func audit(_ app: XCUIApplication, _ screen: String) throws {
