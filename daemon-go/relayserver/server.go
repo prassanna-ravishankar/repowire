@@ -175,17 +175,23 @@ type pendingRequest struct {
 // Server keeps live tunnel connections and share links in memory. Relay identity
 // is derived from the full secret; optional OAuth grants live in SQLite.
 type Server struct {
-	mu          sync.Mutex
-	connections map[string]*daemonConn
-	users       map[string]map[string]*daemonConn
-	pending     map[string]*pendingRequest
-	oauth       *relayOAuth
-	tokens      *tokenStore
-	apns        *apnsSender
-	pushOwners  *pushBindings // which relay user registered each APNs token
-	webOut      string
-	timeout     time.Duration
-	mux         *http.ServeMux
+	mu           sync.Mutex
+	connections  map[string]*daemonConn
+	users        map[string]map[string]*daemonConn
+	pending      map[string]*pendingRequest
+	oauth        *relayOAuth
+	tokens       *tokenStore
+	apns         *apnsSender
+	pushOwners   *pushBindings // which relay user registered each APNs token
+	worker       *managedWorker
+	meshSlots    meshSlots
+	admins       []string
+	managedUsers []string
+	events       *managedEvents
+	costs        *costCache
+	webOut       string
+	timeout      time.Duration
+	mux          *http.ServeMux
 	// draining is set when the relay is shutting down (Drain): it takes no
 	// new daemons and reports itself not ready. Guarded by mu, the same lock
 	// registerConn takes, so no daemon can register after a drain begins.
@@ -199,6 +205,8 @@ func New(webOut string) *Server {
 		pending:     map[string]*pendingRequest{},
 		tokens:      newTokenStore(),
 		pushOwners:  newPushBindings(),
+		events:      newManagedEvents(),
+		costs:       newCostCache(),
 		webOut:      webOut,
 		timeout:     defaultTunnelTimeout,
 		mux:         http.NewServeMux(),
@@ -229,6 +237,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /s/{share_id}/ask", s.shareAsk)
 	s.mux.HandleFunc("/ws/relay", s.relayWebSocket)
 	s.mux.HandleFunc("/d/{token}/{path...}", s.legacyTunnel)
+	s.managedRoutes()
+	s.managedMeshRoutes()
 	if s.webOut != "" {
 		next := filepath.Join(s.webOut, "_next")
 		if stat, err := os.Stat(next); err == nil && stat.IsDir() {
@@ -273,6 +283,9 @@ func (s *Server) claimConn(c *daemonConn) (old *daemonConn, err error) {
 		s.users[c.userID] = map[string]*daemonConn{}
 	}
 	s.users[c.userID][key] = c
+	// Publish under s.mu so subscribers see connects and disconnects in the
+	// order they happened. publishDaemon never blocks or takes s.mu.
+	s.events.publishDaemon(c.userID, c.view(true))
 	s.mu.Unlock()
 	return old, nil
 }
@@ -290,6 +303,7 @@ func (s *Server) unregisterConn(c *daemonConn) {
 		delete(s.users, c.userID)
 	}
 	s.failPendingLocked(c)
+	s.events.publishDaemon(c.userID, c.view(false))
 	s.mu.Unlock()
 	c.retire()
 }
@@ -403,12 +417,18 @@ func (s *Server) auth(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/?error=invalid_key", http.StatusSeeOther)
 		return
 	}
+	// The dashboard needs a daemon to tunnel to; managed agents do not, so
+	// a key enabled for managed signs in without one, to /managed.
+	landing := "/dashboard"
 	if s.anyDaemon(key.UserID) == nil {
-		http.Redirect(w, r, "/?error=no_daemon", http.StatusSeeOther)
-		return
+		if _, err := s.managedFor(key.UserID); err != nil {
+			http.Redirect(w, r, "/?error=no_daemon", http.StatusSeeOther)
+			return
+		}
+		landing = "/managed"
 	}
 	http.SetCookie(w, &http.Cookie{Name: "rw_token", Value: token, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode, MaxAge: 30 * 24 * 3600})
-	http.Redirect(w, r, "/dashboard", http.StatusSeeOther)
+	http.Redirect(w, r, landing, http.StatusSeeOther)
 }
 
 // authCheck answers whether the caller's dashboard cookie is valid: 204 or
@@ -1002,6 +1022,11 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, restartCloseMsg, http.StatusServiceUnavailable)
 		return
 	}
+	// The managed machine owns this id; two machines must never share one.
+	if daemonID == managedMachineID {
+		http.Error(w, `daemon_id "managed" (this machine's hostname) is reserved for managed agents; rename the host to connect it`, http.StatusConflict)
+		return
+	}
 	if existing := s.daemon(key.UserID, daemonID); existing != nil && !sameMachine(existing.install, install) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "machine_id_taken", "machine": daemonID,
 			"detail": "Another machine is connected as " + daemonID + "; give this machine another name (its hostname)"})
@@ -1339,6 +1364,9 @@ func ListenAndServe(ctx context.Context, addr, webOut string) error {
 		defer owners.close()
 		relay.apns, relay.pushOwners = apns, owners
 		log.Printf("relay APNs: enabled for topic %s", apns.topic)
+	}
+	if err := relay.ConfigureManaged(ManagedConfigFromEnv()); err != nil {
+		return err
 	}
 	if issuer := os.Getenv("REPOWIRE_RELAY_OAUTH_ISSUER"); issuer != "" {
 		if err := relay.EnableMCP(issuer, os.Getenv("REPOWIRE_RELAY_OAUTH_DB")); err != nil {

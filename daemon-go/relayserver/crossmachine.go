@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"path"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -102,12 +103,29 @@ func (w *machineWork) forward(ctx context.Context, msg map[string]any) (int, []b
 	if !remotePath(route) {
 		return http.StatusForbidden, errorBody("only /remote/ paths cross machines")
 	}
+	deadline := time.Now().Add(w.s.timeout)
+	if machine == managedMachineID {
+		worker, err := w.s.managedFor(w.src.userID)
+		if err != nil {
+			return managedStatus(err), errorBody(err.Error())
+		}
+		body, err := base64.StdEncoding.DecodeString(stringValue(msg["body"]))
+		if err != nil {
+			return http.StatusBadRequest, errorBody("body must be base64")
+		}
+		return worker.remote(ctx, w.src.userID, w.src.daemonID, stringValue(msg["method"]), route, body, deadline)
+	}
 	target := w.s.daemon(w.src.userID, machine)
 	if target == nil {
 		return http.StatusNotFound, errorBody("machine offline")
 	}
+	return w.s.remoteRequest(ctx, target, w.src.daemonID, stringValue(msg["method"]), route, stringValue(msg["body"]), deadline)
+}
+
+// remoteRequest re-issues one /remote request to target under a relay-minted
+// id and waits for that connection's answer until deadline or ctx ends.
+func (s *Server) remoteRequest(ctx context.Context, target *daemonConn, fromMachine, method, route, body string, deadline time.Time) (int, []byte) {
 	// One deadline bounds the write, its wait for the socket, and the answer.
-	deadline := time.Now().Add(w.s.timeout)
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	ended := func() (int, []byte) {
@@ -117,15 +135,14 @@ func (w *machineWork) forward(ctx context.Context, msg map[string]any) (int, []b
 		return http.StatusBadGateway, errorBody("source disconnected")
 	}
 	id := randomID("mreq_", 16)
-	ch, admitted := w.s.addPending(id, target)
+	ch, admitted := s.addPending(id, target)
 	if !admitted { // replaced or draining: never reaches a socket going away
 		return http.StatusBadGateway, errorBody("machine disconnected")
 	}
-	defer w.s.removePending(id)
+	defer s.removePending(id)
 	out := map[string]any{
-		"type": "remote_request", "request_id": id, "from_machine": w.src.daemonID,
-		"method": stringValue(msg["method"]), "path": route, "body": stringValue(msg["body"]),
-		"deadline": deadline.UnixMilli(),
+		"type": "remote_request", "request_id": id, "from_machine": fromMachine,
+		"method": method, "path": route, "body": body, "deadline": deadline.UnixMilli(),
 	}
 	if err := target.write(ctx, out); err != nil {
 		if errors.Is(err, errFrameTooLarge) {
@@ -152,6 +169,7 @@ func (w *machineWork) forward(ctx context.Context, msg map[string]any) (int, []b
 }
 
 // answerMachineList names the owner's other online machines.
+// For an owner enabled for managed, managed is always one of them.
 func (s *Server) answerMachineList(ctx context.Context, src *daemonConn, msg map[string]any) {
 	// machines keeps its old shape (the other machines' ids); descriptors
 	// carries every online machine, this one included (rfcs/machines.md).
@@ -162,12 +180,30 @@ func (s *Server) answerMachineList(ctx context.Context, src *daemonConn, msg map
 			machines = append(machines, d.ID)
 		}
 	}
+	// The managed machine is described by the relay itself (rfcs/machines.md,
+	// Phase 2); until then it is one more id for an owner enabled for it.
+	if _, err := s.managedFor(src.userID); err == nil {
+		machines = append(machines, managedMachineID)
+		sort.Strings(machines)
+	}
 	body, _ := json.Marshal(struct {
 		Machines    []string            `json:"machines"`
 		Descriptors []MachineDescriptor `json:"descriptors"`
 		homeView
 	}{machines, descriptors, home})
 	_ = src.write(ctx, map[string]any{"type": "machine_response", "id": stringValue(msg["id"]), "status": http.StatusOK, "body": base64.StdEncoding.EncodeToString(body)})
+}
+
+// onlineDaemons names the owner's connected daemons, except one.
+func (s *Server) onlineDaemons(userID, except string) []string {
+	machines := []string{}
+	for _, conn := range s.allDaemons(userID) {
+		if conn.daemonID != except {
+			machines = append(machines, conn.daemonID)
+		}
+	}
+	sort.Strings(machines)
+	return machines
 }
 
 // remotePath accepts only a clean, unescaped path under /remote/.
