@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -45,7 +46,21 @@ func newInboxStack(t *testing.T) *inboxStack {
 
 func newInboxStackWith(t *testing.T, human config.HumanConfig) *inboxStack {
 	t.Helper()
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
+	// Registered before t.TempDir, so it runs after its RemoveAll: if that
+	// failed (#839, "directory not empty"), name what was left, without
+	// delaying or masking the race.
+	var dir string
+	t.Cleanup(func() {
+		if es, err := os.ReadDir(dir); err == nil && len(es) > 0 {
+			var names []string
+			for _, e := range es {
+				names = append(names, e.Name())
+			}
+			t.Logf("#839: left in the store dir after cleanup: %v", names)
+		}
+	})
+	dir = t.TempDir()
+	store, err := state.NewStore(filepath.Join(dir, "state.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
