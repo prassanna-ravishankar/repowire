@@ -55,6 +55,8 @@ type Store struct {
 	keepCopies int
 	// retention is the sweep lifecycle, nil until StartRetention.
 	retention atomic.Pointer[retention]
+	// inboxClock mints inbox items' created_at strictly increasing (#844).
+	inboxClock inboxClock
 }
 
 // NewStore opens the daemon state db, creating and migrating it to
