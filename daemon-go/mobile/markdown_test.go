@@ -35,11 +35,16 @@ func TestTelegramMarkdown(t *testing.T) {
 	}
 }
 
-// A table has no Telegram or Slack form: it goes monospace, as typed.
+// A table has no Telegram or Slack form: it goes monospace, as typed. It
+// runs to the next blank line, as GFM (and so the web) reads it: a line
+// after it with no blank between is one of its rows.
 func TestTablesAreMonospace(t *testing.T) {
-	in := "Results:\n| test | ok |\n|------|----|\n| a<b  | ✓  |\nafter"
+	if blocks := mdBlocks("| a | b |\n|---|---|\n| 1 | 2 |\nafter"); len(blocks) != 1 || len(blocks[0].lines) != 4 {
+		t.Fatalf("a line right after a table = %+v", blocks)
+	}
+	in := "Results:\n| test | ok |\n|------|----|\n| a<b  | ✓  |\n\nafter"
 	blocks := mdBlocks(in)
-	if len(blocks) != 3 || blocks[1].kind != "table" || len(blocks[1].lines) != 3 {
+	if len(blocks) != 4 || blocks[1].kind != "table" || len(blocks[1].lines) != 3 || blocks[3].lines[0] != "after" {
 		t.Fatalf("blocks = %+v", blocks)
 	}
 	if got := telegramStyle.render(blocks[1]); got != "<pre>| test | ok |\n|------|----|\n| a&lt;b  | ✓  |</pre>" {
@@ -215,4 +220,54 @@ func TestSetextHeadings(t *testing.T) {
 			t.Errorf("%q\n got  %q\n want %q", in, g, want)
 		}
 	}
+}
+
+// Edges goldmark decides: a link reference resolves and its definition
+// shows nothing (but stays in the plain form); an empty fence ends where it
+// closes; a quote keeps its blank line; escapes and entities read as their
+// character; a fence that never closes runs to the end.
+func TestMarkdownEdges(t *testing.T) {
+	cases := map[string]string{
+		"see [docs][d]\n\n[d]: https://x.io/d": `see <a href="https://x.io/d">docs</a>`,
+		"[x]: https://x.io\n# Head":            "<b>Head</b>",
+		"```\n```\nafter":                      "<pre></pre>\nafter",
+		"> a\n>\n> b":                          "<blockquote>a\n\nb</blockquote>",
+		"a\\*b\\* &amp; &lt;c&gt; &#169;":      "a*b* &amp; &lt;c&gt; ©",
+		"`a\\*b &amp;`":                        "<code>a\\*b &amp;amp;</code>",
+		"```go\nunclosed\nfence":               "<pre>unclosed\nfence</pre>",
+		"- a\n\n- b":                           "• a\n\n• b",
+		"1) one\n2) two":                       "1) one\n2) two",
+		"- item\n  > quoted":                   "• item\n  <blockquote>quoted</blockquote>",
+	}
+	for in, want := range cases {
+		c := mdChunks(telegramStyle, "", "", in, 4096)
+		if len(c) != 1 || c[0].rich != want {
+			t.Errorf("%q\n got  %q\n want %q", in, c[0].rich, want)
+		}
+		if c[0].plain != in {
+			t.Errorf("%q plain = %q", in, c[0].plain)
+		}
+	}
+}
+
+// Any body renders without a panic, every chunk's Telegram tags balance,
+// and a body with words keeps a plain form.
+func FuzzMarkdown(f *testing.F) {
+	sample, _ := os.ReadFile("../../testdata/markdown/gfm-sample.md")
+	for _, seed := range []string{string(sample), "```\n```\nafter", "> a\n>\n> b", "[d]: x\n# h", "- [ ] a\n1. [x] b", "Title\n===", "| a |\n|---|\n| 1 |\nafter", "    code\n\n---"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, body string) {
+		for _, c := range mdChunks(telegramStyle, "", "", body, 500) {
+			for _, tag := range []string{"b", "i", "s", "code", "pre", "blockquote"} {
+				if strings.Count(c.rich, "<"+tag+">") != strings.Count(c.rich, "</"+tag+">") {
+					t.Fatalf("unbalanced <%s> in %q from %q", tag, c.rich, body)
+				}
+			}
+			if strings.TrimSpace(body) != "" && c.plain == "" && c.rich != "" {
+				t.Fatalf("no plain form for %q", body)
+			}
+		}
+		mdChunks(slackStyle, "", "", body, 500)
+	})
 }
