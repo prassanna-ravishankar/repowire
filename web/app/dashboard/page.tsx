@@ -19,6 +19,7 @@ import { TopBar } from "./components/TopBar";
 import type { Event, Peer } from "./types";
 import { isConversationEvent, isInboxEvent, isLifecycleEvent, peerLabel } from "./types";
 import { CommandPalette, useCommandShortcut, type Command } from "./components/CommandPalette";
+import { useConversations } from "./lib/conversation";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
 
@@ -205,12 +206,15 @@ function DashboardInner() {
   // dialog counts those, not the agents read from other machines.
   const localPeers = useMemo(() => peers.filter((peer) => !targetOf(peer)), [peers]);
 
-  // Who an item can be forwarded to: every agent that takes input.
+  // Whether this daemon forwards: until it has said so, no item offers Forward.
+  const { canForward } = useConversations(API_BASE, convSignal + refreshSignal);
+  // Who an item can be forwarded to: every agent that takes input, when this
+  // daemon forwards. No targets, no Forward, in every view.
   const forwardTargets = useMemo(
     // A forward goes to the address the agent's daemon gives, through home's
     // /conversation (#804); an agent on another machine is shown as name@machine.
     () =>
-      visiblePeers
+      !canForward ? [] : visiblePeers
         .filter((peer) => peer.addressable !== false)
         .map((peer) => {
           const far = targetOf(peer);
@@ -220,7 +224,7 @@ function DashboardInner() {
             to: sendAddress(peer.peer_id, { address: peer.address, elsewhere: Boolean(far) }),
           };
         }),
-    [visiblePeers],
+    [visiblePeers, canForward],
   );
 
   // Every agent sends to an orchestrator: a live one, else a known one (the

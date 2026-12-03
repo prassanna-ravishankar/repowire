@@ -347,16 +347,21 @@ export function useConversation(
   };
 }
 
-/** The "Talking to" rows: Every agent first, then each peer with its counts. */
-export function useConversations(apiBase: string, signal: number): { rows: ConversationRow[]; error: string | null } {
+/** The "Talking to" rows: Every agent first, then each peer with its counts.
+ *  With them, whether this daemon forwards (`capabilities.forward`: POST
+ *  /conversation takes `forward`; a daemon without it would send the note as
+ *  a plain message). False until the daemon has said. */
+export function useConversations(apiBase: string, signal: number): { rows: ConversationRow[]; error: string | null; canForward: boolean } {
   const [rows, setRows] = useState<ConversationRow[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [canForward, setCanForward] = useState(false);
   useEffect(() => {
     let live = true;
-    getJSON<{ conversations: ConversationRow[] }>(`${apiBase}/conversations`)
+    getJSON<{ conversations: ConversationRow[]; capabilities?: Record<string, boolean> }>(`${apiBase}/conversations`)
       .then((data) => {
         if (!live) return;
         setRows(data.conversations ?? []);
+        setCanForward(data.capabilities?.forward === true);
         setError(null);
       })
       .catch((err) => {
@@ -366,7 +371,7 @@ export function useConversations(apiBase: string, signal: number): { rows: Conve
       live = false;
     };
   }, [apiBase, signal]);
-  return { rows, error };
+  return { rows, error, canForward };
 }
 
 export interface SendBody {
