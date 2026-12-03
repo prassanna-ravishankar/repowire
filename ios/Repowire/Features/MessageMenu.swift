@@ -303,10 +303,11 @@ struct ReplySheet: View {
                             .foregroundStyle(Theme.Palette.muted)
                             .frame(maxWidth: .infinity)
                     }
-                    Text(markdown: target.text)
+                    // A preview, as the web's chip: one plain line.
+                    Text(target.text.split(whereSeparator: \.isWhitespace).joined(separator: " "))
                         .font(.body)
                         .foregroundStyle(Theme.Palette.foreground)
-                        .textSelection(.enabled)
+                        .lineLimit(1)
                         .padding(.horizontal, Theme.Space.m)
                         .padding(.vertical, Theme.Space.s + Theme.Space.xxs)
                         .background(Theme.Palette.agentBubble, in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))

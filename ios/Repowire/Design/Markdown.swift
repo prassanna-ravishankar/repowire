@@ -52,12 +52,16 @@ struct MarkdownBody: View {
                 .font(Theme.Typeface.heading(level))
                 .fixedSize(horizontal: false, vertical: true)
         case .code:
-            Text(block.text)
-                .font(Theme.Typeface.mono(.callout))
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(Theme.Space.s)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary, in: .rect(cornerRadius: Theme.Radius.control / 2, style: .continuous))
+            // Lines as written, scrolling sideways, as tables and the web do.
+            ScrollView(.horizontal) {
+                Text(block.text)
+                    .font(Theme.Typeface.mono(.callout))
+                    .fixedSize(horizontal: true, vertical: true)
+                    .padding(Theme.Space.s)
+            }
+            .scrollIndicators(.hidden)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary, in: .rect(cornerRadius: Theme.Radius.control / 2, style: .continuous))
         case .html:
             Text(block.text).font(Theme.Typeface.mono(.callout)).fixedSize(horizontal: false, vertical: true)
         case .rule:

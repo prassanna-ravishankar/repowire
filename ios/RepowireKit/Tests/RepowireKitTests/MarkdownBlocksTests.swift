@@ -24,7 +24,7 @@ import Testing
         #expect(try #require(block(containing: "Small heading")).kind == .heading(4))
     }
 
-    @Test func `inline styles stay in the text, and a soft break joins lines`() throws {
+    @Test func `inline styles stay in the text, and a newline stays a line break`() throws {
         let paragraph = try #require(block(containing: "some *italic*") ?? block(containing: "some italic"))
         let text = paragraph.text
         let intents = text.runs.compactMap(\.inlinePresentationIntent)
