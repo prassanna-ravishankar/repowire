@@ -10,7 +10,10 @@ import { plainPreview } from "../lib/plain";
 /** An agent an item can be forwarded to. */
 export interface ForwardTarget {
   peer_id: string;
+  /** Its handle (display name, name@machine elsewhere): for outcomes. */
   name: string;
+  /** The name a person reads (the daemon's label), when there is one: for the list. */
+  label?: string;
   /** Where the forward goes, as its daemon gives it (sendAddress); null: an
    *  agent on another machine whose machine gave no address. Listed, not offered. */
   to: string | null;
@@ -91,7 +94,7 @@ export function ForwardPanel({
         <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Forward to" className="min-w-0 flex-1 rounded border border-border bg-surface px-2 py-1 text-sm text-on-surface">
           {agents.map((a) => (
             <option key={a.peer_id} value={a.peer_id} disabled={a.to === null}>
-              {a.to === null ? noAddressText(`@${a.name}`) : `@${a.name}`}
+              {a.to === null ? noAddressText(a.label ?? `@${a.name}`) : (a.label ?? `@${a.name}`)}
             </option>
           ))}
         </select>

@@ -3,7 +3,7 @@ import { AlertCircle, Paperclip, RefreshCw } from "lucide-react";
 import { cn } from "../lib/utils";
 import { fetchOn } from "../lib/machines";
 import type { Peer } from "../types";
-import { peerLabel } from "../types";
+import { peerLabel, peerName } from "../types";
 import { formatTime } from "./status";
 import { MessageBody } from "./MessageBody";
 
@@ -137,7 +137,7 @@ export function PeerMessages({ peer, apiBase, target }: { peer: Peer; apiBase: s
       )}
       {list && messages.length === 0 && (
         <div className="py-10 font-mono text-xs text-outline">
-          &gt; no {unreadOnly ? "unread " : ""}messages for {peerLabel(peer)}.
+          &gt; no {unreadOnly ? "unread " : ""}messages for {peerName(peer)}.
         </div>
       )}
       {!list && loading && <div className="py-10 font-mono text-xs text-outline">&gt; loading…</div>}

@@ -10,7 +10,7 @@ import { cn, timeAgo } from "../lib/utils";
 import { fetchOn, onMachine } from "../lib/machines";
 import { EmptyState } from "../../ui";
 import type { Peer } from "../types";
-import { peerLabel } from "../types";
+import { peerLabel, peerName } from "../types";
 
 interface PaneCapture {
   pane_id: string;
@@ -115,7 +115,7 @@ export function TerminalView({
           <ArrowLeft className="h-4 w-4" />
         </button>
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm font-semibold text-on-surface">Terminal · @{peerLabel(peer)}</h2>
+          <h2 className="truncate text-sm font-semibold text-on-surface">Terminal · {peerName(peer)}</h2>
           <p className="font-mono text-[10px] text-outline">
             {live ? "live" : capture ? `snapshot ${timeAgo(capture.captured_at) ?? ""}` : "read-only"}
           </p>

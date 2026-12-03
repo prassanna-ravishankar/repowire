@@ -13,7 +13,7 @@ import { cn, timeAgo } from "../lib/utils";
 import { isApproval, isOpenAsk } from "../lib/peerAsks";
 import type { InboxItem, Peer } from "../types";
 import { isAgent, targetOf } from "../lib/machines";
-import { peerLabel } from "../types";
+import { peerLabel, peerName } from "../types";
 import { EmptyState } from "../../ui";
 
 /** What an agent is doing, as one word or two. */
@@ -39,7 +39,7 @@ function rank(peer: Peer): number {
 }
 
 function byRank(a: Peer, b: Peer): number {
-  return rank(a) - rank(b) || (b.last_seen ?? "").localeCompare(a.last_seen ?? "") || peerLabel(a).localeCompare(peerLabel(b));
+  return rank(a) - rank(b) || (b.last_seen ?? "").localeCompare(a.last_seen ?? "") || peerName(a).localeCompare(peerName(b));
 }
 
 /** A circle's name for a person: a bare number is a tmux session. */
@@ -376,7 +376,10 @@ function AgentRow({
   machine?: string | null;
   onOpen: () => void;
 }) {
-  const name = peerLabel(peer);
+  // The label as its own daemon gives it; the row adds where it runs, as
+  // " on desk" beside a label and "@desk" beside a handle.
+  const name = peer.label || `@${peerLabel(peer)}`;
+  const where = machine ? (peer.label ? ` on ${machine}` : `@${machine}`) : "";
   const offline = peer.status === "offline";
   const working = !offline && peer.turn_state === "working";
   const asking = Boolean(waiting) || (!offline && peer.turn_state === "awaiting_input");
@@ -398,7 +401,7 @@ function AgentRow({
   return (
     <button
       onClick={onOpen}
-      aria-label={`Open @${name}${machine ? `@${machine}` : ""}: ${line}`}
+      aria-label={`Open ${name}${where}: ${line}`}
       className="flex w-full items-center gap-3 border-b border-border-faint px-4 py-2.5 text-left transition-colors hover:bg-surface-container-high md:px-6"
     >
       <span className="relative shrink-0">
@@ -417,8 +420,8 @@ function AgentRow({
       </span>
       <span className="min-w-0 flex-1">
         <span className={cn("block truncate text-sm font-semibold", offline ? "text-outline" : "text-on-surface")}>
-          @{name}
-          {machine && <span data-testid="row-machine" className="font-normal text-outline">@{machine}</span>}
+          {name}
+          {where && <span data-testid="row-machine" className="font-normal text-outline">{where}</span>}
         </span>
         <span className={cn("line-clamp-2 text-xs", accent ? "text-warning" : "text-outline")}>{line}</span>
       </span>

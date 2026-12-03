@@ -39,7 +39,7 @@ export function resolutionLabel(item: InboxItem, humanPeerId?: string, name: (pa
       : humanPeerId && item.resolved_by === humanPeerId
         ? "you"
         : !item.resolved_by || item.resolved_by === item.from_peer_id
-          ? name({ name: item.from, remote: item.from_remote, peer_id: item.from_peer_id })
+          ? name({ name: item.from, label: item.from_label, remote: item.from_remote, peer_id: item.from_peer_id })
           : item.resolved_by_name
             ? `@${item.resolved_by_name}`
             : "an orchestrator";

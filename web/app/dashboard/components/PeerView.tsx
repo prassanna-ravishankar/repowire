@@ -12,7 +12,7 @@ import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
 import { When } from "./When";
 import { ForwardButton, ForwardPanel, type ForwardTarget } from "./Forward";
-import { peerLabel } from "../types";
+import { labelOf, peerLabel, peerName } from "../types";
 import { CRON_PRESETS, formatFire, PeerSchedules, scheduleBody, ScheduleControls, type ScheduleChoice } from "./ComposerSchedule";
 import { PeerDescription } from "./PeerDescription";
 import { PeerMessages } from "./PeerMessages";
@@ -693,7 +693,7 @@ export function PeerView({
           <ArrowLeft className="h-4 w-4" />
         </button>
         <div className="min-w-0 flex-1">
-          <h1 className="truncate font-headline text-lg font-semibold text-on-surface">@{peerLabel(peer)}</h1>
+          <h1 className="truncate font-headline text-lg font-semibold text-on-surface">{peerName(peer)}</h1>
           <p className="truncate font-mono text-[11px] text-outline">
             <span className={cn("mr-1.5 inline-block h-2 w-2 rounded-full align-middle", statusDot(peer.status))} />
             {peer.status === "offline" && peer.last_seen ? `Last seen ${timeAgo(peer.last_seen)}` : activityLabel(peer)}
@@ -754,7 +754,7 @@ export function PeerView({
                   <>&gt; loading…</>
                 ) : (
                   <>
-                    &gt; no messages with @{peerLabel(peer)}.<br />
+                    &gt; no messages with {peerName(peer)}.<br />
                     <span>send one to begin a query.</span>
                   </>
                 )}
@@ -1045,7 +1045,7 @@ function AgentInfo({
         <button onClick={onBack} aria-label="Back to the thread" className="flex h-8 w-8 items-center justify-center rounded-full text-outline hover:bg-surface-container-high hover:text-on-surface">
           <ArrowLeft className="h-4 w-4" />
         </button>
-        <h2 className="text-sm font-semibold text-on-surface">@{peerLabel(peer)}</h2>
+        <h2 className="text-sm font-semibold text-on-surface">{peerName(peer)}</h2>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 md:px-6">
         <dl>
@@ -1368,11 +1368,11 @@ function InboxThreadItem({
       <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
         <span className={cn("font-semibold", tag.tone)}>{tag.text}</span>
         <span>
-          @{peerLabel(peer)} · <When at={item.created_at} />
+          {peerName(peer)} · <When at={item.created_at} />
         </span>
         {/* An open choice (an approval included) is answered by its chips; text can't answer it. */}
         {onPickReply && !(open && item.question?.kind === "choice") && (
-          <ReplyButton label={`${peerLabel(peer)}: ${excerpt(item.text)}`} onClick={() => onPickReply(replyTargetFromInbox(item))} />
+          <ReplyButton label={`${labelOf(peer) ?? peerLabel(peer)}: ${excerpt(item.text)}`} onClick={() => onPickReply(replyTargetFromInbox(item))} />
         )}
         {agents.length > 0 && !forwarding && <ForwardButton excerpt={item.text} onClick={() => setForwarding(true)} />}
       </div>
@@ -1421,11 +1421,11 @@ function ThreadItem({
       <div className={cn("group mb-4 flex flex-col", isUser ? "items-end" : "items-start")}>
         <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
           <span>
-            {isUser ? "@user" : `@${peerLabel(peer)}`} · <When at={event.timestamp} />
+            {isUser ? "@user" : peerName(peer)} · <When at={event.timestamp} />
           </span>
           {!isUser && turnId && onPickReply && (
             <ReplyButton
-              label={`${peerLabel(peer)}: ${excerpt(event.text ?? "")}`}
+              label={`${labelOf(peer) ?? peerLabel(peer)}: ${excerpt(event.text ?? "")}`}
               onClick={() => onPickReply(replyTargetFromTurn({ turn_id: turnId, text: event.text ?? "", timestamp: event.timestamp }))}
             />
           )}
@@ -1560,7 +1560,7 @@ function HistoryPane({ peer, apiBase, target }: { peer: Peer; apiBase: string; t
       )}
       {turns.length === 0 && initialized && !loading && (
         <div className="py-10 font-mono text-xs leading-6 text-outline">
-          &gt; no transcript history for @{peerLabel(peer)}.<br />
+          &gt; no transcript history for {peerName(peer)}.<br />
           <span>{peer.backend === "claude-code" ? "this agent has no on-disk sessions yet." : "history is claude-code only in v1."}</span>
         </div>
       )}
@@ -1614,11 +1614,11 @@ function HistoryTurn({
     <div className={cn("group mb-4 flex flex-col", isUser && !inbound ? "items-end" : "items-start")}>
       <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
         <span>
-          {view ? view.label : `@${peerLabel(peer)}`}
+          {view ? view.label : peerName(peer)}
           {view?.unverified ? <span className="text-error"> · unverified</span> : null} · {when}
         </span>
         {!isUser && turn.turn_id && onPickReply && (
-          <ReplyButton label={`${peerLabel(peer)}: ${excerpt(turn.text)}`} onClick={() => onPickReply(replyTargetFromTurn(turn))} />
+          <ReplyButton label={`${labelOf(peer) ?? peerLabel(peer)}: ${excerpt(turn.text)}`} onClick={() => onPickReply(replyTargetFromTurn(turn))} />
         )}
       </div>
       <div
@@ -3353,7 +3353,7 @@ function StreamingTurnItem({ group, peer }: { group: ChatTurnDeltaGroup; peer: P
   return (
     <div className="mb-4 flex flex-col items-start">
       <div className="mb-1 flex items-center gap-2 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-outline">
-        <span>@{peerLabel(peer)} · <When at={group.timestamp} /></span>
+        <span>{peerName(peer)} · <When at={group.timestamp} /></span>
         <span className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-1.5 py-px text-[9px] text-primary">
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
           streaming

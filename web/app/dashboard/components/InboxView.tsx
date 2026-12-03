@@ -13,7 +13,7 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: "needsYou", label: "Needs you" },
   { id: "unread", label: "Unread" },
 ];
-import { useNameOf, type Party } from "../lib/names";
+import { useHandleOf, useNameOf, type Party } from "../lib/names";
 import type { InboxItem, InboxReply } from "../types";
 import { EmptyState } from "../../ui";
 import { AttachmentChips } from "./AttachmentChips";
@@ -37,7 +37,7 @@ function kindTone(kind: InboxItem["kind"]): string {
 
 /** Who sent it, by the one naming rule (lib/names). */
 function senderOf(item: InboxItem): Party {
-  return { name: item.from, remote: item.from_remote, peer_id: item.from_peer_id };
+  return { name: item.from, label: item.from_label, remote: item.from_remote, peer_id: item.from_peer_id };
 }
 
 export function InboxView({
@@ -249,6 +249,7 @@ function InboxDetail({
   onOpenConversation?: () => void;
 }) {
   const name = useNameOf();
+  const handle = useHandleOf();
   const [text, setText] = useState("");
   const [forwarding, setForwarding] = useState(false);
   const [pending, setPending] = useState(false);
@@ -266,7 +267,7 @@ function InboxDetail({
       return;
     }
     setText("");
-    const done: Record<string, string> = { acked: "answered", answered: "answered", denied: "denied", asked: `sent to ${name(senderOf(item))}`, read: "marked read" };
+    const done: Record<string, string> = { acked: "answered", answered: "answered", denied: "denied", asked: `sent to ${handle(senderOf(item))}`, read: "marked read" };
     setStatus({ ok: true, message: done[result.action ?? ""] ?? "sent" });
   };
 

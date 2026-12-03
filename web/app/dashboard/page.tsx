@@ -17,7 +17,7 @@ import { MobileTabs, type MobileTab } from "./components/MobileTabs";
 import { PeerView } from "./components/PeerView";
 import { TopBar } from "./components/TopBar";
 import type { Event, Peer } from "./types";
-import { isConversationEvent, isInboxEvent, isLifecycleEvent, peerLabel } from "./types";
+import { isConversationEvent, isInboxEvent, isLifecycleEvent, labelOf, peerLabel } from "./types";
 import { CommandPalette, useCommandShortcut, type Command } from "./components/CommandPalette";
 import { useConversations } from "./lib/conversation";
 
@@ -221,6 +221,7 @@ function DashboardInner() {
           return {
             peer_id: peer.peer_id,
             name: far ? `${peerLabel(peer)}@${far}` : peerLabel(peer),
+            label: labelOf(peer),
             to: sendAddress(peer.peer_id, { address: peer.address, elsewhere: Boolean(far) }),
           };
         }),

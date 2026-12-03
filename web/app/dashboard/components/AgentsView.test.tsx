@@ -255,3 +255,15 @@ describe("AgentsView", () => {
     expect(screen.getByRole("button", { name: /^Open @other:/ })).toBeTruthy();
   });
 });
+
+describe("AgentsView labels (#832)", () => {
+  it("a row reads by its label, its machine beside it as on desk; no label, the handle", () => {
+    const LAB = peer({ name: "repowire-3-claude-code", label: "Repowire 3", machine: "laptop.local" });
+    const FAR = peer({ name: "bob-claude-code", label: "Bob", machine: "desk.local", readOn: "desk" });
+    const PLAIN = peer({ name: "plain" });
+    view([LAB, FAR, PLAIN]);
+    expect(screen.getByRole("button", { name: /^Open Repowire 3 on laptop:/ }).textContent).toContain("R3");
+    expect(screen.getByRole("button", { name: /^Open Bob on desk:/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Open @plain@laptop:/ })).toBeTruthy();
+  });
+});

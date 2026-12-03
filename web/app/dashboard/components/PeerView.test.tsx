@@ -2526,3 +2526,14 @@ describe("PeerView composer: a human sends, no ask/notify choice", () => {
     expect(menu.textContent).not.toMatch(/notify/i);
   });
 });
+
+describe("PeerView labels (#832)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("titles the agent by its label and keeps its handle as the address", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    render(<PeerView peer={{ ...PEER, display_name: "orchestrator-claude-code", label: "Orchestrator" }} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Orchestrator");
+    expect(screen.getByPlaceholderText(/orchestrator-claude-code/)).toBeInTheDocument();
+  });
+});

@@ -2,6 +2,9 @@ export interface Peer {
   peer_id: string;
   name: string;
   display_name: string;
+  /** The name a person reads ("Orchestrator", "Repowire 3", "Bob on desk"),
+   *  from the daemon; absent for the human, a nameless agent or an older daemon. */
+  label?: string;
   /** How to send to it (peer_id@machine), given by the daemon while the relay is on. */
   address?: string;
   /** The dashboard's own: the machine this row was read from through the
@@ -155,8 +158,23 @@ export interface AttachmentRef {
 }
 
 /** Human-readable label: display_name is daemon-assigned and human-friendly. */
+/** An agent's handle (its display name): for addresses, outcomes and confirmations. */
 export function peerLabel(peer: Peer): string {
   return peer.display_name || peer.name;
+}
+
+/** An agent's label as this dashboard reads it. A row read from another
+ *  machine carries that machine's own label ("Bob"), so it gains the machine,
+ *  as home's daemon names it ("Bob on desk"). */
+export function labelOf(peer: Peer): string | undefined {
+  if (!peer.label) return undefined;
+  return peer.readOn ? `${peer.label} on ${peer.readOn}` : peer.label;
+}
+
+/** The name a person reads for an agent, in lists and titles: its label, else
+ *  its handle. */
+export function peerName(peer: Peer): string {
+  return labelOf(peer) ?? `@${peerLabel(peer)}`;
 }
 
 /** False only when the runtime said so; undefined (older daemon) means addressable. */
@@ -321,6 +339,9 @@ export interface InboxItem {
   direction: "in" | "out";
   kind: "notify" | "ask" | "answer" | "broadcast";
   from: string;
+  /** The name a person reads for the sender and the recipient (see Peer.label). */
+  from_label?: string;
+  to_label?: string;
   from_peer_id?: string;
   /** The sender in parts when it is an agent on another machine. */
   from_remote?: RemoteRef;

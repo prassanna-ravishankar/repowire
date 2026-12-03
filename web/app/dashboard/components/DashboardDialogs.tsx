@@ -3,7 +3,7 @@ import { Bot, Play, RefreshCw, X } from "lucide-react";
 import { cn } from "../lib/utils";
 import { fetchOn } from "../lib/machines";
 import type { DaemonHealth, Machine, Peer } from "../types";
-import { peerLabel } from "../types";
+import { peerLabel, peerName } from "../types";
 import { StatusLabel } from "./status";
 import { ThemeToggle } from "../../ui";
 
@@ -389,7 +389,7 @@ export function SettingsDialog({ apiBase, isConnected, peers, onClose }: { apiBa
                   <Bot className="h-5 w-5 text-on-surface-variant" />
                   <StatusLabel status={peer.status} />
                 </div>
-                <p className="font-headline text-sm font-semibold text-on-surface">{peerLabel(peer)}</p>
+                <p className="font-headline text-sm font-semibold text-on-surface">{peerName(peer)}</p>
                 <p className="font-mono text-[10px] text-outline">{peer.backend || "service"} · {peer.circle}</p>
               </div>
             )) : (

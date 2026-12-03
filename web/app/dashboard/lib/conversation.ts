@@ -33,6 +33,8 @@ export const ALL_PEERS = "*";
 export interface ConvParty {
   peer_id?: string;
   name: string;
+  /** The name a person reads (see Peer.label). */
+  label?: string;
   role?: string;
   /** An agent on another machine, in parts (peer_id is then opaque). */
   remote?: RemoteRef;
@@ -47,6 +49,7 @@ export interface ConvItem {
   peer: string;
   remote?: RemoteRef;
   peer_name?: string;
+  peer_label?: string;
   from?: ConvParty;
   to?: ConvParty;
   excerpt: string;
@@ -75,6 +78,7 @@ export interface OpenAsk {
   id: string;
   peer: string;
   peer_name?: string;
+  peer_label?: string;
   correlation_id: string;
   excerpt: string;
   created_at: string;
@@ -95,6 +99,8 @@ export interface ConversationRow {
   peer: string;
   remote?: RemoteRef;
   display_name: string;
+  /** The name a person reads (see Peer.label). */
+  label?: string;
   role?: string;
   online?: boolean;
   description?: string;
