@@ -32,6 +32,8 @@ struct ConversationView<Top: View>: View {
     @State private var atBottom = true
     /// You scrolled up yourself: stop following new messages until you return.
     @State private var reading = false
+    /// The thread has landed on its newest message after opening.
+    @State private var landed = false
     /// New entries that arrived while scrolled up, shown on the jump button.
     @State private var unseen = 0
     @State private var olderFailed = false
@@ -434,11 +436,13 @@ struct ConversationView<Top: View>: View {
             loadError = (error as? MeshError) ?? .server(status: 0, message: error.localizedDescription)
         }
         loading = false
-        // Tall bubbles (full text, markdown) settle after the lazy stack's
-        // first height estimate, which left the thread short of the newest
-        // message (build 25 CI: the bubble 85 pt below the screen). Land on
-        // it once the rows are in, unless you are reading higher up.
-        if !reading {
+        // Opening the thread: tall bubbles (full text, markdown) settle after
+        // the lazy stack's first height estimate, which left it short of the
+        // newest message (build 25 CI: the bubble 85 pt below the screen).
+        // Land on it once, when the first rows are in; later arrivals follow
+        // the bottom anchor, and a scroll up stays where you put it.
+        if !landed, !turns.isEmpty {
+            landed = true
             try? await Task.sleep(for: .milliseconds(50))
             if !reading { position.scrollTo(edge: .bottom) }
         }
