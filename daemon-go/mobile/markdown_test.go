@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -11,7 +12,7 @@ func TestTelegramMarkdown(t *testing.T) {
 	cases := map[string]string{
 		"**bold** and *it* and `a<b>` & ~~gone~~":                  "<b>bold</b> and <i>it</i> and <code>a&lt;b&gt;</code> &amp; <s>gone</s>",
 		"see [the PR](https://x.io/pull/1?a=1&b=2)":                `see <a href="https://x.io/pull/1?a=1&amp;b=2">the PR</a>`,
-		"![chart](https://x.io/c.png) and ![](https://x.io/d.png)": `<a href="https://x.io/c.png">chart</a> and <a href="https://x.io/d.png">image</a>`,
+		"![chart](https://x.io/c.png) and ![](https://x.io/d.png)": `<a href="https://x.io/c.png">chart</a> and <a href="https://x.io/d.png">https://x.io/d.png</a>`,
 		"keep snake_case_names and 2*3*4":                          "keep snake_case_names and 2<i>3</i>4",
 		"_word_ stays italic":                                      "<i>word</i> stays italic",
 		"## Heading **x**":                                         "<b>Heading <b>x</b></b>",
@@ -131,5 +132,66 @@ func TestTelegramPushRendersAndFallsBack(t *testing.T) {
 	}
 	if _, err := bot.pushInboxItem(context.Background(), item, ""); err != nil || len(api.sent()) != 3 {
 		t.Fatalf("a second push resends nothing: %v, %d sends", err, len(api.sent()))
+	}
+}
+
+// Only http, https and mailto become links, as on the web and in the app;
+// any other scheme shows its label (or the url) as text.
+func TestLinksOpenOnlySafeSchemes(t *testing.T) {
+	cases := map[string]string{
+		"[run](javascript:void0)":                      "run",
+		"[a script](javascript:alert(1)) after":        "a script after",
+		"[f](file:///etc/passwd) and [t](tg:x)":        "f and t",
+		"[mail](mailto:a@b.co)":                        `<a href="mailto:a@b.co">mail</a>`,
+		"[docs](https://x.io/a_(b))":                   `<a href="https://x.io/a_(b)">docs</a>`,
+		"<mailto:team@example.com> and <https://x.io>": `<a href="mailto:team@example.com">mailto:team@example.com</a> and <a href="https://x.io">https://x.io</a>`,
+		"<javascript:alert(1)> <tg:resolve>":           "javascript:alert(1) tg:resolve",
+		"![](javascript:x)":                            "javascript:x",
+		"a <b>tag</b>":                                 "a &lt;b&gt;tag&lt;/b&gt;",
+	}
+	for in, want := range cases {
+		if got := telegramStyle.inline(in); got != want {
+			t.Errorf("%q\n got  %q\n want %q", in, got, want)
+		}
+	}
+	if got := slackStyle.inline("[x](javascript:void0) <tg:y> <https://x.io>"); got != "x tg:y <https://x.io|https://x.io>" {
+		t.Errorf("slack = %q", got)
+	}
+}
+
+// Indented code is code: verbatim, its * and _ untouched. A rule and task
+// boxes render as the clients show them.
+func TestIndentedCodeRulesAndTasks(t *testing.T) {
+	in := "Text:\n\n    a * b _c_ <d>\n    second\n\nafter\n\n---\n\n- [ ] todo\n- [x] done"
+	var got []string
+	for _, b := range mdBlocks(in) {
+		got = append(got, telegramStyle.render(b))
+	}
+	want := "Text:\n\n<pre>a * b _c_ &lt;d&gt;\nsecond</pre>\n\nafter\n\n──────────\n\n• ☐ todo\n• ☑ done"
+	if g := strings.Join(got, "\n"); g != want {
+		t.Fatalf("got  %q\nwant %q", g, want)
+	}
+	// A paragraph's indented continuation stays the paragraph.
+	if blocks := mdBlocks("para\n    still para"); len(blocks) != 1 || blocks[0].kind != "para" {
+		t.Fatalf("continuation = %+v", blocks)
+	}
+}
+
+// The shared GFM sample (testdata/markdown, the one the web and the app
+// test against) renders to the reviewed Telegram and Slack output.
+func TestGFMSample(t *testing.T) {
+	raw, err := os.ReadFile("../../testdata/markdown/gfm-sample.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for file, st := range map[string]mdStyle{"gfm-sample.telegram.html": telegramStyle, "gfm-sample.slack.txt": slackStyle} {
+		want, err := os.ReadFile("../../testdata/markdown/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		chunks := mdChunks(st, "", "", string(raw), 1<<20)
+		if len(chunks) != 1 || chunks[0].rich != string(want) {
+			t.Errorf("%s differs:\n%s", file, chunks[0].rich)
+		}
 	}
 }

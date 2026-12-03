@@ -14,7 +14,7 @@ import (
 // raw lines it came from, so a chunk can always be resent as plain text.
 
 type mdBlock struct {
-	kind  string // para, heading, quote, list, code, table, blank
+	kind  string // para, heading, quote, list, code, table, rule, blank
 	lines []string
 }
 
@@ -25,6 +25,8 @@ var (
 	mdListItem  = regexp.MustCompile(`^(\s*)([-*+]|\d{1,9}[.)])\s+`)
 	mdTableRow  = regexp.MustCompile(`^\s*\|`)
 	mdTableRule = regexp.MustCompile(`^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$`)
+	mdRule      = regexp.MustCompile(`^\s{0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$`)
+	mdIndented  = regexp.MustCompile(`^(?: {4}|\t)`)
 )
 
 // mdBlocks cuts text into blocks: fenced code, tables (a header row and its
@@ -61,6 +63,25 @@ func mdBlocks(text string) []mdBlock {
 		case mdHeading.MatchString(line):
 			out = append(out, mdBlock{kind: "heading", lines: []string{mdHeading.ReplaceAllString(line, "")}})
 			i++
+		case mdRule.MatchString(line):
+			out = append(out, mdBlock{kind: "rule", lines: []string{line}})
+			i++
+		case mdIndented.MatchString(line) && (i == 0 || strings.TrimSpace(lines[i-1]) == ""):
+			// Indented code (it cannot interrupt a paragraph): verbatim, as
+			// fenced code is, with its indent removed.
+			j := i
+			for j < len(lines) && (mdIndented.MatchString(lines[j]) || strings.TrimSpace(lines[j]) == "") {
+				j++
+			}
+			for j > i && strings.TrimSpace(lines[j-1]) == "" {
+				j--
+			}
+			var code []string
+			for _, l := range lines[i:j] {
+				code = append(code, mdIndented.ReplaceAllString(l, ""))
+			}
+			out = append(out, mdBlock{kind: "code", lines: code})
+			i = j
 		default:
 			kind, match := "para", (*regexp.Regexp)(nil)
 			if mdQuote.MatchString(line) {
@@ -146,6 +167,8 @@ func (st mdStyle) render(b mdBlock) string {
 	switch b.kind {
 	case "blank":
 		return ""
+	case "rule":
+		return "──────────"
 	case "code", "table":
 		return st.pre(b.lines)
 	case "heading":
@@ -164,7 +187,14 @@ func (st mdStyle) render(b mdBlock) string {
 				if strings.ContainsAny(marker, "-*+") {
 					marker = st.bullet
 				}
-				lines = append(lines, m[1]+marker+" "+st.inline(line[len(m[0]):]))
+				item := line[len(m[0]):]
+				switch {
+				case strings.HasPrefix(item, "[ ] "):
+					item = "☐ " + item[4:]
+				case strings.HasPrefix(item, "[x] "), strings.HasPrefix(item, "[X] "):
+					item = "☑ " + item[4:]
+				}
+				lines = append(lines, m[1]+marker+" "+st.inline(item))
 				continue
 			}
 			lines = append(lines, st.inline(line))
@@ -192,7 +222,42 @@ func plainBlock(b mdBlock) string {
 	return strings.Join(b.lines, "\n")
 }
 
-var mdLinkTail = regexp.MustCompile(`^\]\(([^()\s]+)\)`)
+// mdLinkTail reads "](url)" at the start of s, the url with balanced
+// parentheses ("javascript:alert(1)" is one url): the url, the bytes read,
+// and whether it is one.
+func mdLinkTarget(s string) (url string, n int, ok bool) {
+	if !strings.HasPrefix(s, "](") {
+		return "", 0, false
+	}
+	depth := 0
+	for i := 2; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == ' ' || c == '\t' || c == '\n':
+			return "", 0, false
+		case c == '(':
+			depth++
+		case c == ')':
+			if depth == 0 {
+				if i == 2 {
+					return "", 0, false
+				}
+				return s[2:i], i + 1, true
+			}
+			depth--
+		}
+	}
+	return "", 0, false
+}
+
+// mdOpenable is whether a url may be a link: http, https and mailto, the
+// same rule as the web (openableUrl) and the app (linkSchemes). Anything
+// else (javascript:, file:, tg:, a bare path) shows as text.
+func mdOpenable(url string) bool {
+	lower := strings.ToLower(url)
+	return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "mailto:")
+}
+
+var mdAutolink = regexp.MustCompile(`^<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*)>`)
 
 // inline renders a line's spans: `code`, **bold** and __bold__, *italic* and
 // _italic_ (an underscore only at word edges, so snake_case stays as is),
@@ -217,15 +282,29 @@ func (st mdStyle) inline(s string) string {
 			}
 			if close := strings.IndexByte(rest[open:], ']'); close >= 0 {
 				label := rest[open : open+close]
-				if m := mdLinkTail.FindStringSubmatch(rest[open+close:]); m != nil {
+				if url, n, ok := mdLinkTarget(rest[open+close:]); ok {
 					shown := st.inline(label)
 					if image && strings.TrimSpace(label) == "" {
-						shown = st.escape("image")
+						shown = st.escape(url)
 					}
-					out.WriteString(st.link(shown, m[1]))
-					i += open + close + len(m[0])
+					if mdOpenable(url) {
+						out.WriteString(st.link(shown, url))
+					} else {
+						out.WriteString(shown) // not a scheme a surface may open: the label, as text
+					}
+					i += open + close + n
 					continue
 				}
+			}
+		case rest[0] == '<':
+			if m := mdAutolink.FindStringSubmatch(rest); m != nil {
+				if mdOpenable(m[1]) {
+					out.WriteString(st.link(st.escape(m[1]), m[1]))
+				} else {
+					out.WriteString(st.escape(m[1]))
+				}
+				i += len(m[0])
+				continue
 			}
 		case strings.HasPrefix(rest, "**"), strings.HasPrefix(rest, "__"):
 			if inner, n, ok := mdSpan(rest, rest[:2]); ok {
