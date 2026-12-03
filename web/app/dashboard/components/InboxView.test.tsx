@@ -311,7 +311,7 @@ describe("InboxView", () => {
     render(<Harness />);
     fireEvent.click(await screen.findByRole("button", { name: /reviewer/ }));
     const box = await screen.findByLabelText("Reply to reviewer");
-    expect(box).toHaveAttribute("placeholder", expect.stringContaining("closes their ask"));
+    expect(box).toHaveAttribute("placeholder", "Reply to reviewer");
     fireEvent.change(box, { target: { value: "yes, merge" } });
     fireEvent.click(screen.getByRole("button", { name: "Send reply" }));
     await screen.findByText("✓ answered");
@@ -516,5 +516,19 @@ describe("InboxView labels (#832)", () => {
     expect(row.textContent).not.toContain("@");
     fireEvent.click(row);
     expect((await screen.findByRole("heading", { level: 2 })).textContent).toBe("orchestrator");
+  });
+});
+
+describe("InboxView reply placeholder (app parity)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("reads Reply to <name>, for an open ask and a message alike: the placeholder doesn't explain asks", async () => {
+    for (const item of [ASK, NOTIFY]) {
+      stubFetch([item]);
+      const { unmount } = render(<Harness />);
+      fireEvent.click(within(await screen.findByRole("list", { name: "Inbox" })).getAllByRole("button")[0]);
+      expect(await screen.findByPlaceholderText(`Reply to ${item.from}`)).toBeInTheDocument();
+      unmount();
+      vi.unstubAllGlobals();
+    }
   });
 });

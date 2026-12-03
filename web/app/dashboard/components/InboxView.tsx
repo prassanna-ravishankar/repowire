@@ -337,7 +337,7 @@ function InboxDetail({
             disabled={pending}
             rows={2}
             aria-label={`Reply to ${name(senderOf(item))}`}
-            placeholder={openAsk ? `Reply to ${name(senderOf(item))}; this closes their ask` : `Reply to ${name(senderOf(item))}; this asks them back`}
+            placeholder={`Reply to ${name(senderOf(item))}`}
             className="max-h-40 min-h-8 flex-1 resize-y rounded border border-border-faint bg-surface-container-lowest px-2.5 py-1.5 font-mono text-xs text-on-surface outline-none placeholder:text-outline focus:border-primary focus:ring-1 focus:ring-primary disabled:opacity-50"
           />
           <button

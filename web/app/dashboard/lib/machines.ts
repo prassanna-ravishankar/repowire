@@ -244,6 +244,7 @@ export async function peersOn(apiBase: string, machine: string): Promise<Peer[] 
     // Named as a viewer elsewhere reads it, by its own daemon (remote_name,
     // remote_label), so it has the shape home gives it. A daemon too old to
     // give them: its handle is name@machine and it has no label (#867).
+    // The one handle web builds, as iOS does: only for a daemon too old to send remote_name.
     const at = (name: string) => (name ? `${name}@${machine}` : name);
     return rows.map((p) => ({
       ...p,
