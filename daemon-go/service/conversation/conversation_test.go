@@ -3,6 +3,7 @@ package conversation
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -162,5 +163,28 @@ func TestPeerNameNeverAnID(t *testing.T) {
 	item.FromName = "dave"
 	if got := peerName("repow-gone-1", item, fakeLook{}); got != "dave" {
 		t.Fatalf("recorded name = %q", got)
+	}
+}
+
+// A Direct item carries its whole body as text up to TextCap bytes, cut at
+// a rune boundary beyond that with text_cut; the excerpt is unchanged.
+func TestDirectItemsCarryTheirText(t *testing.T) {
+	short := "line one\n\n**bold** and `code`"
+	long := strings.Repeat("é", TextCap) // 2 bytes a rune: the cap falls inside a rune
+	items := Direct([]state.InboxItem{
+		{ID: "i1", Direction: state.InboxIn, Kind: "notify", FromPeerID: "b", ToPeerID: "h", Text: short, CreatedAt: "1"},
+		{ID: "i2", Direction: state.InboxIn, Kind: "notify", FromPeerID: "b", ToPeerID: "h", Text: long, CreatedAt: "2"},
+	}, map[string]string{}, fakeLook{})
+	if items[0].Text != short || items[0].TextCut || items[0].Excerpt != Excerpt(short) {
+		t.Fatalf("short item = %+v", items[0])
+	}
+	if !items[1].TextCut || len(items[1].Text) > TextCap || !utf8.ValidString(items[1].Text) || len(items[1].Text) != TextCap {
+		t.Fatalf("long item: cut=%v len=%d valid=%v", items[1].TextCut, len(items[1].Text), utf8.ValidString(items[1].Text))
+	}
+	if got, cut := Body(strings.Repeat("a", TextCap)); cut || len(got) != TextCap {
+		t.Fatalf("exactly the cap: cut=%v len=%d", cut, len(got))
+	}
+	if got, cut := Body("x" + strings.Repeat("é", TextCap/2)); !cut || len(got) != TextCap-1 || !utf8.ValidString(got) {
+		t.Fatalf("cap inside a rune: cut=%v len=%d", cut, len(got))
 	}
 }
