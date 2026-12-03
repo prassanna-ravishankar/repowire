@@ -27,6 +27,11 @@ import (
 // proto.PeerID. The hub wires reg.OnOffline to the tracker so a terminal/
 // transport offline cascades query cancellation.
 type Hub struct {
+	// wsHandlers counts HandleWS calls still running, teardown included (a
+	// disconnect marks the peer offline and syncs presence after the socket
+	// is gone), so a test can wait for them before its store closes.
+	wsHandlers sync.WaitGroup
+
 	reg       *peer.Registry
 	transport *service.WebSocketTransport
 	router    *service.MessageRouter

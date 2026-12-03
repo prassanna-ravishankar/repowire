@@ -46,6 +46,8 @@ func isValidIdentifier(v string) bool {
 // socket drops — at which point the deferred teardown severs the transport and
 // cancels any in-flight queries to this peer.
 func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
+	h.wsHandlers.Add(1)
+	defer h.wsHandlers.Done()
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
