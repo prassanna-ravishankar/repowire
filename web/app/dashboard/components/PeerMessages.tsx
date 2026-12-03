@@ -3,7 +3,7 @@ import { AlertCircle, Paperclip, RefreshCw } from "lucide-react";
 import { cn } from "../lib/utils";
 import { fetchOn } from "../lib/machines";
 import type { Peer } from "../types";
-import { labelOf, peerLabel } from "../types";
+import { peerName } from "../types";
 import { formatTime } from "./status";
 import { MessageBody } from "./MessageBody";
 
@@ -137,7 +137,7 @@ export function PeerMessages({ peer, apiBase, target }: { peer: Peer; apiBase: s
       )}
       {list && messages.length === 0 && (
         <div className="py-10 font-mono text-xs text-outline">
-          &gt; no {unreadOnly ? "unread " : ""}messages for {labelOf(peer) ?? peerLabel(peer)}.
+          &gt; no {unreadOnly ? "unread " : ""}messages for {peerName(peer)}.
         </div>
       )}
       {!list && loading && <div className="py-10 font-mono text-xs text-outline">&gt; loading…</div>}
@@ -204,7 +204,7 @@ function MessageRow({ message, peer, apiBase, target }: { message: MessageView; 
           className={cn("h-1.5 w-1.5 shrink-0 self-center rounded-full", unread ? "bg-primary" : "bg-transparent")}
         />
         <span className="shrink-0 uppercase tracking-[0.12em] text-outline">{message.kind}</span>
-        <span className="shrink-0 text-on-surface">@{message.from.replace(/^@/, "")}</span>
+        <span className="shrink-0 text-on-surface">{message.from.replace(/^@/, "")}</span>
         <span className="min-w-0 flex-1 truncate text-outline">{message.preview}</span>
         {(message.attachments?.length ?? 0) > 0 && <Paperclip className="h-3 w-3 shrink-0 text-outline" />}
         <span className="shrink-0 tabular-nums text-outline">{formatTime(message.created_at)}</span>

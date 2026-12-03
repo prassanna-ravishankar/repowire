@@ -94,7 +94,7 @@ export function ForwardPanel({
         <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label="Forward to" className="min-w-0 flex-1 rounded border border-border bg-surface px-2 py-1 text-sm text-on-surface">
           {agents.map((a) => (
             <option key={a.peer_id} value={a.peer_id} disabled={a.to === null}>
-              {a.to === null ? noAddressText(a.label ?? `@${a.name}`) : (a.label ?? `@${a.name}`)}
+              {a.to === null ? noAddressText(`@${a.name}`) : (a.label || a.name)}
             </option>
           ))}
         </select>

@@ -225,9 +225,9 @@ export function keepUnread(read: PeersEverywhere, last: Peer[]): Peer[] {
 /**
  * Another machine's agents read from it directly (GET /peers through the
  * tunnel), for when home cannot read them (home unreachable). Each is marked
- * with its machine (readOn) and named and labelled as home's daemon names
- * another machine's agents (bob@desk, "Bob on desk"), so every remote row has
- * one shape. An offline machine (404 machine_offline) gives none, and so does a
+ * with its machine (readOn) and takes the name and label its own daemon gives
+ * a viewer elsewhere (remote_name bob@desk, remote_label "Bob on desk"), the
+ * shape home gives it, so every remote row has one shape. An offline machine (404 machine_offline) gives none, and so does a
  * daemon reached directly that refuses another machine (421
  * machine_mismatch). A read that fails any other way gives null, so the
  * caller can keep what it last read and say so.
@@ -241,11 +241,17 @@ export async function peersOn(apiBase: string, machine: string): Promise<Peer[] 
     }
     const data = (await res.json()) as { peers?: Peer[] } | Peer[];
     const rows = Array.isArray(data) ? data : data.peers ?? [];
+    // Named as a viewer elsewhere reads it, by its own daemon (remote_name,
+    // remote_label), so it has the shape home gives it. A daemon too old to
+    // give them: its handle is name@machine and it has no label (#867).
     const at = (name: string) => (name ? `${name}@${machine}` : name);
-    // A label its daemon fell back to on a collision is its name: it becomes
-    // name@machine, as home's daemon labels it.
-    const labelled = (p: Peer) => (!p.label ? undefined : p.label === p.display_name ? at(p.label) : `${p.label} on ${machine}`);
-    return rows.map((p) => ({ ...p, readOn: machine, name: at(p.name), display_name: at(p.display_name), label: labelled(p) }));
+    return rows.map((p) => ({
+      ...p,
+      readOn: machine,
+      name: p.remote_name || at(p.name),
+      display_name: p.remote_name || at(p.display_name),
+      label: p.remote_label || undefined,
+    }));
   } catch {
     return null;
   }

@@ -42,7 +42,8 @@ describe("ForwardPanel: an agent whose machine gave no address", () => {
   it("is listed with the reason and can't be picked; the default is one that can", async () => {
     const posts = answer({ forwarded: "sent" });
     const agents = [
-      { peer_id: "repow-c", name: "charlie@box", to: null },
+      // Its label is how the list names it; the sentence about where to send names the handle.
+      { peer_id: "repow-c", name: "charlie@box", label: "Charlie on box", to: null },
       { peer_id: "repow-a", name: "alpha", to: "repow-a" },
     ];
     render(<ForwardPanel itemId="inb-3" apiBase="" agents={agents} onDone={() => {}} />);
@@ -66,7 +67,7 @@ describe("ForwardPanel labels (#832)", () => {
     ];
     render(<ForwardPanel itemId="inb-1" apiBase="" agents={agents} onDone={() => {}} />);
     const options = Array.from((screen.getByLabelText("Forward to") as HTMLSelectElement).options).map((o) => o.textContent);
-    expect(options).toEqual(["@alpha", "Repowire 3"]);
+    expect(options).toEqual(["alpha", "Repowire 3"]);
     fireEvent.change(screen.getByLabelText("Forward to"), { target: { value: "repow-r" } });
     fireEvent.click(screen.getByRole("button", { name: "Forward" }));
     expect((await screen.findByRole("status")).textContent).toBe("Forwarded to @repowire-3-claude-code");

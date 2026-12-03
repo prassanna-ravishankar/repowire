@@ -106,18 +106,20 @@ describe("peersOn", () => {
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       urls.push(`${url} ${new Headers(init?.headers).get("X-Repowire-Machine")}`);
       return new Response(JSON.stringify({ peers: [
-        { peer_id: "a", name: "a", machine: "desk", label: "A" },
-        { peer_id: "b", name: "b", machine: "laptop" },
-        { peer_id: "c", name: "c", display_name: "api-codex", label: "api-codex" },
+        { peer_id: "a", name: "a", display_name: "a", machine: "desk", label: "A", remote_name: "a@desk", remote_label: "A on desk" },
+        { peer_id: "b", name: "b", display_name: "b", machine: "laptop", remote_name: "b@desk" },
+        { peer_id: "c", name: "c", display_name: "api-codex", label: "api-codex", remote_name: "api-codex@desk", remote_label: "api-codex@desk" },
+        // An older daemon gives neither: its handle is built (name@machine), and it has no label.
+        { peer_id: "d", name: "d", display_name: "d", label: "D" },
       ] }), { status: 200 });
     }));
     const rows = await peersOn("", "desk");
     expect(urls).toEqual(["/peers desk"]);
     // A row's machine is its host's name, kept as given; readOn is the machine id.
-    expect(rows?.map((p) => [p.peer_id, p.machine, p.readOn])).toEqual([["a", "desk", "desk"], ["b", "laptop", "desk"], ["c", undefined, "desk"]]);
-    // Named and labelled as home's daemon names another machine's agents.
-    // A label desk fell back to on a collision (its name) reads name@machine, as home's daemon labels it.
-    expect(rows?.map((p) => [p.name, p.label])).toEqual([["a@desk", "A on desk"], ["b@desk", undefined], ["c@desk", "api-codex@desk"]]);
+    expect(rows?.map((p) => [p.peer_id, p.machine, p.readOn])).toEqual([["a", "desk", "desk"], ["b", "laptop", "desk"], ["c", undefined, "desk"], ["d", undefined, "desk"]]);
+    // Named and labelled as desk's daemon names its agents for a viewer
+    // elsewhere (remote_name, remote_label), as given: the shape home gives them.
+    expect(rows?.map((p) => [p.display_name, p.label])).toEqual([["a@desk", "A on desk"], ["b@desk", undefined], ["api-codex@desk", "api-codex@desk"], ["d@desk", undefined]]);
   });
 
   it("an offline machine (404 machine_offline), or a direct daemon that refuses another (421), gives no rows", async () => {

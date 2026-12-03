@@ -165,7 +165,7 @@ describe("Dashboard across machines", () => {
     const homeOffline = { error: "home_offline", home_id: "laptop", home_seen_at: "2026-12-03T10:00:00Z", machines: ["desk"] };
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       const aimed = new Headers(init?.headers).get("X-Repowire-Machine");
-      if (url === "/peers" && aimed === "desk") return jsonResponse({ peers: [{ ...agent("far-1", "desk"), label: "Far 1" }] });
+      if (url === "/peers" && aimed === "desk") return jsonResponse({ peers: [{ ...agent("far-1", "desk"), label: "Far 1", remote_name: "far-1@desk", remote_label: "Far 1 on desk" }] });
       if (url === "/machines" || url.startsWith("/peers")) return new Response(JSON.stringify(homeOffline), { status: 503 });
       if (url.startsWith("/inbox")) return new Response(JSON.stringify(homeOffline), { status: 503 });
       if (url.startsWith("/events")) return jsonResponse([]);
@@ -245,7 +245,8 @@ describe("Dashboard forward", () => {
     render(<Dashboard />);
     fireEvent.click(await screen.findByRole("button", { name: /^Forward:/ }));
     const options = Array.from((await screen.findByLabelText("Forward to") as HTMLSelectElement).options).map((o) => o.textContent ?? "");
-    expect(options.some((o) => o.includes("@bob@desk"))).toBe(true);
+    // A list names it (bob@desk, its daemon's display name), the machine once.
+    expect(options.some((o) => o === "bob@desk")).toBe(true);
     expect(options.some((o) => o.includes("@desk@desk"))).toBe(false);
   });
 

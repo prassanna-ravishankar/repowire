@@ -13,7 +13,7 @@ import { cn, timeAgo } from "../lib/utils";
 import { isApproval, isOpenAsk } from "../lib/peerAsks";
 import type { InboxItem, Peer } from "../types";
 import { isAgent, targetOf } from "../lib/machines";
-import { peerLabel, peerName } from "../types";
+import { peerName } from "../types";
 import { EmptyState } from "../../ui";
 
 /** What an agent is doing, as one word or two. */
@@ -282,8 +282,6 @@ export function AgentsView({
                           waiting={waiting.get(peer.peer_id) ?? null}
                           // Several orchestrators look alike: name their circle.
                           circle={section.key === "orchestrator" && section.peers.length > 1 ? circleTitle(peer.circle) : null}
-                          // Where it runs, as its address says (name@machine), unless the section's title names it.
-                          machine={multiMachine && section.machine !== machineOf(peer, selfId) ? machineOf(peer, selfId) : null}
                           onOpen={() => onOpen(peer)}
                         />
                       </li>
@@ -368,20 +366,16 @@ function AgentRow({
   peer,
   waiting,
   circle,
-  machine = null,
   onOpen,
 }: {
   peer: Peer;
   waiting: InboxItem | null;
   circle: string | null;
-  machine?: string | null;
   onOpen: () => void;
 }) {
-  // The label as the daemon gives it. One on another machine already says
-  // where ("Bob on desk", @bob@desk); for this machine's, the row adds it, as
-  // " on alpha" beside a label and "@alpha" beside a handle.
-  const name = peer.label || `@${peerLabel(peer)}`;
-  const where = machine && !peer.readOn ? (peer.label ? ` on ${machine}` : `@${machine}`) : "";
+  // Its name as the daemon gives it: one on another machine already says
+  // where ("Bob on desk", bob@desk); this machine's rows add nothing.
+  const name = peerName(peer);
   const offline = peer.status === "offline";
   const working = !offline && peer.turn_state === "working";
   const asking = Boolean(waiting) || (!offline && peer.turn_state === "awaiting_input");
@@ -403,7 +397,7 @@ function AgentRow({
   return (
     <button
       onClick={onOpen}
-      aria-label={`Open ${name}${where}: ${line}`}
+      aria-label={`Open ${name}: ${line}`}
       className="flex w-full items-center gap-3 border-b border-border-faint px-4 py-2.5 text-left transition-colors hover:bg-surface-container-high md:px-6"
     >
       <span className="relative shrink-0">
@@ -423,7 +417,6 @@ function AgentRow({
       <span className="min-w-0 flex-1">
         <span className={cn("block truncate text-sm font-semibold", offline ? "text-outline" : "text-on-surface")}>
           {name}
-          {where && <span data-testid="row-machine" className="font-normal text-outline">{where}</span>}
         </span>
         <span className={cn("line-clamp-2 text-xs", accent ? "text-warning" : "text-outline")}>{line}</span>
       </span>

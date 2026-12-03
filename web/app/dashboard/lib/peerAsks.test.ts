@@ -77,11 +77,11 @@ describe("resolutionLabel (#732)", () => {
     expect(resolutionLabel(ask)).toBeNull();
     expect(isOpenAsk(ask)).toBe(true);
     const withdrawn = { ...ask, resolution: "withdrawn" as const, resolved_by: "p1" };
-    expect(resolutionLabel(withdrawn)).toBe("Withdrawn by @alice");
+    expect(resolutionLabel(withdrawn)).toBe("Withdrawn by alice");
     expect(isOpenAsk(withdrawn)).toBe(false);
     expect(resolutionLabel({ ...withdrawn, resolved_by: "operator" })).toBe("Withdrawn by the operator");
     expect(resolutionLabel({ ...withdrawn, resolved_by: "repow-1-orch" })).toBe("Withdrawn by an orchestrator");
-    expect(resolutionLabel(item({ resolution: "resolved", resolved_by: "p1" }))).toBe("Resolved by @alice");
+    expect(resolutionLabel(item({ resolution: "resolved", resolved_by: "p1" }))).toBe("Resolved by alice");
     expect(resolutionLabel(item({ kind: "ask", resolution: "expired", resolved_by: "daemon" }))).toBe("Expired");
     expect(resolutionLabel(item({ kind: "ask", resolution: "lost", resolved_by: "daemon" }))).toBe("Lost");
     expect(resolutionLabel(item({ kind: "ask", resolution: "closed", resolved_by: "daemon" }))).toBe("Closed");
@@ -89,10 +89,10 @@ describe("resolutionLabel (#732)", () => {
 
   it("names a third-party closer as Conversation does, when the daemon sends the name", () => {
     const withdrawn = item({ kind: "ask", resolution: "withdrawn", resolved_by: "repow-1-orch", resolved_by_name: "orchestrator" });
-    expect(resolutionLabel(withdrawn)).toBe("Withdrawn by @orchestrator");
+    expect(resolutionLabel(withdrawn)).toBe("Withdrawn by orchestrator");
     expect(resolutionLabel({ ...withdrawn, resolved_by_name: "operator" })).toBe("Withdrawn by the operator");
     // You, by peer id: the human peer can be renamed (human.name), so its name proves nothing.
     expect(resolutionLabel({ ...withdrawn, resolved_by: "repow-h", resolved_by_name: "prass" }, "repow-h")).toBe("Withdrawn by you");
-    expect(resolutionLabel({ ...withdrawn, resolved_by: "repow-x", resolved_by_name: "human" }, "repow-h")).toBe("Withdrawn by @human");
+    expect(resolutionLabel({ ...withdrawn, resolved_by: "repow-x", resolved_by_name: "human" }, "repow-h")).toBe("Withdrawn by human");
   });
 });

@@ -195,7 +195,8 @@ describe("ConversationView", () => {
     render(<Harness initial={alphaView} />);
     await inThread("merge #12?");
     expect(screen.getByTestId("replying-to").textContent).toContain("merge #12?");
-    const box = screen.getByLabelText("Message @alpha");
+    // The chip's ask is one of the agent's questions: Reply to <name>, as the app.
+    const box = screen.getByLabelText("Reply to alpha");
     fireEvent.change(box, { target: { value: "yes" } });
 
     state.openAsks = [OPEN, NEWER];
@@ -212,14 +213,25 @@ describe("ConversationView", () => {
     const { calls } = stubFetch();
     render(<Harness initial={alphaView} />);
     await inThread("merge #12?");
-    const box = screen.getByLabelText("Message @alpha");
+    const box = screen.getByLabelText("Reply to alpha");
     fireEvent.change(box, { target: { value: "new topic" } });
     fireEvent.click(screen.getByLabelText("Send as a new message instead"));
     expect(screen.queryByTestId("replying-to")).toBeNull();
+    // A new message again: Message <name>.
+    expect(box).toHaveAttribute("placeholder", "Message alpha");
     fireEvent.click(screen.getByLabelText("Send"));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
     expect(posts(calls)[0]).toMatchObject({ text: "new topic", to: ALPHA.peer_id });
     expect(posts(calls)[0].in_reply_to).toBeUndefined();
+  });
+
+  it("Reply on a message, not a question: the composer reads Reply, as the app", async () => {
+    const NOTE: ConvItem = { ...ASK, id: "inb-note", kind: "message", state: undefined, correlation_id: undefined, unread: false, excerpt: "build is green", text: "build is green" };
+    stubFetch({ items: [NOTE], openAsks: [] });
+    render(<Harness initial={alphaView} />);
+    expect(await screen.findByLabelText("Message alpha")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /reply to alpha/i }));
+    expect(screen.getByLabelText("Reply")).toHaveAttribute("placeholder", "Reply");
   });
 
   it("a Direct item's text is the whole body, as markdown; no show all unless the daemon cut it", async () => {
@@ -312,7 +324,7 @@ describe("ConversationView", () => {
       return jsonResponse({ ok: true, correlation_id: "ask-far" });
     }));
     render(<Harness initial={{ ...INITIAL_TALK, peer: far.peer }} />);
-    const box = await screen.findByLabelText("Message @far");
+    const box = await screen.findByLabelText("Message far");
     fireEvent.change(box, { target: { value: "status?" } });
     fireEvent.click(screen.getByLabelText("Send"));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
@@ -345,9 +357,9 @@ describe("ConversationView", () => {
     expect(posts(calls)).toHaveLength(0);
   });
 
-  it("an agent on another machine whose machine gave no address: the send says so and nothing goes", async () => {
+  it("an agent on another machine whose machine gave no address: the send says so, by its handle, and nothing goes", async () => {
     const calls: Call[] = [];
-    const far = { peer: "opaque-7f3", remote: { machine: "desk", peer_id: "peer-9" }, display_name: "far", role: "agent", online: true, unread_count: 0, open_asks_count: 0 };
+    const far = { peer: "opaque-7f3", remote: { machine: "desk", peer_id: "peer-9" }, display_name: "far@desk", label: "Far on desk", role: "agent", online: true, unread_count: 0, open_asks_count: 0 };
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
       if (url.startsWith("/conversations")) return jsonResponse({ conversations: [...ROWS.conversations, far] });
@@ -355,10 +367,11 @@ describe("ConversationView", () => {
       return jsonResponse({ ok: true });
     }));
     render(<Harness initial={{ ...INITIAL_TALK, peer: far.peer }} />);
-    const box = await screen.findByLabelText("Message @far");
+    const box = await screen.findByLabelText("Message Far on desk");
     fireEvent.change(box, { target: { value: "status?" } });
     fireEvent.click(screen.getByLabelText("Send"));
-    expect((await screen.findByText(/^Can't send to/)).textContent).toBe("Can't send to @far: its machine didn't say where. Update Repowire there.");
+    // The name a person reads is the label; the sentence about where to send names the handle.
+    expect((await screen.findByText(/^Can't send to/)).textContent).toBe("Can't send to @far@desk: its machine didn't say where. Update Repowire there.");
     expect(posts(calls)).toHaveLength(0);
     // Kept for when it can go.
     expect((box as HTMLTextAreaElement).value).toBe("status?");
@@ -371,9 +384,9 @@ describe("ConversationView", () => {
     fireEvent.click(screen.getByTestId("talking-to"));
     fireEvent.click((await screen.findAllByRole("option"))[2]);
     await waitFor(() => expect(reads(calls).some((q) => q.get("peer") === ALPHA.peer_id)).toBe(true));
-    const box = await screen.findByLabelText("Message @alpha");
+    const box = await screen.findByLabelText("Message alpha");
     // The header names the agent as its row does: @name.
-    expect(screen.getByTestId("talking-to").textContent).toContain("@alpha");
+    expect(screen.getByTestId("talking-to").textContent).toBe("Talking toalpha");
     fireEvent.change(box, { target: { value: "hi" } });
     fireEvent.click(screen.getByLabelText("Send"));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
@@ -390,8 +403,9 @@ describe("ConversationView", () => {
     const { calls } = stubFetch({ openAsks: [] });
     render(<Harness />);
     await inThread("merge #12?");
-    fireEvent.click(screen.getByRole("button", { name: /reply to @alpha/i }));
-    fireEvent.change(screen.getByLabelText("Message the orchestrator"), { target: { value: "on it" } });
+    fireEvent.click(screen.getByRole("button", { name: /reply to alpha/i }));
+    // An explicit Reply on alpha's open ask, from All: named for whoever asked.
+    fireEvent.change(screen.getByLabelText("Reply to alpha"), { target: { value: "on it" } });
     fireEvent.click(screen.getByLabelText("Send"));
     await waitFor(() => expect(posts(calls)).toHaveLength(1));
     expect(posts(calls)[0]).toMatchObject({ in_reply_to: "inb-ask" });
@@ -525,7 +539,8 @@ describe("ConversationView All rows", () => {
     stubFetch({ items: [TURN], openAsks: [] });
     render(<Harness />);
     const row = (await inThread("Prass asked why All looks sparser")).parentElement!;
-    expect(row.textContent).toContain("@orchestrator");
+    expect(row.textContent).toContain("orchestrator");
+    expect(row.textContent).not.toContain("@");
     expect(row.textContent).not.toContain("→");
     expect(row.textContent).not.toContain("an agent");
   });
@@ -535,7 +550,7 @@ describe("ConversationView All rows", () => {
     stubFetch({ items: [SENT], openAsks: [] });
     render(<Harness />);
     const row = (await inThread("notify queued")).parentElement!;
-    expect(row.textContent).toContain("@orchestrator → an agent");
+    expect(row.textContent).toContain("orchestrator → an agent");
   });
 });
 
@@ -594,7 +609,7 @@ describe("ConversationView your sends", () => {
     expect(row("ship it").textContent).toMatch(/answered/i);
     expect(row("ship it").textContent).not.toMatch(/closed|answered by/i);
     // Sent to the orchestrator, answered by its delegate: named.
-    expect(row("fix the build").textContent).toContain("Answered by @alpha");
+    expect(row("fix the build").textContent).toContain("Answered by alpha");
     expect(row("drop prod").textContent).toContain("Declined by @orchestrator: not safe");
     // An agent's open ask still needs you.
     expect(row("merge #12?").textContent).toMatch(/needs you/i);

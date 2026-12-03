@@ -5,6 +5,12 @@ export interface Peer {
   /** The name a person reads ("Orchestrator", "Repowire 3", "Bob on desk"),
    *  from the daemon; absent for the human, a nameless agent or an older daemon. */
   label?: string;
+  /** How a viewer on another machine names it, given by its own daemon when
+   *  it knows its machine id: its handle (display_name@machine) and its label
+   *  ("Bob on desk"). Read in place of display_name and label when this
+   *  dashboard reads the agent's machine directly. */
+  remote_name?: string;
+  remote_label?: string;
   /** How to send to it (peer_id@machine), given by the daemon while the relay is on. */
   address?: string;
   /** The dashboard's own: the machine this row was read from through the
@@ -171,9 +177,9 @@ export function labelOf(peer: Peer): string | undefined {
 }
 
 /** The name a person reads for an agent, in lists and titles: its label, else
- *  its handle. */
+ *  its display name as given. "@" is for handles only (`@${peerLabel(peer)}`). */
 export function peerName(peer: Peer): string {
-  return labelOf(peer) ?? `@${peerLabel(peer)}`;
+  return labelOf(peer) ?? peerLabel(peer);
 }
 
 /** False only when the runtime said so; undefined (older daemon) means addressable. */
