@@ -109,6 +109,12 @@ import Testing
         #expect(runs("[![](https://x/b.svg)](https://ci/b)").map(\.0) == ["https://x/b.svg"])
     }
 
+    @Test func `a row shows a body as one plain line, no markers`() {
+        #expect(MarkdownBlocks.plainLine("## Status\n\nThe **relay** is `up`.\n- one\n- two") == "Status The relay is up. one two")
+        #expect(MarkdownBlocks.plainLine("plain words") == "plain words")
+        #expect(MarkdownBlocks.plainLine("") == "")
+    }
+
     @Test func `plain text is one paragraph`() {
         let plain = MarkdownBlocks.parse("just words")
         #expect(plain.count == 1 && plain[0].kind == .paragraph && String(plain[0].text.characters) == "just words")

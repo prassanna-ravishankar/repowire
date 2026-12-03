@@ -135,6 +135,17 @@ public enum MarkdownBlocks {
         }
     }
 
+    /// A body as one plain line, for rows and previews: the text the blocks
+    /// show, markers gone (no ** or #), whitespace collapsed. A daemon
+    /// excerpt cut mid-markup keeps whatever is left unmatched.
+    public static func plainLine(_ markdown: String) -> String {
+        let pieces = parse(markdown).flatMap { block -> [String] in
+            if case .table(let rows, _) = block.kind { return rows.flatMap { $0.map { String($0.characters) } } }
+            return [String(block.text.characters)]
+        }
+        return pieces.joined(separator: " ").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
     /// A newline inside a paragraph stays a line break, as typed (the web's
     /// remark-breaks): each such line ends in a hard break. Code, fenced or
     /// indented, keeps its lines untouched.

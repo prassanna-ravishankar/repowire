@@ -228,7 +228,7 @@ struct PeerRow: View {
     }
 
     private var activity: String {
-        if let question { return "Needs you: \(question.text)" }
+        if let question { return "Needs you: \(MarkdownBlocks.plainLine(question.text))" }
         if peer.isWorking || peer.turnState == "awaiting_input" {
             return [peer.activityLabel, peer.description].compactMap(\.self).joined(separator: " · ")
         }
