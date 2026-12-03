@@ -300,9 +300,10 @@ func (h *Hub) listPeers(w http.ResponseWriter, r *http.Request) {
 	look := h.lookup()
 	for _, p := range peers {
 		info := h.peerToInfoWithHealth(ctx, p, injectionTimes)
-		info.Label = look.Label(string(p.PeerID))
+		label := look.labelOf(string(p.PeerID))
+		info.Label = label.Text
 		if h.remote != nil && h.remote.self != "" {
-			info.RemoteLabel = proto.RemoteLabel(info.Label, string(p.DisplayName), h.remote.self)
+			info.RemoteLabel = proto.RemoteLabel(label, string(p.DisplayName), h.remote.self)
 			info.RemoteName = proto.RemoteName(string(p.DisplayName), h.remote.self)
 		}
 		infos = append(infos, info)

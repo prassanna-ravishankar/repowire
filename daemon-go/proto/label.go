@@ -51,10 +51,19 @@ type LabelPeer struct {
 	Orchestrator bool
 }
 
+// Label is one peer's label: its text, and whether it fell back to the
+// display name because two peers on its machine would have shared it. The
+// flag, never a comparison with the name, says so: an agent named "Alice"
+// reads "Alice" without having fallen back.
+type Label struct {
+	Text     string
+	FellBack bool
+}
+
 // Labels are the roster's labels by peer id. A label two peers would share
 // (case-insensitively) falls back to each one's display name; a peer with no
 // name has no label.
-func Labels(roster []LabelPeer) map[string]string {
+func Labels(roster []LabelPeer) map[string]Label {
 	friendly := make([]string, len(roster))
 	counts := map[string]int{}
 	for i, p := range roster {
@@ -64,14 +73,14 @@ func Labels(roster []LabelPeer) map[string]string {
 		friendly[i] = FriendlyName(p.Name, p.Orchestrator)
 		counts[strings.ToLower(friendly[i])]++
 	}
-	out := make(map[string]string, len(roster))
+	out := make(map[string]Label, len(roster))
 	for i, p := range roster {
 		switch {
 		case p.Name == "":
 		case counts[strings.ToLower(friendly[i])] > 1:
-			out[p.ID] = p.Name
+			out[p.ID] = Label{Text: p.Name, FellBack: true}
 		default:
-			out[p.ID] = friendly[i]
+			out[p.ID] = Label{Text: friendly[i]}
 		}
 	}
 	return out
@@ -80,14 +89,14 @@ func Labels(roster []LabelPeer) map[string]string {
 // RemoteLabel is how a viewer on another machine reads an agent's label:
 // "Bob on desk", or name@machine when the label fell back to the name on a
 // collision on its own machine. No label, none.
-func RemoteLabel(label, name, machine string) string {
+func RemoteLabel(label Label, name, machine string) string {
 	switch {
-	case label == "" || machine == "":
+	case label.Text == "" || machine == "":
 		return ""
-	case label == name:
+	case label.FellBack:
 		return RemoteName(name, machine)
 	}
-	return label + " on " + machine
+	return label.Text + " on " + machine
 }
 
 // RemoteName is an agent's handle as a viewer on another machine reads it:
