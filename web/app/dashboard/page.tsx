@@ -10,7 +10,7 @@ import { AgentsView } from "./components/AgentsView";
 import { InboxView } from "./components/InboxView";
 import { JobsView } from "./components/JobsView";
 import { MachinesView } from "./components/MachinesView";
-import { mergePeers, peersOn, sendAddress, targetOf, useMachines } from "./lib/machines";
+import { keepUnread, mergePeers, peersEverywhere, peersOn, sendAddress, targetOf, useMachines } from "./lib/machines";
 import { LoadedAgents } from "./lib/names";
 import { HomeOfflineBanner, UnreadMachinesNotice } from "./components/HomeOfflineBanner";
 import { MobileTabs, type MobileTab } from "./components/MobileTabs";
@@ -81,42 +81,35 @@ function DashboardInner() {
   const eventIdsRef = useRef<Set<string>>(new Set());
   const lastSeenIdRef = useRef<string | null>(null);
 
-  // The other machines' agents are read with every peers read, through the
-  // tunnel; nothing polls them (rfcs/machines.md, as the app does).
+  // Every machine's agents come with each peers read: home's daemon reads the
+  // others (GET /peers?machines=all); nothing polls them (rfcs/machines.md).
+  // With home unreachable, the other online machines are read one by one
+  // through the tunnel, so their agents stay listed and reachable.
   const othersRef = useRef<string[]>([]);
   const peersGen = useRef(0);
-  // Home's rows as last read: what stays listed while home is unreachable.
-  // Only home's: another machine's rows go as soon as it does.
-  const homePeersRef = useRef<Peer[]>([]);
-  // Each other machine's rows as last read: kept, with a notice, when a read
-  // fails while the machine is still online (not when it goes offline).
-  const elsewhereRef = useRef(new Map<string, Peer[]>());
+  // The list as last read: what stays listed while home is unreachable, and
+  // where a machine home could not read just now keeps its rows from.
+  const lastPeersRef = useRef<Peer[]>([]);
   const [unread, setUnread] = useState<string[]>([]);
   const fetchPeers = useCallback(async () => {
     const mine = ++peersGen.current;
-    const others = othersRef.current;
-    const homeRows = (async (): Promise<Peer[] | null> => {
-      try {
-        const res = await fetch(`${API_BASE}/peers`);
-        if (!res.ok) return null;
-        const data = await res.json();
-        return (data.peers || data) as Peer[];
-      } catch (error) {
-        console.error("Failed to fetch peers:", error);
-        return null;
-      }
-    })();
-    const [home, ...elsewhere] = await Promise.all([homeRows, ...others.map((m) => peersOn(API_BASE, m))]);
+    let read = await peersEverywhere(API_BASE);
     if (mine !== peersGen.current) return;
-    if (home !== null) homePeersRef.current = home;
-    const last = elsewhereRef.current;
-    const rows = others.map((m, i) => elsewhere[i] ?? last.get(m) ?? []);
-    elsewhereRef.current = new Map(others.map((m, i) => [m, rows[i]]));
-    setUnread(others.filter((_, i) => elsewhere[i] === null));
-    // Home unreachable: its rows stay as last read (the banner says why); a
-    // machine no longer online takes its rows with it.
-    setPeers(mergePeers(home ?? homePeersRef.current, rows));
-    if (home !== null || others.length > 0) setPeersLoaded(true);
+    if (read === null) {
+      // Home unreachable (the banner says why): its agents stay as last read,
+      // and each other online machine is read directly.
+      const others = othersRef.current;
+      if (others.length === 0) return;
+      const elsewhere = await Promise.all(others.map((m) => peersOn(API_BASE, m)));
+      if (mine !== peersGen.current) return;
+      const home = lastPeersRef.current.filter((p) => !p.readOn);
+      read = { peers: mergePeers(home, elsewhere.map((rows) => rows ?? [])), partial: others.filter((_, i) => elsewhere[i] === null) };
+    }
+    const peers = keepUnread(read, lastPeersRef.current);
+    lastPeersRef.current = peers;
+    setUnread(read.partial);
+    setPeers(peers);
+    setPeersLoaded(true);
   }, []);
   const othersKey = machines.others.join(",");
   const lastOthersKey = useRef("");

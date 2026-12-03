@@ -177,6 +177,11 @@ func (h *Hub) peersEverywhere(ctx context.Context, local []PeerInfo, query url.V
 	if !ok {
 		return out
 	}
+	// Which rows are this machine's, so a client marks the rest as another
+	// machine's without asking the relay itself (#820).
+	if selfID != "" {
+		out["self"] = selfID
+	}
 	if why, _ := answer["relay_error"].(string); why != "" {
 		out["relay_error"] = why
 		return out

@@ -175,7 +175,7 @@ func TestPeersOnEveryMachine(t *testing.T) {
 	}
 	mine, _ := rows[0].(map[string]any)
 	theirs, _ := rows[1].(map[string]any)
-	if mine["machine"] != "laptop" {
+	if mine["machine"] != "laptop" || out["self"] != "laptop" {
 		t.Fatalf("this machine's row = %+v, want machine laptop", mine)
 	}
 	if theirs["machine"] != "vm" || theirs["address"] != "p-gpu@vm" || theirs["display_name"] != "trainer@vm" || theirs["peer_id"] != "p-gpu" {

@@ -169,8 +169,9 @@ export function peerLabel(peer: Peer): string {
  *  GET /peers?machines=all (#820), whose rows are labelled so already, use
  *  the row's label as given. */
 export function labelOf(peer: Peer): string | undefined {
-  if (!peer.label) return undefined;
-  return peer.readOn ? `${peer.label} on ${peer.readOn}` : peer.label;
+  // The daemon labels every machine's agents together (GET /peers?machines=all):
+  // one on another machine already reads "Bob on desk".
+  return peer.label || undefined;
 }
 
 /** The name a person reads for an agent, in lists and titles: its label, else

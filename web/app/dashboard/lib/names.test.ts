@@ -45,7 +45,8 @@ describe("labels (#832): the name a person reads, the handle kept for addresses"
   });
 
   it("an agent read from another machine reads with it, as home's daemon names it", () => {
-    const bob = agent({ peer_id: "peer-9", display_name: "bob-claude-code", label: "Bob", readOn: "desk" });
+    // As GET /peers?machines=all (or peersOn) gives it: labelled with its machine.
+    const bob = agent({ peer_id: "peer-9", display_name: "bob-claude-code@desk", label: "Bob on desk", readOn: "desk" });
     expect(labelOf(bob)).toBe("Bob on desk");
     expect(peerName(bob)).toBe("Bob on desk");
     expect(nameOf({ name: "", remote: desk, peer_id: "remote:desk:peer-9" }, [bob])).toBe("Bob on desk");
