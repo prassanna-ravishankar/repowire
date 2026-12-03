@@ -13,6 +13,12 @@ describe("plainPreview", () => {
     expect(plainPreview("before\n\n---\n\nafter")).toBe("before after");
   });
 
+  it("code keeps every character: pipes, operators, globs", () => {
+    expect(plainPreview("Run `cat log | grep error` then `a || b` on `src/**/*.ts`")).toBe("Run cat log | grep error then a || b on src/**/*.ts");
+    expect(plainPreview("```sh\nls *.md | wc -l\n```")).toBe("ls *.md | wc -l");
+    expect(plainPreview("raw <b>html</b> stays")).toBe("raw <b>html</b> stays");
+  });
+
   it("leaves plain text as it is, arithmetic and snake_case included", () => {
     expect(plainPreview("2 * 3 * 4 = 24, see peer_id and file_name")).toBe("2 * 3 * 4 = 24, see peer_id and file_name");
     expect(plainPreview("  one\n\n two  ")).toBe("one two");

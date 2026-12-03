@@ -1,30 +1,55 @@
 // A one-line preview of a markdown body: what the message says, without the
-// markers that format it. Full bodies render as markdown (MessageBody); rows,
-// chips and labels show this.
+// markup that formats it. Full bodies render as markdown (MessageBody); rows,
+// chips and labels show this. It reads the body with the same parser, so code
+// keeps every character and only real markdown structure goes.
 
-const RULES: [RegExp, string][] = [
-  [/^\s*(```|~~~).*$/gm, ""], // code fences
-  [/!\[([^\]]*)\]\(([^)\s]*)[^)]*\)/g, "$1"], // images: their alt text
-  [/\[([^\]]*)\]\(([^)\s]*)[^)]*\)/g, "$1"], // links: their text
-  [/<((?:https?:|mailto:)[^>\s]+)>/gi, "$1"], // autolinks
-  [/^\s{0,3}#{1,6}\s+/gm, ""], // headings
-  [/^\s{0,3}>\s?/gm, ""], // blockquotes
-  [/^\s*([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?/gm, ""], // list and task markers
-  [/^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$/gm, ""], // table rules
-  [/^\s{0,3}([-*_])(\s*\1){2,}\s*$/gm, ""], // thematic breaks
-  [/\s*\|\s*/g, " "], // table pipes
-  [/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1"], // bold
-  [/(^|\W)__(?=\S)(.+?)(?<=\S)__(?!\w)/g, "$1$2"], // bold, underscores at word edges only
-  [/\*(?=\S)(.+?)(?<=\S)\*/g, "$1"], // italic
-  [/(^|\W)_(?=\S)(.+?)(?<=\S)_(?!\w)/g, "$1$2"], // italic, so peer_id stays
-  [/~~(?=\S)(.+?)(?<=\S)~~/g, "$1"], // strikethrough
-  [/`+([^`]+)`+/g, "$1"], // inline code
-];
+import remarkGfm from "remark-gfm";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
+
+interface MdNode {
+  type: string;
+  value?: string;
+  alt?: string | null;
+  children?: MdNode[];
+}
+
+const parser = unified().use(remarkParse).use(remarkGfm);
+
+// What a reader sees of each node: text and code as written, an image's alt
+// text, raw HTML as its source (as MessageBody shows it); blocks, cells and
+// line breaks read as spaces.
+function words(node: MdNode, out: string[]) {
+  switch (node.type) {
+    case "text":
+    case "inlineCode":
+    case "code":
+    case "html":
+      out.push(node.value ?? "");
+      return;
+    case "image":
+      out.push(node.alt ?? "");
+      return;
+    case "break":
+    case "thematicBreak":
+      out.push(" ");
+      return;
+  }
+  // Inside a paragraph, heading or cell the words run on; between blocks
+  // (and cells, rows, items) a space.
+  const runOn = PHRASING.has(node.type);
+  for (const child of node.children ?? []) {
+    words(child, out);
+    if (!runOn) out.push(" ");
+  }
+}
+
+const PHRASING = new Set(["paragraph", "heading", "tableCell", "emphasis", "strong", "delete", "link", "linkReference"]);
 
 /** The body as one plain line, cut at `max` characters with an ellipsis. */
 export function plainPreview(markdown: string, max?: number): string {
-  let s = markdown;
-  for (const [pattern, to] of RULES) s = s.replace(pattern, to);
-  s = s.replace(/\s+/g, " ").trim();
+  const out: string[] = [];
+  words(parser.parse(markdown) as MdNode, out);
+  const s = out.join("").replace(/\s+/g, " ").trim();
   return max !== undefined && s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
