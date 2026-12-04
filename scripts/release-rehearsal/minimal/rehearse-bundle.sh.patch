@@ -1,0 +1,24 @@
+--- a/rehearse-bundle.sh
++++ b/rehearse-bundle.sh
+@@ -1,8 +1,10 @@
+ #!/bin/bash
+ # Build the bundle from origin/main with every gate, then the isolated smoke.
+ set -u
+-S=/private/tmp/claude-501/-Users-prass-development-projects-repowire/d60a937f-f14f-4de5-9cf1-70d214054324/scratchpad
+-cd ~/development/projects/repowire-rollout && git fetch -q origin && git checkout -q --detach origin/main || exit 1
++REPO=${REPO:?owned source worktree}; S=${LOG_DIR:?owned log directory}
++EXPECTED=${EXPECTED:?full assembled candidate SHA}
++cd "$REPO" || exit 1
++[ "$(git rev-parse HEAD)" = "$EXPECTED" ] || exit 1
+ SHA=$(git rev-parse --short=8 HEAD)
+ # The next patch after cli.Version (0.22.0 -> 0.22.1-dev.<sha>); a tag build reads the tag.
+ BASE=$(sed -n 's/^var Version = "\(.*\)"/\1/p' daemon-go/cli/commands.go); V=${BASE%.*}.$(( ${BASE##*.} + 1 ))-dev.$SHA; D=~/.local/share/repowire/v$V
+@@ -20,7 +22,7 @@
+ mkdir -p $H/{bin,dist/web,.repowire,projects}
+ cp $D/repowire $H/dist/ && cp -R $D/web/out $H/dist/web/
+ cp $N/fake-claude.py $H/bin/claude && chmod +x $H/bin/claude
+-cd ~/development/projects/repowire-rollout/daemon-go
++cd "$REPO/daemon-go"
+ for n in fakeapp fakesurface; do mkdir -p _smoke/$n && cp $N/$n.go _smoke/$n/main.go && go build -o $H/bin/$n ./_smoke/$n || exit 1; done
+ printf 'daemon:\n    host: 127.0.0.1\n    port: 8378\n    auth_token: %s\n    mcp_http:\n        enabled: true\n        bind: localhost-only\n    spawn:\n        commands:\n            claude-code: claude\n        allowed_paths:\n            - ~/projects\nexperiments:\n    sqlite_state: true\nrouting:\n    strategy: static\nrelay:\n    enabled: false\n' "$(openssl rand -hex 16)" > $H/.repowire/config.yaml
+ cp $N/smoke.sh $H/ && SCHEMA=24 $H/smoke.sh > $S/smoke-$SHA.txt 2>&1

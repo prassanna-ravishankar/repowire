@@ -1,0 +1,35 @@
+--- a/safe-merge.sh
++++ b/safe-merge.sh
+@@ -1,10 +1,12 @@
+ #!/bin/bash
+-# safe-merge.sh PR [--relay-ok]: squash-merge a repowire PR only when every
++# safe-merge.sh PR EXPECTED_REVIEWED_SHA [--relay-ok]: squash-merge a repowire PR only when every
+ # check passed (or was skipped) and none is pending. Refuses a PR that touches
+ # relay.yml's push paths unless --relay-ok says the orchestrator was told.
+-set -eu
+-N=${1:?PR number}; RELAY_OK=${2:-}
++set -euo pipefail
++N=${1:?PR number}; EXPECTED=${2:?full reviewed head SHA}; RELAY_OK=${3:-}
+ R=prassanna-ravishankar/repowire
++head() { gh pr view "$N" -R "$R" --json headRefOid -q .headRefOid; }
++[ "$(head)" = "$EXPECTED" ] || { echo "REFUSE: head differs from reviewed SHA"; exit 1; }
+ checks=$(gh pr checks "$N" -R $R --json name,bucket -q '.[]|"\(.bucket) \(.name)"')
+ [ -n "$checks" ] || { echo "REFUSE: #$N has no checks yet"; exit 1; }
+ bad=$(echo "$checks" | grep -vE '^(pass|skipping) ' || true)
+@@ -12,6 +14,13 @@
+ relay=$(gh pr view "$N" -R $R --json files -q '[.files[].path]|map(select(test("^(daemon-go/relayserver/|daemon-go/proto/|daemon-go/main\\.go$|daemon-go/go\\.(mod|sum)$|Dockerfile$|\\.dockerignore$|charts/repowire-relay/|\\.github/workflows/relay\\.yml$)")))|join(",")')
+ if [ -n "$relay" ] && [ "$RELAY_OK" != "--relay-ok" ]; then echo "REFUSE: #$N touches relay push paths ($relay); tell the orchestrator, then pass --relay-ok"; exit 1; fi
+ echo "checks: $(echo "$checks" | awk '{print $2":"$1}' | tr '\n' ' ')"
+-gh pr merge "$N" -R $R --squash --delete-branch --match-head-commit "$(gh pr view "$N" -R $R --json headRefOid -q .headRefOid)" 2>&1 | grep -v "worktree\|Reference does not exist" || true
+-sleep 3
+-gh pr view "$N" -R $R --json state,mergeCommit -q '"#'"$N"' \(.state) \(.mergeCommit.oid[0:8])"'
++[ "$(head)" = "$EXPECTED" ] || { echo "REFUSE: head moved during checks"; exit 1; }
++gh pr merge "$N" -R "$R" --squash --delete-branch --match-head-commit "$EXPECTED"
++[ "$(gh pr view "$N" -R "$R" --json state -q .state)" = MERGED ] && [ "$(head)" = "$EXPECTED" ] || { echo "REFUSE: merge result mismatch"; exit 1; }
++MERGED=$(gh pr view "$N" -R "$R" --json mergeCommit -q .mergeCommit.oid)
++[ -n "$MERGED" ] && [ "$MERGED" != null ] || exit 1
++# Verify the squash tree against the reviewed head on its actual base parent.
++git fetch origin "refs/pull/$N/head" "$MERGED"
++TREE=$(git merge-tree --write-tree "$(git rev-parse "$MERGED^")" "$EXPECTED")
++[ "$TREE" = "$(git rev-parse "$MERGED^{tree}")" ] || { echo "REFUSE: merged tree mismatch"; exit 1; }
++echo "#$N MERGED $MERGED (reviewed $EXPECTED)"

@@ -1,5 +1,8 @@
 # Release rehearsal proposals
 
+The Python framework below is a preserved, unused prototype. Do not merge or
+install it. The smaller current proposal is in [minimal/](minimal/README.md).
+
 These are owned, review-only replacements for the operator's rollout helpers.
 Do not install them over shared scripts or use them for a live switch. No live
 service, credentials, configuration, tag or human-facing send is part of this work.

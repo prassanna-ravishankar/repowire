@@ -1,0 +1,99 @@
+--- a/switch-with-watchdog.sh
++++ b/switch-with-watchdog.sh
+@@ -22,8 +22,8 @@
+ DEADLINE=${DEADLINE:-300}                   # seconds to come up whole
+ ROLLBACK_DEADLINE=${ROLLBACK_DEADLINE:-180}
+ PEER_RATIO=${PEER_RATIO:-0.6}               # share of the online peers that must re-register
+-NEW_SCHEMA=${NEW_SCHEMA:-19}
+-OLD_SCHEMA=${OLD_SCHEMA:-19}               # live has been schema 19 since 2026-11-25
++NEW_SCHEMA=${NEW_SCHEMA:?reviewed candidate schema}
++OLD_SCHEMA=${OLD_SCHEMA:?reviewed serving schema}
+ NOTIFY_FROM=${NOTIFY_FROM:-repowire-3-claude-code}
+ FORCE_FAIL=${FORCE_FAIL:-0}
+ LOG=${LOG:-$RW_HOME/rollout-switch-$(date +%Y%m%d-%H%M%S).log}
+@@ -72,20 +72,25 @@
+   LC_ALL=C date -j -f "%a %b %e %T %Y" "$(LC_ALL=C ps -o lstart= -p "$pid" | sed 's/  */ /g; s/^ //')" +%s 2>/dev/null || echo 0
+ }
+ svc_stop() {
++  local stopped_pid; stopped_pid=$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1)
+   if [ "$SVC" = launchd ]; then
+     for l in telegram codex-bridge daemon; do launchctl bootout "gui/$(id -u)/io.repowire.$l" 2>/dev/null; done
+   else
+     [ -f "$SANDBOX_HOME/daemon.pid" ] && kill "$(cat "$SANDBOX_HOME/daemon.pid")" 2>/dev/null
+   fi
+-  for i in $(seq 1 30); do health >/dev/null || return 0; sleep 1; done
+-  log "WARN: daemon still answers after stop"
++  for i in $(seq 1 30); do
++    if ! lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t >/dev/null 2>&1 && { [ -z "$stopped_pid" ] || ! kill -0 "$stopped_pid" 2>/dev/null; }; then return 0; fi
++    sleep 1
++  done
++  log "ABORT: serving process or listener remains after stop; refusing binary change"
++  return 1
+ }
+ # svc_setup BIN: the binary's own setup (rewrites hooks and plists, reloads
+ # the three services); in the sandbox, restart the daemon from the launcher.
+ svc_setup() {
+   if [ "$SVC" = launchd ]; then
+     SETUP_AT=$(date +%s)
+-    "$1" setup --non-interactive >>"$LOG" 2>&1
++    "$1" setup --non-interactive >>"$LOG" 2>&1 || return 1
+     # setup does not restart every service: on 2026-11-27 codex-bridge kept
+     # running the old binary for minutes after a healthy switch. Restart any
+     # service whose process predates this setup (its plist runs the launcher,
+@@ -98,7 +103,7 @@
+       launchctl kickstart -k "gui/$(id -u)/io.repowire.$l" >>"$LOG" 2>&1
+     done
+   else
+-    svc_stop
++    svc_stop || return 1
+     # Pin tmux away from the live server: TMUX_TMPDIR names a directory that
+     # exists (a missing one falls back to the live default socket), and TMUX
+     # names a dead socket, so a bare tmux call fails closed (#626's rule).
+@@ -152,20 +157,17 @@
+ 
+ rollback() {
+   log "ROLLBACK: failing checks:$FAILED"
+-  svc_stop
+-  local ts; ts=$(date +%Y%m%d-%H%M%S)
+-  mv "$RW_HOME/state.db" "$RW_HOME/state.db.failed-v$NEW_SCHEMA-$ts" && log "kept the migrated db as state.db.failed-v$NEW_SCHEMA-$ts"
+-  rm -f "$RW_HOME/state.db-wal" "$RW_HOME/state.db-shm"
+-  cp -p "$B/state.db" "$RW_HOME/state.db"
+-  cp -p "$B/config.yaml" "$RW_HOME/config.yaml"
++  svc_stop || return 1
++  # Exact old/new migration and startup compatibility is reviewed beforehand.
++  # Equal-schema rollback keeps all intervening DB/WAL/config writes.
+   ln -sfn "$OLD" "$LAUNCHER"
+-  svc_setup "$OLD"
++  svc_setup "$OLD" || return 1
+   local end=$(( $(date +%s) + ROLLBACK_DEADLINE )) h
+   while [ "$(date +%s)" -lt "$end" ]; do
+     h=$(health)
+     if [ "$(echo "$h" | jget status)" = ok ] && [ "$(echo "$h" | jget schema_version)" = "$OLD_SCHEMA" ] && [ "$(serving)" = "$(real "$OLD")" ]; then
+       log "ROLLBACK OK: $OLDV is serving schema $OLD_SCHEMA (relay connected: $(echo "$h" | jget relay.connected))"
+-      notify "Repowire rollout to $NEWV did not come up whole (failing:$FAILED) and was rolled back automatically to $OLDV. The daemon is healthy on the old build; nothing written after the switch was kept. Log: $LOG"
++      notify "Repowire rollout to $NEWV did not come up whole (failing:$FAILED) and was rolled back automatically to $OLDV. The daemon is healthy on the old build; database and configuration writes since the switch were kept. Log: $LOG"
+       return 0
+     fi
+     sleep 5
+@@ -178,8 +180,20 @@
+ # ---- switch -----------------------------------------------------------------
+ log "switch: $OLDV -> $NEWV (svc=$SVC, backup=$B, peers online before=$BEFORE, need=$NEED)"
+ [ -s "$B/state.db" ] && [ -s "$B/config.yaml" ] && [ -x "$OLD" ] && [ -x "$NEW" ] || { log "ABORT: backup or binaries missing; nothing changed"; exit 2; }
++if [ "$SVC" = sandbox ]; then
++  [ -n "${SANDBOX_HOME:-}" ] && [ "$PORT" != 8377 ] &&
++    [ "$RW_HOME" = "$SANDBOX_HOME/.repowire" ] &&
++    [ "$LAUNCHER" = "$SANDBOX_HOME/bin/repowire" ] &&
++    [ -d "$SANDBOX_HOME/t" ] || { log "ABORT: sandbox isolation missing"; exit 2; }
++fi
++# This helper handles only a reviewed, same-schema binary switch. Migration
++# restore needs a separate explicit policy; never infer it from this script.
++[ "$NEW_SCHEMA" = "$OLD_SCHEMA" ] || { log "ABORT: unequal schemas"; exit 2; }
++[ "$(serving)" = "$(real "$OLD")" ] || { log "ABORT: serving binary differs from backup"; exit 2; }
++[ "$(health | jget schema_version)" = "$OLD_SCHEMA" ] || { log "ABORT: serving schema differs"; exit 2; }
++svc_stop || exit 2
+ ln -sfn "$NEW" "$LAUNCHER"
+-svc_setup "$NEW"
++svc_setup "$NEW" || { FAILED=setup; rollback; exit 1; }
+ log "setup done; watching for up to ${DEADLINE}s"
+ 
+ end=$(( $(date +%s) + DEADLINE ))

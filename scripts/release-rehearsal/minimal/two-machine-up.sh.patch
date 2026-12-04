@@ -1,0 +1,21 @@
+--- a/two-machine-up.sh
++++ b/two-machine-up.sh
+@@ -4,10 +4,15 @@
+ # Never relay.repowire.io, never the live key.
+ set -eu
+ SHA=${1:?sha}
+-SP=/private/tmp/claude-501/-Users-prass-development-projects-repowire/d60a937f-f14f-4de5-9cf1-70d214054324/scratchpad/rwm-$SHA
++REPO=${REPO:?owned source worktree}; SP=${SP:?new sandbox directory}
++[ ! -e "$SP" ] || { echo "ABORT: sandbox exists"; exit 1; }
++[ "$(git -C "$REPO" rev-parse HEAD)" = "$SHA" ] || exit 1
++for p in 18700 18701 18702; do
++ lsof -nP -iTCP:$p -sTCP:LISTEN >/dev/null 2>&1 && { echo "ABORT: $p occupied"; exit 1; }
++done
+ docker ps -a --filter name=rwm- -q | grep -q . && { echo "ABORT: rwm- containers exist"; exit 1; }
+-rm -rf $SP && mkdir -p $SP/relaydata $SP/web
+-cd ~/development/projects/repowire-rollout
++mkdir -p $SP/relaydata $SP/web
++cd "$REPO"
+ BASE=$(sed -n 's/^var Version = "\(.*\)"/\1/p' daemon-go/cli/commands.go); V=${BASE%.*}.$(( ${BASE##*.} + 1 ))-dev.$SHA
+ cd daemon-go
+ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X github.com/repowire/repowire/daemon-go/cli.Version=$V" -o $SP/repowire .
