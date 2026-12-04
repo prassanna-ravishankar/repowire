@@ -19,7 +19,6 @@ import {
   sendConversation,
   stateLabel,
   useConversation,
-  useConversations,
   type Anchor,
   type ConvItem,
   type ConvParty,
@@ -64,6 +63,7 @@ export function talkAt(prev: TalkState, id: string): TalkState {
 export function ConversationView({
   apiBase,
   signal,
+  rows,
   talk,
   onTalk,
   onNeedsYou,
@@ -74,6 +74,8 @@ export function ConversationView({
   apiBase: string;
   /** Bumped on every conversation or activity signal from the event stream. */
   signal: number;
+  /** Picker rows from the page's shared conversations/capability read. */
+  rows: ConversationRow[];
   talk: TalkState;
   onTalk: (next: TalkState) => void;
   /** The pill's tap: the Inbox's needs-you list. */
@@ -97,7 +99,6 @@ export function ConversationView({
 
   const letGo = useCallback(() => onTalk({ ...talk, anchor: null }), [talk, onTalk]);
   const conv = useConversation(apiBase, peer, zoom, types, signal, anchor, letGo);
-  const { rows } = useConversations(apiBase, signal);
   const row = rows.find((r) => r.peer === peer);
   const needsYou = conv.openAsks.length;
   const threadKey = `${peer}|${zoom}|${types.join(",")}|${anchor?.seq ?? ""}`;

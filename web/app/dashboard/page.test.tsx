@@ -409,3 +409,95 @@ describe("Dashboard reads of the agents (#865)", () => {
     expect(reads.count - before).toBeLessThanOrEqual(2);
   });
 });
+
+/** One page-owned response supplies the picker and Forward capability (#855). */
+describe("Dashboard conversations ownership", () => {
+  afterEach(() => {
+    FakeEventSource.instances = [];
+    vi.unstubAllGlobals();
+  });
+
+  const NOTE = { id: "inb-shared", source: "inbox", kind: "message", type: "message", peer: "p1",
+    from: { peer_id: "p1", name: "alpha", role: "agent" }, to: { name: "human", role: "human" },
+    excerpt: "shared response", created_at: "2026-12-04T10:00:00Z", unread: false };
+  const response = (name: string, forward: boolean) => jsonResponse({
+    conversations: [{ peer: "remote-opaque", display_name: name,
+      remote: { machine: "desk", peer_id: "p-remote", address: "p-remote@desk" }, unread_count: 0, open_asks_count: 0 }],
+    capabilities: { forward },
+  });
+
+  function stubConversations(answer: (n: number) => Response | Promise<Response>) {
+    Element.prototype.scrollIntoView = () => {};
+    const reads = { count: 0 };
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/conversations") return answer(++reads.count);
+      if (url.startsWith("/conversation?")) return jsonResponse({ items: [NOTE], older: null, newer: null, open_asks: [] });
+      if (url.startsWith("/peers")) return jsonResponse({ peers: [
+        { peer_id: "p1", name: "alpha", role: "agent", status: "online", addressable: true },
+      ] });
+      if (url === "/machines") return jsonResponse({ machines: [] });
+      if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
+      if (url.startsWith("/events")) return jsonResponse([]);
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    return reads;
+  }
+
+  async function picker() {
+    if (!screen.queryByRole("listbox", { name: "Talking to" })) fireEvent.click(screen.getByTestId("talking-to"));
+    return screen.findByRole("listbox", { name: "Talking to" });
+  }
+  const event = (id: string) => FakeEventSource.instances[0].onmessage?.({ data: JSON.stringify({
+    id, type: "conversation_item", timestamp: "2026-12-04T10:00:00Z",
+  }) });
+
+  it("reads once for picker and capability, keeping its owner across tab switches", async () => {
+    const reads = stubConversations(() => response("remote-alpha", true));
+    render(<Dashboard />);
+    expect(await screen.findByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
+    expect((await picker()).textContent).toContain("remote-alpha");
+    expect(reads.count).toBe(1);
+    const places = screen.getAllByRole("navigation", { name: "Places" })[0];
+    fireEvent.click(within(places).getByRole("button", { name: "Agents" }));
+    fireEvent.click(within(places).getByRole("button", { name: "Conversation" }));
+    expect((await picker()).textContent).toContain("remote-alpha");
+    expect(reads.count).toBe(1);
+  });
+
+  it("rereads once per conversation refresh and fences an older response for both consumers", async () => {
+    const pending: ((r: Response) => void)[] = [];
+    const reads = stubConversations(() => new Promise<Response>((resolve) => pending.push(resolve)));
+    render(<Dashboard />);
+    await waitFor(() => expect(reads.count).toBe(1));
+    act(() => event("refresh-1"));
+    await waitFor(() => expect(reads.count).toBe(2));
+    await act(async () => pending[1](response("new-remote", true)));
+    expect(await screen.findByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
+    expect((await picker()).textContent).toContain("new-remote");
+    await act(async () => pending[0](response("old-remote", false)));
+    expect((await picker()).textContent).not.toContain("old-remote");
+    expect(screen.getByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
+    expect(reads.count).toBe(2);
+    act(() => event("refresh-2"));
+    await waitFor(() => expect(reads.count).toBe(3));
+    await act(async () => pending[2](response("latest-remote", false)));
+    expect((await picker()).textContent).toContain("latest-remote");
+    expect(screen.queryByRole("button", { name: /^Forward:/ })).toBeNull();
+  });
+
+  it("reconnect refreshes once and failed reads retain last successful rows and capability", async () => {
+    const reads = stubConversations((n) => n === 1 ? response("last-good", true)
+      : new Response("unavailable", { status: 503 }));
+    render(<Dashboard />);
+    expect(await screen.findByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
+    expect((await picker()).textContent).toContain("last-good");
+    act(() => FakeEventSource.instances[0].onopen?.());
+    act(() => FakeEventSource.instances[0].onerror?.());
+    await waitFor(() => expect(FakeEventSource.instances).toHaveLength(2), { timeout: 3000 });
+    await act(async () => FakeEventSource.instances[1].onopen?.());
+    await waitFor(() => expect(reads.count).toBe(2));
+    expect((await picker()).textContent).toContain("last-good");
+    expect(screen.getByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
+  });
+});

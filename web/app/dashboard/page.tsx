@@ -251,7 +251,7 @@ function DashboardInner() {
   const localPeers = useMemo(() => peers.filter((peer) => !targetOf(peer)), [peers]);
 
   // Whether this daemon forwards: until it has said so, no item offers Forward.
-  const { canForward } = useConversations(API_BASE, convSignal + refreshSignal);
+  const { rows: conversationRows, canForward } = useConversations(API_BASE, convSignal + refreshSignal);
   // Who an item can be forwarded to: every agent that takes input, when this
   // daemon forwards. No targets, no Forward, in every view.
   const forwardTargets = useMemo(
@@ -402,6 +402,7 @@ function DashboardInner() {
             <ConversationView
                 apiBase={API_BASE}
                 signal={convSignal + refreshSignal}
+                rows={conversationRows}
                 talk={talk}
                 onTalk={setTalk}
                 onNeedsYou={openNeedsYou}
