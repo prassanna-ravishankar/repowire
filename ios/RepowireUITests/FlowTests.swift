@@ -187,7 +187,7 @@ final class FlowTests: XCTestCase {
     }
 
     func testAQuestionThatScrolledAwayIsOneTapAway() {
-        let app = XCUIApplication.fixtures(extra: ["-scrollDiagnostics"])
+        let app = XCUIApplication.fixtures(extra: ["-scrollDiagnostics", "-skipInitialLanding"])
         app.launch()
         // The Agents list says who is waiting on you.
         app.tab("Agents")

@@ -453,6 +453,15 @@ struct ConversationView<Top: View>: View {
         if !landed {
             landed = true
             try? await Task.sleep(for: .milliseconds(50))
+            #if DEBUG
+                // Controlled fixture experiment: isolate the persistent edge
+                // intent from the default anchor and keyboard inset adjustment.
+                if ProcessInfo.processInfo.arguments.contains("-fixtures")
+                    && ProcessInfo.processInfo.arguments.contains("-skipInitialLanding")
+                {
+                    return
+                }
+            #endif
             if !reading { position.scrollTo(edge: .bottom) }
         }
     }
