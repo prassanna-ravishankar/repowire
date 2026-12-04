@@ -1,4 +1,4 @@
-name: Native row hierarchy proof
+name: Native residual row proof
 on:
   workflow_dispatch:
 jobs:
@@ -10,7 +10,7 @@ jobs:
       matrix:
         surface: [baseline, candidate]
     env:
-      PRODUCT_SHA: 9e416b9a7343a58d4b5e7d924731762778454733
+      PRODUCT_SHA: e5dd67f9403577f803b58ef9f9ab51c90d3b604b
       BASE_SHA: 4a7baf9a23b8b6cab6c9bc129c1466a495b39051
       SURFACE: ${{ matrix.surface }}
     steps:
@@ -60,7 +60,7 @@ jobs:
           set -euo pipefail
           selected=(-only-testing:RepowireUITests/RowHierarchyTests/testNormalRows)
           if [ "$SURFACE" = candidate ]; then
-            selected+=(-only-testing:RepowireUITests/RowHierarchyTests/testLongNamesAndStatesAtThreeTextVariants)
+            selected=(-only-testing:RepowireUITests/RowHierarchyTests/testLargestTextRemainingSearchAndInbox)
           fi
           xcodebuild test-without-building -project ios/Repowire.xcodeproj -scheme Repowire \
             -destination "platform=iOS Simulator,id=$ROWS_UDID" \
@@ -71,7 +71,7 @@ jobs:
           import json, os
           s=json.load(open('ios/build/row-proof/summary.json'))
           print(s)
-          expected=1 if os.environ['SURFACE']=='baseline' else 2
+          expected=1
           assert s['result']=='Passed' and s['passedTests']==expected and s['failedTests']==0 and s['skippedTests']==0
           SUMMARY
       - name: Export actual outcome and screenshots
