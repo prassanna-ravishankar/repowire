@@ -598,6 +598,9 @@ func runJobs(argv []string) int {
 			printJSON(page)
 			return 0
 		}
+		if len(q) == 0 {
+			return listJobsSummary(c)
+		}
 		path = pathQuery("/jobs", q)
 	case "show":
 		if len(a.pos) < 1 {
@@ -660,6 +663,37 @@ func jobsPage(c *client, q url.Values) (map[string]any, error) {
 		return nil, fmt.Errorf("--group needs a daemon that pages jobs; this one sent its complete list (use --state, or update the daemon)")
 	}
 	return page, nil
+}
+
+// jobsSummaryPage is how many jobs a bare `jobs list` shows per group.
+const jobsSummaryPage = 50
+
+// listJobsSummary is a bare `jobs list`: what needs looking at, small enough
+// for any store (1,600 finished jobs are 24 MB in full): the active jobs, then the ones that need you
+// (failed or unavailable in the last 7 days), as summaries, each group's first
+// page, and how to ask for the rest. --all, a filter, --group or --limit
+// give the full forms.
+func listJobsSummary(c *client) int {
+	out := map[string]any{}
+	var more []string
+	for _, group := range []string{"active", "attention"} {
+		q := url.Values{"view": {"summary"}, "group": {group}, "limit": {strconv.Itoa(jobsSummaryPage)}}
+		page, err := jobsPage(c, q)
+		if err != nil {
+			return fatal(err)
+		}
+		out[group] = page["work"]
+		if group == "active" {
+			out["recurring"] = page["recurring"]
+		}
+		if cursor, _ := page["next_cursor"].(string); cursor != "" {
+			more = append(more, fmt.Sprintf("more %s: jobs list --group %s --view summary --limit %d --cursor %s", group, group, jobsSummaryPage, cursor))
+		}
+	}
+	more = append(more, "closed and older work: jobs list --group closed --view summary --limit 50; everything: jobs list --all")
+	out["more"] = more
+	printJSON(out)
+	return 0
 }
 
 // listAllJobs prints every job as one list (jobs list --all).

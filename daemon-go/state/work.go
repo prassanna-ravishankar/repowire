@@ -147,14 +147,30 @@ type WorkCreate struct {
 
 // WorkFilter narrows ListWork (mirrors list_all()'s kwargs). nil fields are unset.
 type WorkFilter struct {
-	State             *string
-	States            []string // any of these (a list view's group); with State, both apply
+	State  *string
+	States []string // any of these (a list view's group); with State, both apply
+	// Windows, when set, is a group as any of these: states, each optionally
+	// limited to rows updated since or before a time. With States, both apply.
+	Windows           []StateWindow
 	OwnerPeerID       *string
 	CreatedByPeerID   *string
 	RepowireSessionID *string
 	Circle            *string
 	CorrelationID     *string
 }
+
+// StateWindow is some work states, optionally only rows updated at or after
+// Since, or before Before (a list view's age split: attention keeps recent
+// failures, closed takes older ones).
+type StateWindow struct {
+	States        []string
+	Since, Before *time.Time
+}
+
+// windowTS is a time as the leading 19 characters every stored timestamp
+// shares (the Go and Python writers differ only after the seconds), so a
+// string comparison on them orders correctly.
+func windowTS(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05") }
 
 // --- JSON column helpers, matching work_store.json_dumps/json_loads semantics. ---
 
@@ -391,6 +407,35 @@ func workWhere(f WorkFilter) ([]string, []any, error) {
 			clauses = append(clauses, "0")
 		} else {
 			clauses = append(clauses, "state IN ("+placeholders(len(f.States))+")")
+		}
+	}
+	if f.Windows != nil {
+		var ors []string
+		for _, w := range f.Windows {
+			if len(w.States) == 0 {
+				continue
+			}
+			for _, st := range w.States {
+				if _, err := validateWorkState(st); err != nil {
+					return nil, nil, err
+				}
+				params = append(params, st)
+			}
+			c := "state IN (" + placeholders(len(w.States)) + ")"
+			if w.Since != nil {
+				c += " AND substr(updated_at, 1, 19) >= ?"
+				params = append(params, windowTS(*w.Since))
+			}
+			if w.Before != nil {
+				c += " AND substr(updated_at, 1, 19) < ?"
+				params = append(params, windowTS(*w.Before))
+			}
+			ors = append(ors, "("+c+")")
+		}
+		if len(ors) == 0 {
+			clauses = append(clauses, "0")
+		} else {
+			clauses = append(clauses, "("+strings.Join(ors, " OR ")+")")
 		}
 	}
 	for _, c := range []struct {

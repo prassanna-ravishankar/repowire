@@ -476,3 +476,48 @@ func TestListWorkPageWalksEveryRowOnce(t *testing.T) {
 		t.Fatal("a calendar-only state in States should be refused like State")
 	}
 }
+
+// A group by age: failed and unavailable work updated in the window is
+// Attention, older is Closed with the closed states; both timestamp formats
+// (Python's +00:00 and Go's .000Z) compare by their shared prefix.
+func TestWorkWindowsSplitByAge(t *testing.T) {
+	s := newWorkStore(t)
+	ctx := context.Background()
+	mk := func(title, st, updated string) string {
+		w, err := s.CreateWork(ctx, WorkCreate{Title: title})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE tracked_work SET state = ?, updated_at = ? WHERE work_id = ?`, st, updated, w.WorkID); err != nil {
+			t.Fatal(err)
+		}
+		return title
+	}
+	now := time.Now().UTC()
+	recent := now.Add(-time.Hour).Format(tsLayout)
+	old := now.Add(-30 * 24 * time.Hour).Format("2006-01-02T15:04:05.000000+00:00")
+	mk("new-fail", "failed", recent)
+	mk("old-fail", "failed", old)
+	mk("old-unavailable", "unavailable", old)
+	mk("done", "completed", recent)
+	cut := now.Add(-7 * 24 * time.Hour)
+	titles := func(f WorkFilter) []string {
+		rows, _, err := s.ListWorkPage(ctx, f, 50, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range rows {
+			out = append(out, r.Title)
+		}
+		sort.Strings(out)
+		return out
+	}
+	failing := []string{"failed", "unavailable"}
+	if got := titles(WorkFilter{Windows: []StateWindow{{States: failing, Since: &cut}}}); strings.Join(got, ",") != "new-fail" {
+		t.Fatalf("attention = %v", got)
+	}
+	if got := titles(WorkFilter{Windows: []StateWindow{{States: []string{"completed", "cancelled", "expired"}}, {States: failing, Before: &cut}}}); strings.Join(got, ",") != "done,old-fail,old-unavailable" {
+		t.Fatalf("closed = %v", got)
+	}
+}

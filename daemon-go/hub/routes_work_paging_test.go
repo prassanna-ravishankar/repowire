@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -22,6 +23,13 @@ var allWorkStates = []string{"queued", "dispatching", "delivered", "running", "a
 // pagingFixture seeds one work row per state, two rows per state for ties, and
 // three calendar entries (active, paused, cancelled). Timestamps are fixed.
 func pagingFixture(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv, _ := pagingFixtureDB(t)
+	return srv
+}
+
+// pagingFixtureDB is pagingFixture with the database, so a test can age rows.
+func pagingFixtureDB(t *testing.T) (*httptest.Server, *sql.DB) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "state.db")
 	seed, err := sql.Open("sqlite", "file:"+dbPath)
@@ -49,7 +57,8 @@ func pagingFixture(t *testing.T) *httptest.Server {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ts := fmt.Sprintf("2026-11-30T%02d:00:00.000000+00:00", i)
+			// Relative to now: failed work older than a week leaves Attention.
+			ts := time.Now().UTC().Add(-time.Duration(len(allWorkStates)-i) * time.Hour).Format("2006-01-02T15:04:05.000000+00:00")
 			if _, err := raw.Exec(`UPDATE tracked_work SET state = ?, updated_at = ? WHERE work_id = ?`, st, ts, w.WorkID); err != nil {
 				t.Fatal(err)
 			}
@@ -69,7 +78,7 @@ func pagingFixture(t *testing.T) *httptest.Server {
 	h.registerWorkRoutes(mux)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, raw
 }
 
 func getJobs(t *testing.T, srv *httptest.Server, path string) (int, map[string]any) {
@@ -281,5 +290,48 @@ func TestMCPJobListLimitIsOptIn(t *testing.T) {
 		if len(body["work"].([]any)) != tc.work || paged != tc.paged {
 			t.Fatalf("%v: %d work, paged %v; want %d, %v", tc.args, len(body["work"].([]any)), paged, tc.work, tc.paged)
 		}
+	}
+}
+
+// Failed or unavailable work older than a week is not in Attention ("needs
+// you now") but in Closed; nothing is deleted.
+func TestOldFailuresLeaveAttention(t *testing.T) {
+	srv, raw := pagingFixtureDB(t)
+	_, page := getJobs(t, srv, "/jobs?view=summary&limit=100&group=attention")
+	before := len(anyList(page["work"]))
+	old := time.Now().UTC().Add(-30 * 24 * time.Hour).Format("2006-01-02T15:04:05.000000+00:00")
+	if _, err := raw.Exec(`UPDATE tracked_work SET updated_at = ? WHERE state = 'failed'`, old); err != nil {
+		t.Fatal(err)
+	}
+	_, page = getJobs(t, srv, "/jobs?view=summary&limit=100&group=attention")
+	if got := len(anyList(page["work"])); got != before-2 {
+		t.Fatalf("attention after aging the failed work: %d, want %d", got, before-2)
+	}
+	gotWork, _ := walk(t, srv, "view=summary&limit=3&group=closed")
+	failed := 0
+	for _, st := range gotWork {
+		if st == "failed" {
+			failed++
+		}
+	}
+	if failed != 2 {
+		t.Fatalf("closed holds %d old failed, want 2 (%v)", failed, gotWork)
+	}
+}
+
+// An unpaged list too large for its readers is refused with a flat 413 that
+// says how to ask for less, rather than built.
+func TestUnpagedJobsTooLargeIs413(t *testing.T) {
+	srv := pagingFixture(t)
+	saved := jobListMaxBytes
+	jobListMaxBytes = 100
+	t.Cleanup(func() { jobListMaxBytes = saved })
+	code, body := getJobs(t, srv, "/jobs")
+	detail, _ := body["detail"].(string)
+	if code != http.StatusRequestEntityTooLarge || body["error"] != "list_too_large" || !strings.Contains(detail, "limit and cursor") {
+		t.Fatalf("unpaged = %d %v", code, body)
+	}
+	if code, _ := getJobs(t, srv, "/jobs?view=summary&limit=3"); code != http.StatusOK {
+		t.Fatalf("a page is still answered: %d", code)
 	}
 }
