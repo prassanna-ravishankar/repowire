@@ -12,11 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
-	_ "modernc.org/sqlite"
 
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -47,7 +47,9 @@ var tsLayouts = []string{
 
 // Store is the SQLite-backed peer.Store implementation.
 type Store struct {
-	db *sql.DB
+	db        *sql.DB
+	closeOnce sync.Once
+	closeErr  error
 	// path is the db file, "" for an in-memory store; background readers open
 	// their own read-only connection to it (see AskRefs).
 	path string
@@ -86,7 +88,7 @@ func NewStoreKeeping(dbPath string, keepCopies int) (*Store, error) {
 		"file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)",
 		dbPath,
 	)
-	db, err := sql.Open("sqlite", dsn)
+	db, err := openSQLite(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open state db: %w", err)
 	}
@@ -154,7 +156,7 @@ func (s *Store) readOnly() (*sql.DB, error) {
 	if s.path == "" || s.path == ":memory:" {
 		return nil, nil
 	}
-	ro, err := sql.Open("sqlite", fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(5000)", s.path))
+	ro, err := openSQLite(fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(5000)", s.path))
 	if err != nil {
 		return nil, fmt.Errorf("open read-only state db: %w", err)
 	}
@@ -168,7 +170,7 @@ func OpenReadOnly(dbPath string) (*Store, error) {
 	if _, err := os.Stat(dbPath); err != nil {
 		return nil, fmt.Errorf("open state db: %w", err)
 	}
-	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(5000)", dbPath))
+	db, err := openSQLite(fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(5000)", dbPath))
 	if err != nil {
 		return nil, fmt.Errorf("open state db: %w", err)
 	}
@@ -184,11 +186,15 @@ func OpenReadOnly(dbPath string) (*Store, error) {
 	return &Store{db: db, path: dbPath}, nil
 }
 
-// Close closes the underlying connection pool.
-// Close stops retention, waiting for a sweep in flight, then closes the db.
+// Close stops retention, joins physical SQLite opens/closes, then returns the
+// completed shutdown result to every caller. Callers must first stop producers
+// and release their Rows, transactions and borrowed connections.
 func (s *Store) Close() error {
-	s.stopRetention()
-	return s.db.Close()
+	s.closeOnce.Do(func() {
+		s.stopRetention()
+		s.closeErr = s.db.Close()
+	})
+	return s.closeErr
 }
 
 // parseTS tries each accepted layout, returning UTC.
