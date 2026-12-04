@@ -1188,24 +1188,34 @@ final class AppModel {
     }
 
     /// The newest messages the human sent this peer, with bodies (cached).
+    /// The human's messages to an agent, from any surface, for its thread:
+    /// one read of the Direct conversation, whose items carry their `text`
+    /// (daemon v0.22.0, up to 8 KB). Only an older daemon's cut excerpt is
+    /// read again, by id, once (#876: this was 30 body reads per open, on
+    /// the tunnel budget the web shares).
     func loadHumanMessages(for peer: Peer) async {
-        guard let service, let list = try? await service.messages(to: peer.peerId, limit: 30) else { return }
-        let human = list.filter(\.isFromHuman)
-        let missing = human.map(\.messageId).filter { messageBodies[$0] == nil }
-        let fetched = await withTaskGroup(of: (String, String?).self) { group in
-            for id in missing.prefix(30) {
-                group.addTask { (id, try? await service.messageBody(id: id, peerId: peer.peerId)) }
-            }
-            var out: [(String, String?)] = []
-            for await pair in group { out.append(pair) }
-            return out
+        guard let service, let key = conversationKey(peer),
+            let page = try? await service.conversation(peer: key, zoom: .direct, types: [], cursor: .newest, limit: 50)
+        else { return }
+        let human = page.items.filter(\.isFromHuman)
+        for item in human where item.text == nil && item.excerpt.hasSuffix("…") && itemBodies[item.id] == nil {
+            if let body = try? await service.itemBody(id: item.id), !body.isEmpty { itemBodies[item.id] = body }
         }
-        for case (let id, let body?) in fetched { messageBodies[id] = body }
-        humanMessages[peer.peerId] = human.compactMap { message in
-            var message = message
-            message.body = messageBodies[message.messageId]
-            return message.body == nil ? nil : message
+        humanMessages[peer.peerId] = human.map { item in
+            var message = PeerMessage(
+                messageId: item.id, kind: item.kind == .ask ? "ask" : "notify", from: item.from.name, fromPeerId: item.from.peerId,
+                correlationId: item.correlationId, createdAt: item.createdAt, body: itemBodies[item.id] ?? item.text ?? item.excerpt)
+            message.fromRole = "human"
+            message.inReplyTo = item.inReplyTo
+            return message
         }
+    }
+
+    /// The key home files an agent's conversation under: its id at home, the
+    /// `remote:` key it learned for one on another machine.
+    private func conversationKey(_ peer: Peer) -> String? {
+        guard isRemote(peer) else { return peer.peerId }
+        return remoteKeys.first { $0.value.peerId == peer.peerId && $0.value.machine == peer.machineId }?.key
     }
 
     /// A message's own text by id, once read (`loadMessageTexts`).
