@@ -1,0 +1,8 @@
+--- a/smoke.sh
++++ b/smoke.sh
+@@ -218,3 +218,5 @@
+ 
+ echo
+ echo "RESULT: $PASS passed, $FAIL failed"
++
++[ "$FAIL" -eq 0 ]

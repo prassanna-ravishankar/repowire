@@ -11,25 +11,38 @@
  NOTIFY_FROM=${NOTIFY_FROM:-repowire-3-claude-code}
  FORCE_FAIL=${FORCE_FAIL:-0}
  LOG=${LOG:-$RW_HOME/rollout-switch-$(date +%Y%m%d-%H%M%S).log}
-@@ -72,20 +72,25 @@
+@@ -72,20 +72,35 @@
    LC_ALL=C date -j -f "%a %b %e %T %Y" "$(LC_ALL=C ps -o lstart= -p "$pid" | sed 's/  */ /g; s/^ //')" +%s 2>/dev/null || echo 0
  }
  svc_stop() {
-+  local stopped_pid; stopped_pid=$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null | head -1)
++  local stopped_pid; stopped_pid=$(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t 2>/dev/null)
    if [ "$SVC" = launchd ]; then
      for l in telegram codex-bridge daemon; do launchctl bootout "gui/$(id -u)/io.repowire.$l" 2>/dev/null; done
    else
-     [ -f "$SANDBOX_HOME/daemon.pid" ] && kill "$(cat "$SANDBOX_HOME/daemon.pid")" 2>/dev/null
-   fi
+-    [ -f "$SANDBOX_HOME/daemon.pid" ] && kill "$(cat "$SANDBOX_HOME/daemon.pid")" 2>/dev/null
+-  fi
 -  for i in $(seq 1 30); do health >/dev/null || return 0; sleep 1; done
 -  log "WARN: daemon still answers after stop"
+-}
++    # A second stop after the first exited must not signal a stale pidfile.
++    [ -n "$stopped_pid" ] || return 0
++    local pid; pid=$(cat "$SANDBOX_HOME/daemon.pid" 2>/dev/null)
++    case "$pid" in ''|*[!0-9]*) log "ABORT: invalid sandbox PID"; return 1;; esac
++    [ "$pid" -gt 1 ] && [ "$pid" = "$stopped_pid" ] &&
++      [ "$(serving)" = "$(real "$LAUNCHER")" ] &&
++      [ "$(ps -p "$pid" -o command= | sed 's/^ *//')" = "$LAUNCHER serve" ] || {
++        log "ABORT: sandbox PID/listener/executable ownership mismatch"; return 1;
++      }
++    kill "$pid" || return 1
++  fi
 +  for i in $(seq 1 30); do
 +    if ! lsof -nP -iTCP:"$PORT" -sTCP:LISTEN -t >/dev/null 2>&1 && { [ -z "$stopped_pid" ] || ! kill -0 "$stopped_pid" 2>/dev/null; }; then return 0; fi
 +    sleep 1
 +  done
 +  log "ABORT: serving process or listener remains after stop; refusing binary change"
 +  return 1
- }
++}
++
  # svc_setup BIN: the binary's own setup (rewrites hooks and plists, reloads
  # the three services); in the sandbox, restart the daemon from the launcher.
  svc_setup() {
@@ -40,7 +53,7 @@
      # setup does not restart every service: on 2026-11-27 codex-bridge kept
      # running the old binary for minutes after a healthy switch. Restart any
      # service whose process predates this setup (its plist runs the launcher,
-@@ -98,7 +103,7 @@
+@@ -98,7 +113,7 @@
        launchctl kickstart -k "gui/$(id -u)/io.repowire.$l" >>"$LOG" 2>&1
      done
    else
@@ -49,7 +62,7 @@
      # Pin tmux away from the live server: TMUX_TMPDIR names a directory that
      # exists (a missing one falls back to the live default socket), and TMUX
      # names a dead socket, so a bare tmux call fails closed (#626's rule).
-@@ -152,20 +157,17 @@
+@@ -152,20 +167,17 @@
  
  rollback() {
    log "ROLLBACK: failing checks:$FAILED"
@@ -75,7 +88,7 @@
        return 0
      fi
      sleep 5
-@@ -178,8 +180,20 @@
+@@ -178,8 +190,20 @@
  # ---- switch -----------------------------------------------------------------
  log "switch: $OLDV -> $NEWV (svc=$SVC, backup=$B, peers online before=$BEFORE, need=$NEED)"
  [ -s "$B/state.db" ] && [ -s "$B/config.yaml" ] && [ -x "$OLD" ] && [ -x "$NEW" ] || { log "ABORT: backup or binaries missing; nothing changed"; exit 2; }
