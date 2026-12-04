@@ -510,7 +510,7 @@ it("opens exact history run outside the list page in existing detail and retains
     if (url.includes("/jobs/cal-1/runs")) return jsonResponse({ work: [historyRun(url.includes("cursor=") ? "work-older" : "work-latest")], next_cursor: url.includes("cursor=") ? null : "next" });
     if (url.endsWith("/jobs/cal-1/status")) return jsonResponse({ status: template });
     if (url.endsWith("/jobs/work-older/status")) return jsonResponse({ status: { ...historyRun("work-older"), execution: { prompt: { body: "Older occurrence prompt" } } } });
-    if (url.endsWith("/jobs/work-older/result")) return jsonResponse({ summary: "Older recorded report", artifacts: [{ name: "audit.txt" }] });
+    if (url.endsWith("/jobs/work-older/result")) return jsonResponse({ result: { work_id: "work-older", state: "completed", summary: "Older recorded report", artifacts: [{ name: "audit.txt" }] } });
     return jsonResponse({}, 404);
   });
   vi.stubGlobal("fetch", fetchMock);

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { JobStatus } from "../types";
 
-type RecordedResult = { result_state?: string; summary?: string | null; artifacts?: unknown[]; data?: unknown; error?: unknown };
+type RecordedResult = { state?: string; result_state?: string; summary?: string | null; artifacts?: unknown[]; data?: unknown; error?: unknown };
 
 /** The existing result route is read only for the run currently being inspected. */
 export function JobOutcome({ apiBase, run, refreshSignal }: { apiBase: string; run: JobStatus; refreshSignal: number }) {
@@ -18,7 +18,15 @@ export function JobOutcome({ apiBase, run, refreshSignal }: { apiBase: string; r
     fetch(`${apiBase}/jobs/${encodeURIComponent(id)}/result`, { signal: controller.signal })
       .then(async response => {
         if (!response.ok) throw new Error(`Error ${response.status}`);
-        return await response.json() as RecordedResult;
+        const envelope: unknown = await response.json();
+        const value = envelope && typeof envelope === "object" && !Array.isArray(envelope)
+          ? (envelope as { result?: unknown }).result : null;
+        if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Missing or invalid job result");
+        const result = value as Record<string, unknown>;
+        if ((typeof result.state !== "string" && typeof result.result_state !== "string")
+          || (result.summary != null && typeof result.summary !== "string")
+          || (result.artifacts != null && !Array.isArray(result.artifacts))) throw new Error("Missing or invalid job result");
+        return result as RecordedResult;
       })
       .then(value => { if (!controller.signal.aborted) setRead({ key: requestKey, result: value, error: null }); })
       .catch(err => { if (!controller.signal.aborted) setRead({ key: requestKey, result: null, error: err instanceof Error ? err.message : "Report read failed" }); });
