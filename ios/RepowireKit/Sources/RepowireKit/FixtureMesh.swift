@@ -307,7 +307,10 @@ public actor FixtureMesh: MeshService {
                 id: nextID(), type: mode == .ask ? "query" : "notification", timestamp: FixtureMesh.iso(.now), from: RelayAPI.senderName,
                 to: peer.name, text: text, correlationId: cid))
         if let cid, peer.status != .offline {
-            Task { await self.answerLater(cid, from: peer) }
+            // "Explain at length" gets a reply taller than the screen: rows
+            // that grow at the end while you are there (#845).
+            let long = text.hasPrefix("Explain at length")
+            Task { await self.answerLater(cid, from: peer, long: long) }
         }
         return SendResult(correlationId: cid)
     }
@@ -400,10 +403,17 @@ public actor FixtureMesh: MeshService {
 
     /// An online peer acks a fixture ask with a reply a moment later, the way a
     /// real agent's `ack(cid, message)` lands in the human's inbox.
-    private func answerLater(_ cid: String, from peer: Peer, as remote: (id: String, ref: RemoteRef)? = nil) async {
+    private func answerLater(
+        _ cid: String, from peer: Peer, as remote: (id: String, ref: RemoteRef)? = nil, long: Bool = false
+    ) async {
         try? await Task.sleep(for: .milliseconds(1200))
+        let text =
+            long
+            ? (1...12).map { "Part \($0): the relay keeps one socket per machine and replays what it missed on reconnect." }
+                .joined(separator: "\n\n") + "\n\nThat is the whole story."
+            : "Got it. Looking now; I'll report back here."
         var item = InboxItem(
-            id: nextID(), kind: "answer", from: peer.name, text: "Got it. Looking now; I'll report back here.",
+            id: nextID(), kind: "answer", from: peer.name, text: text,
             createdAt: FixtureMesh.iso(.now), correlationId: cid, fromPeerId: remote?.id ?? peer.peerId)
         item.fromRemote = remote?.ref
         inboxItems.append(item)

@@ -325,8 +325,7 @@ struct ConversationView<Top: View>: View {
         // the newest message (CI probe: offset -59, container 509, insets
         // 179/184, content 630).
         .onScrollGeometryChange(for: Bool.self) { [slot = chipSlot(peer)] geometry in
-            let visibleBottom = geometry.visibleRect.maxY - (geometry.contentInsets.bottom - slot)
-            return visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget
+            Self.isAtBottom(geometry, slot: slot)
         } action: { _, isAtBottom in
             atBottom = isAtBottom
             if isAtBottom {
@@ -345,6 +344,15 @@ struct ConversationView<Top: View>: View {
                 reading = false
                 unseen = 0
             }
+        }
+        // Rows that grow at the end (a long reply arriving, Show all, a bubble
+        // settling taller than the lazy stack estimated) can leave the bottom
+        // anchor short of the newest message: while you have not scrolled up,
+        // follow it (#845, the web's #843). Reading higher up, nothing moves.
+        .onScrollGeometryChange(for: Growth.self) { [slot = chipSlot(peer)] geometry in
+            Growth(height: geometry.contentSize.height.rounded(), short: !Self.isAtBottom(geometry, slot: slot))
+        } action: { old, new in
+            if landed, !reading, new.short, new.height > old.height { position.scrollTo(edge: .bottom) }
         }
         .onChange(of: rows.count) { old, new in
             if reading && !atBottom && new > old { unseen += new - old }
@@ -481,6 +489,17 @@ struct ConversationView<Top: View>: View {
             try? await Task.sleep(for: .milliseconds(50))
             if !reading { position.scrollTo(edge: .bottom) }
         }
+    }
+
+    /// The bottom of what shows above the bar reaches the end of the content.
+    private static func isAtBottom(_ geometry: ScrollGeometry, slot: CGFloat) -> Bool {
+        let visibleBottom = geometry.visibleRect.maxY - (geometry.contentInsets.bottom - slot)
+        return visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget
+    }
+
+    nonisolated private struct Growth: Equatable {
+        var height: CGFloat
+        var short: Bool
     }
 
     private func loadOlder(_ peer: Peer) async {

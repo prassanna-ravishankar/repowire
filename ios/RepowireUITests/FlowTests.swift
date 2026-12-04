@@ -529,6 +529,24 @@ final class FlowTests: XCTestCase {
         app.element("reply.original").waitToAppear()
     }
 
+    /// A reply taller than the screen lands while you are at the newest
+    /// message: the thread follows it to its end, with nothing to jump to
+    /// (#845, as the web does since #843).
+    func testAThreadFollowsAReplyThatGrowsAtTheEnd() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.openOrchestrator()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("Explain at length how the relay reconnects")
+        app.buttons["composer.send"].tap()
+        let end = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'That is the whole story.'")).firstMatch
+        end.waitToAppear()
+        // Let the lazy stack settle the tall bubble's height.
+        _ = app.buttons["conversation.jump"].waitForExistence(timeout: 3)
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the end of the reply there is nothing to jump to")
+    }
+
     func testAJumpButtonReturnsToTheNewestMessage() {
         let app = XCUIApplication.fixtures()
         app.launch()
