@@ -26,7 +26,7 @@ extension FlowTests {
             let stable = XCTNSPredicateExpectation(
                 predicate: NSPredicate { _, _ in
                     guard target.exists, target.isHittable,
-                        remoteReplyReadableBounds(app).contains(target.frame), !target.frame.isEmpty
+                        self.remoteReplyReadableBounds(app).contains(target.frame), !target.frame.isEmpty
                     else {
                         previous = nil
                         unchanged = 0
