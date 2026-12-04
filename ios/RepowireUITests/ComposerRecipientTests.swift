@@ -59,13 +59,14 @@ final class ComposerRecipientTests: XCTestCase {
         let original = app.bubble("The remote report is ready for review.")
         app.reveal(original).press(forDuration: 1)
         app.buttons["Reply"].waitToAppear().tap()
-        app.element("reply.original").waitToAppear()
+        let sheet = app.otherElements["reply.sheet"].waitToAppear()
+        sheet.descendants(matching: .any)["reply.original"].waitToAppear()
         expectDestination(app, prefix: "To GPU performance and compatibility verification on build-box")
-        app.textViews["composer.text"].tap()
-        app.textViews["composer.text"].typeText("I will review the report")
+        sheet.textViews["composer.text"].tap()
+        sheet.textViews["composer.text"].typeText("I will review the report")
         expectDestination(app, prefix: "To GPU performance and compatibility verification on build-box")
         capture(app, "Remote quoted reply while typing")
-        XCTAssertEqual(app.staticTexts.matching(identifier: "composer.destination").count, 1)
+        XCTAssertEqual(sheet.staticTexts.matching(identifier: "composer.destination").count, 1)
     }
 
     func testOfflineAndLoadedUnavailableRecipientStayHonest() {
@@ -132,36 +133,38 @@ final class ComposerRecipientTests: XCTestCase {
 
     @discardableResult
     private func expectDestination(_ app: XCUIApplication, prefix: String) -> XCUIElement {
-        let text = app.staticTexts["composer.destination"]
+        let scope = compositionScope(app)
+        let text = scope.staticTexts["composer.destination"]
         let ready = NSPredicate { _, _ in
-            let field = app.textViews["composer.text"]
+            let field = scope.textViews["composer.text"]
             guard text.exists, text.label.hasPrefix(prefix), text.isHittable, field.exists, field.isHittable else { return false }
             let frame = text.frame
             let input = field.frame
-            let usable = self.usableBounds(app)
+            let usable = self.usableBounds(app, scope: scope)
             return usable.contains(frame) && usable.contains(input) && frame.maxY <= input.minY
         }
         let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 10)
         capture(app, prefix)
         XCTAssertEqual(result, .completed)
         XCTAssertEqual(
-            app.staticTexts.matching(identifier: "composer.destination").count, 1, "One identity line, not duplicate reply context")
+            scope.staticTexts.matching(identifier: "composer.destination").count, 1, "One identity line in the active composer")
         return text
     }
 
     private func capture(_ app: XCUIApplication, _ name: String) {
+        let scope = compositionScope(app)
         let facts = XCTAttachment(
             string: """
                 uptime=\(ProcessInfo.processInfo.systemUptime)
-                window=\(app.frame) usableBounds=\(usableBounds(app))
+                window=\(app.frame) presentation=\(scope.identifier) bounds=\(scope.frame) usableBounds=\(usableBounds(app, scope: scope))
                 keyboard \(sample(app.keyboards.firstMatch))
-                navigation \(sample(app.navigationBars.firstMatch))
-                zoom \(sample(app.segmentedControls["conversation.zoom"]))
-                destination \(sample(app.staticTexts["composer.destination"]))
-                composer \(sample(app.textViews["composer.text"]))
-                viewing \(sample(app.buttons["conversation.talkingTo"]))
-                attachments \(sample(app.element("composer.attachment")))
-                unavailable \(sample(app.staticTexts["composer.unavailable"]))
+                navigation \(sample(scope.navigationBars.firstMatch))
+                zoom \(sample(scope.segmentedControls["conversation.zoom"]))
+                destination \(sample(scope.staticTexts["composer.destination"]))
+                composer \(sample(scope.textViews["composer.text"]))
+                viewing \(sample(scope.buttons["conversation.talkingTo"]))
+                attachments \(sample(scope.descendants(matching: .any)["composer.attachment"]))
+                unavailable \(sample(scope.staticTexts["composer.unavailable"]))
                 """
         )
         facts.name = "\(name) sequential observations"
@@ -179,14 +182,21 @@ final class ComposerRecipientTests: XCTestCase {
             "exists=true label=\(element.label) value=\(String(describing: element.value)) frame=\(element.frame) hittable=\(element.isHittable)"
     }
 
-    private func usableBounds(_ app: XCUIApplication) -> CGRect {
-        let window = app.frame
-        let nav = app.navigationBars.firstMatch
-        let zoom = app.segmentedControls["conversation.zoom"]
+    private func usableBounds(_ app: XCUIApplication, scope: XCUIElement) -> CGRect {
+        let window = app.frame.intersection(scope.frame)
+        let nav = scope.navigationBars.firstMatch
+        let zoom = scope.segmentedControls["conversation.zoom"]
         let keyboard = app.keyboards.firstMatch
         let top = max(window.minY, nav.exists ? nav.frame.maxY : window.minY, zoom.exists ? zoom.frame.maxY : window.minY)
         let bottom = min(window.maxY, keyboard.exists ? keyboard.frame.minY : window.maxY)
         guard bottom > top else { return .zero }
         return CGRect(x: window.minX, y: top, width: window.width, height: bottom - top)
+    }
+
+    /// A sheet and its underlying conversation legitimately keep separate
+    /// composers. Query the active presentation, never firstMatch a destination.
+    private func compositionScope(_ app: XCUIApplication) -> XCUIElement {
+        let sheet = app.otherElements["reply.sheet"]
+        return sheet.exists ? sheet : app
     }
 }
