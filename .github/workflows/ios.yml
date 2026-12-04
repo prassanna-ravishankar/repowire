@@ -10,7 +10,7 @@ jobs:
       matrix:
         surface: [baseline, candidate]
     env:
-      PRODUCT_SHA: 84a4f17def574bc62f2886a8836cb424dbe5350b
+      PRODUCT_SHA: 9e416b9a7343a58d4b5e7d924731762778454733
       BASE_SHA: 4a7baf9a23b8b6cab6c9bc129c1466a495b39051
       SURFACE: ${{ matrix.surface }}
     steps:
