@@ -167,6 +167,7 @@ func (b *Telegram) pushInboxItem(ctx context.Context, item map[string]any, reply
 				payload["reply_markup"] = markup
 			}
 		}
+		b.owedKeyboard(payload)
 		var sent struct {
 			MessageID int64 `json:"message_id"`
 		}
@@ -533,11 +534,17 @@ func (b *Telegram) onInboxResolved(ctx context.Context, message map[string]any) 
 // sendFormatted sends a chunk as HTML, and once more as the plain text the
 // agent wrote if Telegram refuses the HTML ("can't parse entities").
 func (b *Telegram) sendFormatted(ctx context.Context, payload map[string]any, chunk mdChunk, output any) error {
-	err := b.callWithRetry(ctx, "sendMessage", payload, output)
+	return b.callFormatted(ctx, "sendMessage", payload, chunk, output)
+}
+
+// callFormatted sends or edits (method) a chunk as Telegram HTML, and once
+// more as the plain text the agent wrote when Telegram refuses the HTML.
+func (b *Telegram) callFormatted(ctx context.Context, method string, payload map[string]any, chunk mdChunk, output any) error {
+	err := b.callWithRetry(ctx, method, payload, output)
 	if errorClass(err) != "bad_entities" {
 		return err
 	}
 	delete(payload, "parse_mode")
 	payload["text"] = chunk.plain
-	return b.callWithRetry(ctx, "sendMessage", payload, output)
+	return b.callWithRetry(ctx, method, payload, output)
 }

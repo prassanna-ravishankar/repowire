@@ -46,6 +46,10 @@ An agent's message is shown formatted: bold, italic, strikethrough, inline code,
 
 Telegram gives bots no read receipts, so read state is implicit: whenever you send a message or tap a button in the chat, every unread item already in the chat is marked read on every surface. A message reads everything Telegram showed before it; a tap, even on an older message's button, reads everything the bot had sent by the time the tap arrived. An item that arrives afterwards, such as an agent's answer to your tap, stays unread. A message replayed after an outage reads only what preceded it; a replayed tap (Telegram expires them quickly) can also read items sent between the tap and its handling. Items stored while the bot was offline are not sent when it reconnects ([#480](https://github.com/prassanna-ravishankar/repowire/issues/480)); read them on the dashboard or with `repowire inbox`. Buttons on older messages (**✓ Seen**, **✓ Got it**) keep working.
 
+What you send from the app, the web or the CLI shows here too, muted, as "You (from the app) → Orchestrator · waiting for a reply" with the message under it, so the chat reads as the whole conversation. Its last word follows the send (waiting for a reply, answered, declined, withdrawn, expired, closed, lost), edited in place when it changes. Swipe-reply to it to continue that message's thread with its agent. A message you send here is not echoed.
+
+The first message after the bot starts sets the chat's keyboard (📥 inbox, 📋 agents, or none after `/keyboard off`), replacing any keyboard an older version left.
+
 To pass something on, swipe-reply to it with `/fwd @name` and an optional note. An open ask you hold moves to that agent (its answer still goes to the asker, and you get a copy that does not need you); anything else is sent on, quoted, as a new message.
 
 Send a photo when an agent should inspect it: it goes to the orchestrator, or to `@name` at the start of its caption. Swipe-reply with a photo to answer that message with it, as text would. The bot uploads it to the daemon and includes it in the message. Attachments sent by agents are uploaded back to Telegram as photos or documents.

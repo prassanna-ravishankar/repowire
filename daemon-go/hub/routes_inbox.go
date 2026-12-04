@@ -36,6 +36,7 @@ func (h *Hub) registerInboxRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /inbox/{id}", h.requireAuth(h.handleInboxGet))
 	mux.HandleFunc("POST /inbox/{id}/read", h.requireAuth(h.handleInboxRead))
 	mux.HandleFunc("POST /inbox/{id}/reply", h.requireAuth(h.handleInboxReply))
+	mux.HandleFunc("POST /inbox/{id}/rendered", h.requireAuth(h.handleInboxRendered))
 	mux.HandleFunc("POST /inbox/reply", h.requireAuth(h.handleInboxReply))
 }
 
@@ -448,4 +449,40 @@ func inboxItemJSON(item *state.InboxItem) map[string]any {
 		out["question"] = item.Question
 	}
 	return out
+}
+
+// handleInboxRendered records that a surface showed an item as one of its
+// own messages (surface_ref: a Telegram message id, a Slack ts), so a reply to
+// that message there acts on the item, as one to a pushed item does. A
+// surface echoing the human's send from elsewhere records its echo this way:
+// a reply to the echo then continues that send's thread.
+func (h *Hub) handleInboxRendered(w http.ResponseWriter, r *http.Request) {
+	if !h.inboxReady(w) {
+		return
+	}
+	var req struct {
+		Surface    string `json:"surface"`
+		SurfaceRef string `json:"surface_ref"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Surface == "" || req.SurfaceRef == "" {
+		writeJSONError(w, http.StatusUnprocessableEntity, "surface and surface_ref are required")
+		return
+	}
+	item, err := h.inbox.Get(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if item == nil {
+		writeJSONError(w, http.StatusNotFound, "no inbox item "+r.PathValue("id"))
+		return
+	}
+	if err := h.inbox.RecordRendered(r.Context(), item.ID, req.Surface, req.SurfaceRef); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "item_id": item.ID})
 }

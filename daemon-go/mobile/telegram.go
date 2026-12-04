@@ -27,6 +27,12 @@ type Telegram struct {
 	offset   int64
 	options  map[string][]string
 	keyboard bool
+	// keyboardSet is whether this run has sent the chat its reply keyboard
+	// (or removed it), so an old one never lingers (owedKeyboard).
+	keyboardSet bool
+	// echoes is the state each echo of the human's sends last showed
+	// (telegram_echo.go), so an echo is edited only when its state changes.
+	echoes map[string]string
 
 	// inbox carries inbox_item frames from the daemon read loop to one
 	// worker, so a slow Telegram push never stalls the socket (pings) and
@@ -59,6 +65,8 @@ func (b *Telegram) Run(ctx context.Context) error {
 	}
 	return runTogether(ctx, func(ctx context.Context) error {
 		go b.inboxWorker(ctx)
+		// The human's sends from other surfaces, echoed here (echo.go).
+		go func() { _ = b.daemon.Events(ctx, func(event map[string]any) { b.echo(ctx, event) }) }()
 		return b.daemon.Run(ctx, b.onDaemon)
 	}, b.poll)
 }
@@ -109,6 +117,9 @@ func (b *Telegram) send(ctx context.Context, text string, markup any) error {
 		payload["reply_markup"] = markup
 	} else if b.keyboardEnabled() {
 		payload["reply_markup"] = b.replyKeyboard()
+		b.noteKeyboardSet()
+	} else {
+		b.owedKeyboard(payload)
 	}
 	return b.call(ctx, "sendMessage", payload, nil)
 }
@@ -124,6 +135,9 @@ func (b *Telegram) sendMarkdown(ctx context.Context, header, body string, markup
 			payload["reply_markup"] = markup
 		case b.keyboardEnabled():
 			payload["reply_markup"] = b.replyKeyboard()
+			b.noteKeyboardSet()
+		default:
+			b.owedKeyboard(payload)
 		}
 		if err := b.sendFormatted(ctx, payload, chunk, nil); err != nil {
 			return err
@@ -580,6 +594,12 @@ func (b *Telegram) sendAttachment(ctx context.Context, attachment map[string]any
 func (b *Telegram) setKeyboard(enabled bool) {
 	b.mu.Lock()
 	b.keyboard = enabled
+	b.mu.Unlock()
+}
+
+func (b *Telegram) noteKeyboardSet() {
+	b.mu.Lock()
+	b.keyboardSet = true
 	b.mu.Unlock()
 }
 

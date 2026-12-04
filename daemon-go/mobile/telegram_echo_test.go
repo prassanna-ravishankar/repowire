@@ -1,0 +1,126 @@
+package mobile
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// The first message after a start sets the chat's reply keyboard (the current
+// one, or none when it is off) so an old /select-era keyboard never lingers;
+// later messages leave it alone.
+func TestTheFirstMessageReplacesAStaleKeyboard(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		api := newFakeTelegramAPI(t, nil)
+		bot, _ := newSurfaceBot(t, api.URL, "http://127.0.0.1:1")
+		bot.setKeyboard(enabled)
+		bot.handleInboxItem(context.Background(), inboxFrame("inb-1", "notify", "one", "", nil))
+		bot.handleInboxItem(context.Background(), inboxFrame("inb-2", "notify", "two", "", nil))
+		sent := api.sent()
+		if len(sent) != 2 {
+			t.Fatalf("sent = %d", len(sent))
+		}
+		first, _ := sent[0].payload["reply_markup"].(map[string]any)
+		if enabled && first["keyboard"] == nil || !enabled && first["remove_keyboard"] != true {
+			t.Fatalf("enabled=%v: first message markup = %v", enabled, sent[0].payload["reply_markup"])
+		}
+		if _, has := sent[1].payload["reply_markup"]; has {
+			t.Fatalf("enabled=%v: the second message set the keyboard again", enabled)
+		}
+	}
+}
+
+// echoDaemon serves what the echo reads: the item around an id, its pushes,
+// and the rendered record.
+type echoDaemon struct {
+	mu       sync.Mutex
+	state    string
+	surface  string
+	rendered string
+}
+
+func (d *echoDaemon) serve(t *testing.T) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/conversation"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{
+				"id": "inb-9", "text": "ship **it**", "state": d.state, "surface": d.surface,
+				"to": map[string]any{"name": "orchestrator-claude-code", "label": "Orchestrator"},
+			}}})
+		case r.URL.Path == "/inbox/inb-9/rendered":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			d.rendered = textField(body, "surface_ref")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case r.URL.Path == "/inbox/inb-9":
+			pushes := []any{}
+			if d.rendered != "" {
+				pushes = append(pushes, map[string]any{"surface": "telegram", "surface_ref": d.rendered})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "inb-9", "pushes": pushes})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+}
+
+// A send of the human's from the app is echoed once, muted, recorded as its
+// rendering here (so a swipe-reply continues the thread), and its state line
+// is edited only when the state changes. A send written here is not echoed.
+func TestHumanSendsFromElsewhereAreEchoed(t *testing.T) {
+	d := &echoDaemon{state: "open", surface: "app"}
+	daemonSrv := d.serve(t)
+	defer daemonSrv.Close()
+	api := newFakeTelegramAPI(t, nil)
+	bot, _ := newSurfaceBot(t, api.URL, daemonSrv.URL)
+	bot.setKeyboard(false)
+	event := map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "app", "op": "added"}
+	ctx := context.Background()
+
+	bot.echo(ctx, event)
+	sent := api.sent()
+	if len(sent) != 1 || sent[0].method != "sendMessage" || sent[0].payload["disable_notification"] != true {
+		t.Fatalf("echo = %+v", sent)
+	}
+	if text := sent[0].payload["text"].(string); text != "You (from the app) → Orchestrator · waiting for a reply\nship <b>it</b>" {
+		t.Fatalf("echo text = %q", text)
+	}
+	if d.rendered == "" {
+		t.Fatal("the echo was not recorded as the item's rendering")
+	}
+
+	bot.echo(ctx, event) // the same state again: nothing
+	if n := len(api.allCalls()); n != 1 {
+		t.Fatalf("an unchanged state edited the echo (%d calls)", n)
+	}
+	d.mu.Lock()
+	d.state = "answered"
+	d.mu.Unlock()
+	event["op"] = "updated"
+	bot.echo(ctx, event)
+	all := api.allCalls()
+	if len(all) != 2 || all[1].method != "editMessageText" || !strings.Contains(all[1].payload["text"].(string), "· answered") || all[1].payload["message_id"] != float64(301) {
+		t.Fatalf("state change = %+v", all[len(all)-1])
+	}
+
+	own := map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "human", "surface": "telegram", "op": "added"}
+	bot.echo(ctx, own)
+	agent := map[string]any{"type": "conversation_item", "item_id": "inb-9", "peer": "repow-o", "from_role": "agent", "surface": "app", "op": "added"}
+	bot.echo(ctx, agent)
+	if n := len(api.allCalls()); n != 2 {
+		t.Fatalf("echoed a send written here, or an agent's item (%d calls)", n)
+	}
+}
+
+// allCalls is every Bot API call, edits included (sent is sendMessage only).
+func (a *fakeTelegramAPI) allCalls() []telegramCall {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]telegramCall(nil), a.calls...)
+}
