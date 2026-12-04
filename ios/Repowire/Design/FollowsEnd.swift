@@ -69,7 +69,7 @@ struct FollowsEnd: ViewModifier {
                 guard active, !reading, !new.fits, old.atEnd, !new.atEnd, new.height > old.height else { return }
                 if phase == .idle { follow() } else { pending = true }
             }
-            .onScrollGeometryChange(for: String.self) { geometry in
+            .onScrollGeometryChange(for: String.self) { [diagnoses, slot] geometry in
                 guard diagnoses else { return "" }
                 return
                     "offset=\(geometry.contentOffset) content=\(geometry.contentSize) container=\(geometry.containerSize) insets=\(geometry.contentInsets) visible=\(geometry.visibleRect) slot=\(slot)"
