@@ -123,6 +123,67 @@ GET /jobs?view=summary&limit=100&cursor=<next_cursor>
 
 The design is in `rfcs/bounded-lists.md`.
 
+## Recurring job run history
+
+```http
+GET /jobs/{calendar_id}/runs?limit=12&cursor=<next_cursor>
+```
+
+A read-only page of recorded occurrences for one existing recurring template.
+The daemon selects only `source_kind = "calendar"` and `source_id = calendar_id`;
+matching titles do not relate jobs. The response reuses the existing job summary:
+
+```json
+{
+  "work": [
+    {
+      "job_id": "work-example",
+      "work_id": "work-example",
+      "state": "completed",
+      "scheduled_due_at": "2026-12-04T09:00:00Z",
+      "timestamp_basis": "scheduled"
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+The example abbreviates the ordinary summary fields. There are no full prompt,
+provenance, runner-attempt or progress-history payloads; read the selected run's
+existing status/result endpoints for detail. This endpoint uses the same daemon
+HTTP authentication and jobs-read behavior as other job endpoints. Relay clients
+select the intended machine in the usual way; there is no cross-machine history
+aggregation or new per-owner visibility boundary.
+
+- `limit` defaults to 12 and is clamped to 1–100. A nonnumeric value uses the
+  default. Each response includes `next_cursor`, `null` on the final page.
+- Ordering is newest scheduled due time first, then work ID descending. A valid
+  due time is normalized to UTC in `scheduled_due_at` and marked
+  `timestamp_basis: "scheduled"`. Legacy rows without a valid due time use their
+  `created_at` for ordering, with `scheduled_due_at: null` and
+  `timestamp_basis: "created"`. Basis names the selected source, not its validity:
+  clients must parse that timestamp and leave an invalid/missing value unknown,
+  never replace it with now or the epoch.
+- `cursor` is opaque and binds the calendar identity, ordering key, timestamp
+  basis and last work ID. Malformed or template-mismatched cursors return 400.
+- Payloads are bounded by the row limit and an 8 MiB response cap; an oversized
+  page fails loudly rather than silently dropping rows.
+- An unknown or absent template returns 404, even if orphaned work rows exist.
+  Calendar templates are configuration exempt from current retention, and there
+  is no template-delete API. Cancellation preserves the template and history.
+- Work retention still applies: retained-away rows are absent. Empty pages,
+  omitted scheduled fires and missing older records are not successes or
+  failures. A retry is an attempt within the same work ID, not another run.
+- Pages describe recorded rows, not a complete schedule ledger or snapshot.
+  Cursors continue from an immutable ordering key, not a snapshot: concurrent
+  inserts or retention can change which records remain available during a walk.
+  Clients may display loaded states and exact timestamps but must not infer
+  completion rates, durations, missing-fire counts or totals from these pages.
+
+The indexed ordering support is prepared in schema 25. Production migration and
+rollout require their separate gate: older binaries refuse a newer schema, so
+this change does not claim schema-24 binary-only rollback compatibility.
+
 ## Message text limit
 
 A message is at most **64,000 bytes** of UTF-8 text, everything its sender wrote taken together. That is the same limit relay MCP applies. It covers:

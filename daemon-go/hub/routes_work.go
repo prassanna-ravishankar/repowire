@@ -67,6 +67,7 @@ func (h *Hub) registerWorkRoutes(mux *http.ServeMux) {
 		mux.HandleFunc("PATCH "+base+"/{work_id}/{$}", h.requireAuth(h.handleWorkUpdate))
 		mux.HandleFunc("GET "+base+"/{work_id}/status", h.requireAuth(h.handleWorkStatus))
 		mux.HandleFunc("GET "+base+"/{work_id}/result", h.requireAuth(h.handleWorkResult))
+		mux.HandleFunc("GET "+base+"/{work_id}/runs", h.requireAuth(h.handleWorkRuns))
 		mux.HandleFunc("POST "+base+"/{work_id}/run", h.requireAuth(h.handleWorkRun))
 		mux.HandleFunc("POST "+base+"/{work_id}/retry", h.requireAuth(h.handleWorkRetry))
 		mux.HandleFunc("POST "+base+"/{work_id}/cancel", h.requireAuth(h.handleWorkCancel))

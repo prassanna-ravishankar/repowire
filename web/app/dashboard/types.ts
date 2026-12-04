@@ -136,6 +136,17 @@ export interface JobsPage extends JobsResponse {
   next_cursor?: string | null;
 }
 
+/** One existing work summary, with the daemon-owned run ordering basis. */
+export interface JobRun extends JobStatus {
+  scheduled_due_at: string | null;
+  timestamp_basis: "scheduled" | "created";
+}
+
+export interface JobRunsPage {
+  work: JobRun[];
+  next_cursor: string | null;
+}
+
 export interface DaemonHealth {
   status: string;
   version: string;

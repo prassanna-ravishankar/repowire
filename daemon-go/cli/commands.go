@@ -553,7 +553,7 @@ func cliPeerIdentity(c *client) (string, error) {
 
 func runJobs(argv []string) int {
 	if len(argv) == 0 {
-		return usage("jobs <create|list|show|update|run|retry|cancel|result>")
+		return usage("jobs <create|list|runs|show|update|run|retry|cancel|result>")
 	}
 	a := parse(argv[1:], "json")
 	c, err := newClient()
@@ -602,6 +602,14 @@ func runJobs(argv []string) int {
 			return listJobsSummary(c)
 		}
 		path = pathQuery("/jobs", q)
+	case "runs":
+		if len(a.pos) != 1 {
+			return usage("jobs runs CALENDAR_ID [--limit N] [--cursor CURSOR]")
+		}
+		q := url.Values{}
+		addQuery(q, "limit", a.string("limit", ""))
+		addQuery(q, "cursor", a.string("cursor", ""))
+		path = pathQuery("/jobs/"+url.PathEscape(a.pos[0])+"/runs", q)
 	case "show":
 		if len(a.pos) < 1 {
 			return usage("jobs show JOB_ID")
@@ -640,7 +648,7 @@ func runJobs(argv []string) int {
 		}
 		path = "/jobs/" + url.PathEscape(a.pos[0]) + "/result"
 	default:
-		return usage("jobs <create|list|show|update|run|retry|cancel|result>")
+		return usage("jobs <create|list|runs|show|update|run|retry|cancel|result>")
 	}
 	result, err := c.request(method, path, body)
 	if err != nil {

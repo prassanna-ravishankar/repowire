@@ -209,6 +209,11 @@ type mcpJobListArgs struct {
 	Cursor            string `json:"cursor,omitempty" jsonschema:"the next_cursor of the previous page"`
 	Group             string `json:"group,omitempty" jsonschema:"paged lists only: all, attention, active, recurring or closed; not with state"`
 }
+type mcpJobRunsArgs struct {
+	CalendarID string `json:"calendar_id" jsonschema:"recurring calendar template ID"`
+	Limit      *int   `json:"limit,omitempty" jsonschema:"page size, clamped to 1 to 100 (default 12)"`
+	Cursor     string `json:"cursor,omitempty" jsonschema:"this recurring template’s previous next_cursor"`
+}
 type mcpJobUpdateArgs struct {
 	JobID         string         `json:"job_id"`
 	State         string         `json:"state"`
@@ -440,6 +445,13 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 	addMCPTool(srv, "job_list", "List durable jobs as JSON.", func(ctx context.Context, _ string, a mcpJobListArgs) (string, error) {
 		result, err := h.jobList(ctx, workListRequest{State: strPtr(a.State), OwnerPeerID: strPtr(a.OwnerPeerID), CreatedByPeerID: strPtr(a.CreatedByPeerID), RepowireSessionID: strPtr(a.RepowireSessionID), Circle: strPtr(a.Circle),
 			View: a.View, Limit: a.Limit, Cursor: a.Cursor, Group: a.Group})
+		return jsonResult(result), err
+	})
+	addMCPTool(srv, "job_runs", "Page one recurring job’s recorded runs as JSON.", func(ctx context.Context, _ string, a mcpJobRunsArgs) (string, error) {
+		if err := required("calendar_id", a.CalendarID); err != nil {
+			return "", err
+		}
+		result, err := h.jobRuns(ctx, workRunsRequest{CalendarID: a.CalendarID, Limit: a.Limit, Cursor: a.Cursor})
 		return jsonResult(result), err
 	})
 	jobStatus := func(ctx context.Context, _ string, a mcpJobIDArgs) (string, error) {

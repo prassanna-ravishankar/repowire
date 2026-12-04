@@ -408,6 +408,7 @@ var migrationLedger = []struct {
 	{22, "messages and inbox items record what they reply to"},
 	{23, "open asks survive a daemon restart; messages record the human's surface; inbox items record a sender's withdrawal"},
 	{24, "APNs device tokens for native app push"},
+	{25, "indexed calendar run history"},
 }
 
 // migrate applies the idempotent schema and stamps user_version. Safe to run on
@@ -454,6 +455,10 @@ func migrate(db *sql.DB) error {
 	}
 	if err := ensureInboxResolutionColumns(tx); err != nil {
 		return err
+	}
+
+	if err := ensureWorkHistoryColumn(tx); err != nil {
+		return fmt.Errorf("calendar run history migration: %w", err)
 	}
 
 	for _, m := range migrationLedger {

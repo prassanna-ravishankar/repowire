@@ -342,9 +342,10 @@ type workExecer interface {
 }
 
 func insertWork(ctx context.Context, db workExecer, w *TrackedWork) error {
-	const q = `INSERT INTO tracked_work(` + workColumns + `) VALUES (
+	const q = `INSERT INTO tracked_work(` + workColumns + `, history_at) VALUES (
 		?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-		?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	historyAt, _, _ := CalendarRunTime(w)
 	_, err := db.ExecContext(ctx, q,
 		w.WorkID, w.Title, w.Kind, w.State, strOrNil(w.StateReason), strOrNil(w.Phase),
 		dumpJSONObject(w.Progress), dumpJSONArray(w.ProgressEvents),
@@ -355,7 +356,7 @@ func insertWork(ctx context.Context, db workExecer, w *TrackedWork) error {
 		strOrNil(w.ResultSummary), dumpJSONObject(w.ResultData), dumpJSONObject(w.Error),
 		dumpJSONArray(w.Artifacts), dumpJSONObject(w.Provenance), boolToInt(w.CancelRequested),
 		strOrNil(w.CancelRequestedAt), strOrNil(w.CancelRequestedByPeerID),
-		strOrNil(w.CancellationReason), strOrNil(w.CompletedAt), w.CreatedAt, w.UpdatedAt,
+		strOrNil(w.CancellationReason), strOrNil(w.CompletedAt), w.CreatedAt, w.UpdatedAt, historyAt,
 	)
 	if err != nil {
 		return fmt.Errorf("create work %s: %w", w.WorkID, err)

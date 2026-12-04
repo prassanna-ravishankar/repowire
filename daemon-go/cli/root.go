@@ -71,7 +71,7 @@ func newRootCommand() *cobra.Command {
 		{"claim-role orchestrator [flags]", "Claim the orchestrator role"},
 	}))
 	root.AddCommand(group("jobs", "Create and control durable jobs", runJobs, []leaf{
-		{"create TITLE [flags]", "Create a job"}, {"list [flags]", "List jobs"}, {"show JOB_ID [--json]", "Show a job"}, {"update JOB_ID [flags]", "Update a job"},
+		{"create TITLE [flags]", "Create a job"}, {"list [flags]", "List jobs"}, {"runs CALENDAR_ID [flags]", "Page a recurring job’s recorded runs"}, {"show JOB_ID [--json]", "Show a job"}, {"update JOB_ID [flags]", "Update a job"},
 		{"run JOB_ID [--json]", "Run a job"}, {"retry JOB_ID [--json]", "Retry a job"}, {"cancel JOB_ID [flags]", "Cancel a job"}, {"result JOB_ID [--json]", "Show a job result"},
 	}))
 	root.AddCommand(group("schedule", "Manage scheduled mesh messages", runSchedule, []leaf{
@@ -263,6 +263,7 @@ var documentedFlags = map[string][]documentedFlag{
 	"peer claim-role":     {{name: "peer", usage: "Peer id or display name"}, {name: "circle", usage: "Circle"}, {name: "force", usage: "Replace a stale holder", boolean: true}},
 	"jobs create":         {{name: "kind", usage: "Job kind"}, {name: "prompt", usage: "Prompt text"}, {name: "prompt-file", usage: "Prompt file"}, {name: "assigned-peer", usage: "Assigned peer"}, {name: "owner", usage: "Owner peer id"}, {name: "path", usage: "Worker path"}, {name: "backend", usage: "Worker backend"}, {name: "profile", usage: "Spawn profile"}, {name: "due-at", usage: "One-shot due time"}, {name: "cron", usage: "Cron expression"}, {name: "process-scope", usage: "per-fire or persistent"}, {name: "continuity", usage: "fresh or resume"}, {name: "result-surface", usage: "Result destination"}, {name: "circle", usage: "Circle"}, {name: "visibility", usage: "Visibility scope"}, {name: "json", usage: "Emit JSON", boolean: true}},
 	"jobs list":           {{name: "state", usage: "Filter by state"}, {name: "owner", usage: "Filter by owner"}, {name: "created-by", usage: "Filter by creator"}, {name: "session", usage: "Filter by session"}, {name: "circle", usage: "Filter by circle"}, {name: "view", usage: "full (default) or summary"}, {name: "group", usage: "With --limit, --cursor or --all: all, attention, active, recurring or closed"}, {name: "limit", usage: "One page of at most this many, newest first, with next_cursor"}, {name: "cursor", usage: "Continue from a page's next_cursor"}, {name: "all", usage: "Follow next_cursor to the end and print one list", boolean: true}, {name: "json", usage: "Emit JSON", boolean: true}},
+	"jobs runs":           {{name: "limit", usage: "Page size, 1 to 100 (default 12)"}, {name: "cursor", usage: "Continue from this recurring job’s next_cursor"}, {name: "json", usage: "Emit JSON", boolean: true}},
 	"jobs show":           {{name: "json", usage: "Emit JSON", boolean: true}},
 	"jobs update":         {{name: "state", usage: "New lifecycle state"}, {name: "attempt-id", usage: "Attempt id"}, {name: "reason", usage: "State reason"}, {name: "phase", usage: "Current phase"}, {name: "note", usage: "Progress note"}, {name: "result-summary", usage: "Result summary"}, {name: "json", usage: "Emit JSON", boolean: true}},
 	"jobs run":            {{name: "json", usage: "Emit JSON", boolean: true}},
