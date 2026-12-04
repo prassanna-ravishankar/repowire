@@ -10,6 +10,12 @@ cd "$(dirname "$0")/.."
 
 DEVICE="${IOS_SIM_DEVICE:-iPhone 18 Pro}"
 OS_SPEC="${IOS_SIM_OS:+,OS=$IOS_SIM_OS}"
+# Validation-only harness: never merge this branch. Product and tests must be
+# exactly the independently reviewed Jobs head; only test selection differs.
+SOURCE=99f339a34704ec7f37aaa99cdeed37c61e270134
+git fetch -q --depth=1 origin "$SOURCE"
+git diff --exit-code "$SOURCE" -- Repowire RepowireKit RepowireUITests
+echo "Validated app/package/UI-test tree identity against $SOURCE"
 OUT=build/design-review
 RESULT=build/TestResults.xcresult
 
@@ -42,6 +48,9 @@ rm -rf "$RESULT" "$OUT"
 xcodebuild test -project Repowire.xcodeproj -scheme Repowire \
   -destination "platform=iOS Simulator,name=$DEVICE$OS_SPEC" \
   -derivedDataPath build/DerivedData -resultBundlePath "$RESULT" \
+  -only-testing:RepowireUITests/FlowTests/testJobsShowRecurringResponsibilitiesAndLazyRunDetails \
+  -only-testing:RepowireUITests/AccessibilityAuditTests/testJobDetails \
+  -only-testing:RepowireUITests/ScreenshotTour/testJobDetails \
   2>&1 | grep -E "Test Case .*(passed|failed)|error:|\*\* TEST" || true
 xcrun xcresulttool get test-results summary --path "$RESULT" --compact > build/summary.json
 # The sheet is built even when a test fails: the screens are the evidence.
