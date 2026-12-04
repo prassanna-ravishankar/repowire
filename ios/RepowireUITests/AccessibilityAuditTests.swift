@@ -71,10 +71,40 @@ final class AccessibilityAuditTests: XCTestCase {
         app.staticTexts["Dependency audit"].waitToAppear()
         try audit(app, "jobs")
 
+        if appearance == "dark" { captureTabTransition(app, phase: "before-tap") }
         app.tab("Agents")
+        if appearance == "dark" {
+            captureTabTransition(app, phase: "after-tap")
+            let agents = app.tabBars.buttons["Agents"]
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: agents)
+            let result = XCTWaiter.wait(for: [selected], timeout: 5)
+            captureTabTransition(app, phase: "before-settings")
+            guard result == .completed else {
+                XCTFail("Agents tab never became selected after the Jobs audit; settings lookup was not attempted")
+                return
+            }
+            XCTAssertFalse(app.tabBars.buttons["Jobs"].isSelected)
+        }
         app.buttons["agents.settings"].waitToAppear().tap()
         app.buttons["settings.disconnect"].waitToAppear()
         try audit(app, "settings")
+    }
+
+    private func captureTabTransition(_ app: XCUIApplication, phase: String) {
+        XCTContext.runActivity(named: "Jobs-to-Agents diagnostic: \(phase)") { activity in
+            let agents = app.tabBars.buttons["Agents"]
+            let jobs = app.tabBars.buttons["Jobs"]
+            let state =
+                "uptime=\(ProcessInfo.processInfo.systemUptime) Agents exists=\(agents.exists) selected=\(agents.isSelected) hittable=\(agents.isHittable) frame=\(agents.frame); Jobs exists=\(jobs.exists) selected=\(jobs.isSelected) hittable=\(jobs.isHittable) frame=\(jobs.frame)"
+            let text = XCTAttachment(string: state + "\n" + app.debugDescription)
+            text.name = "jobs-dark-\(phase)-state"
+            text.lifetime = .keepAlways
+            activity.add(text)
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = "dark--diagnostic-\(phase)"
+            image.lifetime = .keepAlways
+            activity.add(image)
+        }
     }
 
     /// An open thread goes idle: no animation, scroll guard or timer keeps the
