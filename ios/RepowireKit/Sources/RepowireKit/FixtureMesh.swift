@@ -24,7 +24,10 @@ public actor FixtureMesh: MeshService {
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
 
-    public init(now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false) {
+    public init(
+        now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
+        recipientSamples: Bool = false, withoutOrchestrator: Bool = false
+    ) {
         self.registry = registry
         self.excerptOnly = excerptOnly
         let stamp = { (minutesAgo: Double) in FixtureMesh.iso(now.addingTimeInterval(-minutesAgo * 60)) }
@@ -223,6 +226,18 @@ public actor FixtureMesh: MeshService {
                 }
             }
             remotePeers[0].remoteLabel = "GPU performance and compatibility verification on build-box"
+        }
+        if recipientSamples {
+            // A stationary quoted-reply target, without a send or delayed arrival.
+            var note = InboxItem(
+                id: "inb-recipient-remote", kind: "notify", from: "gpu-runner", text: "The remote report is ready for review.",
+                createdAt: stamp(1), read: true, fromPeerId: "remote:build-box:p-gpu")
+            note.fromRemote = RemoteRef(machine: "build-box", peerId: "p-gpu", address: "p-gpu@build-box")
+            inboxItems.append(note)
+        }
+        if withoutOrchestrator {
+            // Retain the agent and its history, but no peer has the routing role.
+            for index in peerList.indices where peerList[index].isOrchestrator { peerList[index].role = "agent" }
         }
     }
 

@@ -121,6 +121,18 @@ struct ConversationTab: View {
                         Composer(peer: recipient, focused: $composing, attachments: $attachments) {
                             Task { await feed.load(model) }
                         }
+                    } else if feed.zoom != .all, model.hasReadPeers, recipient == nil {
+                        Text(
+                            feed.isEveryAgent
+                                ? "No orchestrator available. Choose an agent above to write."
+                                : "This agent is unavailable. Choose another agent above to write."
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(Theme.Palette.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Theme.Space.l)
+                        .padding(.vertical, Theme.Space.s)
+                        .accessibilityIdentifier("composer.unavailable")
                     }
                 }
                 .toolbarVisibility(.hidden, for: .navigationBar)

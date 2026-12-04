@@ -13,6 +13,11 @@ struct RepowireApp: App {
         if arguments.contains("-fixtures") {
             // Fixture runs start from a clean slate so UI tests stay independent.
             UserDefaults.standard.removeObject(forKey: "peers.collapsedCircles")
+            if arguments.contains("-recipientSamples") {
+                for peer in ["p-infra", "p-gpu", "remote:build-box:p-gpu", "p-review"] {
+                    UserDefaults.standard.removeObject(forKey: "draft.\(peer)")
+                }
+            }
             if arguments.contains("-draftOwnershipSeed") {
                 UserDefaults.standard.set("Orchestrator saved draft", forKey: "draft.p-orch")
                 UserDefaults.standard.set("Docs saved draft", forKey: "draft.p-docs")
