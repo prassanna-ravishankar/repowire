@@ -101,6 +101,8 @@ Tokens live in `ios/Repowire/Design/Theme.swift` and mirror [Design system](desi
 
 `ScreenshotTour` also checks consistency across variants: it captures every screen in light, dark, and accessibility-large text, and `contact-sheet.py` lays them out as `ios/build/design-review/index.html` with screens as rows and variants as columns, so a screen that drifts in one variant stands out.
 
+For scroll failures, fixture runs can opt into `-scrollDiagnostics`. The `scroll.geometry` accessibility value keeps the last 16 geometry changes (content offset/size, container, insets, visible rectangle and chip slot), with the follow policy's fit, reading, phase and explicit-follow count. The short-question flow attaches this history before and after opening the keyboard and checks the answer stays visible and hittable. Diagnostics do not change the scroll policy; a zero follow count alone does not prove the default anchor or keyboard kept content visible.
+
 `AccessibilityAuditTests` run Apple's accessibility audit on every screen in light and dark: contrast, hit regions, element descriptions, and clipped text. Exemptions are explicit in the test and each states its reason: text under translucent bars, disabled controls, the system search field, hostnames read as written, and Dynamic Type sizing, which the large-text screenshot variant checks instead.
 
 ### Rendering screens without a simulator

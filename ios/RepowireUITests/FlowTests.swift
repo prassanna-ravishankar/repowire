@@ -166,7 +166,7 @@ final class FlowTests: XCTestCase {
     }
 
     func testAQuestionThatScrolledAwayIsOneTapAway() {
-        let app = XCUIApplication.fixtures()
+        let app = XCUIApplication.fixtures(extra: ["-scrollDiagnostics"])
         app.launch()
         // The Agents list says who is waiting on you.
         app.tab("Agents")
@@ -175,6 +175,10 @@ final class FlowTests: XCTestCase {
         docs.tap()
         app.buttons["question.option.hosted"].waitToAppear()
         XCTAssertFalse(app.buttons["conversation.waiting.jump"].exists, "The question is on screen")
+        let before = XCTAttachment(string: app.element("scroll.geometry").value as? String ?? "No geometry")
+        before.name = "Short thread before keyboard"
+        before.lifetime = .keepAlways
+        add(before)
         // New messages push the question out of view.
         app.buttons["composer.reply.dismiss"].waitToAppear().tap()
         let field = app.textViews["composer.text"].waitToAppear()
@@ -183,8 +187,17 @@ final class FlowTests: XCTestCase {
         // end, so nothing follows (#894: following it put the question under
         // the keyboard and the run loop never went idle).
         let follows = app.descendants(matching: .any)["follows.count"]
+        let geometry = XCTAttachment(string: app.element("scroll.geometry").value as? String ?? "No geometry")
+        geometry.name = "Short thread after keyboard"
+        geometry.lifetime = .keepAlways
+        add(geometry)
         XCTAssertEqual(follows.value as? String, "0", "A thread that fits is not followed when the keyboard opens")
         app.buttons["question.option.hosted"].waitToAppear()
+        let option = app.buttons["question.option.hosted"]
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        XCTAssertTrue(option.isHittable)
+        XCTAssertGreaterThanOrEqual(option.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertLessThanOrEqual(option.frame.maxY, field.frame.minY)
         for n in 1...3 {
             field.typeText("Note \(n): " + String(repeating: "the relay guide needs a section on push tokens. ", count: 5))
             app.buttons["composer.send"].tap()

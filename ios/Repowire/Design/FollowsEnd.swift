@@ -41,6 +41,9 @@ struct FollowsEnd: ViewModifier {
     @State private var fits = true
     /// UI tests read how often the view followed (`follows.count`).
     @State private var follows = 0
+    /// Opt-in, bounded geometry history for fixture failures; never runs in normal use.
+    private let diagnoses = ProcessInfo.processInfo.arguments.contains("-scrollDiagnostics")
+    @State private var snapshots: [String] = []
 
     nonisolated struct Edge: Equatable {
         var height: CGFloat
@@ -66,6 +69,17 @@ struct FollowsEnd: ViewModifier {
                 guard active, !reading, !new.fits, old.atEnd, !new.atEnd, new.height > old.height else { return }
                 if phase == .idle { follow() } else { pending = true }
             }
+            .onScrollGeometryChange(for: String.self) { geometry in
+                guard diagnoses else { return "" }
+                return
+                    "offset=\(geometry.contentOffset) content=\(geometry.contentSize) container=\(geometry.containerSize) insets=\(geometry.contentInsets) visible=\(geometry.visibleRect) slot=\(slot)"
+            } action: { _, snapshot in
+                guard diagnoses else { return }
+                snapshots.append(
+                    "\(snapshot) fits=\(fits) reading=\(reading) atEnd=\(atEnd) phase=\(phase) follows=\(follows) sizeAnchor=\(reading ? "nil" : "bottom")"
+                )
+                snapshots = Array(snapshots.suffix(16))
+            }
             .onScrollPhaseChange { _, new in
                 phase = new
                 if new == .interacting {
@@ -75,6 +89,14 @@ struct FollowsEnd: ViewModifier {
                     if atEnd { reading = false }
                     if pending, active, !reading, !atEnd, !fits { follow() }
                     pending = false
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if diagnoses {
+                    Color.clear.frame(width: Theme.Stroke.hairline, height: Theme.Stroke.hairline)
+                        .accessibilityElement()
+                        .accessibilityIdentifier("scroll.geometry")
+                        .accessibilityValue(snapshots.joined(separator: "\n"))
                 }
             }
             .overlay(alignment: .topTrailing) {
