@@ -63,6 +63,7 @@ final class ComposerRecipientTests: XCTestCase {
         expectDestination(app, prefix: "To GPU performance and compatibility verification on build-box")
         app.textViews["composer.text"].tap()
         app.textViews["composer.text"].typeText("I will review the report")
+        expectDestination(app, prefix: "To GPU performance and compatibility verification on build-box")
         capture(app, "Remote quoted reply while typing")
         XCTAssertEqual(app.staticTexts.matching(identifier: "composer.destination").count, 1)
     }
@@ -95,17 +96,24 @@ final class ComposerRecipientTests: XCTestCase {
     /// fixes draft migration. A failure must be classified against the baseline;
     /// do not change draft/attachment state in this presentation-only feature.
     func testChangingViewingScopeRestoresTheDestinationBoundDraft() {
-        let app = launch(extra: ["-recipientSampleAttachment"])
-        expectDestination(app, prefix: "To Orchestrator")
+        // Launch-default seeds also work on the unchanged baseline. This probe
+        // does not require the new destination text or an attachment debug hook;
+        // files are observed if the candidate provides the opt-in sample.
+        let app = XCUIApplication.fixtures(extra: [
+            "-draft.p-orch", "Orchestrator saved draft", "-draft.p-docs", "Docs saved draft", "-recipientSampleAttachment",
+        ])
+        app.launch()
+        app.textViews["composer.text"].waitToAppear()
+        XCTAssertTrue(app.buttons["conversation.talkingTo"].label.contains("Every agent"))
+        capture(app, "Draft A and selected files before viewing-scope change")
         XCTAssertEqual(app.textViews["composer.text"].value as? String, "Orchestrator saved draft")
         app.buttons["conversation.talkingTo"].tap()
         app.buttons["picker.docs"].waitToAppear().tap()
-        expectDestination(app, prefix: "To Docs")
+        XCTAssertTrue(app.buttons["conversation.talkingTo"].label.contains("Docs"))
         capture(app, "Per-peer saved draft transition ownership gate")
-        // Fixture seeds both distinct saved drafts. Retaining the old text or
-        // file under a new destination is evidence, never silently repaired here.
+        // Saved draft B is the per-agent correctness gate. Selected files are
+        // observation only: no new clear/transfer policy is asserted or applied.
         XCTAssertEqual(app.textViews["composer.text"].value as? String, "Docs saved draft")
-        XCTAssertFalse(app.element("composer.attachment").exists, "An old destination's file must not be silently retargeted")
     }
 
     private func launch(extra: [String] = [], textSize: String? = nil, appearance: String = "light") -> XCUIApplication {
@@ -126,11 +134,12 @@ final class ComposerRecipientTests: XCTestCase {
     private func expectDestination(_ app: XCUIApplication, prefix: String) -> XCUIElement {
         let text = app.staticTexts["composer.destination"]
         let ready = NSPredicate { _, _ in
-            guard text.exists, text.label.hasPrefix(prefix), text.isHittable, app.textViews["composer.text"].exists else { return false }
+            let field = app.textViews["composer.text"]
+            guard text.exists, text.label.hasPrefix(prefix), text.isHittable, field.exists, field.isHittable else { return false }
             let frame = text.frame
-            let window = app.frame
-            return frame.minX >= window.minX && frame.maxX <= window.maxX && frame.minY >= window.minY
-                && frame.maxY <= app.textViews["composer.text"].frame.minY
+            let input = field.frame
+            let usable = self.usableBounds(app)
+            return usable.contains(frame) && usable.contains(input) && frame.maxY <= input.minY
         }
         let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 10)
         capture(app, prefix)
@@ -144,6 +153,10 @@ final class ComposerRecipientTests: XCTestCase {
         let facts = XCTAttachment(
             string: """
                 uptime=\(ProcessInfo.processInfo.systemUptime)
+                window=\(app.frame) usableBounds=\(usableBounds(app))
+                keyboard \(sample(app.keyboards.firstMatch))
+                navigation \(sample(app.navigationBars.firstMatch))
+                zoom \(sample(app.segmentedControls["conversation.zoom"]))
                 destination \(sample(app.staticTexts["composer.destination"]))
                 composer \(sample(app.textViews["composer.text"]))
                 viewing \(sample(app.buttons["conversation.talkingTo"]))
@@ -164,5 +177,16 @@ final class ComposerRecipientTests: XCTestCase {
         guard element.exists else { return "exists=false" }
         return
             "exists=true label=\(element.label) value=\(String(describing: element.value)) frame=\(element.frame) hittable=\(element.isHittable)"
+    }
+
+    private func usableBounds(_ app: XCUIApplication) -> CGRect {
+        let window = app.frame
+        let nav = app.navigationBars.firstMatch
+        let zoom = app.segmentedControls["conversation.zoom"]
+        let keyboard = app.keyboards.firstMatch
+        let top = max(window.minY, nav.exists ? nav.frame.maxY : window.minY, zoom.exists ? zoom.frame.maxY : window.minY)
+        let bottom = min(window.maxY, keyboard.exists ? keyboard.frame.minY : window.maxY)
+        guard bottom > top else { return .zero }
+        return CGRect(x: window.minX, y: top, width: window.width, height: bottom - top)
     }
 }
