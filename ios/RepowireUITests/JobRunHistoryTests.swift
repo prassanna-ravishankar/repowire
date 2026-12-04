@@ -11,7 +11,11 @@ final class JobRunHistoryTests: XCTestCase {
                 textSize: variant == "largetext" ? "UICTContentSizeCategoryAccessibilityXXXL" : nil)
             app.launch()
             app.tab("Jobs")
-            app.reveal(app.buttons["jobs.recurring.cal-audit"]).tap()
+            // This first row is visible on entry. The shared upward-only reveal
+            // can scroll its tall accessibility-size label past the viewport.
+            let recurring = app.buttons["jobs.recurring.cal-audit"].waitToAppear()
+            XCTAssertTrue(recurring.isHittable, "The initial recurring job must be reachable before navigation")
+            recurring.tap()
             let newest = app.buttons["jobs.history.history-audit-0"]
             app.reveal(newest).waitToAppear()
             XCTAssertGreaterThanOrEqual(newest.frame.height, 44)
