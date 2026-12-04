@@ -168,22 +168,20 @@ struct MessageRow: View {
                 }
             }
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                HeaderRow {
-                    HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                        Text(sender)
-                            .font(.subheadline.weight(item.read ? .regular : .semibold))
-                            .foregroundStyle(Theme.Palette.foreground)
-                        Text(verb)
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.Palette.muted)
-                    }
-                } trailing: {
-                    Timestamp(date: item.date)
-                }
+                Text(sender)
+                    .font(.body.weight(item.read ? .regular : .semibold))
+                    .foregroundStyle(Theme.Palette.foreground)
                 Text(MarkdownBlocks.plainLine(item.text))
                     .font(.subheadline)
                     .foregroundStyle(Theme.Palette.muted)
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                HeaderRow {
+                    Text(verb)
+                        .font(.caption)
+                        .foregroundStyle(Theme.Palette.muted)
+                } trailing: {
+                    Timestamp(date: item.date)
+                }
                 // The same word the thread shows for a settled question.
                 if let tag = item.settledTag(name: { model.name(id: $0, fallback: $0) }) {
                     Label(tag.text, systemImage: tag.symbol)

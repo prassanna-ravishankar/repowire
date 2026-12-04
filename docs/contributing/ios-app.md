@@ -63,6 +63,8 @@ All traffic goes through the relay tunnel with `Authorization: Bearer <relay key
 
 Open questions are derived from the event log with the same rule the web dashboard uses: an `ask` carrying a `question` opens one, an `ack` with the same correlation id closes it. The **Messages** list is the inbox minus those questions.
 
+Agents and Inbox message rows put the identity first, the recorded question or message next, and state, machine or time below. Normal-size previews use at most two lines; accessibility text sizes wrap naturally. Agent runtime details remain in About → Runtime and in the row's accessibility value. Unread styling, question priority, grouping and tap destinations are unchanged. The opt-in `-fixtures -rowSamples` data adds long friendly labels and an offline timestamp for focused row review without changing peer identities or questions.
+
 Push is the daemon's `ios` inbox surface (`daemon-go/push`). When an item is stored, the inbox calls the surface, which sends one frame through the relay with the alert and the registered tokens. The relay signs the APNs request with its key and answers with the outcome, which becomes the push's trace stage. The alert's `repowire` payload carries `item_id`, `kind`, `from`, and, for an ask, `correlation_id` and the question's `options`; the notification actions use them.
 
 ## Quality gates
