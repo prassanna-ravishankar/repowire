@@ -46,6 +46,8 @@ final class NewestRequestProbeTests: XCTestCase {
         XCTAssertEqual(initial["stillMotion"], "false")
         XCTAssertEqual(initial["uiAnimations"], "true")
         XCTAssertEqual(initial["fits"], "false")
+        XCTAssertEqual(initial["requests"], "0")
+        XCTAssertEqual(initial["injected"], "false")
         capture(app, name: "Initial position")
         return app
     }
@@ -90,9 +92,28 @@ final class NewestRequestProbeTests: XCTestCase {
         state.name = name
         state.lifetime = .keepAlways
         add(state)
+        // Always retain physical observations before any failing state assertion
+        // can stop the test. These sequential AX samples are not atomic geometry.
+        let physical = XCTAttachment(
+            string: """
+                uptime=\(ProcessInfo.processInfo.systemUptime)
+                newest \(sample(app.staticTexts["probe.newest"]))
+                navigation \(sample(app.navigationBars.firstMatch))
+                composer \(sample(app.staticTexts["probe.composer"]))
+                jump \(sample(app.buttons["probe.jump"]))
+                """
+        )
+        physical.name = "\(name) physical observations"
+        physical.lifetime = .keepAlways
+        add(physical)
         let pixels = XCTAttachment(screenshot: app.screenshot())
         pixels.name = name
         pixels.lifetime = .keepAlways
         add(pixels)
+    }
+
+    private func sample(_ element: XCUIElement) -> String {
+        guard element.exists else { return "exists=false" }
+        return "exists=true hittable=\(element.isHittable) enabled=\(element.isEnabled) frame=\(element.frame)"
     }
 }
