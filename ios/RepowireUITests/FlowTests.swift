@@ -230,6 +230,9 @@ final class FlowTests: XCTestCase {
         }
         app.buttons["conversation.waiting.jump"].waitToAppear(10).tap()
         app.buttons["question.option.hosted"].waitToAppear(10)
+        XCTAssertTrue(option.isHittable, "Jump returns the answer controls to view")
+        XCTAssertGreaterThanOrEqual(option.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertLessThanOrEqual(option.frame.maxY, field.frame.minY)
         app.buttons["conversation.waiting.jump"].waitToDisappear(10)
         let returned = XCTAttachment(screenshot: app.screenshot())
         returned.name = "Question after explicit jump"
