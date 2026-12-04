@@ -444,6 +444,7 @@ final class FlowTests: XCTestCase {
         app.navigationBars["Run details"].waitToAppear()
         XCTAssertTrue(app.staticTexts["Recorded attempts"].waitToAppear().exists)
         app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.reveal(app.staticTexts["Earlier dependency audit"]).exists)
         app.navigationBars.buttons.firstMatch.tap()
         app.buttons["jobs.recurring.cal-first"].waitToAppear().tap()
         XCTAssertTrue(app.staticTexts["No run recorded yet."].waitToAppear().exists)

@@ -165,6 +165,10 @@ public actor FixtureMesh: MeshService {
         ]
         jobList[0].sourceKind = "calendar"
         jobList[0].sourceId = "cal-audit"
+        jobList.append(
+            Job(
+                jobId: "job-previous", title: "Earlier dependency audit", kind: "scheduled", state: "awaiting_input",
+                sourceKind: "calendar", sourceId: "cal-audit", assignedPeerId: "p-infra", updatedAt: stamp(30)))
         // A reply longer than the daemon's excerpt: the Conversation tab shows
         // it cut, with Show all (build 24's "a flag …").
         inboxItems.append(

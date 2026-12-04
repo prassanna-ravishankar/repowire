@@ -33,7 +33,7 @@ struct JobsView: View {
                     Label("Couldn’t refresh jobs", systemImage: "exclamationmark.triangle")
                     Text(error).font(.subheadline).foregroundStyle(Theme.Palette.muted)
                     if let read = model.jobsReadAt { Text("Last read \(read.formatted(.relative(presentation: .numeric)))").font(.caption) }
-                    Button("Try again") { Task { await model.reloadJobs() } }
+                    Button("Try again") { Task { await model.reloadJobs() } }.disabled(model.jobsLoading)
                 }
             }
             if !(model.jobGroups[.attention] ?? []).isEmpty {

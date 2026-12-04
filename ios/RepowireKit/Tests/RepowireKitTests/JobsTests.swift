@@ -58,6 +58,13 @@ import Testing
         #expect(pending.summary == nil)
     }
 
+    @Test func `concurrent active occurrences retain identity separately from the latest pointer`() async throws {
+        let page = try await FixtureMesh().jobs(group: .active, cursor: nil)
+        let audit = try #require(page.recurring.first { $0.id == "cal-audit" })
+        #expect(audit.lastOccurrenceWorkId == "job-1")
+        #expect(Set(page.work.filter { $0.calendarId == audit.id }.map(\.id)) == ["job-1", "job-previous"])
+    }
+
     @Test func `detail reads existing endpoints on the same explicit machine`() async throws {
         let api = StubProtocol.api("job-detail.test") { request in
             let body: String

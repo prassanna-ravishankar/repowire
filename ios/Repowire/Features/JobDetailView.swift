@@ -39,6 +39,22 @@ struct RecurringJobDetail: View {
                     Text("No run recorded yet.").foregroundStyle(Theme.Palette.muted)
                 }
             }
+            let active = (model.jobGroups[.active] ?? []).filter { $0.calendarId == shown.id }
+            if !active.isEmpty {
+                Section {
+                    ForEach(active) { run in
+                        NavigationLink {
+                            JobRunDetail(id: run.id, title: run.title ?? "Run")
+                        } label: {
+                            JobRow(job: run)
+                        }
+                    }
+                } header: {
+                    Text("Active runs loaded")
+                } footer: {
+                    Text("More active work may be available through Show more on Jobs. This is not a complete per-job history.")
+                }
+            }
             if let error { JobReadError(message: error, retry: load) }
             if loading { ProgressView("Reading job details") }
             if let prompt = shown.execution?.prompt?.body, !prompt.isEmpty {
@@ -241,7 +257,7 @@ private struct JobOutcome: View {
         } else if rawState == "failed" || rawState == "unavailable" {
             Text(status.stateReason == "executor_died" ? "The runner ended before completion was recorded." : "This run did not complete.")
             Text("No final report recorded.").font(.subheadline).foregroundStyle(Theme.Palette.muted)
-        } else if rawState == "completed" {
+        } else if ["completed", "cancelled", "expired"].contains(rawState ?? "") {
             Text("No final report recorded.").foregroundStyle(Theme.Palette.muted)
         } else {
             Text("No final report yet.").foregroundStyle(Theme.Palette.muted)
