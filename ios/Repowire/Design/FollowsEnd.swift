@@ -45,6 +45,8 @@ struct FollowsEnd: ViewModifier {
     /// Opt-in, bounded geometry history for fixture failures; never runs in normal use.
     private let diagnoses = ProcessInfo.processInfo.arguments.contains("-scrollDiagnostics")
     @State private var snapshots: [String] = []
+    @State private var publications = 0
+    @State private var lastPublished = "none"
 
     nonisolated struct Edge: Equatable {
         var height: CGFloat
@@ -66,6 +68,10 @@ struct FollowsEnd: ViewModifier {
                     fits: geometry.contentSize.height <= geometry.containerSize.height,
                     origin: CGPoint(x: -geometry.contentInsets.leading, y: -geometry.contentInsets.top))
             } action: { old, new in
+                if diagnoses {
+                    publications += 1
+                    lastPublished = "height=\(new.height) atEnd=\(new.atEnd) fits=\(new.fits) origin=\(new.origin)"
+                }
                 atEnd = new.atEnd
                 fits = new.fits
                 origin = new.origin
@@ -79,7 +85,7 @@ struct FollowsEnd: ViewModifier {
             .onScrollGeometryChange(for: String.self) { [diagnoses, slot] geometry in
                 guard diagnoses else { return "" }
                 return
-                    "offset=\(geometry.contentOffset) content=\(geometry.contentSize) container=\(geometry.containerSize) insets=\(geometry.contentInsets) visible=\(geometry.visibleRect) slot=\(slot)"
+                    "offset=\(geometry.contentOffset) content=\(geometry.contentSize) container=\(geometry.containerSize) insets=\(geometry.contentInsets) visible=\(geometry.visibleRect) slot=\(slot) computedAtEnd=\(geometry.visibleRect.maxY - (geometry.contentInsets.bottom - slot) >= geometry.contentSize.height - Theme.Size.tapTarget)"
             } action: { _, snapshot in
                 guard diagnoses else { return }
                 snapshots.append(
@@ -103,7 +109,10 @@ struct FollowsEnd: ViewModifier {
                     Color.clear.frame(width: Theme.Stroke.hairline, height: Theme.Stroke.hairline)
                         .accessibilityElement()
                         .accessibilityIdentifier("scroll.geometry")
-                        .accessibilityValue(snapshots.joined(separator: "\n"))
+                        .accessibilityValue(
+                            snapshots.joined(separator: "\n")
+                                + "\nCURRENT fits=\(fits) reading=\(reading) atEnd=\(atEnd) phase=\(phase) edge=\(String(describing: position.edge)) point=\(String(describing: position.point)) publications=\(publications) lastPublishedEdge=[\(lastPublished)]"
+                        )
                 }
             }
             .overlay(alignment: .topTrailing) {

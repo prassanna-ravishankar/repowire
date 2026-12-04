@@ -15,7 +15,7 @@ on:
         description: Test scope (focused modes are branch-local diagnostics)
         type: choice
         default: full
-        options: [full, short-question, scroll-and-contrast]
+        options: [full, short-question, scroll-and-contrast, newest-jump]
 
 jobs:
   simulator:
@@ -84,7 +84,9 @@ jobs:
         run: |
           set -euo pipefail
           tests=(-only-testing:RepowireUITests/FlowTests/testAQuestionThatScrolledAwayIsOneTapAway)
-          if [[ "$DIAGNOSTIC_SCOPE" == "scroll-and-contrast" ]]; then
+          if [[ "$DIAGNOSTIC_SCOPE" == "newest-jump" ]]; then
+            tests=(-only-testing:RepowireUITests/FlowTests/testAJumpButtonReturnsToTheNewestMessage)
+          elif [[ "$DIAGNOSTIC_SCOPE" == "scroll-and-contrast" ]]; then
             tests+=(
               -only-testing:RepowireUITests/FlowTests/testAJumpButtonReturnsToTheNewestMessage
               -only-testing:RepowireUITests/ContrastFixtureTests
