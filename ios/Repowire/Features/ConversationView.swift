@@ -984,8 +984,8 @@ private struct EntryView: View {
 
     private func caption(_ sent: AppModel.SentAsk) -> String? {
         switch sent.delivery {
-        case .sending: "Sending…"
-        case .failed: nil
+        case .sending: sent.step ?? "Sending…"
+        case .failed: sent.step
         case nil: sent.notify == true ? "Notified" : nil
         }
     }
