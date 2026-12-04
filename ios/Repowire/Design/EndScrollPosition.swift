@@ -37,4 +37,11 @@ struct EndScrollPosition {
             position.scrollTo(edge: .bottom)
         }
     }
+
+    /// The explicit jump action, shared with the debug scroll mechanism probe.
+    mutating func jumpToLatest(reading: inout Bool, unseen: inout Int) {
+        reading = false
+        unseen = 0
+        withAnimation(Theme.Motion.standard) { scrollToLatest() }
+    }
 }

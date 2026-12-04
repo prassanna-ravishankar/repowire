@@ -26,7 +26,7 @@ struct RepowireApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            content
                 .environment(model)
                 // Chrome is monochrome, as current iOS 26 chat apps draw it:
                 // toolbar glyphs and the selected tab take the text colour.
@@ -55,6 +55,20 @@ struct RepowireApp: App {
             default: break
             }
         }
+    }
+
+    @ViewBuilder private var content: some View {
+        #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-fixtures"),
+                ProcessInfo.processInfo.arguments.contains("-newestProbe")
+            {
+                NewestRequestProbe()
+            } else {
+                RootView()
+            }
+        #else
+            RootView()
+        #endif
     }
 }
 

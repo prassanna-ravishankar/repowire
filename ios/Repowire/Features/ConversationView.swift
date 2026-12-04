@@ -593,9 +593,7 @@ struct ConversationView<Top: View>: View {
             // The scroll view's edge, which respects the composer's inset.
             // Only scrolls: arriving at the bottom hides the chip, and scrolling
             // up again brings it back.
-            reading = false
-            unseen = 0
-            withAnimation(Theme.Motion.standard) { scroll.scrollToLatest() }
+            scroll.jumpToLatest(reading: &reading, unseen: &unseen)
         } label: {
             Image(systemName: "chevron.down")
                 .font(.subheadline.weight(.medium))
