@@ -42,7 +42,11 @@ function parseTimestamp(value: string | null | undefined): Date | null {
   if (Number(hourText) > 23 || Number(minuteText) > 59 || Number(secondText) > 59) return null;
   if (zone !== "Z" && (Number(zone.slice(1, 3)) > 23 || Number(zone.slice(4, 6)) > 59)) return null;
   const instant = Date.parse(value);
-  return Number.isFinite(instant) ? new Date(instant) : null;
+  if (!Number.isFinite(instant)) return null;
+  const date = new Date(instant);
+  // Offset normalization must stay in the daemon's four-digit UTC year range.
+  const utcYear = date.getUTCFullYear();
+  return utcYear >= 0 && utcYear <= 9999 ? date : null;
 }
 
 /** Basis identifies the source, not its validity; invalid/unknown stays unknown. */

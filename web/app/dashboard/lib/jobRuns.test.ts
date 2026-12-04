@@ -70,6 +70,16 @@ describe("runTimestamp", () => {
     expect(runTimestamp(run({ timestamp_basis: "scheduled", scheduled_due_at: "invalid", created_at: "2026-12-04T09:00:00Z" }))).toBeNull();
   });
 
+  it.each(["9999-12-31T23:00:00-02:00", "0000-01-01T00:00:00+01:00"])("keeps out-of-range normalized UTC timestamp %s unknown for either basis", (timestamp) => {
+    expect(runTimestamp(run({ timestamp_basis: "created", created_at: timestamp }))).toBeNull();
+    expect(runTimestamp(run({ timestamp_basis: "scheduled", scheduled_due_at: timestamp }))).toBeNull();
+  });
+
+  it.each(["0000-01-01T00:00:00Z", "9999-12-31T23:59:59Z"])("preserves valid UTC boundary year in %s", (timestamp) => {
+    expect(runTimestamp(run({ timestamp_basis: "created", created_at: timestamp }))?.toISOString()).toBe(timestamp.replace("Z", ".000Z"));
+    expect(runTimestamp(run({ timestamp_basis: "scheduled", scheduled_due_at: timestamp }))?.toISOString()).toBe(timestamp.replace("Z", ".000Z"));
+  });
+
   it("keeps an unrecognized timestamp basis unknown", () => {
     const future = { ...run({ created_at: "2026-12-04T09:00:00Z" }), timestamp_basis: "future" } as unknown as JobRun;
     expect(runTimestamp(future)).toBeNull();
