@@ -7,6 +7,8 @@ import Foundation
 /// matches by its words, inside the window its source can lag the record
 /// by, nearest first, and stands for one message only. So "ok" sent twice a
 /// minute apart stays twice even when only one of them has an echo yet.
+// TODO(#891): once the daemon sends `message_id` on Direct items, match by
+// ids only, with words kept just for an older daemon without the field.
 public enum EchoMatch {
     public struct Echo: Hashable, Sendable {
         public var messageId: String?
