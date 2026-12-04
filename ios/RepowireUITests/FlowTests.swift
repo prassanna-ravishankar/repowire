@@ -47,6 +47,23 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.segmentedControls["inbox.filter"].buttons["Needs you"].isSelected)
     }
 
+    /// The same short-thread policy in the Conversation tab, whose header and
+    /// tab bar claim different insets from the pushed agent thread.
+    func testAShortConversationKeepsItsQuestionAboveTheKeyboard() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.buttons["conversation.talkingTo"].waitToAppear().tap()
+        app.buttons["picker.docs"].waitToAppear().tap()
+        let option = app.buttons["question.option.hosted"].waitToAppear()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        app.keyboards.firstMatch.waitToAppear()
+        option.waitToAppear()
+        XCTAssertTrue(option.isHittable)
+        XCTAssertGreaterThanOrEqual(option.frame.minY, app.buttons["conversation.talkingTo"].frame.maxY)
+        XCTAssertLessThanOrEqual(option.frame.maxY, field.frame.minY)
+    }
+
     func testZoomStepsBetweenDirectChatterAndAll() {
         let app = XCUIApplication.fixtures()
         app.launch()
@@ -179,13 +196,30 @@ final class FlowTests: XCTestCase {
         app.buttons["composer.reply.dismiss"].waitToAppear().tap()
         let field = app.textViews["composer.text"].waitToAppear()
         field.tap()
+        app.buttons["question.option.hosted"].waitToAppear()
+        let option = app.buttons["question.option.hosted"]
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        XCTAssertTrue(option.isHittable)
+        XCTAssertGreaterThanOrEqual(option.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertLessThanOrEqual(option.frame.maxY, field.frame.minY)
+        let visible = XCTAttachment(screenshot: app.screenshot())
+        visible.name = "Short question with keyboard"
+        visible.lifetime = .keepAlways
+        add(visible)
         for n in 1...3 {
             field.typeText("Note \(n): " + String(repeating: "the relay guide needs a section on push tokens. ", count: 5))
             app.buttons["composer.send"].tap()
         }
         app.buttons["conversation.waiting.jump"].waitToAppear(10).tap()
         app.buttons["question.option.hosted"].waitToAppear(10)
+        XCTAssertTrue(option.isHittable, "Jump returns the answer controls to view")
+        XCTAssertGreaterThanOrEqual(option.frame.minY, app.navigationBars.firstMatch.frame.maxY)
+        XCTAssertLessThanOrEqual(option.frame.maxY, field.frame.minY)
         app.buttons["conversation.waiting.jump"].waitToDisappear(10)
+        let returned = XCTAttachment(screenshot: app.screenshot())
+        returned.name = "Question after explicit jump"
+        returned.lifetime = .keepAlways
+        add(returned)
     }
 
     func testAnAnswerFromAnotherSurfaceShowsOnceWithoutItsFrame() {
@@ -512,6 +546,20 @@ final class FlowTests: XCTestCase {
         app.buttons["Close"].firstMatch.tap()
         // Back in the thread, the reply carries a hint row to the message.
         app.element("conversation.replyHint").waitToAppear()
+    }
+
+    func testALongThreadOpensAtItsNewestMessage() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.openOrchestrator()
+        let field = app.textViews["composer.text"].waitToAppear()
+        let newest = app.bubble("Slice 2 is the conversation view").waitToAppear()
+        let visible = NSPredicate { _, _ in newest.isHittable && newest.frame.maxY <= field.frame.minY }
+        wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], timeout: 10)
+        let pixels = XCTAttachment(screenshot: app.screenshot())
+        pixels.name = "Long thread after first load"
+        pixels.lifetime = .keepAlways
+        add(pixels)
     }
 
     func testALongMessageStaysAboveTheKeyboard() {
