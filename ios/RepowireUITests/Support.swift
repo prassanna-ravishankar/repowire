@@ -29,6 +29,8 @@ extension XCUIApplication {
         let button = tabBars.buttons[name]
         if !button.waitForExistence(timeout: 1) { swipeDown() }
         button.waitToAppear().tap()
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: button)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed, "\(name) tab did not become selected after its tap")
     }
 
     /// A message bubble: VoiceOver reads it as "You: <text>", so match the text inside.
