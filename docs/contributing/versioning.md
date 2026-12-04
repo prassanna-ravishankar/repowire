@@ -2,11 +2,11 @@
 
 Repowire is pre-1.0.
 
-- **Patch** (`0.x.Y`): bug fixes, cleanup, small additions.
-- **Minor** (`0.X.0`): significant new features or breaking changes.
-- After `0.9.x` we move to `0.10.0`, `0.11.0`, and so on. `1.0.0` is an intentional decision, not an automatic bump.
+- **Patch** (`0.x.Y`): the normal release increment for every change while Repowire is pre-1.0, including new features, schema migrations, and compatibility changes. Stay within the current minor line (for example, `0.23.0` → `0.23.1`).
+- **Minor** (`0.X.0`): change the minor line only when the project owner explicitly requests it. Do not infer a minor release from the size of a feature or a schema/compatibility boundary, or delay an otherwise authorized release for that reason.
+- `1.0.0` is also an explicit owner decision, never an automatic bump.
 
-The CLI, MCP, and HTTP surfaces prefer additions over breaks, but explicit breaks happen between minor versions when the design wants them.
+The CLI, MCP, and HTTP surfaces prefer additions over breaks. Document any compatibility change and its migration/recovery requirements regardless of the version number. Patch numbering does not waive exact-source review, CI, backup, migration, rollback, or rollout checks.
 
 ## Releasing
 
