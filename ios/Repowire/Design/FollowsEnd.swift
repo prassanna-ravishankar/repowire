@@ -131,6 +131,14 @@ struct FollowsEnd: ViewModifier {
     /// origin; overflowing content and explicit question-ID jumps keep their
     /// original targets. This is request normalization, not a geometry timer.
     private func normalizeBottomRequest() {
+        #if DEBUG
+            // A controlled fixture baseline, with the same geometry probes.
+            if ProcessInfo.processInfo.arguments.contains("-fixtures")
+                && ProcessInfo.processInfo.arguments.contains("-baselineBottomRequests")
+            {
+                return
+            }
+        #endif
         guard fits, position.edge == .bottom else { return }
         position.scrollTo(point: origin)
     }

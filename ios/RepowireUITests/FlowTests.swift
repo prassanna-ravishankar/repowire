@@ -614,14 +614,24 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the end of the reply there is nothing to jump to")
     }
 
-    func testAJumpButtonReturnsToTheNewestMessage() {
-        let app = XCUIApplication.fixtures(extra: ["-scrollDiagnostics"])
+    func testAJumpButtonReturnsToTheNewestMessage() { exerciseRepeatedJump(extra: ["-scrollDiagnostics"]) }
+
+    func testAJumpButtonReturnsWithoutDiagnostics() { exerciseRepeatedJump(extra: []) }
+
+    /// Same diagnostics and navigation, with the new normalization disabled.
+    func testBaselineJumpButtonReturnsToTheNewestMessage() {
+        exerciseRepeatedJump(extra: ["-scrollDiagnostics", "-baselineBottomRequests"])
+    }
+
+    private func exerciseRepeatedJump(extra: [String]) {
+        let app = XCUIApplication.fixtures(extra: extra)
         app.launch()
         func assertJumpClears(file: StaticString = #filePath, line: UInt = #line) {
             let jump = app.buttons["conversation.jump"]
             let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: jump)
             let result = XCTWaiter().wait(for: [gone], timeout: 15)
-            let state = app.element("scroll.geometry").value as? String ?? "No geometry"
+            let probe = app.element("scroll.geometry")
+            let state = probe.exists ? probe.value as? String ?? "No geometry" : "Diagnostics disabled"
             let history = XCTAttachment(string: state)
             history.name = "Newest-message jump geometry"
             history.lifetime = .keepAlways

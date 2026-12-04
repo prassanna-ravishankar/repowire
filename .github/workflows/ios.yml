@@ -15,12 +15,12 @@ on:
         description: Test scope (focused modes are branch-local diagnostics)
         type: choice
         default: full
-        options: [full, short-question, scroll-and-contrast, newest-jump]
+        options: [full, short-question, scroll-and-contrast, newest-jump, jump-comparison]
 
 jobs:
   simulator:
     runs-on: macos-26
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'scroll-and-contrast' && 25 || github.event_name == 'workflow_dispatch' && inputs.scope == 'short-question' && 20 || 60 }}
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.scope != 'full' && 35 || 60 }}
     env:
       DIAGNOSTIC: ${{ github.event_name == 'workflow_dispatch' && inputs.scope != 'full' }}
     steps:
@@ -75,7 +75,7 @@ jobs:
 
       - name: Focused scroll and contrast diagnostics
         if: env.DIAGNOSTIC == 'true'
-        timeout-minutes: ${{ inputs.scope == 'scroll-and-contrast' && 18 || 12 }}
+        timeout-minutes: ${{ inputs.scope == 'jump-comparison' && 25 || 18 }}
         env:
           IOS_SIM_DEVICE: ${{ steps.sim.outputs.device }}
           IOS_SIM_OS: ${{ steps.sim.outputs.os }}
@@ -84,7 +84,13 @@ jobs:
         run: |
           set -euo pipefail
           tests=(-only-testing:RepowireUITests/FlowTests/testAQuestionThatScrolledAwayIsOneTapAway)
-          if [[ "$DIAGNOSTIC_SCOPE" == "newest-jump" ]]; then
+          if [[ "$DIAGNOSTIC_SCOPE" == "jump-comparison" ]]; then
+            tests=(
+              -only-testing:RepowireUITests/FlowTests/testAJumpButtonReturnsWithoutDiagnostics
+              -only-testing:RepowireUITests/FlowTests/testBaselineJumpButtonReturnsToTheNewestMessage
+              -only-testing:RepowireUITests/FlowTests/testAJumpButtonReturnsToTheNewestMessage
+            )
+          elif [[ "$DIAGNOSTIC_SCOPE" == "newest-jump" ]]; then
             tests=(-only-testing:RepowireUITests/FlowTests/testAJumpButtonReturnsToTheNewestMessage)
           elif [[ "$DIAGNOSTIC_SCOPE" == "scroll-and-contrast" ]]; then
             tests+=(
@@ -99,8 +105,8 @@ jobs:
             "${tests[@]}" \
             -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 120 \
-            -maximum-test-execution-time-allowance 180
+            -default-test-execution-time-allowance 300 \
+            -maximum-test-execution-time-allowance 300
 
       - name: Quality gates, UI tests, and screenshots
         if: env.DIAGNOSTIC != 'true'
