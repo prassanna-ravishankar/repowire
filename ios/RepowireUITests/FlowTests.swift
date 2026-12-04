@@ -420,6 +420,21 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["item.showAll"].exists, "Shown in full, nothing left to show")
     }
 
+    /// Show all on the newest message, while you are at the end: the tab
+    /// follows the text it pulled in down to its last line (#845, web #843).
+    func testShowAllAtTheEndFollowsTheText() {
+        let app = XCUIApplication.fixtures(extra: ["-excerptOnly", "-cutNewest"])
+        app.launch()
+        let showAll = app.buttons["item.showAll"].firstMatch.waitToAppear()
+        XCTAssertTrue(showAll.isHittable, "The tab opens at its newest message, the cut one")
+        showAll.tap()
+        let end = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Nothing else is blocked'")).firstMatch
+        end.waitToAppear(10)
+        // No swipe: the tab took the reply's new last line into view itself.
+        let settled = NSPredicate { _, _ in end.isHittable && end.frame.maxY <= app.frame.maxY }
+        wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 5)
+    }
+
     func testCollapsingACircleHidesItsPeers() {
         let app = XCUIApplication.fixtures()
         app.launch()

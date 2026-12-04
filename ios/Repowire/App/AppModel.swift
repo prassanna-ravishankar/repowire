@@ -389,7 +389,9 @@ final class AppModel {
     private static var fixtureRegistry: Bool { !ProcessInfo.processInfo.arguments.contains("-noMachines") }
     /// The fixture mesh, shaped by the launch arguments below.
     private static func fixtureMesh() -> FixtureMesh {
-        FixtureMesh(registry: fixtureRegistry, nameless: fixtureNameless, excerptOnly: fixtureExcerptOnly)
+        FixtureMesh(
+            registry: fixtureRegistry, nameless: fixtureNameless, excerptOnly: fixtureExcerptOnly,
+            cutNewest: ProcessInfo.processInfo.arguments.contains("-cutNewest"))
     }
 
     /// `-excerptOnly`: /conversation as a daemon before v0.22.0 serves it.

@@ -22,7 +22,11 @@ public actor FixtureMesh: MeshService {
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
 
-    public init(now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false) {
+    /// `cutNewest`: the long reply is the newest item, so Show all grows the
+    /// Conversation tab at its end (#845).
+    public init(
+        now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, cutNewest: Bool = false
+    ) {
         self.registry = registry
         self.excerptOnly = excerptOnly
         let stamp = { (minutesAgo: Double) in FixtureMesh.iso(now.addingTimeInterval(-minutesAgo * 60)) }
@@ -166,7 +170,7 @@ public actor FixtureMesh: MeshService {
                     clear old fixtures before the race tests, which is behind a flag in the CI config. Once both are settled I will \
                     tag the release, post the notes, and switch the hosted daemon. Nothing else is blocked.
                     """,
-                createdAt: stamp(20), read: true, fromPeerId: "p-orch"))
+                createdAt: stamp(cutNewest ? 0 : 20), read: true, fromPeerId: "p-orch"))
         if nameless {
             // A record home holds no name for (daemon #829): its naming items
             // aged out. Only remote{} says who: an agent on spare-box.
