@@ -68,8 +68,17 @@ struct RootView: View {
                 OnboardingView()
                     .transition(.opacity)
             case .connected:
-                MainView()
-                    .transition(.opacity)
+                #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("-fixtures")
+                        && ProcessInfo.processInfo.arguments.contains("-contrastFixture")
+                    {
+                        ContrastFixture()
+                    } else {
+                        MainView().transition(.opacity)
+                    }
+                #else
+                    MainView().transition(.opacity)
+                #endif
             }
         }
         .animation(Theme.Motion.standard, value: model.phase)

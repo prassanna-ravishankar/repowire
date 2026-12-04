@@ -103,6 +103,8 @@ Tokens live in `ios/Repowire/Design/Theme.swift` and mirror [Design system](desi
 
 For scroll failures, fixture runs can opt into `-scrollDiagnostics`. The `scroll.geometry` accessibility value keeps the last 16 geometry changes (content offset/size, container, insets, visible rectangle and chip slot), with the follow policy's fit, reading, phase and explicit-follow count. The short-question flow attaches this history before and after opening the keyboard and checks the answer stays visible and hittable. Diagnostics do not change the scroll policy; a zero follow count alone does not prove the default anchor or keyboard kept content visible.
 
+Debug fixture runs can also take `-contrastFixture`: the real agent bubble's numbered Markdown and approval chips render centered without a scroll view or translucent chrome. `ContrastFixtureTests` audit light and dark contrast with no exemptions, retain screenshots and element frames before/after, and fail if the audit moves those elements. This isolates normal component rendering; it does not validate VoiceOver navigation or excuse contrast failures in the conversation audit.
+
 `AccessibilityAuditTests` run Apple's accessibility audit on every screen in light and dark: contrast, hit regions, element descriptions, and clipped text. Exemptions are explicit in the test and each states its reason: text under translucent bars, disabled controls, the system search field, hostnames read as written, and Dynamic Type sizing, which the large-text screenshot variant checks instead.
 
 ### Rendering screens without a simulator
