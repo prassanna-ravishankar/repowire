@@ -380,19 +380,28 @@ struct ConversationView<Top: View>: View {
         // daemon's record (any surface, and messages that reached the agent
         // mid-turn); else this phone's own record of what it sent.
         let normalized = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines) }
-        let human = turns.compactMap(\.envelope).filter(\.isFromHuman)
-        var shown = Set(human.map { normalized($0.body) })
-        // A verified turn names the very message it delivered; an unverified
-        // one only claims to, so it matches by text alone.
-        let shownIds = Set(human.filter(\.verified).compactMap(\.messageId))
-        let fromDaemon = (model.humanMessages[peer.peerId] ?? []).filter { message in
-            guard !shownIds.contains(message.messageId) else { return false }
-            // An answer's record can keep the daemon's frame; compare its words.
-            let words = message.text.map { MessageEnvelope.answerFrame($0)?.body ?? $0 }
-            guard let text = words.map(normalized), !shown.contains(text) else { return false }
-            shown.insert(text)
-            return true
+        // Each transcript turn that delivered one of your messages is its echo:
+        // a verified one names the message's id, any other only its words and
+        // time (EchoMatch: within a second, so "ok" sent twice stays twice).
+        let echoes = turns.compactMap { turn -> EchoMatch.Echo? in
+            guard let envelope = turn.envelope, envelope.isFromHuman else { return nil }
+            return EchoMatch.Echo(
+                messageId: envelope.verified ? envelope.messageId : nil, text: EchoMatch.normalized(envelope.body), date: turn.date)
         }
+        // An answer's record can keep the daemon's frame; compare its words.
+        let daemonWords = { (message: PeerMessage) in message.text.map { MessageEnvelope.answerFrame($0)?.body ?? $0 } ?? "" }
+        let daemon = EchoMatch.unmatched(
+            // Only a msg- id is the one a transcript turn names (the inb- record's own is not).
+            model.humanMessages[peer.peerId] ?? [], id: { $0.messageId.hasPrefix("msg-") ? $0.messageId : nil }, text: daemonWords,
+            date: \.date, echoes: echoes, window: EchoMatch.delivered)
+        let fromDaemon = daemon.records
+        // A message this phone sent shows once: as the transcript's echo or
+        // the daemon's record of it, whichever has it.
+        let recorded =
+            daemon.echoes
+            + (model.humanMessages[peer.peerId] ?? []).map {
+                EchoMatch.Echo(messageId: nil, text: EchoMatch.normalized(daemonWords($0)), date: $0.date)
+            }
         let daemonAsks = Set(fromDaemon.compactMap(\.correlationId))
         // An answer the agent's own thread already shows (its user turn for
         // the ack, as the web reads it): not drawn twice.
@@ -406,11 +415,14 @@ struct ConversationView<Top: View>: View {
                 }
                 return ids
             })
-        let fromPhone = model.sent(to: peer)
-            .filter { $0.answers.map { !carried.contains($0) } ?? true }
-            // Answers never reach the transcript, so no text there stands for them.
-            .filter { $0.answers != nil || (!daemonAsks.contains($0.correlationId) && !shown.contains(normalized($0.text))) }
-            .map { Entry.sent($0) }
+        let phoneSent = model.sent(to: peer).filter { $0.answers.map { !carried.contains($0) } ?? true }
+        // Answers never reach the transcript, so no echo stands for them.
+        let phoneAnswers = phoneSent.filter { $0.answers != nil }
+        let phoneMessages = EchoMatch.unmatched(
+            phoneSent.filter { $0.answers == nil && !daemonAsks.contains($0.correlationId) },
+            id: { _ in nil }, text: \.text, date: \.sentAt, echoes: recorded, window: EchoMatch.recorded
+        ).records
+        let fromPhone = (phoneMessages + phoneAnswers).map { Entry.sent($0) }
         // Your answers to its asks, from any surface, in the daemon's record;
         // this phone's own record covers an older daemon and the moment before.
         let answeredHere = Set(model.sent(to: peer).compactMap(\.answers))
