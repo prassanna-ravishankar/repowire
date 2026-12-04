@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConversationView, INITIAL_TALK, newestOpenAsk, talkAt, type TalkState } from "./ConversationView";
-import type { ConvItem, OpenAsk } from "../lib/conversation";
+import { useConversations, type ConvItem, type OpenAsk } from "../lib/conversation";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -116,10 +116,11 @@ function Harness({
 }) {
   const [talk, setTalk] = useState<TalkState>(initial);
   const [signal, setSignal] = useState(0);
+  const { rows } = useConversations("", signal);
   latestTalk = talk;
   bump = () => setSignal((n) => n + 1);
   jump = (id) => setTalk((prev) => talkAt(prev, id));
-  return <ConversationView apiBase="" signal={signal} talk={talk} onTalk={setTalk} onNeedsYou={onNeedsYou} onMarkRead={onMarkRead} agents={agents} />;
+  return <ConversationView rows={rows} apiBase="" signal={signal} talk={talk} onTalk={setTalk} onNeedsYou={onNeedsYou} onMarkRead={onMarkRead} agents={agents} />;
 }
 
 /** The thread shows text (the Replying-to chip may repeat it). */
@@ -694,7 +695,7 @@ describe("ConversationView answers", () => {
 describe("ConversationView notice", () => {
   it("shows a quiet line under the header when given one", async () => {
     stubFetch();
-    render(<ConversationView apiBase="" signal={0} talk={INITIAL_TALK} onTalk={() => {}} onNeedsYou={() => {}} onMarkRead={() => {}} notice="The orchestrator is offline." />);
+    render(<ConversationView rows={ROWS.conversations} apiBase="" signal={0} talk={INITIAL_TALK} onTalk={() => {}} onNeedsYou={() => {}} onMarkRead={() => {}} notice="The orchestrator is offline." />);
     expect((await screen.findByTestId("conversation-notice")).textContent).toBe("The orchestrator is offline.");
   });
 });
