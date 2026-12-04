@@ -335,3 +335,34 @@ func TestUnpagedJobsTooLargeIs413(t *testing.T) {
 		t.Fatalf("a page is still answered: %d", code)
 	}
 }
+
+// Every row names its list view (group), by the same rule as the group
+// queries, so a client grouping the default view itself agrees with them
+// (old failures under closed, not attention).
+func TestRowsCarryTheirGroup(t *testing.T) {
+	srv, raw := pagingFixtureDB(t)
+	old := time.Now().UTC().Add(-30 * 24 * time.Hour).Format("2006-01-02T15:04:05.000000+00:00")
+	if _, err := raw.Exec(`UPDATE tracked_work SET updated_at = ? WHERE state = 'unavailable'`, old); err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range []string{"active", "attention", "closed"} {
+		_, page := getJobs(t, srv, "/jobs?view=summary&limit=500&group="+group)
+		for _, raw := range anyList(page["work"]) {
+			if row := raw.(map[string]any); row["group"] != group {
+				t.Errorf("group %s lists a %v row marked %v", group, row["state"], row["group"])
+			}
+		}
+		for _, raw := range anyList(page["recurring"]) {
+			row := raw.(map[string]any)
+			if want := map[bool]string{true: "closed", false: "active"}[row["state"] == "cancelled"]; row["group"] != want {
+				t.Errorf("recurring %v marked %v", row["state"], row["group"])
+			}
+		}
+	}
+	_, all := getJobs(t, srv, "/jobs?view=summary")
+	for _, raw := range anyList(all["work"]) {
+		if row := raw.(map[string]any); row["state"] == "unavailable" && row["group"] != "closed" {
+			t.Errorf("an old unavailable row in the unpaged list is %v", row["group"])
+		}
+	}
+}
