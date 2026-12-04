@@ -105,14 +105,17 @@ struct Composer: View {
                     .padding(.horizontal, Theme.Space.s)
                     .accessibilityIdentifier("composer.error")
             }
-            if let replyLine {
-                HStack(spacing: Theme.Space.s) {
-                    Label(replyLine, systemImage: "arrowshape.turn.up.left.fill")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.Palette.accent)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Button("Send a new message instead", systemImage: "xmark", action: dismissReply)
+            HStack(alignment: .top, spacing: Theme.Space.s) {
+                Text(
+                    "\(Text(replying ? "Reply to" : "To").foregroundStyle(Theme.Palette.muted)) \(Text(destination).fontWeight(.semibold))"
+                )
+                .font(.footnote)
+                .foregroundStyle(Theme.Palette.foreground)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("composer.destination")
+                Spacer(minLength: 0)
+                if replyTo != nil, quote == nil {
+                    Button(replying ? "Send a new message instead" : "Dismiss question reply", systemImage: "xmark", action: dismissReply)
                         .labelStyle(.iconOnly)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(Theme.Palette.muted)
@@ -120,13 +123,12 @@ struct Composer: View {
                         .contentShape(.rect)
                         .accessibilityIdentifier("composer.reply.dismiss")
                 }
-                .padding(.leading, Theme.Space.m)
-                .transition(.opacity)
-                // A container of its own, so the id names the row and the
-                // dismiss button keeps its own.
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("composer.reply")
             }
+            .padding(.horizontal, Theme.Space.m)
+            // The identity is read before the field. Its existing dismiss action
+            // stays separate; the destination itself is not a picker or button.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(replying ? "composer.reply" : "composer.context")
             // One pill, as ChatGPT draws it: + on the left, what you write, send on the right.
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 if !attachments.isEmpty {
@@ -167,7 +169,21 @@ struct Composer: View {
         }
         .padding(.horizontal, Theme.Space.m)
         .padding(.vertical, Theme.Space.s)
-        .onAppear { text = UserDefaults.standard.string(forKey: draftKey) ?? "" }
+        .onAppear {
+            text = UserDefaults.standard.string(forKey: draftKey) ?? ""
+            #if DEBUG
+                // A real bound attachment for the answer→message caption case.
+                // Default off; no file picker, send, or live service is involved.
+                let arguments = ProcessInfo.processInfo.arguments
+                if arguments.contains("-fixtures"), arguments.contains("-recipientSampleAttachment"),
+                    ["p-infra", "p-orch"].contains(peer.peerId),
+                    attachments.isEmpty
+                {
+                    attachments.append(
+                        PendingAttachment(data: Data("fixture".utf8), filename: "recipient-fixture.txt", contentType: "text/plain"))
+                }
+            #endif
+        }
         .onChange(of: text) { _, value in
             UserDefaults.standard.set(value, forKey: draftKey)
             error = nil
@@ -216,12 +232,23 @@ struct Composer: View {
     /// A written answer to the open ask; attachments go as a message of their own.
     private var replying: Bool { replyTo != nil && quote == nil && attachments.isEmpty }
 
-    /// The slim chip above the field: the ask it answers, or the quote.
-    private var replyLine: String? {
-        // The reply sheet shows the quoted message itself: no chip for it.
-        if quote != nil { return nil }
-        guard let replyTo else { return nil }
-        return "Replying to \(model.name(id: replyTo.fromPeerId, fallback: replyTo.from))"
+    /// Presentation of the same effective branch as send(): a written answer
+    /// addresses its question; ordinary/quoted/file sends address Composer.peer.
+    /// No routing or draft state is derived from this read-only identity.
+    private var destination: String {
+        let name: String
+        let target: Peer?
+        if replying, let replyTo {
+            name = model.name(id: replyTo.fromPeerId, fallback: replyTo.from)
+            target = replyTo.fromPeerId.flatMap(model.peer(id:))
+        } else {
+            name = model.name(peer)
+            target = peer
+        }
+        if let target, model.showsMachines || model.isRemote(target), let machine = model.machineName(target) {
+            return "\(name) · \(machine)"
+        }
+        return name
     }
 
     /// The quote as markdown at the top of the message, cut to a few lines.

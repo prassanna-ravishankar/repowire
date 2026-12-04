@@ -13,6 +13,15 @@ struct RepowireApp: App {
         if arguments.contains("-fixtures") {
             // Fixture runs start from a clean slate so UI tests stay independent.
             UserDefaults.standard.removeObject(forKey: "peers.collapsedCircles")
+            if arguments.contains("-recipientSamples") {
+                // Known, different per-peer fixture drafts expose a target
+                // transition; they do not change real draft lifetime/ownership.
+                UserDefaults.standard.set("Orchestrator saved draft", forKey: "draft.p-orch")
+                UserDefaults.standard.set("Docs saved draft", forKey: "draft.p-docs")
+                for peer in ["p-infra", "p-gpu", "p-review"] {
+                    UserDefaults.standard.removeObject(forKey: "draft.\(peer)")
+                }
+            }
         }
         _model = State(initialValue: AppModel(fixtures: arguments.contains("-fixtures"), onboarding: arguments.contains("-onboarding")))
         // UI tests: no UIKit animation either (pushes, sheets, menus).
