@@ -213,6 +213,7 @@ func TestOwnedSQLitePreservesDriverInterfacesAndCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = conn.Close() })
 	if err := conn.Raw(func(raw any) error {
 		_, ok := raw.(sqliteConnection)
 		if !ok {
@@ -229,10 +230,12 @@ func TestOwnedSQLitePreservesDriverInterfacesAndCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	txCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	tx, err := s.db.BeginTx(txCtx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer tx.Rollback()
 	cancel()
 	if _, err := tx.ExecContext(txCtx, "SELECT 1"); err == nil {
 		t.Fatal("cancelled transaction executed")
@@ -241,7 +244,7 @@ func TestOwnedSQLitePreservesDriverInterfacesAndCancellation(t *testing.T) {
 	if err := s.db.PingContext(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Exercise actual SQL execution cancellation, then reuse the same pool.
+	// A pre-cancelled request is rejected, then the same pool remains usable.
 	qctx, stop := context.WithCancel(ctx)
 	stop()
 	if _, err := s.db.ExecContext(qctx, "SELECT 1"); !errors.Is(err, context.Canceled) {
