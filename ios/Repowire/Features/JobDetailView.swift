@@ -17,8 +17,8 @@ struct RecurringJobDetail: View {
         List {
             Section {
                 Text(shown.title ?? "Recurring job").font(.title2.weight(.semibold)).textSelection(.enabled)
-                Label(scheduleState, systemImage: shown.state == "cancelled" ? "slash.circle" : "calendar")
-                    .foregroundStyle(Theme.Palette.muted)
+                JobStatusLine(
+                    label: scheduleState, symbol: shown.state == "cancelled" ? "slash.circle" : "calendar", tint: Theme.Palette.muted)
                 if shown.state == "active", let date = shown.nextDueAt.flatMap(jobDate) {
                     LabeledContent("Next scheduled run") { Text(date, format: .dateTime.month().day().hour().minute()) }
                 }
@@ -239,6 +239,22 @@ struct JobRunDetail: View {
     }
 }
 
+/// Keep the scaling text as its own accessible node instead of a combined
+/// Label row whose fixed accessibility bounds can clip at larger text sizes.
+private struct JobStatusLine: View {
+    let label: String
+    let symbol: String
+    let tint: Color
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+            Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
+            Text(label).foregroundStyle(tint).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
 private struct JobOutcome: View {
     let status: JobStatus
     let result: JobResult?
@@ -247,7 +263,7 @@ private struct JobOutcome: View {
     var body: some View {
         let rawState = result?.state ?? status.state
         let state = JobState(rawState)
-        Label(state.label, systemImage: state.symbol).foregroundStyle(state.tint)
+        JobStatusLine(label: state.label, symbol: state.symbol, tint: state.tint)
         if let summary = result?.summary ?? status.resultSummary, !summary.isEmpty {
             MarkdownBody(summary).textSelection(.enabled)
             Text(rawState == "completed" ? "Agent’s final report" : "Recorded report").font(.caption).foregroundStyle(

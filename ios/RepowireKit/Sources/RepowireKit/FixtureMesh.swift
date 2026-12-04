@@ -564,7 +564,11 @@ public actor FixtureMesh: MeshService {
             jobId: job.id, title: job.title, state: job.state, phase: job.phase, resultSummary: job.resultSummary,
             assignedPeerId: job.assignedPeerId, updatedAt: job.updatedAt,
             runner: JobRunner(attempts: [JobAttempt(attemptId: "attempt-fixture", status: job.state, startedAt: job.updatedAt)]),
-            progressEvents: [JobProgressNote(at: job.updatedAt, note: "Read the dependency manifest", state: job.state)])
+            progressEvents: [
+                JobProgressNote(
+                    at: job.updatedAt,
+                    note: job.id == "job-3" ? "Reproduced the race and checked the fix" : "Read the dependency manifest", state: job.state)
+            ])
     }
 
     public func jobResult(id: String) async throws -> JobResult {

@@ -23,11 +23,6 @@ struct JobsView: View {
 
     var body: some View {
         List {
-            Section {
-                Text("Recurring responsibilities and delegated work on your home machine.")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.Palette.muted)
-            }
             if let error = model.jobsError {
                 Section {
                     Label("Couldn’t refresh jobs", systemImage: "exclamationmark.triangle")
@@ -103,6 +98,11 @@ struct JobsView: View {
         }
         .refreshable { await model.reloadJobs() }
         .navigationTitle("Jobs")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Text("Home machine").font(.caption).foregroundStyle(Theme.Palette.muted)
+            }
+        }
     }
 
     private func workRow(_ job: Job) -> some View {
