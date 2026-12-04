@@ -29,6 +29,14 @@ public struct Peer: Codable, Identifiable, Hashable, Sendable {
     /// The machine it was read from, when that is not home (rfcs/machines.md).
     /// Set by the client, not sent by the daemon.
     public var machineId: String?
+    /// The friendly name the daemon computes for lists and titles ("Repowire
+    /// 3", "Bob on desk"); nil from older daemons and for the human and bridges.
+    public var label: String?
+    /// Read from its own machine (home unreachable): the label as every other
+    /// machine shows it ("Bob on desk"), to use as given.
+    public var remoteLabel: String?
+    /// The same row's ready-made handle from other machines (`name@machine`).
+    public var remoteName: String?
     /// What to send to to reach it (`peer_id@machine` for one on another
     /// machine), as the daemon says; the client never builds it. Nil from
     /// older daemons.
@@ -36,7 +44,8 @@ public struct Peer: Codable, Identifiable, Hashable, Sendable {
     public var lastSeenDate: Date? { lastSeen.flatMap(MeshEvent.parseDate) }
 
     public var id: String { peerId }
-    public var label: String {
+    /// The name the mesh routes by: display_name, else name (handles, @mentions).
+    public var wireName: String {
         guard let displayName, !displayName.isEmpty else { return name }
         return displayName
     }
@@ -114,6 +123,11 @@ public struct MeshEvent: Codable, Identifiable, Hashable, Sendable {
     public var role: String?
     public var sessionId: String?
     public var newStatus: String?
+    /// A `peer_status` event's new status (its payload, at the top level).
+    public var status: String?
+    /// Its turn state too, from daemon v0.22.2 (#879), even when only the
+    /// turn changed; nil from older daemons.
+    public var turnState: String?
 
     public init(
         id: String, type: String, timestamp: String = "", from: String? = nil, to: String? = nil, text: String? = nil,
@@ -173,6 +187,8 @@ public struct InboxItem: Codable, Identifiable, Hashable, Sendable {
     public var id: String
     public var kind: String
     public var from: String
+    /// The sender's friendly name (daemon #857).
+    public var fromLabel: String?
     public var fromPeerId: String?
     /// Which agent `from_peer_id` names when it is home's `remote:` id.
     public var fromRemote: RemoteRef?

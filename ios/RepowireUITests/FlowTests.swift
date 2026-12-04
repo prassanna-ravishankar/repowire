@@ -477,7 +477,7 @@ final class FlowTests: XCTestCase {
         app.element("forward.original").waitToAppear()
         app.buttons["forward.to"].firstMatch.tap()
         // Listed by its friendly name, as in Agents.
-        app.buttons["Gpu runner"].firstMatch.waitToAppear().tap()
+        app.buttons["Gpu runner on build-box"].firstMatch.waitToAppear().tap()
         app.buttons["forward.send"].firstMatch.tap()
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Copy sent to @gpu-runner'")).firstMatch.waitToAppear(10)
         app.buttons["Done"].firstMatch.tap()

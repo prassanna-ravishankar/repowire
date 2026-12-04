@@ -591,6 +591,10 @@ public actor FixtureMesh: MeshService {
         peer.machine = "build-box"
         peer.machineId = "build-box"
         peer.address = "p-gpu@build-box"
+        // As the build box itself serves it; everyPeer shows the cross-machine form.
+        peer.label = "Gpu runner"
+        peer.remoteLabel = "Gpu runner on build-box"
+        peer.remoteName = "gpu-runner@build-box"
         peer.circleShared = false
         peer.path = "~/bench"
         return peer
@@ -602,6 +606,25 @@ public actor FixtureMesh: MeshService {
 
     public func peers(machine: String?) async throws -> [Peer] {
         machine == nil || machine == "studio" ? peerList : machine == "build-box" ? remotePeers : []
+    }
+
+    /// Home's all-machines list, as a daemon with #820 serves it: home's rows
+    /// on "studio", the build box's as `name@build-box` with their
+    /// cross-machine labels. Without the registry: a daemon before it.
+    public func everyPeer() async throws -> EveryPeer? {
+        guard registry else { return nil }
+        let home = peerList.map { peer in
+            var peer = peer
+            peer.machine = "studio"
+            return peer
+        }
+        let elsewhere = remotePeers.map { peer in
+            var peer = peer
+            peer.displayName = "\(peer.name)@build-box"
+            if let remote = peer.remoteLabel { peer.label = remote }
+            return peer
+        }
+        return EveryPeer(peers: home + elsewhere, selfId: "studio")
     }
 
     public func transcript(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TranscriptPage {
@@ -636,7 +659,8 @@ public actor FixtureMesh: MeshService {
         } else {
             peerList.append(peer)
         }
-        append(MeshEvent(id: nextID(), type: "peer_connected", timestamp: FixtureMesh.iso(.now), from: name))
+        // What the daemon emits when an agent registers (no status yet: a roster change).
+        append(MeshEvent(id: nextID(), type: "peer_online", timestamp: FixtureMesh.iso(.now), from: name))
         return name
     }
 
@@ -651,6 +675,10 @@ public actor FixtureMesh: MeshService {
         peer.machine = "studio"
         peer.path = "~/src/repowire"
         peer.role = "agent"
+        // The daemon's friendly label (#857): the name without its runtime
+        // suffix, in words; the orchestrator reads "Orchestrator".
+        let words = name.split(separator: "-").joined(separator: " ")
+        peer.label = name == "orchestrator" ? "Orchestrator" : words.prefix(1).uppercased() + words.dropFirst()
         return peer
     }
 

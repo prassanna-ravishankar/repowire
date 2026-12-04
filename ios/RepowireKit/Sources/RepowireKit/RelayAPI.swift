@@ -79,10 +79,20 @@ public struct RelayAPI: MeshService {
             let wire = try? Self.decoder.decode(HomeOfflineWire.self, from: data)
             throw HomeOffline(machines: (wire?.machines ?? []).map { Machine(id: $0) }, homeId: wire?.homeId, homeSeenAt: wire?.homeSeenAt)
         default:
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let message = (object?["detail"] ?? object?["error"]) as? String ?? ""
+            let message = Self.errorSentence(data) ?? ""
             throw MeshError.server(status: http.statusCode, message: message)
         }
+    }
+
+    /// The sentence an error body carries: `detail` when it is a string, else
+    /// `error`, else an older daemon's nested detail (`detail.detail`,
+    /// `detail.message` or `detail.error`).
+    static func errorSentence(_ data: Data) -> String? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let detail = object["detail"] as? String { return detail }
+        if let error = object["error"] as? String { return error }
+        guard let nested = object["detail"] as? [String: Any] else { return nil }
+        return (nested["detail"] ?? nested["message"] ?? nested["error"]) as? String
     }
 
     /// The relay answers `/health` itself, so key and daemon checks use its
@@ -113,6 +123,29 @@ public struct RelayAPI: MeshService {
         return list.sorted { ($0.isHome ? 0 : 1, $0.id) < ($1.isHome ? 0 : 1, $1.id) }
     }
 
+    public func everyPeer() async throws -> EveryPeer? {
+        struct Wire: Decodable {
+            var peers: Lossy<Peer>
+            var selfId: String?
+            var partial: [String]?
+            enum CodingKeys: String, CodingKey {
+                case peers
+                case selfId = "self"
+                case partial
+            }
+        }
+        let query = [URLQueryItem(name: "machines", value: "all")]
+        let wire = try Self.decoder.decode(Wire.self, from: await data(for: request("peers", query: query)))
+        // A daemon before #820 ignores the query and names no `self`.
+        guard let selfId = wire.selfId, !selfId.isEmpty else { return nil }
+        let peers = wire.peers.elements.map { peer in
+            var peer = peer
+            if let machine = peer.machine, machine != selfId { peer.machineId = machine }
+            return peer
+        }
+        return EveryPeer(peers: peers, selfId: selfId, partial: wire.partial ?? [])
+    }
+
     /// That machine's agents, each marked with where it runs.
     public func peers(machine: String?) async throws -> [Peer] {
         // Every row is that machine's: a row's `machine` is its host, which
@@ -121,6 +154,13 @@ public struct RelayAPI: MeshService {
         try await on(machine).peers().map { peer in
             var peer = peer
             peer.machineId = machine
+            // Read on its own machine: the label and handle every other machine
+            // shows, as given. A daemon too old to send remote_name: its
+            // name@machine, made here once.
+            if let machine {
+                if let remote = peer.remoteLabel, !remote.isEmpty { peer.label = remote }
+                if peer.remoteName?.isEmpty != false { peer.remoteName = "\(peer.wireName)@\(machine)" }
+            }
             return peer
         }
     }
@@ -284,8 +324,7 @@ public struct RelayAPI: MeshService {
         // text), not an error about the agent.
         if let http = response as? HTTPURLResponse, http.statusCode == 404 {
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let detail = (object?["detail"] ?? object?["error"]) as? String
-            if object == nil || detail == "Peer route not found" { throw PaneUnavailable.unsupported }
+            if object == nil || Self.errorSentence(data) == "Peer route not found" { throw PaneUnavailable.unsupported }
         }
         try Self.check(response, data: data)
         return try Self.decoder.decode(PaneSnapshot.self, from: data)

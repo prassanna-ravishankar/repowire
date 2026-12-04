@@ -107,9 +107,9 @@ struct ConversationTab: View {
     private var recipient: Peer? { feed.isEveryAgent ? model.orchestrator : model.peer(id: feed.peer) }
 
     private var title: String {
-        feed.isEveryAgent
-            ? "Every agent"
-            : model.name(key: feed.peer, recorded: model.conversations.first { $0.peer == feed.peer }?.displayName)
+        guard !feed.isEveryAgent else { return "Every agent" }
+        let row = model.conversations.first { $0.peer == feed.peer }
+        return model.name(key: feed.peer, recorded: row?.displayName, label: row?.label)
     }
 
     var body: some View {
@@ -392,7 +392,7 @@ struct TalkingToPicker: View {
                             Image(systemName: "checkmark").font(.footnote.weight(.semibold))
                                 .opacity(row.peer == selected ? 1 : 0)
                             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                                Text(row.isEveryAgent ? "Every agent" : model.name(key: row.peer, recorded: row.displayName))
+                                Text(rowName(row))
                                     .font(.body.weight(row.unreadCount > 0 ? .semibold : .regular))
                                 Text(line(row)).font(.footnote).foregroundStyle(Theme.Palette.muted).lineLimit(2)
                             }
@@ -428,6 +428,10 @@ struct TalkingToPicker: View {
             }
         }
         .frame(minWidth: Theme.Size.relayMark + Theme.Space.xxl * 3)
+    }
+
+    private func rowName(_ row: ConversationSummary) -> String {
+        row.isEveryAgent ? "Every agent" : model.name(key: row.peer, recorded: row.displayName, label: row.label)
     }
 
     private func line(_ row: ConversationSummary) -> String {
@@ -494,7 +498,7 @@ struct ItemRow: View {
         }
     }
 
-    private var sender: String { model.name(id: item.from.peerId, fallback: item.from.name) }
+    private var sender: String { model.name(id: item.from.peerId, fallback: item.from.name, label: item.from.label) }
 
     @ViewBuilder private var message: some View {
         if item.isFromHuman {
@@ -521,7 +525,7 @@ struct ItemRow: View {
 
     /// Where your message went, in the every agent view; how it fared.
     private var humanCaption: String? {
-        let to = labelled ? item.to.map { "to \(model.name(id: $0.peerId, fallback: $0.name))" } : nil
+        let to = labelled ? item.to.map { "to \(model.name(id: $0.peerId, fallback: $0.name, label: $0.label))" } : nil
         let state: String? =
             switch item.state {
             case "failed": "Not delivered"
@@ -626,10 +630,10 @@ struct ActivityRow: View {
     }
 
     private var route: String {
-        let from = model.name(id: item.from.peerId, fallback: item.from.name)
+        let from = model.name(id: item.from.peerId, fallback: item.from.name, label: item.from.label)
         // No recipient (a transcript turn's `to`): the sender alone, never "→ an agent".
         guard let to = item.to, to.isRecipient else { return from }
-        return "\(from) → \(model.name(id: to.peerId, fallback: to.name))"
+        return "\(from) → \(model.name(id: to.peerId, fallback: to.name, label: to.label))"
     }
 
     static func symbol(_ type: ActivityType) -> String {

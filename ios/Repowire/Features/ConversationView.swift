@@ -755,6 +755,7 @@ nonisolated enum Row: Identifiable {
 /// An agent's run of turns: its last words in plain text, as Claude and ChatGPT
 /// show answers, and the work before them behind one quiet line.
 private struct AgentRun: View {
+    @Environment(AppModel.self) private var model
     let turns: [TranscriptTurn]
     let started: Date?
     let peer: Peer
@@ -825,7 +826,7 @@ private struct AgentRun: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(peer.label): \(last?.text ?? "")")
+        .accessibilityLabel("\(model.name(peer)): \(last?.text ?? "")")
     }
 
     /// "Worked for 2 min", from your message to its last turn.
@@ -1207,7 +1208,7 @@ private struct AskStatusLine: View {
                     .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget, alignment: .leading)
                     .padding(.vertical, -Theme.Space.s)
                     .accessibilityElement()
-                    .accessibilityLabel("\(peer.label) is working on it")
+                    .accessibilityLabel("\(model.name(peer)) is working on it")
             case .unanswered(let since):
                 HStack(spacing: Theme.Space.s) {
                     TimelineView(.periodic(from: .now, by: 60)) { context in
@@ -1356,7 +1357,7 @@ struct AgentInfo: View {
                     // The name agents and the CLI address it by.
                     LabeledContent("Address") {
                         // The daemon's address as given; an older daemon gives none.
-                        Text(peer.address ?? "@\(peer.label)").font(
+                        Text(peer.address ?? "@\(peer.wireName)").font(
                             Theme.Typeface.mono(.footnote)
                         ).textSelection(.enabled)
                     }

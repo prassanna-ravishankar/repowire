@@ -77,11 +77,7 @@ final class AppModel {
 
     private(set) var phase: Phase = .onboarding
     private(set) var connection: Connection = .connecting
-    private(set) var peers: [Peer] = [] {
-        didSet { names = PeerName.friendly(for: peers) }
-    }
-    /// Friendly names by peer id (`PeerName`), kept with the roster.
-    private(set) var names: [String: String] = [:]
+    private(set) var peers: [Peer] = []
     private(set) var events: [MeshEvent] = []
     /// Jobs by the daemon's own groups; Recent pages with `closedCursor`.
     private(set) var jobGroups: [JobGroup: [Job]] = [:]
@@ -235,7 +231,7 @@ final class AppModel {
 
     /// Falls back to a name only for items that predate `from_peer_id`.
     func peer(for item: InboxItem) -> Peer? {
-        item.fromPeerId.flatMap(peer(id:)) ?? (item.from.isEmpty ? nil : peers.first { $0.name == item.from || $0.label == item.from })
+        item.fromPeerId.flatMap(peer(id:)) ?? (item.from.isEmpty ? nil : peers.first { $0.name == item.from || $0.wireName == item.from })
     }
 
     /// The agent's open questions for you, under the id home files them by.
@@ -357,19 +353,24 @@ final class AppModel {
     }
 
     /// The name a person reads for a peer.
-    func name(_ peer: Peer) -> String { names[peer.peerId] ?? peer.label }
+    /// What to call an agent in lists and titles: the friendly label the
+    /// daemon computes (#857), else its display name, else "an agent".
+    /// Handles and @mentions use `wireName`.
+    func name(_ peer: Peer) -> String { peer.label?.nilIfEmpty ?? peer.wireName.nilIfEmpty ?? "an agent" }
 
     /// The name for a sender known by id and by display name.
     /// An agent on another machine with no recorded name (an empty name,
     /// daemon #829) reads "an agent on <machine>", never its id.
-    func name(id: String?, fallback: String) -> String {
+    func name(id: String?, fallback: String, label: String? = nil) -> String {
         if let peer = id.flatMap(peer(id:)) { return name(peer) }
-        if !fallback.isEmpty, let peer = peers.first(where: { $0.name == fallback || $0.label == fallback }) { return name(peer) }
+        // The daemon's friendly label for whoever the record names (#857).
+        if let label = label?.nilIfEmpty { return label }
+        if !fallback.isEmpty, let peer = peers.first(where: { $0.name == fallback || $0.wireName == fallback }) { return name(peer) }
         return id.map { name(key: $0, recorded: fallback) } ?? (fallback.isEmpty ? "an agent" : fallback)
     }
 
     /// The name for whoever sent an inbox item: the peer's, when it is known.
-    func name(from item: InboxItem) -> String { name(id: item.fromPeerId, fallback: item.from) }
+    func name(from item: InboxItem) -> String { name(id: item.fromPeerId, fallback: item.from, label: item.fromLabel) }
 
     /// By activity, as Linear lists what moves: working agents first, then
     /// ones waiting for input, online, busy, offline; the most recently seen
@@ -378,7 +379,7 @@ final class AppModel {
         if lhs.activityRank != rhs.activityRank { return lhs.activityRank < rhs.activityRank }
         let seen = (lhs.lastSeenDate ?? .distantPast, rhs.lastSeenDate ?? .distantPast)
         if seen.0 != seen.1 { return seen.0 > seen.1 }
-        return lhs.label < rhs.label
+        return lhs.wireName < rhs.wireName
     }
 
     // MARK: Connection
@@ -560,7 +561,16 @@ final class AppModel {
         for event in fresh {
             for id in [event.peerId, event.fromPeerId, event.toPeerId].compactMap(\.self) { bump(id) }
         }
-        if fresh.contains(where: \.isLifecycle) { Task { await reloadPeers() } }
+        // A status change patches its row; only a roster change reads the list
+        // again, once per burst. Since #820 a read fans out to every machine on
+        // home, so per-event reloads spent the tunnel budget (429s).
+        let lifecycle = fresh.filter(\.isLifecycle)
+        if lifecycle.map(patchRoster).contains(true) {
+            scheduleRosterReload()
+        } else if !lifecycle.isEmpty, rosterReadInFlight {
+            // A patch landed during a read whose answer may predate it.
+            rosterReadQueued = true
+        }
         if jobsVisible, fresh.contains(where: { $0.type == "job_state_changed" }) { Task { await reloadJobs() } }
         // An ack closes an ask; a peer starting or ending a turn moves it along.
         if fresh.contains(where: { $0.type == "ack" || $0.isLifecycle }) { Task { await reconcileSentAsks() } }
@@ -643,6 +653,71 @@ final class AppModel {
         inboxItems = items
         for item in items where !before.contains(item.id) {
             if let id = item.fromPeerId { bump(id) }
+        }
+    }
+
+    /// Applies a lifecycle event to the rows: true when the roster itself
+    /// changed (or the row is unknown) and the list must be read again.
+    /// One rule with the web: a status event patches the row it names; a
+    /// roster event, or a status event for no listed row, reads the list
+    /// again (coalesced); a notice changes nothing.
+    private func patchRoster(_ event: MeshEvent) -> Bool {
+        switch event.type {
+        case "peer_status", "peer_offline", "status_change", "peer_online":
+            let raw = event.type == "peer_offline" ? "offline" : event.status ?? event.newStatus
+            let status = raw.flatMap(Peer.Status.init(rawValue:))
+            // peer_online without a status (daemons before it carries one) is a roster change.
+            if event.type == "peer_online" && status == nil { return true }
+            guard status != nil || event.turnState != nil, let index = rosterIndex(for: event) else { return true }
+            if let status, peers[index].status != status { peers[index].status = status }
+            // A daemon before #879 sends no turn_state: keep what the row has.
+            if let turn = event.turnState, peers[index].turnState != turn { peers[index].turnState = turn }
+            peers[index].lastSeen = event.timestamp
+            return false
+        case "peer_reaped", "peer_renamed", "peer_updated":
+            return true
+        default:
+            // Notices (peer_contradiction, peer_not_addressable,
+            // peer_restart_offline_ignored, offline_peer_still_has_runtime_evidence)
+            // and any other type change no row, as on the web (#883).
+            return false
+        }
+    }
+
+    /// The listed row an event names: another machine's by its remote{}
+    /// (machine and peer_id), home's by peer_id.
+    private func rosterIndex(for event: MeshEvent) -> Int? {
+        if let ref = event.remote {
+            return peers.firstIndex { $0.peerId == ref.peerId && $0.machineId == ref.machine }
+        }
+        guard let id = event.peerId else { return nil }
+        return peers.firstIndex { $0.peerId == id && $0.machineId == nil }
+    }
+
+    /// One read for a burst of roster changes, however many events it holds.
+    /// As the web coalesces it (#883): a 250 ms debounce, one read in flight
+    /// and at most one queued behind it, so a burst costs at most two reads.
+    private var rosterReloadPending = false
+    private var rosterReadInFlight = false
+    private var rosterReadQueued = false
+
+    private func scheduleRosterReload() {
+        if rosterReadInFlight {
+            rosterReadQueued = true
+            return
+        }
+        guard !rosterReloadPending else { return }
+        rosterReloadPending = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            rosterReloadPending = false
+            rosterReadInFlight = true
+            await reloadPeers()
+            rosterReadInFlight = false
+            if rosterReadQueued {
+                rosterReadQueued = false
+                scheduleRosterReload()
+            }
         }
     }
 
@@ -752,7 +827,10 @@ final class AppModel {
     /// How the web names an agent in a sentence: `@name`, and `@machine`
     /// after it for one on another machine. Never its peer_id.
     func handle(_ peer: Peer) -> String {
-        isRemote(peer) ? "@\(peer.label)@\(peer.machineId ?? "")" : "@\(peer.label)"
+        // Another machine's agent: its remote_name as given (a direct read);
+        // home's all-machines rows already name it name@machine.
+        guard isRemote(peer), let remote = peer.remoteName?.nilIfEmpty else { return "@\(peer.wireName)" }
+        return "@\(remote)"
     }
 
     /// The same for any id: a loaded agent's handle; else the name home
@@ -781,8 +859,9 @@ final class AppModel {
     /// loaded agent's current name, else the name home recorded; with
     /// neither (the daemon leaves the name empty), "an agent on <machine>"
     /// from remote{}, else "an agent". Never an id.
-    func name(key: String, recorded: String?) -> String {
+    func name(key: String, recorded: String?, label: String? = nil) -> String {
         if let peer = peer(id: key) { return name(peer) }
+        if let label = label?.nilIfEmpty { return label }
         if let recorded = recorded?.nilIfEmpty, !recorded.hasPrefix("remote:") { return recorded }
         if let ref = remoteKeys[key] { return "an agent on \(ref.machine)" }
         return "an agent"
@@ -809,9 +888,21 @@ final class AppModel {
         if let list = try? await service.machines() { machines = list }
         var all: [Peer] = []
         do {
+            // One read lists every machine's agents, as the web lists them
+            // (#820): names, labels and addresses as home gives them.
+            if let every = try await service.everyPeer() {
+                homeOffline = nil
+                if unreadMachines != every.partial { unreadMachines = every.partial }
+                // An unreadable machine keeps its last rows, and the banner says so.
+                let kept = peers.filter { $0.machineId.map(every.partial.contains) ?? false }
+                var seen = Set<String>()
+                return (every.peers + kept).filter { seen.insert($0.peerId).inserted }
+            }
+            // A daemon before #820: its own rows, then each machine's below.
             all = try await service.peers()
             homeOffline = nil
         } catch let offline as HomeOffline {
+            // Home unreachable: each online machine is read directly below.
             homeOffline = offline
             if machines.isEmpty { machines = offline.machines }
         }

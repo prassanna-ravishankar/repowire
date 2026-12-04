@@ -36,6 +36,22 @@ public struct Machine: Codable, Hashable, Sendable, Identifiable {
     public var canSpawn: Bool { capabilities?["spawn"] == true }
 }
 
+/// Every machine's agents, as home lists them (#820): `self` names home's
+/// rows; another machine's rows carry its id in `machineId`, `name@machine`
+/// display names, `address` and cross-machine labels, all to use as given.
+public struct EveryPeer: Sendable {
+    public var peers: [Peer]
+    public var selfId: String
+    /// Online but unreadable just now: their agents keep their last rows.
+    public var partial: [String]
+
+    public init(peers: [Peer], selfId: String, partial: [String] = []) {
+        self.peers = peers
+        self.selfId = selfId
+        self.partial = partial
+    }
+}
+
 /// The relay's machine list: `GET /api/v1/machines`, else, from a relay that
 /// predates the registry, its daemons as bare machines.
 struct MachinesWire: Decodable {

@@ -387,6 +387,85 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(remote.isRecipient)
     }
 
+    @Test func `the daemon's friendly labels decode everywhere a name shows (#857)`() throws {
+        let peer = try RelayAPI.decoder.decode(
+            Peer.self, from: Data(#"{"peer_id":"p1","name":"repowire-3-claude-code","status":"online","label":"Repowire 3"}"#.utf8))
+        #expect(peer.label == "Repowire 3" && peer.wireName == "repowire-3-claude-code")
+        let item = try RelayAPI.decoder.decode(
+            InboxItem.self,
+            from: Data(
+                #"{"id":"inb-1","kind":"notify","from":"bob-claude-code@desk","from_label":"Bob on desk","text":"","created_at":"","#
+                    .appending(#""read":false,"replied":false}"#).utf8))
+        #expect(item.fromLabel == "Bob on desk")
+        let row = try RelayAPI.decoder.decode(
+            ConversationSummary.self,
+            from: Data(
+                #"{"peer":"p1","display_name":"repowire-3-claude-code","label":"Repowire 3","unread_count":0,"open_asks_count":0}"#.utf8))
+        #expect(row.label == "Repowire 3")
+        let conv = try RelayAPI.decoder.decode(
+            ConversationItem.self,
+            from: Data(
+                #"{"id":"i","source":"inbox","kind":"message","type":"message","peer":"p1","peer_label":"Repowire 3","#
+                    .appending(#""from":{"name":"repowire-3-claude-code","label":"Repowire 3"},"excerpt":"","created_at":""}"#).utf8))
+        #expect(conv.peerLabel == "Repowire 3" && conv.from.label == "Repowire 3")
+        let human = try RelayAPI.decoder.decode(Peer.self, from: Data(#"{"peer_id":"h","name":"human","status":"online"}"#.utf8))
+        #expect(human.label == nil, "The human and bridges get no label")
+    }
+
+    @Test func `every machine's agents come in one read, the other machine's marked by self (#820)`() async throws {
+        let body =
+            #"{"self":"studio","partial":["spare"],"peers":[{"peer_id":"p1","name":"web","status":"online","machine":"studio","label":"Web"},"#
+            + #"{"peer_id":"p2","name":"bob@desk","display_name":"bob@desk","status":"online","machine":"desk","#
+            + #""address":"p2@desk","label":"Bob on desk"}]}"#
+        let api = StubProtocol.api("every-peer.test") { _ in (200, json(body)) }
+        let every = try #require(try await api.everyPeer())
+        #expect(every.selfId == "studio" && every.partial == ["spare"])
+        #expect(every.peers.map(\.machineId) == [nil, "desk"])
+        #expect(every.peers[1].label == "Bob on desk" && every.peers[1].address == "p2@desk" && every.peers[1].wireName == "bob@desk")
+        #expect(StubProtocol.requests("every-peer.test").first?.url?.query == "machines=all")
+        // A daemon before #820 ignores the query: no self, so the app reads each machine.
+        let old = StubProtocol.api("every-peer-old.test") { _ in
+            (200, json(#"{"peers":[{"peer_id":"p1","name":"web","status":"online"}]}"#))
+        }
+        #expect(try await old.everyPeer() == nil)
+    }
+
+    @Test func `a row read on its own machine takes the label every other machine shows`() async throws {
+        let rows =
+            #"{"peers":[{"peer_id":"p2","name":"bob","status":"online","label":"Bob","remote_label":"Bob on desk","address":"p2@desk"}]}"#
+        let api = StubProtocol.api("remote-label.test") { _ in (200, json(rows)) }
+        let peer = try #require(try await api.peers(machine: "desk").first)
+        #expect(peer.label == "Bob on desk" && peer.address == "p2@desk" && peer.machineId == "desk")
+        let named = #"{"peers":[{"peer_id":"p3","name":"ann","status":"online","remote_name":"ann@desk"}]}"#
+        let given = StubProtocol.api("remote-name.test") { _ in (200, json(named)) }
+        #expect(try await given.peers(machine: "desk").first?.remoteName == "ann@desk")
+        // A daemon too old to send remote_name: made once, in the read.
+        #expect(peer.remoteName == "bob@desk")
+    }
+
+    @Test func `a peer_status event carries its new status at the top level`() throws {
+        let event = try RelayAPI.decoder.decode(
+            MeshEvent.self,
+            from: Data(
+                #"{"id":"e9","type":"peer_status","timestamp":"2026-12-03T10:00:00Z","peer_id":"p1","peer_name":"web","status":"busy"}"#
+                    .utf8))
+        #expect(event.status == "busy" && event.peerId == "p1" && event.isLifecycle)
+        let turn = try RelayAPI.decoder.decode(
+            MeshEvent.self,
+            from: Data(#"{"id":"e10","type":"peer_status","timestamp":"","peer_id":"p1","turn_state":"awaiting_input"}"#.utf8))
+        #expect(turn.turnState == "awaiting_input" && turn.status == nil)
+        #expect(event.turnState == nil, "Before #879: absent, so the row keeps its turn state")
+    }
+
+    @Test func `an error's sentence: detail, else error, else a nested detail`() {
+        #expect(RelayAPI.errorSentence(Data(#"{"detail":"Unknown peer: x"}"#.utf8)) == "Unknown peer: x")
+        #expect(RelayAPI.errorSentence(Data(#"{"error":"machine_offline","detail":{"x":1}}"#.utf8)) == "machine_offline")
+        #expect(
+            RelayAPI.errorSentence(Data(#"{"detail":{"detail":"Peer x has no live connection"}}"#.utf8)) == "Peer x has no live connection")
+        #expect(RelayAPI.errorSentence(Data(#"{"detail":{"message":"held"}}"#.utf8)) == "held")
+        #expect(RelayAPI.errorSentence(Data("not json".utf8)) == nil)
+    }
+
     @Test func `machine lists join with and, no serial comma`() {
         #expect([String]().joinedWithAnd == "" && ["a"].joinedWithAnd == "a")
         #expect(["a", "b"].joinedWithAnd == "a and b" && ["a", "b", "c"].joinedWithAnd == "a, b and c")

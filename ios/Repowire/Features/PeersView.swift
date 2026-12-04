@@ -28,7 +28,7 @@ struct PeersView: View {
     private var circles: [(group: CircleGroup, peers: [Peer])] {
         let matches = model.listedPeers.filter { !$0.isOrchestrator }.filter { peer in
             query.isEmpty
-                || [peer.label, model.name(peer), peer.description ?? "", peer.circle ?? ""].contains {
+                || [peer.wireName, model.name(peer), peer.description ?? "", peer.circle ?? ""].contains {
                     $0.localizedCaseInsensitiveContains(query)
                 }
         }

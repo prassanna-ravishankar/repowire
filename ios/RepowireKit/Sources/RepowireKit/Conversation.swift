@@ -29,6 +29,8 @@ public enum ActivityType: String, Sendable, CaseIterable, Codable {
 /// One side of an item: a peer, or the human (always `name: "human"`).
 public struct Party: Codable, Hashable, Sendable {
     public var peerId: String?
+    /// The friendly name the daemon computes (#857).
+    public var label: String?
     /// Which agent `peer_id` names when it is home's `remote:` id.
     public var remote: RemoteRef?
     public var name: String
@@ -113,6 +115,8 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
     /// Which agent `peer` names when it is home's `remote:` id.
     public var remote: RemoteRef?
     public var peerName: String?
+    /// The conversation's friendly name (#857).
+    public var peerLabel: String?
     public var from: Party
     public var to: Party?
     public var excerpt: String
@@ -178,6 +182,8 @@ public struct OpenAsk: Codable, Hashable, Sendable, Identifiable {
     public var peer: String
     public var remote: RemoteRef?
     public var peerName: String?
+    /// The conversation's friendly name (#857).
+    public var peerLabel: String?
     public var correlationId: String?
     public var excerpt: String
     public var createdAt: String
@@ -226,6 +232,8 @@ public struct ConversationSummary: Codable, Hashable, Sendable, Identifiable {
     /// Which agent `peer` names when it is home's `remote:` id.
     public var remote: RemoteRef?
     public var displayName: String
+    /// The friendly name the daemon computes (#857).
+    public var label: String?
     public var role: String?
     public var online: Bool?
     public var lastItemAt: String?
