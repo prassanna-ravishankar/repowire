@@ -70,9 +70,25 @@ final class AppModel {
         var question: String? = nil
         /// The message this one replies to (Reply on a message's menu).
         var inReplyTo: String? = nil
+        /// While sending, the step it is on ("Uploading 2 of 2…"); once failed,
+        /// the step that failed and why.
+        var step: String? = nil
 
         var id: String { localId ?? correlationId }
         var isOpenAsk: Bool { delivery == nil && notify != true && closed != true }
+
+        /// Persisted progress describes an old process, not an active upload.
+        static func restoring(from data: Data) -> [Self]? {
+            guard let saved = try? JSONDecoder().decode([Self].self, from: data) else { return nil }
+            return saved.map { ask in
+                var ask = ask
+                if ask.delivery == .sending {
+                    ask.delivery = .failed
+                    ask.step = nil
+                }
+                return ask
+            }
+        }
     }
 
     private(set) var phase: Phase = .onboarding
@@ -140,13 +156,28 @@ final class AppModel {
         // Fixtures start clean each launch: one UI test's sends must not show
         // in the next, nor in the design screenshots.
         if !fixtures, let data = UserDefaults.standard.data(forKey: Keys.sentAsks),
-            let saved = try? JSONDecoder().decode([SentAsk].self, from: data)
+            let saved = SentAsk.restoring(from: data)
         {
             // A send the app was killed during never finished: it can be retried.
-            sentAsks = saved.map { ask in
-                var ask = ask
-                if ask.delivery == .sending { ask.delivery = .failed }
-                return ask
+            sentAsks = saved
+        }
+        // A UI fixture exercises the same Codable + restore path without
+        // touching saved user messages or claiming recovery of attachment bytes.
+        if fixtures, ProcessInfo.processInfo.arguments.contains("-interruptedSend") {
+            let interrupted = SentAsk(
+                correlationId: "local-fixture-interrupted", peerId: "p-orch", text: "Interrupted fixture send", sentAt: .now,
+                localId: "fixture-interrupted", delivery: .sending, step: "Uploading 2 of 2…")
+            // The optional step is absent from this legacy encoded record.
+            let legacy = SentAsk(
+                correlationId: "local-fixture-legacy", peerId: "p-orch", text: "Legacy failed fixture send", sentAt: .now,
+                localId: "fixture-legacy", delivery: .failed)
+            let failed = SentAsk(
+                correlationId: "local-fixture-failed", peerId: "p-orch", text: "Failed fixture upload", sentAt: .now,
+                localId: "fixture-failed", delivery: .failed, step: "Attachment 2 of 2 didn't upload (timed out)")
+            if let data = try? JSONEncoder().encode([interrupted, legacy, failed]),
+                let saved = SentAsk.restoring(from: data)
+            {
+                sentAsks = saved
             }
         }
         if onboarding { return }
@@ -1129,8 +1160,15 @@ final class AppModel {
         route = item.needsReply ? .inbox : peer(for: item).map { .conversation(peerId: $0.peerId) } ?? .inbox
     }
 
-    /// What a send needs to be tried again, kept while the app runs.
-    private var outbox: [String: (text: String, attachments: [PendingAttachment], inReplyTo: String?)] = [:]
+    /// What a send needs to be tried again, kept while the app runs, with
+    /// the files already uploaded (Uploads: a retry uploads only the rest).
+    private struct Outgoing {
+        var text: String
+        var attachments: [PendingAttachment]
+        var inReplyTo: String?
+        var uploaded: [UUID: AttachmentRef] = [:]
+    }
+    private var outbox: [String: Outgoing] = [:]
 
     /// Sends as the human. The message shows in the thread at once and is
     /// delivered in the background, riding through a relay blip; if it still
@@ -1144,7 +1182,7 @@ final class AppModel {
                 correlationId: "local-\(localId)", peerId: peer.peerId, text: shown, sentAt: .now,
                 localId: localId, delivery: .sending, inReplyTo: inReplyTo))
         saveSent()
-        outbox[localId] = (text, attachments, inReplyTo)
+        outbox[localId] = Outgoing(text: text, attachments: attachments, inReplyTo: inReplyTo)
         activity[peer.peerId, default: 0] += 1
         Task { await deliver(localId, to: peer) }
     }
@@ -1152,8 +1190,11 @@ final class AppModel {
     /// Tries a message that did not get through again.
     func retry(_ sent: SentAsk) {
         guard let localId = sent.localId, let peer = peer(id: sent.peerId) else { return }
-        if outbox[localId] == nil { outbox[localId] = (sent.text, [], sent.inReplyTo) }
-        update(localId) { $0.delivery = .sending }
+        if outbox[localId] == nil { outbox[localId] = Outgoing(text: sent.text, attachments: [], inReplyTo: sent.inReplyTo) }
+        update(localId) {
+            $0.delivery = .sending
+            $0.step = nil
+        }
         Task { await deliver(localId, to: peer) }
     }
 
@@ -1161,20 +1202,26 @@ final class AppModel {
         guard let service, let pending = outbox[localId] else { return }
         do {
             var text = pending.text
-            var refs: [AttachmentRef] = []
-            // Each file goes up on its own (the daemon's limit is per file),
-            // then one message carries them all, as the dashboard sends them.
-            for attachment in pending.attachments {
-                let ref = try await Blip.ride {
-                    try await service.upload(attachment.data, filename: attachment.filename, contentType: attachment.contentType)
-                }
-                refs.append(ref)
+            // Each file goes up on its own, then one message carries them all,
+            // as the dashboard sends them. The bubble says which one is going
+            // up, and which one failed.
+            let refs = try await Uploads.refs(
+                pending.attachments, key: \.id, done: { self.outbox[localId]?.uploaded[$0] },
+                starting: { number, count in self.update(localId) { $0.step = "Uploading \(number) of \(count)…" } },
+                upload: { file in
+                    try await Blip.ride {
+                        try await service.upload(file.data, filename: file.filename, contentType: file.contentType)
+                    }
+                },
+                landed: { id, ref in self.outbox[localId]?.uploaded[id] = ref })
+            for ref in refs {
                 // The daemon's convention: the agent reads the path.
                 if let path = ref.path { text = text.isEmpty ? "[Attachment: \(path)]" : "\(text)\n[Attachment: \(path)]" }
             }
             // The front door, as the human on this phone (surface "ios"). The
             // local id is the idempotency key, so a retry never sends twice.
             guard let to = address(peer) else { throw MeshError.unaddressable(handle(peer)) }
+            update(localId) { $0.step = nil }
             let post = ConversationPost(
                 text: text, to: to, inReplyTo: pending.inReplyTo, idempotencyKey: localId, attachments: refs)
             let result: SendResult
@@ -1193,6 +1240,7 @@ final class AppModel {
             let answered = result.answered != nil ? result.correlationId : nil
             update(localId) {
                 $0.delivery = nil
+                $0.step = nil
                 $0.text = text
                 if let answered {
                     $0.closed = true
@@ -1211,7 +1259,7 @@ final class AppModel {
                 await reconcileSentAsks()
             }
         } catch {
-            log.error("send failed: \(error.localizedDescription, privacy: .public)")
+            log.error("send failed: \((error as? Uploads.Failed)?.description ?? error.localizedDescription, privacy: .public)")
             // Nowhere to send, or the daemon's own reason: say it, as the web
             // does. A network blip only marks the message for retry.
             if case MeshError.unaddressable = error {
@@ -1219,7 +1267,10 @@ final class AppModel {
             } else if let said = (error as? MeshError)?.said {
                 lastError = said
             }
-            update(localId) { $0.delivery = .failed }
+            update(localId) {
+                $0.delivery = .failed
+                $0.step = (error as? Uploads.Failed)?.description
+            }
             failedSends += 1
         }
         activity[peer.peerId, default: 0] += 1
