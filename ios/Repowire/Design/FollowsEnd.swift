@@ -21,6 +21,11 @@ import SwiftUI
 ///   for the view to come to rest and follows once. Following mid-animation
 ///   fought those scrolls while lazy rows settled (#894's first CI runs: the
 ///   jump button never cleared, and sends timed out on a busy main thread).
+///   Content that fits on screen has no end out of view, only insets that
+///   move (the keyboard, the reply bar, the chip row): it is never followed.
+///   Following it put a short thread's only question under the keyboard,
+///   which raised the waiting chip, which moved the insets again (#894's
+///   third CI run: a blank thread, and a run loop that never went idle).
 struct FollowsEnd: ViewModifier {
     @Binding var position: ScrollPosition
     @Binding var atEnd: Bool
@@ -33,10 +38,15 @@ struct FollowsEnd: ViewModifier {
     var active = true
     @State private var phase = ScrollPhase.idle
     @State private var pending = false
+    @State private var fits = true
+    /// UI tests read how often the view followed (`follows.count`).
+    @State private var follows = 0
 
     nonisolated struct Edge: Equatable {
         var height: CGFloat
         var atEnd: Bool
+        /// All of the content shows: nothing to follow.
+        var fits: Bool
     }
 
     func body(content: Content) -> some View {
@@ -46,13 +56,15 @@ struct FollowsEnd: ViewModifier {
                 let visibleBottom = geometry.visibleRect.maxY - (geometry.contentInsets.bottom - slot)
                 return Edge(
                     height: geometry.contentSize.height.rounded(),
-                    atEnd: visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget)
+                    atEnd: visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget,
+                    fits: geometry.contentSize.height <= geometry.containerSize.height)
             } action: { old, new in
                 atEnd = new.atEnd
+                fits = new.fits
                 if new.atEnd { reading = false }
                 // Growth that pushed the end out of view while you were at it.
-                guard active, !reading, old.atEnd, !new.atEnd, new.height > old.height else { return }
-                if phase == .idle { position.scrollTo(edge: .bottom) } else { pending = true }
+                guard active, !reading, !new.fits, old.atEnd, !new.atEnd, new.height > old.height else { return }
+                if phase == .idle { follow() } else { pending = true }
             }
             .onScrollPhaseChange { _, new in
                 phase = new
@@ -61,10 +73,23 @@ struct FollowsEnd: ViewModifier {
                     pending = false
                 } else if new == .idle {
                     if atEnd { reading = false }
-                    if pending, active, !reading, !atEnd { position.scrollTo(edge: .bottom) }
+                    if pending, active, !reading, !atEnd, !fits { follow() }
                     pending = false
                 }
             }
+            .overlay(alignment: .topTrailing) {
+                if Theme.Motion.still {
+                    Color.clear.frame(width: Theme.Stroke.hairline, height: Theme.Stroke.hairline)
+                        .accessibilityElement()
+                        .accessibilityIdentifier("follows.count")
+                        .accessibilityValue("\(follows)")
+                }
+            }
+    }
+
+    private func follow() {
+        follows += 1
+        position.scrollTo(edge: .bottom)
     }
 }
 

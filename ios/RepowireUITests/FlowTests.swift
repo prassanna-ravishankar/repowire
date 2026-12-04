@@ -179,6 +179,12 @@ final class FlowTests: XCTestCase {
         app.buttons["composer.reply.dismiss"].waitToAppear().tap()
         let field = app.textViews["composer.text"].waitToAppear()
         field.tap()
+        // The thread fits on screen: the keyboard moves its insets, not its
+        // end, so nothing follows (#894: following it put the question under
+        // the keyboard and the run loop never went idle).
+        let follows = app.descendants(matching: .any)["follows.count"]
+        XCTAssertEqual(follows.value as? String, "0", "A thread that fits is not followed when the keyboard opens")
+        app.buttons["question.option.hosted"].waitToAppear()
         for n in 1...3 {
             field.typeText("Note \(n): " + String(repeating: "the relay guide needs a section on push tokens. ", count: 5))
             app.buttons["composer.send"].tap()
