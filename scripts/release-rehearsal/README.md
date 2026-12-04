@@ -64,8 +64,9 @@ the migration/startup surface. Schema equality alone does not prove compatibilit
 python3 "$N/watchdog.py" /tmp/rwrb-0223 "$OLD_BINARY" "$NEW_BINARY" "$OLD_MANIFEST" "$NEW_MANIFEST" --force-fail
 ```
 
-The HOME must have `.release-rehearsal` and a sandbox-only config listening on 8383
-with relay, Telegram and Slack disabled. Stop and inspect on any failed proof.
+The HOME must have `.release-rehearsal` and no existing daemon config or state.
+The controller creates a sandbox-only config on its dedicated port with relay,
+Telegram and Slack disabled; it never accepts a copied live config. Stop and inspect on any failed proof.
 No snapshot is restored: DB, WAL and config changes made after the candidate
 starts remain through rollback. There is no migration restore policy here.
 Existing shared launchd watchdog behavior has not been changed or approved.

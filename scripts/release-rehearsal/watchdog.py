@@ -37,6 +37,12 @@ class Sandbox:
             raise RuntimeError("Only dedicated watchdog sandbox ports allowed")
         self.port = port
         free(port)  # Abort occupied listener before any mutation.
+        config = self.home / ".repowire/config.yaml"
+        if config.exists() or (self.home / ".repowire/state.db").exists():
+            raise RuntimeError("Watchdog requires fresh sandbox config/state")
+        config.parent.mkdir(exist_ok=True, mode=0o700)
+        config.write_text(f"daemon:\n    host: 127.0.0.1\n    port: {port}\nrelay:\n    enabled: false\ntelegram:\n    enabled: false\nslack:\n    enabled: false\n")
+        config.chmod(0o600)
         self.proc = None
         self.log = open(self.home / "watchdog.log", "ab")
 

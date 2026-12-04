@@ -48,6 +48,7 @@ class WatchdogTests(unittest.TestCase):
                 with sqlite3.connect(self.h/"state.db") as db:
                     db.execute("INSERT INTO sentinel VALUES ('written-after-switch')")
                 (self.h/"config.json").write_text(json.dumps(dict(port=18383, sentinel="keep me")))
+                with (self.h/".repowire/config.yaml").open("a") as config: config.write("# sentinel keep me\n")
             except Exception as e: errors.append(e)
         thread=threading.Thread(target=sentinel);thread.start()
         try:
@@ -58,6 +59,7 @@ class WatchdogTests(unittest.TestCase):
         with sqlite3.connect(self.h/"state.db") as db:
             self.assertEqual(db.execute("SELECT value FROM sentinel").fetchall(),[("written-after-switch",)])
         self.assertEqual(json.loads((self.h/"config.json").read_text())["sentinel"],"keep me")
+        self.assertIn("# sentinel keep me", (self.h/".repowire/config.yaml").read_text())
         self.assertEqual((self.h/"starts").read_text().splitlines(),["old","new","old"])
         self.assertEqual((self.h/"launcher").resolve(),self.old.resolve())
         w.free(18383)
