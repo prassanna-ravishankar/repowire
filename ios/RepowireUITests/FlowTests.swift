@@ -160,9 +160,9 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures(extra: ["-interruptedSend"])
         app.launch()
         app.openOrchestrator()
-        app.bubble("Interrupted fixture send").waitToAppear()
-        app.bubble("Legacy failed fixture send").waitToAppear()
-        app.bubble("Failed fixture upload").waitToAppear()
+        let interrupted = app.bubble("Interrupted fixture send").waitToAppear()
+        let legacy = app.bubble("Legacy failed fixture send").waitToAppear()
+        let failed = app.bubble("Failed fixture upload").waitToAppear()
         let retries = app.buttons.matching(identifier: "conversation.retry")
         retries.firstMatch.waitToAppear()
         XCTAssertEqual(retries.count, 3)
@@ -170,7 +170,19 @@ final class FlowTests: XCTestCase {
             .firstMatch
         reason.waitToAppear()
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Uploading'")).firstMatch.exists)
-        retries.firstMatch.tap()
+        // Bind the action to this exact message's row, not Retry ordering.
+        let messageBottom = interrupted.frame.maxY
+        let rowBottom =
+            [legacy.frame.minY, failed.frame.minY]
+            .filter { $0 > messageBottom }.min() ?? app.textViews["composer.text"].frame.minY
+        let rowRetries = retries.allElementsBoundByIndex.filter {
+            let frame = $0.frame
+            return frame.minY >= messageBottom && frame.maxY <= rowBottom
+        }
+        XCTAssertEqual(rowRetries.count, 1, "Exactly one Retry belongs below the interrupted bubble")
+        guard rowRetries.count == 1, let retry = rowRetries.first else { return }
+        XCTAssertTrue(retry.isHittable, "The interrupted message's Retry must be reachable")
+        retry.tap()
         app.bubble("Looking now").waitToAppear(10)
         XCTAssertEqual(retries.count, 2)
         XCTAssertTrue(reason.exists, "A genuine failed-upload reason survives restoration")
