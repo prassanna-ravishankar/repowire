@@ -26,7 +26,7 @@ extension FlowTests {
             let stable = XCTNSPredicateExpectation(
                 predicate: NSPredicate { _, _ in
                     guard target.exists, target.isHittable,
-                        app.frame.contains(target.frame), !target.frame.isEmpty
+                        remoteReplyReadableBounds(app).contains(target.frame), !target.frame.isEmpty
                     else {
                         previous = nil
                         unchanged = 0
@@ -54,6 +54,17 @@ extension FlowTests {
         remoteReplyEvidence(app, target: target, stage: "follow-up-sent")
     }
 
+    private func remoteReplyReadableBounds(_ app: XCUIApplication) -> CGRect {
+        let navigation = app.navigationBars.firstMatch
+        let composer = app.textViews["composer.text"].firstMatch
+        guard navigation.exists, composer.exists else { return .zero }
+        let top = navigation.frame.maxY
+        let keyboardTop = app.keyboards.firstMatch.exists ? app.keyboards.firstMatch.frame.minY : app.frame.maxY
+        let bottom = min(composer.frame.minY, keyboardTop)
+        guard bottom > top else { return .zero }
+        return CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: bottom - top)
+    }
+
     private func remoteReplyEvidence(_ app: XCUIApplication, target: XCUIElement, stage: String) {
         XCTContext.runActivity(named: "remote-reply \(stage) @\(Date().timeIntervalSince1970)") { activity in
             let text = """
@@ -61,7 +72,8 @@ extension FlowTests {
                 targetFrame=\(target.frame) hittable=\(target.isHittable)
                 keyboard=\(app.keyboards.firstMatch.exists)
                 secondArrivalObserved=\(app.bubble("Benchmarks done").exists)
-                sideways=\(String(describing: app.element("conversation.sideways").value))
+                readableBounds=\(remoteReplyReadableBounds(app))
+                sideways=\(app.element("conversation.sideways").exists ? String(describing: app.element("conversation.sideways").value) : "absent")
                 \(app.debugDescription)
                 """
             let hierarchy = XCTAttachment(string: text)
