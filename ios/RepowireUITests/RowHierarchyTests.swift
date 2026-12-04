@@ -29,6 +29,9 @@ final class RowHierarchyTests: XCTestCase {
         capture(app, "\(variant)--agents")
 
         if stress {
+            let working = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label CONTAINS 'Working · studio'"), object: orchestrator)
+            XCTAssertEqual(XCTWaiter.wait(for: [working], timeout: 5), .completed)
             let search = app.searchFields.firstMatch.waitToAppear()
             search.tap()
             search.typeText("backend\n")
@@ -49,8 +52,16 @@ final class RowHierarchyTests: XCTestCase {
             search.typeText("gpu-runner\n")
             let remote = app.buttons["peer.gpu-runner"].waitToAppear()
             XCTAssertTrue(remote.label.contains("GPU performance and compatibility verification on build-box"))
-            XCTAssertTrue(remote.label.contains("build-box"))
+            XCTAssertTrue(remote.label.contains("Online · build-box"))
             capture(app, "\(variant)--remote-agent")
+            search.tap()
+            search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "gpu-runner".count))
+            search.typeText("web\n")
+            let retained = app.buttons["peer.web"].waitToAppear()
+            XCTAssertTrue(retained.label.contains("Dashboard empty states"))
+            XCTAssertTrue(retained.label.contains("Working · studio"))
+            XCTAssertFalse(retained.label.contains("Last seen"))
+            capture(app, "\(variant)--offline-retained-turn")
         }
 
         app.tab("Inbox")

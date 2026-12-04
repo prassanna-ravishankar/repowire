@@ -211,6 +211,11 @@ public actor FixtureMesh: MeshService {
                 switch peerList[index].name {
                 case "orchestrator": peerList[index].label = "Orchestrator release and delivery coordination"
                 case "backend": peerList[index].label = "Backend storage migration and recovery"
+                case "web":
+                    // An offline event can retain the last working turn state.
+                    peerList[index].status = .offline
+                    peerList[index].turnState = "working"
+                    peerList[index].lastSeen = stamp(10)
                 case "reviewer":
                     peerList[index].label = "Reviewer compatibility and regression verification"
                     peerList[index].lastSeen = stamp(19)
