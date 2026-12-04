@@ -101,6 +101,8 @@ Tokens live in `ios/Repowire/Design/Theme.swift` and mirror [Design system](desi
 
 `ScreenshotTour` also checks consistency across variants: it captures every screen in light, dark, and accessibility-large text, and `contact-sheet.py` lays them out as `ios/build/design-review/index.html` with screens as rows and variants as columns, so a screen that drifts in one variant stands out.
 
+Jobs labels the daemon's closed group **Past runs**. It is history, including failures that age out of attention, rather than a claim that every listed run happened recently. Each row keeps its actual state and last-updated time; this wording does not change grouping, pagination, or stored records.
+
 For scroll failures, fixture runs can opt into `-scrollDiagnostics`. The `scroll.geometry` accessibility value keeps the last 16 geometry changes (content offset/size, container, insets, visible rectangle and chip slot), with the follow policy's fit, reading, phase and explicit-follow count. The short-question flow attaches this history before and after opening the keyboard and checks the answer stays visible and hittable. Diagnostics do not change the scroll policy; a zero follow count alone does not prove the default anchor or keyboard kept content visible.
 
 Debug fixture runs can also take `-contrastFixture`: the real agent bubble's numbered Markdown and approval chips render centered without a scroll view or translucent chrome. `ContrastFixtureTests` audit light and dark contrast with no exemptions, retain screenshots and element frames before/after, and fail if the audit moves those elements. This isolates normal component rendering; it does not validate VoiceOver navigation or excuse contrast failures in the conversation audit.

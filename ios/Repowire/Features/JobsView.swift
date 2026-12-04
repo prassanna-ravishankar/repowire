@@ -52,7 +52,7 @@ struct JobsView: View {
                                 .accessibilityIdentifier("jobs.more")
                         }
                     } header: {
-                        SectionTitle(text: "Recent", count: nil)
+                        SectionTitle(text: "Past runs", count: nil)
                     }
                 }
             }
