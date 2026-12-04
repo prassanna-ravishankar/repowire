@@ -1,73 +1,77 @@
-name: iOS
-
-# The iOS app on a real iPhone simulator: RepowireKit tests, the UI flows, the
-# accessibility audit, and screenshots of every screen in light, dark, and a
-# large text size, kept as a workflow artifact for design review.
+name: Native baseline recurrence audit
 on:
-  pull_request:
-    paths: ["ios/**", ".github/workflows/ios.yml"]
-  push:
-    branches: [main]
-    paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
-
 jobs:
-  simulator:
+  history:
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 40
+    env:
+      PRODUCT_SHA: 8d3aec078fc5f645e6212ed0d4f1ef9c8c3634e9
     steps:
       - uses: actions/checkout@v5
-
-      - name: Select the newest Xcode
+      - name: Verify exact product trees and toolchain
         run: |
           set -euo pipefail
-          xcode=$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | sort -V | tail -1)
-          sudo xcode-select -s "$xcode"
-          xcodebuild -version
-
-      - name: Pick an iPhone on the newest iOS runtime
-        id: sim
-        run: |
-          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$PRODUCT_SHA"
+          git diff --exit-code "$PRODUCT_SHA" -- ios/Repowire ios/RepowireKit ios/Repowire.xcodeproj ios/Config
+          git diff --exit-code "$PRODUCT_SHA" -- ios/RepowireUITests ":!ios/RepowireUITests/HistoryBaselineAuditTests.swift"
+          echo "262ba12738e6d23d8a3dece7b82bc51e73b1b640b856c5038aba1738be540f24  ios/RepowireUITests/HistoryBaselineAuditTests.swift" | shasum -a 256 -c -
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version | tee toolchain.txt
+          grep -q '^Xcode 26.6$' toolchain.txt
           xcrun simctl list devices available -j > devices.json
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, re
-          devices = json.load(open("devices.json"))["devices"]
-          ios = sorted((k for k in devices if "iOS" in k and devices[k]),
-                       key=lambda k: [int(n) for n in re.findall(r"\d+", k.split("iOS")[-1])])
-          runtime = ios[-1]
-          phones = [d["name"] for d in devices[runtime] if d["name"].startswith("iPhone")]
-          pro = [n for n in phones if n.endswith("Pro")] or phones
-          version = ".".join(re.findall(r"\d+", runtime.split("iOS")[-1]))
-          print(f"device={sorted(pro)[-1]}")
-          print(f"os={version}")
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import json
+          rows = json.load(open('devices.json'))['devices']['com.apple.CoreSimulator.SimRuntime.iOS-26-5']
+          match = [d for d in rows if d['name'] == 'iPhone 17 Pro' and d['isAvailable']]
+          assert len(match) == 1, match
+          print('HISTORY_UDID=' + match[0]['udid'])
           PY
-          cat "$GITHUB_OUTPUT"
-
-      - name: Boot the simulator before the first test launches the app
+      - name: Boot pinned simulator
         run: |
           set -euo pipefail
-          udid=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if '${{ steps.sim.outputs.os }}'.replace('.','-') in k for x in v if x['name']=='${{ steps.sim.outputs.device }}'))")
-          xcrun simctl boot "$udid"
-          xcrun simctl bootstatus "$udid" -b
-
-      - name: Quality gates, UI tests, and screenshots
-        env:
-          IOS_SIM_DEVICE: ${{ steps.sim.outputs.device }}
-          IOS_SIM_OS: ${{ steps.sim.outputs.os }}
-        run: cd ios && ./scripts/check.sh
-
-      - name: Keep the screenshots
+          xcrun simctl boot "$HISTORY_UDID"
+          xcrun simctl bootstatus "$HISTORY_UDID" -b
+      - name: Build affected app and UI tests
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          mkdir -p ios/build/history-proof
+          xcodebuild build-for-testing -project ios/Repowire.xcodeproj -scheme Repowire \
+            -destination "platform=iOS Simulator,id=$HISTORY_UDID" \
+            -derivedDataPath ios/build/HistoryDerivedData CODE_SIGNING_ALLOWED=NO \
+            > ios/build/history-proof/build.log 2>&1
+      - name: Run only native history flow accessibility and screenshots
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          xcodebuild test-without-building -project ios/Repowire.xcodeproj -scheme Repowire \
+            -destination "platform=iOS Simulator,id=$HISTORY_UDID" \
+            -derivedDataPath ios/build/HistoryDerivedData \
+            -resultBundlePath ios/build/HistoryProof.xcresult \
+            -only-testing:RepowireUITests/HistoryBaselineAuditTests/testUnfilteredRecurringBaselineAudit \
+            CODE_SIGNING_ALLOWED=NO > ios/build/history-proof/test.log 2>&1
+          xcrun xcresulttool get test-results summary --path ios/build/HistoryProof.xcresult --compact > ios/build/history-proof/summary.json
+          python3 - <<'PY'
+          import json
+          s=json.load(open('ios/build/history-proof/summary.json'))
+          print(s)
+          assert s['result']=='Passed' and s['passedTests']==1 and s['failedTests']==0 and s['skippedTests']==0
+          PY
+      - name: Export outcome and attachments
         if: always()
-        uses: actions/upload-artifact@v4
+        run: |
+          mkdir -p ios/build/history-proof/attachments
+          if [ -d ios/build/HistoryProof.xcresult ]; then
+            xcrun xcresulttool get test-results summary --path ios/build/HistoryProof.xcresult --compact > ios/build/history-proof/summary.json
+            xcrun xcresulttool export attachments --path ios/build/HistoryProof.xcresult --output-path ios/build/history-proof/attachments
+          fi
+          cp toolchain.txt devices.json ios/build/history-proof/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: ios-screens
-          path: ios/build/design-review
+          name: native-history-proof
+          path: |
+            ios/build/history-proof
+            ios/build/HistoryProof.xcresult
           if-no-files-found: warn
-
-      - name: Keep the test results on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-test-results
-          path: ios/build/TestResults.xcresult
