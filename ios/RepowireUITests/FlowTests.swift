@@ -327,23 +327,11 @@ final class FlowTests: XCTestCase {
     /// Replying to an agent on another machine goes to `peer_id@machine`
     /// (the fixture, like home, refuses its `remote:` key as the target).
     func testReplyingToAnAgentOnAnotherMachine() {
-        let app = XCUIApplication.fixtures()
-        app.launch()
-        app.tab("Agents")
-        app.reveal(app.buttons["peer.gpu-runner"]).tap()
-        let field = app.textViews["composer.text"].waitToAppear()
-        field.tap()
-        field.typeText("Start the benchmark")
-        app.buttons["composer.send"].tap()
-        let answer = app.bubble("Looking now").waitToAppear(10)
-        answer.press(forDuration: 1)
-        app.buttons["Reply"].waitToAppear().tap()
-        app.element("reply.original").waitToAppear()
-        app.keyboards.firstMatch.waitToAppear()
-        app.textViews["composer.text"].firstMatch.typeText("Thanks, post the numbers")
-        app.buttons["composer.send"].firstMatch.tap()
-        app.bubble("Thanks, post the numbers").waitToAppear(10)
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'no peer'")).firstMatch.exists, "Sent to its address")
+        exerciseRemoteReply(stationaryBody: false)
+    }
+
+    func testReplyingToAnAgentOnAnotherMachineWithStationaryBody() {
+        exerciseRemoteReply(stationaryBody: true)
     }
 
     /// A relay without the machine registry (#821 on the web): the rows' host
