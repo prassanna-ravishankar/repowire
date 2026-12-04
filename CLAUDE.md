@@ -42,7 +42,7 @@ CI runs Go vet/race tests, web tests/build, release cross-compiles, and the rela
 ```bash
 git tag v0.X.Y && git push origin main --tags
 ```
-Versioning: patch (0.x.Y) for fixes/cleanup/small additions, minor (0.X.0) for significant features or breaking changes. After 0.9.x → 0.10.0, 0.11.0… **never auto-bump to 1.0.0** — that's Prass's call. Merge PRs with `gh pr merge <N> --squash --delete-branch`, then checkout main, pull, release.
+Versioning: while pre-1.0, normal releases increment patch (0.x.Y) within the current minor line for all changes, including features, schema migrations, and compatibility changes. Change the minor line or move to 1.0.0 only when Prass explicitly requests it; never infer a minor from schema or compatibility changes. Migration, recovery, review, CI, and rollout checks still apply independently. See `docs/contributing/versioning.md`. Merge PRs with `gh pr merge <N> --squash --delete-branch`, then checkout main, pull, release.
 
 **Testing idioms:** route and WebSocket tests use `httptest` plus the native WebSocket client. Keep runtime-detection tests environment-hermetic, and avoid leaking ws-hooks to the live daemon.
 
