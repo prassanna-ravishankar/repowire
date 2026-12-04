@@ -187,7 +187,7 @@ final class FlowTests: XCTestCase {
     }
 
     func testAQuestionThatScrolledAwayIsOneTapAway() {
-        let app = XCUIApplication.fixtures(extra: ["-scrollDiagnostics", "-skipInitialLanding"])
+        let app = XCUIApplication.fixtures(extra: ["-scrollDiagnostics"])
         app.launch()
         // The Agents list says who is waiting on you.
         app.tab("Agents")
@@ -220,6 +220,10 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(option.isHittable)
         XCTAssertGreaterThanOrEqual(option.frame.minY, app.navigationBars.firstMatch.frame.maxY)
         XCTAssertLessThanOrEqual(option.frame.maxY, field.frame.minY)
+        let visible = XCTAttachment(screenshot: app.screenshot())
+        visible.name = "Short question with keyboard"
+        visible.lifetime = .keepAlways
+        add(visible)
         for n in 1...3 {
             field.typeText("Note \(n): " + String(repeating: "the relay guide needs a section on push tokens. ", count: 5))
             app.buttons["composer.send"].tap()
@@ -227,6 +231,10 @@ final class FlowTests: XCTestCase {
         app.buttons["conversation.waiting.jump"].waitToAppear(10).tap()
         app.buttons["question.option.hosted"].waitToAppear(10)
         app.buttons["conversation.waiting.jump"].waitToDisappear(10)
+        let returned = XCTAttachment(screenshot: app.screenshot())
+        returned.name = "Question after explicit jump"
+        returned.lifetime = .keepAlways
+        add(returned)
     }
 
     func testAnAnswerFromAnotherSurfaceShowsOnceWithoutItsFrame() {

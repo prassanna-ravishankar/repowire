@@ -87,6 +87,7 @@ jobs:
           if [[ "$DIAGNOSTIC_SCOPE" == "scroll-and-contrast" ]]; then
             tests+=(
               -only-testing:RepowireUITests/FlowTests/testAShortConversationKeepsItsQuestionAboveTheKeyboard
+              -only-testing:RepowireUITests/FlowTests/testShowAllAtTheEndFollowsTheText
               -only-testing:RepowireUITests/FlowTests/testAThreadFollowsAReplyThatGrowsAtTheEnd
               -only-testing:RepowireUITests/FlowTests/testAJumpButtonReturnsToTheNewestMessage
               -only-testing:RepowireUITests/FlowTests/testALongMessageStaysAboveTheKeyboard
