@@ -499,3 +499,31 @@ describe("JobsView", () => {
   });
 });
 
+
+
+it("opens exact history run outside the list page in existing detail and retains the strip on back", async () => {
+  const template = { ...RECURRING_JOB, last_occurrence_work_id: "work-latest" };
+  const historyRun = (id: string) => ({ work_id: id, title: "Nightly maintenance", state: "completed", scheduled_due_at: "2026-05-01T09:00:00Z", timestamp_basis: "scheduled" });
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+    const url = String(input);
+    if (isJobsList(url)) return jsonResponse({ work: [], recurring: [template] });
+    if (url.includes("/jobs/cal-1/runs")) return jsonResponse({ work: [historyRun(url.includes("cursor=") ? "work-older" : "work-latest")], next_cursor: url.includes("cursor=") ? null : "next" });
+    if (url.endsWith("/jobs/cal-1/status")) return jsonResponse({ status: template });
+    if (url.endsWith("/jobs/work-older/status")) return jsonResponse({ status: { ...historyRun("work-older"), execution: { prompt: { body: "Older occurrence prompt" } } } });
+    if (url.endsWith("/jobs/work-older/result")) return jsonResponse({ result: { work_id: "work-older", state: "completed", summary: "Older recorded report", artifacts: [{ name: "audit.txt" }] } });
+    return jsonResponse({}, 404);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  render(<JobsView apiBase="/api" refreshSignal={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Load older runs" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Open completed run.*work-older$/ }));
+  expect(await screen.findByText("Older recorded report")).toBeInTheDocument();
+  expect(await screen.findByText("Older occurrence prompt")).toBeInTheDocument();
+  expect(screen.getByText("audit.txt")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Back to Nightly maintenance" })).toHaveFocus();
+  expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/jobs/work-latest/"))).toHaveLength(0);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Back to Nightly maintenance" })); });
+  expect(screen.getByRole("button", { name: /Open completed run.*work-older$/ })).toBeInTheDocument();
+  expect(fetchMock.mock.calls.filter(([input]) => String(input).includes("/jobs/cal-1/runs"))).toHaveLength(2);
+  expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+});

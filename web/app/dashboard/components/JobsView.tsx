@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { BriefcaseBusiness, Play, RefreshCw, RotateCcw, XCircle } from "lucide-react";
+import { ArrowLeft, BriefcaseBusiness, Play, RefreshCw, RotateCcw, XCircle } from "lucide-react";
 import { cn, shortPath, timeAgo } from "../lib/utils";
 import type { JobGroup, JobStatus, JobsPage, JobsResponse, RecurringJobStatus } from "../types";
 import { EmptyState } from "../../ui";
+import { JobRunHistory } from "./JobRunHistory";
+import { JobOutcome } from "./JobOutcome";
 
 type JobItem =
   | { type: "work"; id: string; status: JobStatus }
@@ -102,6 +104,10 @@ export function JobsView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [openedRun, setOpenedRun] = useState<{ apiBase: string; calendarId: string; status: JobStatus } | null>(null);
+  const returnToRun = useRef<HTMLButtonElement | null>(null);
+  const runBackButton = useRef<HTMLButtonElement | null>(null);
+  const jobsHeader = useRef<HTMLDivElement | null>(null);
   const [filter, setFilter] = useState<JobFilter>("all");
   const [detailById, setDetailById] = useState<Record<string, JobStatus | RecurringJobStatus>>({});
   const [detailLoadingId, setDetailLoadingId] = useState<string | null>(null);
@@ -241,14 +247,26 @@ export function JobsView({
   const attentionItems = filteredItems.filter(inGroup("attention"));
   const closedItems = filteredItems.filter(inGroup("closed"));
   const selected = filteredItems.find((item) => item.id === selectedId) ?? activeItems[0] ?? attentionItems[0] ?? closedItems[0] ?? null;
-  const selectedDetailId = selected?.id ?? null;
-  const selectedDetail = selected ? detailById[selected.id] : null;
+  const inspected = openedRun && openedRun.apiBase === apiBase && selected?.type === "recurring" && selected.id === openedRun.calendarId
+    ? { type: "work" as const, id: jobKey(openedRun.status), status: openedRun.status } : null;
+  const selectedDetailId = inspected?.id ?? selected?.id ?? null;
+  const detailKey = (id: string) => `${apiBase}\0${id}`;
+  const selectedDetail = selected ? detailById[detailKey(selected.id)] : null;
   const displaySelected: JobItem | null = selected && selectedDetail
     ? selected.type === "work"
       ? { ...selected, status: selectedDetail as JobStatus }
       : { ...selected, status: selectedDetail as RecurringJobStatus }
     : selected;
+  const inspectedDetail = inspected ? detailById[detailKey(inspected.id)] as JobStatus | undefined : undefined;
+  const displayInspected = inspected ? { ...inspected, status: inspectedDetail || inspected.status } : null;
   const selectedHasDetail = selected ? Boolean(selectedDetail) : false;
+  useEffect(() => {
+    const button = runBackButton.current;
+    if (!inspected?.id || !button) return;
+    button.focus({ preventScroll: true });
+    button.style.scrollMarginTop = window.innerWidth < 768 ? `${(jobsHeader.current?.getBoundingClientRect().bottom || 0) + 12}px` : "0px";
+    button.scrollIntoView?.({ block: window.innerWidth < 768 ? "start" : "nearest", inline: "nearest" });
+  }, [inspected?.id]);
 
   useEffect(() => {
     const nextId = filteredItems[0]?.id ?? null;
@@ -264,6 +282,7 @@ export function JobsView({
 
   const selectJob = useCallback((id: string) => {
     setSelectedId(id);
+    setOpenedRun(null);
     setActionError(null);
     setDetailError(null);
   }, []);
@@ -284,7 +303,7 @@ export function JobsView({
         // request was aborted; it no longer describes what is shown.
         if (controller.signal.aborted) return;
         if (!data.status) throw new Error("Missing job status");
-        setDetailById((current) => ({ ...current, [id]: data.status! }));
+        setDetailById((current) => ({ ...current, [`${apiBase}\0${id}`]: data.status! }));
       })
       .catch((err) => {
         if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) return;
@@ -314,7 +333,7 @@ export function JobsView({
       }
       const data = await res.json().catch(() => null);
       if (data?.status) {
-        setDetailById((current) => ({ ...current, [item.id]: data.status }));
+        setDetailById((current) => ({ ...current, [`${apiBase}\0${item.id}`]: data.status }));
       }
       await fetchJobs();
     } catch (err) {
@@ -326,7 +345,7 @@ export function JobsView({
 
   return (
     <>
-      <div className="sticky top-[var(--topbar-offset)] z-10 flex flex-wrap items-center justify-between gap-3 border-b border-border-faint bg-surface-dim px-4 py-3 md:static md:px-6">
+      <div ref={jobsHeader} className="sticky top-[var(--topbar-offset)] z-10 flex flex-wrap items-center justify-between gap-3 border-b border-border-faint bg-surface-dim px-4 py-3 md:static md:px-6">
         <div>
           <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.22em] text-primary">JOBS / durable work</div>
           <h1 className="mt-1 font-headline text-2xl font-semibold text-on-surface">Jobs</h1>
@@ -377,19 +396,48 @@ export function JobsView({
           )}
         </div>
 
-        <div className="min-h-0 md:overflow-y-auto">
+        <div className="min-h-0 min-w-0 md:overflow-y-auto">
           {displaySelected ? (
-            <JobDetail
-              item={displaySelected}
-              busyAction={busyAction}
-              actionError={actionError}
-              detailLoading={detailLoadingId === displaySelected.id}
-              detailError={detailError}
-              hasDetail={selectedHasDetail}
-              onRun={() => void runAction(displaySelected, "run")}
-              onRetry={() => void runAction(displaySelected, "retry")}
-              onCancel={() => void runAction(displaySelected, "cancel")}
-            />
+            <>
+              <div hidden={Boolean(displayInspected)}>
+                <JobDetail
+                  apiBase={apiBase}
+                  refreshSignal={refreshSignal}
+                  item={displaySelected}
+                  busyAction={busyAction}
+                  actionError={actionError}
+                  detailLoading={!displayInspected && detailLoadingId === displaySelected.id}
+                  detailError={!displayInspected ? detailError : null}
+                  hasDetail={selectedHasDetail}
+                  onRun={() => void runAction(displaySelected, "run")}
+                  onRetry={() => void runAction(displaySelected, "retry")}
+                  onCancel={() => void runAction(displaySelected, "cancel")}
+                  history={displaySelected.type === "recurring" ? (
+                    <JobRunHistory key={`${apiBase}:${displaySelected.id}`} apiBase={apiBase} calendarId={displaySelected.id} refreshSignal={refreshSignal} onOpenRun={(run, trigger) => {
+                      returnToRun.current = trigger;
+                      setOpenedRun({ apiBase, calendarId: displaySelected.id, status: run });
+                      setActionError(null);
+                      setDetailError(null);
+                    }} />
+                  ) : undefined}
+                />
+              </div>
+              {displayInspected && <div role="region" aria-label="Run details">
+                <button ref={runBackButton} type="button" onClick={() => {
+                  setOpenedRun(null);
+                  setActionError(null);
+                  setDetailError(null);
+                  requestAnimationFrame(() => {
+                    const button = returnToRun.current;
+                    if (!button?.isConnected) return;
+                    button.focus({ preventScroll: true });
+                    button.style.scrollMarginTop = window.innerWidth < 768 ? `${(jobsHeader.current?.getBoundingClientRect().bottom || 0) + 12}px` : "0px";
+                    button.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+                  });
+                }} className="mx-4 mt-4 inline-flex min-h-11 items-center gap-2 text-sm text-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:mx-6"><ArrowLeft aria-hidden="true" className="size-4" />Back to {itemTitle(displaySelected)}</button>
+                <JobDetail apiBase={apiBase} refreshSignal={refreshSignal} item={displayInspected} busyAction={busyAction} actionError={actionError} detailLoading={detailLoadingId === displayInspected.id} detailError={detailError} hasDetail={Boolean(inspectedDetail)} onRun={() => void runAction(displayInspected, "run")} onRetry={() => void runAction(displayInspected, "retry")} onCancel={() => void runAction(displayInspected, "cancel")} />
+              </div>}
+            </>
           ) : (
             <EmptyState icon={<BriefcaseBusiness className="h-5 w-5" />} title="select a job">job detail and actions appear here</EmptyState>
           )}
@@ -497,6 +545,9 @@ function JobRow({ item, active, onClick }: { item: JobItem; active: boolean; onC
 }
 
 function JobDetail({
+  apiBase,
+  refreshSignal,
+  history,
   item,
   busyAction,
   actionError,
@@ -507,6 +558,9 @@ function JobDetail({
   onRetry,
   onCancel,
 }: {
+  apiBase: string;
+  refreshSignal: number;
+  history?: ReactNode;
   item: JobItem;
   busyAction: string | null;
   actionError: string | null;
@@ -546,11 +600,7 @@ function JobDetail({
           <DetailMetric label="updated" value={formatDate(itemUpdatedAt(item))} />
         </div>
 
-        {item.type === "work" && item.status.result_summary && (
-          <div className="mt-4 border-l-2 border-secondary bg-secondary/10 p-3 text-sm text-on-surface">
-            {item.status.result_summary}
-          </div>
-        )}
+        {item.type === "work" && <JobOutcome key={`${apiBase}:${item.id}`} apiBase={apiBase} run={item.status} refreshSignal={refreshSignal} />}
         {actionError && <p className="mt-3 font-mono text-xs text-error">{actionError}</p>}
         {detailLoading && <p className="mt-3 font-mono text-xs text-outline">loading detail</p>}
         {detailError && !hasDetail && (
@@ -575,6 +625,8 @@ function JobDetail({
           )}
         </div>
       </section>
+
+      {history}
 
       <section className="grid gap-4 lg:grid-cols-3">
         <InfoPanel title="target">
