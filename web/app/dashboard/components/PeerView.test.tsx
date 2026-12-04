@@ -1395,6 +1395,42 @@ describe("PeerView composer modes (ask | notify)", () => {
     expect(calls.every((c) => c.url !== "/schedules" && c.url !== "/attachments")).toBe(true);
   });
 
+  it("a send that fails after its upload is retried without uploading again; the composer shows the upload step (#896)", async () => {
+    const urls: string[] = [];
+    let release: (r: Response) => void = () => {};
+    let sends = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      urls.push(url);
+      if (url === "/attachments") return new Promise<Response>((resolve) => { release = resolve; });
+      if (url === "/conversation") {
+        return ++sends === 1
+          ? new Response(JSON.stringify({ detail: "daemon busy" }), { status: 503 })
+          : new Response(JSON.stringify({ correlation_id: "ask-1" }), { status: 200 });
+      }
+      return new Promise<Response>(() => {});
+    }));
+    const { container } = render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(["x"], "shot.png", { type: "image/png" })] } });
+    fireEvent.change(textarea(), { target: { value: "see attached" } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    expect(await screen.findByTestId("send-step")).toHaveTextContent("Uploading 1 of 1…");
+    await act(async () => release(new Response(JSON.stringify({ id: "att-1", path: "/up/shot.png" }), { status: 200 })));
+    expect(await screen.findByText("daemon busy")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(sends).toBe(2));
+    expect(urls.filter((u) => u === "/attachments")).toHaveLength(1);
+  });
+
+  it("an upload that fails names the attachment and why", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      String(input) === "/attachments" ? new Response(JSON.stringify({ detail: "file too large" }), { status: 413 }) : new Promise<Response>(() => {})));
+    const { container } = render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
+    fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [new File(["x"], "big.png", { type: "image/png" })] } });
+    fireEvent.click(screen.getByLabelText("Send"));
+    expect(await screen.findByText("Attachment 1 of 1 didn't upload (file too large)")).toBeInTheDocument();
+  });
+
   it("a human send posts /conversation as the dashboard, with the text as typed", async () => {
     const calls = mockEndpoints();
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />);
