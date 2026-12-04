@@ -360,6 +360,10 @@ public struct Job: Codable, Hashable, Sendable, Identifiable {
     public var assignedPeerId: String?
     public var createdAt: String?
     public var updatedAt: String?
+    /// The list view the daemon files it under (active, attention or
+    /// closed), computed once there, with rules such as a failure leaving
+    /// attention after 7 days. Absent from an older daemon.
+    public var group: String?
 
     public var id: String { jobId ?? workId ?? UUID().uuidString }
     public var isActive: Bool {
@@ -403,9 +407,12 @@ public enum JobGroup: String, Sendable, CaseIterable {
     /// Completed, cancelled or expired.
     case closed
 
-    /// The same split, for a daemon that returns the complete list.
+    /// The same split, for a daemon that returns the complete list: the
+    /// row's own group, which the daemon computed; else, from an older
+    /// daemon or for a group this app does not know, its state.
     public func contains(_ job: Job) -> Bool {
-        switch self {
+        if let named = job.group.flatMap(JobGroup.init(rawValue:)) { return named == self }
+        return switch self {
         case .attention: ["failed", "unavailable"].contains(job.state ?? "")
         case .active: job.isActive && !JobGroup.attention.contains(job)
         case .closed: ["completed", "cancelled", "expired"].contains(job.state ?? "")

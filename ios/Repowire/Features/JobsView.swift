@@ -27,13 +27,13 @@ struct JobsView: View {
                     }
                 }
                 if !attention.isEmpty {
-                    // Old failures pile up; the newest three say whether something is wrong now.
-                    // Nothing from the past week means nothing is wrong now: one line, not a wall.
-                    let stale = (attention.first?.updated ?? .distantPast) < .now.addingTimeInterval(-7 * 86_400)
+                    // The newest three say whether something is wrong now. Which
+                    // failures still need a look (not one from weeks ago) is the
+                    // daemon's call, made once for every surface (`Job.group`).
                     Section {
-                        ForEach(attention.prefix(allAttention ? attention.count : stale ? 0 : 3)) { job in row(job) }
-                        if !allAttention && (stale || attention.count > 3) {
-                            Button(stale ? "\(attention.count) older failures, none this week" : "Show all \(attention.count)") {
+                        ForEach(attention.prefix(allAttention ? attention.count : 3)) { job in row(job) }
+                        if !allAttention && attention.count > 3 {
+                            Button("Show all \(attention.count)") {
                                 allAttention = true
                             }
                             .listRowBackground(Theme.Palette.surface)
