@@ -997,6 +997,11 @@ final class AppModel {
         }
     }
 
+    func jobRuns(calendarId: String, cursor: String?) async throws -> JobRunsPage {
+        guard let service else { throw MeshError.noDaemon }
+        return try await service.jobRuns(calendarId: calendarId, cursor: cursor)
+    }
+
     func jobStatus(id: String) async throws -> JobStatus {
         guard let service else { throw MeshError.noDaemon }
         return try await service.jobStatus(id: id)
