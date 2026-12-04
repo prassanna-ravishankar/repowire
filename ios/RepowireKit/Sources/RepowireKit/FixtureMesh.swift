@@ -7,6 +7,7 @@ public actor FixtureMesh: MeshService {
     private var log: [MeshEvent]
     private var transcripts: [String: [TranscriptTurn]]
     private var jobList: [Job]
+    private var recurringList: [RecurringJob]
     private var inboxItems: [InboxItem]
     /// Each stream and the machine it follows (nil: home).
     private var continuations: [UUID: (machine: String?, continuation: AsyncThrowingStream<MeshEvent, Error>.Continuation)] = [:]
@@ -154,6 +155,16 @@ public actor FixtureMesh: MeshService {
                 jobId: "job-3", title: "Flaky test triage", kind: "work", state: "completed",
                 resultSummary: "Fixed a race in the demotion test.", assignedPeerId: "p-backend", updatedAt: stamp(180)),
         ]
+        recurringList = [
+            RecurringJob(
+                calendarId: "cal-audit", title: "Dependency audit", state: "active", cron: "0 9 * * *",
+                nextDueAt: stamp(-60), lastOccurrenceWorkId: "job-1"),
+            RecurringJob(
+                calendarId: "cal-first", title: "Weekly changelog", state: "active", cron: "0 9 * * 1",
+                nextDueAt: stamp(-120)),
+        ]
+        jobList[0].sourceKind = "calendar"
+        jobList[0].sourceId = "cal-audit"
         // A reply longer than the daemon's excerpt: the Conversation tab shows
         // it cut, with Show all (build 24's "a flag …").
         inboxItems.append(
@@ -531,7 +542,34 @@ public actor FixtureMesh: MeshService {
 
     /// Pages like a current daemon: the group's jobs, newest first, one page.
     public func jobs(group: JobGroup, cursor: String?) async throws -> JobsPage {
-        JobsPage(work: jobList.filter(group.contains).sorted { ($0.updatedAt ?? "") > ($1.updatedAt ?? "") }, nextCursor: nil, paged: true)
+        JobsPage(
+            work: jobList.filter(group.contains).sorted { ($0.updatedAt ?? "") > ($1.updatedAt ?? "") },
+            recurring: group == .active ? recurringList : [], nextCursor: nil, paged: true)
+    }
+
+    public func recurringJob(id: String) async throws -> RecurringJob {
+        guard let job = recurringList.first(where: { $0.id == id }) else {
+            throw MeshError.server(status: 404, message: "No recurring job")
+        }
+        return job
+    }
+
+    public func jobStatus(id: String) async throws -> JobStatus {
+        guard let job = jobList.first(where: { $0.id == id }) else { throw MeshError.server(status: 404, message: "No work") }
+        return JobStatus(
+            jobId: job.id, title: job.title, state: job.state, phase: job.phase, resultSummary: job.resultSummary,
+            assignedPeerId: job.assignedPeerId, updatedAt: job.updatedAt,
+            runner: JobRunner(attempts: [JobAttempt(attemptId: "attempt-fixture", status: job.state, startedAt: job.updatedAt)]),
+            progressEvents: [JobProgressNote(at: job.updatedAt, note: "Read the dependency manifest", state: job.state)])
+    }
+
+    public func jobResult(id: String) async throws -> JobResult {
+        guard let job = jobList.first(where: { $0.id == id }) else { throw MeshError.server(status: 404, message: "No work") }
+        let payload: [String: String] =
+            job.isActive ? ["result_state": "not_ready"] : ["state": job.state ?? "", "summary": job.resultSummary ?? ""]
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(JobResult.self, from: JSONSerialization.data(withJSONObject: payload))
     }
 
     public func registerDevice(token: String, environment: String, name: String) async throws {

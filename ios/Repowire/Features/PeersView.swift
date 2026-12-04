@@ -113,10 +113,6 @@ struct PeersView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink(value: AgentsDestination.jobs) { Label("Jobs", systemImage: "checklist") }
-                        .accessibilityIdentifier("agents.jobs")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
                     Button("Settings", systemImage: "gearshape") { showSettings = true }
                         .accessibilityIdentifier("agents.settings")
                 }
@@ -124,7 +120,6 @@ struct PeersView: View {
             .sheet(isPresented: $showSettings) { SettingsView() }
             .sheet(isPresented: $spawning) { SpawnSheet() }
             .navigationDestination(for: ConversationLink.self) { ConversationView(peerId: $0.peerId) }
-            .navigationDestination(for: AgentsDestination.self) { _ in JobsView() }
         }
     }
 }
@@ -257,6 +252,3 @@ struct PeerRow: View {
         }
     }
 }
-
-/// Where the Agents tab leads besides an agent: the scheduled and tracked jobs.
-nonisolated enum AgentsDestination: Hashable { case jobs }

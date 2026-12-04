@@ -435,15 +435,22 @@ final class FlowTests: XCTestCase {
         backend.waitToAppear()
     }
 
-    func testJobsAreGroupedByState() {
+    func testJobsShowRecurringResponsibilitiesAndLazyRunDetails() {
         let app = XCUIApplication.fixtures()
         app.launch()
-        app.tab("Agents")
-        app.buttons["agents.jobs"].waitToAppear().tap()
-        app.staticTexts["Nightly dependency audit"].waitToAppear().tap()
-        app.navigationBars["Nightly dependency audit"].waitToAppear()
+        app.tab("Jobs")
+        app.buttons["jobs.recurring.cal-audit"].waitToAppear().tap()
+        app.buttons["jobs.latest"].waitToAppear().tap()
+        app.navigationBars["Run details"].waitToAppear()
+        XCTAssertTrue(app.staticTexts["Recorded attempts"].waitToAppear().exists)
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Flaky test triage"].waitToAppear().exists)
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["jobs.recurring.cal-first"].waitToAppear().tap()
+        XCTAssertTrue(app.staticTexts["No run recorded yet."].waitToAppear().exists)
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["jobs.past"].waitToAppear().tap()
+        app.staticTexts["Flaky test triage"].waitToAppear().tap()
+        XCTAssertTrue(app.staticTexts["Fixed a race in the demotion test."].waitToAppear().exists)
     }
 
     /// Forward, as in email (#754): an open ask you hold goes to another agent

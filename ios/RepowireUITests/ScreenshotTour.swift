@@ -40,11 +40,11 @@ final class ScreenshotTour: XCTestCase {
             // Back puts the keyboard away. (Swiping the thread first minimizes the
             // tab bar, which then shows only the current tab.)
             app.navigationBars.buttons.element(boundBy: 0).tap()
-            app.buttons["agents.jobs"].waitToAppear().tap()
-            app.staticTexts["Nightly dependency audit"].waitToAppear()
+            app.tab("Jobs")
+            app.staticTexts["Dependency audit"].waitToAppear()
             capture(app, variant.name, "7-jobs")
 
-            app.navigationBars.buttons.element(boundBy: 0).tap()
+            app.tab("Agents")
             app.buttons["agents.settings"].waitToAppear().tap()
             // Below the fold at large text sizes.
             app.reveal(app.buttons["settings.disconnect"], in: app)

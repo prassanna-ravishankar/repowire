@@ -157,3 +157,11 @@ The onboarding screen shares the relay landing page's dotted R and its one-time 
 ## Push notifications
 
 The daemon decides what deserves a push and the relay sends it. See [Relay](../operate/relay.md#push-notifications) for relay configuration. In the app, notifications are requested from Settings, not at launch, and APPROVAL and QUESTION notifications can be answered from the lock screen.
+
+## Jobs on iOS
+
+Jobs has its own labeled tab and reads the home machine's durable work. The overview keeps recurring templates separate from their individual runs, using `calendar_id` and a run's explicit `source_kind=calendar` / `source_id` relationship. A repeated title never merges work. Needs a look and Past runs use the daemon's groups; each work group pages independently, without totals inferred from the loaded pages. Recurring templates arrive in the first-page `recurring` array. Cancelled templates keep their recorded history.
+
+Opening a recurring job reads its existing `/jobs/{id}/status` and follows `last_occurrence_work_id` for its latest recorded run. Run detail lazily reads the existing status and result routes: the agent's report, recorded progress, attempts and output names, with missing reports and read failures stated explicitly. Acquired and finished timestamps are shown only when recorded; they are not presented as model execution duration. Completion means the daemon recorded structural completion, not an independent quality check. Jobs does not currently create, pause or run recurring templates, or offer a complete per-template history chart. Those require separate product/API work; `/schedules` message scheduling is a different model.
+
+The UI fixtures cover a recurring job with a latest run, one waiting for its first run, and completed one-off work. `JobsTests` cover stable source identity, same-title templates, recurring-only/older responses and the existing lazy detail routes. The screenshot and accessibility tours enter through the Jobs tab.

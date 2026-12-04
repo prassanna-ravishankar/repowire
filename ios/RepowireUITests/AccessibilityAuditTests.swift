@@ -42,11 +42,11 @@ final class AccessibilityAuditTests: XCTestCase {
         // A pushed conversation hides the tab bar: put the keyboard away and go back.
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        app.buttons["agents.jobs"].waitToAppear().tap()
-        app.staticTexts["Nightly dependency audit"].waitToAppear()
+        app.tab("Jobs")
+        app.staticTexts["Dependency audit"].waitToAppear()
         try audit(app, "jobs")
 
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.tab("Agents")
         app.buttons["agents.settings"].waitToAppear().tap()
         app.buttons["settings.disconnect"].waitToAppear()
         try audit(app, "settings")
