@@ -219,6 +219,7 @@ struct PeerRow: View {
 
     private var preview: String? {
         if let question { return MarkdownBlocks.plainLine(question.text) }
+        if peer.isWorking || peer.turnState == "awaiting_input" { return peer.description }
         if peer.status == .offline, peer.lastSeenDate != nil { return nil }
         return peer.description
     }
@@ -227,6 +228,8 @@ struct PeerRow: View {
         let state: String
         if question != nil {
             state = "Needs you"
+        } else if peer.isWorking || peer.turnState == "awaiting_input" {
+            state = peer.activityLabel
         } else if peer.status == .offline, let seen = peer.lastSeenDate {
             state = "Last seen \(seen.ago())"
         } else {
