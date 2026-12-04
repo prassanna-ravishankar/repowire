@@ -13,6 +13,10 @@ struct RepowireApp: App {
         if arguments.contains("-fixtures") {
             // Fixture runs start from a clean slate so UI tests stay independent.
             UserDefaults.standard.removeObject(forKey: "peers.collapsedCircles")
+            if arguments.contains("-draftOwnershipSeed") {
+                UserDefaults.standard.set("Orchestrator saved draft", forKey: "draft.p-orch")
+                UserDefaults.standard.set("Docs saved draft", forKey: "draft.p-docs")
+            }
         }
         _model = State(initialValue: AppModel(fixtures: arguments.contains("-fixtures"), onboarding: arguments.contains("-onboarding")))
         // UI tests: no UIKit animation either (pushes, sheets, menus).

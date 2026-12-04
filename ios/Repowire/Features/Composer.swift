@@ -82,7 +82,7 @@ struct Composer: View {
     var quoteId: String?
     var dismissReply: () -> Void = {}
     let didSend: () -> Void
-    @State private var text = ""
+    @State private var draft: Draft?
     @State private var error: String?
     @State private var sent = 0
     @State private var failed = 0
@@ -90,7 +90,35 @@ struct Composer: View {
     @State private var pickingFile = false
     @State private var photos: [PhotosPickerItem] = []
 
-    private var draftKey: String { "draft.\(peer.peerId)" }
+    private struct Draft {
+        let peerId: String
+        let text: String
+    }
+
+    private var text: String {
+        get { draftText(for: peer.peerId) }
+        nonmutating set { saveDraft(newValue, for: peer.peerId) }
+    }
+
+    /// Capture the owner when the field receives its binding, rather than
+    /// attributing a later text-change observer to whatever peer is now shown.
+    private var textBinding: Binding<String> {
+        let owner = peer.peerId
+        return Binding(get: { draftText(for: owner) }, set: { saveDraft($0, for: owner) })
+    }
+
+    private func draftText(for owner: String) -> String {
+        if let draft, draft.peerId == owner { return draft.text }
+        return UserDefaults.standard.string(forKey: "draft.\(owner)") ?? ""
+    }
+
+    private func saveDraft(_ value: String, for owner: String) {
+        let changed = draftText(for: owner) != value
+        draft = Draft(peerId: owner, text: value)
+        UserDefaults.standard.set(value, forKey: "draft.\(owner)")
+        if changed { error = nil }
+    }
+
     private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
     /// An offline agent gets the message when it is back: the daemon holds
     /// every human send (re-audit N1), so there is nothing to refuse here.
@@ -148,7 +176,7 @@ struct Composer: View {
                     .accessibilityLabel("Attach")
                     .accessibilityIdentifier("composer.attach")
 
-                    MessageField(text: $text, focused: $focused, placeholder: placeholder) { data, name, type in
+                    MessageField(text: textBinding, focused: $focused, placeholder: placeholder) { data, name, type in
                         Task { await attachDropped(data, name: name, type: type) }
                     }
                     sendButton
@@ -167,11 +195,6 @@ struct Composer: View {
         }
         .padding(.horizontal, Theme.Space.m)
         .padding(.vertical, Theme.Space.s)
-        .onAppear { text = UserDefaults.standard.string(forKey: draftKey) ?? "" }
-        .onChange(of: text) { _, value in
-            UserDefaults.standard.set(value, forKey: draftKey)
-            error = nil
-        }
         .photosPicker(
             isPresented: $pickingPhoto, selection: $photos, maxSelectionCount: max(1, PendingAttachment.maxCount - attachments.count),
             selectionBehavior: .ordered, matching: .images
