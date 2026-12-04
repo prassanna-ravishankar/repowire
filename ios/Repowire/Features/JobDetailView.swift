@@ -17,16 +17,18 @@ struct RecurringJobDetail: View {
     var body: some View {
         List {
             Section {
-                Text(shown.title ?? "Recurring job").font(.title2.weight(.semibold)).textSelection(.enabled)
-                JobStatusLine(
-                    label: scheduleState, symbol: shown.state == "cancelled" ? "slash.circle" : "calendar", tint: Theme.Palette.muted)
-                if shown.state == "active", let date = shown.nextDueAt.flatMap(jobDate) {
-                    LabeledContent("Next run") { Text(date, format: .dateTime.month().day().hour().minute()) }
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
+                    Text(shown.title ?? "Recurring job").font(.title2.weight(.semibold)).textSelection(.enabled)
+                    JobStatusLine(
+                        label: scheduleState, symbol: shown.state == "cancelled" ? "slash.circle" : "calendar", tint: Theme.Palette.muted)
+                    if shown.state == "active", let date = shown.nextDueAt.flatMap(jobDate) {
+                        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                            LabeledContent("Next run") { Text(date, format: .dateTime.month().day().hour().minute()) }
+                            Text("Your local time.").font(.caption).foregroundStyle(Theme.Palette.muted)
+                        }
+                    }
                 }
-            } footer: {
-                if shown.state == "active", shown.nextDueAt.flatMap(jobDate) != nil {
-                    Text("Your local time.")
-                }
+                .accessibilityElement(children: .contain)
             }
             Section("Latest recorded run") {
                 if let id = shown.lastOccurrenceWorkId {
@@ -62,7 +64,7 @@ struct RecurringJobDetail: View {
             Section {
                 DisclosureGroup("About run history") {
                     Text(
-                        "Recorded runs include retained work only. Older records may have been removed. This is not a complete schedule ledger; an absent record does not mean a missed or failed run."
+                        "Each item is one run, including its attempts. Recorded runs include retained work only. Older records may have been removed. This is not a complete schedule ledger; an absent record does not mean a missed or failed run."
                     )
                     .font(.subheadline).foregroundStyle(Theme.Palette.muted)
                 }

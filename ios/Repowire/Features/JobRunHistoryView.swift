@@ -52,7 +52,7 @@ struct JobRunHistoryView: View {
             Text("Recorded runs")
         } footer: {
             Text(
-                "Newest first. Each item is one run, including its attempts. Spacing does not represent time. Only retained records are shown."
+                "Newest first · retained runs only. Spacing does not represent time."
             )
         }
         .task(id: readKey) {

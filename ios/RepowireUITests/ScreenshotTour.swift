@@ -63,6 +63,7 @@ final class ScreenshotTour: XCTestCase {
             capture(app, variant.name, "7-jobs")
             app.buttons["jobs.recurring.cal-audit"].waitToAppear().tap()
             app.staticTexts["Schedule active"].waitToAppear()
+            app.staticTexts["No final report yet."].waitToAppear()
             capture(app, variant.name, "7a-recurring-job")
             app.reveal(app.buttons["jobs.latest"]).tap()
             app.navigationBars["Run details"].waitToAppear()
