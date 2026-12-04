@@ -8,6 +8,7 @@ public actor FixtureMesh: MeshService {
     private var transcripts: [String: [TranscriptTurn]]
     private var jobList: [Job]
     private var recurringList: [RecurringJob]
+    private var recordedRuns: [RecordedJobRun]
     private var inboxItems: [InboxItem]
     /// Each stream and the machine it follows (nil: home).
     private var continuations: [UUID: (machine: String?, continuation: AsyncThrowingStream<MeshEvent, Error>.Continuation)] = [:]
@@ -169,6 +170,18 @@ public actor FixtureMesh: MeshService {
             Job(
                 jobId: "job-previous", title: "Earlier dependency audit", kind: "scheduled", state: "awaiting_input",
                 sourceKind: "calendar", sourceId: "cal-audit", assignedPeerId: "p-infra", updatedAt: stamp(30)))
+        recordedRuns = (0..<14).map { index in
+            let job = Job(
+                workId: "history-audit-\(index)", title: "Dependency audit", kind: "scheduled",
+                state: index == 2 ? "failed" : "completed",
+                resultSummary: index == 2
+                    ? "The dependency registry was unavailable." : "Checked dependencies; no new advisories recorded.",
+                sourceKind: "calendar", sourceId: "cal-audit", createdAt: stamp(Double(1440 * (index + 1))),
+                updatedAt: stamp(Double(1440 * (index + 1))))
+            return RecordedJobRun(
+                job: job, scheduledDueAt: index == 13 ? nil : job.createdAt,
+                timestampBasis: index == 13 ? "unknown" : "scheduled")
+        }
         // A reply longer than the daemon's excerpt: the Conversation tab shows
         // it cut, with Show all (build 24's "a flag …").
         inboxItems.append(
@@ -551,6 +564,18 @@ public actor FixtureMesh: MeshService {
             recurring: group == .active ? recurringList : [], nextCursor: nil, paged: true)
     }
 
+    public func jobRuns(calendarId: String, cursor: String?) async throws -> JobRunsPage {
+        guard recurringList.contains(where: { $0.id == calendarId }) else {
+            throw MeshError.server(status: 404, message: "No recurring job")
+        }
+        let runs = recordedRuns.filter { $0.job.calendarId == calendarId }
+        if let cursor, cursor != "fixture-older" { throw MeshError.server(status: 400, message: "Invalid cursor") }
+        return JobRunsPage(
+            work: cursor == nil ? Array(runs.prefix(12)) : Array(runs.dropFirst(12)),
+            nextCursor: cursor == nil && runs.count > 12 ? "fixture-older" : nil)
+
+    }
+
     public func recurringJob(id: String) async throws -> RecurringJob {
         guard let job = recurringList.first(where: { $0.id == id }) else {
             throw MeshError.server(status: 404, message: "No recurring job")
@@ -559,7 +584,9 @@ public actor FixtureMesh: MeshService {
     }
 
     public func jobStatus(id: String) async throws -> JobStatus {
-        guard let job = jobList.first(where: { $0.id == id }) else { throw MeshError.server(status: 404, message: "No work") }
+        guard let job = (jobList + recordedRuns.map(\.job)).first(where: { $0.id == id }) else {
+            throw MeshError.server(status: 404, message: "No work")
+        }
         return JobStatus(
             jobId: job.id, title: job.title, state: job.state, phase: job.phase, resultSummary: job.resultSummary,
             assignedPeerId: job.assignedPeerId, updatedAt: job.updatedAt,
@@ -572,7 +599,9 @@ public actor FixtureMesh: MeshService {
     }
 
     public func jobResult(id: String) async throws -> JobResult {
-        guard let job = jobList.first(where: { $0.id == id }) else { throw MeshError.server(status: 404, message: "No work") }
+        guard let job = (jobList + recordedRuns.map(\.job)).first(where: { $0.id == id }) else {
+            throw MeshError.server(status: 404, message: "No work")
+        }
         let payload: [String: String] =
             job.isActive ? ["result_state": "not_ready"] : ["state": job.state ?? "", "summary": job.resultSummary ?? ""]
         let decoder = JSONDecoder()

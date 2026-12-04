@@ -63,6 +63,8 @@ public protocol MeshService: Sendable {
     /// One page of a job group, newest first; `cursor` is a page's `nextCursor`.
     /// An older daemon answers with the complete list (`paged == false`).
     func jobs(group: JobGroup, cursor: String?) async throws -> JobsPage
+    /// A daemon-owned page of one recurring template’s retained work records.
+    func jobRuns(calendarId: String, cursor: String?) async throws -> JobRunsPage
     func jobStatus(id: String) async throws -> JobStatus
     func jobResult(id: String) async throws -> JobResult
     func recurringJob(id: String) async throws -> RecurringJob
