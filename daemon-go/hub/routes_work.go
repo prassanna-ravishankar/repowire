@@ -11,6 +11,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -146,25 +147,34 @@ const (
 
 // jobGroup is one list view of the jobs (the dashboard's and the app's tabs),
 // defined here once so that every client agrees. work nil means every work
-// state, an empty slice none; calendar nil means no recurring entries.
+// state, an empty slice none; windows, when set, is the group instead (states
+// split by age); calendar nil means no recurring entries.
 type jobGroup struct {
 	work     []string
+	windows  []state.StateWindow
 	calendar *state.CalendarFilter
 }
 
-func jobGroups(name string) (jobGroup, bool) {
+// attentionWindow is how long failed or unavailable work stays in Attention
+// ("needs you now"); older, it is listed under Closed. Nothing is deleted.
+const attentionWindow = 7 * 24 * time.Hour
+
+func jobGroups(name string, now time.Time) (jobGroup, bool) {
 	cancelled := "cancelled"
+	cut := now.Add(-attentionWindow)
+	failing := []string{"failed", "unavailable"}
 	switch name {
 	case "", "all":
 		return jobGroup{work: nil, calendar: &state.CalendarFilter{}}, true
 	case "attention":
-		return jobGroup{work: []string{"failed", "unavailable"}}, true
+		return jobGroup{windows: []state.StateWindow{{States: failing, Since: &cut}}}, true
 	case "active":
 		return jobGroup{work: state.OpenWorkStates(), calendar: &state.CalendarFilter{NotState: &cancelled}}, true
 	case "recurring":
 		return jobGroup{work: []string{}, calendar: &state.CalendarFilter{}}, true
 	case "closed":
-		return jobGroup{work: []string{"completed", "cancelled", "expired"}, calendar: &state.CalendarFilter{State: &cancelled}}, true
+		return jobGroup{windows: []state.StateWindow{{States: []string{"completed", "cancelled", "expired"}}, {States: failing, Before: &cut}},
+			calendar: &state.CalendarFilter{State: &cancelled}}, true
 	}
 	return jobGroup{}, false
 }
@@ -334,8 +344,22 @@ func (h *Hub) jobList(ctx context.Context, req workListRequest) (map[string]any,
 		}
 	}
 
-	return jobListBody(items, recurring, req.View == "summary"), nil
+	body := jobListBody(items, recurring, req.View == "summary")
+	// An unpaged list is the one answer that can outgrow what its readers
+	// take (the CLI's 16 MiB, the relay tunnel's base64 frames): refuse it
+	// rather than build it, and say how to ask for less.
+	if raw, err := json.Marshal(body); err == nil && len(raw) > jobListMaxBytes {
+		return nil, routeErr(http.StatusRequestEntityTooLarge, map[string]any{
+			"error": "list_too_large", "size": len(raw), "limit": jobListMaxBytes,
+			"detail": fmt.Sprintf("The jobs list is %.1f MB, more than a reader takes; ask for a page (limit and cursor) or view=summary.", float64(len(raw))/(1<<20)),
+		})
+	}
+	return body, nil
 }
+
+// jobListMaxBytes is the largest unpaged jobs list the daemon answers: under
+// the relay tunnel's 16 MiB frames once base64-encoded, and the CLI's cap.
+var jobListMaxBytes = 8 << 20 // a var so a test can lower it
 
 // jobPage is jobList's paged form: one page of work, newest first, with
 // next_cursor, and the recurring entries on the first page only.
@@ -363,15 +387,15 @@ func (h *Hub) jobPage(ctx context.Context, req workListRequest) (map[string]any,
 			calendar = &state.CalendarFilter{State: req.State}
 		}
 	} else {
-		g, ok := jobGroups(req.Group)
+		g, ok := jobGroups(req.Group, time.Now())
 		if !ok {
 			return nil, routeErr(http.StatusBadRequest, "group must be one of: all, attention, active, recurring, closed")
 		}
-		filter.States, calendar = g.work, g.calendar
+		filter.States, filter.Windows, calendar = g.work, g.windows, g.calendar
 	}
 	var items []*state.TrackedWork
 	var next *state.WorkCursor
-	if filter.States == nil || len(filter.States) > 0 {
+	if filter.Windows != nil || filter.States == nil || len(filter.States) > 0 {
 		var err error
 		items, next, err = h.work.store.ListWorkPage(ctx, filter, pageLimit(req.Limit, jobsPageDefault, jobsPageMax), after)
 		if err != nil {
