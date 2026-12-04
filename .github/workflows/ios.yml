@@ -58,6 +58,15 @@ jobs:
           set -e
           echo "status=$status" >> "$GITHUB_OUTPUT"
           xcrun xcresulttool get test-results summary --path build/RecipientJobs.xcresult --compact > build/recipient-jobs-summary.json
+      - name: Require a complete remote result before baseline comparison
+        run: |
+          python3 - <<'PYCODE'
+          import json
+          s=json.load(open('ios/build/recipient-jobs-summary.json'))
+          assert (s.get('totalTestCount')==1 and s.get('passedTests',0)+s.get('failedTests',0)==1
+                  and s.get('skippedTests')==0 and s.get('expectedFailures')==0
+                  and s.get('finishTime',0)>s.get('startTime',0)>0 and not s.get('runtimeWarnings')), s
+          PYCODE
       - name: Prepare unchanged baseline production tree for text probe
         env:
           BASELINE_SHA: a8bc47c98e7ce255cb0c2105c5585fe9a799ce08
