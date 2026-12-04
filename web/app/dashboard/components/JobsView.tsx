@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { BriefcaseBusiness, Play, RefreshCw, RotateCcw, XCircle } from "lucide-react";
 import { cn, shortPath, timeAgo } from "../lib/utils";
-import type { JobStatus, JobsPage, JobsResponse, RecurringJobStatus } from "../types";
+import type { JobGroup, JobStatus, JobsPage, JobsResponse, RecurringJobStatus } from "../types";
 import { EmptyState } from "../../ui";
 
 type JobItem =
@@ -69,22 +69,26 @@ function canCancel(item: JobItem): boolean {
   return !terminalStates.has(itemState(item));
 }
 
-function isActiveItem(item: JobItem): boolean {
-  const state = itemState(item);
-  if (item.type === "recurring") return state !== "cancelled";
-  return !terminalStates.has(state);
-}
+const GROUPS = new Set<JobGroup>(["active", "attention", "closed"]);
 
-function isAttentionItem(item: JobItem): boolean {
-  return item.type === "work" && retryableTerminalStates.has(itemState(item));
+/**
+ * The job's group, as the daemon gives it: its Attention rule (7 days) is the
+ * daemon's, so a months-old failure is closed, not attention. Only a daemon
+ * older than the field leaves the web to group by state.
+ */
+function groupOf(item: JobItem): JobGroup {
+  const given = item.status.group;
+  if (given && GROUPS.has(given)) return given;
+  const state = itemState(item);
+  if (item.type === "recurring") return state === "cancelled" ? "closed" : "active";
+  if (!terminalStates.has(state)) return "active";
+  return retryableTerminalStates.has(state) ? "attention" : "closed";
 }
 
 function matchesFilter(item: JobItem, filter: JobFilter): boolean {
   if (filter === "all") return true;
-  if (filter === "attention") return isAttentionItem(item);
-  if (filter === "active") return isActiveItem(item);
   if (filter === "recurring") return item.type === "recurring";
-  return !isActiveItem(item) && !isAttentionItem(item);
+  return groupOf(item) === filter;
 }
 
 export function JobsView({
@@ -225,16 +229,17 @@ export function JobsView({
   // counts are unknown, not zero.
   const metric = (label: JobFilter, count: number): number | null =>
     paged && filter !== "all" && filter !== label ? null : count;
-  const activeCount = items.filter(isActiveItem).length;
-  const attentionCount = items.filter(isAttentionItem).length;
-  const closedCount = items.length - activeCount - attentionCount;
+  const inGroup = (group: JobGroup) => (item: JobItem) => groupOf(item) === group;
+  const activeCount = items.filter(inGroup("active")).length;
+  const attentionCount = items.filter(inGroup("attention")).length;
+  const closedCount = items.filter(inGroup("closed")).length;
   const filteredItems = useMemo(
     () => items.filter((item) => matchesFilter(item, filter)),
     [filter, items],
   );
-  const activeItems = filteredItems.filter(isActiveItem);
-  const attentionItems = filteredItems.filter(isAttentionItem);
-  const closedItems = filteredItems.filter((item) => !isActiveItem(item) && !isAttentionItem(item));
+  const activeItems = filteredItems.filter(inGroup("active"));
+  const attentionItems = filteredItems.filter(inGroup("attention"));
+  const closedItems = filteredItems.filter(inGroup("closed"));
   const selected = filteredItems.find((item) => item.id === selectedId) ?? activeItems[0] ?? attentionItems[0] ?? closedItems[0] ?? null;
   const selectedDetailId = selected?.id ?? null;
   const selectedDetail = selected ? detailById[selected.id] : null;

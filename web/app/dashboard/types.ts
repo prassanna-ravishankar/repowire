@@ -54,7 +54,12 @@ export interface Peer {
   };
 }
 
+/** The list group the daemon puts a job in (its 7-day Attention rule decides attention). */
+export type JobGroup = "active" | "attention" | "closed";
+
 export interface JobStatus {
+  /** Absent on a daemon older than the field: the web then groups by state. */
+  group?: JobGroup;
   job_id?: string;
   work_id?: string;
   title?: string;
@@ -95,6 +100,8 @@ export interface JobStatus {
 }
 
 export interface RecurringJobStatus {
+  /** Absent on a daemon older than the field: the web then groups by state. */
+  group?: JobGroup;
   calendar_id: string;
   recurring_id?: string;
   title?: string;
