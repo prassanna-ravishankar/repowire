@@ -1141,9 +1141,9 @@ func (h *Hub) deliverAskResolution(ctx context.Context, ask *service.Ask, frameK
 // deliverResolution is deliverAskResolution with the sender and the framed
 // text chosen by the caller: the holder for a reply, the operator for a
 // cancel.
-func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, framed, threadText, closeReason, message string, attachments []map[string]any) error {
+func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, framed, threadText, closeReason, message string, attachments []map[string]any, cancellation ...service.CancelAttribution) error {
 	if ask.ReplyDelivery == "pull" {
-		resolved, closed := h.ask.asks.Resolve(ctx, ask.CorrelationID, closeReason, &message, attachments)
+		resolved, closed := h.ask.asks.Resolve(ctx, ask.CorrelationID, closeReason, &message, attachments, cancellation...)
 		if !closed {
 			if err := h.heldOpen(ask.CorrelationID); err != nil {
 				return err
@@ -1171,7 +1171,7 @@ func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, f
 			return routeErr(http.StatusServiceUnavailable, fmt.Sprintf(
 				"Reply delivery failed for %s: %s. Ask remains open; retry when the asker reconnects.", ask.FromPeerName, err))
 		}
-		_, _ = h.ask.asks.Close(ctx, ask.CorrelationID, closeReason)
+		_, _ = h.ask.asks.Close(ctx, ask.CorrelationID, closeReason, cancellation...)
 		h.recordAskClosed(ctx, ask, closeReason, message, false, len(attachments) > 0)
 		return nil
 	}
@@ -1180,7 +1180,7 @@ func (h *Hub) deliverResolution(ctx context.Context, ask *service.Ask, sender, f
 			"Reply delivery failed for %s: %s. Ask remains open; retry when the asker reconnects.", ask.FromPeerName, res.Reason))
 	}
 	h.ask.asks.CaptureReply(ctx, ask.CorrelationID, message, attachments)
-	_, _ = h.ask.asks.Close(ctx, ask.CorrelationID, closeReason)
+	_, _ = h.ask.asks.Close(ctx, ask.CorrelationID, closeReason, cancellation...)
 	h.recordAskClosed(ctx, ask, closeReason, message, res.Delivered(), len(attachments) > 0)
 	return nil
 }

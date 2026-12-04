@@ -370,7 +370,7 @@ func (t *AskTracker) ListByParent(parentID string) []*Ask {
 
 // closeLocked is every terminal transition: it marks ask closed with reason
 // and wakes all its waiters. Caller holds t.mu. Idempotent.
-func (t *AskTracker) closeLocked(ask *Ask, reason string) {
+func (t *AskTracker) closeLocked(ask *Ask, reason string, cancellation ...CancelAttribution) {
 	if ask.Closed {
 		return
 	}
@@ -379,16 +379,29 @@ func (t *AskTracker) closeLocked(ask *Ask, reason string) {
 	if ask.done != nil {
 		close(ask.done)
 	}
-	t.settle(AskSettled{Ask: ask.clone(), Reason: reason})
+	ev := AskSettled{Ask: ask.clone(), Reason: reason}
+	if reason == "cancelled" && len(cancellation) == 1 {
+		ev.Cancellation = cancellation[0]
+	}
+	t.settle(ev)
+}
+
+// CancelAttribution belongs only to an accepted cancellation event, never an
+// open ask or pending intent. Values are copied under the terminal-transition lock.
+type CancelAttribution struct {
+	By     string
+	ByName string
+	Reason string
 }
 
 // AskSettled reports a change in who may answer an ask: it closed (Reason is
 // the close reason), a hand-off moved it on (Reason "moved", MovedFrom the
 // holder it left), or a failed hand-off was undone (Reason "returned").
 type AskSettled struct {
-	Ask       *Ask
-	Reason    string
-	MovedFrom proto.PeerID
+	Cancellation CancelAttribution
+	Ask          *Ask
+	Reason       string
+	MovedFrom    proto.PeerID
 	// Seq orders events as the tracker made them. Two goroutines can hand
 	// theirs to the socket in either order; a plug keeps the highest Seq it
 	// saw per ask and ignores older ones.
@@ -451,8 +464,9 @@ func (t *AskTracker) recordedAnswer(ask *Ask) Answer {
 
 // Close terminally closes an ask with reason. Returns (ask,true) if it existed
 // and was open; (nil,false) if missing or already closed (idempotent). Cancels
-// any blocking answer waiter.
-func (t *AskTracker) Close(ctx context.Context, cid, reason string) (*Ask, bool) {
+// any blocking answer waiter. Optional cancellation attribution is copied only
+// into the accepted cancelled event; it never changes an open ask.
+func (t *AskTracker) Close(ctx context.Context, cid, reason string, cancellation ...CancelAttribution) (*Ask, bool) {
 	t.mu.Lock()
 	t.markChanged()
 	defer t.unlock()
@@ -460,15 +474,16 @@ func (t *AskTracker) Close(ctx context.Context, cid, reason string) (*Ask, bool)
 	if !ok || ask.Closed || !t.guardLocked(ask, reason) {
 		return nil, false
 	}
-	t.closeLocked(ask, reason)
+	t.closeLocked(ask, reason, cancellation...)
 	return ask.clone(), true
 }
 
 // Resolve closes an ask with its reply in one step: the guard sees the
 // reason and reply together, and nothing changes unless it passes. Of two
 // racing resolutions exactly one wins, whole; the loser reports false and
-// leaves no trace on the ask.
-func (t *AskTracker) Resolve(ctx context.Context, cid, reason string, reply *string, attachments []map[string]any) (*Ask, bool) {
+// leaves no trace on the ask. Cancellation attribution has the same accepted-
+// event-only rule as Close.
+func (t *AskTracker) Resolve(ctx context.Context, cid, reason string, reply *string, attachments []map[string]any, cancellation ...CancelAttribution) (*Ask, bool) {
 	t.mu.Lock()
 	t.markChanged()
 	defer t.unlock()
@@ -495,7 +510,7 @@ func (t *AskTracker) Resolve(ctx context.Context, cid, reason string, reply *str
 			ask.ReplyAttachments = attachments
 		}
 	}
-	t.closeLocked(ask, reason)
+	t.closeLocked(ask, reason, cancellation...)
 	return ask.clone(), true
 }
 

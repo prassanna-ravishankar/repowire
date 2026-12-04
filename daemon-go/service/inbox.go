@@ -438,7 +438,7 @@ const (
 
 // SendOutcome is how the human's own send reads once its ask closed with
 // reason, and why. A cancel reads withdrawn (the human took it back); a
-// cancel by anyone else is recorded as closed by RecordSendCancelled first.
+// cancel by anyone else carries attribution on its accepted settle event.
 func SendOutcome(ask *Ask, reason string) (outcome, why string) {
 	switch reason {
 	case "ack", "ack_with_msg":
@@ -476,7 +476,15 @@ func SendOutcome(ask *Ask, reason string) (outcome, why string) {
 // (#762 item 22). An answer needs no notice (it arrives itself), nor does
 // the human's own withdrawal, nor a send that failed at once (send_failed):
 // the route already told the surface it was not sent.
-func (i *Inbox) recordSendClosed(ctx context.Context, ask *Ask, reason string) {
+func (i *Inbox) recordSendClosed(ctx context.Context, ask *Ask, reason string, cancellation CancelAttribution) {
+	if reason == "cancelled" && cancellation.By != "" {
+		why := "cancelled by " + cancellation.ByName
+		if cancellation.Reason != "" {
+			why += ": " + cancellation.Reason
+		}
+		i.resolveSend(ctx, ask.CorrelationID, ResolutionClosed, cancellation.By, cancellation.ByName, why, false)
+		return
+	}
 	outcome, why := SendOutcome(ask, reason)
 	announce := outcome == ResolutionExpired
 	by, byName := daemonResolver, ""
@@ -487,24 +495,6 @@ func (i *Inbox) recordSendClosed(ctx context.Context, ask *Ask, reason string) {
 		by = string(ask.FromPeerID)
 	}
 	i.resolveSend(ctx, ask.CorrelationID, outcome, by, byName, why, announce)
-}
-
-// RecordSendCancelled records that someone other than the human (the
-// operator, an orchestrator) cancelled the human's send: closed, by them,
-// with their reason. Called before the cancel closes the ask, so it is the
-// outcome that stays.
-func (i *Inbox) RecordSendCancelled(ctx context.Context, ask *Ask, by, byName, reason string) {
-	if i == nil || ask == nil {
-		return
-	}
-	if human, _ := i.Human(); human == "" || ask.FromPeerID != human {
-		return
-	}
-	why := "cancelled by " + byName
-	if reason != "" {
-		why += ": " + reason
-	}
-	i.resolveSend(ctx, ask.CorrelationID, ResolutionClosed, by, byName, why, false)
 }
 
 func (i *Inbox) resolveSend(ctx context.Context, cid, outcome, by, byName, why string, announce bool) {
@@ -932,7 +922,7 @@ func (i *Inbox) drainSettles() {
 			}
 		}
 		if ev.Ask.Closed && ev.Ask.FromPeerID == human {
-			i.recordSendClosed(ctx, ev.Ask, ev.Reason)
+			i.recordSendClosed(ctx, ev.Ask, ev.Reason, ev.Cancellation)
 		}
 	}
 }
