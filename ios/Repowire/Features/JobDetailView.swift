@@ -20,13 +20,12 @@ struct RecurringJobDetail: View {
                 JobStatusLine(
                     label: scheduleState, symbol: shown.state == "cancelled" ? "slash.circle" : "calendar", tint: Theme.Palette.muted)
                 if shown.state == "active", let date = shown.nextDueAt.flatMap(jobDate) {
-                    LabeledContent("Next scheduled run") { Text(date, format: .dateTime.month().day().hour().minute()) }
-                }
-                if let cron = shown.cron {
-                    LabeledContent("Cron (UTC)") { Text(cron).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+                    LabeledContent("Next run") { Text(date, format: .dateTime.month().day().hour().minute()) }
                 }
             } footer: {
-                Text("Next run is shown in this phone’s time zone. Cron uses UTC. An active schedule does not mean a run is executing.")
+                if shown.state == "active", shown.nextDueAt.flatMap(jobDate) != nil {
+                    Text("Your local time.")
+                }
             }
             Section("Latest recorded run") {
                 if let id = shown.lastOccurrenceWorkId {
@@ -50,9 +49,7 @@ struct RecurringJobDetail: View {
                         }
                     }
                 } header: {
-                    Text("Active runs loaded")
-                } footer: {
-                    Text("More active work may be available through Show more on Jobs. This is not a complete per-job history.")
+                    Text("Active runs")
                 }
             }
             if let error { JobReadError(message: error, retry: load) }
@@ -61,11 +58,18 @@ struct RecurringJobDetail: View {
                 Section("Instructions") { MarkdownBody(prompt).textSelection(.enabled) }
             }
             Section {
-                Text("Older runs remain in Past runs. A complete history for this recurring job isn’t available in the app yet.")
+                DisclosureGroup("About run history") {
+                    Text(
+                        "More active runs may be available in Jobs. Older records are in Past runs. Complete history for this job isn’t available yet."
+                    )
                     .font(.subheadline).foregroundStyle(Theme.Palette.muted)
+                }
             }
             Section {
                 DisclosureGroup("Technical details") {
+                    if let cron = shown.cron {
+                        LabeledContent("Cron (UTC)") { Text(cron).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+                    }
                     LabeledContent("Recurring ID") { Text(shown.id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                 }
             }
