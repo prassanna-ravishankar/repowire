@@ -23,7 +23,10 @@ public actor FixtureMesh: MeshService {
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
 
-    public init(now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false) {
+    public init(
+        now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false,
+        fixedLongConversation: Bool = false
+    ) {
         self.registry = registry
         self.excerptOnly = excerptOnly
         let stamp = { (minutesAgo: Double) in FixtureMesh.iso(now.addingTimeInterval(-minutesAgo * 60)) }
@@ -190,6 +193,26 @@ public actor FixtureMesh: MeshService {
                 fromPeerId: "remote:spare-box:p-old")
             item.fromRemote = RemoteRef(machine: "spare-box", peerId: "p-old", address: "p-old@spare-box")
             inboxItems.append(item)
+        }
+        if fixedLongConversation {
+            // A real conversation control: no asks, sends, delayed answers or
+            // changing rows. Other fixture peers and their histories stay intact.
+            peerList.append(
+                FixtureMesh.peer(
+                    "p-scroll-control", "scroll-control", .online, "repowire", "Fixed conversation jump control",
+                    backend: "codex", model: "gpt-5", turn: "idle"))
+            transcripts["scroll-control"] = (1...24).map { index in
+                let marker = index == 24 ? "Newest fixed conversation message" : "Fixed conversation message \(index)"
+                let text =
+                    "\(marker). This record is present before the thread opens. Its plain text stays unchanged while you read older records and return to the newest message."
+                // Historical human envelopes separate assistant runs; otherwise
+                // ConversationView correctly collapses 24 assistant turns to one.
+                let assistant = index.isMultiple(of: 2)
+                return FixtureMesh.turn(
+                    "scroll-control", index, assistant ? "assistant" : "user",
+                    assistant ? text : "@dashboard → @scroll-control: \(text)",
+                    stamp(Double(25 - index)))
+            }
         }
     }
 

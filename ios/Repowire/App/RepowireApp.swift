@@ -13,6 +13,10 @@ struct RepowireApp: App {
         if arguments.contains("-fixtures") {
             // Fixture runs start from a clean slate so UI tests stay independent.
             UserDefaults.standard.removeObject(forKey: "peers.collapsedCircles")
+            if arguments.contains("-fixedLongConversation") {
+                // Only this opt-in control's draft: never clear real peer drafts.
+                UserDefaults.standard.removeObject(forKey: "draft.p-scroll-control")
+            }
         }
         _model = State(initialValue: AppModel(fixtures: arguments.contains("-fixtures"), onboarding: arguments.contains("-onboarding")))
         // UI tests: no UIKit animation either (pushes, sheets, menus).
