@@ -27,7 +27,7 @@ struct ConversationView<Top: View>: View {
     /// What goes with the next message: owned here so a drop on the thread
     /// lands in the composer.
     @State private var attachments: [PendingAttachment] = []
-    @State private var position = ScrollPosition()
+    @State private var scroll = EndScrollPosition()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var atBottom = true
     /// You scrolled up yourself: stop following new messages until you return.
@@ -107,7 +107,7 @@ struct ConversationView<Top: View>: View {
                         peer: peer, focused: $replies.composing, attachments: $attachments, replyTo: replyTarget(peer),
                         dismissReply: { replies.dismissedReply = replyTarget(peer)?.correlationId }
                     ) {
-                        withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
+                        withAnimation(Theme.Motion.standard) { scroll.scrollToLatest() }
                     }
                 }
                 .animation(Theme.Motion.quick, value: hasChips(peer))
@@ -184,7 +184,7 @@ struct ConversationView<Top: View>: View {
             .task {
                 guard Self.tourScrollsToTop else { return }
                 try? await Task.sleep(for: .seconds(1))
-                position.scrollTo(edge: .top)
+                scroll.position.scrollTo(edge: .top)
             }
     }
 
@@ -220,7 +220,7 @@ struct ConversationView<Top: View>: View {
 
     private func bringIntoView(id: String) {
         reading = true
-        withAnimation(Theme.Motion.standard) { position.scrollTo(id: id, anchor: .center) }
+        withAnimation(Theme.Motion.standard) { scroll.position.scrollTo(id: id, anchor: .center) }
         Task {
             withAnimation(Theme.Motion.quick) { highlighted = id }
             try? await Task.sleep(for: .seconds(1.5))
@@ -285,7 +285,7 @@ struct ConversationView<Top: View>: View {
         // side, the padding's width (CI, #872: x offset 16, no element
         // overflowing at any text size).
         .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
-        .scrollPosition($position)
+        .scrollPosition($scroll.position)
         // UI tests read the thread's sideways offset (whole points): the audit
         // checks it is 0 afterwards.
         .onScrollGeometryChange(for: Int.self) { geometry in
@@ -324,12 +324,15 @@ struct ConversationView<Top: View>: View {
         // inset: subtracting the inset from containerSize again read false at
         // the newest message (CI probe: offset -59, container 509, insets
         // 179/184, content 630).
-        .onScrollGeometryChange(for: Bool.self) { [slot = chipSlot(peer)] geometry in
-            let visibleBottom = geometry.visibleRect.maxY - (geometry.contentInsets.bottom - slot)
-            return visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget
-        } action: { _, isAtBottom in
-            atBottom = isAtBottom
-            if isAtBottom {
+        .onScrollGeometryChange(for: EndScrollPosition.Edge.self) { [slot = chipSlot(peer)] geometry in
+            EndScrollPosition.Edge(geometry, slot: slot)
+        } action: { previous, edge in
+            scroll.measurement = edge.measurement
+            // Fit/inset changes publish target facts without changing the
+            // existing Bool observer's reading/unseen transition semantics.
+            guard previous.atEnd != edge.atEnd else { return }
+            atBottom = edge.atEnd
+            if edge.atEnd {
                 unseen = 0
                 reading = false
             }
@@ -487,7 +490,7 @@ struct ConversationView<Top: View>: View {
         if !landed {
             landed = true
             try? await Task.sleep(for: .milliseconds(50))
-            if !reading { position.scrollTo(edge: .bottom) }
+            if !reading { scroll.scrollToLatest() }
         }
     }
 
@@ -592,7 +595,7 @@ struct ConversationView<Top: View>: View {
             // up again brings it back.
             reading = false
             unseen = 0
-            withAnimation(Theme.Motion.standard) { position.scrollTo(edge: .bottom) }
+            withAnimation(Theme.Motion.standard) { scroll.scrollToLatest() }
         } label: {
             Image(systemName: "chevron.down")
                 .font(.subheadline.weight(.medium))
