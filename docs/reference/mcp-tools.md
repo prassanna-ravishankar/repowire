@@ -491,6 +491,14 @@ job_list(state: str | None = None, owner_peer_id: str | None = None, created_by_
 
 List durable jobs through `/jobs`. Returns a JSON string shaped like `{"work": [status, ...], "recurring": [...]}`. Filters mirror the HTTP API. `view="summary"` drops the heavy fields. With `limit` or `cursor`, the result is one page, newest first, with `next_cursor` (`null` on the last page). Pass it back as `cursor` to continue. `group` (`all`, `attention`, `active`, `recurring`, `closed`) selects a list view on a paged request; see [Jobs list views](http-api.md#pages).
 
+### `job_runs`
+
+```text
+job_runs(calendar_id: str, limit: int | None = None, cursor: str | None = None) -> str
+```
+
+Return one page of recorded occurrences for an exact recurring template, using the same [`GET /jobs/{calendar_id}/runs`](http-api.md#recurring-job-run-history) contract as HTTP and CLI. Returns `{"work": [summary, ...], "next_cursor": string | null}` as JSON. Default page size is 12, clamped to 1–100. Pass the opaque `next_cursor` back with the same `calendar_id`; malformed or mismatched cursors are errors. Rows retain their work IDs and states, with normalized `scheduled_due_at` or an explicitly marked created-time fallback. This read does not dispatch work, retry an attempt or infer gaps, durations or rates.
+
 ### `job_status` / `job_show`
 
 ```text

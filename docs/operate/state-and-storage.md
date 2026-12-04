@@ -22,6 +22,10 @@ Schema version 23 adds `peer_messages.surface` (where the human sent a message f
 
 Schema version 24 adds `push_devices`: the APNs device tokens of [iOS app](../use/features/ios-app.md) installs, which render the human inbox as notifications. A token leaves the table when the app unregisters it or APNs reports it dead, so the table is exempt from retention.
 
+Schema version 25 adds an internal `tracked_work.history_at` key and an index on source identity, that key and work ID for [recurring run history](../reference/http-api.md#recurring-job-run-history). The transactional migration derives calendar-run keys from their scheduled due time, or creation time when no usable due time exists, using the same UTC parser as new inserts. It does not change work IDs, states, attempts, requests or retention. Invalid timestamps remain unknown. Templates are retained configuration, including cancelled templates; terminal run records still expire under the existing records policy.
+
+This is a rollout boundary even though the data addition is compatible: a schema-24 binary refuses a database stamped 25. The earlier same-schema binary-only rollback procedure does not apply. Before deploying a schema-25 candidate, approve a separate migration and rollback plan that accounts for intervening writes. No automatic downgrade or snapshot restoration is supplied by the history endpoint. Migration tests use disposable databases and verify the existing pre-migration copy and restart behavior; they do not authorize a live migration.
+
 ## Attachments
 
 Uploaded files are stored locally and expire with other content (below). Dashboard uploads can be tunneled through relay, but the final readable path is local to the daemon machine.

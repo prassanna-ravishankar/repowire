@@ -427,6 +427,7 @@ repowire jobs create TITLE [--kind KIND] [--prompt TEXT | --prompt-file PATH] [-
 repowire jobs run JOB_ID [--json]
 repowire jobs retry JOB_ID [--json]
 repowire jobs list [--state STATE | --group GROUP] [--owner PEER_ID] [--created-by PEER_ID] [--session SESSION_ID] [--circle CIRCLE] [--view full|summary] [--limit N] [--cursor CURSOR] [--all] [--json]
+repowire jobs runs CALENDAR_ID [--limit N] [--cursor CURSOR] [--json]
 repowire jobs show JOB_ID [--json]
 repowire jobs update JOB_ID --state STATE [--attempt-id ATTEMPT_ID] [--reason REASON] [--phase PHASE] [--note NOTE] [--result-summary TEXT] [--json]
 repowire jobs cancel JOB_ID [--requested-by PEER_ID] [--reason REASON] [--json]
@@ -440,6 +441,8 @@ spec but does not dispatch it until the daemon runner reaches `due_at` or you
 call `repowire jobs run JOB_ID`.
 
 A bare `jobs list` prints a summary that fits any store: the active jobs, then those that need you (failed or unavailable in the last 7 days), each group's first 50 in the summary view, and under `more` the commands for the rest. With a filter (`--state`, `--owner`, ...) it prints the complete list unless it is asked for a page; a complete list larger than 8 MiB is refused by the daemon (413 `list_too_large`), so page it. `--limit` or `--cursor` prints one page, newest first, with `next_cursor`. `--all` follows `next_cursor` and prints one merged list. `--group` picks a list view (`all`, `attention`, `active`, `recurring`, `closed`); see [Jobs list views](http-api.md#pages). An older daemon that does not page answers with its complete list, which `--all` and `--limit` accept and `--group` refuses (it was never applied). A response the CLI cannot read whole (over 16 MiB, or not JSON) is an error, never an empty result.
+
+`jobs runs CALENDAR_ID` prints one bounded page of recorded occurrences belonging to that exact recurring template, through [`GET /jobs/{calendar_id}/runs`](http-api.md#recurring-job-run-history). It defaults to 12 rows; `--limit` is clamped to 1–100. Pass `next_cursor` back as `--cursor` for the next page. Rows use the existing summary shape with `scheduled_due_at` and `timestamp_basis`; no title matching, status-detail fan-out or complete-history metrics are inferred. Cancelled templates remain readable; missing templates return 404.
 
 Pass `--cron` instead of `--due-at` to create a recurring durable job template.
 `--due-at` accepts the same one-shot time forms as `repowire schedule`
