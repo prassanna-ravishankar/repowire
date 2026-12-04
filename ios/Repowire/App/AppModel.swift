@@ -1203,7 +1203,8 @@ final class AppModel {
         }
         humanMessages[peer.peerId] = human.map { item in
             var message = PeerMessage(
-                messageId: item.id, kind: item.kind == .ask ? "ask" : "notify", from: item.from.name, fromPeerId: item.from.peerId,
+                messageId: item.messageId ?? item.id, kind: item.kind == .ask ? "ask" : "notify", from: item.from.name,
+                fromPeerId: item.from.peerId,
                 correlationId: item.correlationId, createdAt: item.createdAt, body: itemBodies[item.id] ?? item.text ?? item.excerpt)
             message.fromRole = "human"
             message.inReplyTo = item.inReplyTo
