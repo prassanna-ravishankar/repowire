@@ -343,6 +343,11 @@ func (h *Hub) handleListWork(w http.ResponseWriter, r *http.Request) {
 
 // jobList returns the HTTP list response without parsing query parameters.
 func (h *Hub) jobList(ctx context.Context, req workListRequest) (map[string]any, error) {
+	return h.jobListAt(ctx, req, time.Now())
+}
+
+// jobListAt shares one request clock across filtering and row serialization.
+func (h *Hub) jobListAt(ctx context.Context, req workListRequest, now time.Time) (map[string]any, error) {
 	if err := h.workRouteReady(); err != nil {
 		return nil, err
 	}
@@ -350,7 +355,7 @@ func (h *Hub) jobList(ctx context.Context, req workListRequest) (map[string]any,
 		return nil, routeErr(http.StatusBadRequest, "view must be one of: full, summary")
 	}
 	if req.Limit != nil || req.Cursor != "" {
-		return h.jobPage(ctx, req)
+		return h.jobPage(ctx, req, now)
 	}
 	if req.Group != "" {
 		return nil, routeErr(http.StatusBadRequest, "group needs limit or cursor (a paged list)")
@@ -374,7 +379,7 @@ func (h *Hub) jobList(ctx context.Context, req workListRequest) (map[string]any,
 		}
 	}
 
-	body := jobListBody(items, recurring, req.View == "summary")
+	body := jobListBody(items, recurring, req.View == "summary", now)
 	// An unpaged list is the one answer that can outgrow what its readers
 	// take (the CLI's 16 MiB, the relay tunnel's base64 frames): refuse it
 	// rather than build it, and say how to ask for less.
@@ -393,7 +398,7 @@ var jobListMaxBytes = 8 << 20 // a var so a test can lower it
 
 // jobPage is jobList's paged form: one page of work, newest first, with
 // next_cursor, and the recurring entries on the first page only.
-func (h *Hub) jobPage(ctx context.Context, req workListRequest) (map[string]any, error) {
+func (h *Hub) jobPage(ctx context.Context, req workListRequest, now time.Time) (map[string]any, error) {
 	if req.Group != "" && req.State != nil {
 		return nil, routeErr(http.StatusBadRequest, "give group or state, not both")
 	}
@@ -417,7 +422,7 @@ func (h *Hub) jobPage(ctx context.Context, req workListRequest) (map[string]any,
 			calendar = &state.CalendarFilter{State: req.State}
 		}
 	} else {
-		g, ok := jobGroups(req.Group, time.Now())
+		g, ok := jobGroups(req.Group, now)
 		if !ok {
 			return nil, routeErr(http.StatusBadRequest, "group must be one of: all, attention, active, recurring, closed")
 		}
@@ -440,7 +445,7 @@ func (h *Hub) jobPage(ctx context.Context, req workListRequest) (map[string]any,
 			return nil, routeErr(http.StatusInternalServerError, err.Error())
 		}
 	}
-	body := jobListBody(items, recurring, req.View == "summary")
+	body := jobListBody(items, recurring, req.View == "summary", now)
 	body["next_cursor"] = nil
 	if next != nil {
 		body["next_cursor"] = encodeCursor(state.PageCursor{At: next.UpdatedAt, ID: next.WorkID})
@@ -448,8 +453,7 @@ func (h *Hub) jobPage(ctx context.Context, req workListRequest) (map[string]any,
 	return body, nil
 }
 
-func jobListBody(items []*state.TrackedWork, recurring []*state.CalendarEntry, summarize bool) map[string]any {
-	now := time.Now()
+func jobListBody(items []*state.TrackedWork, recurring []*state.CalendarEntry, summarize bool, now time.Time) map[string]any {
 	workOut := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		s := item.Status()

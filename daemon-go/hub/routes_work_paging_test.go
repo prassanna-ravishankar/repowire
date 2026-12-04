@@ -31,6 +31,12 @@ func pagingFixture(t *testing.T) *httptest.Server {
 // pagingFixtureDB is pagingFixture with the database, so a test can age rows.
 func pagingFixtureDB(t *testing.T) (*httptest.Server, *sql.DB) {
 	t.Helper()
+	srv, raw, _ := pagingFixtureHub(t)
+	return srv, raw
+}
+
+func pagingFixtureHub(t *testing.T) (*httptest.Server, *sql.DB, *Hub) {
+	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "state.db")
 	seed, err := sql.Open("sqlite", "file:"+dbPath)
 	if err != nil {
@@ -78,7 +84,7 @@ func pagingFixtureDB(t *testing.T) (*httptest.Server, *sql.DB) {
 	h.registerWorkRoutes(mux)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return srv, raw
+	return srv, raw, h
 }
 
 func getJobs(t *testing.T, srv *httptest.Server, path string) (int, map[string]any) {
@@ -363,6 +369,58 @@ func TestRowsCarryTheirGroup(t *testing.T) {
 	for _, raw := range anyList(all["work"]) {
 		if row := raw.(map[string]any); row["state"] == "unavailable" && row["group"] != "closed" {
 			t.Errorf("an old unavailable row in the unpaged list is %v", row["group"])
+		}
+	}
+}
+
+// A failure exactly seven days old is included in Attention. Filtering and
+// serialization must use that same instant even when real time is later.
+func TestJobsRequestClockAtAttentionBoundary(t *testing.T) {
+	_, raw, h := pagingFixtureHub(t)
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	cut := now.Add(-attentionWindow).Format(time.RFC3339)
+	if _, err := raw.Exec(`UPDATE tracked_work SET updated_at = ? WHERE state IN ('failed', 'unavailable')`, cut); err != nil {
+		t.Fatal(err)
+	}
+	limit := 100
+	for _, elapsed := range []time.Duration{0, time.Second} {
+		at := now.Add(elapsed)
+		wantGroup := "attention"
+		if elapsed > 0 {
+			wantGroup = "closed"
+		}
+		for _, summary := range []bool{false, true} {
+			view := "full"
+			if summary {
+				view = "summary"
+			}
+			for _, group := range []string{"attention", "closed", "all", "unpaged"} {
+				req := workListRequest{View: view, Group: group, Limit: &limit}
+				if group == "unpaged" {
+					req.Group, req.Limit = "", nil
+				}
+				body, err := h.jobListAt(context.Background(), req, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				failures := 0
+				for _, row := range body["work"].([]map[string]any) {
+					if row["state"] != "failed" && row["state"] != "unavailable" {
+						continue
+					}
+					failures++
+					if row["group"] != wantGroup {
+						t.Errorf("at %s view %s group %s: failure labelled %v, want %s", at, view, group, row["group"], wantGroup)
+					}
+				}
+				wantCount := 4
+				if (group == "attention" || group == "closed") && group != wantGroup {
+					wantCount = 0
+				}
+				if failures != wantCount {
+					t.Errorf("at %s view %s group %s: %d failures, want %d", at, view, group, failures, wantCount)
+				}
+			}
 		}
 	}
 }
