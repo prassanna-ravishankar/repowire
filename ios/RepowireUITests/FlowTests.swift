@@ -640,6 +640,8 @@ final class FlowTests: XCTestCase {
 
     func testAJumpButtonReturnsWithoutDiagnostics() { exerciseRepeatedJump(extra: []) }
 
+    func testBaselineJumpReturnsWithoutDiagnostics() { exerciseRepeatedJump(extra: ["-baselineBottomRequests"]) }
+
     /// Same diagnostics and navigation, with the new normalization disabled.
     func testBaselineJumpButtonReturnsToTheNewestMessage() {
         exerciseRepeatedJump(extra: ["-scrollDiagnostics", "-baselineBottomRequests"])

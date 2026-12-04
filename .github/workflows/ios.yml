@@ -15,7 +15,7 @@ on:
         description: Test scope (focused modes are branch-local diagnostics)
         type: choice
         default: full
-        options: [full, short-question, scroll-and-contrast, newest-jump, jump-comparison, request-policy]
+        options: [full, short-question, scroll-and-contrast, newest-jump, jump-comparison, request-policy, jump-shipping]
 
 jobs:
   simulator:
@@ -84,7 +84,12 @@ jobs:
         run: |
           set -euo pipefail
           tests=(-only-testing:RepowireUITests/FlowTests/testAQuestionThatScrolledAwayIsOneTapAway)
-          if [[ "$DIAGNOSTIC_SCOPE" == "request-policy" ]]; then
+          if [[ "$DIAGNOSTIC_SCOPE" == "jump-shipping" ]]; then
+            tests=(
+              -only-testing:RepowireUITests/FlowTests/testAJumpButtonReturnsWithoutDiagnostics
+              -only-testing:RepowireUITests/FlowTests/testBaselineJumpReturnsWithoutDiagnostics
+            )
+          elif [[ "$DIAGNOSTIC_SCOPE" == "request-policy" ]]; then
             tests=(
               -only-testing:RepowireUITests/FlowTests/testAQuestionThatScrolledAwayIsOneTapAway
               -only-testing:RepowireUITests/FlowTests/testAShortQuestionRemainsUsableWithoutDiagnostics
