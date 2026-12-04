@@ -16,7 +16,11 @@ import SwiftUI
 /// - Following: rows that grow while you are at the end (a long reply
 ///   arriving, Show all, a bubble settling taller than the lazy stack
 ///   estimated) can leave the bottom anchor short, so the view follows them.
-///   Away from the end, nothing moves under your eyes.
+///   Away from the end, nothing moves under your eyes. A scroll already in
+///   motion (the jump button's, a send's) is never moved: growth then waits
+///   for the view to come to rest and follows once. Following mid-animation
+///   fought those scrolls while lazy rows settled (#894's first CI runs: the
+///   jump button never cleared, and sends timed out on a busy main thread).
 struct FollowsEnd: ViewModifier {
     @Binding var position: ScrollPosition
     @Binding var atEnd: Bool
@@ -27,6 +31,8 @@ struct FollowsEnd: ViewModifier {
     /// False where the end is not the newest message, or before a view has
     /// landed: an older page, or the first load.
     var active = true
+    @State private var phase = ScrollPhase.idle
+    @State private var pending = false
 
     nonisolated struct Edge: Equatable {
         var height: CGFloat
@@ -45,13 +51,18 @@ struct FollowsEnd: ViewModifier {
                 atEnd = new.atEnd
                 if new.atEnd { reading = false }
                 // Growth that pushed the end out of view while you were at it.
-                if active, !reading, old.atEnd, !new.atEnd, new.height > old.height { position.scrollTo(edge: .bottom) }
+                guard active, !reading, old.atEnd, !new.atEnd, new.height > old.height else { return }
+                if phase == .idle { position.scrollTo(edge: .bottom) } else { pending = true }
             }
-            .onScrollPhaseChange { _, phase in
-                if phase == .interacting {
+            .onScrollPhaseChange { _, new in
+                phase = new
+                if new == .interacting {
                     reading = true
-                } else if phase == .idle, atEnd {
-                    reading = false
+                    pending = false
+                } else if new == .idle {
+                    if atEnd { reading = false }
+                    if pending, active, !reading, !atEnd { position.scrollTo(edge: .bottom) }
+                    pending = false
                 }
             }
     }
