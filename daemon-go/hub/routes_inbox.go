@@ -65,6 +65,15 @@ type InboxReplyRequest struct {
 	AnswerOnly bool `json:"answer_only,omitempty"`
 }
 
+// earlierAnswer is an immutable snapshot carried by a successful plain reply
+// that answered an ask behind the rendered progress note. replyOnce caches it.
+type earlierAnswer struct {
+	ItemID        string `json:"item_id"`
+	CorrelationID string `json:"correlation_id"`
+	Excerpt       string `json:"excerpt"`
+	SurfaceRef    string `json:"surface_ref,omitempty"`
+}
+
 type inboxReadRequest struct {
 	Surface string `json:"surface"`
 }
@@ -274,17 +283,47 @@ func (h *Hub) inboxReply(ctx context.Context, id string, req InboxReplyRequest) 
 		}
 		item = found
 	}
+	retargeted := false
+	var targetPushes []state.InboxPush
 	if req.AnswerOnly && req.OptionID == nil && !h.inbox.TextAnswerable(item) {
 		// The message right above may be the asker's note about its open
 		// ask: the plain text answers that ask (#734).
 		if target := h.askAnsweredBy(ctx, item.ID); target != nil {
+			retargeted = target.ID != item.ID
+			if retargeted {
+				// AskItems omits pushes. Preload only this exact target's receipts,
+				// before the reply; never infer an anchor from a later/latest item.
+				if full, err := h.inbox.Get(ctx, target.ID); err == nil && full != nil && full.ID == target.ID && full.CorrelationID == target.CorrelationID {
+					targetPushes = full.Pushes
+				}
+			}
 			item = target
 		}
 	}
 	if req.AnswerOnly && !(h.inbox.Answerable(item) && (req.OptionID != nil || h.inbox.TextAnswerable(item))) {
 		return nil, routeErr(http.StatusNotFound, "item "+item.ID+" holds no ask this reply can answer")
 	}
-	return h.replyToInboxItem(ctx, item, req)
+	result, err := h.replyToInboxItem(ctx, item, req)
+	if err == nil && req.AnswerOnly && retargeted && result["ok"] == true &&
+		(result["action"] == "acked" || result["action"] == "answered") &&
+		result["item_id"] == item.ID && result["correlation_id"] == item.CorrelationID {
+		// The optional confirmation must not overstate an accepted response if a
+		// terminal guard/competing close left this ask open or settled otherwise.
+		closed, found := h.ask.asks.Get(item.CorrelationID)
+		accepted := found && closed.Closed && ((result["action"] == "acked" && (closed.CloseReason == "ack" || closed.CloseReason == "ack_with_msg")) || (result["action"] == "answered" && closed.CloseReason == "answered"))
+		if !accepted {
+			return result, nil
+		}
+		snapshot := earlierAnswer{ItemID: item.ID, CorrelationID: item.CorrelationID, Excerpt: conversation.Excerpt(item.Text)}
+		for _, push := range targetPushes {
+			if push.Surface == surfaceOr(req.Surface) && push.Status == state.PushPushed && push.SurfaceRef != "" {
+				snapshot.SurfaceRef = push.SurfaceRef
+				break
+			}
+		}
+		result["answered_earlier"] = snapshot
+	}
+	return result, err
 }
 
 // replyToInboxItem is the reply operation every surface shares.

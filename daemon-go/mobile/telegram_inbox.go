@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -368,8 +370,66 @@ func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, mess
 	}
 	if messageID != 0 {
 		_ = b.react(ctx, messageID)
+		if answerOnly {
+			b.confirmEarlierAnswer(ctx, result, replyTo, messageID)
+		}
 	}
 	return true, nil
+}
+
+// confirmEarlierAnswer consumes only the successful operation's snapshot, never
+// a later lookup/cache. Confirmation is one best-effort attempt, not part of the
+// reply transaction: a failed/ambiguous Bot API call must not replay the reply.
+func (b *Telegram) confirmEarlierAnswer(ctx context.Context, result map[string]any, adjacentRef, messageID int64) {
+	if messageID <= 1 || adjacentRef <= 0 || adjacentRef >= messageID || result["ok"] != true {
+		return
+	}
+	action := textField(result, "action")
+	if action != "acked" && action != "answered" {
+		return
+	}
+	if raw, exists := result["duplicate"]; exists {
+		duplicate, valid := raw.(bool)
+		if !valid || duplicate {
+			return
+		}
+	}
+	snapshot, ok := result["answered_earlier"].(map[string]any)
+	if !ok {
+		return
+	}
+	id, cid := textField(snapshot, "item_id"), textField(snapshot, "correlation_id")
+	safeID := func(s string, max int) bool {
+		return s != "" && len(s) <= max && utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+	}
+	if !safeID(id, 128) || !strings.HasPrefix(id, "inb-") || !safeID(cid, 256) || id != textField(result, "item_id") || cid != textField(result, "correlation_id") {
+		return
+	}
+	excerpt, ok := snapshot["excerpt"].(string)
+	if !ok || len(excerpt) > 800 || !utf8.ValidString(excerpt) || utf8.RuneCountInString(excerpt) > 200 {
+		return
+	}
+	preview := []rune(strings.Join(strings.Fields(excerpt), " "))
+	if len(preview) > 80 {
+		preview = append(preview[:79], '…')
+	}
+	text := "✓ Answered #" + cid
+	if len(preview) > 0 {
+		text += ": " + string(preview)
+	}
+	anchor := messageID
+	if ref, err := strconv.ParseInt(textField(snapshot, "surface_ref"), 10, 64); err == nil && ref > 0 && ref < adjacentRef {
+		anchor = ref
+	}
+	payload := map[string]any{"chat_id": b.chatID, "text": text, "reply_parameters": map[string]any{"message_id": anchor, "allow_sending_without_reply": true}}
+	if err := b.call(ctx, "sendMessage", payload, nil); err != nil {
+		class := "unknown"
+		var te *telegramError
+		if errors.As(err, &te) {
+			class = te.class
+		}
+		log.Printf("telegram: earlier-answer confirmation failed (%s)", class)
+	}
 }
 
 func (b *Telegram) noteShown(id int64) {
