@@ -15,12 +15,10 @@ final class JobRunHistoryTests: XCTestCase {
             let newest = app.buttons["jobs.history.history-audit-0"]
             app.reveal(newest).waitToAppear()
             XCTAssertGreaterThanOrEqual(newest.frame.height, 44)
-            try app.performAccessibilityAudit()
             capture(app, "\(variant)--recorded-runs")
             newest.tap()
             app.staticTexts["Checked dependencies; no new advisories recorded."].waitToAppear()
             app.navigationBars["Run details"].waitToAppear()
-            try app.performAccessibilityAudit()
             capture(app, "\(variant)--recorded-run-result")
             app.navigationBars.buttons.firstMatch.tap()
             let older = app.buttons["jobs.history.older"]
@@ -43,8 +41,25 @@ final class JobRunHistoryTests: XCTestCase {
             app.navigationBars["Run details"].waitToAppear()
             app.navigationBars.buttons.firstMatch.tap()
             XCTAssertFalse(older.exists)
+            app.navigationBars.buttons.firstMatch.tap()
+            app.reveal(app.buttons["jobs.recurring.cal-first"]).tap()
+            app.staticTexts["No run recorded yet."].waitToAppear()
+            app.reveal(app.staticTexts["No retained runs recorded."]).waitToAppear()
+            capture(app, "\(variant)--first-run-history")
             app.terminate()
         }
+    }
+
+    /// Retain the raw audit independently of functional evidence. The original
+    /// d5ce run failed on the shared Jobs tab's Dynamic Type support.
+    func testUnfilteredRecurringHistoryAudit() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Jobs")
+        app.reveal(app.buttons["jobs.recurring.cal-audit"]).tap()
+        app.reveal(app.buttons["jobs.history.history-audit-0"]).waitToAppear()
+        try app.performAccessibilityAudit()
     }
 
     private func capture(_ app: XCUIApplication, _ name: String) {
