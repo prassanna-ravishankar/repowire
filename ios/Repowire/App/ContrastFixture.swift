@@ -23,7 +23,6 @@
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             .background(Theme.Palette.page)
             .tint(Theme.Palette.accent)
-            .accessibilityIdentifier("contrast.fixture")
         }
     }
 #endif

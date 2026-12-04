@@ -615,8 +615,24 @@ final class FlowTests: XCTestCase {
     }
 
     func testAJumpButtonReturnsToTheNewestMessage() {
-        let app = XCUIApplication.fixtures()
+        let app = XCUIApplication.fixtures(extra: ["-scrollDiagnostics"])
         app.launch()
+        func assertJumpClears(file: StaticString = #filePath, line: UInt = #line) {
+            let jump = app.buttons["conversation.jump"]
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: jump)
+            let result = XCTWaiter().wait(for: [gone], timeout: 15)
+            let state = app.element("scroll.geometry").value as? String ?? "No geometry"
+            let history = XCTAttachment(string: state)
+            history.name = "Newest-message jump geometry"
+            history.lifetime = .keepAlways
+            add(history)
+            print("NEWEST JUMP GEOMETRY\n\(state)")
+            let pixels = XCTAttachment(screenshot: app.screenshot())
+            pixels.name = "Newest-message jump"
+            pixels.lifetime = .keepAlways
+            add(pixels)
+            XCTAssertEqual(result, .completed, "Jump to newest did not clear", file: file, line: line)
+        }
         app.openOrchestrator()
         // Pushed from Agents the thread has the whole screen: make it longer
         // than one, as a real conversation is.
@@ -628,18 +644,18 @@ final class FlowTests: XCTestCase {
         }
         app.swipeDown()
         app.buttons["conversation.jump"].waitToAppear().tap()
-        app.buttons["conversation.jump"].waitToDisappear(15)
+        assertJumpClears()
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the newest message there is nothing to jump to")
         app.swipeDown()
         app.swipeDown()
         app.buttons["conversation.jump"].waitToAppear().tap()
         // The scroll animates; a slow CI simulator can take several seconds.
-        app.buttons["conversation.jump"].waitToDisappear(15)
+        assertJumpClears()
         // No dismissed state: scrolling up again brings it back.
         app.swipeDown()
         app.swipeDown()
         app.buttons["conversation.jump"].waitToAppear().tap()
-        app.buttons["conversation.jump"].waitToDisappear(15)
+        assertJumpClears()
     }
 
     func testDisconnectReturnsToOnboarding() {
