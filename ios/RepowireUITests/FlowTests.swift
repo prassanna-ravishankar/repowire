@@ -212,6 +212,7 @@ final class FlowTests: XCTestCase {
         geometry.name = "Short thread after keyboard"
         geometry.lifetime = .keepAlways
         add(geometry)
+        print("SHORT THREAD AFTER KEYBOARD\n\(app.element("scroll.geometry").value as? String ?? "No geometry")")
         XCTAssertEqual(follows.value as? String, "0", "A thread that fits is not followed when the keyboard opens")
         app.buttons["question.option.hosted"].waitToAppear()
         let option = app.buttons["question.option.hosted"]

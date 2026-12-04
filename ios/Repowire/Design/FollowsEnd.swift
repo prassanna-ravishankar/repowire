@@ -39,6 +39,7 @@ struct FollowsEnd: ViewModifier {
     @State private var phase = ScrollPhase.idle
     @State private var pending = false
     @State private var fits = true
+    @State private var origin = CGPoint.zero
     /// UI tests read how often the view followed (`follows.count`).
     @State private var follows = 0
     /// Opt-in, bounded geometry history for fixture failures; never runs in normal use.
@@ -50,6 +51,8 @@ struct FollowsEnd: ViewModifier {
         var atEnd: Bool
         /// All of the content shows: nothing to follow.
         var fits: Bool
+        /// The content origin, including the scroll view's own margins.
+        var origin: CGPoint
     }
 
     func body(content: Content) -> some View {
@@ -60,15 +63,19 @@ struct FollowsEnd: ViewModifier {
                 return Edge(
                     height: geometry.contentSize.height.rounded(),
                     atEnd: visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget,
-                    fits: geometry.contentSize.height <= geometry.containerSize.height)
+                    fits: geometry.contentSize.height <= geometry.containerSize.height,
+                    origin: CGPoint(x: -geometry.contentInsets.leading, y: -geometry.contentInsets.top))
             } action: { old, new in
                 atEnd = new.atEnd
                 fits = new.fits
+                origin = new.origin
+                normalizeBottomRequest()
                 if new.atEnd { reading = false }
                 // Growth that pushed the end out of view while you were at it.
                 guard active, !reading, !new.fits, old.atEnd, !new.atEnd, new.height > old.height else { return }
                 if phase == .idle { follow() } else { pending = true }
             }
+            .onChange(of: position.edge) { normalizeBottomRequest() }
             .onScrollGeometryChange(for: String.self) { [diagnoses, slot] geometry in
                 guard diagnoses else { return "" }
                 return
@@ -107,6 +114,16 @@ struct FollowsEnd: ViewModifier {
                         .accessibilityValue("\(follows)")
                 }
             }
+    }
+
+    /// A short thread has no bottom outside the viewport. An edge request
+    /// retained across keyboard/chrome changes can instead put its entire
+    /// content above the screen. Resolve that request once to its visible
+    /// origin; overflowing content and explicit question-ID jumps keep their
+    /// original targets. This is request normalization, not a geometry timer.
+    private func normalizeBottomRequest() {
+        guard fits, position.edge == .bottom else { return }
+        position.scrollTo(point: origin)
     }
 
     private func follow() {

@@ -98,7 +98,10 @@ jobs:
             -destination-timeout 30 \
             -derivedDataPath build/DerivedData -resultBundlePath build/TestResults.xcresult \
             "${tests[@]}" \
-            -parallel-testing-enabled NO
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 120 \
+            -maximum-test-execution-time-allowance 180
 
       - name: Quality gates, UI tests, and screenshots
         if: env.DIAGNOSTIC != 'true'
