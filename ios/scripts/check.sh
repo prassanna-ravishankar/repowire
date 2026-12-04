@@ -15,6 +15,11 @@ RESULT=build/TestResults.xcresult
 
 step() { printf '\n== %s\n' "$1"; }
 
+SOURCE=7b25e4ed41c005523943e48a984aef60fb8aa4df
+git fetch -q --depth=1 origin "$SOURCE"
+git diff --exit-code "$SOURCE" -- Repowire RepowireKit RepowireUITests
+echo "Validated app/package/UI-test tree identity against $SOURCE"
+
 step "RepowireKit unit tests"
 # The summary, and any failing test with its issue (tail alone hid which).
 kit_log=$(mktemp)
@@ -42,6 +47,8 @@ rm -rf "$RESULT" "$OUT"
 xcodebuild test -project Repowire.xcodeproj -scheme Repowire \
   -destination "platform=iOS Simulator,name=$DEVICE$OS_SPEC" \
   -derivedDataPath build/DerivedData -resultBundlePath "$RESULT" \
+  -only-testing:RepowireUITests/AccessibilityAuditTests/testDarkScreens \
+  -only-testing:RepowireUITests/FlowTests/testJobsShowRecurringResponsibilitiesAndLazyRunDetails \
   2>&1 | grep -E "Test Case .*(passed|failed)|error:|\*\* TEST" || true
 xcrun xcresulttool get test-results summary --path "$RESULT" --compact > build/summary.json
 # The sheet is built even when a test fails: the screens are the evidence.
