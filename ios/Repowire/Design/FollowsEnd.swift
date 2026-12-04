@@ -22,7 +22,10 @@ import SwiftUI
 ///   fought those scrolls while lazy rows settled (#894's first CI runs: the
 ///   jump button never cleared, and sends timed out on a busy main thread).
 ///   Content that fits on screen has no end out of view, only insets that
-///   move (the keyboard, the reply bar, the chip row): it is never followed.
+///   move (the keyboard, the reply bar, the chip row): it is never followed,
+///   including by the default size-change anchor. The anchor can move fitting
+///   content above the screen on keyboard inset changes even with no explicit
+///   follow calls (the short-question diagnostic, #894).
 ///   Following it put a short thread's only question under the keyboard,
 ///   which raised the waiting chip, which moved the insets again (#894's
 ///   third CI run: a blank thread, and a run loop that never went idle).
@@ -54,7 +57,7 @@ struct FollowsEnd: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .defaultScrollAnchor(reading ? nil : .bottom, for: .sizeChanges)
+            .defaultScrollAnchor(reading || fits ? nil : .bottom, for: .sizeChanges)
             .onScrollGeometryChange(for: Edge.self) { [slot] geometry in
                 let visibleBottom = geometry.visibleRect.maxY - (geometry.contentInsets.bottom - slot)
                 return Edge(
@@ -76,7 +79,7 @@ struct FollowsEnd: ViewModifier {
             } action: { _, snapshot in
                 guard diagnoses else { return }
                 snapshots.append(
-                    "\(snapshot) fits=\(fits) reading=\(reading) atEnd=\(atEnd) phase=\(phase) follows=\(follows) sizeAnchor=\(reading ? "nil" : "bottom")"
+                    "\(snapshot) fits=\(fits) reading=\(reading) atEnd=\(atEnd) phase=\(phase) follows=\(follows) sizeAnchor=\(reading || fits ? "nil" : "bottom")"
                 )
                 snapshots = Array(snapshots.suffix(16))
             }
