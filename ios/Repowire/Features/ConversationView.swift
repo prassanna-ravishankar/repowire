@@ -326,8 +326,11 @@ struct ConversationView<Top: View>: View {
         // 179/184, content 630).
         .onScrollGeometryChange(for: EndScrollPosition.Edge.self) { [slot = chipSlot(peer)] geometry in
             EndScrollPosition.Edge(geometry, slot: slot)
-        } action: { _, edge in
+        } action: { previous, edge in
             scroll.measurement = edge.measurement
+            // Fit/inset changes publish target facts without changing the
+            // existing Bool observer's reading/unseen transition semantics.
+            guard previous.atEnd != edge.atEnd else { return }
             atBottom = edge.atEnd
             if edge.atEnd {
                 unseen = 0
