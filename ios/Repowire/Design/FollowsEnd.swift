@@ -1,5 +1,34 @@
 import SwiftUI
 
+/// The shared target-selection seam. Geometry only updates measured facts;
+/// callers resolve a newest-message request before writing ScrollPosition.
+struct EndScrollPosition {
+    var position = ScrollPosition()
+    var measurement: Measurement?
+
+    nonisolated struct Measurement: Equatable {
+        var fits: Bool
+        var origin: CGPoint
+    }
+
+    mutating func scrollToLatest() {
+        #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-fixtures")
+                && ProcessInfo.processInfo.arguments.contains("-baselineBottomRequests")
+            {
+                position.scrollTo(edge: .bottom)
+                return
+            }
+        #endif
+        if let measurement, measurement.fits {
+            position.scrollTo(point: measurement.origin)
+        } else {
+            // No measured layout yet: preserve the existing landing intent.
+            position.scrollTo(edge: .bottom)
+        }
+    }
+}
+
 /// Keeps a scroll view of messages on its newest one while the reader is
 /// there, and leaves it alone once they scroll up (#845, as the web's #843
 /// does in Conversation and the agent view).
@@ -27,7 +56,7 @@ import SwiftUI
 ///   which raised the waiting chip, which moved the insets again (#894's
 ///   third CI run: a blank thread, and a run loop that never went idle).
 struct FollowsEnd: ViewModifier {
-    @Binding var position: ScrollPosition
+    @Binding var scroll: EndScrollPosition
     @Binding var atEnd: Bool
     @Binding var reading: Bool
     /// Room under the content a view keeps for its own chrome (chips over
@@ -38,8 +67,7 @@ struct FollowsEnd: ViewModifier {
     var active = true
     @State private var phase = ScrollPhase.idle
     @State private var pending = false
-    @State private var fits = true
-    @State private var origin = CGPoint.zero
+    private var fits: Bool { scroll.measurement?.fits ?? false }
     /// UI tests read how often the view followed (`follows.count`).
     @State private var follows = 0
     /// Opt-in, bounded geometry history for fixture failures; never runs in normal use.
@@ -55,43 +83,44 @@ struct FollowsEnd: ViewModifier {
         var fits: Bool
         /// The content origin, including the scroll view's own margins.
         var origin: CGPoint
+        var trace: String
+
+        // Diagnostics never change which geometry publications drive policy.
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.height == rhs.height && lhs.atEnd == rhs.atEnd && lhs.fits == rhs.fits && lhs.origin == rhs.origin
+        }
     }
 
     func body(content: Content) -> some View {
         content
             .defaultScrollAnchor(reading ? nil : .bottom, for: .sizeChanges)
-            .onScrollGeometryChange(for: Edge.self) { [slot] geometry in
+            .onScrollGeometryChange(for: Edge.self) { [slot, diagnoses] geometry in
                 let visibleBottom = geometry.visibleRect.maxY - (geometry.contentInsets.bottom - slot)
                 return Edge(
                     height: geometry.contentSize.height.rounded(),
                     atEnd: visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget,
                     fits: geometry.contentSize.height <= geometry.containerSize.height,
-                    origin: CGPoint(x: -geometry.contentInsets.leading, y: -geometry.contentInsets.top))
+                    origin: CGPoint(x: -geometry.contentInsets.leading, y: -geometry.contentInsets.top),
+                    trace: diagnoses
+                        ? "offset=\(geometry.contentOffset) content=\(geometry.contentSize) container=\(geometry.containerSize) insets=\(geometry.contentInsets) visible=\(geometry.visibleRect) slot=\(slot)"
+                        : "")
             } action: { old, new in
                 if diagnoses {
                     publications += 1
                     lastPublished = "height=\(new.height) atEnd=\(new.atEnd) fits=\(new.fits) origin=\(new.origin)"
                 }
                 atEnd = new.atEnd
-                fits = new.fits
-                origin = new.origin
-                normalizeBottomRequest()
+                scroll.measurement = .init(fits: new.fits, origin: new.origin)
                 if new.atEnd { reading = false }
+                if diagnoses {
+                    snapshots.append(
+                        "\(new.trace) computedAtEnd=\(new.atEnd) fits=\(new.fits) reading=\(reading) atEnd=\(atEnd) phase=\(phase) follows=\(follows) edge=\(String(describing: scroll.position.edge)) point=\(String(describing: scroll.position.point))"
+                    )
+                    snapshots = Array(snapshots.suffix(16))
+                }
                 // Growth that pushed the end out of view while you were at it.
                 guard active, !reading, !new.fits, old.atEnd, !new.atEnd, new.height > old.height else { return }
                 if phase == .idle { follow() } else { pending = true }
-            }
-            .onChange(of: position.edge) { normalizeBottomRequest() }
-            .onScrollGeometryChange(for: String.self) { [diagnoses, slot] geometry in
-                guard diagnoses else { return "" }
-                return
-                    "offset=\(geometry.contentOffset) content=\(geometry.contentSize) container=\(geometry.containerSize) insets=\(geometry.contentInsets) visible=\(geometry.visibleRect) slot=\(slot) computedAtEnd=\(geometry.visibleRect.maxY - (geometry.contentInsets.bottom - slot) >= geometry.contentSize.height - Theme.Size.tapTarget)"
-            } action: { _, snapshot in
-                guard diagnoses else { return }
-                snapshots.append(
-                    "\(snapshot) fits=\(fits) reading=\(reading) atEnd=\(atEnd) phase=\(phase) follows=\(follows) sizeAnchor=\(reading ? "nil" : "bottom") edge=\(String(describing: position.edge)) point=\(String(describing: position.point)) user=\(position.isPositionedByUser)"
-                )
-                snapshots = Array(snapshots.suffix(16))
             }
             .onScrollPhaseChange { _, new in
                 phase = new
@@ -111,7 +140,7 @@ struct FollowsEnd: ViewModifier {
                         .accessibilityIdentifier("scroll.geometry")
                         .accessibilityValue(
                             snapshots.joined(separator: "\n")
-                                + "\nCURRENT fits=\(fits) reading=\(reading) atEnd=\(atEnd) phase=\(phase) edge=\(String(describing: position.edge)) point=\(String(describing: position.point)) publications=\(publications) lastPublishedEdge=[\(lastPublished)]"
+                                + "\nCURRENT fits=\(fits) reading=\(reading) atEnd=\(atEnd) phase=\(phase) edge=\(String(describing: scroll.position.edge)) point=\(String(describing: scroll.position.point)) publications=\(publications) lastPublishedEdge=[\(lastPublished)]"
                         )
                 }
             }
@@ -125,34 +154,16 @@ struct FollowsEnd: ViewModifier {
             }
     }
 
-    /// A short thread has no bottom outside the viewport. An edge request
-    /// retained across keyboard/chrome changes can instead put its entire
-    /// content above the screen. Resolve that request once to its visible
-    /// origin; overflowing content and explicit question-ID jumps keep their
-    /// original targets. This is request normalization, not a geometry timer.
-    private func normalizeBottomRequest() {
-        #if DEBUG
-            // A controlled fixture baseline, with the same geometry probes.
-            if ProcessInfo.processInfo.arguments.contains("-fixtures")
-                && ProcessInfo.processInfo.arguments.contains("-baselineBottomRequests")
-            {
-                return
-            }
-        #endif
-        guard fits, position.edge == .bottom else { return }
-        position.scrollTo(point: origin)
-    }
-
     private func follow() {
         follows += 1
-        position.scrollTo(edge: .bottom)
+        scroll.scrollToLatest()
     }
 }
 
 extension View {
     func followsEnd(
-        _ position: Binding<ScrollPosition>, atEnd: Binding<Bool>, reading: Binding<Bool>, slot: CGFloat = 0, active: Bool = true
+        _ scroll: Binding<EndScrollPosition>, atEnd: Binding<Bool>, reading: Binding<Bool>, slot: CGFloat = 0, active: Bool = true
     ) -> some View {
-        modifier(FollowsEnd(position: position, atEnd: atEnd, reading: reading, slot: slot, active: active))
+        modifier(FollowsEnd(scroll: scroll, atEnd: atEnd, reading: reading, slot: slot, active: active))
     }
 }

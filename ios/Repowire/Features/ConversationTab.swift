@@ -99,7 +99,7 @@ struct ConversationTab: View {
     @State private var showInfo = false
     @State private var attachments: [PendingAttachment] = []
     @State private var composing = false
-    @State private var position = ScrollPosition()
+    @State private var scroll = EndScrollPosition()
     /// At the newest message, and whether you scrolled up from it (FollowsEnd).
     @State private var atEnd = true
     @State private var reading = false
@@ -139,7 +139,7 @@ struct ConversationTab: View {
         .task(id: "\(feed.peer)|\(feed.zoom)|\(feed.types.map(\.rawValue).sorted())") {
             let reading = feed.readingItem
             await feed.load(model, around: reading?.id, fallback: reading?.directAnchor)
-            if let anchor = feed.anchor { position.scrollTo(id: anchor, anchor: .center) }
+            if let anchor = feed.anchor { scroll.position.scrollTo(id: anchor, anchor: .center) }
         }
         // What a reply's hint quotes: each item by id, and the human's message
         // by its correlation id, for an answer that links only by that.
@@ -173,7 +173,7 @@ struct ConversationTab: View {
                 feed.peer = page.items.first { $0.id == id }?.peer ?? ConversationSummary.everyAgent
             }
             await feed.load(model, around: request.itemId)
-            if let id = request.itemId { withAnimation(Theme.Motion.standard) { position.scrollTo(id: id, anchor: .center) } }
+            if let id = request.itemId { withAnimation(Theme.Motion.standard) { scroll.position.scrollTo(id: id, anchor: .center) } }
         }
     }
 
@@ -270,11 +270,11 @@ struct ConversationTab: View {
                     .onAppear { Task { await feed.loadNewer(model) } }
             }
         }
-        .scrollPosition($position)
+        .scrollPosition($scroll.position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         // Rows that grow at the end follow while you are there, one rule with
         // an agent's thread; an older page's end is not the newest message.
-        .followsEnd($position, atEnd: $atEnd, reading: $reading, active: feed.newer == nil)
+        .followsEnd($scroll, atEnd: $atEnd, reading: $reading, active: feed.newer == nil)
         .onScrollTargetVisibilityChange(idType: String.self) { feed.visible = $0 }
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.hard, for: [.top, .bottom])

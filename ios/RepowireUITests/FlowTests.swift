@@ -186,8 +186,16 @@ final class FlowTests: XCTestCase {
         app.element("conversation.replyHint").waitToAppear().tap()
     }
 
-    func testAQuestionThatScrolledAwayIsOneTapAway() {
-        let app = XCUIApplication.fixtures(extra: ["-scrollDiagnostics"])
+    func testAQuestionThatScrolledAwayIsOneTapAway() { exerciseWaitingQuestion(extra: ["-scrollDiagnostics"]) }
+
+    func testAShortQuestionRemainsUsableWithoutDiagnostics() { exerciseWaitingQuestion(extra: []) }
+
+    private func exerciseWaitingQuestion(extra: [String]) {
+        let app = XCUIApplication.fixtures(extra: extra)
+        func geometryState() -> String {
+            let probe = app.element("scroll.geometry")
+            return probe.exists ? probe.value as? String ?? "No geometry" : "Diagnostics disabled"
+        }
         app.launch()
         // The Agents list says who is waiting on you.
         app.tab("Agents")
@@ -196,7 +204,7 @@ final class FlowTests: XCTestCase {
         docs.tap()
         app.buttons["question.option.hosted"].waitToAppear()
         XCTAssertFalse(app.buttons["conversation.waiting.jump"].exists, "The question is on screen")
-        let before = XCTAttachment(string: app.element("scroll.geometry").value as? String ?? "No geometry")
+        let before = XCTAttachment(string: geometryState())
         before.name = "Short thread before keyboard"
         before.lifetime = .keepAlways
         add(before)
@@ -208,11 +216,11 @@ final class FlowTests: XCTestCase {
         // end, so nothing follows (#894: following it put the question under
         // the keyboard and the run loop never went idle).
         let follows = app.descendants(matching: .any)["follows.count"]
-        let geometry = XCTAttachment(string: app.element("scroll.geometry").value as? String ?? "No geometry")
+        let geometry = XCTAttachment(string: geometryState())
         geometry.name = "Short thread after keyboard"
         geometry.lifetime = .keepAlways
         add(geometry)
-        print("SHORT THREAD AFTER KEYBOARD\n\(app.element("scroll.geometry").value as? String ?? "No geometry")")
+        print("SHORT THREAD AFTER KEYBOARD\n\(geometryState())")
         XCTAssertEqual(follows.value as? String, "0", "A thread that fits is not followed when the keyboard opens")
         app.buttons["question.option.hosted"].waitToAppear()
         let option = app.buttons["question.option.hosted"]
@@ -599,6 +607,20 @@ final class FlowTests: XCTestCase {
     /// A reply taller than the screen lands while you are at the newest
     /// message: the thread follows it to its end, with nothing to jump to
     /// (#845, as the web does since #843).
+    func testALongThreadOpensAtItsNewestMessage() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.openOrchestrator()
+        let field = app.textViews["composer.text"].waitToAppear()
+        let newest = app.bubble("Slice 2 is the conversation view").waitToAppear()
+        let visible = NSPredicate { _, _ in newest.isHittable && newest.frame.maxY <= field.frame.minY }
+        wait(for: [XCTNSPredicateExpectation(predicate: visible, object: nil)], timeout: 10)
+        let pixels = XCTAttachment(screenshot: app.screenshot())
+        pixels.name = "Long thread after first load"
+        pixels.lifetime = .keepAlways
+        add(pixels)
+    }
+
     func testAThreadFollowsAReplyThatGrowsAtTheEnd() {
         let app = XCUIApplication.fixtures()
         app.launch()

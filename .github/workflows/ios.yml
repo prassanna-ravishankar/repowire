@@ -15,7 +15,7 @@ on:
         description: Test scope (focused modes are branch-local diagnostics)
         type: choice
         default: full
-        options: [full, short-question, scroll-and-contrast, newest-jump, jump-comparison]
+        options: [full, short-question, scroll-and-contrast, newest-jump, jump-comparison, request-policy]
 
 jobs:
   simulator:
@@ -75,7 +75,7 @@ jobs:
 
       - name: Focused scroll and contrast diagnostics
         if: env.DIAGNOSTIC == 'true'
-        timeout-minutes: ${{ inputs.scope == 'jump-comparison' && 25 || 18 }}
+        timeout-minutes: ${{ (inputs.scope == 'jump-comparison' || inputs.scope == 'request-policy') && 25 || 18 }}
         env:
           IOS_SIM_DEVICE: ${{ steps.sim.outputs.device }}
           IOS_SIM_OS: ${{ steps.sim.outputs.os }}
@@ -84,7 +84,19 @@ jobs:
         run: |
           set -euo pipefail
           tests=(-only-testing:RepowireUITests/FlowTests/testAQuestionThatScrolledAwayIsOneTapAway)
-          if [[ "$DIAGNOSTIC_SCOPE" == "jump-comparison" ]]; then
+          if [[ "$DIAGNOSTIC_SCOPE" == "request-policy" ]]; then
+            tests=(
+              -only-testing:RepowireUITests/FlowTests/testAQuestionThatScrolledAwayIsOneTapAway
+              -only-testing:RepowireUITests/FlowTests/testAShortQuestionRemainsUsableWithoutDiagnostics
+              -only-testing:RepowireUITests/FlowTests/testAShortConversationKeepsItsQuestionAboveTheKeyboard
+              -only-testing:RepowireUITests/FlowTests/testALongThreadOpensAtItsNewestMessage
+              -only-testing:RepowireUITests/FlowTests/testAThreadFollowsAReplyThatGrowsAtTheEnd
+              -only-testing:RepowireUITests/FlowTests/testShowAllAtTheEndFollowsTheText
+              -only-testing:RepowireUITests/FlowTests/testAJumpButtonReturnsToTheNewestMessage
+              -only-testing:RepowireUITests/FlowTests/testAJumpButtonReturnsWithoutDiagnostics
+              -only-testing:RepowireUITests/FlowTests/testBaselineJumpButtonReturnsToTheNewestMessage
+            )
+          elif [[ "$DIAGNOSTIC_SCOPE" == "jump-comparison" ]]; then
             tests=(
               -only-testing:RepowireUITests/FlowTests/testAJumpButtonReturnsWithoutDiagnostics
               -only-testing:RepowireUITests/FlowTests/testBaselineJumpButtonReturnsToTheNewestMessage
