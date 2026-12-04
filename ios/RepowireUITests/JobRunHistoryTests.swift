@@ -57,10 +57,30 @@ final class JobRunHistoryTests: XCTestCase {
         XCTAssertFalse(older.exists)
         app.navigationBars.buttons.firstMatch.tap()
         app.reveal(app.buttons["jobs.recurring.cal-first"]).tap()
-        app.staticTexts["No run recorded yet."].waitToAppear()
+        revealFirstRunCopy(app.staticTexts["No run recorded yet."], in: app).waitToAppear()
         app.reveal(app.staticTexts["No retained runs recorded."]).waitToAppear()
         capture(app, "\(variant)--first-run-history")
         app.terminate()
+    }
+
+    /// The empty section follows the tall schedule card. Scroll only to reveal
+    /// its copy, reversing direction if a gesture moves it above the visible area.
+    private func revealFirstRunCopy(_ text: XCUIElement, in app: XCUIApplication) -> XCUIElement {
+        for _ in 0..<6 {
+            let top = app.navigationBars.firstMatch.frame.maxY
+            let bottom = app.tabBars.firstMatch.exists ? app.tabBars.firstMatch.frame.minY : app.frame.maxY
+            if text.exists {
+                let frame = text.frame
+                if frame.minY >= top, frame.maxY <= bottom, text.isHittable { return text }
+                if frame.midY < top {
+                    app.swipeDown(velocity: .slow)
+                    continue
+                }
+            }
+            app.swipeUp(velocity: .slow)
+        }
+        XCTFail("First-run copy did not become visible after bounded scrolling")
+        return text
     }
 
     /// Retain the raw audit independently of functional evidence. The original
