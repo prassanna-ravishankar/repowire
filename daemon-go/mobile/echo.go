@@ -41,6 +41,8 @@ func sendStateWords(state string) string {
 	switch state {
 	case "open":
 		return "waiting for a reply"
+	case "failed":
+		return "not delivered"
 	case "":
 		return ""
 	}
@@ -98,9 +100,12 @@ func (p *DaemonPeer) EchoSend(ctx context.Context, peer, id string) (echoSend, b
 			continue
 		}
 		to, _ := it["to"].(map[string]any)
+		// Named as every sender line is: the label, else @name, else "an
+		// agent" (on its machine), never a bare "@".
+		label := senderLabel(firstText(textField(to, "label"), textField(it, "peer_label")),
+			firstText(textField(to, "name"), textField(it, "peer_name")), firstNonNil(to["remote"], it["remote"]))
 		return echoSend{
-			ID: id, Peer: peer, Text: textField(it, "text"), State: textField(it, "state"), Surface: textField(it, "surface"),
-			Label: firstText(textField(to, "label"), textField(it, "peer_label"), "@"+firstText(textField(to, "name"), textField(it, "peer_name"))),
+			ID: id, Peer: peer, Text: textField(it, "text"), State: textField(it, "state"), Surface: textField(it, "surface"), Label: label,
 		}, true
 	}
 	return echoSend{}, false

@@ -124,3 +124,17 @@ func (a *fakeTelegramAPI) allCalls() []telegramCall {
 	defer a.mu.Unlock()
 	return append([]telegramCall(nil), a.calls...)
 }
+
+// A failed send reads "not delivered", as in the app; a recipient with no
+// name reads "an agent" (on its machine), never a bare "@".
+func TestEchoWordsAndNamelessRecipient(t *testing.T) {
+	if got := sendStateWords("failed"); got != "not delivered" {
+		t.Fatalf("failed = %q", got)
+	}
+	if got := echoHeader(echoSend{Surface: "app", Label: senderLabel("", "", map[string]any{"machine": "desk"}), State: "open"}); got != "You (from the app) → an agent on desk · waiting for a reply" {
+		t.Fatalf("header = %q", got)
+	}
+	if got := echoHeader(echoSend{Surface: "cli", Label: senderLabel("", "", nil)}); got != "You (from the CLI) → an agent" {
+		t.Fatalf("header = %q", got)
+	}
+}

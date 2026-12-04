@@ -113,6 +113,7 @@ GET /jobs?view=summary&limit=100&cursor=<next_cursor>
 | `closed` | `completed`, `cancelled`, `expired`, and `failed`, `unavailable` older than 7 days | `cancelled` |
 
 - Attention means "needs you now": failed or unavailable work moves to `closed` a week after its last update. Nothing is deleted.
+- Every row, in any list and either view, carries `group` (`active`, `attention` or `closed`), the view the group queries put it in. A client that groups a page itself (the default `all` view) reads it rather than the state. Recurring entries come in `recurring`, with `group` `active`, or `closed` once cancelled.
 - An unpaged list (no `limit` or `cursor`) larger than 8 MiB is refused with **413** `{"error": "list_too_large", "detail": "...", "size", "limit"}`; ask for a page or `view=summary`.
 - `state` on a paged request filters as it does on the complete list.
 - `recurring` entries are not paged. They come only on a page without `cursor`.

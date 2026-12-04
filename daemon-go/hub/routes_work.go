@@ -179,6 +179,36 @@ func jobGroups(name string, now time.Time) (jobGroup, bool) {
 	return jobGroup{}, false
 }
 
+// workRowGroup is the list view a work row belongs to (active, attention or
+// closed), by jobGroups' rule, so a client that groups rows itself (the
+// default "all" view) shows them where a group query would: open work is
+// active; failed or unavailable work is attention for attentionWindow after
+// its last update, then closed; the rest is closed.
+func workRowGroup(st, updatedAt string, now time.Time) string {
+	if !state.IsTerminalState(st) {
+		return "active"
+	}
+	if st == "failed" || st == "unavailable" {
+		// The 19-character prefix every stored timestamp shares, as the
+		// store's own windows compare it.
+		if len(updatedAt) >= 19 {
+			if t, err := time.Parse("2006-01-02T15:04:05", updatedAt[:19]); err == nil && !t.Before(now.Add(-attentionWindow).UTC().Truncate(time.Second)) {
+				return "attention"
+			}
+		}
+	}
+	return "closed"
+}
+
+// calendarRowGroup is a recurring entry's list view: closed once cancelled,
+// active otherwise (as the active and closed groups list them).
+func calendarRowGroup(st string) string {
+	if st == "cancelled" {
+		return "closed"
+	}
+	return "active"
+}
+
 func (h *Hub) workRouteReady() error {
 	if h.work == nil || h.work.store == nil {
 		return routeErr(http.StatusServiceUnavailable, "work store not configured")
@@ -313,6 +343,11 @@ func (h *Hub) handleListWork(w http.ResponseWriter, r *http.Request) {
 
 // jobList returns the HTTP list response without parsing query parameters.
 func (h *Hub) jobList(ctx context.Context, req workListRequest) (map[string]any, error) {
+	return h.jobListAt(ctx, req, time.Now())
+}
+
+// jobListAt shares one request clock across filtering and row serialization.
+func (h *Hub) jobListAt(ctx context.Context, req workListRequest, now time.Time) (map[string]any, error) {
 	if err := h.workRouteReady(); err != nil {
 		return nil, err
 	}
@@ -320,7 +355,7 @@ func (h *Hub) jobList(ctx context.Context, req workListRequest) (map[string]any,
 		return nil, routeErr(http.StatusBadRequest, "view must be one of: full, summary")
 	}
 	if req.Limit != nil || req.Cursor != "" {
-		return h.jobPage(ctx, req)
+		return h.jobPage(ctx, req, now)
 	}
 	if req.Group != "" {
 		return nil, routeErr(http.StatusBadRequest, "group needs limit or cursor (a paged list)")
@@ -344,7 +379,7 @@ func (h *Hub) jobList(ctx context.Context, req workListRequest) (map[string]any,
 		}
 	}
 
-	body := jobListBody(items, recurring, req.View == "summary")
+	body := jobListBody(items, recurring, req.View == "summary", now)
 	// An unpaged list is the one answer that can outgrow what its readers
 	// take (the CLI's 16 MiB, the relay tunnel's base64 frames): refuse it
 	// rather than build it, and say how to ask for less.
@@ -363,7 +398,7 @@ var jobListMaxBytes = 8 << 20 // a var so a test can lower it
 
 // jobPage is jobList's paged form: one page of work, newest first, with
 // next_cursor, and the recurring entries on the first page only.
-func (h *Hub) jobPage(ctx context.Context, req workListRequest) (map[string]any, error) {
+func (h *Hub) jobPage(ctx context.Context, req workListRequest, now time.Time) (map[string]any, error) {
 	if req.Group != "" && req.State != nil {
 		return nil, routeErr(http.StatusBadRequest, "give group or state, not both")
 	}
@@ -387,7 +422,7 @@ func (h *Hub) jobPage(ctx context.Context, req workListRequest) (map[string]any,
 			calendar = &state.CalendarFilter{State: req.State}
 		}
 	} else {
-		g, ok := jobGroups(req.Group, time.Now())
+		g, ok := jobGroups(req.Group, now)
 		if !ok {
 			return nil, routeErr(http.StatusBadRequest, "group must be one of: all, attention, active, recurring, closed")
 		}
@@ -410,7 +445,7 @@ func (h *Hub) jobPage(ctx context.Context, req workListRequest) (map[string]any,
 			return nil, routeErr(http.StatusInternalServerError, err.Error())
 		}
 	}
-	body := jobListBody(items, recurring, req.View == "summary")
+	body := jobListBody(items, recurring, req.View == "summary", now)
 	body["next_cursor"] = nil
 	if next != nil {
 		body["next_cursor"] = encodeCursor(state.PageCursor{At: next.UpdatedAt, ID: next.WorkID})
@@ -418,13 +453,14 @@ func (h *Hub) jobPage(ctx context.Context, req workListRequest) (map[string]any,
 	return body, nil
 }
 
-func jobListBody(items []*state.TrackedWork, recurring []*state.CalendarEntry, summarize bool) map[string]any {
+func jobListBody(items []*state.TrackedWork, recurring []*state.CalendarEntry, summarize bool, now time.Time) map[string]any {
 	workOut := make([]map[string]any, 0, len(items))
 	for _, item := range items {
 		s := item.Status()
 		if summarize {
 			s = summaryStatus(s)
 		}
+		s["group"] = workRowGroup(item.State, item.UpdatedAt, now)
 		workOut = append(workOut, s)
 	}
 	recurringOut := make([]map[string]any, 0, len(recurring))
@@ -433,6 +469,7 @@ func jobListBody(items []*state.TrackedWork, recurring []*state.CalendarEntry, s
 		if summarize {
 			s = summaryStatus(s)
 		}
+		s["group"] = calendarRowGroup(item.State)
 		recurringOut = append(recurringOut, s)
 	}
 	return map[string]any{"work": workOut, "recurring": recurringOut}
