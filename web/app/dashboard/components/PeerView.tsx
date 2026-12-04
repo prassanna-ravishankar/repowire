@@ -4,6 +4,7 @@ import { cn, shortPath, statusDot, timeAgo } from "../lib/utils";
 import { sendConversation, sendState, stateLabel } from "../lib/conversation";
 import { registerSnapshotProvider, useFrozenThread, useIsPeerProtected } from "../lib/protection";
 import { clearDraft, setDraftFile, setDraftText, useDraftFile, useDraftText } from "../lib/drafts";
+import { uploadAll } from "../lib/uploads";
 import { getHistory, pushHistory } from "../lib/history";
 import { askTargetKey, resolutionLabel, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
 import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReplyRef, timelineKey, type ReplyableTurn, type ReplyLink, type ReplyTarget } from "../lib/replyLinks";
@@ -1977,6 +1978,8 @@ function ComposeBar({
   };
 
   const [isPending, setIsPending] = useState(false);
+  // While a send is pending, the step it is on ("Uploading 1 of 1…").
+  const [step, setStep] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingAsks, setPendingAsks] = useState<PendingAsk[]>([]);
   // "Replying to", per peer (drafts are per peer and this composer outlives a
@@ -2119,23 +2122,6 @@ function ComposeBar({
   const dismissAsk = (cid: string) =>
     setPendingAsks((prev) => prev.filter((a) => a.correlation_id !== cid));
 
-  const uploadFile = async (upload: File): Promise<AttachmentRef | null> => {
-    const formData = new FormData();
-    formData.append("file", upload);
-    try {
-      const res = await fetch(`${apiBase}/attachments`, {
-        method: "POST",
-        body: formData,
-        credentials: "include",
-      });
-      if (!res.ok) return null;
-      const data = await res.json();
-      return data as AttachmentRef;
-    } catch {
-      return null;
-    }
-  };
-
   const submit = async () => {
     if ((!text.trim() && !file) || isPending) return;
     setError(null);
@@ -2221,12 +2207,15 @@ function ComposeBar({
         return;
       }
       if (file) {
-        const attachment = await uploadFile(file);
-        if (!attachment) {
-          setError("Failed to upload file");
+        // Uploaded once: a retry after a failed send reuses what landed.
+        const uploaded = await uploadAll(apiBase, [file], (n, count) => setStep(`Uploading ${n} of ${count}…`));
+        if ("error" in uploaded) {
+          setError(uploaded.error);
           return;
         }
+        const attachment = uploaded.refs[0];
         attachments = [attachment];
+        setStep("Sending…");
         if (attachment.path) {
           msg = msg
             ? `${msg}\n[Attachment: ${attachment.path}]`
@@ -2270,6 +2259,7 @@ function ComposeBar({
       setError(e instanceof Error ? e.message : "Request failed");
     } finally {
       setIsPending(false);
+      setStep(null);
     }
   };
 
@@ -2334,6 +2324,11 @@ function ComposeBar({
   return (
     <div className="sticky bottom-0 z-10 border-t border-border-faint bg-surface-dim p-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] md:static md:p-4">
       <div className="mb-2 flex items-center gap-2 empty:hidden">
+        {isPending && step && (
+          <span data-testid="send-step" role="status" className="font-mono text-[9px] uppercase tracking-[0.14em] text-outline">
+            {step}
+          </span>
+        )}
         {notifyStatus && (
           <span
             data-testid="notify-status"
