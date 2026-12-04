@@ -15,6 +15,26 @@ final class RowHierarchyTests: XCTestCase {
         }
     }
 
+    /// Only the largest-text boundary not completed by the original native gate.
+    func testLargestTextRemainingSearchAndInbox() {
+        continueAfterFailure = false
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL", extra: ["-rowSamples"])
+        app.launch()
+        app.tab("Agents")
+        let search = app.searchFields.firstMatch.waitToAppear()
+        setQuery("gpu-runner", in: search)
+        let remote = app.buttons["peer.gpu-runner"].waitToAppear()
+        XCTAssertTrue(remote.label.contains("Online · build-box"))
+        setQuery("web", in: search)
+        let retained = app.buttons["peer.web"].waitToAppear()
+        XCTAssertTrue(retained.label.contains("Dashboard empty states"))
+        XCTAssertTrue(retained.label.contains("Working · studio"))
+        XCTAssertFalse(retained.label.contains("Last seen"))
+        capture(app, "largetext--offline-retained-turn")
+        inbox(app, variant: "largetext", stress: true)
+        app.terminate()
+    }
+
     private func rows(variant: String, stress: Bool) {
         let app = XCUIApplication.fixtures(
             appearance: variant == "dark" ? "dark" : "light",
@@ -33,30 +53,23 @@ final class RowHierarchyTests: XCTestCase {
                 predicate: NSPredicate(format: "label CONTAINS 'Working · studio'"), object: orchestrator)
             XCTAssertEqual(XCTWaiter.wait(for: [working], timeout: 5), .completed)
             let search = app.searchFields.firstMatch.waitToAppear()
-            search.tap()
-            search.typeText("backend\n")
+            setQuery("backend", in: search)
             let waiting = app.buttons["peer.backend"].waitToAppear()
             let question = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'Needs you'"), object: waiting)
             XCTAssertEqual(XCTWaiter.wait(for: [question], timeout: 5), .completed)
             XCTAssertTrue(waiting.label.contains("Backend storage migration and recovery"))
             capture(app, "\(variant)--waiting-agent")
-            search.tap()
-            search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "backend".count))
-            search.typeText("reviewer\n")
+            setQuery("reviewer", in: search)
             let offline = app.buttons["peer.reviewer"].waitToAppear()
             XCTAssertTrue(offline.label.contains("Reviewer compatibility and regression verification"))
             XCTAssertTrue(offline.label.contains("Last seen"))
             capture(app, "\(variant)--offline-agent")
-            search.tap()
-            search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "reviewer".count))
-            search.typeText("gpu-runner\n")
+            setQuery("gpu-runner", in: search)
             let remote = app.buttons["peer.gpu-runner"].waitToAppear()
             XCTAssertTrue(remote.label.contains("GPU performance and compatibility verification on build-box"))
             XCTAssertTrue(remote.label.contains("Online · build-box"))
             capture(app, "\(variant)--remote-agent")
-            search.tap()
-            search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "gpu-runner".count))
-            search.typeText("web\n")
+            setQuery("web", in: search)
             let retained = app.buttons["peer.web"].waitToAppear()
             XCTAssertTrue(retained.label.contains("Dashboard empty states"))
             XCTAssertTrue(retained.label.contains("Working · studio"))
@@ -64,6 +77,24 @@ final class RowHierarchyTests: XCTestCase {
             capture(app, "\(variant)--offline-retained-turn")
         }
 
+        inbox(app, variant: variant, stress: stress)
+        app.terminate()
+    }
+
+    /// Native clearing is independent of the insertion point selected by a tap.
+    private func setQuery(_ query: String, in search: XCUIElement) {
+        search.tap()
+        let previous = search.value as? String ?? ""
+        if !previous.isEmpty, previous != search.placeholderValue {
+            search.buttons["Clear text"].waitToAppear().tap()
+            let cleared = search.value as? String ?? ""
+            XCTAssertTrue(cleared.isEmpty || cleared == search.placeholderValue)
+        }
+        search.typeText(query + "\n")
+        XCTAssertEqual(search.value as? String, query)
+    }
+
+    private func inbox(_ app: XCUIApplication, variant: String, stress: Bool) {
         app.tab("Inbox")
         app.segmentedControls["inbox.filter"].buttons["Unread"].waitToAppear().tap()
         let message = app.buttons["inbox.item.inb-4"].waitToAppear()
@@ -76,7 +107,6 @@ final class RowHierarchyTests: XCTestCase {
         let target = app.buttons["conversation.talkingTo"].waitToAppear()
         XCTAssertTrue(target.label.contains(stress ? "Orchestrator release and delivery coordination" : "Orchestrator"))
         XCTAssertTrue(app.tabBars.buttons["Conversation"].isSelected)
-        app.terminate()
     }
 
     private func capture(_ app: XCUIApplication, _ name: String) {
