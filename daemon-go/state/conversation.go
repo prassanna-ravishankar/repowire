@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
 
@@ -278,4 +279,46 @@ func (s *Store) SettledTraces(ctx context.Context, ids []string) (map[string]boo
 		out[id] = true
 	}
 	return out, rows.Err()
+}
+
+// SendKey names a send the human made: its correlation id, sender and
+// recipient, as its inbox item records them.
+type SendKey struct{ CorrelationID, From, To string }
+
+// SentMessageIDs maps each send to the msg- id it became: the peer message
+// with the same correlation id from that sender to that recipient. A send
+// with no such message, or more than one, is left out, so a caller never
+// ties a send to the wrong message (#876).
+func (s *Store) SentMessageIDs(ctx context.Context, sends []SendKey) (map[SendKey]string, error) {
+	out := map[SendKey]string{}
+	if len(sends) == 0 {
+		return out, nil
+	}
+	cids := make([]string, 0, len(sends))
+	for _, k := range sends {
+		cids = append(cids, k.CorrelationID)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, correlation_id, from_peer_id, peer_id FROM peer_messages WHERE correlation_id IN (`+placeholders(len(cids))+`)`, anyList(cids)...)
+	if err != nil {
+		return nil, fmt.Errorf("sent message ids: %w", err)
+	}
+	defer rows.Close()
+	found := map[SendKey][]string{}
+	for rows.Next() {
+		var id, cid, from, to sql.NullString
+		if err := rows.Scan(&id, &cid, &from, &to); err != nil {
+			return nil, err
+		}
+		k := SendKey{cid.String, from.String, to.String}
+		found[k] = append(found[k], id.String)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, k := range sends {
+		if ids := found[k]; len(ids) == 1 {
+			out[k] = ids[0]
+		}
+	}
+	return out, nil
 }

@@ -407,6 +407,9 @@ func (h *Hub) loadDirect(ctx context.Context, rows []state.InboxIndexRow, ix con
 		}
 	}
 	items := conversation.Direct(ordered, ix.place, look)
+	if err := h.attachSentMessageIDs(ctx, items, byID); err != nil {
+		return nil, err
+	}
 	// An answer to the human's ask replies to the human's item, so a client
 	// draws the reply link without matching correlation ids.
 	for i := range items {
@@ -417,6 +420,36 @@ func (h *Hub) loadDirect(ctx context.Context, rows []state.InboxIndexRow, ix con
 		}
 	}
 	return items, nil
+}
+
+// attachSentMessageIDs gives each send of the human's the msg- id it became,
+// so a client ties it to the agent's transcript turn exactly rather than by
+// text (#876). Matched on correlation id, sender and recipient as the inbox
+// item records them; omitted unless exactly one message matches.
+func (h *Hub) attachSentMessageIDs(ctx context.Context, items []conversation.Item, byID map[string]state.InboxItem) error {
+	keys := map[int]state.SendKey{}
+	var sends []state.SendKey
+	for i := range items {
+		it := &items[i]
+		rec, ok := byID[it.ID]
+		if !ok || it.From.Role != "human" || rec.CorrelationID == "" || rec.FromPeerID == "" || rec.ToPeerID == "" {
+			continue
+		}
+		k := state.SendKey{CorrelationID: rec.CorrelationID, From: rec.FromPeerID, To: rec.ToPeerID}
+		keys[i] = k
+		sends = append(sends, k)
+	}
+	if len(sends) == 0 {
+		return nil
+	}
+	ids, err := h.store.SentMessageIDs(ctx, sends)
+	if err != nil {
+		return err
+	}
+	for i, k := range keys {
+		items[i].MessageID = ids[k]
+	}
+	return nil
 }
 
 // chatter adds to a Direct page what its items set off: linked peer messages

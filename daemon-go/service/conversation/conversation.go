@@ -104,6 +104,9 @@ type Item struct {
 	// Delivery is the human's own item's delivery (trace) id, shared with
 	// its peer-message copy; it links replies to that copy (Linked.Copies).
 	Delivery string `json:"-"`
+	// MessageID is the msg- id a send of the human's became (the id the
+	// agent's transcript turn names), when exactly one matches (#876).
+	MessageID string `json:"message_id,omitempty"`
 }
 
 // An item, an open ask and a party that name a peer on another machine by
