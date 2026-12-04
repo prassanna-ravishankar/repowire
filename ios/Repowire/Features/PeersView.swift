@@ -181,10 +181,10 @@ struct PeerRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let peer: Peer
 
-    /// Linear's row: a monogram carrying the agent's state on its corner, one
-    /// bold line with the name, one grey line with what it is doing.
+    /// Identity, the actual question or task, then state and machine context.
+    /// Technical badges belong in Agent info rather than narrowing the name.
     var body: some View {
-        HStack(alignment: .center, spacing: Theme.Space.m) {
+        HStack(alignment: .top, spacing: Theme.Space.m) {
             // At accessibility sizes the words need the width more than the picture.
             if !typeSize.isAccessibilitySize {
                 Monogram(name: model.name(peer), seed: peer.peerId, isOrchestrator: peer.isOrchestrator) {
@@ -192,24 +192,23 @@ struct PeerRow: View {
                 }
             }
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                HeaderRow {
-                    Text(model.name(peer))
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(peer.status == .offline ? Theme.Palette.muted : Theme.Palette.foreground)
-                } trailing: {
-                    if let backend = peer.backend {
-                        Badge(text: backend)
-                    }
+                Text(model.name(peer))
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(peer.status == .offline ? Theme.Palette.muted : Theme.Palette.foreground)
+                if let preview, !preview.isEmpty {
+                    Text(preview)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.Palette.muted)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 }
-                Text(line)
-                    .font(.subheadline)
+                Text(context)
+                    .font(.caption)
                     .foregroundStyle(waitsOnYou ? Theme.Palette.accent : Theme.Palette.muted)
-                    .lineLimit(2)
             }
         }
         .padding(.vertical, Theme.Space.xxs)
         .accessibilityElement(children: .combine)
-        .accessibilityValue(peer.activityLabel)
+        .accessibilityValue([peer.activityLabel, peer.backend].compactMap(\.self).joined(separator: ", "))
     }
 
     /// Its newest open question for you, so a thread with one is findable
@@ -218,22 +217,23 @@ struct PeerRow: View {
 
     private var waitsOnYou: Bool { question != nil || peer.turnState == "awaiting_input" }
 
-    /// What it is doing; its description when it is idle. A question for you first.
-    /// Where it runs, once there is more than one machine, then what it does.
-    private var line: String {
-        guard model.showsMachines, let machine = model.machineName(peer) else { return activity }
-        return "\(machine) · \(activity)"
+    private var preview: String? {
+        if let question { return MarkdownBlocks.plainLine(question.text) }
+        if peer.status == .offline, peer.lastSeenDate != nil { return nil }
+        return peer.description
     }
 
-    private var activity: String {
-        if let question { return "Needs you: \(MarkdownBlocks.plainLine(question.text))" }
-        if peer.isWorking || peer.turnState == "awaiting_input" {
-            return [peer.activityLabel, peer.description].compactMap(\.self).joined(separator: " · ")
+    private var context: String {
+        let state: String
+        if question != nil {
+            state = "Needs you"
+        } else if peer.status == .offline, let seen = peer.lastSeenDate {
+            state = "Last seen \(seen.ago())"
+        } else {
+            state = peer.activityLabel
         }
-        if peer.status == .offline, let seen = peer.lastSeenDate {
-            return "Last seen \(seen.ago())"
-        }
-        return peer.description ?? peer.activityLabel
+        guard model.showsMachines, let machine = model.machineName(peer) else { return state }
+        return "\(state) · \(machine)"
     }
 
     @ViewBuilder private var stateBadge: some View {

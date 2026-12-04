@@ -24,7 +24,7 @@ public actor FixtureMesh: MeshService {
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
 
-    public init(now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false) {
+    public init(now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false) {
         self.registry = registry
         self.excerptOnly = excerptOnly
         let stamp = { (minutesAgo: Double) in FixtureMesh.iso(now.addingTimeInterval(-minutesAgo * 60)) }
@@ -203,6 +203,21 @@ public actor FixtureMesh: MeshService {
                 fromPeerId: "remote:spare-box:p-old")
             item.fromRemote = RemoteRef(machine: "spare-box", peerId: "p-old", address: "p-old@spare-box")
             inboxItems.append(item)
+        }
+        if rowSamples {
+            // The same identities, ordering and questions with longer friendly
+            // labels, for checking real list rows at accessibility text sizes.
+            for index in peerList.indices {
+                switch peerList[index].name {
+                case "orchestrator": peerList[index].label = "Orchestrator release and delivery coordination"
+                case "backend": peerList[index].label = "Backend storage migration and recovery"
+                case "reviewer":
+                    peerList[index].label = "Reviewer compatibility and regression verification"
+                    peerList[index].lastSeen = stamp(19)
+                default: break
+                }
+            }
+            remotePeers[0].remoteLabel = "GPU performance and compatibility verification on build-box"
         }
     }
 
