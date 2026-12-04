@@ -125,6 +125,10 @@ type Inbox struct {
 	transport Transport
 	asks      *AskTracker
 	cfg       config.HumanConfig
+	// labels names a peer id as people read it (the hub's proto.Labels), so
+	// a pushed item's sender reads the same on a bridge as in the app; nil
+	// leaves pushes without labels.
+	labels func(id string) string
 
 	mu        sync.RWMutex
 	human     proto.PeerID
@@ -334,6 +338,12 @@ func (i *Inbox) RecordOutbound(ctx context.Context, cid string, to *proto.Peer, 
 			log.Printf("inbox: record outbound ref %s: %v", cid, err)
 		}
 	}
+}
+
+// RecordRendered records that surface showed item as ref (a surface's own
+// message id), so BySurfaceRef finds the item from a reply there.
+func (i *Inbox) RecordRendered(ctx context.Context, itemID, surface, ref string) error {
+	return i.store.RecordInboxPush(ctx, itemID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref})
 }
 
 // Get returns one item ((nil, nil) when unknown).
@@ -1276,7 +1286,7 @@ func (i *Inbox) deliver(item *state.InboxItem, target surfaceTarget) pushOutcome
 	frame := map[string]any{
 		"type":         string(proto.FrameInboxItem),
 		"delivery_id":  item.ID,
-		"item":         inboxItemWire(item),
+		"item":         i.labelWire(item, inboxItemWire(item)),
 		"reply_to_ref": ref,
 	}
 	ack, err := i.transport.SendAndWaitDeliveryAck(ctx, surface.PeerID, frame, i.pushTimeout)
@@ -1391,6 +1401,31 @@ func (i *Inbox) trace(ctx context.Context, item *state.InboxItem, stage, status 
 }
 
 // inboxItemWire is the item as surfaces see it.
+// SetLabeler gives pushed items their parties' labels (#832): a bridge's
+// header reads "Orchestrator" as the app does, not @orchestrator-claude-code.
+func (i *Inbox) SetLabeler(labels func(id string) string) {
+	i.mu.Lock()
+	i.labels = labels
+	i.mu.Unlock()
+}
+
+// labelWire adds the item's from_label and to_label to its wire form.
+func (i *Inbox) labelWire(item *state.InboxItem, wire map[string]any) map[string]any {
+	i.mu.RLock()
+	labels := i.labels
+	i.mu.RUnlock()
+	if labels == nil {
+		return wire
+	}
+	if l := labels(item.FromPeerID); l != "" {
+		wire["from_label"] = l
+	}
+	if l := labels(item.ToPeerID); l != "" {
+		wire["to_label"] = l
+	}
+	return wire
+}
+
 func inboxItemWire(item *state.InboxItem) map[string]any {
 	wire := map[string]any{
 		"id": item.ID, "kind": item.Kind, "from": item.FromName, "from_peer_id": item.FromPeerID,

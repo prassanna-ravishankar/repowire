@@ -3,8 +3,11 @@ package hub
 // Conversation events (#740 step 2, section 2a) on /events/stream. Both are
 // small; a client pulls the item itself.
 //
-//	conversation_item {item_id, peer, kind, state, thread_id?, op: added|updated}
+//	conversation_item {item_id, peer, kind, state, from_role, surface?, thread_id?, op: added|updated}
 //	  one of the human's items was added, answered, read or resolved.
+//	  from_role says whose it is ("human" for the human's own sends) and
+//	  surface where it was written, so a surface can echo the human's sends
+//	  from elsewhere without reading each item first.
 //	activity_item {item_id, item_type, peer, thread_id?}
 //	  a peer-to-peer message (thread_id: what it links to, for Chatter).
 //
@@ -139,9 +142,12 @@ func (h *Hub) announceItem(ctx context.Context, id, op string) {
 		return
 	}
 	it := items[0]
-	payload := map[string]any{"item_id": it.ID, "peer": it.Peer, "peer_id": it.Peer, "peer_name": it.PeerName, "kind": it.Kind, "state": it.State, "op": op}
+	payload := map[string]any{"item_id": it.ID, "peer": it.Peer, "peer_id": it.Peer, "peer_name": it.PeerName, "kind": it.Kind, "state": it.State, "op": op, "from_role": it.From.Role}
 	if it.ThreadID != "" {
 		payload["thread_id"] = it.ThreadID
+	}
+	if it.Surface != "" {
+		payload["surface"] = it.Surface
 	}
 	sig := it.Peer + "|" + it.Kind + "|" + it.State + "|" + it.ThreadID + "|" + fmt.Sprint(it.Unread)
 	if a := h.convEvents; a != nil {

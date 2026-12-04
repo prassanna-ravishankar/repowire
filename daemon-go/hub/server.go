@@ -209,6 +209,7 @@ func (h *Hub) WithMessaging(delivery *service.PeerDelivery, traces deliveryTrace
 // and registers the dashboard as one of its surfaces.
 func (h *Hub) WithInbox(inbox *service.Inbox) *Hub {
 	h.inbox = inbox
+	inbox.SetLabeler(func(id string) string { return h.lookup().Label(id) })
 	h.dashboard = newDashboardSurface(func() { inbox.SyncPresence(context.Background()) })
 	inbox.AddSurface(h.dashboard)
 	return h

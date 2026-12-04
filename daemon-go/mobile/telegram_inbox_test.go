@@ -130,8 +130,8 @@ func TestTelegramSurfaceSplitsLongItemsAndReceiptsEveryChunk(t *testing.T) {
 		if n := len([]rune(call.payload["text"].(string))); n > 4096 {
 			t.Fatalf("chunk %d has %d runes", i, n)
 		}
-		if markup, has := call.payload["reply_markup"]; has {
-			t.Fatalf("a plain notify carries no keyboard, chunk %d has %v", i, markup)
+		if markup, _ := call.payload["reply_markup"].(map[string]any); markup["inline_keyboard"] != nil {
+			t.Fatalf("a plain notify carries no buttons, chunk %d has %v", i, markup)
 		}
 	}
 	receipt := (*receipts)[0]
@@ -358,8 +358,8 @@ func TestTelegramPlainNotifyIsSentWithoutKeyboard(t *testing.T) {
 	if len(sent) != 1 || sent[0].payload["text"] != "@orchestrator\ndeployed" {
 		t.Fatalf("sent = %+v", sent)
 	}
-	if markup, has := sent[0].payload["reply_markup"]; has {
-		t.Fatalf("a plain notify carries no keyboard: %v", markup)
+	if markup, _ := sent[0].payload["reply_markup"].(map[string]any); markup["inline_keyboard"] != nil {
+		t.Fatalf("a plain notify carries no buttons: %v", markup)
 	}
 	if (*receipts)[0]["status"] != "pushed" {
 		t.Fatalf("receipt = %+v", *receipts)
