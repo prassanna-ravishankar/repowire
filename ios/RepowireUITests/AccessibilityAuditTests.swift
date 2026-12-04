@@ -16,6 +16,29 @@ final class AccessibilityAuditTests: XCTestCase {
         try auditAllScreens(appearance: "dark")
     }
 
+    /// Exercise Jobs without depending on the separate conversation scroll lane.
+    func testJobDetails() throws {
+        for appearance in ["light", "dark"] {
+            let app = XCUIApplication.fixtures(appearance: appearance)
+            app.launch()
+            app.tab("Jobs")
+            app.buttons["jobs.recurring.cal-audit"].waitToAppear().tap()
+            app.buttons["jobs.latest"].waitToAppear()
+            try audit(app, "recurring job")
+            app.reveal(app.buttons["jobs.latest"]).tap()
+            app.navigationBars["Run details"].waitToAppear()
+            app.staticTexts["No final report yet."].waitToAppear()
+            try audit(app, "run details")
+            app.navigationBars.buttons.firstMatch.tap()
+            app.navigationBars.buttons.firstMatch.tap()
+            app.reveal(app.buttons["jobs.past"]).tap()
+            app.staticTexts["Flaky test triage"].waitToAppear().tap()
+            app.staticTexts["Fixed a race in the demotion test."].waitToAppear()
+            try audit(app, "completed run")
+            app.terminate()
+        }
+    }
+
     private func auditAllScreens(appearance: String) throws {
         let onboarding = XCUIApplication.fixtures(onboarding: true, appearance: appearance)
         onboarding.launch()

@@ -53,6 +53,33 @@ final class ScreenshotTour: XCTestCase {
         }
     }
 
+    /// The new Jobs surfaces get their own tour, independent of conversation scrolling.
+    func testJobDetails() {
+        for variant in Self.variants {
+            let app = XCUIApplication.fixtures(appearance: variant.appearance, textSize: variant.textSize)
+            app.launch()
+            app.tab("Jobs")
+            app.buttons["jobs.recurring.cal-audit"].waitToAppear().tap()
+            app.buttons["jobs.latest"].waitToAppear()
+            capture(app, variant.name, "7a-recurring-job")
+            app.reveal(app.buttons["jobs.latest"]).tap()
+            app.navigationBars["Run details"].waitToAppear()
+            app.staticTexts["No final report yet."].waitToAppear()
+            capture(app, variant.name, "7b-active-run")
+            app.navigationBars.buttons.firstMatch.tap()
+            app.navigationBars.buttons.firstMatch.tap()
+            app.reveal(app.buttons["jobs.recurring.cal-first"]).tap()
+            app.staticTexts["No run recorded yet."].waitToAppear()
+            capture(app, variant.name, "7c-first-run")
+            app.navigationBars.buttons.firstMatch.tap()
+            app.reveal(app.buttons["jobs.past"]).tap()
+            app.staticTexts["Flaky test triage"].waitToAppear().tap()
+            app.staticTexts["Fixed a race in the demotion test."].waitToAppear()
+            capture(app, variant.name, "7d-completed-run")
+            app.terminate()
+        }
+    }
+
     private func capture(_ app: XCUIApplication, _ variant: String, _ screen: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "\(variant)--\(screen)"
