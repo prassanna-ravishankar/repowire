@@ -79,9 +79,13 @@ final class AppModel {
     private(set) var connection: Connection = .connecting
     private(set) var peers: [Peer] = []
     private(set) var events: [MeshEvent] = []
-    /// Jobs by the daemon's own groups; Recent pages with `closedCursor`.
+    /// Work by the daemon's own groups, each with its own cursor.
     private(set) var jobGroups: [JobGroup: [Job]] = [:]
-    private(set) var closedCursor: String?
+    private var jobCursors: [JobGroup: String] = [:]
+    private(set) var recurringJobs: [RecurringJob] = []
+    private(set) var jobsReadAt: Date?
+    private(set) var jobsLoading = false
+    private(set) var jobsError: String?
     /// Bumps per job reload, so an older response never overwrites a newer one.
     private var jobsGeneration = 0
     private(set) var inboxItems: [InboxItem] = []
@@ -417,8 +421,13 @@ final class AppModel {
         service = nil
         peers = []
         events = []
+        jobsGeneration += 1
         jobGroups = [:]
-        closedCursor = nil
+        recurringJobs = []
+        jobCursors = [:]
+        jobsReadAt = nil
+        jobsError = nil
+        jobsLoading = false
         inboxItems = []
         lastUpdated = nil
         hasReadPeers = false
@@ -957,29 +966,68 @@ final class AppModel {
         guard let service else { return }
         jobsGeneration += 1
         let generation = jobsGeneration
-        let first = try await service.jobs(group: .active, cursor: nil)
-        guard first.paged else {
-            guard generation == jobsGeneration else { return }
-            jobGroups = Dictionary(uniqueKeysWithValues: JobGroup.allCases.map { ($0, first.work.filter($0.contains)) })
-            closedCursor = nil
-            return
+        jobsLoading = true
+        defer { if generation == jobsGeneration { jobsLoading = false } }
+        do {
+            let first = try await service.jobs(group: .active, cursor: nil)
+            if !first.paged {
+                guard generation == jobsGeneration else { return }
+                jobGroups = Dictionary(uniqueKeysWithValues: JobGroup.allCases.map { ($0, first.work.filter($0.contains)) })
+                recurringJobs = first.recurring
+                jobCursors = [:]
+            } else {
+                async let attention = service.jobs(group: .attention, cursor: nil)
+                async let closed = service.jobs(group: .closed, cursor: nil)
+                let (needsLook, recent) = try await (attention, closed)
+                guard generation == jobsGeneration else { return }
+                jobGroups = [.active: first.work, .attention: needsLook.work, .closed: recent.work]
+                // Cancelled templates arrive with closed; merge by stable identity.
+                recurringJobs = Array(
+                    Dictionary((first.recurring + recent.recurring).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).values)
+                jobCursors = [:]
+                jobCursors[.active] = first.nextCursor
+                jobCursors[.attention] = needsLook.nextCursor
+                jobCursors[.closed] = recent.nextCursor
+            }
+            jobsReadAt = .now
+            jobsError = nil
+        } catch {
+            if generation == jobsGeneration, !Task.isCancelled { jobsError = error.localizedDescription }
+            throw error
         }
-        async let attention = service.jobs(group: .attention, cursor: nil)
-        async let closed = service.jobs(group: .closed, cursor: nil)
-        let (needsLook, recent) = try await (attention, closed)
-        guard generation == jobsGeneration else { return }
-        jobGroups = [.active: first.work, .attention: needsLook.work, .closed: recent.work]
-        closedCursor = recent.nextCursor
     }
 
-    /// The next page of recent jobs, merged by id.
-    func loadMoreClosedJobs() async {
-        guard let service, let cursor = closedCursor else { return }
+    func jobStatus(id: String) async throws -> JobStatus {
+        guard let service else { throw MeshError.noDaemon }
+        return try await service.jobStatus(id: id)
+    }
+
+    func jobResult(id: String) async throws -> JobResult {
+        guard let service else { throw MeshError.noDaemon }
+        return try await service.jobResult(id: id)
+    }
+
+    func recurringJob(id: String) async throws -> RecurringJob {
+        guard let service else { throw MeshError.noDaemon }
+        return try await service.recurringJob(id: id)
+    }
+
+    func hasMoreJobs(_ group: JobGroup) -> Bool { jobCursors[group] != nil }
+
+    /// Pages stay within their daemon-owned group; no totals are inferred.
+    func loadMoreJobs(_ group: JobGroup) async {
+        guard let service, let cursor = jobCursors[group] else { return }
         let generation = jobsGeneration
-        guard let page = try? await service.jobs(group: .closed, cursor: cursor), generation == jobsGeneration else { return }
-        let known = Set((jobGroups[.closed] ?? []).map(\.id))
-        jobGroups[.closed, default: []] += page.work.filter { !known.contains($0.id) }
-        closedCursor = page.nextCursor
+        do {
+            let page = try await service.jobs(group: group, cursor: cursor)
+            guard generation == jobsGeneration, jobCursors[group] == cursor else { return }
+            let known = Set((jobGroups[group] ?? []).map(\.id))
+            jobGroups[group, default: []] += page.work.filter { !known.contains($0.id) }
+            jobCursors[group] = page.nextCursor
+            jobsError = nil
+        } catch {
+            if generation == jobsGeneration, !Task.isCancelled { jobsError = error.localizedDescription }
+        }
     }
 
     // MARK: Actions

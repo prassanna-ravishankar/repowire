@@ -40,15 +40,44 @@ final class ScreenshotTour: XCTestCase {
             // Back puts the keyboard away. (Swiping the thread first minimizes the
             // tab bar, which then shows only the current tab.)
             app.navigationBars.buttons.element(boundBy: 0).tap()
-            app.buttons["agents.jobs"].waitToAppear().tap()
-            app.staticTexts["Nightly dependency audit"].waitToAppear()
+            app.tab("Jobs")
+            app.staticTexts["Dependency audit"].waitToAppear()
             capture(app, variant.name, "7-jobs")
 
-            app.navigationBars.buttons.element(boundBy: 0).tap()
+            app.tab("Agents")
             app.buttons["agents.settings"].waitToAppear().tap()
             // Below the fold at large text sizes.
             app.reveal(app.buttons["settings.disconnect"], in: app)
             capture(app, variant.name, "8-settings")
+            app.terminate()
+        }
+    }
+
+    /// The new Jobs surfaces get their own tour, independent of conversation scrolling.
+    func testJobDetails() {
+        for variant in Self.variants {
+            let app = XCUIApplication.fixtures(appearance: variant.appearance, textSize: variant.textSize)
+            app.launch()
+            app.tab("Jobs")
+            app.staticTexts["Dependency audit"].waitToAppear()
+            capture(app, variant.name, "7-jobs")
+            app.buttons["jobs.recurring.cal-audit"].waitToAppear().tap()
+            app.staticTexts["Schedule active"].waitToAppear()
+            capture(app, variant.name, "7a-recurring-job")
+            app.reveal(app.buttons["jobs.latest"]).tap()
+            app.navigationBars["Run details"].waitToAppear()
+            app.staticTexts["No final report yet."].waitToAppear()
+            capture(app, variant.name, "7b-active-run")
+            app.navigationBars.buttons.firstMatch.tap()
+            app.navigationBars.buttons.firstMatch.tap()
+            app.reveal(app.buttons["jobs.recurring.cal-first"]).tap()
+            app.staticTexts["No run recorded yet."].waitToAppear()
+            capture(app, variant.name, "7c-first-run")
+            app.navigationBars.buttons.firstMatch.tap()
+            app.reveal(app.buttons["jobs.past"]).tap()
+            app.staticTexts["Flaky test triage"].waitToAppear().tap()
+            app.staticTexts["Fixed a race in the demotion test."].waitToAppear()
+            capture(app, variant.name, "7d-completed-run")
             app.terminate()
         }
     }

@@ -357,14 +357,47 @@ public struct Job: Codable, Hashable, Sendable, Identifiable {
     public var state: String?
     public var phase: String?
     public var resultSummary: String?
+    public var sourceKind: String?
+    public var sourceId: String?
+    public var dueAt: String?
+    public var group: String?
     public var assignedPeerId: String?
     public var createdAt: String?
     public var updatedAt: String?
 
-    public var id: String { jobId ?? workId ?? UUID().uuidString }
+    public var id: String { jobId.flatMap { $0.isEmpty ? nil : $0 } ?? workId ?? "" }
+    /// Only the daemon's explicit relationship makes this a calendar occurrence.
+    public var calendarId: String? { sourceKind == "calendar" ? sourceId : nil }
+
     public var isActive: Bool {
         guard let state else { return false }
         return !["completed", "failed", "cancelled", "expired", "unavailable"].contains(state)
+    }
+}
+
+extension Job {
+    private enum CodingKeys: String, CodingKey {
+        case jobId, workId, title, kind, state, phase, resultSummary, sourceKind, sourceId, dueAt, group, assignedPeerId, createdAt,
+            updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            jobId: try c.decodeIfPresent(String.self, forKey: .jobId),
+            workId: try c.decodeIfPresent(String.self, forKey: .workId),
+            title: try c.decodeIfPresent(String.self, forKey: .title), kind: try c.decodeIfPresent(String.self, forKey: .kind),
+            state: try c.decodeIfPresent(String.self, forKey: .state), phase: try c.decodeIfPresent(String.self, forKey: .phase),
+            resultSummary: try c.decodeIfPresent(String.self, forKey: .resultSummary),
+            sourceKind: try c.decodeIfPresent(String.self, forKey: .sourceKind),
+            sourceId: try c.decodeIfPresent(String.self, forKey: .sourceId),
+            dueAt: try c.decodeIfPresent(String.self, forKey: .dueAt), group: try c.decodeIfPresent(String.self, forKey: .group),
+            assignedPeerId: try c.decodeIfPresent(String.self, forKey: .assignedPeerId),
+            createdAt: try c.decodeIfPresent(String.self, forKey: .createdAt),
+            updatedAt: try c.decodeIfPresent(String.self, forKey: .updatedAt))
+        guard !id.isEmpty else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Work record has no identity"))
+        }
     }
 }
 
@@ -374,21 +407,24 @@ public struct Job: Codable, Hashable, Sendable, Identifiable {
 /// says which (docs/reference/http-api.md#pages).
 public struct JobsPage: Decodable, Sendable {
     public var work: [Job]
+    public var recurring: [RecurringJob]
     public var nextCursor: String?
     /// The daemon paged this response; false means `work` is the complete list.
     public var paged: Bool
 
-    public init(work: [Job], nextCursor: String?, paged: Bool) {
+    public init(work: [Job], recurring: [RecurringJob] = [], nextCursor: String?, paged: Bool) {
         self.work = work
+        self.recurring = recurring
         self.nextCursor = nextCursor
         self.paged = paged
     }
 
-    enum CodingKeys: String, CodingKey { case work, nextCursor }
+    enum CodingKeys: String, CodingKey { case work, recurring, nextCursor }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         work = (try? container.decode(Lossy<Job>.self, forKey: .work).elements) ?? []
+        recurring = (try? container.decode(Lossy<RecurringJob>.self, forKey: .recurring).elements) ?? []
         paged = container.contains(.nextCursor)
         nextCursor = try container.decodeIfPresent(String.self, forKey: .nextCursor)
     }
@@ -405,7 +441,8 @@ public enum JobGroup: String, Sendable, CaseIterable {
 
     /// The same split, for a daemon that returns the complete list.
     public func contains(_ job: Job) -> Bool {
-        switch self {
+        if let group = job.group { return group == rawValue }
+        return switch self {
         case .attention: ["failed", "unavailable"].contains(job.state ?? "")
         case .active: job.isActive && !JobGroup.attention.contains(job)
         case .closed: ["completed", "cancelled", "expired"].contains(job.state ?? "")

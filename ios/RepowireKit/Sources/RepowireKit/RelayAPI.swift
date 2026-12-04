@@ -486,6 +486,26 @@ public struct RelayAPI: MeshService {
         return try Self.decoder.decode(JobsPage.self, from: await data(for: request("jobs", query: query)))
     }
 
+    private func jobSegment(_ id: String) throws -> String {
+        guard id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil else { throw MeshError.invalidURL }
+        return id
+    }
+
+    public func jobStatus(id: String) async throws -> JobStatus {
+        struct Envelope: Decodable { var status: JobStatus }
+        return try Self.decoder.decode(Envelope.self, from: await data(for: request("jobs/\(jobSegment(id))/status"))).status
+    }
+
+    public func jobResult(id: String) async throws -> JobResult {
+        struct Envelope: Decodable { var result: JobResult }
+        return try Self.decoder.decode(Envelope.self, from: await data(for: request("jobs/\(jobSegment(id))/result"))).result
+    }
+
+    public func recurringJob(id: String) async throws -> RecurringJob {
+        struct Envelope: Decodable { var status: RecurringJob }
+        return try Self.decoder.decode(Envelope.self, from: await data(for: request("jobs/\(jobSegment(id))/status"))).status
+    }
+
     public func registerDevice(token: String, environment: String, name: String) async throws {
         _ = try await data(for: request("push/devices", method: "POST", body: ["token": token, "environment": environment, "name": name]))
     }

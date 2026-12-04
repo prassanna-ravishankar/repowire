@@ -83,9 +83,8 @@ struct MainView: View {
     @State private var agentsPath = NavigationPath()
     @State private var inboxFilter: InboxView.Filter = .all
 
-    /// Inbox | Conversation | Agents (Prass's v2 design): what came to you,
-    /// the conversation you are in, and the agents themselves.
-    nonisolated enum Tab: Hashable { case inbox, conversation, agents }
+    /// The human inbox, conversations, durable work, and its runtime executors.
+    nonisolated enum Tab: Hashable { case inbox, conversation, jobs, agents }
 
     var body: some View {
         TabView(selection: $tab) {
@@ -99,12 +98,20 @@ struct MainView: View {
                 ConversationTab(tab: $tab, inboxFilter: $inboxFilter)
             }
 
+            SwiftUI.Tab("Jobs", systemImage: "checklist", value: .jobs) {
+                NavigationStack {
+                    JobsView()
+                        .navigationDestination(for: ConversationLink.self) { ConversationView(peerId: $0.peerId) }
+                }
+            }
+
             SwiftUI.Tab("Agents", systemImage: "point.3.connected.trianglepath.dotted", value: .agents) {
                 PeersView(path: $agentsPath)
             }
         }
         .minimizingTabBarOnScroll()
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
+        .onChange(of: tab, initial: true) { _, value in model.jobsVisible = value == .jobs }
         .onChange(of: model.route) { _, route in follow(route) }
         .onAppear { follow(model.route) }
         // An item shown in its conversation (an Inbox tap) brings that tab up.
@@ -139,7 +146,8 @@ struct MainView: View {
         #if DEBUG
             switch DesignTour.screen {
             case .inbox: return .inbox
-            case .peers, .peer, .terminal, .jobs: return .agents
+            case .jobs: return .jobs
+            case .peers, .peer, .terminal: return .agents
             default: return .conversation
             }
         #else

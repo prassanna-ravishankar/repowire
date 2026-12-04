@@ -1,99 +1,171 @@
 import RepowireKit
 import SwiftUI
 
-/// Durable work: what is running now, then what finished recently. A busy
-/// daemon holds thousands of jobs; the recent list shows a page at a time.
+/// Home's durable responsibilities and work records. Runs retain their own IDs.
 struct JobsView: View {
     @Environment(AppModel.self) private var model
-    @State private var shown = JobsView.page
-    @State private var allAttention = false
-    @State private var loadingMore = false
 
-    private static let page = 30
+    private var recurring: [RecurringJob] {
+        model.recurringJobs.sorted {
+            if ($0.state == "cancelled") != ($1.state == "cancelled") { return $0.state != "cancelled" }
+            return ($0.title ?? $0.id).localizedStandardCompare($1.title ?? $1.id) == .orderedAscending
+        }
+    }
 
-    private var attention: [Job] { (model.jobGroups[.attention] ?? []).sorted(by: Self.newestFirst) }
-    private var active: [Job] { (model.jobGroups[.active] ?? []).sorted(by: Self.newestFirst) }
-    private var finished: [Job] { (model.jobGroups[.closed] ?? []).sorted(by: Self.newestFirst) }
+    private var active: [Job] {
+        let templates = Set(recurring.map(\.id))
+        return (model.jobGroups[.active] ?? []).filter { job in
+            // An occurrence whose template is unavailable remains visible.
+            guard let parent = job.calendarId else { return true }
+            return !templates.contains(parent)
+        }
+    }
 
-    /// Pushed from the Agents tab, inside its navigation stack.
     var body: some View {
-        Group {
-            List {
-                if !active.isEmpty {
-                    Section {
-                        ForEach(active) { job in row(job) }
-                    } header: {
-                        SectionTitle(text: "Running", count: active.count)
-                    }
+        List {
+            if let error = model.jobsError {
+                Section {
+                    Label("Couldn’t refresh jobs", systemImage: "exclamationmark.triangle")
+                    Text(error).font(.subheadline).foregroundStyle(Theme.Palette.muted)
+                    if let read = model.jobsReadAt { Text("Last read \(read.formatted(.relative(presentation: .numeric)))").font(.caption) }
+                    Button("Try again") { Task { await model.reloadJobs() } }.disabled(model.jobsLoading)
                 }
-                if !attention.isEmpty {
-                    // Old failures pile up; the newest three say whether something is wrong now.
-                    // Nothing from the past week means nothing is wrong now: one line, not a wall.
-                    let stale = (attention.first?.updated ?? .distantPast) < .now.addingTimeInterval(-7 * 86_400)
-                    Section {
-                        ForEach(attention.prefix(allAttention ? attention.count : stale ? 0 : 3)) { job in row(job) }
-                        if !allAttention && (stale || attention.count > 3) {
-                            Button(stale ? "\(attention.count) older failures, none this week" : "Show all \(attention.count)") {
-                                allAttention = true
+            }
+            if !(model.jobGroups[.attention] ?? []).isEmpty {
+                Section("Needs a look") {
+                    ForEach(model.jobGroups[.attention] ?? []) { job in workRow(job) }
+                    more(.attention)
+                }
+            }
+            if !recurring.isEmpty {
+                Section("Recurring") {
+                    ForEach(recurring) { job in
+                        NavigationLink {
+                            RecurringJobDetail(job: job)
+                        } label: {
+                            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                                Text(job.title ?? "Recurring job").font(.body.weight(.medium))
+                                Text(
+                                    job.state == "cancelled"
+                                        ? "Schedule cancelled" : job.state == "paused" ? "Schedule paused" : "Schedule active"
+                                )
+                                .font(.subheadline).foregroundStyle(Theme.Palette.muted)
+                                if job.state == "active", let date = job.nextDueAt.flatMap(jobDate) {
+                                    Text("Next \(date.formatted(.dateTime.month().day().hour().minute()))")
+                                        .font(.caption).foregroundStyle(Theme.Palette.muted)
+                                }
+                                if let last = model.jobs.first(where: { $0.id == job.lastOccurrenceWorkId }) {
+                                    Text("Latest recorded run: \(JobState(last.state).label)")
+                                        .font(.caption).foregroundStyle(Theme.Palette.muted)
+                                } else {
+                                    Text(job.lastOccurrenceWorkId == nil ? "No run recorded yet" : "Open for the latest recorded run")
+                                        .font(.caption).foregroundStyle(Theme.Palette.muted)
+                                }
                             }
-                            .listRowBackground(Theme.Palette.surface)
+                            .padding(.vertical, Theme.Space.xxs)
                         }
-                    } header: {
-                        SectionTitle(text: "Needs a look", count: attention.count)
-                    }
-                }
-                if !finished.isEmpty {
-                    Section {
-                        ForEach(finished.prefix(shown)) { job in row(job) }
-                        if finished.count > shown || model.closedCursor != nil {
-                            Button(loadingMore ? "Loading" : "Show more") { showMore() }
-                                .disabled(loadingMore)
-                                .listRowBackground(Theme.Palette.surface)
-                                .accessibilityIdentifier("jobs.more")
-                        }
-                    } header: {
-                        SectionTitle(text: "Recent", count: nil)
+                        .listRowBackground(Theme.Palette.surface)
+                        .accessibilityIdentifier("jobs.recurring.\(job.id)")
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .headerProminence(.increased)
-            .pageBackground()
-            .overlay {
-                if model.lastUpdated != nil && model.jobs.isEmpty {
-                    CalmEmpty(title: "No jobs yet", line: "Scheduled and tracked work from your agents shows up here.")
+            if !active.isEmpty || model.hasMoreJobs(.active) {
+                Section("Other active work") {
+                    ForEach(active) { job in workRow(job) }
+                    more(.active)
                 }
             }
-            .refreshable { await model.reloadJobs() }
-            .navigationTitle("Jobs")
-            .onAppear { model.jobsVisible = true }
-            .onDisappear { model.jobsVisible = false }
-            .navigationDestination(for: Job.self) { JobDetail(job: $0) }
+            Section {
+                NavigationLink("Past runs") { PastRunsView() }
+                    .accessibilityIdentifier("jobs.past")
+                    .listRowBackground(Theme.Palette.surface)
+            } footer: {
+                Text(
+                    "Completed, cancelled and expired runs, and older failures. Recorded completion means the agent returned a final report."
+                )
+            }
+            if model.jobsReadAt != nil, model.jobs.isEmpty, recurring.isEmpty, model.jobsError == nil {
+                Section {
+                    CalmEmpty(
+                        title: "No jobs yet", line: "Recurring and delegated work will appear here when you or an agent schedules it.")
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .pageBackground()
+        .overlay {
+            if model.jobsReadAt == nil, model.jobsError == nil { ProgressView("Reading jobs") }
+        }
+        .refreshable { await model.reloadJobs() }
+        .navigationTitle("Jobs")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Text("Home machine").font(.caption).foregroundStyle(Theme.Palette.muted)
+            }
         }
     }
 
-    /// Reveals what is loaded first, then asks the daemon for the next page.
-    private func showMore() {
-        shown += Self.page
-        guard finished.count < shown, model.closedCursor != nil else { return }
-        loadingMore = true
-        Task {
-            await model.loadMoreClosedJobs()
-            loadingMore = false
+    private func workRow(_ job: Job) -> some View {
+        NavigationLink {
+            JobRunDetail(id: job.id, title: job.title ?? "Run")
+        } label: {
+            JobRow(job: job)
         }
+        .listRowBackground(Theme.Palette.surface)
     }
 
-    private func row(_ job: Job) -> some View {
-        NavigationLink(value: job) { JobRow(job: job) }
-            .listRowBackground(Theme.Palette.surface)
-    }
-
-    private static func newestFirst(_ lhs: Job, _ rhs: Job) -> Bool {
-        (lhs.updatedAt ?? "") > (rhs.updatedAt ?? "")
+    @ViewBuilder private func more(_ group: JobGroup) -> some View {
+        if model.hasMoreJobs(group) {
+            JobsMoreButton(group: group)
+        }
     }
 }
 
-/// A job's state in words and a symbol, never a raw id.
+private struct JobsMoreButton: View {
+    @Environment(AppModel.self) private var model
+    let group: JobGroup
+    @State private var loading = false
+
+    var body: some View {
+        Button(loading ? "Loading" : "Show more") {
+            loading = true
+            Task {
+                await model.loadMoreJobs(group)
+                loading = false
+            }
+        }
+        .disabled(loading)
+        .listRowBackground(Theme.Palette.surface)
+        .accessibilityIdentifier("jobs.more.\(group.rawValue)")
+    }
+}
+
+private struct PastRunsView: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        List {
+            ForEach(model.jobGroups[.closed] ?? []) { job in
+                NavigationLink {
+                    JobRunDetail(id: job.id, title: job.title ?? "Run")
+                } label: {
+                    JobRow(job: job)
+                }
+                .listRowBackground(Theme.Palette.surface)
+            }
+            if model.hasMoreJobs(.closed) { JobsMoreButton(group: .closed) }
+            if let error = model.jobsError { Text(error).foregroundStyle(Theme.Palette.danger) }
+            if model.jobsReadAt != nil, model.jobsError == nil, (model.jobGroups[.closed] ?? []).isEmpty {
+                Text("No past runs recorded.").foregroundStyle(Theme.Palette.muted)
+            }
+        }
+        .listStyle(.insetGrouped).pageBackground()
+        .navigationTitle("Past runs")
+        .overlay { if model.jobsReadAt == nil, model.jobsError == nil { ProgressView("Reading past runs") } }
+        .refreshable { await model.reloadJobs() }
+    }
+}
+
+/// A job's state in words and a symbol, never color alone.
 struct JobState {
     let label: String
     let symbol: String
@@ -103,13 +175,17 @@ struct JobState {
         switch raw {
         case "running": (label, symbol, tint) = ("Running", "play.circle.fill", Theme.Palette.accent)
         case "queued", "pending", "scheduled": (label, symbol, tint) = ("Waiting to start", "clock", Theme.Palette.muted)
+        case "dispatching": (label, symbol, tint) = ("Starting", "arrow.up.forward.circle", Theme.Palette.accent)
+        case "delivered": (label, symbol, tint) = ("Waiting for the agent", "clock", Theme.Palette.muted)
+        case "awaiting_input": (label, symbol, tint) = ("Waiting for input", "questionmark.circle", Theme.Palette.warning)
+        case "blocked": (label, symbol, tint) = ("Blocked", "exclamationmark.circle", Theme.Palette.warning)
         case "paused": (label, symbol, tint) = ("Paused", "pause.circle", Theme.Palette.warning)
-        case "completed": (label, symbol, tint) = ("Done", "checkmark.circle.fill", Theme.Palette.success)
+        case "completed": (label, symbol, tint) = ("Completed", "checkmark.circle.fill", Theme.Palette.success)
         case "failed": (label, symbol, tint) = ("Failed", "xmark.octagon.fill", Theme.Palette.danger)
         case "cancelled": (label, symbol, tint) = ("Cancelled", "slash.circle", Theme.Palette.muted)
         case "expired": (label, symbol, tint) = ("Expired", "hourglass", Theme.Palette.muted)
         case "unavailable": (label, symbol, tint) = ("Runner unavailable", "exclamationmark.triangle", Theme.Palette.warning)
-        default: (label, symbol, tint) = ((raw ?? "Unknown").capitalized, "circle.dashed", Theme.Palette.muted)
+        default: (label, symbol, tint) = ("Status unavailable", "circle.dashed", Theme.Palette.muted)
         }
     }
 }
@@ -121,74 +197,26 @@ struct JobRow: View {
     var body: some View {
         let state = JobState(job.state)
         HStack(alignment: .top, spacing: Theme.Space.m) {
-            Image(systemName: state.symbol)
-                .font(.body)
-                .foregroundStyle(state.tint)
-                .frame(width: Theme.Size.statusIcon)
-                .accessibilityHidden(true)
+            Image(systemName: state.symbol).foregroundStyle(state.tint).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                Text(job.title ?? job.id)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(Theme.Palette.foreground)
-                    .lineLimit(2)
-                if let detail = job.phase ?? job.resultSummary {
-                    Text(detail)
-                        .font(.subheadline)
-                        .foregroundStyle(Theme.Palette.muted)
-                        .lineLimit(2)
+                Text(job.title ?? "Untitled work").font(.body.weight(.medium)).lineLimit(2)
+                if let summary = job.resultSummary {
+                    Text(markdown: summary).font(.subheadline).foregroundStyle(Theme.Palette.muted).lineLimit(2)
                 }
-                Text(meta(state))
-                    .font(.caption)
-                    .foregroundStyle(Theme.Palette.muted)
+                Text(
+                    [state.label, job.updated.map { $0.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated)) }]
+                        .compactMap { $0 }.joined(separator: " · ")
+                )
+                .font(.caption).foregroundStyle(Theme.Palette.muted)
             }
-            Spacer(minLength: 0)
         }
         .padding(.vertical, Theme.Space.xxs)
         .accessibilityElement(children: .combine)
     }
-
-    /// "Running · infra · 4 min ago".
-    private func meta(_ state: JobState) -> String {
-        let owner = job.assignedPeerId.flatMap(model.peer(id:)).map(model.name)
-        let when = job.updated?.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
-        return [state.label, owner, when].compactMap(\.self).joined(separator: " · ")
-    }
 }
 
-/// Everything the summary view carries about one job.
-private struct JobDetail: View {
-    @Environment(AppModel.self) private var model
-    let job: Job
-
-    var body: some View {
-        let state = JobState(job.state)
-        List {
-            Section {
-                Label(state.label, systemImage: state.symbol)
-                    .foregroundStyle(state.tint)
-                if let phase = job.phase { Text(phase) }
-                if let summary = job.resultSummary { Text(summary).textSelection(.enabled) }
-            }
-            Section {
-                if let owner = job.assignedPeerId.flatMap(model.peer(id:)) {
-                    LabeledContent("Agent", value: model.name(owner))
-                }
-                if let kind = job.kind { LabeledContent("Kind", value: kind.capitalized) }
-                if let updated = job.updated {
-                    LabeledContent("Updated") { Text(updated, format: .dateTime.day().month().hour().minute()) }
-                }
-                LabeledContent("ID") {
-                    Text(job.id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
-                }
-            }
-        }
-        .listStyle(.insetGrouped)
-        .pageBackground()
-        .navigationTitle(job.title ?? "Job")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
+func jobDate(_ value: String) -> Date? { MeshEvent(id: "", type: "", timestamp: value).date }
 
 extension Job {
-    var updated: Date? { updatedAt.flatMap { MeshEvent(id: "", type: "", timestamp: $0).date } }
+    var updated: Date? { updatedAt.flatMap(jobDate) }
 }
