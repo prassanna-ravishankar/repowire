@@ -16,7 +16,7 @@ import Testing
               "from":{"peer_id":"repow-1-1915fb4c","name":"orchestrator-claude-code","role":"orchestrator"},
               "to":{"peer_id":"repow-default-114abe66","name":"human","role":"human"},
               "excerpt":"Build the Direct | Chatter | All design?","created_at":"2026-12-01T15:11:29.366Z","unread":false,
-              "state":"open","correlation_id":"ask-793badb3","thread_id":"ask-793badb3","in_reply_to":"inb-0f0e2c38",
+              "state":"open","correlation_id":"ask-793badb3","message_id":"msg-5e6f7a8b","thread_id":"ask-793badb3","in_reply_to":"inb-0f0e2c38",
               "question_kind":"text",
               "answer":{"text":"go","option_id":null,"surface":"telegram","at":"2026-12-01T15:20:02Z"},
               "resolution":{"state":"withdrawn","by":"repow-1-1915fb4c","by_name":"orchestrator-claude-code","reason":"found it","at":"2026-12-01T15:30:00Z"},
@@ -35,6 +35,8 @@ import Testing
         #expect(item.answer?.text == "go" && item.answer?.surface == "telegram")
         #expect(item.resolution?.byName == "orchestrator-claude-code")
         #expect(item.directAnchor == "inb-1a2b3c4d")
+        // The msg- id the send became (#892); an older daemon's item has none.
+        #expect(item.messageId == "msg-5e6f7a8b" && page.items[1].messageId == nil)
         // A kind or type a newer daemon adds keeps the item.
         #expect(page.items.count == 2)
         #expect(page.items[1].kind == .activity && page.items[1].type == .system)

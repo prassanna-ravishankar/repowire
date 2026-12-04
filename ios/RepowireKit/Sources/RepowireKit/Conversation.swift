@@ -131,6 +131,10 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
     /// notice's `resolved`; the human's own `delivered | queued | failed`.
     public var state: String?
     public var correlationId: String?
+    /// The human's send: the msg- id the agent received it as, which its
+    /// transcript turn names. Absent from an older daemon, and when the
+    /// daemon can't name exactly one.
+    public var messageId: String?
     public var threadId: String?
     public var inReplyTo: String?
     public var questionKind: String?

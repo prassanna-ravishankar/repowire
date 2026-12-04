@@ -418,10 +418,18 @@ struct ConversationView<Top: View>: View {
         let phoneSent = model.sent(to: peer).filter { $0.answers.map { !carried.contains($0) } ?? true }
         // Answers never reach the transcript, so no echo stands for them.
         let phoneAnswers = phoneSent.filter { $0.answers != nil }
-        let phoneMessages = EchoMatch.unmatched(
-            phoneSent.filter { $0.answers == nil && !daemonAsks.contains($0.correlationId) },
-            id: { _ in nil }, text: \.text, date: \.sentAt, echoes: recorded, window: EchoMatch.recorded
-        ).records
+        // A send the daemon recorded, or the agent's transcript shows, shares
+        // its correlation id (a transcript turn's beyond the daemon's page). Only an older
+        // daemon, whose records name no message id, leaves words to match.
+        let daemonRecords = model.humanMessages[peer.peerId] ?? []
+        let recordedIds = Set(daemonRecords.compactMap(\.correlationId) + turns.compactMap(\.envelope?.correlationId)).union(daemonAsks)
+        let unrecorded = phoneSent.filter { $0.answers == nil && !recordedIds.contains($0.correlationId) }
+        let phoneMessages =
+            daemonRecords.contains { $0.messageId.hasPrefix("msg-") }
+            ? unrecorded
+            : EchoMatch.unmatched(
+                unrecorded, id: { _ in nil }, text: \.text, date: \.sentAt, echoes: recorded, window: EchoMatch.recorded
+            ).records
         let fromPhone = (phoneMessages + phoneAnswers).map { Entry.sent($0) }
         // Your answers to its asks, from any surface, in the daemon's record;
         // this phone's own record covers an older daemon and the moment before.

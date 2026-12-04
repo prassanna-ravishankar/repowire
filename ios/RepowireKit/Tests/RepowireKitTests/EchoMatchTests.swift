@@ -55,7 +55,10 @@ import Testing
         #expect(kept([record], [echo("ok", at: 0.1, id: "msg-1")]).isEmpty)
         // Same words, another message's id: not this one's echo.
         #expect(kept([record], [echo("ok", at: 0.1, id: "msg-2")]) == [record])
-        // A record without a msg- id falls back to words, even against a verified echo.
+        // A record that names its id never matches by words, not even an
+        // unverified echo's (its sender is only claimed).
+        #expect(kept([record], [echo("ok", at: 0.1)]) == [record])
+        // An older daemon's record, without a msg- id, falls back to words, even against a verified echo.
         #expect(kept([Record(text: "ok", at: 0)], [echo("ok", at: 0.1, id: "msg-2")]).isEmpty)
     }
 

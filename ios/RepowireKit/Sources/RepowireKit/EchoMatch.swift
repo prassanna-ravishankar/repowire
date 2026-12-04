@@ -3,12 +3,11 @@ import Foundation
 /// Which of the human's messages a thread still has to draw: those another
 /// record of the same send does not already show. That other record is an
 /// echo: the agent's transcript turn, or the daemon's record of a message
-/// this phone sent. A verified echo names the message's id. Any other
-/// matches by its words, inside the window its source can lag the record
-/// by, nearest first, and stands for one message only. So "ok" sent twice a
-/// minute apart stays twice even when only one of them has an echo yet.
-// TODO(#891): once the daemon sends `message_id` on Direct items, match by
-// ids only, with words kept just for an older daemon without the field.
+/// this phone sent. A record that names its message's id (the daemon's
+/// `message_id`) is matched by that id alone. Only a record from an older
+/// daemon, without one, matches by its words: inside the window its source
+/// can lag the record by, nearest first, one echo per message, so "ok" sent
+/// twice a minute apart stays twice even when only one has an echo yet.
 public enum EchoMatch {
     public struct Echo: Hashable, Sendable {
         public var messageId: String?
@@ -50,10 +49,9 @@ public enum EchoMatch {
         for (r, record) in records.enumerated() where !matchedRecords.contains(r) {
             let words = normalized(text(record))
             let when = date(record)
-            // A record with an id is matched by it alone when the echo has one too.
-            let named = id(record) != nil
-            for (e, echo) in echoes.enumerated()
-            where !matchedEchoes.contains(e) && !(named && echo.messageId != nil) && echo.text == words {
+            // A record with an id is matched by it alone.
+            guard id(record) == nil else { continue }
+            for (e, echo) in echoes.enumerated() where !matchedEchoes.contains(e) && echo.text == words {
                 guard let when, let then = echo.date else {
                     pairs.append((r, e, .infinity))
                     continue
