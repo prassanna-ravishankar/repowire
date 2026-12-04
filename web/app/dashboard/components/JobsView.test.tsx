@@ -203,6 +203,38 @@ describe("JobsView", () => {
     expect(screen.getByRole("button", { name: /retry/i })).toBeInTheDocument();
   });
 
+  it("groups, counts and labels by the daemon's group: a months-old failure is closed, not needs attention", async () => {
+    const payload: JobsResponse = {
+      work: [
+        { ...FAILED_JOB, group: "closed" },
+        { ...QUEUED_JOB, group: "attention" },
+        { ...COMPLETED_JOB, group: "closed" },
+      ],
+      recurring: [{ ...RECURRING_JOB, group: "active" }],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      isJobsList(String(input)) ? jsonResponse(payload) : jsonResponse({ detail: "not found" }, 404)));
+
+    render(<JobsView apiBase="http://daemon.test" refreshSignal={0} />);
+
+    const attention = (await screen.findByText("needs attention")).closest("section")!;
+    expect(attention.textContent).toContain("Audit docs");
+    expect(attention.textContent).not.toContain("Fix CI");
+    const metric = (label: string) => screen.getAllByText(label).map((el) => el.previousElementSibling?.textContent).find((v) => v !== undefined && v !== null);
+    expect(metric("attention")).toBe("1");
+    expect(metric("active")).toBe("1");
+    expect(metric("closed")).toBe("2");
+  });
+
+  it("an older daemon without group: grouped by state, as before", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      isJobsList(String(input)) ? jsonResponse({ work: [FAILED_JOB, QUEUED_JOB], recurring: [] }) : jsonResponse({ detail: "not found" }, 404)));
+    render(<JobsView apiBase="http://daemon.test" refreshSignal={0} />);
+    const attention = (await screen.findByText("needs attention")).closest("section")!;
+    expect(attention.textContent).toContain("Fix CI");
+    expect(attention.textContent).not.toContain("Audit docs");
+  });
+
   it("shows an explicit detail error while keeping summary rows usable", async () => {
     const payload: JobsResponse = {
       work: [QUEUED_JOB],
