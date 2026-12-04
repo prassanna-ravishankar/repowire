@@ -10,6 +10,7 @@ struct RecurringJobDetail: View {
     @State private var error: String?
     @State private var loading = true
     @State private var readGeneration = 0
+    @State private var historyRefresh = 0
 
     private var shown: RecurringJob { current ?? job }
 
@@ -38,6 +39,7 @@ struct RecurringJobDetail: View {
                     Text("No run recorded yet.").foregroundStyle(Theme.Palette.muted)
                 }
             }
+            JobRunHistoryView(calendarId: shown.id, refresh: historyRefresh).id(shown.id)
             let active = (model.jobGroups[.active] ?? []).filter { $0.calendarId == shown.id }
             if !active.isEmpty {
                 Section {
@@ -60,7 +62,7 @@ struct RecurringJobDetail: View {
             Section {
                 DisclosureGroup("About run history") {
                     Text(
-                        "More active runs may be available in Jobs. Older records are in Past runs. Complete history for this job isn’t available yet."
+                        "Recorded runs include retained work only. Older records may have been removed. This is not a complete schedule ledger; an absent record does not mean a missed or failed run."
                     )
                     .font(.subheadline).foregroundStyle(Theme.Palette.muted)
                 }
@@ -77,7 +79,10 @@ struct RecurringJobDetail: View {
         .listStyle(.insetGrouped).pageBackground()
         .navigationTitle("Recurring job").navigationBarTitleDisplayMode(.inline)
         .task(id: model.jobsReadAt) { await load() }
-        .refreshable { await load() }
+        .refreshable {
+            historyRefresh += 1
+            await load()
+        }
     }
 
     private var scheduleState: String {

@@ -491,6 +491,13 @@ public struct RelayAPI: MeshService {
         return id
     }
 
+    public func jobRuns(calendarId: String, cursor: String?) async throws -> JobRunsPage {
+        var query = [URLQueryItem(name: "limit", value: "12")]
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        return try Self.decoder.decode(
+            JobRunsPage.self, from: await data(for: request("jobs/\(jobSegment(calendarId))/runs", query: query)))
+    }
+
     public func jobStatus(id: String) async throws -> JobStatus {
         struct Envelope: Decodable { var status: JobStatus }
         return try Self.decoder.decode(Envelope.self, from: await data(for: request("jobs/\(jobSegment(id))/status"))).status
