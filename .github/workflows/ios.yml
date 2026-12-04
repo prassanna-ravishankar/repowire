@@ -12,24 +12,24 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Test scope (short-question is an unchanged-policy diagnostic)
+        description: Test scope (focused modes are branch-local diagnostics)
         type: choice
         default: full
-        options: [full, short-question]
+        options: [full, short-question, scroll-and-contrast]
 
 jobs:
   simulator:
     runs-on: macos-26
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'short-question' && 20 || 60 }}
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'scroll-and-contrast' && 25 || github.event_name == 'workflow_dispatch' && inputs.scope == 'short-question' && 20 || 60 }}
     env:
-      SHORT_QUESTION: ${{ github.event_name == 'workflow_dispatch' && inputs.scope == 'short-question' }}
+      DIAGNOSTIC: ${{ github.event_name == 'workflow_dispatch' && inputs.scope != 'full' }}
     steps:
       - uses: actions/checkout@v5
 
       - name: Select the newest Xcode
         run: |
           set -euo pipefail
-          if [[ "$SHORT_QUESTION" == "true" ]]; then
+          if [[ "$DIAGNOSTIC" == "true" ]]; then
             xcode=/Applications/Xcode_26.6.app
             test -d "$xcode" || { echo "Baseline Xcode 26.6 unavailable"; exit 1; }
           else
@@ -37,7 +37,7 @@ jobs:
           fi
           sudo xcode-select -s "$xcode"
           xcodebuild -version
-          if [[ "$SHORT_QUESTION" == "true" ]]; then
+          if [[ "$DIAGNOSTIC" == "true" ]]; then
             test "$(xcodebuild -version)" = $'Xcode 26.6\nBuild version 17F113'
           fi
 
@@ -52,7 +52,7 @@ jobs:
           ios = sorted((k for k in devices if "iOS" in k and devices[k]),
                        key=lambda k: [int(n) for n in re.findall(r"\d+", k.split("iOS")[-1])])
           runtime = ios[-1]
-          if os.environ.get("SHORT_QUESTION") == "true":
+          if os.environ.get("DIAGNOSTIC") == "true":
               runtime = "com.apple.CoreSimulator.SimRuntime.iOS-26-5"
               assert any(d["name"] == "iPhone 17 Pro" for d in devices.get(runtime, [])), "Baseline iPhone 17 Pro / iOS 26.5 unavailable"
               print("device=iPhone 17 Pro")
@@ -73,31 +73,42 @@ jobs:
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
 
-      - name: Short-question geometry baseline
-        if: env.SHORT_QUESTION == 'true'
-        timeout-minutes: 12
+      - name: Focused scroll and contrast diagnostics
+        if: env.DIAGNOSTIC == 'true'
+        timeout-minutes: ${{ inputs.scope == 'scroll-and-contrast' && 18 || 12 }}
         env:
           IOS_SIM_DEVICE: ${{ steps.sim.outputs.device }}
           IOS_SIM_OS: ${{ steps.sim.outputs.os }}
+          DIAGNOSTIC_SCOPE: ${{ inputs.scope }}
         working-directory: ios
         run: |
           set -euo pipefail
+          tests=(-only-testing:RepowireUITests/FlowTests/testAQuestionThatScrolledAwayIsOneTapAway)
+          if [[ "$DIAGNOSTIC_SCOPE" == "scroll-and-contrast" ]]; then
+            tests+=(
+              -only-testing:RepowireUITests/FlowTests/testAShortConversationKeepsItsQuestionAboveTheKeyboard
+              -only-testing:RepowireUITests/FlowTests/testAThreadFollowsAReplyThatGrowsAtTheEnd
+              -only-testing:RepowireUITests/FlowTests/testAJumpButtonReturnsToTheNewestMessage
+              -only-testing:RepowireUITests/FlowTests/testALongMessageStaysAboveTheKeyboard
+              -only-testing:RepowireUITests/ContrastFixtureTests
+            )
+          fi
           xcodebuild test -project Repowire.xcodeproj -scheme Repowire \
             -destination "platform=iOS Simulator,name=$IOS_SIM_DEVICE,OS=$IOS_SIM_OS" \
             -destination-timeout 30 \
             -derivedDataPath build/DerivedData -resultBundlePath build/TestResults.xcresult \
-            -only-testing:RepowireUITests/FlowTests/testAQuestionThatScrolledAwayIsOneTapAway \
+            "${tests[@]}" \
             -parallel-testing-enabled NO
 
       - name: Quality gates, UI tests, and screenshots
-        if: env.SHORT_QUESTION != 'true'
+        if: env.DIAGNOSTIC != 'true'
         env:
           IOS_SIM_DEVICE: ${{ steps.sim.outputs.device }}
           IOS_SIM_OS: ${{ steps.sim.outputs.os }}
         run: cd ios && ./scripts/check.sh
 
       - name: Keep the screenshots
-        if: always() && env.SHORT_QUESTION != 'true'
+        if: always() && env.DIAGNOSTIC != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ios-screens
@@ -105,7 +116,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Keep the test results on failure
-        if: failure() || env.SHORT_QUESTION == 'true'
+        if: failure() || env.DIAGNOSTIC == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ios-test-results

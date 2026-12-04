@@ -47,6 +47,27 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.segmentedControls["inbox.filter"].buttons["Needs you"].isSelected)
     }
 
+    /// The same short-thread policy in the Conversation tab, whose header and
+    /// tab bar claim different insets from the pushed agent thread.
+    func testAShortConversationKeepsItsQuestionAboveTheKeyboard() {
+        let app = XCUIApplication.fixtures(extra: ["-scrollDiagnostics"])
+        app.launch()
+        app.buttons["conversation.talkingTo"].waitToAppear().tap()
+        app.buttons["picker.docs"].waitToAppear().tap()
+        let option = app.buttons["question.option.hosted"].waitToAppear()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        app.keyboards.firstMatch.waitToAppear()
+        let geometry = XCTAttachment(string: app.element("scroll.geometry").value as? String ?? "No geometry")
+        geometry.name = "Conversation tab after keyboard"
+        geometry.lifetime = .keepAlways
+        add(geometry)
+        option.waitToAppear()
+        XCTAssertTrue(option.isHittable)
+        XCTAssertGreaterThanOrEqual(option.frame.minY, app.buttons["conversation.talkingTo"].frame.maxY)
+        XCTAssertLessThanOrEqual(option.frame.maxY, field.frame.minY)
+    }
+
     func testZoomStepsBetweenDirectChatterAndAll() {
         let app = XCUIApplication.fixtures()
         app.launch()
