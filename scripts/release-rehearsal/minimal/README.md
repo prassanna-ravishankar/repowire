@@ -16,7 +16,7 @@ are against the existing operator helpers, with no new runtime or release system
   require its PID/listener gone before changing the launcher; roll back only the
   binary, retaining DB/WAL/config. Before any sandbox signal, pidfile must be
   positive numeric and match the unique listener, executable and launcher argv;
-  an absent listener ignores stale pidfiles. Missing isolation refuses the switch.
+  an absent listener never signals a pidfile and refuses a still-live PID. Missing isolation refuses the switch.
 - `rehearse-bundle.sh.patch`: parameterize the existing owned worktree/log paths
   and require the exact checked-out candidate instead of fetching/checking out
   someone else's worktree; tracked edits refuse the build. Smoke and cleanup

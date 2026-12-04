@@ -11,7 +11,7 @@
  NOTIFY_FROM=${NOTIFY_FROM:-repowire-3-claude-code}
  FORCE_FAIL=${FORCE_FAIL:-0}
  LOG=${LOG:-$RW_HOME/rollout-switch-$(date +%Y%m%d-%H%M%S).log}
-@@ -72,20 +72,35 @@
+@@ -72,20 +72,41 @@
    LC_ALL=C date -j -f "%a %b %e %T %Y" "$(LC_ALL=C ps -o lstart= -p "$pid" | sed 's/  */ /g; s/^ //')" +%s 2>/dev/null || echo 0
  }
  svc_stop() {
@@ -25,8 +25,14 @@
 -  log "WARN: daemon still answers after stop"
 -}
 +    # A second stop after the first exited must not signal a stale pidfile.
-+    [ -n "$stopped_pid" ] || return 0
 +    local pid; pid=$(cat "$SANDBOX_HOME/daemon.pid" 2>/dev/null)
++    if [ -z "$stopped_pid" ]; then
++      case "$pid" in ''|*[!0-9]*) return 0;; esac
++      if [ "$pid" -gt 1 ] && kill -0 "$pid" 2>/dev/null; then
++        log "ABORT: pidfile process exists without an owned listener; no signal or switch"; return 1
++      fi
++      return 0
++    fi
 +    case "$pid" in ''|*[!0-9]*) log "ABORT: invalid sandbox PID"; return 1;; esac
 +    [ "$pid" -gt 1 ] && [ "$pid" = "$stopped_pid" ] &&
 +      [ "$(serving)" = "$(real "$LAUNCHER")" ] &&
@@ -53,7 +59,7 @@
      # setup does not restart every service: on 2026-11-27 codex-bridge kept
      # running the old binary for minutes after a healthy switch. Restart any
      # service whose process predates this setup (its plist runs the launcher,
-@@ -98,7 +113,7 @@
+@@ -98,7 +119,7 @@
        launchctl kickstart -k "gui/$(id -u)/io.repowire.$l" >>"$LOG" 2>&1
      done
    else
@@ -62,7 +68,7 @@
      # Pin tmux away from the live server: TMUX_TMPDIR names a directory that
      # exists (a missing one falls back to the live default socket), and TMUX
      # names a dead socket, so a bare tmux call fails closed (#626's rule).
-@@ -152,20 +167,17 @@
+@@ -152,20 +173,17 @@
  
  rollback() {
    log "ROLLBACK: failing checks:$FAILED"
@@ -88,7 +94,7 @@
        return 0
      fi
      sleep 5
-@@ -178,8 +190,20 @@
+@@ -178,8 +196,20 @@
  # ---- switch -----------------------------------------------------------------
  log "switch: $OLDV -> $NEWV (svc=$SVC, backup=$B, peers online before=$BEFORE, need=$NEED)"
  [ -s "$B/state.db" ] && [ -s "$B/config.yaml" ] && [ -x "$OLD" ] && [ -x "$NEW" ] || { log "ABORT: backup or binaries missing; nothing changed"; exit 2; }
