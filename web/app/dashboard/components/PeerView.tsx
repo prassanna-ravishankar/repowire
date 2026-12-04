@@ -3,8 +3,8 @@ import { AlertCircle, ArrowLeft, Bell, Check, ChevronDown, Clock, Copy, CornerUp
 import { cn, shortPath, statusDot, timeAgo } from "../lib/utils";
 import { sendConversation, sendState, stateLabel } from "../lib/conversation";
 import { registerSnapshotProvider, useFrozenThread, useIsPeerProtected } from "../lib/protection";
-import { clearDraft, setDraftFile, setDraftText, useDraftFile, useDraftText } from "../lib/drafts";
-import { uploadAll } from "../lib/uploads";
+import { clearDraft, getDraftFiles, setDraftFiles, setDraftText, useDraftFiles, useDraftText } from "../lib/drafts";
+import { attachmentLimitError, MAX_ATTACHMENT_COUNT, uploadAll } from "../lib/uploads";
 import { getHistory, pushHistory } from "../lib/history";
 import { askTargetKey, resolutionLabel, byTime, framedReplyIds, humanReplyEntries, isApproval, isOpenAsk, peerInboxEntries, shownAsInboxEntry, type InboxReplyEntry, type InboxThreadEntry } from "../lib/peerAsks";
 import { inboxTargetKey, replyTargetFromInbox, replyTargetFromTurn, resolveReplyRef, timelineKey, type ReplyableTurn, type ReplyLink, type ReplyTarget } from "../lib/replyLinks";
@@ -1964,23 +1964,43 @@ function ComposeBar({
   // dirty bit changes — closing the "passive effect race" where an SSE event
   // could arrive after onChange but before a dirty-effect ran.
   const text = useDraftText(peer.peer_id);
-  const file = useDraftFile(peer.peer_id);
-  const isDirty = text.trim().length > 0 || file !== null;
+  const files = useDraftFiles(peer.peer_id);
+  const inFlightPeer = useRef<string | null>(null);
+  const isDirty = text.trim().length > 0 || files.length > 0;
   // Every way a draft starts (typing, a template, history, a file) goes through
   // these, so the reply target is fixed at that moment (see replyPins).
   const setText = (next: string) => {
+    if (inFlightPeer.current === peer.peer_id) return;
     if (!isDirty && next.trim()) pinReply();
     setDraftText(peer.peer_id, next);
   };
-  const setFile = (next: File | null) => {
-    if (!isDirty && next) pinReply();
-    setDraftFile(peer.peer_id, next);
+  const setFiles = (next: File[]) => {
+    if (inFlightPeer.current === peer.peer_id) return;
+    if (!isDirty && next.length) pinReply();
+    setSelectionError(null);
+    setDraftFiles(peer.peer_id, next);
+  };
+  const appendFiles = (incoming: File[]) => {
+    if (!incoming.length || inFlightPeer.current === peer.peer_id) return;
+    const next = [...getDraftFiles(peer.peer_id), ...incoming];
+    const invalid = attachmentLimitError(next);
+    if (invalid) {
+      setError(null);
+      setSelectionError({ peerId: peer.peer_id, text: invalid });
+      return;
+    }
+    setError(null);
+    setFiles(next);
   };
 
-  const [isPending, setIsPending] = useState(false);
+  const [pendingPeerId, setPendingPeerId] = useState<string | null>(null);
+  const isPending = pendingPeerId !== null;
+  const attachmentsLocked = pendingPeerId === peer.peer_id;
+
   // While a send is pending, the step it is on ("Uploading 1 of 1…").
   const [step, setStep] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selectionError, setSelectionError] = useState<{ peerId: string; text: string } | null>(null);
   const [pendingAsks, setPendingAsks] = useState<PendingAsk[]>([]);
   // "Replying to", per peer (drafts are per peer and this composer outlives a
   // peer switch):
@@ -2123,15 +2143,18 @@ function ComposeBar({
     setPendingAsks((prev) => prev.filter((a) => a.correlation_id !== cid));
 
   const submit = async () => {
-    if ((!text.trim() && !file) || isPending) return;
+    if ((!text.trim() && files.length === 0) || isPending) return;
+    const sentTo = peer.peer_id;
+    const sendingFiles = [...files];
+    inFlightPeer.current = sentTo;
     setError(null);
-    setIsPending(true);
+    setPendingPeerId(sentTo);
     const sentPick = replyPick?.id;
 
     try {
       if (replying?.via === "inbox" && onInboxReply) {
         // An inbox reply carries text only; it closes the ask on every surface.
-        if (file) {
+        if (sendingFiles.length > 0) {
           setError("A reply can't carry a file: dismiss Replying to, or remove the file");
           return;
         }
@@ -2164,7 +2187,7 @@ function ComposeBar({
           return;
         }
         // A scheduled send goes through /schedules, which carries text only.
-        if (file) {
+        if (sendingFiles.length > 0) {
           setError("Attachments can't be scheduled: send now, or remove the file");
           return;
         }
@@ -2206,20 +2229,19 @@ function ComposeBar({
         setError(noAddressText(`@${peerLabel(peer)}`));
         return;
       }
-      if (file) {
+      if (sendingFiles.length > 0) {
         // Uploaded once: a retry after a failed send reuses what landed.
-        const uploaded = await uploadAll(apiBase, [file], (n, count) => setStep(`Uploading ${n} of ${count}…`));
+        const uploaded = await uploadAll(apiBase, sendingFiles, (n, count) => setStep(`Uploading ${n} of ${count}…`));
         if ("error" in uploaded) {
           setError(uploaded.error);
           return;
         }
-        const attachment = uploaded.refs[0];
-        attachments = [attachment];
+        attachments = uploaded.refs;
         setStep("Sending…");
-        if (attachment.path) {
-          msg = msg
-            ? `${msg}\n[Attachment: ${attachment.path}]`
-            : `[Attachment: ${attachment.path}]`;
+        for (const attachment of attachments) {
+          if (attachment.path) {
+            msg = msg ? `${msg}\n[Attachment: ${attachment.path}]` : `[Attachment: ${attachment.path}]`;
+          }
         }
       }
 
@@ -2251,14 +2273,15 @@ function ComposeBar({
         pushHistory(peer.peer_id, text);
         historyIdx.current = null;
         setHistoryTick((t) => t + 1);
-        clearDraft(peer.peer_id);
+        clearDraft(sentTo);
         if (sentPick) onClearReplyPick?.(peer.peer_id, sentPick);
         onSent?.();
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Request failed");
     } finally {
-      setIsPending(false);
+      inFlightPeer.current = null;
+      setPendingPeerId(null);
       setStep(null);
     }
   };
@@ -2322,7 +2345,25 @@ function ComposeBar({
   void historyTick;
 
   return (
-    <div className="sticky bottom-0 z-10 border-t border-border-faint bg-surface-dim p-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] md:static md:p-4">
+    <div
+      data-testid="compose-dropzone"
+      onPaste={(event) => {
+        const picked = Array.from(event.clipboardData.files);
+        if (!picked.length) return;
+        event.preventDefault();
+        appendFiles(picked);
+      }}
+      onDragOver={(event) => {
+        if (Array.from(event.dataTransfer.types).includes("Files")) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        const picked = Array.from(event.dataTransfer.files);
+        if (!picked.length) return;
+        event.preventDefault();
+        appendFiles(picked);
+      }}
+      className="sticky bottom-0 z-10 border-t border-border-faint bg-surface-dim p-3 pb-[max(env(safe-area-inset-bottom),0.75rem)] md:static md:p-4"
+    >
       <div className="mb-2 flex items-center gap-2 empty:hidden">
         {isPending && step && (
           <span data-testid="send-step" role="status" className="font-mono text-[9px] uppercase tracking-[0.14em] text-outline">
@@ -2377,20 +2418,22 @@ function ComposeBar({
         <ScheduleControls choice={schedule} onChange={setSchedule} mode={mode} peer={peer} />
       ) : null}
 
-      {file && (
-        <div className="mb-2 flex items-center gap-2 border border-border-faint bg-surface-container-lowest px-2 py-1.5 font-mono text-xs text-on-surface-variant">
-          <Paperclip className="h-3.5 w-3.5" />
+      {files.map((file, index) => (
+        <div key={index} className="mb-2 flex items-center gap-2 border border-border-faint bg-surface-container-lowest px-2 py-1.5 font-mono text-xs text-on-surface-variant">
+          <Paperclip className="h-3.5 w-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate">{file.name}</span>
-          <span className="text-outline">{(file.size / 1024).toFixed(0)}KB</span>
-          <button onClick={() => setFile(null)} aria-label="Remove attachment" className="text-outline hover:text-on-surface">
+          <span className="shrink-0 text-outline">{(file.size / 1024).toFixed(0)} KiB</span>
+          <button disabled={attachmentsLocked} onClick={() => setFiles(files.filter((_, i) => i !== index))} aria-label={`Remove ${file.name} (${index + 1})`} className="text-outline hover:text-on-surface disabled:opacity-50">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
-      )}
+      ))}
+      {files.length > 0 && <p className="mb-2 font-mono text-xs text-outline">{files.length} of {MAX_ATTACHMENT_COUNT} attachments</p>}
 
       <div className="flex items-end gap-3">
         <ComposerPlus
-          onAttach={() => fileRef.current?.click()}
+          onAttach={() => { if (!attachmentsLocked && files.length < MAX_ATTACHMENT_COUNT) fileRef.current?.click(); }}
+          attachDisabled={attachmentsLocked || files.length >= MAX_ATTACHMENT_COUNT}
           scheduling={showSchedule}
           onSchedule={
             // A schedule runs on home for a local agent: none for another machine's yet.
@@ -2406,16 +2449,18 @@ function ComposeBar({
         <input
           ref={fileRef}
           type="file"
-          accept="image/*,.pdf,.txt,.json,.csv,.md"
+          multiple
+          disabled={attachmentsLocked || files.length >= MAX_ATTACHMENT_COUNT}
           className="hidden"
           onChange={(event) => {
-            if (event.target.files?.[0]) setFile(event.target.files[0]);
+            appendFiles(Array.from(event.target.files ?? []));
             event.target.value = "";
           }}
         />
         <textarea
           ref={textareaRef}
           data-testid="compose-textarea"
+          disabled={attachmentsLocked}
           data-dirty={isDirty ? "true" : "false"}
           value={text}
           onChange={(event) => {
@@ -2445,17 +2490,21 @@ function ComposeBar({
         />
         <button
           onClick={submit}
-          disabled={(!text.trim() && !file) || isPending}
+          disabled={(!text.trim() && files.length === 0) || isPending}
           aria-label={schedule.when !== "now" ? "Schedule send" : "Send"}
           aria-busy={isPending}
           className={cn(
             "flex h-10 w-10 shrink-0 items-center justify-center rounded transition-[filter,transform] active:scale-[0.98]",
-            text.trim() || file ? "bg-primary text-on-primary hover:brightness-110" : "bg-surface-container-high text-outline"
+            text.trim() || files.length > 0 ? "bg-primary text-on-primary hover:brightness-110" : "bg-surface-container-high text-outline"
           )}
         >
           {isPending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
         </button>
       </div>
+
+      {selectionError?.peerId === peer.peer_id && (
+        <p role="alert" className="mt-2 px-1 font-mono text-xs text-error">{selectionError.text}</p>
+      )}
 
       {error && (
         <div className="mt-2 flex items-center gap-2 px-1 font-mono text-xs text-error">
@@ -2529,10 +2578,12 @@ function ComposeBar({
  */
 function ComposerPlus({
   onAttach,
+  attachDisabled,
   scheduling,
   onSchedule,
 }: {
   onAttach: () => void;
+  attachDisabled?: boolean;
   scheduling: boolean;
   onSchedule?: () => void;
 }) {
@@ -2573,7 +2624,7 @@ function ComposerPlus({
       </button>
       {open && (
         <div role="menu" aria-label="More options" className="absolute bottom-12 left-0 z-20 w-64 overflow-hidden rounded-lg border border-border bg-surface py-1 shadow-lg">
-          <button role="menuitem" onClick={run(onAttach)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-on-surface hover:bg-surface-container-high">
+          <button role="menuitem" disabled={attachDisabled} onClick={run(onAttach)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-on-surface hover:bg-surface-container-high">
             <Paperclip className="h-4 w-4 text-outline" /> Attach a file or photo
           </button>
           {onSchedule && (

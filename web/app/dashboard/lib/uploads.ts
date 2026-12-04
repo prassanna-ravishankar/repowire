@@ -10,7 +10,19 @@ export const UPLOAD_TIMEOUT_MS = 60_000;
 
 // Each file's ref the moment it lands, keyed by the File itself: the draft
 // keeps the same File across a retry; a removed or replaced file is a new one.
-const landed = new WeakMap<File, AttachmentRef>();
+const landed = new WeakMap<File, Map<string, AttachmentRef>>();
+
+export const MAX_ATTACHMENT_COUNT = 10;
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+/** Reject the whole selection before any upload, including later files. */
+export function attachmentLimitError(files: File[]): string | null {
+  if (files.length > MAX_ATTACHMENT_COUNT) return `Up to ${MAX_ATTACHMENT_COUNT} attachments in one message.`;
+  const oversized = files.find((file) => file.size > MAX_ATTACHMENT_BYTES);
+  return oversized
+    ? `That file is ${oversized.size.toLocaleString("en-US")} bytes. Attachments can be up to 10 MB.`
+    : null;
+}
 
 export type Uploaded = { refs: AttachmentRef[] } | { error: string };
 
@@ -44,9 +56,11 @@ export async function uploadAll(
   starting: (number: number, count: number) => void,
   timeoutMs = UPLOAD_TIMEOUT_MS,
 ): Promise<Uploaded> {
+  const invalid = attachmentLimitError(files);
+  if (invalid) return { error: invalid };
   const refs: AttachmentRef[] = [];
   for (const [i, file] of files.entries()) {
-    const known = landed.get(file);
+    const known = landed.get(file)?.get(apiBase);
     if (known) {
       refs.push(known);
       continue;
@@ -54,7 +68,12 @@ export async function uploadAll(
     starting(i + 1, files.length);
     const got = await upload(apiBase, file, timeoutMs);
     if (typeof got === "string") return { error: `Attachment ${i + 1} of ${files.length} didn't upload (${got})` };
-    landed.set(file, got);
+    let byBase = landed.get(file);
+    if (!byBase) {
+      byBase = new Map();
+      landed.set(file, byBase);
+    }
+    byBase.set(apiBase, got);
     refs.push(got);
   }
   return { refs };
