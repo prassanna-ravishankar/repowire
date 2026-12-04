@@ -14,6 +14,7 @@ jobs:
       - name: Verify frozen draft product trees
         run: |
           set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$PRODUCT_SHA"
           git diff --exit-code "$PRODUCT_SHA" -- ios/Repowire ios/RepowireKit ios/RepowireUITests ios/Repowire.xcodeproj ios/Config ios/.swift-format
           for path in ios/Repowire ios/RepowireKit ios/RepowireUITests ios/Repowire.xcodeproj; do
             test "$(git rev-parse "HEAD:$path")" = "$(git rev-parse "$PRODUCT_SHA:$path")"
