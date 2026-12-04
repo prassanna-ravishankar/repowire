@@ -1,4 +1,5 @@
 #if DEBUG
+    import RepowireKit
     import SwiftUI
 
     /// The actual failing components, centered without scroll chrome: isolates
