@@ -41,3 +41,31 @@ describe("uploadAll: one at a time, each file uploaded once, as iOS (#896)", () 
     expect(await uploadAll("", [file("slow.png")], () => {}, 20)).toEqual({ error: "Attachment 1 of 1 didn't upload (timed out)" });
   });
 });
+
+describe("message limits and upload destination ownership", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("rejects count and a later oversized file before uploading anything", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await uploadAll("", Array.from({ length: 11 }, (_, i) => file(`${i}.txt`)), () => {}))
+      .toEqual({ error: "Up to 10 attachments in one message." });
+    const large = new File([new Uint8Array(10 * 1024 * 1024 + 1)], "large.bin");
+    expect(await uploadAll("", [file("valid.txt"), large], () => {}))
+      .toEqual({ error: "That file is 10,485,761 bytes. Attachments can be up to 10 MB." });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("allows exactly 10 MiB and reuses the same object after removal/re-add only on its upload base", async () => {
+    const fetchMock = vi.fn(async (url: string) => ok(url));
+    vi.stubGlobal("fetch", fetchMock);
+    const picked = new File([new Uint8Array(10 * 1024 * 1024)], "boundary.bin");
+    const first = await uploadAll("/home", [picked], () => {});
+    expect(await uploadAll("/home", [], () => {})).toEqual({ refs: [] });
+    expect(await uploadAll("/home", [picked], () => {})).toEqual(first);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await uploadAll("/other", [picked], () => {});
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map((call) => call[0])).toEqual(["/home/attachments", "/other/attachments"]);
+  });
+});

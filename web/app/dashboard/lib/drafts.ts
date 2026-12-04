@@ -15,8 +15,10 @@ type Listener = () => void;
 
 interface Draft {
   text: string;
-  file: File | null;
+  files: File[];
 }
+
+const EMPTY_FILES: File[] = [];
 
 const drafts = new Map<string, Draft>();
 const listeners = new Map<string, Set<Listener>>();
@@ -30,14 +32,14 @@ function emit(peerId: string) {
 function getOrInit(peerId: string): Draft {
   let d = drafts.get(peerId);
   if (!d) {
-    d = { text: "", file: null };
+    d = { text: "", files: EMPTY_FILES };
     drafts.set(peerId, d);
   }
   return d;
 }
 
 function isDirty(d: Draft): boolean {
-  return d.text.trim().length > 0 || d.file !== null;
+  return d.text.trim().length > 0 || d.files.length > 0;
 }
 
 function syncProtection(peerId: string, before: boolean, after: boolean) {
@@ -50,8 +52,8 @@ export function getDraftText(peerId: string): string {
   return drafts.get(peerId)?.text ?? "";
 }
 
-export function getDraftFile(peerId: string): File | null {
-  return drafts.get(peerId)?.file ?? null;
+export function getDraftFiles(peerId: string): File[] {
+  return drafts.get(peerId)?.files ?? EMPTY_FILES;
 }
 
 export function setDraftText(peerId: string, text: string): void {
@@ -64,12 +66,12 @@ export function setDraftText(peerId: string, text: string): void {
   emit(peerId);
 }
 
-export function setDraftFile(peerId: string, file: File | null): void {
+export function setDraftFiles(peerId: string, files: File[]): void {
   if (!peerId) return;
   const d = getOrInit(peerId);
-  if (d.file === file) return;
+  if (d.files.length === files.length && d.files.every((file, i) => file === files[i])) return;
   const wasDirty = isDirty(d);
-  d.file = file;
+  d.files = [...files];
   syncProtection(peerId, wasDirty, isDirty(d));
   emit(peerId);
 }
@@ -80,7 +82,7 @@ export function clearDraft(peerId: string): void {
   if (!d) return;
   const wasDirty = isDirty(d);
   d.text = "";
-  d.file = null;
+  d.files = EMPTY_FILES;
   syncProtection(peerId, wasDirty, false);
   emit(peerId);
 }
@@ -113,10 +115,10 @@ export function useDraftText(peerId: string): string {
   );
 }
 
-export function useDraftFile(peerId: string): File | null {
+export function useDraftFiles(peerId: string): File[] {
   return useSyncExternalStore(
     subscribe(peerId),
-    () => getDraftFile(peerId),
-    () => null
+    () => getDraftFiles(peerId),
+    () => EMPTY_FILES
   );
 }

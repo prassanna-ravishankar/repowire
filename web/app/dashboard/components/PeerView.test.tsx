@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PeerView, userTurnView, type Provenance } from "./PeerView";
 import { __resetProtectionForTests, getFrozenThread, isProtected } from "../lib/protection";
-import { __resetDraftsForTests, getDraftText, setDraftFile, setDraftText } from "../lib/drafts";
+import { __resetDraftsForTests, getDraftFiles, getDraftText, setDraftFiles, setDraftText } from "../lib/drafts";
 import { __resetHistoryForTests, getHistory, pushHistory } from "../lib/history";
 import type { Event, InboxItem, Peer } from "../types";
 
@@ -2040,7 +2040,7 @@ describe("PeerView composer answers the newest open ask (#710, app parity)", () 
     const reply = vi.fn(async () => ({}));
     render(<PeerView peer={PEER} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} inboxItems={[ask("a", "2025-01-01T00:00:01Z")]} onInboxReply={reply} />);
     fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "see file" } });
-    act(() => setDraftFile(PEER.peer_id, new File(["x"], "x.txt", { type: "text/plain" })));
+    act(() => setDraftFiles(PEER.peer_id, [new File(["x"], "x.txt", { type: "text/plain" })]));
     fireEvent.keyDown(screen.getByTestId("compose-textarea"), { key: "Enter" });
     expect(await screen.findByText(/can't carry a file/)).toBeInTheDocument();
     expect(reply).not.toHaveBeenCalled();
@@ -2586,5 +2586,149 @@ describe("PeerView without labels (a daemon before #832)", () => {
       expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("alice");
       unmount();
     }
+  });
+});
+
+describe("several attachments in one composer message", () => {
+  const picked = (name: string) => new File([name], name, { type: "application/octet-stream" });
+  const composer = () => screen.getByTestId("compose-dropzone");
+  const input = () => composer().querySelector('input[type="file"]') as HTMLInputElement;
+  const choose = (files: File[]) => fireEvent.change(input(), { target: { files } });
+  const mount = (peer = PEER) => <PeerView peer={peer} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />;
+  const uploadResponse = (name: string) => new Response(JSON.stringify({ id: name, path: `/up/${name}`, filename: name }), { status: 200 });
+
+  it("appends picker, paste and drop files in order and removes just one", async () => {
+    const uploads: string[] = [];
+    let sent: Record<string, unknown> | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if (String(url) === "/attachments") {
+        const file = (init!.body as FormData).get("file") as File;
+        uploads.push(file.name);
+        return uploadResponse(file.name);
+      }
+      if (String(url) === "/conversation") {
+        sent = JSON.parse(init!.body as string);
+        return new Response(JSON.stringify({ correlation_id: "multi" }), { status: 200 });
+      }
+      return new Promise<Response>(() => {});
+    }));
+    render(mount());
+    expect(input().multiple).toBe(true);
+    expect(input().accept).toBe("");
+    const a = picked("a.zip"), b = picked("b.log"), c = picked("c.pdf"), d = picked("d.png");
+    choose([a, b]);
+    act(() => {
+      fireEvent.paste(composer(), { clipboardData: { files: [c] } });
+      fireEvent.drop(composer(), { dataTransfer: { files: [d] } });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove b.log (2)" }));
+    expect(getDraftFiles(PEER.peer_id)).toEqual([a, c, d]);
+    fireEvent.click(screen.getByLabelText("Send"));
+    await waitFor(() => expect(sent).toBeDefined());
+    expect(uploads).toEqual(["a.zip", "c.pdf", "d.png"]);
+    expect(sent!.attachments).toEqual(["a.zip", "c.pdf", "d.png"].map((name) => ({ id: name, path: `/up/${name}`, filename: name })));
+    expect(sent!.text).toBe("[Attachment: /up/a.zip]\n[Attachment: /up/c.pdf]\n[Attachment: /up/d.png]");
+    await waitFor(() => expect(getDraftFiles(PEER.peer_id)).toEqual([]));
+  });
+
+  it("retries only the second failed upload and preserves the ordered refs", async () => {
+    const uploads: string[] = [];
+    let attempts = 0;
+    let sent: { attachments: { id: string }[] } | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if (String(url) === "/attachments") {
+        const file = (init!.body as FormData).get("file") as File;
+        uploads.push(file.name);
+        if (++attempts === 2) return new Response(JSON.stringify({ detail: "try later" }), { status: 503 });
+        return uploadResponse(file.name);
+      }
+      if (String(url) === "/conversation") {
+        sent = JSON.parse(init!.body as string);
+        return new Response(JSON.stringify({ correlation_id: "multi" }), { status: 200 });
+      }
+      return new Promise<Response>(() => {});
+    }));
+    render(mount());
+    const a = picked("a.txt"), b = picked("b.txt");
+    choose([a, b]);
+    fireEvent.click(screen.getByLabelText("Send"));
+    expect(await screen.findByText("Attachment 2 of 2 didn't upload (try later)")).toBeInTheDocument();
+    expect(getDraftFiles(PEER.peer_id)[0]).toBe(a);
+    expect(screen.getByRole("button", { name: "Remove a.txt (1)" })).not.toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(sent).toBeDefined());
+    expect(uploads).toEqual(["a.txt", "b.txt", "b.txt"]);
+    expect(sent!.attachments.map((ref) => ref.id)).toEqual(["a.txt", "b.txt"]);
+  });
+
+  it.each([false, true])("retains all landed files after send failure; deliberate edit=%s", async (edit) => {
+    const uploads: string[] = [];
+    let sends = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+      if (String(url) === "/attachments") {
+        const file = (init!.body as FormData).get("file") as File;
+        uploads.push(file.name);
+        return uploadResponse(file.name);
+      }
+      if (String(url) === "/conversation") return ++sends === 1
+        ? new Response(JSON.stringify({ detail: "busy" }), { status: 503 })
+        : new Response(JSON.stringify({ correlation_id: "multi" }), { status: 200 });
+      return new Promise<Response>(() => {});
+    }));
+    render(mount());
+    const a = picked("a.txt"), b = picked("b.txt");
+    choose([a, b]);
+    fireEvent.click(screen.getByLabelText("Send"));
+    expect(await screen.findByText("busy")).toBeInTheDocument();
+    if (edit) {
+      fireEvent.click(screen.getByRole("button", { name: "Remove a.txt (1)" }));
+      choose([a]); // same File object: deliberate edits retain its landed ref.
+    }
+    fireEvent.click(screen.getByRole("button", { name: edit ? "Send" : "Retry" }));
+    await waitFor(() => expect(sends).toBe(2));
+    expect(uploads).toEqual(["a.txt", "b.txt"]);
+  });
+
+  it("rejects an invalid incoming batch atomically and leaves ordinary text paste/drop alone", () => {
+    render(mount());
+    const a = picked("kept.txt");
+    choose([a]);
+    choose(Array.from({ length: 10 }, (_, i) => picked(`${i}.txt`)));
+    expect(screen.getByText("Up to 10 attachments in one message.")).toBeInTheDocument();
+    expect(getDraftFiles(PEER.peer_id)).toEqual([a]);
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    const big = new File([new Uint8Array(10 * 1024 * 1024 + 1)], "big.bin");
+    fireEvent.drop(composer(), { dataTransfer: { files: [picked("valid.txt"), big] } });
+    expect(screen.getByText("That file is 10,485,761 bytes. Attachments can be up to 10 MB.")).toBeInTheDocument();
+    expect(getDraftFiles(PEER.peer_id)).toEqual([a]);
+    expect(fireEvent.paste(composer(), { clipboardData: { files: [] } })).toBe(true);
+    expect(fireEvent.drop(composer(), { dataTransfer: { files: [] } })).toBe(true);
+  });
+
+  it("locks every file edit path only for the in-flight draft and clears only that peer on completion", async () => {
+    let release: (r: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      if (String(url) === "/attachments") return new Promise<Response>((resolve) => { release = resolve; });
+      if (String(url) === "/conversation") return new Response(JSON.stringify({ correlation_id: "old" }), { status: 200 });
+      return new Promise<Response>(() => {});
+    }));
+    const view = render(mount());
+    const a = picked("old.txt"), b = picked("new.txt");
+    choose([a]);
+    fireEvent.click(screen.getByLabelText("Send"));
+    expect(await screen.findByTestId("send-step")).toHaveTextContent("Uploading 1 of 1");
+    expect(screen.getByRole("button", { name: "Remove old.txt (1)" })).toBeDisabled();
+    choose([b]);
+    fireEvent.paste(composer(), { clipboardData: { files: [b] } });
+    fireEvent.drop(composer(), { dataTransfer: { files: [b] } });
+    expect(getDraftFiles(PEER.peer_id)).toEqual([a]);
+    view.rerender(mount(OTHER));
+    choose([b]);
+    fireEvent.change(screen.getByTestId("compose-textarea"), { target: { value: "keep me" } });
+    expect(getDraftFiles(OTHER.peer_id)).toEqual([b]);
+    await act(async () => release(uploadResponse("old.txt")));
+    await waitFor(() => expect(getDraftFiles(PEER.peer_id)).toEqual([]));
+    expect(getDraftFiles(OTHER.peer_id)[0]).toBe(b);
+    expect(getDraftText(OTHER.peer_id)).toBe("keep me");
   });
 });
