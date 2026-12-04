@@ -100,6 +100,9 @@ struct ConversationTab: View {
     @State private var attachments: [PendingAttachment] = []
     @State private var composing = false
     @State private var position = ScrollPosition()
+    /// At the newest message, and whether you scrolled up from it (FollowsEnd).
+    @State private var atEnd = true
+    @State private var reading = false
     @State private var replies = ThreadReplies()
 
     /// You talk to what you see: the agent in view, or the orchestrator
@@ -269,6 +272,9 @@ struct ConversationTab: View {
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
+        // Rows that grow at the end follow while you are there, one rule with
+        // an agent's thread; an older page's end is not the newest message.
+        .followsEnd($position, atEnd: $atEnd, reading: $reading, active: feed.newer == nil)
         .onScrollTargetVisibilityChange(idType: String.self) { feed.visible = $0 }
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.hard, for: [.top, .bottom])

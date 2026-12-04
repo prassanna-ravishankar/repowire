@@ -308,43 +308,17 @@ struct ConversationView<Top: View>: View {
         // Open at the newest message and stay pinned there as messages arrive,
         // unless you have scrolled up to read.
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        // Pinned to the newest message only while you are there; reading higher
-        // up, new messages must not move the text under your eyes.
-        .defaultScrollAnchor(reading ? nil : .bottom, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
         // A hard top edge, as Messages has: with the soft one, the thread's text
         // showed through the title and toolbar on a phone (build 8 screenshot).
         // Hard at the bottom too: with the soft edge, text read through the
         // composer pill and around the minimized tab bar (build 15 screenshot).
         .scrollEdgeEffectStyle(.hard, for: [.top, .bottom])
-        // At the newest message when the bottom of what shows above the bar
-        // reaches the end of the content (a marker's visibility proved
-        // unreliable on a phone under the glass). containerSize already
-        // leaves out the insets, so it is the visible rect less the bottom
-        // inset: subtracting the inset from containerSize again read false at
-        // the newest message (CI probe: offset -59, container 509, insets
-        // 179/184, content 630).
-        .onScrollGeometryChange(for: Bool.self) { [slot = chipSlot(peer)] geometry in
-            let visibleBottom = geometry.visibleRect.maxY - (geometry.contentInsets.bottom - slot)
-            return visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget
-        } action: { _, isAtBottom in
-            atBottom = isAtBottom
-            if isAtBottom {
-                unseen = 0
-                reading = false
-            }
-        }
-        // Only your own scroll stops the follow; content settling after load
-        // does not. A touch that ends at the bottom follows again: before,
-        // the flag stayed set, a streaming reply grew past the edge and the
-        // chip came up while you sat at the bottom.
-        .onScrollPhaseChange { _, phase in
-            if phase == .interacting {
-                reading = true
-            } else if phase == .idle, atBottom {
-                reading = false
-                unseen = 0
-            }
+        // At the newest message, reading higher up, and following rows that
+        // grow at the end: one rule with the Conversation tab (FollowsEnd).
+        .followsEnd($position, atEnd: $atBottom, reading: $reading, slot: chipSlot(peer), active: landed)
+        .onChange(of: atBottom) { _, isAtBottom in
+            if isAtBottom { unseen = 0 }
         }
         .onChange(of: rows.count) { old, new in
             if reading && !atBottom && new > old { unseen += new - old }

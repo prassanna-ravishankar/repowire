@@ -179,6 +179,12 @@ final class FlowTests: XCTestCase {
         app.buttons["composer.reply.dismiss"].waitToAppear().tap()
         let field = app.textViews["composer.text"].waitToAppear()
         field.tap()
+        // The thread fits on screen: the keyboard moves its insets, not its
+        // end, so nothing follows (#894: following it put the question under
+        // the keyboard and the run loop never went idle).
+        let follows = app.descendants(matching: .any)["follows.count"]
+        XCTAssertEqual(follows.value as? String, "0", "A thread that fits is not followed when the keyboard opens")
+        app.buttons["question.option.hosted"].waitToAppear()
         for n in 1...3 {
             field.typeText("Note \(n): " + String(repeating: "the relay guide needs a section on push tokens. ", count: 5))
             app.buttons["composer.send"].tap()
@@ -420,6 +426,21 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["item.showAll"].exists, "Shown in full, nothing left to show")
     }
 
+    /// Show all on the newest message, while you are at the end: the tab
+    /// follows the text it pulled in down to its last line (#845, web #843).
+    func testShowAllAtTheEndFollowsTheText() {
+        let app = XCUIApplication.fixtures(extra: ["-excerptOnly", "-cutNewest"])
+        app.launch()
+        let showAll = app.buttons["item.showAll"].firstMatch.waitToAppear()
+        XCTAssertTrue(showAll.isHittable, "The tab opens at its newest message, the cut one")
+        showAll.tap()
+        let end = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Nothing else is blocked'")).firstMatch
+        end.waitToAppear(10)
+        // No swipe: the tab took the reply's new last line into view itself.
+        let settled = NSPredicate { _, _ in end.isHittable && end.frame.maxY <= app.frame.maxY }
+        wait(for: [XCTNSPredicateExpectation(predicate: settled, object: nil)], timeout: 5)
+    }
+
     func testCollapsingACircleHidesItsPeers() {
         let app = XCUIApplication.fixtures()
         app.launch()
@@ -527,6 +548,24 @@ final class FlowTests: XCTestCase {
         app.reveal(row).press(forDuration: 1)
         app.buttons["Reply"].waitToAppear().tap()
         app.element("reply.original").waitToAppear()
+    }
+
+    /// A reply taller than the screen lands while you are at the newest
+    /// message: the thread follows it to its end, with nothing to jump to
+    /// (#845, as the web does since #843).
+    func testAThreadFollowsAReplyThatGrowsAtTheEnd() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.openOrchestrator()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("Explain at length how the relay reconnects")
+        app.buttons["composer.send"].tap()
+        let end = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'That is the whole story.'")).firstMatch
+        end.waitToAppear()
+        // Let the lazy stack settle the tall bubble's height.
+        _ = app.buttons["conversation.jump"].waitForExistence(timeout: 3)
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "At the end of the reply there is nothing to jump to")
     }
 
     func testAJumpButtonReturnsToTheNewestMessage() {
