@@ -69,6 +69,25 @@ Fire completion is automatic: the executor's turn ending ends the run, and its f
 
 `schedule_cron` is only for recurring mesh messages to an existing peer. Use `job_create(..., cron=...)` or `repowire jobs create --cron ...` for recurring durable executor work.
 
+## Inspect recorded runs in the dashboard
+
+Open **Agents → Jobs**, then select a recurring job. **Recorded runs** shows one
+mark per retained work record, newest first in daemon order. Marks are evenly
+spaced: their size and distance do not represent duration or elapsed time. Each
+mark names its state; an unusable recorded timestamp stays **Unknown**.
+
+Select a mark to open that exact run in the existing job detail view, including
+its recorded report, output names and attempts when available. Retries remain
+attempts within the same run. **Back** returns to the same loaded history; use
+**Load older runs** for another page, or refresh the history to start from the
+newest records. Failed reads remain visible and do not become an empty history.
+
+This is retained history, not a complete schedule ledger. Expired records and
+unrecorded fires are not counted as successes or failures, and the dashboard
+calculates no completion rates or durations. **Completed** means the agent
+recorded a final report; it does not independently verify that report's outcome.
+Run history requires a daemon with the [recurring run-history endpoint](../../reference/http-api.md#recurring-job-run-history).
+
 ## Limits
 
 - Jobs complement asks and schedules; they do not replace the ask/ack lifecycle for conversations.
