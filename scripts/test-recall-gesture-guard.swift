@@ -32,7 +32,9 @@ struct RecallGestureGuardRegression {
     check(
       "wrong owner containment", expected: false,
       owner: CGRect(x: 0, y: 62, width: 402, height: 200))
-    check("nonfinite", expected: false, owner: CGRect(x: 0, y: 62, width: 402, height: CGFloat.infinity))
+    check(
+      "nonfinite", expected: false, owner: CGRect(x: 0, y: 62, width: 402, height: CGFloat.infinity)
+    )
     check(
       "clipped reference", expected: false,
       reference: CGRect(x: 16, y: 830, width: 370, height: 106))

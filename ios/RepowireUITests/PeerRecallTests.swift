@@ -174,16 +174,36 @@ final class PeerRecallTests: XCTestCase {
                 XCTFail("Expected the fully visible canonical p-gpu reference in the same About list; no second gesture")
                 return app
             }
+            let referenceRoute = referenceBars.first?.identifier
             reference.swipeUp()
-            let entries = referenceLists.element(boundBy: 0).buttons.matching(identifier: "info.searchHistory")
+            // Reacquire the current owner independently of the now-scrolled reference.
+            let currentLists = app.collectionViews
+            let currentListCount = currentLists.count
+            let bars = app.navigationBars.allElementsBoundByIndex.filter {
+                $0.isHittable && $0.buttons.matching(NSPredicate(format: "label == %@", "Close")).count == 1
+            }
+            let currentRoute = bars.first?.identifier
+            let currentOwnerFrame = currentListCount == 1 ? currentLists.element(boundBy: 0).frame : .zero
+            let currentOwnerFacts = XCTAttachment(
+                string:
+                    "owners=\(currentListCount) owner=\(currentOwnerFrame) closeBars=\(bars.count) currentRoute=\(currentRoute ?? "missing") previousRoute=\(referenceRoute ?? "missing")"
+            )
+            currentOwnerFacts.name = "Remote About current post-reading owner (sequential)"
+            currentOwnerFacts.lifetime = .keepAlways
+            add(currentOwnerFacts)
+            guard currentListCount == 1, bars.count == 1, let referenceRoute, !referenceRoute.isEmpty,
+                currentRoute == referenceRoute, finitePositive(currentOwnerFrame)
+            else {
+                capture(app, "Current About owner unavailable or ambiguous after reading; no tap")
+                XCTFail("Expected the unique current About list and unchanged route with Close")
+                return app
+            }
+            let entries = currentLists.element(boundBy: 0).buttons.matching(identifier: "info.searchHistory")
             let appeared = entries.element(boundBy: 0).waitForExistence(timeout: 5)
             let count = entries.count
             let candidate = count == 1 ? entries.element(boundBy: 0) : nil
             let frame = candidate?.frame ?? .zero
             let hittable = candidate?.isHittable ?? false
-            let bars = app.navigationBars.allElementsBoundByIndex.filter {
-                $0.isHittable && $0.buttons.matching(NSPredicate(format: "label == %@", "Close")).count == 1
-            }
             let top = bars.map { $0.frame.maxY }.max() ?? app.frame.maxY
             let keyboards = app.keyboards.allElementsBoundByIndex.map { $0.frame }
             let bottom = min(app.frame.maxY, keyboards.map { $0.minY }.min() ?? app.frame.maxY)
@@ -199,7 +219,7 @@ final class PeerRecallTests: XCTestCase {
             XCTAssertTrue(appeared)
             XCTAssertEqual(count, 1)
             XCTAssertEqual(bars.count, 1)
-            XCTAssertTrue(hittable && !frame.isEmpty && usable.contains(frame))
+            XCTAssertTrue(hittable && finitePositive(frame) && usable.contains(frame) && currentOwnerFrame.contains(frame))
         }
         let entry = app.buttons["info.searchHistory"]
         XCTAssertTrue(entry.waitToAppear().isHittable)
