@@ -15,6 +15,9 @@ public protocol MeshService: Sendable {
     func eventStream(since: String?) -> AsyncThrowingStream<MeshEvent, Error>
     /// A page of a peer's conversation, newest last; `before` is a page's `nextBefore`.
     func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage
+    /// Read-only recall on the canonical peer's owning machine. No global search.
+    func peerTimeline(peerId: String, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage
+    func searchPeerTimeline(peerId: String, query: String, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage
     /// Sends, replies or forwards as the human through `POST /conversation`;
     /// throws `ConversationUnsupported` on a daemon that predates it.
     func postConversation(_ post: ConversationPost) async throws -> ConversationSent
@@ -158,6 +161,14 @@ public enum MeshError: LocalizedError, Equatable {
 }
 
 extension MeshService {
+    public func peerTimeline(peerId: String, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage {
+        throw RecallFailure.unavailable
+    }
+    public func searchPeerTimeline(peerId: String, query: String, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage
+    {
+        throw RecallFailure.unavailable
+    }
+
     /// A message that answers nothing in particular.
     public func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> SendResult {
         try await send(text, to: peerId, mode: mode, attachments: attachments, inReplyTo: nil)

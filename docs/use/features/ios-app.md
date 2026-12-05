@@ -80,3 +80,18 @@ curl -s -X DELETE http://127.0.0.1:8377/push/devices/<token>
 
 - [Relay access](relay-access.md)
 - [Dashboard](dashboard.md)
+
+### Search an agent's history
+
+Open an agent's conversation, then **About → Search history**. Search is scoped
+to that canonical agent on its owning machine. Submit a query to see up to 20
+matches; open one to read its full returned text and references. Back retains
+that query and its results. This read-only view does not send, resume a session,
+change the composer or mark messages read.
+
+Recent context is shown only when the captured source item and payload match.
+An older or changed result remains readable with a context-unavailable note.
+Availability warnings distinguish missing local history from no matches; offline
+machines and missing peers are errors. Removed peers, all archived sessions and
+global mesh search are not covered. Queries/results stay in view memory and are
+not indexed, persisted or logged. Long text is normally user-scrollable.

@@ -209,3 +209,13 @@ Agents distinguishes the current execution state from the schedule's active, pau
 The schedule sort menu offers **Name** and **Latest run created**. The latter uses the existing calendar `last_materialized_at` paired with `last_occurrence_work_id`, ordered by absolute timestamp and then calendar ID; missing or invalid dates sort last. This means occurrence creation/materialization, not completion time, schedule due time or the calendar's last edit. The current daemon sends the complete matching recurring set on the group's first work page; sorting adds no per-row requests. Cached/read-failure and old-daemon missing-field states remain explicit.
 
 Run context identifies the run's executor once. An attempt with that identical recorded executor refers to Run context; different or unknown attempt executors remain independently visible. Comparison uses recorded peer IDs within the same owning work record, never friendly names or live aliases. Technical details preserve each attempt's own ID and executor reference under its numbered attempt, along with the run executor ID.
+
+Peer recall uses the existing About sheet navigation, canonical machine/peer
+scope and existing read-only timeline/search routes. `-fixtures -recallFixture
+available|degraded|degradedEmpty|unavailable|offline|missing|sessionChanged` selects
+synthetic responses without live traffic. The same-friendly-name home/remote
+fixtures retain distinct machines; search includes an older item absent from the
+recent window. Session bindings are confirmed only by unrequested returned
+metadata, never an echoed requested session. Query/read generations are local;
+late or cancelled reads cannot publish after scope changes. No global index,
+raw history logs, live-thread scroll policy, send or resume behavior is added.
