@@ -264,19 +264,38 @@ final class PeerRecallTests: XCTestCase {
             return false
         }
         leaf.swipeUp()
-        let hits = list.buttons.matching(identifier: "recall.result.history:recall-session:turn-0")
-        let count = hits.count
-        let hit = count == 1 ? hits.element(boundBy: 0) : nil
+        // Every query below starts at the current tree, not the virtualized explanation.
+        let currentLists = app.collectionViews
+        let currentOwnerCount = currentLists.count
+        let currentOwnerFrame = currentOwnerCount == 1 ? currentLists.element(boundBy: 0).frame : .zero
+        let currentSearches = app.searchFields
+        let currentSearchCount = currentSearches.count
+        let currentSearch = currentSearchCount == 1 ? currentSearches.element(boundBy: 0) : nil
+        let currentSearchLabel = currentSearch?.label ?? "missing"
+        let currentQuery = currentSearch?.value as? String ?? "missing"
+        let hits =
+            currentOwnerCount == 1
+            ? currentLists.element(boundBy: 0).buttons.matching(identifier: "recall.result.history:recall-session:turn-0") : nil
+        let count = hits?.count ?? 0
+        let hit = count == 1 ? hits?.element(boundBy: 0) : nil
+        let identifier = hit?.identifier ?? "missing"
         let frame = hit?.frame ?? .zero
         let hittable = hit?.isHittable ?? false
         let after = recallReadableRegion(app, stage: "After remote result reading gesture")
-        let facts = XCTAttachment(string: "count=\(count) frame=\(frame) hit=\(hittable) readable=\(String(describing: after))")
-        facts.name = "Remote exact result landing operands (sequential)"
+        let currentGuard = RecallResultGuard(
+            ownerCount: currentOwnerCount, searchCount: currentSearchCount, searchLabel: currentSearchLabel,
+            query: currentQuery, resultCount: count, resultIdentifier: identifier, hittable: hittable,
+            owner: currentOwnerFrame, result: frame, readable: after ?? .zero)
+        let facts = XCTAttachment(
+            string:
+                "owners=\(currentOwnerCount) owner=\(currentOwnerFrame) searches=\(currentSearchCount) searchLabel=\(currentSearchLabel) query=\(currentQuery) count=\(count) id=\(identifier) frame=\(frame) hit=\(hittable) readable=\(String(describing: after)) passed=\(currentGuard.permitsExactResultTap)"
+        )
+        facts.name = "Remote exact result current owner and landing operands (sequential)"
         facts.lifetime = .keepAlways
         add(facts)
         capture(app, "Remote result after one reading gesture, before sole tap")
-        guard let after, count == 1, finitePositive(frame), hittable, after.contains(frame), let hit else {
-            XCTFail("Exact turn-0 result must fit the readable region after one gesture; no tap or retry")
+        guard currentGuard.permitsExactResultTap, let hit else {
+            XCTFail("Exact turn-0 result must fit its unique current owner and readable region after one gesture; no tap or retry")
             return false
         }
         hit.tap()
