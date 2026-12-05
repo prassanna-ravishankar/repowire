@@ -13,14 +13,12 @@ import (
 )
 
 const (
-	FrameActivity FrameType = "activity_observation"
-	ActivityEvent           = "runtime_activity"
-	// CommandProfile is the stable normalizer contract, not the initialized
-	// runtime version. Proven exact runtimes are documented by the bridge.
-	CommandProfile = "codex-command-0.172.0-v1"
-	ActivityLimit  = 24 << 10
-	CommandLimit   = 4 << 10
-	OutputLimit    = 16 << 10
+	FrameActivity  FrameType = "activity_observation"
+	ActivityEvent            = "runtime_activity"
+	CommandProfile           = "codex-command-0.172.0-v1"
+	ActivityLimit            = 24 << 10
+	CommandLimit             = 4 << 10
+	OutputLimit              = 16 << 10
 )
 
 // CommandObservation is an observer's bounded command fact, not permission or
