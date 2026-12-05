@@ -174,6 +174,7 @@ export interface DaemonHealth {
 }
 
 export interface AttachmentRef {
+  binding?: import("./lib/boundAttachments").LocalAttachmentBinding;
   id?: string | null;
   path?: string | null;
   filename?: string | null;

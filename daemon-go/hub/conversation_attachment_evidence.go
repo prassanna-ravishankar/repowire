@@ -27,13 +27,14 @@ type attachmentOrigin struct {
 	State string `json:"state"`
 }
 type attachmentMetadata struct {
-	Slot        int              `json:"slot"`
-	ID          string           `json:"attachment_id,omitempty"`
-	Filename    string           `json:"filename,omitempty"`
-	ContentType string           `json:"content_type,omitempty"`
-	Size        *int64           `json:"size,omitempty"`
-	Limited     bool             `json:"metadata_limited"`
-	Origin      attachmentOrigin `json:"storage_origin"`
+	Slot        int                          `json:"slot"`
+	ID          string                       `json:"attachment_id,omitempty"`
+	Filename    string                       `json:"filename,omitempty"`
+	ContentType string                       `json:"content_type,omitempty"`
+	Size        *int64                       `json:"size,omitempty"`
+	Limited     bool                         `json:"metadata_limited"`
+	Origin      attachmentOrigin             `json:"storage_origin"`
+	LocalOpen   *attachmentBindingDescriptor `json:"local_open_binding,omitempty"`
 }
 type attachmentEvidence struct {
 	Status     string               `json:"status"`
@@ -83,7 +84,7 @@ func attachmentString(v any, limit int, identity bool) (string, bool) {
 	}
 	return s[:end], true
 }
-func attachmentMetadataOf(raw map[string]any, slot int) (attachmentMetadata, bool) {
+func attachmentMetadataOf(raw map[string]any, slot int, storeID string) (attachmentMetadata, bool) {
 	out := attachmentMetadata{Slot: slot, Origin: attachmentOrigin{"unknown"}}
 	for _, field := range []struct {
 		key      string
@@ -104,11 +105,26 @@ func attachmentMetadataOf(raw map[string]any, slot int) (attachmentMetadata, boo
 			out.Limited = true
 		}
 	}
+	if rawBinding, exists := raw["binding"]; exists {
+		binding, ok := rawBinding.(map[string]any)
+		if ok {
+			version, valid := attachmentNumber(binding["version"])
+			instance, _ := binding["instance_id"].(string)
+			store, _ := binding["store_id"].(string)
+			if valid && version == 1 && canonicalAttachmentUUID(instance) && canonicalAttachmentUUID(store) && instance == out.ID && storeID != "" && store == storeID {
+				out.LocalOpen = &attachmentBindingDescriptor{1, store, instance}
+			} else {
+				out.Limited = true
+			}
+		} else {
+			out.Limited = true
+		}
+	}
 	return out, out.ID != "" || out.Filename != "" || out.ContentType != "" || out.Size != nil
 }
 func attachmentJSONSize(v any) int { b, _ := json.Marshal(v); return len(b) }
 
-func projectAttachmentEvidence(items []conversation.Item, sources map[string]state.InboxItem) *attachmentPageEvidence {
+func projectAttachmentEvidence(items []conversation.Item, sources map[string]state.InboxItem, storeID string) *attachmentPageEvidence {
 	p := &attachmentPageEvidence{Projection: attachmentProjection{1, "loaded_direct_items", "complete"}, Items: make([]attachmentEvidence, len(items))}
 	// Reserve worst-case wrappers/counts before adding references. Actual JSON is
 	// checked again by tests; punctuation and field names are included in budget.
@@ -135,11 +151,16 @@ func projectAttachmentEvidence(items []conversation.Item, sources map[string]sta
 				break
 			}
 			scans++
-			ref, usable := attachmentMetadataOf(raw, slot)
+			ref, usable := attachmentMetadataOf(raw, slot, storeID)
 			if !usable {
 				continue
 			}
 			cost := attachmentJSONSize(ref) + 1
+			if used+cost > attachmentMetadataBudget && ref.LocalOpen != nil {
+				ref.LocalOpen = nil
+				ref.Limited = true
+				cost = attachmentJSONSize(ref) + 1
+			}
 			if used+cost > attachmentMetadataBudget {
 				break
 			}

@@ -181,8 +181,9 @@ the existing conversation jump, including its normal read behavior.
 
 This is a metadata index, not all files or a complete output history. Older
 messages enter it only when loaded. Unsupported daemons, known-empty sources
-and incomplete/unavailable metadata have different states. File location is
-unverified, so opening from this index is unavailable; arbitrary paths in prose
+and incomplete/unavailable metadata have different states. Legacy or foreign file locations remain
+unverified; only new matching-store upload candidates offer **Save a copy**,
+which requires positive origin and byte-count proof before download. Arbitrary paths in prose
 and Markdown images are never fetched. Existing attachment chips elsewhere keep
 their existing behavior. Jobs' recorded outputs stay in Jobs detail. Attachment
 retention is unchanged, and metadata does not prove the bytes still exist.

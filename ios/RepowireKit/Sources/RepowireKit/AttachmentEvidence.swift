@@ -36,6 +36,7 @@ public struct AttachmentProjection: Codable, Hashable, Sendable {
 
 public struct AttachmentEvidenceReference: Codable, Hashable, Sendable {
     public let slot: Int
+    public let localOpenBinding: LocalAttachmentBinding?
     public let attachmentId: String?
     public let filename: String?
     public let contentType: String?
@@ -59,8 +60,10 @@ public struct AttachmentEvidenceReference: Codable, Hashable, Sendable {
         contentType = type.flatMap { $0.utf8.count <= 128 ? $0 : nil }
         let bytes = try? c.decode(Int64.self, forKey: .size)
         size = bytes.flatMap { $0 >= 0 && $0 <= 9_007_199_254_740_991 ? $0 : nil }
+        let candidate = try? c.decode(LocalAttachmentBinding.self, forKey: .localOpenBinding)
+        localOpenBinding = candidate.flatMap { $0.matches(id) ? $0 : nil }
         metadataLimited =
-            (try? c.decode(Bool.self, forKey: .metadataLimited)) != false
+            (c.contains(.localOpenBinding) && localOpenBinding == nil) || (try? c.decode(Bool.self, forKey: .metadataLimited)) != false
             || (c.contains(.attachmentId) && attachmentId == nil)
             || (c.contains(.filename) && filename == nil)
             || (c.contains(.contentType) && contentType == nil)
@@ -71,7 +74,9 @@ public struct AttachmentEvidenceReference: Codable, Hashable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: .slot, in: c, debugDescription: "Empty attachment metadata")
         }
     }
-    private enum CodingKeys: String, CodingKey { case slot, attachmentId, filename, contentType, size, metadataLimited, storageOrigin }
+    private enum CodingKeys: String, CodingKey {
+        case slot, attachmentId, filename, contentType, size, metadataLimited, storageOrigin, localOpenBinding
+    }
 }
 
 private struct EvidenceReferences: Decodable {
