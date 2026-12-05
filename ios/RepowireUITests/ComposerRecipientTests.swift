@@ -230,6 +230,7 @@ final class ComposerRecipientTests: XCTestCase {
                 && field.isHittable && attach.isHittable && send.isHittable
         }
         let pinnedInput = field.frame
+        requireNoKeyboardTutorial(app, sheet: sheet)
         context.swipeUp()
         checkReplyLayout(app, sheet: sheet, name: "User scrolled context to machine suffix; input stayed pinned") {
             let end = destination.frame.maxY
@@ -312,6 +313,16 @@ final class ComposerRecipientTests: XCTestCase {
         let app = XCUIApplication.fixtures(appearance: appearance, textSize: textSize, extra: ["-recipientSamples"] + extra)
         app.launch()
         return app
+    }
+
+    private func requireNoKeyboardTutorial(_ app: XCUIApplication, sheet: XCUIElement) {
+        let tutorial = app.staticTexts[
+            "Speed up your typing by sliding your finger across the letters to compose a word."]
+        let blocked = tutorial.exists && app.buttons["Continue"].exists
+        if blocked {
+            captureReplyLayout(app, sheet: sheet, name: "Blocked by native keyboard tutorial; no dismissal or retry")
+        }
+        XCTAssertFalse(blocked, "Native keyboard tutorial blocks the overflow precondition; no fallback proof")
     }
 
     private func componentReply(_ app: XCUIApplication) -> XCUIElement {
