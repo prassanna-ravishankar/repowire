@@ -9,6 +9,93 @@ final class SaveCopyTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    func testObserveRealExporterAccessibilityContractWithoutAction() {
+        let app = XCUIApplication.fixtures(extra: ["-filesMetadataFixture", "saveCopy"])
+        app.launch()
+        app.tab("Conversation")
+        let zooms = app.segmentedControls.matching(identifier: "conversation.zoom")
+        let zoomAppeared = zooms.element(boundBy: 0).waitForExistence(timeout: 10)
+        capture(app, "Fixture default Direct context")
+        guard zoomAppeared, zooms.count == 1,
+            zooms.element.buttons.matching(identifier: "Direct").count == 1,
+            zooms.element.buttons["Direct"].isSelected
+        else {
+            XCTFail("Fixture must start in the exact Direct conversation context")
+            return
+        }
+
+        let entries = app.buttons.matching(identifier: "Files in this message")
+        let appeared = entries.element(boundBy: 0).waitForExistence(timeout: 10)
+        capture(app, "Current exact source before Files entry")
+        guard appeared, entries.count == 1,
+            let entry = control(entries.element, count: entries.count, app: app, name: "Source-attached Files")
+        else {
+            XCTFail("Expected one current source-attached Files entry")
+            return
+        }
+        entry.tap()
+        let files = app.navigationBars.matching(identifier: "Files")
+        let fileRouteAppeared = files.element(boundBy: 0).waitForExistence(timeout: 10)
+        let owners = app.collectionViews
+        capture(app, "Save Copy bound reference and candidate warning")
+        guard fileRouteAppeared, files.count == 1, owners.count == 1 else {
+            XCTFail("Expected one current Files route and list")
+            return
+        }
+        let saveQueries = owners.element.buttons.matching(identifier: "Save a copy…")
+        let saveAppeared = saveQueries.element(boundBy: 0).waitForExistence(timeout: 10)
+        guard saveAppeared, saveQueries.count == 1,
+            let save = control(saveQueries.element, count: saveQueries.count, app: app, name: "Exact bound Save a copy")
+        else {
+            capture(app, "Save Copy is unavailable; no fallback action")
+            XCTFail("Expected one eligible Save a copy action in this Files list")
+            return
+        }
+        save.tap()
+
+        let pickers = app.otherElements.matching(identifier: "Browse View (Picker)")
+        let pickerAppeared = pickers.element(boundBy: 0).waitForExistence(timeout: 15)
+        let headers = app.navigationBars.matching(identifier: "FullDocumentManagerViewControllerNavigationBar")
+        let names = app.textFields.matching(identifier: "DOCPicker.filenameTextField")
+        capture(app, "System picker contract observation before assertions; no action")
+        var facts: [String: Any] = [
+            "action_executed": false, "cancel_accepted": false, "save_accepted": false,
+            "cleanup_accepted": false, "readiness": false,
+            "picker_count": pickers.count, "header_count": headers.count, "filename_count": names.count,
+        ]
+        if headers.count == 1 {
+            let descendants = headers.element.descendants(matching: .any)
+            let total = descendants.count
+            facts["header_descendant_total"] = total
+            facts["header_descendants_truncated"] = total > 128
+            facts["header_descendants"] = (0..<min(total, 128)).map { index in
+                let element = descendants.element(boundBy: index)
+                return ["type": String(describing: element.elementType), "identifier": element.identifier,
+                        "label": element.label, "value": String(describing: element.value),
+                        "frame": String(describing: element.frame), "hittable": String(element.isHittable)]
+            }
+        }
+        let windowCount = app.windows.count
+        facts["window_total"] = windowCount
+        facts["windows_truncated"] = windowCount > 16
+        facts["window_frames"] = (0..<min(windowCount, 16)).map {
+            String(describing: app.windows.element(boundBy: $0).frame)
+        }
+        let data = try! JSONSerialization.data(withJSONObject: facts, options: [.prettyPrinted, .sortedKeys])
+        let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+        attachment.name = "Observation only; all action and readiness acceptance flags false"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        guard pickerAppeared, pickers.count == 1, headers.count == 1, names.count == 1,
+            names.element.value as? String == "save-copy-fixture"
+        else {
+            XCTFail("Observed exact picker/header/fixture basename contract is unavailable; no action")
+            return
+        }
+        // Diagnostic completion never certifies cancellation, Save, or cleanup.
+        // Leave the actual picker and protected live lease intact; no action.
+    }
+
     func testRealExporterPresentationAndCancel() {
         let app = XCUIApplication.fixtures(extra: ["-filesMetadataFixture", "saveCopy"])
         app.launch()
