@@ -231,7 +231,7 @@ read-mark or inbox reconciliation paths. The device window is capped at 512 KiB,
 500 observations and 256 subjects with whole-subject eviction and clipping state.
 No duplicate command preview is retained in the generic event array.
 
-`-fixtures -commandActivityFixture completed|running|conflict` supplies synthetic
+`-fixtures -commandActivityFixture completed|running|conflict|readUnavailable` supplies synthetic
 source-contract examples on an empty transcript. They are not provider recordings
 or live execution proof. Pure tests cover event isolation, lifecycle/result order,
 conflict replay, scope separation, bound eviction, metadata and held-read account
@@ -247,3 +247,10 @@ replace that uncertainty. Pending reconciliations do not publish rows, and
 per-scope read tokens reject older concurrent snapshots. Auth failures still
 clear all private typed data. Whole-subject eviction never leaves a known
 success while discarding its conflict marker.
+
+The transcript-to-activity handoff carries the generation captured before the
+transcript read across the existing landing suspension, and preparation validates
+that original token before binding installation. A stale completed-page test
+covers this later boundary separately from the in-read fence. A failed retained
+read removes pending private rows and shows an explicit read-only Retry; it does
+not poll, execute a command or silently remain loading.
