@@ -84,28 +84,32 @@ final class CompactRecipientTests: XCTestCase {
         var lastOperands = "No predicate evaluation recorded"
         let ready = NSPredicate { _, _ in
             if observeOperands {
+                let evaluationStart = ProcessInfo.processInfo.systemUptime
                 let queries = [("cue", cues), ("info", infos), ("field", fields), ("attach", attaches), ("send", sends)]
                 let counts = queries.map { ($0.0, $0.1.count) }
                 var clauses = counts.map { ("\($0.0).count == 1", $0.1 == 1) }
                 var facts = counts.map { "\($0.0).count=\($0.1)" }
                 if counts.allSatisfy({ $0.1 == 1 }) {
                     let elements = queries.map { ($0.0, $0.1.element(boundBy: 0)) }
-                    let labels = elements.map { $0.1.label }
-                    let values = elements.map { $0.1.value as? String }
-                    let hits = elements.map { $0.1.isHittable }
+                    let cueLabel = elements[0].1.label
+                    let infoValue = elements[1].1.value as? String
+                    let hits = elements.prefix(4).map { $0.1.isHittable }
                     let frames = elements.map { $0.1.frame }
                     let usable = self.readable(app, scope: scope)
-                    clauses += [("cue.label == expected", labels[0] == label), ("info.value == expected", values[1] == label)]
+                    clauses += [("cue.label == expected", cueLabel == label), ("info.value == expected", infoValue == label)]
                     for index in 0..<4 { clauses.append(("\(elements[index].0).hittable", hits[index])) }
                     for index in 0..<5 { clauses.append(("\(elements[index].0).contained", usable.contains(frames[index]))) }
                     clauses.append(("cue before field", frames[0].maxY <= frames[2].minY))
+                    facts.append("cue.label=\(String(reflecting: cueLabel)) info.value=\(String(reflecting: infoValue))")
                     facts += elements.indices.map {
-                        "\(elements[$0].0): label=\(String(reflecting: labels[$0])) value=\(String(reflecting: values[$0])) hittable=\(hits[$0]) frame=\(frames[$0])"
+                        "\(elements[$0].0): frame=\(frames[$0])"
                     }
+                    facts += hits.indices.map { "\(elements[$0].0).hittable=\(hits[$0])" }
                     facts.append("readable=\(usable)")
                 }
                 // Freeze the evaluated result before any additional diagnostic queries.
                 let passed = clauses.allSatisfy { $0.1 }
+                facts.append("evaluationStart=\(evaluationStart) evaluationEnd=\(ProcessInfo.processInfo.systemUptime)")
                 lastOperands =
                     (facts + [
                         "expected=\(String(reflecting: label))", "result=\(passed)", "failed=\(clauses.filter { !$0.1 }.map { $0.0 })",
@@ -123,9 +127,11 @@ final class CompactRecipientTests: XCTestCase {
                 && usable.contains(attaches.element(boundBy: 0).frame) && usable.contains(sends.element(boundBy: 0).frame)
                 && cue.frame.maxY <= field.frame.minY
         }
+        let waitStart = ProcessInfo.processInfo.systemUptime
         let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 10)
+        let waitEnd = ProcessInfo.processInfo.systemUptime
         if observeOperands {
-            var chrome: [String] = []
+            var chrome = ["waitStart=\(waitStart) waitEnd=\(waitEnd)"]
             chrome.append("Post-wait readable inputs (sequential, not atomic): app=\(app.frame) scope=\(scope.frame)")
             chrome.append("nav=\(scope.navigationBars.allElementsBoundByIndex.map { "frame=\($0.frame) hittable=\($0.isHittable)" })")
             let zoom = scope.segmentedControls["conversation.zoom"]
