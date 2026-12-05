@@ -117,3 +117,14 @@ Availability warnings distinguish missing local history from no matches; offline
 machines and missing peers are errors. Removed peers, all archived sessions and
 global mesh search are not covered. Queries/results stay in view memory and are
 not indexed, persisted or logged. Long text is normally user-scrollable.
+
+Supported MCP and dynamic-tool observations can appear in the same inline group.
+These rows provide server/namespace and tool labels plus source-reported lifecycle
+facts, not tool controls. MCP completion alone leaves the outcome unknown;
+dynamic success is explicitly labelled as reported by the tool. Inconsistent
+source facts remain uncertain independently of conflicting retained records.
+Expand to read the full bounded labels and any shortened-label notice.
+Arguments, result text and error text were not captured; omission is not an empty
+result. Availability still depends on the authenticated daemon's supported source
+profile and capture configuration. Unsupported kinds preserve the existing thread
+and do not establish that no tools ran.
