@@ -141,6 +141,7 @@ final class AppModel {
     }
 
     private var service: (any MeshService)?
+    private(set) var connectionGeneration: UInt64 = 0
     private var streamTask: Task<Void, Never>?
     private var pushToken: String?
     private let store: CredentialStore
@@ -475,6 +476,7 @@ final class AppModel {
     }
 
     func signOut() {
+        connectionGeneration &+= 1
         streamTask?.cancel()
         if !fixtures { store.clear() }
         service = nil
@@ -494,6 +496,7 @@ final class AppModel {
     }
 
     private func attach(_ service: any MeshService, host: String) {
+        connectionGeneration &+= 1
         jobsGeneration += 1
         jobPages = JobPages()
         jobsReadAt = nil
@@ -1444,18 +1447,21 @@ final class AppModel {
         guard peers.contains(where: { $0.peerId == peer.peerId && $0.machineId == peer.machineId }),
             recallMachine(for: peer) == machine
         else { throw RecallFailure.scopeChanged }
-        let response: PeerRecallPage
-        if let query {
-            response = try await service.searchPeerTimeline(
-                peerId: peer.peerId, query: query, sessionId: binding?.runtime, machine: machine)
-        } else {
-            response = try await service.peerTimeline(peerId: peer.peerId, sessionId: nil, machine: machine)
-        }
+        let generation = connectionGeneration
+        let response = try await RecallConnectionRead.perform(
+            generation: generation, currentGeneration: { [weak self] in self?.connectionGeneration ?? .max },
+            operation: {
+                if let query {
+                    return try await service.searchPeerTimeline(
+                        peerId: peer.peerId, query: query, sessionId: binding?.runtime, machine: machine)
+                }
+                return try await service.peerTimeline(peerId: peer.peerId, sessionId: nil, machine: machine)
+            })
         guard response.sessionId == nil || response.sessionId == binding?.runtime,
             query == nil ? response.items != nil : response.results != nil,
             peers.contains(where: { $0.peerId == peer.peerId && $0.machineId == peer.machineId })
         else { throw RecallFailure.scopeChanged }
-        try response.validate(peerId: peer.peerId, binding: binding)
+        try response.validate(peerId: peer.peerId, binding: binding, query: query)
         return response
     }
 

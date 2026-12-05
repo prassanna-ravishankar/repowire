@@ -392,10 +392,10 @@ public actor FixtureMesh: MeshService {
                 $0.text.localizedCaseInsensitiveContains(query ?? "")
             }.map { RecallMatch(item: $0, match: .init(snippet: String($0.text.prefix(100)))) }
         return PeerRecallPage(
-            peerId: peerId, historyStatus: limited ? "unavailable" : "available", historyBackend: "codex",
+            peerId: peerId, query: query, historyStatus: limited ? "unavailable" : "available", historyBackend: "codex",
             historyMessage: limited ? "Local history is unavailable; only retained live data can be searched." : "History loaded.",
             repowireSessionId: binding, runtimeSessionId: runtime, sessionId: sessionId,
-            bindingStatus: "bound", degraded: limited, degradationMessage: limited ? "Local history is unavailable." : "",
+            bindingStatus: "active", degraded: limited, degradationMessage: limited ? "Local history is unavailable." : "",
             items: query == nil ? recent : nil, results: query == nil ? nil : results)
     }
 

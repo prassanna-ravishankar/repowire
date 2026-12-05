@@ -36,7 +36,8 @@ import Testing
         )
         #expect(unknown.confirmedBinding == nil)
         let known = try decode(
-            #"{"peer_id":"p","repowire_session_id":"binding","runtime_session_id":"s","history_backend":"codex","items":[]}"#)
+            #"{"peer_id":"p","repowire_session_id":"binding","runtime_session_id":"s","history_backend":"codex","binding_status":"active","items":[]}"#
+        )
         let binding = try #require(known.confirmedBinding)
         let changed = try decode(
             #"{"peer_id":"p","session_id":"s","repowire_session_id":"other-binding","runtime_session_id":"s","history_backend":"codex","items":[]}"#
@@ -96,5 +97,66 @@ import Testing
         await #expect(throws: MeshError.machineOffline("build-box")) {
             try await mesh.peerTimeline(peerId: "p-gpu", sessionId: nil, machine: .remote("build-box"))
         }
+    }
+    @Test func `retired and unknown binding statuses are identity snapshots not confirmed current sessions`() throws {
+        for status in ["detached", "resumable", "archived", "lost", "superseded", "future-state"] {
+            let body =
+                "{\"peer_id\":\"p\",\"repowire_session_id\":\"b\",\"runtime_session_id\":\"s\",\"history_backend\":\"codex\",\"binding_status\":\"\(status)\",\"items\":[]}"
+            #expect(try decode(body).confirmedBinding == nil)
+        }
+        let mismatch = try decode(#"{"peer_id":"p","query":"other","results":[]}"#)
+        #expect(throws: RecallFailure.scopeChanged) { try mismatch.validate(peerId: "p", binding: nil, query: "expected") }
+    }
+
+    @Test func `canonical peer paths cannot escape one segment`() async throws {
+        let api = StubProtocol.api("recall-segment.test") { _ in (500, Data()) }
+        for id in ["../other", "p/other", "p%2Fother", "p?x=1", "p#fragment"] {
+            await #expect(throws: MeshError.invalidURL) { try await api.peerTimeline(peerId: id, sessionId: nil, machine: .home) }
+        }
+        #expect(StubProtocol.requests("recall-segment.test").isEmpty)
+    }
+
+    @MainActor @Test func `a delayed old-account read cannot publish after identical identities reconnect`() async throws {
+        let gate = DelayedRecallRead()
+        var connection: UInt64 = 1
+        let response = try decode(#"{"peer_id":"same-peer","history_status":"available","items":[]}"#)
+        let read = Task {
+            try await RecallConnectionRead.perform(
+                generation: connection, currentGeneration: { connection },
+                operation: {
+                    await gate.wait()
+                    return response
+                })
+        }
+        await gate.untilStarted()
+        // Sign-out/attach advance the model's generation even if the new
+        // account has the exact same peer and machine strings.
+        connection = 3
+        await gate.finish()
+        await #expect(throws: RecallFailure.scopeChanged) { try await read.value }
+        let current = try await RecallConnectionRead.perform(
+            generation: connection, currentGeneration: { connection }, operation: { response })
+        #expect(current.peerId == "same-peer")
+    }
+
+}
+
+private actor DelayedRecallRead {
+    private var held: CheckedContinuation<Void, Never>?
+    private var started: CheckedContinuation<Void, Never>?
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            held = continuation
+            started?.resume()
+            started = nil
+        }
+    }
+    func untilStarted() async {
+        if held != nil { return }
+        await withCheckedContinuation { started = $0 }
+    }
+    func finish() {
+        held?.resume()
+        held = nil
     }
 }
