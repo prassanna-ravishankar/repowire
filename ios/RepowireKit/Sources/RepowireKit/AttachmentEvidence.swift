@@ -119,7 +119,8 @@ public struct AttachmentEvidence: Codable, Hashable, Sendable {
         status =
             wire.status == "unavailable"
             ? "unavailable"
-            : (wire.status == "limited" || (omittedCount ?? 0) > 0 || references.contains(where: \.metadataLimited)
+            : (wire.status == "limited" || (wire.omittedCount != nil && omittedCount == nil)
+                || (omittedCount ?? 0) > 0 || references.contains(where: \.metadataLimited)
                 || wire.references.limited
                 ? "limited" : "complete")
     }

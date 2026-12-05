@@ -29,6 +29,19 @@ import Testing
         #expect(known.status == "complete")
     }
 
+    @Test func invalidOmittedCountCannotAdvertiseComplete() throws {
+        for count in ["-1", "9007199254740992"] {
+            let p = try page("{\"status\":\"complete\",\"references\":[],\"omitted_count\":\(count)}", capability: projection)
+            #expect(p.items.count == 1 && p.items.first?.excerpt == "kept")
+            #expect(p.items.first?.attachmentEvidence?.status == "limited")
+            #expect(p.items.first?.attachmentEvidence?.omittedCount == nil)
+        }
+        for evidence in [#"{"status":"complete","references":[]}"#, #"{"status":"complete","references":[],"omitted_count":0}"#] {
+            let p = try page(evidence, capability: projection)
+            #expect(p.items.first?.attachmentEvidence?.status == "complete")
+        }
+    }
+
     @Test func malformedOptionalEvidenceDoesNotLoseMessage() throws {
         for evidence in ["true", "42", #"{"status":"future","references":[]}"#, #"{"status":"complete","references":true}"#] {
             let p = try page(evidence, capability: projection)
