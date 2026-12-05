@@ -209,4 +209,35 @@ import Testing
         #expect(prefix.atoms.isEmpty && prefix.scanLimited && prefix.limited)
     }
 
+    @Test func `results fixture is opt in uses production decoder binding and preserves old modes`() async throws {
+        let fixture = FixtureMesh(commandActivityFixture: .results)
+        let page = try await fixture.transcript(peerId: "p-orch", limit: 100, before: nil)
+        let binding = try #require(page.activityBinding)
+        let current = ActivityReadScope(generation: 1, machine: nil, peerId: "p-orch", binding: binding)
+        var window = ActivityWindow()
+        let events = try await fixture.events(since: nil, machine: nil)
+        #expect(events.filter { $0.type == "runtime_activity" }.allSatisfy { $0.runtimeActivity?.supported == true })
+        for event in events { window.ingest(event, scope: current) }
+        let rows = window.rows(for: current)
+        #expect(rows.count == 4)
+        #expect(rows.first { $0.id.subject == "cmd-fixture" }?.state.outcome == "succeeded")
+        let empty = try #require(rows.first { $0.id.subject == "result-empty" })
+        #expect(empty.observation?.toolValue?.resultPreview?.entriesTotal == 0)
+        let inconsistent = try #require(rows.first { $0.id.subject == "result-inconsistent" })
+        #expect(inconsistent.sourceInconsistent && inconsistent.state.outcome == "unknown")
+        #expect(inconsistent.observation?.toolValue?.resultPreview?.atoms.first?.text.hasSuffix("RESULT_END") == true)
+        for mode in [CommandActivityFixture.metadata, .completed, .running, .conflict] {
+            let old = FixtureMesh(commandActivityFixture: mode)
+            let values = try await old.events(since: nil, machine: nil)
+            #expect(values.allSatisfy { $0.runtimeActivity?.observation?.toolValue?.resultPreview == nil })
+        }
+        let unavailable = FixtureMesh(commandActivityFixture: .readUnavailable)
+        do {
+            _ = try await unavailable.events(since: nil, machine: nil)
+            Issue.record("Expected unchanged synthetic retained read failure")
+        } catch let error as MeshError {
+            if case .server(let status, _) = error { #expect(status == 503) } else { Issue.record("Unexpected error classification") }
+        }
+    }
+
 }

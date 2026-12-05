@@ -10,7 +10,7 @@ public enum AgentsHomeFixture: String, Sendable {
     case pages, jobsUnavailable, statusPresentation
 }
 
-public enum CommandActivityFixture: String, Sendable { case completed, running, conflict, readUnavailable, metadata }
+public enum CommandActivityFixture: String, Sendable { case completed, running, conflict, readUnavailable, metadata, results }
 public enum RecallFixture: String, Sendable {
     case available, degraded, degradedEmpty, unavailable, offline, missing, sessionChanged
 }
@@ -375,6 +375,7 @@ public actor FixtureMesh: MeshService {
         if mode != .running { events += [event("completed")].compactMap { $0 } }
         if mode == .conflict { events += [event("completed", conflict: true)].compactMap { $0 } }
         if mode == .metadata { events += metadataFixtureEvents(peerId: peerId) }
+        if mode == .results { events += resultFixtureEvents(peerId: peerId) }
         return events
     }
 
@@ -413,6 +414,57 @@ public actor FixtureMesh: MeshService {
             event(kind: "dynamic", subject: "dynamic-fixture", phase: "completed"),
             event(kind: "dynamic", subject: "inconsistent-fixture", phase: "started", inconsistent: true),
             event(kind: "dynamic", subject: "inconsistent-fixture", phase: "completed"),
+        ].compactMap { $0 }
+    }
+
+    /// Synthetic v2 source-contract results, never provider execution or live capture.
+    private static func resultFixtureEvents(peerId: String) -> [MeshEvent] {
+        func event(kind: String, subject: String, phase: String, inconsistent: Bool = false) -> MeshEvent? {
+            let ended = phase == "completed"
+            let dynamic = kind == "dynamic"
+            let text =
+                subject == "result-inconsistent"
+                ? "Eligible end text remains private. The row outcome stays unknown. RESULT_END"
+                : "Literal **not Markdown** https://example.invalid {\"fixture\":true} PRIVATE_FIXTURE_TEXT RESULT_END"
+            let empty = subject == "result-empty"
+            let preview: [String: Any] = [
+                "availability": ended ? "available" : "not_captured_start", "source_issue": NSNull(),
+                "entries_total": ended ? (empty ? 0 : 2) : NSNull(), "entries_scanned": ended && !empty ? 2 : 0,
+                "entries_unscanned": ended ? 0 : NSNull(), "text_seen_scanned": ended && !empty ? 1 : 0,
+                "text_omitted_scanned": 0, "unsupported_entries_scanned": ended && !empty ? 1 : 0,
+                "atoms": ended && !empty ? [["entry_index": 0, "text": text, "limited": subject == "result-mcp"]] : [],
+                "scan_limited": false, "limited": ended && !empty,
+            ]
+            let body: [String: Any] = [
+                "id": "act-\(subject)-\(phase)", "type": "runtime_activity",
+                "timestamp": ended ? "2026-12-05T14:02:01Z" : "2026-12-05T14:02:00Z",
+                "peer_id": peerId, "session_id": "durable-fixture", "version": 1, "family": "tool", "kind": kind,
+                "subject_id": subject, "runtime_session_id": "runtime-fixture", "repowire_session_id": "durable-fixture",
+                "turn_id": "turn-fixture", "authority": "bridge_observed", "coverage": "partial", "freshness": "last_observed",
+                "state": [
+                    "lifecycle": ended ? "ended" : "running", "outcome": ended && dynamic ? "succeeded" : "unknown", "conflict": false,
+                ],
+                "observation": [
+                    "type": "activity_observation", "profile": dynamic ? "codex-dynamic-v2" : "codex-mcp-v2",
+                    "runtime_session_id": "runtime-fixture", "turn_id": "turn-fixture", "item_id": subject,
+                    "phase": phase, "status": ended ? "completed" : "inProgress",
+                    "server": dynamic ? NSNull() : "fixture_server", "namespace": dynamic ? "fixture_namespace" : NSNull(),
+                    "tool": "fixture_tool", "labels_limited": false,
+                    "success": dynamic && (ended || inconsistent) ? true : NSNull(),
+                    "error_present": dynamic ? NSNull() : false, "source_inconsistent": inconsistent,
+                    "input_omitted": true, "result_preview": preview, "error_text_omitted": true,
+                ],
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+            return try? RelayAPI.decoder.decode(ReceivedMeshEvent.self, from: data).event
+        }
+        return [
+            event(kind: "mcp", subject: "result-mcp", phase: "started"),
+            event(kind: "mcp", subject: "result-mcp", phase: "completed"),
+            event(kind: "dynamic", subject: "result-empty", phase: "started"),
+            event(kind: "dynamic", subject: "result-empty", phase: "completed"),
+            event(kind: "dynamic", subject: "result-inconsistent", phase: "started", inconsistent: true),
+            event(kind: "dynamic", subject: "result-inconsistent", phase: "completed"),
         ].compactMap { $0 }
     }
 
