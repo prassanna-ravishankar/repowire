@@ -81,7 +81,7 @@ final class FilesMetadataTests: XCTestCase {
             let files = readFilesListTarget(
                 app, title: "Orchestrator",
                 anchor: "Focus, Coordinating the iOS redesign and the relay fix rollout",
-                target: app.buttons.matching(identifier: "info.files"), control: true, name: "About Files entry")
+                targetIdentifier: "info.files", control: true, name: "About Files entry")
         else { return }
         requireControl(files, in: app)
         files.tap()
@@ -89,9 +89,10 @@ final class FilesMetadataTests: XCTestCase {
         guard
             readFilesListTarget(
                 app, title: "Files", anchor: "Orchestrator · loaded Direct messages",
-                target: unavailable, control: false, name: "Unsupported metadata explanation") != nil
+                targetIdentifier: "File metadata is unavailable on this connection.", control: false,
+                name: "Unsupported metadata explanation")
         else { return }
-        XCTAssertEqual(unavailable.count, 1)
+        XCTAssertTrue(unavailable.exists)
         XCTAssertFalse(app.staticTexts["release-notes.txt"].exists)
         capture(app, "Named Accessibility XXXL unsupported metadata readable portion")
     }
@@ -99,7 +100,7 @@ final class FilesMetadataTests: XCTestCase {
     /// Local to the two Files inspection lists. Direction is established by
     /// their source order; this is bounded reading, never a tap retry/fallback.
     private func readFilesListTarget(
-        _ app: XCUIApplication, title: String, anchor: String, target: XCUIElementQuery, control: Bool, name: String
+        _ app: XCUIApplication, title: String, anchor: String, targetIdentifier: String, control: Bool, name: String
     ) -> XCUIElement? {
         let anchors = app.staticTexts.matching(identifier: anchor)
         let anchorAppeared = anchors.element.waitForExistence(timeout: 5)
@@ -124,8 +125,11 @@ final class FilesMetadataTests: XCTestCase {
             let bottom = min(window.maxY, (keyboards + assistantFrames).map { $0.minY }.min() ?? window.maxY)
             let readable = CGRect(x: window.minX, y: top, width: window.width, height: max(0, bottom - top))
                 .intersection(ownerFrame)
-            let count = target.count
-            let item = count == 1 ? target.element : nil
+            let targets =
+                owners.count == 1
+                ? owners[0].descendants(matching: control ? .button : .staticText).matching(identifier: targetIdentifier) : nil
+            let count = targets?.count ?? 0
+            let item = count == 1 ? targets?.element : nil
             let frame = item?.frame ?? .zero
             let hit = item?.isHittable ?? false
             let progressStrings: Set<String> =
@@ -173,8 +177,12 @@ final class FilesMetadataTests: XCTestCase {
             }
             previousProgress = progress
             if landing == 0 {
+                guard firstAnchor.exists else {
+                    XCTFail("Exact initial Files reading anchor disappeared; stop")
+                    return nil
+                }
                 let anchorFrame = firstAnchor.frame
-                guard firstAnchor.exists, firstAnchor.isHittable, ownerFrame.contains(anchorFrame),
+                guard firstAnchor.isHittable, ownerFrame.contains(anchorFrame),
                     readable.contains(anchorFrame),
                     [anchorFrame.minX, anchorFrame.minY, anchorFrame.width, anchorFrame.height].allSatisfy({ $0.isFinite })
                 else {
