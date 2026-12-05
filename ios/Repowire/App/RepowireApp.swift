@@ -77,14 +77,75 @@ struct RootView: View {
                 OnboardingView()
                     .transition(.opacity)
             case .connected:
-                MainView()
-                    .transition(.opacity)
+                #if DEBUG
+                    if ReplyComponentFixture.enabled {
+                        ReplyComponentFixture()
+                    } else {
+                        MainView().transition(.opacity)
+                    }
+                #else
+                    MainView().transition(.opacity)
+                #endif
             }
         }
         .animation(Theme.Motion.standard, value: model.phase)
         .background(KeyboardDismissal())
     }
 }
+
+#if DEBUG
+    /// A component test entrance, independent of the Agents/menu journey.
+    private struct ReplyComponentFixture: View {
+        @Environment(AppModel.self) private var model
+        @State private var attempted = false
+        @State private var selection: Selection?
+        @State private var failure: String?
+
+        static var enabled: Bool {
+            let arguments = ProcessInfo.processInfo.arguments
+            return ["-fixtures", "-recipientSamples", "-replyComponentFixture"].allSatisfy(arguments.contains)
+        }
+
+        nonisolated private struct Selection: Identifiable {
+            let peer: Peer
+            let target: ReplyTarget
+            var id: String { target.id }
+        }
+
+        var body: some View {
+            Group {
+                if let failure {
+                    Text(failure).accessibilityIdentifier("reply.fixture.error")
+                } else {
+                    Text(attempted ? "Reply component dismissed" : "Loading reply fixture")
+                }
+            }
+            .onChange(of: model.lastUpdated, initial: true) { _, date in
+                guard date != nil, !attempted else { return }
+                attempted = true
+                let notes = model.inboxItems.filter { $0.id == "inb-recipient-remote" }
+                guard notes.count == 1, let note = notes.first,
+                    note.kind == "notify", !note.needsReply,
+                    note.fromPeerId == "remote:build-box:p-gpu",
+                    let remote = note.fromRemote, remote.machine == "build-box", remote.peerId == "p-gpu",
+                    let peer = model.peer(for: note), peer.peerId == remote.peerId, peer.machineId == remote.machine,
+                    model.peers.filter({ $0.peerId == remote.peerId && $0.machineId == remote.machine }).count == 1
+                else {
+                    failure = "Reply fixture note or canonical remote peer is missing or ambiguous"
+                    return
+                }
+                selection = Selection(peer: peer, target: ReplyTarget(text: note.text, messageId: note.id, date: note.date))
+            }
+            .onChange(of: model.lastError, initial: true) { _, error in
+                if !attempted, let error {
+                    attempted = true
+                    failure = "Reply fixture load failed: " + error
+                }
+            }
+            .sheet(item: $selection) { item in ReplySheet(peer: item.peer, target: item.target) }
+        }
+    }
+#endif
 
 struct MainView: View {
     @Environment(AppModel.self) private var model

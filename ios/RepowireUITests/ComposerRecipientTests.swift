@@ -29,6 +29,22 @@ final class ComposerRecipientTests: XCTestCase {
         }
     }
 
+    func testComponentReplyGrowsNaturallyAtOrdinaryText() {
+        let app = launch(extra: ["-replyComponentFixture"])
+        let prefix = "To Gpu runner on build-box"
+        let sheet = componentReply(app)
+        expectDestination(app, prefix: prefix)
+        let field = sheet.textViews["composer.text"]
+        let initialHeight = field.frame.height
+        let message = "Line one\nLine two\nEND929"
+        field.tap()
+        field.typeText(message)
+        expectDestination(app, prefix: prefix)
+        checkReplyLayout(app, sheet: sheet, name: "Ordinary natural growth and visible END929 caret") {
+            field.value as? String == message && field.frame.height > initialHeight
+        }
+    }
+
     func testAggregateRecipientPersistsWhileTypingAndAllRemainsReadOnly() {
         let app = launch(extra: ["-draftOwnershipSeed"])
         let destination = expectDestination(app, prefix: "To Orchestrator")
@@ -74,6 +90,26 @@ final class ComposerRecipientTests: XCTestCase {
         let app = launch(extra: ["-rowSamples"], textSize: "UICTContentSizeCategoryAccessibilityXXXL", appearance: "dark")
         let prefix = "To GPU performance and compatibility verification on build-box"
         let sheet = openRemoteReply(app, prefix: prefix)
+        expectDestination(app, prefix: prefix)
+        let field = sheet.textViews["composer.text"]
+        field.tap()
+        field.typeText("I will review the report")
+        expectDestination(app, prefix: prefix)
+        captureReplyLayout(app, sheet: sheet, name: "Known-fit caption after original typing")
+        let continuation = "\nFirst check\nSecond check\nEND929"
+        field.typeText(continuation)
+        expectDestination(app, prefix: prefix)
+        checkReplyLayout(app, sheet: sheet, name: "Known-fit internal input scroll and visible END929 caret") {
+            field.value as? String == "I will review the report" + continuation
+        }
+        XCTAssertEqual(sheet.staticTexts.matching(identifier: "composer.destination").count, 1)
+    }
+
+    func testComponentReplyKeepsFullDestinationAtLargestText() {
+        let app = launch(
+            extra: ["-rowSamples", "-replyComponentFixture"], textSize: "UICTContentSizeCategoryAccessibilityXXXL", appearance: "dark")
+        let prefix = "To GPU performance and compatibility verification on build-box"
+        let sheet = componentReply(app)
         expectDestination(app, prefix: prefix)
         let field = sheet.textViews["composer.text"]
         field.tap()
@@ -197,6 +233,17 @@ final class ComposerRecipientTests: XCTestCase {
         let app = XCUIApplication.fixtures(appearance: appearance, textSize: textSize, extra: ["-recipientSamples"] + extra)
         app.launch()
         return app
+    }
+
+    private func componentReply(_ app: XCUIApplication) -> XCUIElement {
+        let sheet = app.otherElements["reply.sheet"].waitToAppear()
+        captureReplyLayout(app, sheet: sheet, name: "Direct real component before strict leaf contract")
+        XCTAssertEqual(sheet.textViews.matching(identifier: "composer.text").count, 1)
+        XCTAssertEqual(sheet.scrollViews.matching(identifier: "composer.context.scroll").count, 1)
+        XCTAssertEqual(sheet.buttons.matching(identifier: "composer.attach").count, 1)
+        XCTAssertEqual(sheet.buttons.matching(identifier: "composer.send").count, 1)
+        XCTAssertEqual(replyContent(in: sheet).count, 1)
+        return sheet
     }
 
     private func openPeer(_ name: String, app: XCUIApplication) {
