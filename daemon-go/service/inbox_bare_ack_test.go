@@ -107,7 +107,11 @@ func TestSweepLostBareAckPreservesPriorityAndReadFailure(t *testing.T) {
 
 func TestSweepLostBareAckFallbackAndFirstWins(t *testing.T) {
 	for _, reason := range []string{"ack", "declined", "cancelled", "expired", ""} {
-		t.Run(reason, func(t *testing.T) {
+		name := reason
+		if name == "" {
+			name = "missing ledger"
+		}
+		t.Run(name, func(t *testing.T) {
 			f := newInboxFixture(t, config.HumanConfig{})
 			ctx := context.Background()
 			item := &state.InboxItem{ID: "out", Direction: state.InboxOut, Kind: "ask", TraceID: "cid", TraceKind: "ask", CorrelationID: "cid", FromPeerID: string(f.human.PeerID), ToPeerID: string(f.alpha.PeerID), Text: "fixture"}
