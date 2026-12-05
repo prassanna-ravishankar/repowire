@@ -34,14 +34,13 @@ struct JobRunHistoryView: View {
                 }
             } label: {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                    Text("Run history")
+                    Text("Run history").accessibilityIdentifier("jobs.history.expand")
                     if error != nil {
                         Text("Unavailable · open for details and retry").font(.caption).foregroundStyle(Theme.Palette.muted)
                     } else if !loaded {
                         Text("Open to read retained runs").font(.caption).foregroundStyle(Theme.Palette.muted)
                     }
                 }
-                .accessibilityIdentifier("jobs.history.expand")
             }
             .task(id: expanded ? readKey : nil) {
                 guard expanded, loadedKey != readKey, !Task.isCancelled else { return }
