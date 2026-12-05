@@ -15,7 +15,7 @@ public enum RecallFixture: String, Sendable {
     case available, degraded, degradedEmpty, unavailable, offline, missing, sessionChanged
 }
 
-public enum FilesMetadataFixture: String, Sendable { case complete, limited, unsupported }
+public enum FilesMetadataFixture: String, Sendable { case complete, limited, unsupported, saveCopy }
 
 public actor FixtureMesh: MeshService {
     private var peerList: [Peer]
@@ -532,6 +532,19 @@ public actor FixtureMesh: MeshService {
             paneId: "%3", cols: 80, rows: lines.count, capturedAt: FixtureMesh.iso(.now), text: lines.joined(separator: "\n"))
     }
 
+    /// Synthetic verified-read seam only; never a provider or HTTP-proof recording.
+    nonisolated public var boundAttachmentHomeRoute: String? {
+        filesMetadataFixture == .saveCopy ? "https://save-copy-fixture.invalid" : nil
+    }
+
+    public func boundAttachment(id: String, binding: LocalAttachmentBinding) async throws -> BoundAttachmentFile {
+        guard filesMetadataFixture == .saveCopy else { throw BoundAttachmentError.unavailable }
+        guard id == "22222222-2222-4222-8222-222222222222", binding.matches(id),
+            binding.storeId == "11111111-1111-4111-8111-111111111111"
+        else { throw BoundAttachmentError.unconfirmed }
+        return BoundAttachmentFile(data: Data("Save Copy fixture".utf8), filename: "save-copy-fixture.txt")
+    }
+
     public func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef {
         guard data.count <= AttachmentRef.maxBytes else { throw MeshError.attachmentTooLarge(bytes: data.count) }
         return AttachmentRef(
@@ -717,7 +730,7 @@ public actor FixtureMesh: MeshService {
     }
 
     private func filesMetadataPage(mode: FilesMetadataFixture, peer: String, zoom: Zoom) throws -> ConversationPage {
-        let item: [String: Any] = [
+        var item: [String: Any] = [
             "id": "files-source-original", "source": "inbox", "kind": "message", "type": "message", "peer": "p-orch",
             "peer_name": "orchestrator", "from": ["peer_id": "p-orch", "name": "orchestrator", "role": "agent"],
             "excerpt": "Files fixture original source message.", "text": "Files fixture original source message.",
@@ -733,6 +746,26 @@ public actor FixtureMesh: MeshService {
                 ],
             ],
         ]
+        if mode == .saveCopy {
+            item["attachment_evidence"] = [
+                "status": "complete", "omitted_count": 0,
+                "references": [
+                    [
+                        "slot": 0, "attachment_id": "22222222-2222-4222-8222-222222222222",
+                        "filename": "save-copy-fixture.txt", "content_type": "text/plain",
+                        "size": Data("Save Copy fixture".utf8).count, "metadata_limited": false,
+                        "local_open_binding": [
+                            "version": 1, "store_id": "11111111-1111-4111-8111-111111111111",
+                            "instance_id": "22222222-2222-4222-8222-222222222222",
+                        ],
+                    ],
+                    [
+                        "slot": 1, "attachment_id": "33333333-3333-4333-8333-333333333333",
+                        "filename": "unbound-fixture.txt", "size": 3, "metadata_limited": false,
+                    ],
+                ],
+            ]
+        }
         var wire: [String: Any] = ["peer": peer, "zoom": zoom.rawValue, "items": [item]]
         if mode != .unsupported {
             wire["attachment_projection"] = [
