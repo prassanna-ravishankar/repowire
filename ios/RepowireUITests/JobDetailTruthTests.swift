@@ -7,7 +7,18 @@ final class JobDetailTruthTests: XCTestCase {
     /// One affected gate; no answers, sends, older-page walk or broad tour.
     func testDetailReadsAndDisclosures() {
         continueAfterFailure = false
-        for variant in ["normal", "dark", "accessibility-xxxl"] {
+        reportVariants(["normal", "dark", "accessibility-xxxl"])
+        independentReadStates()
+    }
+
+    func testResidualAccessibilityAndIndependentReads() {
+        continueAfterFailure = false
+        reportVariants(["accessibility-xxxl"])
+        independentReadStates()
+    }
+
+    private func reportVariants(_ variants: [String]) {
+        for variant in variants {
             let app = launch("report", variant: variant)
             app.staticTexts["Agent’s report · preview"].waitToAppear()
             XCTAssertFalse(app.staticTexts[tail].exists)
@@ -39,6 +50,9 @@ final class JobDetailTruthTests: XCTestCase {
             app.terminate()
         }
 
+    }
+
+    private func independentReadStates() {
         let missing = launch("latestMissing")
         missing.staticTexts["The latest run is no longer available."].waitToAppear()
         XCTAssertFalse(missing.buttons["jobs.latest"].exists)
@@ -83,11 +97,28 @@ final class JobDetailTruthTests: XCTestCase {
             extra: ["-jobDetailFixture", scenario])
         app.launch()
         app.tab("Agents")
-        let schedule = visible(app.buttons["jobs.recurring.cal-audit"], app)
+        let schedule = intersectingSchedule(app)
         XCTAssertTrue(schedule.isHittable)
         schedule.tap()
         app.navigationBars["Recurring job"].waitToAppear()
         return app
+    }
+
+    private func intersectingSchedule(_ app: XCUIApplication) -> XCUIElement {
+        let schedule = app.buttons["jobs.recurring.cal-audit"]
+        for step in 0...18 {
+            let top = app.navigationBars.firstMatch.frame.maxY
+            let bottom = app.tabBars.firstMatch.frame.minY
+            if schedule.exists, schedule.isHittable, schedule.frame.maxY > top, schedule.frame.minY < bottom { return schedule }
+            guard step < 18 else { break }
+            let list = app.collectionViews.firstMatch
+            let direction: CGFloat = schedule.exists && schedule.frame.maxY <= top ? 0.8 : 0.2
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+                forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: direction)))
+        }
+        capture(app, "failed-exact-schedule-entry")
+        XCTFail("Exact schedule must be hittable and intersect the content viewport")
+        return schedule
     }
 
     @discardableResult

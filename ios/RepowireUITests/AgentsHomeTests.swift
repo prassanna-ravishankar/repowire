@@ -36,13 +36,22 @@ final class AgentsHomeTests: XCTestCase {
         capture(app, "history--offline-agent")
         app.terminate()
 
+        independentReadsAndPresentation()
+    }
+
+    func testResidualIndependentReadsAndPresentation() {
+        continueAfterFailure = false
+        independentReadsAndPresentation()
+    }
+
+    private func independentReadsAndPresentation() {
         let failure = XCUIApplication.fixtures(extra: ["-agentsHomeFixture", "jobsUnavailable"])
         failure.launch()
         failure.tab("Agents")
         let peer = failure.buttons["peer.orchestrator"].waitToAppear()
         visible(failure.staticTexts["Couldn’t refresh scheduled work"], failure).waitToAppear()
         // A jobs failure must not erase the successful roster or its destination.
-        visible(peer, failure).tap()
+        returnToKnownPeer(peer, failure).tap()
         failure.buttons["conversation.info"].waitToAppear()
         XCTAssertTrue(failure.element("conversation.title").label.contains("Orchestrator"))
         capture(failure, "jobs-read-failed--live-conversation-reachable")
@@ -58,13 +67,46 @@ final class AgentsHomeTests: XCTestCase {
             sample.tab("Agents")
             sample.buttons["peer.orchestrator"].waitToAppear()
             capture(sample, "\(variant)--live")
-            visible(sample.buttons["jobs.recurring.cal-audit"], sample).waitToAppear()
+            intersectingSchedule(sample).waitToAppear()
             capture(sample, "\(variant)--scheduled")
             visible(sample.buttons["agents.history"], sample).tap()
             visible(sample.buttons["jobs.recurring.cal-cancelled"], sample).waitToAppear()
             capture(sample, "\(variant)--history")
             sample.terminate()
         }
+    }
+
+    private func intersectingSchedule(_ app: XCUIApplication) -> XCUIElement {
+        let schedule = app.buttons["jobs.recurring.cal-audit"]
+        for step in 0...18 {
+            let top = app.navigationBars.firstMatch.frame.maxY
+            let bottom = app.tabBars.firstMatch.frame.minY
+            if schedule.exists, schedule.isHittable, schedule.frame.maxY > top, schedule.frame.minY < bottom { return schedule }
+            guard step < 18 else { break }
+            let list = app.collectionViews.firstMatch
+            let direction: CGFloat = schedule.exists && schedule.frame.maxY <= top ? 0.8 : 0.2
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+                forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: direction)))
+        }
+        capture(app, "failed-exact-schedule-entry")
+        XCTFail("Exact schedule must be hittable and intersect the content viewport")
+        return schedule
+    }
+
+    private func returnToKnownPeer(_ peer: XCUIElement, _ app: XCUIApplication) -> XCUIElement {
+        // This exact peer was observed before scrolling down to the jobs error.
+        for step in 0...18 {
+            let top = app.navigationBars.firstMatch.frame.maxY
+            let bottom = app.tabBars.firstMatch.frame.minY
+            if peer.exists, peer.isHittable, peer.frame.minY >= top, peer.frame.maxY <= bottom { return peer }
+            guard step < 18 else { break }
+            let list = app.collectionViews.firstMatch
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(
+                forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)))
+        }
+        capture(app, "failed-return-to-known-peer")
+        XCTFail("Previously observed exact peer was not reachable after bounded upward return")
+        return peer
     }
 
     @discardableResult
