@@ -220,6 +220,97 @@ final class FlowTests: XCTestCase {
         }
     }
 
+    /// Residual only: normal and AX interrupted-row review already completed in 47529072011.
+    func testSavedFailedReviewAccessibilityResidual() {
+        let app = XCUIApplication.fixtures(
+            textSize: "UICTContentSizeCategoryAccessibilityXXXL", extra: ["-interruptedSend"])
+        app.launch()
+        app.openOrchestrator()  // This conversation opens at newest; never navigate through an earlier recovery row.
+        func evidence(_ name: String) {
+            let pixels = XCTAttachment(screenshot: app.screenshot())
+            pixels.name = "recovery-ax-failed-residual-\(name)"
+            pixels.lifetime = .keepAlways
+            add(pixels)
+            let hierarchy = XCTAttachment(string: app.debugDescription)
+            hierarchy.name = "recovery-ax-failed-residual-\(name)-hierarchy"
+            hierarchy.lifetime = .keepAlways
+            add(hierarchy)
+        }
+        let jumps = app.buttons.matching(identifier: "conversation.jump")
+        if jumps.count == 1 {
+            let jump = jumps.element(boundBy: 0)
+            evidence("before-known-latest")
+            XCTAssertTrue(jump.isHittable)
+            guard jump.isHittable else { return }
+            jump.tap()
+        }
+        let matches = app.buttons.matching(identifier: "conversation.reviewSaved.fixture-failed")
+        let appeared = matches.element(boundBy: 0).waitForExistence(timeout: 5)
+        evidence("known-latest-exact-target")
+        XCTAssertTrue(appeared, "Missing exact target: stop without guessing scroll direction or another row")
+        XCTAssertEqual(matches.count, 1)
+        guard appeared, matches.count == 1 else { return }
+        let review = matches.element(boundBy: 0)
+        let field = app.textViews["composer.text"]
+        let draft = field.value as? String
+        var landed = false
+        for step in 0...12 {
+            guard review.exists, field.exists else { break }
+            let top = app.navigationBars["Orchestrator"].frame.maxY
+            let bottom = field.frame.minY
+            let frame = review.frame
+            if frame.minY >= top, frame.maxY <= bottom, review.isHittable {
+                landed = true
+                break
+            }
+            guard step < 12, bottom > top, frame.height <= bottom - top else { break }
+            let overflow: CGFloat
+            if frame.minY < top {
+                overflow = top - frame.minY
+            } else if frame.maxY > bottom {
+                overflow = bottom - frame.maxY
+            } else {
+                break
+            }  // In bounds but occluded: no blind tap or direction guess.
+            let height = app.frame.height
+            let middle = (top + bottom) / (2 * height)
+            let distance = min(0.12, max(0.03, abs(overflow) / height))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: middle)).press(
+                forDuration: 0.05,
+                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: middle + (overflow > 0 ? distance : -distance))))
+        }
+        evidence("exact-target-landing")
+        XCTAssertTrue(landed, "Only tap the exact failed-row action fully inside the conversation viewport")
+        guard landed else { return }
+        review.tap()
+        let bodies = app.staticTexts.matching(identifier: "readText.body")
+        let shown = bodies.element(boundBy: 0).waitForExistence(timeout: 5)
+        evidence("review")
+        XCTAssertTrue(shown)
+        XCTAssertEqual(bodies.count, 1)
+        guard shown, bodies.count == 1 else { return }
+        let text = bodies.element(boundBy: 0).label
+        XCTAssertTrue(text.contains("Saved display copy\nFailed fixture upload\n"))
+        XCTAssertTrue(text.contains("Recorded destination peer ID: p-orch"))
+        XCTAssertTrue(text.contains("Recorded reply reference: None"))
+        XCTAssertTrue(text.contains("Recorded detail: Attachment 2 of 2 didn't upload (timed out)"))
+        XCTAssertTrue(text.contains("Sending it again could duplicate the instruction."))
+        XCTAssertTrue(text.contains("Files are not recovered"))
+        XCTAssertTrue(text.contains("Original machine, relay, account and session: Not recorded"))
+        XCTAssertTrue(text.contains("whether the composer says “Reply to”"))
+        let copy = app.buttons["savedMessage.copy"]
+        let close = app.buttons["Close"]
+        XCTAssertTrue(copy.exists && copy.isHittable && close.exists && close.isHittable)
+        copy.tap()  // No paste, send, or clipboard round-trip claim.
+        close.tap()
+        let returned = matches.element(boundBy: 0).waitForExistence(timeout: 5)
+        evidence("returned")
+        XCTAssertTrue(returned)
+        XCTAssertEqual(field.value as? String, draft)
+        XCTAssertEqual(app.buttons.matching(identifier: "conversation.retry").count, 0)
+        app.terminate()
+    }
+
     func testAnAskWaitsForItsReply() {
         let app = XCUIApplication.fixtures()
         app.launch()
