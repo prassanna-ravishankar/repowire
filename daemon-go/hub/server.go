@@ -68,7 +68,10 @@ type Hub struct {
 	inbox *service.Inbox
 	// attachmentRetention is the retention policy (WithRetention), for an
 	// upload that would hit the directory cap; the zero policy keeps files.
-	attachmentRetention state.RetentionPolicy
+	attachmentRetention     state.RetentionPolicy
+	attachmentUploadTimeout time.Duration
+	attachmentBindingsMu    sync.Mutex
+	attachmentBindings      *attachmentBindings
 	// swarmEnabled mounts the swarm snapshot route (experiments.swarm_snapshot).
 	swarmEnabled bool
 	// swarmPlans are the restore plans this daemon issued (swarm_restore.go).

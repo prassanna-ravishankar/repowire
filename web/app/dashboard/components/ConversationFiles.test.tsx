@@ -37,3 +37,32 @@ it("discards previous account/config scope response before publishing metadata",
   await act(async () => finish(response({ items: [item], attachment_projection: projection })));
   expect(result.current.items.map(i => i.id)).toEqual(["new"]); expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it("does not export old-scope bytes after a connection/view change", async () => {
+  const id = "5020c0fe-5501-45f0-bc35-f4be899a22ea", store = "6d3c1dca-61d2-4d85-9846-b85a36fd7d41";
+  const bound = { ...item, attachment_evidence: { status: "complete", references: [{ slot: 0, attachment_id: id, filename: "report.txt", metadata_limited: false, storage_origin: { state: "unknown" }, local_open_binding: { version: 1, store_id: store, instance_id: id } }] } } as ConvItem;
+  let finish!: (response: Response) => void; const fetch = vi.fn(() => new Promise<Response>(resolve => { finish = resolve; })); vi.stubGlobal("fetch", fetch);
+  const create = vi.fn(); vi.stubGlobal("URL", class extends URL { static createObjectURL = create; static revokeObjectURL = vi.fn(); });
+  const { rerender } = render(<ConversationFiles scope="account1" items={[bound]} projection={projection} aggregate={false} hasOlder={false} onSource={() => {}} />);
+  fireEvent.click(screen.getByText("Files")); fireEvent.click(screen.getByRole("button", { name: "Save a copy" }));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  rerender(<ConversationFiles scope="account2" items={[bound]} projection={projection} aggregate={false} hasOlder={false} onSource={() => {}} />);
+  await act(async () => finish(new Response("abc", { headers: { "X-Repowire-Attachment-Binding-Version": "1", "X-Repowire-Attachment-Store": store, "X-Repowire-Attachment-Instance": id, "X-Repowire-Attachment-Size": "3" } })));
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("keeps an unchanged source download through unrelated metadata refresh and revokes its URL on close", async () => {
+  const id = "5020c0fe-5501-45f0-bc35-f4be899a22ea", store = "6d3c1dca-61d2-4d85-9846-b85a36fd7d41";
+  const bound = { ...item, attachment_evidence: { status: "complete", references: [{ slot: 0, attachment_id: id, filename: "report.txt", metadata_limited: false, storage_origin: { state: "unknown" }, local_open_binding: { version: 1, store_id: store, instance_id: id } }] } } as ConvItem;
+  let finish!: (response: Response) => void; const fetch = vi.fn(() => new Promise<Response>(resolve => { finish = resolve; })); vi.stubGlobal("fetch", fetch);
+  const create = vi.fn().mockReturnValue("blob:fixture"), revoke = vi.fn(); vi.stubGlobal("URL", class extends URL { static createObjectURL = create; static revokeObjectURL = revoke; });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const { rerender, container } = render(<ConversationFiles scope="account1" items={[bound]} projection={projection} aggregate={false} hasOlder={false} onSource={() => {}} />);
+  fireEvent.click(screen.getByText("Files")); fireEvent.click(screen.getByRole("button", { name: "Save a copy" }));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+  rerender(<ConversationFiles scope="account1" items={[{ ...bound }, { ...item, id: "unrelated" }]} projection={projection} aggregate={false} hasOlder={false} onSource={() => {}} />);
+  await act(async () => finish(new Response("abc", { headers: { "X-Repowire-Attachment-Binding-Version": "1", "X-Repowire-Attachment-Store": store, "X-Repowire-Attachment-Instance": id, "X-Repowire-Attachment-Size": "3" } })));
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1)); expect(click).toHaveBeenCalledTimes(1); expect(fetch).toHaveBeenCalledTimes(1);
+  const details = container.querySelector("details")!; details.open = false; fireEvent(details, new Event("toggle"));
+  expect(revoke).toHaveBeenCalledWith("blob:fixture"); click.mockRestore();
+});

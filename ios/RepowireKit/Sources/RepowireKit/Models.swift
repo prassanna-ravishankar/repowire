@@ -495,13 +495,15 @@ public struct AttachmentRef: Codable, Hashable, Sendable {
     public var filename: String?
     public var size: Int?
     public var contentType: String?
+    public var binding: LocalAttachmentBinding?
 
-    public init(id: String?, path: String?, filename: String?, size: Int?, contentType: String?) {
+    public init(id: String?, path: String?, filename: String?, size: Int?, contentType: String?, binding: LocalAttachmentBinding? = nil) {
         self.id = id
         self.path = path
         self.filename = filename
         self.size = size
         self.contentType = contentType
+        self.binding = binding
     }
 
     /// The daemon refuses a larger file (`maxAttachmentFileSize`, 10 MB).
@@ -515,6 +517,7 @@ public struct AttachmentRef: Codable, Hashable, Sendable {
         if let filename { out["filename"] = filename }
         if let size { out["size"] = size }
         if let contentType { out["content_type"] = contentType }
+        if let binding, binding.matches(id) { out["binding"] = binding.payload }
         return out
     }
 }

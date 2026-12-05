@@ -15,16 +15,15 @@ package hub
 
 import (
 	"context"
-	"fmt"
-	"io"
+	"errors"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/repowire/repowire/daemon-go/state"
 )
@@ -64,144 +63,166 @@ func attachmentDirSize(dir string) int64 {
 }
 
 func (h *Hub) uploadAttachment(w http.ResponseWriter, r *http.Request) {
-	// Cap the multipart parse so a huge upload can't exhaust memory; the file
-	// itself is streamed to disk below with an exact byte-count guard.
-	if err := r.ParseMultipartForm(8192); err != nil && err != http.ErrNotMultipart {
-		writeError(w, http.StatusUnprocessableEntity, "malformed multipart form: "+err.Error())
+	timeout := h.attachmentUploadTimeout
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	rc := http.NewResponseController(w)
+	if rc.SetReadDeadline(time.Now().Add(timeout)) != nil {
+		writeError(w, http.StatusServiceUnavailable, "Attachment upload deadline unavailable")
+		return
+	}
+	defer rc.SetReadDeadline(time.Time{})
+	r.Body = http.MaxBytesReader(w, r.Body, maxAttachmentFileSize+64*1024)
+	defer r.Body.Close()
+	store, err := h.attachmentBindingStore(true)
+	if err != nil {
+		writeError(w, 500, "Attachment storage unavailable")
+		return
+	}
+	admission, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	if err = store.acquire(admission); err != nil {
+		writeError(w, 503, "Attachment upload busy or cancelled")
+		return
+	}
+	defer store.release()
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+	if err = r.ParseMultipartForm(8192); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, 413, "Attachment request exceeds limit")
+		} else {
+			writeError(w, 422, "Malformed or incomplete attachment upload")
+		}
+		return
+	}
+	if r.MultipartForm == nil || len(r.MultipartForm.Value) != 0 || len(r.MultipartForm.File) != 1 || len(r.MultipartForm.File["file"]) != 1 {
+		writeError(w, 422, "Exactly one file part is required")
 		return
 	}
 	file, header, err := r.FormFile("file")
 	if err != nil {
-		writeError(w, http.StatusUnprocessableEntity, "missing 'file' field")
+		writeError(w, 422, "Missing file part")
 		return
 	}
 	defer file.Close()
-
-	// Early reject on a declared size over the per-file cap (Python checks
-	// file.size first). header.Size is the multipart-declared length.
 	if header.Size > maxAttachmentFileSize {
-		writeError(w, http.StatusRequestEntityTooLarge,
-			fmt.Sprintf("File too large (max %dMB)", maxAttachmentFileSize/1024/1024))
+		writeError(w, 413, "File exceeds 10 MiB limit")
 		return
 	}
-
-	dir := AttachmentsDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to create attachments dir: "+err.Error())
+	// The same owner admission serializes quota/publication with retention.
+	if _, err = expireAttachments(r.Context(), store.bytesDir, h.attachmentRetention.ContentCutoff(time.Now()), h.attachmentRefs); err != nil {
+		writeError(w, 503, "Attachment retention state unavailable")
 		return
 	}
-
-	// The store's sweep expires files hourly; an upload that would hit the
-	// cap clears expired files itself rather than wait for it.
-	used := attachmentDirSize(dir)
-	if used+max(header.Size, 0) > maxAttachmentDirSize {
-		if n, err := expireAttachments(r.Context(), dir, h.attachmentRetention.ContentCutoff(time.Now()), h.attachmentRefs); err != nil {
-			log.Printf("attachments: kept every file at the cap: %v", err)
-		} else if n > 0 {
-			used = attachmentDirSize(dir)
-		}
-	}
-	if used >= maxAttachmentDirSize {
-		writeError(w, http.StatusInsufficientStorage,
-			fmt.Sprintf("Attachments directory full (%dMB used, %dMB cap). Files expire after retention.content_days.",
-				used/1024/1024, maxAttachmentDirSize/1024/1024))
+	if err = store.cleanupBindings(h.attachmentRetention.ContentCutoff(time.Now())); err != nil {
+		writeError(w, 503, "Attachment binding state unavailable")
 		return
 	}
-
-	ext := filepath.Ext(header.Filename)
-	if ext == "" {
-		ext = ".bin"
-	}
-	id := uuid.NewString()[:8]
-	dest := filepath.Join(dir, id+ext)
-
-	out, err := os.Create(dest)
+	record, err := store.publish(r.Context(), file, header.Filename, header.Header.Get("Content-Type"))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to open attachment for write: "+err.Error())
+		if errors.Is(err, errAttachmentCapacity) {
+			writeError(w, 507, "Attachment storage capacity reached")
+		} else {
+			writeError(w, 500, "Attachment upload could not be published")
+		}
 		return
 	}
-
-	var size int64
-	buf := make([]byte, 8192)
-	for {
-		n, rerr := file.Read(buf)
-		if n > 0 {
-			size += int64(n)
-			if size > maxAttachmentFileSize {
-				out.Close()
-				_ = os.Remove(dest)
-				writeError(w, http.StatusRequestEntityTooLarge,
-					fmt.Sprintf("File too large (max %dMB)", maxAttachmentFileSize/1024/1024))
-				return
-			}
-			if used+size > maxAttachmentDirSize {
-				out.Close()
-				_ = os.Remove(dest)
-				writeError(w, http.StatusInsufficientStorage,
-					fmt.Sprintf("Attachments directory would exceed cap (%dMB). Files expire after retention.content_days.",
-						maxAttachmentDirSize/1024/1024))
-				return
-			}
-			if _, werr := out.Write(buf[:n]); werr != nil {
-				out.Close()
-				_ = os.Remove(dest)
-				writeError(w, http.StatusInternalServerError, "failed writing attachment: "+werr.Error())
-				return
-			}
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			out.Close()
-			_ = os.Remove(dest)
-			writeError(w, http.StatusInternalServerError, "failed reading upload: "+rerr.Error())
-			return
-		}
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(dest)
-		writeError(w, http.StatusInternalServerError, "failed closing attachment: "+err.Error())
-		return
-	}
-
-	filename := header.Filename
-	if filename == "" {
-		filename = filepath.Base(dest)
-	}
-	contentType := header.Header.Get("Content-Type")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":           id,
-		"path":         dest,
-		"filename":     filename,
-		"size":         size,
-		"content_type": contentType,
-	})
+	writeJSON(w, 200, map[string]any{"id": record.InstanceID, "path": filepath.Join(store.bytesDir, record.Basename), "filename": record.Filename, "size": record.Size, "content_type": record.ContentType, "binding": record.attachmentBindingDescriptor})
 }
 
 func (h *Hub) getAttachment(w http.ResponseWriter, r *http.Request) {
+	if len(r.Header.Values(bindingVersionHeader)) > 0 || len(r.Header.Values(bindingStoreHeader)) > 0 || len(r.Header.Values(bindingInstanceHeader)) > 0 {
+		h.getBoundAttachment(w, r)
+		return
+	}
 	id := r.PathValue("attachment_id")
 	if id == "" {
-		writeError(w, http.StatusNotFound, "Not found")
+		writeError(w, 404, "Attachment not found")
 		return
 	}
 	dir := AttachmentsDir()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "Not found")
+		writeError(w, 404, "Attachment not found")
 		return
 	}
-	for _, e := range entries {
-		name := e.Name()
-		stem := strings.TrimSuffix(name, filepath.Ext(name))
-		if stem == id {
-			full := filepath.Join(dir, name)
-			w.Header().Set("Content-Disposition", "attachment; filename="+name)
-			http.ServeFile(w, r, full)
-			return
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.TrimSuffix(name, filepath.Ext(name)) != id {
+			continue
 		}
+		file, err := openOwnedAttachment(dir, name, false)
+		if err != nil {
+			continue
+		}
+		defer file.Close()
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+		info, err := file.Stat()
+		if err != nil {
+			break
+		}
+		http.ServeContent(w, r, name, info.ModTime(), file)
+		return
 	}
-	writeError(w, http.StatusNotFound, "Attachment not found")
+	writeError(w, 404, "Attachment not found")
+}
+
+func (h *Hub) getBoundAttachment(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("attachment_id")
+	if len(r.Header.Values(bindingVersionHeader)) != 1 || len(r.Header.Values(bindingStoreHeader)) != 1 || len(r.Header.Values(bindingInstanceHeader)) != 1 {
+		writeError(w, 422, "Invalid attachment binding request")
+		return
+	}
+	if r.Header.Get(bindingVersionHeader) != "1" || !canonicalAttachmentUUID(id) || r.Header.Get(bindingInstanceHeader) != id || !canonicalAttachmentUUID(r.Header.Get(bindingStoreHeader)) {
+		writeError(w, 422, "Invalid attachment binding request")
+		return
+	}
+	rc := http.NewResponseController(w)
+	if rc.SetWriteDeadline(time.Now().Add(60*time.Second)) != nil {
+		writeError(w, 503, "Attachment download deadline unavailable")
+		return
+	}
+	defer rc.SetWriteDeadline(time.Time{})
+	store, err := h.attachmentBindingStore(false)
+	if err != nil || store == nil || store.id != r.Header.Get(bindingStoreHeader) {
+		writeError(w, 404, "Bound attachment unavailable")
+		return
+	}
+	select {
+	case store.readers <- struct{}{}:
+		defer func() { <-store.readers }()
+	default:
+		writeError(w, 503, "Attachment downloads busy")
+		return
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	bytes, record, err := store.verifiedBytes(id)
+	if err != nil {
+		writeError(w, 404, "Bound attachment unavailable")
+		return
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	w.Header().Set(bindingVersionHeader, "1")
+	w.Header().Set(bindingStoreHeader, store.id)
+	w.Header().Set(bindingInstanceHeader, id)
+	w.Header().Set(bindingSizeHeader, strconv.Itoa(len(bytes)))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": attachmentExportName(record.Filename)}))
+	w.Header().Set("Content-Length", strconv.Itoa(len(bytes)))
+	w.WriteHeader(200)
+	_, _ = w.Write(bytes)
 }
 
 // attachmentReferrer lists the attachments stored messages still carry
@@ -222,9 +243,23 @@ func (h *Hub) WithRetention(p state.RetentionPolicy, refs attachmentReferrer) *H
 // the store's sweep (state.RetentionPlugs). It runs after the tables, so the
 // references it reads are the content the sweep kept. Best-effort.
 func (h *Hub) ExpireAttachments(ctx context.Context, p state.RetentionPolicy, now time.Time) map[string]int {
-	n, err := expireAttachments(ctx, AttachmentsDir(), p.ContentCutoff(now), h.attachmentRefs)
+	store, err := h.attachmentBindingStore(false)
 	if err != nil {
-		log.Printf("retention: kept every attachment: %v", err)
+		log.Print("retention: attachment binding state unavailable")
+		return map[string]int{"attachments.delete": 0}
+	}
+	if store != nil {
+		if err = store.acquire(ctx); err != nil {
+			return map[string]int{"attachments.delete": 0}
+		}
+		defer store.release()
+	}
+	n, err := expireAttachments(ctx, AttachmentsDir(), p.ContentCutoff(now), h.attachmentRefs)
+	if err == nil && store != nil {
+		err = store.cleanupBindings(p.ContentCutoff(now))
+	}
+	if err != nil {
+		log.Print("retention: attachment expiry incomplete")
 	}
 	return map[string]int{"attachments.delete": n}
 }
