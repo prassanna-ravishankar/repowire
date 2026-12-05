@@ -101,7 +101,9 @@ final class FilesMetadataTests: XCTestCase {
         let bars = app.navigationBars.allElementsBoundByIndex.filter { $0.isHittable }.map { $0.frame }
         let tabs = app.tabBars.allElementsBoundByIndex.filter { $0.isHittable }.map { $0.frame }
         let keyboards = app.keyboards.allElementsBoundByIndex.map { $0.frame }
-        let assistants = app.toolbars.allElementsBoundByIndex.filter { $0.identifier == "KeyboardAssistant" }.map { $0.frame }
+        let assistantOwners = app.otherElements.matching(identifier: "SystemInputAssistantView")
+        let assistantCount = assistantOwners.count
+        let assistants = assistantOwners.allElementsBoundByIndex.map { $0.frame }
         let composers = app.textViews.matching(identifier: "composer.text").allElementsBoundByIndex.filter { $0.isHittable }.map {
             $0.frame
         }
@@ -121,6 +123,7 @@ final class FilesMetadataTests: XCTestCase {
         facts.lifetime = .keepAlways
         add(facts)
         capture(app, "Before physical control assertion")
+        XCTAssertLessThanOrEqual(assistantCount, 1)
         XCTAssertTrue(exists)
         XCTAssertTrue(element.isHittable)
         XCTAssertTrue(finite && !frame.isEmpty && usable.contains(frame))
