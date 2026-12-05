@@ -20,14 +20,38 @@ import (
 	"github.com/repowire/repowire/daemon-go/service"
 )
 
+// Hook metadata uses HOME, not REPOWIRE_CACHE_DIR. Prove the owned root
+// before WSHookMetaPath (which creates its directory), then capture one path
+// for every fixture mutation. This helper is only for the fixed pane-29 tests.
+func ownedPane29MetadataPath(t *testing.T) string {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	resolved, err := os.UserHomeDir()
+	if err != nil || resolved != home {
+		t.Fatalf("owned HOME not resolved: %q %v", resolved, err)
+	}
+	want := filepath.Join(home, ".cache", "repowire", "logs", "ws-hook-29.meta.json")
+	path := hooks.WSHookMetaPath("%29")
+	rel, err := filepath.Rel(home, path)
+	if err != nil || path != want || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		t.Fatalf("pane metadata escaped owned HOME: path=%q relative=%q err=%v", path, rel, err)
+	}
+	t.Logf("owned pane fixture HOME=%q metadata=%q", home, path)
+	return path
+}
+
 // The 2026-11-25 rollout: the pane's hook was started as repow-1-e9cb2c1d and
 // still claimed it, while the pane metadata it rewrites on every connect named
 // the identity it last confirmed for the same agent pid.
 func TestPaneBackedConnectClaimsTheConfirmedIdentity(t *testing.T) {
-	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
+	metaPath := ownedPane29MetadataPath(t)
 	pid := os.Getpid()
 	raw, _ := json.Marshal(map[string]any{"peer_id": "repow-1-05ee4cfe", "agent_pid": pid})
-	if err := os.WriteFile(hooks.WSHookMetaPath("%29"), raw, 0o600); err != nil {
+	if err := os.WriteFile(metaPath, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	pane, stale := "%29", proto.PeerID("repow-1-e9cb2c1d")
@@ -68,7 +92,7 @@ func (l liveSet) PIDAlive(pid int) bool { return l[pid] }
 // than on the mapping that holds the folder name.
 func TestRestartedDaemonReconnectsAPaneUnderItsLatestIdentity(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG_DIR", t.TempDir())
-	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
+	metaPath := ownedPane29MetadataPath(t)
 	path, pane, pid := t.TempDir(), "%29", os.Getpid()
 	mapping := func(id, name string, agentPID int) *proto.SessionMapping {
 		return &proto.SessionMapping{SessionID: proto.PeerID(id), DisplayName: proto.DisplayName(name), Circle: "1",
@@ -88,10 +112,10 @@ func TestRestartedDaemonReconnectsAPaneUnderItsLatestIdentity(t *testing.T) {
 		{"without metadata the stale claim falls to name reclaim", nil, "repow-1-01abdd10"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_ = os.Remove(hooks.WSHookMetaPath(pane))
+			_ = os.Remove(metaPath)
 			if tc.meta != nil {
 				raw, _ := json.Marshal(tc.meta)
-				if err := os.WriteFile(hooks.WSHookMetaPath(pane), raw, 0o600); err != nil {
+				if err := os.WriteFile(metaPath, raw, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
