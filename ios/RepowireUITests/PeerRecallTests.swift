@@ -97,6 +97,45 @@ final class PeerRecallTests: XCTestCase {
         app.buttons["conversation.info"].waitToAppear().tap()
         // Existing About list: a real reading gesture exposes the inspection entry.
         app.swipeUp()
+        if peer == "gpu-runner" {
+            // The first gesture expands the native medium sheet. Its List
+            // remains at the top at Accessibility Large; scroll that owner once.
+            let machines = app.staticTexts.matching(identifier: "info.machine")
+            let machineAppeared = machines.element(boundBy: 0).waitForExistence(timeout: 5)
+            let lists = app.collectionViews.containing(.staticText, identifier: "info.machine")
+            capture(app, "Expanded remote About before scoped reading gesture")
+            XCTAssertTrue(machineAppeared)
+            XCTAssertEqual(machines.count, 1)
+            XCTAssertEqual(machines.element(boundBy: 0).label, "Machine, build-box")
+            XCTAssertEqual(lists.count, 1)
+            XCTAssertTrue(lists.element(boundBy: 0).isHittable)
+            lists.element(boundBy: 0).swipeUp()
+            let entries = app.buttons.matching(identifier: "info.searchHistory")
+            let appeared = entries.element(boundBy: 0).waitForExistence(timeout: 5)
+            let count = entries.count
+            let candidate = count == 1 ? entries.element(boundBy: 0) : nil
+            let frame = candidate?.frame ?? .zero
+            let hittable = candidate?.isHittable ?? false
+            let bars = app.navigationBars.allElementsBoundByIndex.filter {
+                $0.isHittable && $0.buttons.matching(NSPredicate(format: "label == %@", "Close")).count == 1
+            }
+            let top = bars.map { $0.frame.maxY }.max() ?? app.frame.maxY
+            let keyboards = app.keyboards.allElementsBoundByIndex.map { $0.frame }
+            let bottom = min(app.frame.maxY, keyboards.map { $0.minY }.min() ?? app.frame.maxY)
+            let usable = CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: max(0, bottom - top))
+            let facts = XCTAttachment(
+                string:
+                    "appeared=\(appeared) count=\(count) frame=\(frame) hittable=\(hittable) bars=\(bars.map { $0.frame }) keyboards=\(keyboards) usable=\(usable)"
+            )
+            facts.name = "Remote About Search history entry operands (sequential)"
+            facts.lifetime = .keepAlways
+            add(facts)
+            capture(app, "Remote About after one scoped reading gesture")
+            XCTAssertTrue(appeared)
+            XCTAssertEqual(count, 1)
+            XCTAssertEqual(bars.count, 1)
+            XCTAssertTrue(hittable && !frame.isEmpty && usable.contains(frame))
+        }
         let entry = app.buttons["info.searchHistory"]
         XCTAssertTrue(entry.waitToAppear().isHittable)
         entry.tap()
