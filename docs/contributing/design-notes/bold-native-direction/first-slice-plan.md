@@ -1,6 +1,6 @@
 # First presentation slice: Inbox hierarchy
 
-Planning only. The three-screen study is accepted as a reviewable artifact, not as permission to change the app. Await Prass’s direction response and explicit implementation alignment. No additional visual-study rounds, app edits, CI or simulator runs are proposed now.
+The three-screen study is accepted as a reviewable artifact, not as permission to ship a redesign. Prass’s instruction to keep pushing and Anya’s subsequent alignment authorize a reversible local two-file candidate once independent plan critique closes; no additional response wait is imposed. Native execution, CI, merge and distribution remain separate gates. No additional broad visual-study rounds are proposed.
 
 ## Recommendation
 
