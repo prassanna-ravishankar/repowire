@@ -426,7 +426,8 @@ final class AppModel {
     private static func fixtureMesh() -> FixtureMesh {
         FixtureMesh(
             registry: fixtureRegistry, nameless: fixtureNameless, excerptOnly: fixtureExcerptOnly,
-            rowSamples: ProcessInfo.processInfo.arguments.contains("-rowSamples"))
+            rowSamples: ProcessInfo.processInfo.arguments.contains("-rowSamples"),
+            compactRecipients: ProcessInfo.processInfo.arguments.contains("-compactRecipientEntry"))
     }
 
     /// `-excerptOnly`: /conversation as a daemon before v0.22.0 serves it.

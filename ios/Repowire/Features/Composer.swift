@@ -89,6 +89,10 @@ struct Composer: View {
     @State private var pickingPhoto = false
     @State private var pickingFile = false
     @State private var photos: [PhotosPickerItem] = []
+    @State private var recipientInfo: ReadText?
+    #if DEBUG
+        @State private var compactFileSeeded = false
+    #endif
 
     private struct Draft {
         let peerId: String
@@ -133,28 +137,7 @@ struct Composer: View {
                     .padding(.horizontal, Theme.Space.s)
                     .accessibilityIdentifier("composer.error")
             }
-            if let replyLine {
-                HStack(spacing: Theme.Space.s) {
-                    Label(replyLine, systemImage: "arrowshape.turn.up.left.fill")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.Palette.accent)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Button("Send a new message instead", systemImage: "xmark", action: dismissReply)
-                        .labelStyle(.iconOnly)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.Palette.muted)
-                        .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-                        .contentShape(.rect)
-                        .accessibilityIdentifier("composer.reply.dismiss")
-                }
-                .padding(.leading, Theme.Space.m)
-                .transition(.opacity)
-                // A container of its own, so the id names the row and the
-                // dismiss button keeps its own.
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("composer.reply")
-            }
+            recipientCue
             // One pill, as ChatGPT draws it: + on the left, what you write, send on the right.
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 if !attachments.isEmpty {
@@ -195,6 +178,21 @@ struct Composer: View {
         }
         .padding(.horizontal, Theme.Space.m)
         .padding(.vertical, Theme.Space.s)
+        #if DEBUG
+            .onAppear {
+                let arguments = ProcessInfo.processInfo.arguments
+                if arguments.contains("-fixtures"), CompactRecipientEntry.requested == .conversation,
+                    arguments.contains("-compactRecipientSampleFile"), peer.peerId == "p-gpu", !compactFileSeeded
+                {
+                    compactFileSeeded = true
+                    attachments = [
+                        PendingAttachment(
+                            data: Data("compact recipient fixture".utf8), filename: "compact-recipient.txt", contentType: "text/plain")
+                    ]
+                }
+            }
+        #endif
+        .sheet(item: $recipientInfo) { ReadTextSheet(item: $0) }
         .photosPicker(
             isPresented: $pickingPhoto, selection: $photos, maxSelectionCount: max(1, PendingAttachment.maxCount - attachments.count),
             selectionBehavior: .ordered, matching: .images
@@ -239,12 +237,84 @@ struct Composer: View {
     /// A written answer to the open ask; attachments go as a message of their own.
     private var replying: Bool { replyTo != nil && quote == nil && attachments.isEmpty }
 
-    /// The slim chip above the field: the ask it answers, or the quote.
-    private var replyLine: String? {
-        // The reply sheet shows the quoted message itself: no chip for it.
-        if quote != nil { return nil }
-        guard let replyTo else { return nil }
-        return "Replying to \(model.name(id: replyTo.fromPeerId, fallback: replyTo.from))"
+    /// Read-only presentation of the exact branch used by send().
+    private var recipient: Peer? {
+        if replying, let replyTo { return replyTo.fromPeerId.flatMap(model.peer(id:)) }
+        return peer
+    }
+
+    private var recipientName: String {
+        if replying, let replyTo { return model.name(id: replyTo.fromPeerId, fallback: replyTo.from) }
+        return model.name(peer)
+    }
+
+    private var recipientMachine: String? { recipient.flatMap(model.machineName) }
+    private var recipientAction: String { replying ? "Reply to" : "To" }
+    private var recipientLabel: String {
+        "\(recipientAction) \(recipientName). Machine: \(recipientMachine ?? "Unknown")"
+    }
+
+    /// A display-only snapshot at opening, never a destination selection or lock.
+    private var recipientDetails: String {
+        let address = recipient.flatMap(model.address) ?? "Unknown"
+        let id = recipient?.peerId ?? "Unknown"
+        let reference = replying ? replyTo?.fromPeerId : nil
+        let source = reference.flatMap { $0 == id ? nil : "\nSource reference ID: \($0)" } ?? ""
+        return """
+            Destination at opening
+
+            Name: \(recipientName)
+            Machine: \(recipientMachine ?? "Unknown")
+            Address: \(address)
+            Peer ID: \(id)\(source)
+            """
+    }
+
+    private var recipientCue: some View {
+        HStack(spacing: Theme.Space.s) {
+            HStack(spacing: Theme.Space.xs) {
+                Text(recipientAction)
+                    .foregroundStyle(Theme.Palette.muted)
+                    .fixedSize()
+                Text(recipientName)
+                    .fontWeight(.semibold)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("·")
+                    .foregroundStyle(Theme.Palette.muted)
+                Text(recipientMachine ?? "Machine unknown")
+                    .foregroundStyle(Theme.Palette.muted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .font(.footnote)
+            // A single noninteractive cue leaf; never mark the composer's ancestor.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(recipientLabel)
+            .accessibilityIdentifier("composer.destination")
+            Spacer(minLength: 0)
+            Button("Recipient details", systemImage: "info.circle") {
+                recipientInfo = ReadText(title: "Recipient at opening", text: recipientDetails)
+            }
+            .labelStyle(.iconOnly)
+            .font(.footnote)
+            .foregroundStyle(Theme.Palette.muted)
+            .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+            .contentShape(.rect)
+            .accessibilityValue(recipientLabel)
+            .accessibilityIdentifier("composer.recipient.info")
+            if replyTo != nil, quote == nil {
+                Button("Send a new message instead", systemImage: "xmark", action: dismissReply)
+                    .labelStyle(.iconOnly)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.Palette.muted)
+                    .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                    .contentShape(.rect)
+                    .accessibilityIdentifier("composer.reply.dismiss")
+            }
+        }
+        .padding(.leading, Theme.Space.m)
+        .accessibilityElement(children: .contain)
     }
 
     /// The quote as markdown at the top of the message, cut to a few lines.

@@ -24,7 +24,10 @@ public actor FixtureMesh: MeshService {
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
 
-    public init(now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false) {
+    public init(
+        now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
+        compactRecipients: Bool = false
+    ) {
         self.registry = registry
         self.excerptOnly = excerptOnly
         let stamp = { (minutesAgo: Double) in FixtureMesh.iso(now.addingTimeInterval(-minutesAgo * 60)) }
@@ -224,6 +227,21 @@ public actor FixtureMesh: MeshService {
             }
             remotePeers[0].remoteLabel = "GPU performance and compatibility verification on build-box"
         }
+        if compactRecipients {
+            let label = "Release coordination and compatibility verification"
+            if let index = peerList.firstIndex(where: { $0.peerId == "p-orch" }) { peerList[index].label = label }
+            remotePeers[0].remoteLabel = label
+            var question = InboxItem(
+                id: "inb-compact-question", kind: "ask", from: "gpu-runner", text: "Which compatibility report should I read?",
+                createdAt: stamp(0), correlationId: "ask-compact-question", answerable: true, fromPeerId: "remote:build-box:p-gpu")
+            question.fromRemote = RemoteRef(machine: "build-box", peerId: "p-gpu", address: "p-gpu@build-box")
+            var note = InboxItem(
+                id: "inb-compact-quote", kind: "notify", from: "gpu-runner", text: "The compatibility report is ready.",
+                createdAt: stamp(1), read: true, fromPeerId: "remote:build-box:p-gpu")
+            note.fromRemote = question.fromRemote
+            inboxItems += [question, note]
+        }
+
     }
 
     public func validate() async throws {}

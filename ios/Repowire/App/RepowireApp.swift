@@ -72,14 +72,93 @@ struct RootView: View {
                 OnboardingView()
                     .transition(.opacity)
             case .connected:
-                MainView()
-                    .transition(.opacity)
+                #if DEBUG
+                    if let entry = CompactRecipientEntry.requested {
+                        CompactRecipientFixture(entry: entry)
+                    } else {
+                        MainView().transition(.opacity)
+                    }
+                #else
+                    MainView().transition(.opacity)
+                #endif
             }
         }
         .animation(Theme.Motion.standard, value: model.phase)
         .background(KeyboardDismissal())
     }
 }
+
+#if DEBUG
+    enum CompactRecipientEntry: String {
+        case conversation, quote, invalid
+        static var requested: Self? {
+            let arguments = ProcessInfo.processInfo.arguments
+            guard arguments.contains("-fixtures"), let index = arguments.firstIndex(of: "-compactRecipientEntry") else { return nil }
+            guard arguments.indices.contains(index + 1) else { return .invalid }
+            return Self(rawValue: arguments[index + 1]) ?? .invalid
+        }
+    }
+
+    private struct CompactRecipientFixture: View {
+        @Environment(AppModel.self) private var model
+        let entry: CompactRecipientEntry
+        @State private var attempted = false
+        @State private var peerKey: String?
+        @State private var target: ReplyTarget?
+        @State private var failure: String?
+
+        var body: some View {
+            Group {
+                if let failure {
+                    Text(failure).accessibilityIdentifier("compact.fixture.error")
+                } else if entry == .quote {
+                    MainView()
+                } else if let peerKey {
+                    NavigationStack { ConversationView(peerId: peerKey) }
+                } else {
+                    Text("Loading compact recipient fixture")
+                }
+            }
+            .onChange(of: model.lastUpdated, initial: true) { _, date in
+                guard date != nil, !attempted else { return }
+                attempted = true
+                let id = entry == .conversation ? "inb-compact-question" : "inb-compact-quote"
+                let items = model.inboxItems.filter { $0.id == id }
+                guard entry != .invalid, items.count == 1, let item = items.first,
+                    let remote = item.fromRemote, remote.machine == "build-box", remote.peerId == "p-gpu",
+                    item.fromPeerId == "remote:build-box:p-gpu", let peer = model.peer(for: item),
+                    peer.peerId == remote.peerId, peer.machineId == remote.machine,
+                    model.peers.filter({ $0.peerId == remote.peerId && $0.machineId == remote.machine }).count == 1
+                else {
+                    failure = "Missing or ambiguous canonical compact recipient fixture"
+                    return
+                }
+                if entry == .conversation {
+                    guard item.needsReply, model.needsYou(from: peer).contains(where: { $0.correlationId == item.correlationId }) else {
+                        failure = "Remote fixture question is not an actual open question"
+                        return
+                    }
+                    peerKey = item.fromPeerId
+                } else {
+                    guard item.kind == "notify", !item.needsReply else {
+                        failure = "Quote fixture is not an ordinary message"
+                        return
+                    }
+                    target = ReplyTarget(text: item.text, messageId: item.id, date: item.date)
+                }
+            }
+            .onChange(of: model.lastError, initial: true) { _, error in
+                if !attempted, let error {
+                    attempted = true
+                    failure = error
+                }
+            }
+            .sheet(item: $target) { target in
+                if let peer = model.peer(id: "remote:build-box:p-gpu") { ReplySheet(peer: peer, target: target) }
+            }
+        }
+    }
+#endif
 
 struct MainView: View {
     @Environment(AppModel.self) private var model
