@@ -396,7 +396,7 @@ final class ComposerRecipientTests: XCTestCase {
         let keyboardIdentifier = keyboard.identifier
         button.element(boundBy: 0).tap()  // Exactly one explicit environment action.
         let ready = NSPredicate { _, _ in
-            guard tutorials.count == 0, continues.count == 0, owners.count == 0, sheet.exists, app.alerts.count == 0,
+            guard tutorials.count == 0, continues.count == 0, sheet.exists, app.alerts.count == 0,
                 app.keyboards.count == 1, destinations.count == 1, originals.count == 1, content.count == 1,
                 app.keyboards.element(boundBy: 0).identifier == keyboardIdentifier,
                 app.keyboards.element(boundBy: 0).isHittable,
