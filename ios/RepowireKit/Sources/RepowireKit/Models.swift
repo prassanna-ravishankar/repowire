@@ -575,6 +575,15 @@ public struct AskThread: Decodable, Hashable, Sendable {
     public var open: Bool
     /// The holder's assistant turns since it was handed the ask; -1 when not counted.
     public var holderTurns: Int?
+    /// Optional source envelope. Older daemons/fixtures remain status-only.
+    public var id: String?
+    public var kind: String?
+    public var from: RecordedWireParty?
+    public var holder: RecordedWireParty?
+    public var via: [RecordedWireParty]?
+    public var protected: Bool?
+    public var protectedBy: String?
+    public var stages: [RecordedWireStage]?
 
     public init(state: String, open: Bool, holderTurns: Int? = nil) {
         self.state = state
