@@ -1,0 +1,416 @@
+package codexbridge
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/repowire/repowire/daemon-go/hub"
+	"github.com/repowire/repowire/daemon-go/peer"
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/relay"
+	"github.com/repowire/repowire/daemon-go/relayserver"
+	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
+)
+
+type activityNoProcesses struct{}
+
+func (activityNoProcesses) PIDAlive(int) bool { return false }
+
+// One composition test, not provider certification: fictional source-contract
+// notifications cross actual bridge parsing, mesh WS admission, SQLite, SSE,
+// and the relay's private/anonymous HTTP routes. All services are loopback fakes.
+func TestActivityProtocolRoundTrip(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "daemon.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	transport := service.NewWebSocketTransport()
+	reg, err := peer.NewRegistry(ctx, store, activityNoProcesses{}, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := hub.NewHubWithTransport(reg, transport, "fixture-secret").WithReadDeps(nil, store).WithReviews(hub.NewReviewQueueStore(filepath.Join(t.TempDir(), "reviews.json")))
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	wsDone := make(chan struct{})
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ws" {
+			defer close(wsDone)
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	defer local.Close()
+	cwd := t.TempDir()
+	prov := proto.Provenance{Source: proto.SourceCodexAppServer, Addressable: true}
+	id, _, err := reg.AllocateAndRegister(ctx, peer.AllocateParams{Circle: "fixture", Backend: proto.AgentCodex, Path: &cwd, Machine: "fixture", Role: proto.RoleAgent, Provenance: &prov})
+	if err != nil {
+		t.Fatal(err)
+	}
+	who, runtimeID := string(id), "fixture-thread"
+	if _, err = store.UpsertObservation(ctx, state.Observation{PeerID: &who, Backend: "codex", ProjectPath: &cwd, RuntimeSessionID: &runtimeID}); err != nil {
+		t.Fatal(err)
+	}
+	pinfo, _ := reg.GetPeer(id)
+	mesh, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(local.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		mesh.CloseNow()
+		select {
+		case <-wsDone:
+		case <-time.After(time.Second):
+			t.Error("owned hub WS handler did not stop")
+		}
+	}()
+	token := "fixture-secret"
+	if err = wsjson.Write(ctx, mesh, proto.ConnectFrame{Type: proto.FrameConnect, DisplayName: pinfo.DisplayName, Circle: "fixture", Backend: proto.AgentCodex, Role: proto.RoleAgent, Path: &cwd, PeerID: &id, AuthToken: &token, Provenance: &prov}); err != nil {
+		t.Fatal(err)
+	}
+	var connected proto.ConnectedFrame
+	if err = wsjson.Read(ctx, mesh, &connected); err != nil || connected.Type != proto.FrameConnected || connected.SessionID != id {
+		t.Fatalf("mesh handshake: %+v %v", connected, err)
+	}
+
+	relayServer := relayserver.New("")
+	defer relayServer.Close()
+	if err = relayServer.EnableShareStore(filepath.Join(t.TempDir(), "shares.sqlite")); err != nil {
+		t.Fatal(err)
+	}
+	remote := httptest.NewServer(relayServer.Handler())
+	defer remote.Close()
+	key := "rw_test-activity-roundtrip"
+	connector := relay.NewClient("ws"+strings.TrimPrefix(remote.URL, "http"), key, "fixture-machine", local.URL).WithAuthToken(token)
+	connector.Start(ctx)
+	defer connector.Stop()
+	request := func(method, url, auth string, body any) *http.Response {
+		t.Helper()
+		var data bytes.Buffer
+		if body != nil {
+			if err := json.NewEncoder(&data).Encode(body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, method, url, &data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	// Bounded fixture registration wait; never a production daemon or provider.
+	for {
+		resp := request("GET", remote.URL+"/api/v1/daemons", key, nil)
+		var daemons []map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&daemons)
+		resp.Body.Close()
+		if len(daemons) == 1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("fake relay registration timed out")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	resp := request("POST", remote.URL+"/api/v1/share", key, map[string]any{"peer_name": string(pinfo.DisplayName), "peer_id": who, "permissions": "ro"})
+	var share map[string]any
+	err = json.NewDecoder(resp.Body).Decode(&share)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("create fixture share: %d %v %v", resp.StatusCode, share, err)
+	}
+	type stream struct {
+		lines chan string
+		done  chan struct{}
+		mu    sync.Mutex
+		body  strings.Builder
+	}
+	open := func(path, auth string) *stream {
+		t.Helper()
+		response := request("GET", remote.URL+path, auth, nil)
+		if response.StatusCode != 200 {
+			response.Body.Close()
+			t.Fatalf("stream %s: %d", path, response.StatusCode)
+		}
+		s := &stream{lines: make(chan string, 64), done: make(chan struct{})}
+		go func() {
+			defer close(s.done)
+			defer response.Body.Close()
+			scanner := bufio.NewScanner(response.Body)
+			scanner.Buffer(make([]byte, 4096), 64*1024)
+			for scanner.Scan() {
+				line := scanner.Text()
+				s.mu.Lock()
+				s.body.WriteString(line + "\n")
+				s.mu.Unlock()
+				select {
+				case s.lines <- line:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return s
+	}
+	owner := open("/events/stream", key)
+	anon := open("/s/"+share["share_id"].(string)+"/stream", "")
+	defer func() { cancel(); <-owner.done; <-anon.done }()
+	waitLine := func(s *stream, value string) {
+		t.Helper()
+		for {
+			select {
+			case line := <-s.lines:
+				if strings.Contains(line, value) {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatalf("missing stream barrier %s", value)
+			}
+		}
+	}
+	public := func(text string) {
+		reg.Publish("chat_turn", map[string]any{"peer_id": who, "peer": string(pinfo.DisplayName), "text": text})
+	}
+	public("PUBLIC_BEFORE")
+	waitLine(owner, "PUBLIC_BEFORE")
+	waitLine(anon, "PUBLIC_BEFORE")
+
+	accepted := make(chan *websocket.Conn, 1)
+	appServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, e := websocket.Accept(w, r, nil)
+		if e == nil {
+			accepted <- c
+		}
+	}))
+	defer appServer.Close()
+	app, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(appServer.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.CloseNow()
+	producer := <-accepted
+	defer producer.CloseNow()
+	b := &Bridge{ctx: ctx, version: "offline-fixture", pending: map[int64]chan rpcReply{}, threads: map[string]*threadPeer{}, daemonHTTP: local.URL, daemonWS: "ws" + strings.TrimPrefix(local.URL, "http") + "/ws", token: token}
+	p := &threadPeer{bridge: b, id: runtimeID, cwd: cwd, peerID: who, activeTurn: "fixture-turn", conn: mesh, provenance: prov, toolCalls: map[string][]map[string]string{}, seenItems: map[string]map[string]bool{}}
+	b.threads[runtimeID] = p
+	p.commandSender = p.startCommandSender(ctx, mesh)
+	rpcDone := make(chan struct{})
+	ready := make(chan struct{})
+	reminded := make(chan struct{})
+	rpcErrors := make(chan string, 4)
+	var appWrite sync.Mutex
+	writeApp := func(v any) error { appWrite.Lock(); defer appWrite.Unlock(); return wsjson.Write(ctx, producer, v) }
+	go func() {
+		defer close(rpcDone)
+		for {
+			var r map[string]any
+			if wsjson.Read(ctx, producer, &r) != nil {
+				return
+			}
+			if r["id"] == nil {
+				continue
+			}
+			method := stringValue(r, "method")
+			result := map[string]any{}
+			switch method {
+			case "initialize":
+				result["userAgent"] = "codex_cli_rs/0.172.0"
+			case "thread/loaded/list":
+				result["data"] = []string{}
+			case "thread/read":
+				result["thread"] = map[string]any{"id": runtimeID, "turns": []any{}}
+			case "thread/inject_items":
+			default:
+				rpcErrors <- method
+			}
+			if writeApp(map[string]any{"id": r["id"], "result": result}) != nil {
+				return
+			}
+			if method == "thread/loaded/list" {
+				close(ready)
+			}
+			if method == "thread/inject_items" {
+				close(reminded)
+			}
+		}
+	}()
+	bridgeDone := make(chan error, 1)
+	go func() { bridgeDone <- b.serveApp(app) }()
+	defer func() { cancel(); app.CloseNow(); producer.CloseNow(); <-bridgeDone; <-rpcDone }()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("bridge initialization timeout")
+	}
+	admitted := make(chan peer.Event, 8)
+	reg.ObserveEvents(func(e peer.Event) {
+		if e.Type == proto.ActivityEvent {
+			admitted <- e
+		}
+	})
+	send := func(method string, item map[string]any) {
+		t.Helper()
+		if err := writeApp(map[string]any{"method": method, "params": map[string]any{"threadId": runtimeID, "turnId": "fixture-turn", "item": item}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := func() peer.Event {
+		t.Helper()
+		select {
+		case e := <-admitted:
+			return e
+		case <-ctx.Done():
+			t.Fatal("hub did not persist activity")
+			return peer.Event{}
+		}
+	}
+	item := map[string]any{"id": "fixture-item", "type": "commandExecution", "command": "PRIVATE_COMMAND_SENTINEL", "status": "inProgress"}
+	send("item/started", item)
+	start := next()
+	waitLine(owner, start.EventID)
+	rows, err := store.LoadRecentEvents(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row["type"] == "chat_turn" {
+			t.Fatal("tool-only activity required assistant prose")
+		}
+	}
+	// Real turn completion clears activeTurn and completes its incidental reminder
+	// RPC before a late command result is sent. No fake final assistant text.
+	if err = writeApp(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": runtimeID, "turn": map[string]any{"id": "fixture-turn", "items": []any{}}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-reminded:
+	case <-ctx.Done():
+		t.Fatal("turn completion/reminder not drained")
+	}
+	p.mu.Lock()
+	active := p.activeTurn
+	p.mu.Unlock()
+	if active != "" {
+		t.Fatal("turn not cleared")
+	}
+	item["status"] = "completed"
+	item["aggregatedOutput"] = "PRIVATE_OUTPUT_SENTINEL"
+	item["exitCode"] = 0
+	send("item/completed", item)
+	end := next()
+	waitLine(owner, end.EventID)
+	if end.Payload["state"] != (proto.CommandState{Lifecycle: "ended", Outcome: "succeeded"}) {
+		t.Fatal("late completion lost exit outcome", end.Payload["state"])
+	}
+	if start.Payload["subject_id"] != end.Payload["subject_id"] {
+		t.Fatal("late result identity drift")
+	}
+	item["aggregatedOutput"] = "CONFLICTING_SECRET_SENTINEL"
+	send("item/completed", item)
+	marker := next()
+	waitLine(owner, marker.EventID)
+	if marker.EventID != end.EventID+"-conflict" {
+		t.Fatal("missing durable conflict marker")
+	}
+	public("PUBLIC_AFTER")
+	waitLine(owner, "PUBLIC_AFTER")
+	waitLine(anon, "PUBLIC_AFTER")
+	owner.mu.Lock()
+	private := owner.body.String()
+	owner.mu.Unlock()
+	if !strings.Contains(private, "PRIVATE_COMMAND_SENTINEL") || !strings.Contains(private, "PRIVATE_OUTPUT_SENTINEL") || strings.Contains(private, "CONFLICTING_SECRET_SENTINEL") {
+		t.Fatal("private SSE preview/conflict mismatch")
+	}
+	anon.mu.Lock()
+	anonymous := anon.body.String()
+	anon.mu.Unlock()
+	for _, secret := range []string{"PRIVATE_COMMAND_SENTINEL", "PRIVATE_OUTPUT_SENTINEL", "CONFLICTING_SECRET_SENTINEL", start.EventID, end.EventID, marker.EventID} {
+		if strings.Contains(anonymous, secret) {
+			t.Fatalf("anonymous leak %s", secret)
+		}
+	}
+	get := request("GET", local.URL+"/events", token, nil)
+	var events []map[string]any
+	err = json.NewDecoder(get.Body).Decode(&events)
+	get.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(events)
+	for _, value := range []string{start.EventID, end.EventID, marker.EventID, "PRIVATE_COMMAND_SENTINEL", "PRIVATE_OUTPUT_SENTINEL"} {
+		if !bytes.Contains(raw, []byte(value)) {
+			t.Fatalf("GET omitted %s", value)
+		}
+	}
+	if bytes.Contains(raw, []byte("CONFLICTING_SECRET_SENTINEL")) {
+		t.Fatal("conflict raw secret persisted")
+	}
+	rows, err = store.LoadRecentEvents(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(rows)
+	for _, value := range []string{start.EventID, end.EventID, marker.EventID} {
+		if !bytes.Contains(raw, []byte(value)) {
+			t.Fatalf("DB omitted %s", value)
+		}
+	}
+	if bytes.Contains(raw, []byte("CONFLICTING_SECRET_SENTINEL")) {
+		t.Fatal("DB leaked conflicting preview")
+	}
+	replay := open("/events/stream?since="+start.EventID, key)
+	waitLine(replay, marker.EventID)
+	waitLine(replay, "PUBLIC_AFTER")
+	replay.mu.Lock()
+	replayBytes := replay.body.String()
+	replay.mu.Unlock()
+	merged := proto.CommandState{}
+	for _, line := range strings.Split(replayBytes, "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var event struct {
+			Type  string             `json:"type"`
+			State proto.CommandState `json:"state"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type == proto.ActivityEvent {
+			merged = proto.MergeCommandState(merged, event.State)
+		}
+	}
+	if merged.Lifecycle != "ended" || merged.Outcome != "unknown" || !merged.Conflict {
+		t.Fatal("replay did not preserve sticky conflict", merged)
+	}
+	cancel()
+	<-replay.done
+	select {
+	case method := <-rpcErrors:
+		t.Fatalf("unexpected fake AppServer RPC %s", method)
+	default:
+	}
+}
