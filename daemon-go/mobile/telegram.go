@@ -23,6 +23,8 @@ type Telegram struct {
 	daemon  *DaemonPeer
 	http    *http.Client
 
+	agents telegramAgents
+
 	mu       sync.Mutex
 	offset   int64
 	options  map[string][]string
@@ -292,6 +294,9 @@ func (b *Telegram) onUpdate(ctx context.Context, update map[string]any) error {
 		}
 		b.markShownRead(ctx, b.tapHorizon(ctx, int64(numberOrZero(message["message_id"]))))
 		_ = b.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": textField(callback, "id")}, nil)
+		if strings.HasPrefix(textField(callback, "data"), "ag:") {
+			return b.agentCallback(ctx, callback, message)
+		}
 		return b.onCallback(ctx, textField(callback, "data"))
 	}
 	message, _ := update["message"].(map[string]any)
@@ -299,6 +304,9 @@ func (b *Telegram) onUpdate(ctx context.Context, update map[string]any) error {
 		return nil
 	}
 	b.markShownRead(ctx, int64(numberOrZero(message["message_id"])))
+	if handled, err := b.agentMessage(ctx, update, message); handled {
+		return err
+	}
 	if photos, ok := message["photo"].([]any); ok && len(photos) > 0 {
 		photo, _ := photos[len(photos)-1].(map[string]any)
 		var replyTo int64
@@ -469,19 +477,7 @@ func (b *Telegram) onForward(ctx context.Context, replyTo int64, fwd struct{ to,
 }
 
 func (b *Telegram) sendPeers(ctx context.Context) error {
-	peers, err := b.daemon.ActivePeers(ctx)
-	if err != nil {
-		return b.send(ctx, "✗ Couldn't list agents: "+err.Error(), nil)
-	}
-	if len(peers) == 0 {
-		return b.send(ctx, "No agents online.", nil)
-	}
-	lines := make([]string, 0, len(peers))
-	for _, peer := range peers {
-		lines = append(lines, "• @"+textField(peer, "display_name")+": "+textField(peer, "status"))
-	}
-	lines = append(lines, "", "Start a message with @name to send it to one of them.")
-	return b.send(ctx, strings.Join(lines, "\n"), nil)
+	return b.send(ctx, "Tap Agents in this chat to choose a destination, then reply to its compose prompt.", nil)
 }
 
 // onPhoto sends a photo the human posted: as a reply on the item it
