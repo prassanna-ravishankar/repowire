@@ -969,7 +969,7 @@ private struct EntryView: View {
                     }
                     .font(.caption.weight(.semibold))
                     .frame(minHeight: Theme.Size.tapTarget)
-                    .accessibilityIdentifier("conversation.reviewSaved")
+                    .accessibilityIdentifier("conversation.reviewSaved.\(sent.localId ?? "")")
                 case .unavailable:
                     EmptyView()
                 }
