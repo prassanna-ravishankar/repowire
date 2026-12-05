@@ -6,7 +6,7 @@ import RepowireKit
 /// UI disappearance requests cancellation; it never substitutes for OS teardown.
 @MainActor @Observable
 final class SaveCopyController {
-    struct Export: Identifiable {
+    nonisolated struct Export: Identifiable, Sendable {
         let request: SaveCopyLifecycle.Request
         let lease: SaveCopyFileLeases.Lease
         var id: UUID { request.id }
