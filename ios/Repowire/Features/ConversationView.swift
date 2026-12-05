@@ -1391,6 +1391,7 @@ struct AgentInfo: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let peer: Peer
+    var files: (() -> FilesEvidenceView)? = nil
     @State private var sharing = false
 
     var body: some View {
@@ -1430,6 +1431,12 @@ struct AgentInfo: View {
                     if let backend = peer.backend { LabeledContent("Runtime", value: backend) }
                     if let runtimeModel = peer.model { LabeledContent("Model", value: runtimeModel) }
                     LabeledContent("Peer ID") { Text(peer.peerId).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+                }
+                if let files {
+                    Section {
+                        NavigationLink("Files in loaded messages") { files() }
+                            .accessibilityIdentifier("info.files")
+                    }
                 }
                 // Repowire's own read-only link, as `repowire share` makes it; a
                 // link belongs to the agent's machine, so only home offers it here.
