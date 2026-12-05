@@ -2,15 +2,26 @@ import XCTest
 
 @MainActor
 final class ComposerRecipientTests: XCTestCase {
+    private var recordsAXInventory = false
     override func setUp() {
         super.setUp()
         continueAfterFailure = false
+        recordsAXInventory = false
         XCUIDevice.shared.orientation = .portrait
     }
 
     override func tearDown() {
         XCUIDevice.shared.orientation = .portrait
         super.tearDown()
+    }
+
+    /// Diagnostic only: stop after the unchanged strict idle-field contract.
+    /// No alternate field is ever selected, tapped or typed into.
+    func testOrdinaryReplyAXInventoryKeepsStrictFieldContract() {
+        let app = launch()
+        _ = openRemoteReply(app, prefix: "To Gpu runner on build-box")
+        recordsAXInventory = true
+        expectDestination(app, prefix: "To Gpu runner on build-box")
     }
 
     func testReplyComposerGrowsNaturallyAtOrdinaryText() {
@@ -316,11 +327,57 @@ final class ComposerRecipientTests: XCTestCase {
             return usable.contains(frame) && usable.contains(input) && frame.maxY <= input.minY
         }
         let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 10)
+        if recordsAXInventory { captureAXInventory(app, predicateResult: result) }
         capture(app, prefix)
         XCTAssertEqual(result, .completed)
         XCTAssertEqual(
             scope.staticTexts.matching(identifier: "composer.destination").count, 1, "One identity line in the active composer")
         return text
+    }
+
+    private func captureAXInventory(_ app: XCUIApplication, predicateResult: XCTWaiter.Result) {
+        let began = ProcessInfo.processInfo.systemUptime
+        let sheet = app.otherElements["reply.sheet"]
+        let scopes: [(String, XCUIElement)] = [("app", app), ("sheet", sheet)]
+        let identifiers = ["composer.text", "composer.content", "composer.scroll", "composer.context.scroll", "reply.sheet"]
+        var observations = ["predicateResult BEFORE inventory=\(predicateResult.rawValue) began=\(began) window=\(app.frame)"]
+        for (name, scope) in scopes {
+            observations.append("SCOPE \(name) exists=\(scope.exists)")
+            guard scope.exists else { continue }
+            observations.append("scope frame=\(scope.frame)")
+            let fields = scope.textViews.allElementsBoundByIndex
+            observations.append("unfiltered textViews count=\(fields.count)")
+            observations.append(contentsOf: fields.enumerated().map { "textView[\($0.offset)] \(inventoryElement($0.element))" })
+            for identifier in identifiers {
+                let elements = scope.descendants(matching: .any).matching(identifier: identifier).allElementsBoundByIndex
+                observations.append("exactID=\(identifier) allTypes count=\(elements.count)")
+                observations.append(contentsOf: elements.enumerated().map { "match[\($0.offset)] \(inventoryElement($0.element))" })
+            }
+            // A label inventory diagnoses AX type/scope only. It is never an
+            // interaction target or a substitute for composer.text.
+            let replyLabels = scope.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Reply"))
+                .allElementsBoundByIndex
+            observations.append("label Reply allTypes count=\(replyLabels.count)")
+            observations.append(contentsOf: replyLabels.enumerated().map { "label[\($0.offset)] \(inventoryElement($0.element))" })
+            let subtree = XCTAttachment(string: scope.debugDescription)
+            subtree.name = "AX inventory full \(name) subtree"
+            subtree.lifetime = .keepAlways
+            add(subtree)
+        }
+        observations.append("ended=\(ProcessInfo.processInfo.systemUptime); observations are sequential, not atomic")
+        let facts = XCTAttachment(string: observations.joined(separator: "\n"))
+        facts.name = "AX inventory counts identities types and physicals"
+        facts.lifetime = .keepAlways
+        add(facts)
+    }
+
+    private func inventoryElement(_ element: XCUIElement) -> String {
+        guard element.exists else { return "exists=false" }
+        return """
+            exists=true type=\(element.elementType.rawValue) identifier=\(element.identifier) label=\(element.label)
+            value=\(String(describing: element.value)) frame=\(element.frame) hittable=\(element.isHittable)
+            description=\(element.debugDescription)
+            """
     }
 
     private func capture(_ app: XCUIApplication, _ name: String) {
