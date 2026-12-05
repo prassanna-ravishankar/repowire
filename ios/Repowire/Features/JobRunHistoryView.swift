@@ -31,10 +31,6 @@ struct JobRunHistoryView: View {
             DisclosureGroup(isExpanded: $expanded) {
                 if expanded {
                     historyContent
-                        .task(id: readKey) {
-                            guard loadedKey != readKey else { return }
-                            await read(reset: true)
-                        }
                 }
             } label: {
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
@@ -47,6 +43,10 @@ struct JobRunHistoryView: View {
                 }
             }
             .accessibilityIdentifier("jobs.history.expand")
+            .task(id: expanded ? readKey : nil) {
+                guard expanded, loadedKey != readKey, !Task.isCancelled else { return }
+                await read(reset: true)
+            }
         } footer: {
             if expanded, !runs.isEmpty {
                 Text("Newest first · retained runs only. Spacing does not represent time.")
