@@ -158,7 +158,7 @@ jobs:
               for child in node.get('children',[]): walk(child)
           for node in tree['testNodes']: walk(node)
           expected={'ToolResultActivityTests/testEligibleEndTextDoesNotClearInconsistentOutcomeAtAccessibilityLarge()'}
-          assert len(cases)==2 and {c.get('nodeIdentifier') for c in cases}==expected, cases
+          assert len(cases)==1 and {c.get('nodeIdentifier') for c in cases}==expected, cases
           assert all(c.get('result')=='Passed' and c.get('durationInSeconds',0)>0 for c in cases), cases
           print('Per-method outcomes:', cases)
           SUMMARY
