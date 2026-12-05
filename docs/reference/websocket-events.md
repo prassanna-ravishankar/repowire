@@ -29,9 +29,17 @@ The exact event payloads are transport-facing internals unless documented by an 
 
 The optional client-to-daemon `activity_observation` frame currently accepts only
 `codex-command-0.172.0-v1`. The bridge gates this profile on the initialize
-user-agent build version; unknown versions keep legacy chat summaries. This is
-source-contract compatibility, not a live-runtime certification. See the pinned
-source references in `daemon-go/codexbridge/testdata/command-0.172.0.SOURCE.md`.
+user-agent build version: ONLY exact `0.172.0` and `0.174.0` are supported.
+The profile string is a historically named logical normalizer contract, not a
+runtime-version assertion. Both pinned source versions have identical command
+identity, lifecycle and nullable result conversion, so the wire profile and
+subject/event IDs stay unchanged. Unknown versions, including `0.173.0`,
+`0.174.1` and prereleases, keep legacy summaries without typed capture.
+The installed CLI version is not proof of the initialized AppServer version;
+payload-free diagnostics report the latter. Healthy service availability and
+source-contract compatibility do not establish observed live command coverage.
+See pinned references in `daemon-go/codexbridge/testdata/command-0.172.0.SOURCE.md`
+and `command-0.174.0.SOURCE.md`; fixtures are source-derived, not provider recordings.
 
 The frame contains runtime session, native turn/item IDs, `started`/`completed`,
 source status, command, nullable aggregate output/exit code and truncation flags.

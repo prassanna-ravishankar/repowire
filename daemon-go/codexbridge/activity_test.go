@@ -72,12 +72,12 @@ func TestActivitySourceContractMapping(t *testing.T) {
 	}
 }
 func TestActivityVersionGate(t *testing.T) {
-	for _, ua := range []string{"codex_cli_rs/0.172.0 (platform)", "codex_vscode/0.172.0"} {
+	for _, ua := range []string{"codex_cli_rs/0.172.0 (platform)", "codex_vscode/0.172.0", "codex_cli_rs/0.174.0 (platform)", "codex_vscode/0.174.0"} {
 		if !commandProfileSupported(ua) {
 			t.Fatal(ua)
 		}
 	}
-	for _, ua := range []string{"", "0.172.0", "codex/0.171.0", "codex/0.172.0-alpha.1", "codex/0.172.00"} {
+	for _, ua := range []string{"", "0.172.0", "codex/0.171.0", "codex/0.172.0-alpha.1", "codex/0.172.00", "codex/0.173.0", "codex/0.174.1", "codex/0.175.0", "codex/0.174.0-alpha.1", "codex/0.174.00"} {
 		if commandProfileSupported(ua) {
 			t.Fatal("unsupported profile", ua)
 		}
@@ -241,5 +241,49 @@ func TestActivityBlockedWriterDoesNotBlockReadApp(t *testing.T) {
 	case <-readerDone:
 	case <-ctx.Done():
 		t.Fatal("fake provider reader leak")
+	}
+}
+
+func TestActivity174PreservesLogicalContractAndIdentity(t *testing.T) {
+	var normalized [2][]proto.CommandObservation
+	for i, path := range []string{"testdata/command-0.172.0.json", "testdata/command-0.174.0.json"} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fixtures []struct {
+			Params map[string]any `json:"params"`
+		}
+		if err = json.Unmarshal(raw, &fixtures); err != nil {
+			t.Fatal(err)
+		}
+		for n, f := range fixtures {
+			phase := "started"
+			if n == 1 {
+				phase = "completed"
+			}
+			o, ok := mapCommandObservation(stringValue(f.Params, "threadId"), stringValue(f.Params, "turnId"), f.Params["item"].(map[string]any), phase)
+			if !ok || o.Profile != "codex-command-0.172.0-v1" {
+				t.Fatal("logical profile drift")
+			}
+			normalized[i] = append(normalized[i], o)
+		}
+	}
+	if len(normalized[0]) != 2 || len(normalized[1]) != 2 {
+		t.Fatal("missing source fixtures")
+	}
+	for n, a := range normalized[0] {
+		b := normalized[1][n]
+		aJSON, _ := json.Marshal(a)
+		bJSON, _ := json.Marshal(b)
+		if string(aJSON) != string(bJSON) || a.SubjectID("machine", "durable") != b.SubjectID("machine", "durable") || a.EventID("machine", "durable") != b.EventID("machine", "durable") {
+			t.Fatal("0.174 changed command wire or canonical identity")
+		}
+	}
+	// Optional completion output/exit remains unknown, never coerced to exit0.
+	item := map[string]any{"type": "commandExecution", "id": "nullable", "command": "fixture", "status": "completed", "aggregatedOutput": nil, "exitCode": nil}
+	o, ok := mapCommandObservation("thread", "turn", item, "completed")
+	if !ok || o.Output != nil || o.ExitCode != nil || o.State().Outcome != "unknown" {
+		t.Fatal("nullable source fields changed semantics")
 	}
 }

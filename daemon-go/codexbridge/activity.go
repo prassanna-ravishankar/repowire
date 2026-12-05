@@ -14,13 +14,16 @@ import (
 // 3d86e43b075adeba2193ec5c22ac92f55afd82e6, generated v2 ThreadItem,
 // ItemStartedNotification and ItemCompletedNotification. This is source-derived
 // compatibility, not a captured provider fixture or a live execution proof.
+// rust-v0.174.0 (2d42293d1d32079068f1e4ed8aa70fdbf146ec01) has the same
+// command variant, notification schema and identity/status/output conversion.
+// Only these two exact initialized versions use the historical logical profile.
 func commandProfileSupported(userAgent string) bool {
 	fields := strings.Fields(userAgent)
 	if len(fields) == 0 {
 		return false
 	}
 	parts := strings.Split(fields[0], "/")
-	return len(parts) == 2 && parts[0] != "" && parts[1] == "0.172.0"
+	return len(parts) == 2 && parts[0] != "" && (parts[1] == "0.172.0" || parts[1] == "0.174.0")
 }
 
 // postCommandObservation is called ONLY from live item notification dispatch.
