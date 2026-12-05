@@ -32,7 +32,9 @@ function decode(value: unknown, scope: ActivityScope): Fact | null {
   const s = record(e.state);
   if (!s || !["running", "ended", "unknown"].includes(s.lifecycle as string) || !["unknown", "succeeded", "failed", "declined"].includes(s.outcome as string) || typeof s.conflict !== "boolean") return null;
   const fact: Fact = { kind: e.kind as ActivityKind, id: e.id, subject: e.subject_id, at: new Date(e.timestamp).toISOString(), turn: e.turn_id, lifecycle: s.lifecycle as Lifecycle, outcome: s.outcome as Outcome, conflict: s.conflict };
+  if (fact.kind !== "command" && (!nativeID(scope.runtimeSessionId) || !nativeID(fact.turn))) return null;
   const o = record(e.observation);
+  if (fact.kind !== "command" && !o && Object.hasOwn(e, "observation")) return null;
   if (!o) return e.authority === "daemon_recorded" && s.conflict && s.lifecycle === "unknown" && s.outcome === "unknown" && ["started", "completed"].includes(e.conflict_phase as string) ? fact : null;
   if (fact.kind !== "command") return decodeTool(o, fact, scope, e.authority);
   if (e.authority !== "bridge_observed" || o.type !== "activity_observation" || o.profile !== "codex-command-0.172.0-v1" ||
@@ -53,16 +55,16 @@ function decode(value: unknown, scope: ActivityScope): Fact | null {
 const toolKeys = ["type", "profile", "runtime_session_id", "turn_id", "item_id", "phase", "status", "server", "namespace", "tool", "labels_limited", "success", "error_present", "source_inconsistent", "input_omitted", "result_text_omitted", "error_text_omitted"];
 const scalar = (v: string) => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(v);
 const label = (v: unknown): v is string => typeof v === "string" && scalar(v) && new TextEncoder().encode(v).length <= 128 && !/[\x00-\x1f\x7f]/.test(v);
+const nativeID = (v: unknown): v is string => typeof v === "string" && v.length > 0 && scalar(v) && new TextEncoder().encode(v).length <= 128 && !/[\r\n\0]/.test(v);
 const nullableBool = (v: unknown) => v === null || typeof v === "boolean";
 function decodeTool(o: Record<string, unknown>, fact: Fact, scope: ActivityScope, authority: unknown): Fact | null {
   if (authority !== "bridge_observed" || Object.keys(o).length !== toolKeys.length || !toolKeys.every((k) => Object.hasOwn(o, k)) ||
     o.type !== "activity_observation" || o.profile !== (fact.kind === "mcp" ? "codex-mcp-v1" : "codex-dynamic-v1") ||
-    o.runtime_session_id !== scope.runtimeSessionId || o.turn_id !== fact.turn || !id(o.item_id) || new TextEncoder().encode(o.item_id).length > 128 || !scalar(o.item_id) ||
+    o.runtime_session_id !== scope.runtimeSessionId || o.turn_id !== fact.turn || !nativeID(o.item_id) ||
     !label(o.tool) || !o.tool || !(o.server === null || label(o.server)) || !(o.namespace === null || label(o.namespace)) ||
     !nullableBool(o.success) || !nullableBool(o.error_present) || typeof o.labels_limited !== "boolean" || typeof o.source_inconsistent !== "boolean" ||
     o.input_omitted !== true || o.result_text_omitted !== true || o.error_text_omitted !== true) return null;
   if (fact.kind === "mcp" ? !(typeof o.server === "string" && o.server.length > 0 && o.namespace === null && o.success === null) : o.server !== null || o.error_present !== null) return null;
-  if (new TextEncoder().encode(fact.turn).length > 128 || !scalar(fact.turn) || new TextEncoder().encode(scope.runtimeSessionId).length > 128 || !scalar(scope.runtimeSessionId)) return null;
   const started = o.phase === "started" && o.status === "inProgress";
   const completed = o.phase === "completed" && (o.status === "completed" || o.status === "failed");
   if (!started && !completed) return null;

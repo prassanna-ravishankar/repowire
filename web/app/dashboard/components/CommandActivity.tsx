@@ -20,6 +20,11 @@ export function CommandActivity({ row }: { row: CommandRow }) {
       {row.sourceInconsistent && <p>Source facts inconsistent · outcome unknown.</p>}
       {metadata ? <>
         <p>{row.kind === "mcp" ? "MCP tool" : "Dynamic tool"}{row.metadata?.labelsLimited ? " · Labels shortened" : ""}</p>
+        {row.metadata && <dl className="space-y-1 break-all">
+          {row.metadata.server !== null && <div><dt>Server</dt><dd className="whitespace-pre-wrap">{row.metadata.server}</dd></div>}
+          {row.metadata.namespace !== null && <div><dt>Namespace</dt><dd className="whitespace-pre-wrap">{row.metadata.namespace || "Not supplied"}</dd></div>}
+          <div><dt>Tool</dt><dd className="whitespace-pre-wrap">{row.metadata.tool}</dd></div>
+        </dl>}
         <p>Arguments, result text and error text not captured.</p>
       </> : <>
       <div><p>Command{row.commandCut ? " · preview truncated" : ""}</p><pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all font-mono">{row.command ?? "Command not supplied"}</pre></div>

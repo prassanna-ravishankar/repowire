@@ -41,6 +41,7 @@ describe("source-shaped synthetic MCP/dynamic metadata", () => {
     const changedItem = structuredClone(first); changedItem.id = "other-item"; changedItem.observation!.item_id = "different";
     expect(rows([first, changedItem])[0]).toMatchObject({ conflict: true, outcome: "unknown" });
     const marker = { ...first, id: "conflict", observation: undefined, authority: "daemon_recorded", conflict_phase: "completed", state: { lifecycle: "unknown", outcome: "unknown", conflict: true } };
+    delete (marker as { observation?: unknown }).observation;
     expect(rows([first, marker])[0]).toMatchObject({ conflict: true, sourceInconsistent: false, outcome: "unknown" });
   });
   it("shares one subject/byte window with commands and preserves uncertainty after eviction", () => {
@@ -54,4 +55,23 @@ describe("source-shaped synthetic MCP/dynamic metadata", () => {
     const end = toolEvent("dynamic-explicit-success"); end.subject_id = early.subject_id; end.timestamp = "2026-12-06T00:00:00Z";
     const replay = mergeActivity(state, [end], scope); expect(activityRows(replay).find((r) => r.id === early.subject_id)).toMatchObject({ incomplete: true, outcome: "unknown" });
   });
+});
+
+
+it("rejects malformed native identities even when the selected scope repeats them", () => {
+  for (const bad of ["", "bad\nidentity", "bad\ridentity", "bad\0identity", "é".repeat(65), "\uD800"]) {
+    const event = toolEvent("dynamic-explicit-success");
+    event.runtime_session_id = bad; event.observation!.runtime_session_id = bad;
+    expect(activityRows(mergeActivity(emptyActivity(scope.key), [event], { ...scope, runtimeSessionId: bad }))).toEqual([]);
+    const turn = toolEvent("dynamic-explicit-success"); turn.turn_id = bad; turn.observation!.turn_id = bad;
+    expect(rows([turn])).toEqual([]);
+    const item = toolEvent("dynamic-explicit-success"); item.observation!.item_id = bad;
+    expect(rows([item])).toEqual([]);
+  }
+});
+it("requires actual absent metadata observations for reference-only markers", () => {
+  const base = toolEvent("dynamic-explicit-success");
+  const marker: Record<string, unknown> = { ...base, authority: "daemon_recorded", conflict_phase: "completed", state: { lifecycle: "unknown", outcome: "unknown", conflict: true } };
+  for (const value of [null, [], "invalid", undefined]) { marker.observation = value; expect(rows([marker])).toEqual([]); }
+  delete marker.observation; expect(rows([marker])).toHaveLength(1);
 });

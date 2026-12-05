@@ -39,3 +39,16 @@ it("renders metadata as plain labels and explicit omissions without command cont
   expect(container.querySelector("script, a, img, pre")).toBeNull();
   expect(screen.getByText("Source turn: source")).toBeInTheDocument();
 });
+
+
+it("reveals full bounded tool labels after expanding beyond the clamped summary", () => {
+  const namespace = "long-namespace-".repeat(6) + "end-of-namespace";
+  const tool = "long-tool-".repeat(10) + "end-of-tool";
+  render(<CommandActivity row={{ kind: "dynamic", id: "long", firstAt: "t", turn: "source", lifecycle: "ended", outcome: "unknown", conflict: false, incomplete: false, metadata: { server: null, namespace, tool, labelsLimited: false, sourceInconsistent: false } }} />);
+  expect(screen.queryByText("Namespace")).toBeNull();
+  fireEvent.click(screen.getByRole("button"));
+  const details = screen.getByText("Namespace").parentElement!;
+  expect(details.querySelector("dd")).toHaveTextContent(namespace);
+  expect(details.querySelector("dd")).not.toHaveClass("line-clamp-3");
+  expect(screen.getByText("Tool").parentElement!.querySelector("dd")).toHaveTextContent(tool);
+});
