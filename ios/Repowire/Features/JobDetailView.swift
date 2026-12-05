@@ -66,17 +66,20 @@ struct RecurringJobDetail: View {
                 }
             }
             if let failure = template.failure {
-                JobReadError(title: "Couldn’t refresh the schedule", failure: failure, retry: load)
+                JobReadError(title: "Couldn’t refresh the schedule", identifier: "schedule", failure: failure, retry: load)
             }
             if let failure = latest.failure {
-                JobReadError(title: "Couldn’t read the latest run", failure: failure, retry: loadLatest)
+                JobReadError(title: "Couldn’t read the latest run", identifier: "latest", failure: failure, retry: loadLatest)
             }
             if let failure = report.failure {
-                JobReadError(title: "Couldn’t read the report", failure: failure, retry: loadReport)
+                JobReadError(title: "Couldn’t read the report", identifier: "report", failure: failure, retry: loadReport)
             }
             if template.key == nil || template.loading || latest.loading || report.loading { ProgressView("Reading job details") }
             if let prompt = shown.execution?.prompt?.body, !prompt.isEmpty {
-                Section { DisclosureGroup("Instructions") { MarkdownBody(prompt).textSelection(.enabled) } }
+                Section {
+                    DisclosureGroup("Instructions") { MarkdownBody(prompt).textSelection(.enabled) }
+                        .accessibilityIdentifier("jobs.instructions.expand")
+                }
             }
             Section {
                 DisclosureGroup("About run history") {
@@ -189,8 +192,10 @@ struct JobRunDetail: View {
                 if let status { JobOutcome(status: status, result: result, loading: report.loading) }
                 if run.failure == .missing { Text("This run is no longer available.").foregroundStyle(Theme.Palette.muted) }
             }
-            if let failure = run.failure { JobReadError(title: "Couldn’t read this run", failure: failure, retry: load) }
-            if let failure = report.failure { JobReadError(title: "Couldn’t read the report", failure: failure, retry: loadReport) }
+            if let failure = run.failure { JobReadError(title: "Couldn’t read this run", identifier: "run", failure: failure, retry: load) }
+            if let failure = report.failure {
+                JobReadError(title: "Couldn’t read the report", identifier: "report", failure: failure, retry: loadReport)
+            }
             if run.key == nil || run.loading || report.loading { ProgressView("Reading run details") }
             if let status {
                 if let notes = status.progressEvents, !notes.isEmpty {
@@ -252,7 +257,10 @@ struct JobRunDetail: View {
                     }
                 }
                 if let prompt = status.execution?.prompt?.body, !prompt.isEmpty {
-                    Section { DisclosureGroup("Instructions") { MarkdownBody(prompt).textSelection(.enabled) } }
+                    Section {
+                        DisclosureGroup("Instructions") { MarkdownBody(prompt).textSelection(.enabled) }
+                            .accessibilityIdentifier("jobs.instructions.expand")
+                    }
                 }
                 Section {
                     DisclosureGroup("Technical details") {
@@ -339,7 +347,10 @@ private struct JobOutcome: View {
         } else if let summary = result?.summary ?? status.resultSummary, !summary.isEmpty {
             Text(markdown: summary).lineLimit(3)
             Text("Agent’s report · preview").font(.caption).foregroundStyle(Theme.Palette.muted)
-            DisclosureGroup("Full agent report") { MarkdownBody(summary).textSelection(.enabled) }
+            DisclosureGroup("Full agent report") {
+                MarkdownBody(summary).textSelection(.enabled).accessibilityIdentifier("jobs.report.body")
+            }
+            .accessibilityIdentifier("jobs.report.expand")
         } else if result == nil {
             Text(loading ? "Reading report" : "Report unavailable").foregroundStyle(Theme.Palette.muted)
         } else if rawState == "failed" || rawState == "unavailable" {
@@ -356,12 +367,14 @@ private struct JobOutcome: View {
 
 private struct JobReadError: View {
     let title: String
+    let identifier: String
     let failure: JobDetailFailure
     let retry: () async -> Void
 
     var body: some View {
         Section {
             Label(title, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.Palette.warning)
+                .accessibilityIdentifier("jobs.error.\(identifier)")
             switch failure {
             case .missing: Text("That record is no longer available.").foregroundStyle(Theme.Palette.muted)
             case .unavailable(let message):
@@ -369,6 +382,7 @@ private struct JobReadError: View {
                 Text("Previously read details may still be shown.").font(.caption).foregroundStyle(Theme.Palette.muted)
             }
             Button("Try again") { Task { await retry() } }
+                .accessibilityIdentifier("jobs.retry.\(identifier)")
         }
     }
 }
