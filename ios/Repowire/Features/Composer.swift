@@ -90,6 +90,9 @@ struct Composer: View {
     @State private var pickingFile = false
     @State private var photos: [PhotosPickerItem] = []
     @State private var recipientInfo: ReadText?
+    #if DEBUG
+        @State private var compactFileSeeded = false
+    #endif
 
     private struct Draft {
         let peerId: String
@@ -175,6 +178,20 @@ struct Composer: View {
         }
         .padding(.horizontal, Theme.Space.m)
         .padding(.vertical, Theme.Space.s)
+        #if DEBUG
+            .onAppear {
+                let arguments = ProcessInfo.processInfo.arguments
+                if arguments.contains("-fixtures"), CompactRecipientEntry.requested == .conversation,
+                    arguments.contains("-compactRecipientSampleFile"), peer.peerId == "p-gpu", !compactFileSeeded
+                {
+                    compactFileSeeded = true
+                    attachments = [
+                        PendingAttachment(
+                            data: Data("compact recipient fixture".utf8), filename: "compact-recipient.txt", contentType: "text/plain")
+                    ]
+                }
+            }
+        #endif
         .sheet(item: $recipientInfo) { ReadTextSheet(item: $0) }
         .photosPicker(
             isPresented: $pickingPhoto, selection: $photos, maxSelectionCount: max(1, PendingAttachment.maxCount - attachments.count),
