@@ -220,3 +220,21 @@ superseded or unknown statuses are not current-session confirmation. Returned
 query metadata is checked where supplied. Canonical peer routes reject segment
 escape characters. No account history survives in the recall view after a
 connection-generation change.
+
+Command activity uses the same-root `ReceivedMeshEvent` wrapper: ordinary event
+and cursor decoding survives unsupported/malformed typed payloads. The scoped
+projection requires an unrequested active binding response, including empty-turn
+metadata; it never picks a session from an event or the first turn. Authenticated
+connection generation and owning-machine scope are captured at reads/streams.
+Typed observations advance replay cursors but do not enter transcript reload,
+read-mark or inbox reconciliation paths. The device window is capped at 512 KiB,
+500 observations and 256 subjects with whole-subject eviction and clipping state.
+No duplicate command preview is retained in the generic event array.
+
+`-fixtures -commandActivityFixture completed|running|conflict` supplies synthetic
+source-contract examples on an empty transcript. They are not provider recordings
+or live execution proof. Pure tests cover event isolation, lifecycle/result order,
+conflict replay, scope separation, bound eviction, metadata and held-read account
+replacement. Dedicated renderer tests are prepared separately; a static fixture
+pass alone cannot claim intermediate-update pixels, native VoiceOver or complete
+history. No timers, provider calls, commands or human messages are generated.

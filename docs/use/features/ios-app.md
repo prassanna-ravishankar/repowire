@@ -95,3 +95,25 @@ Availability warnings distinguish missing local history from no matches; offline
 machines and missing peers are errors. Removed peers, all archived sessions and
 global mesh search are not covered. Queries/results stay in view memory and are
 not indexed, persisted or logged. Long text is normally user-scrollable.
+
+### Observed command activity
+
+An agent's thread can show **Observed command** rows from authenticated retained
+runtime observations, including tool-only activity before final prose. Expand a
+row to read the provided command/output previews, recorded exit and truncation
+notices. These are read-only source facts, not execution controls. Lifecycle and
+outcome are separate: ended does not necessarily mean succeeded; declined stays
+declined and conflicting observations make the outcome unknown.
+
+Coverage is partial and freshness is last observed, even while connected. No
+typed rows means unknown/legacy-only, not no commands. The first supported source
+profile is Codex command activity `codex-command-0.172.0-v1`; other runtimes and
+versions retain existing summaries. Transcript tools remain separate because
+coverage does not prove equivalent calls. Preview bounds do not guarantee secret
+removal. Nothing is executed, downloaded, forwarded or automatically copied.
+
+The device keeps a bounded snapshot, not another durable history store. A real
+thread focus/reopen reconciles the retained read; continuously visible previews
+are not a promise of immediate server-expiry enforcement. Account/auth changes
+clear private activity. Native child relationships, approvals, artifacts and
+mesh delegation are separate capabilities.

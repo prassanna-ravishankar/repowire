@@ -8,6 +8,7 @@ public protocol MeshService: Sendable {
     func validate() async throws
     func peers() async throws -> [Peer]
     func events(since: String?) async throws -> [MeshEvent]
+    func events(since: String?, machine: String?) async throws -> [MeshEvent]
     /// Live events after `since` (an event id), or the daemon's whole window
     /// when nil. Ends when the connection drops; callers reconnect. A daemon
     /// older than `?since` on the stream sends the whole window regardless, so
@@ -167,6 +168,13 @@ extension MeshService {
     public func searchPeerTimeline(peerId: String, query: String, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage
     {
         throw RecallFailure.unavailable
+    }
+
+    public func events(since: String?, machine: String?) async throws -> [MeshEvent] {
+        guard machine == nil else {
+            throw MeshError.server(status: 0, message: "This connection cannot read that machine's retained events.")
+        }
+        return try await events(since: since)
     }
 
     /// A message that answers nothing in particular.

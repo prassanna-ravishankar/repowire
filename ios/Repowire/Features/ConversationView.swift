@@ -18,6 +18,7 @@ struct ConversationView<Top: View>: View {
     var focus: Binding<String?> = .constant(nil)
     @ViewBuilder var top: Top
     @State private var turns: [TranscriptTurn] = []
+    @State private var activityFocused = false
     @State private var older: String?
     @State private var loading = true
     @State private var loadingOlder = false
@@ -181,6 +182,7 @@ struct ConversationView<Top: View>: View {
             }
             // An agent on another machine: its chat is on that machine's stream.
             .task(id: peer.peerId) { await model.follow(peer) }
+            .onDisappear { activityFocused = false }
             .task {
                 guard Self.tourScrollsToTop else { return }
                 try? await Task.sleep(for: .seconds(1))
@@ -195,7 +197,7 @@ struct ConversationView<Top: View>: View {
     /// The daemon's ids for what a row shows, for finding a linked message.
     private func rowIds(_ row: Row) -> [String] {
         switch row {
-        case .separator: []
+        case .entry(.command), .separator: []
         case .agentRun(_, let turns, _): turns.map(\.id)
         case .entry(.turn(let turn)): [turn.id, turn.envelope?.messageId, turn.provenance?.messageId].compactMap(\.self)
         case .entry(.message(let item)): [item.id, item.correlationId].compactMap(\.self)
@@ -208,7 +210,7 @@ struct ConversationView<Top: View>: View {
     /// The texts a row shows, for finding a quoted message.
     private func rowTexts(_ row: Row) -> [String] {
         switch row {
-        case .separator: []
+        case .entry(.command), .separator: []
         case .agentRun(_, let turns, _): turns.map(\.text)
         case .entry(.turn(let turn)): [turn.envelope?.body ?? turn.text]
         case .entry(.message(let item)): [item.text]
@@ -457,16 +459,19 @@ struct ConversationView<Top: View>: View {
         // One ordering rule: every kind of entry sorts by its own time.
         // The daemon's record of an answer the thread already shows.
         let received = fromDaemon.filter { !($0.correlationId.map(carried.contains) ?? false) }.map { Entry.received($0) }
-        return (fromTranscript + fromInbox + received + fromPhone + answers + questions)
+        let commands = model.commandActivity(for: peer).map { Entry.command($0) }
+        return (fromTranscript + fromInbox + received + fromPhone + answers + questions + commands)
             .map { ($0.date ?? .distantPast, $0) }
             .sorted { $0.0 < $1.0 }.map(\.1)
     }
 
     private func load(_ peer: Peer) async {
+        var activityPage: TranscriptPage?
         // The daemon's record of the human's messages loads alongside.
         Task { await model.loadHumanMessages(for: peer) }
         do {
             let page = try await model.transcript(for: peer)
+            activityPage = page
             // Keep pages already loaded above the newest one.
             let newest = Set(page.turns.map(\.id))
             let oldestNew = page.turns.first?.date ?? .distantPast
@@ -491,6 +496,11 @@ struct ConversationView<Top: View>: View {
             landed = true
             try? await Task.sleep(for: .milliseconds(50))
             if !reading { scroll.scrollToLatest() }
+        }
+        if let activityPage {
+            let reconcile = !activityFocused
+            activityFocused = true
+            await model.prepareCommandActivity(for: peer, transcript: activityPage, reconcile: reconcile)
         }
     }
 
@@ -671,6 +681,7 @@ extension ConversationView where Top == EmptyView {
 // trapped there (build 18's crash, `_dispatch_assert_queue_fail` under
 // `Entry.id`). See docs/contributing/ios-app.md.
 nonisolated enum Entry: Identifiable {
+    case command(CommandActivityRow)
     case turn(TranscriptTurn)
     case message(InboxItem)
     case sent(AppModel.SentAsk)
@@ -680,6 +691,7 @@ nonisolated enum Entry: Identifiable {
 
     var id: String {
         switch self {
+        case .command(let row): row.viewId
         case .turn(let turn): "t:\(turn.id)"
         // An ask keeps its id when answered, so a link to it still finds it.
         case .message(let item):
@@ -692,6 +704,7 @@ nonisolated enum Entry: Identifiable {
 
     var date: Date? {
         switch self {
+        case .command(let row): row.date
         case .turn(let turn): turn.date
         case .message(let item): item.date
         case .sent(let sent): sent.sentAt
@@ -713,7 +726,7 @@ nonisolated enum Entry: Identifiable {
         case .turn(let turn):
             guard let envelope = turn.envelope, envelope.isFromHuman else { return false }
             return normalized(envelope.body) == normalized(ask.text)
-        case .message, .question: return false
+        case .message, .question, .command: return false
         }
     }
 }
@@ -899,6 +912,7 @@ private struct EntryView: View {
 
     var body: some View {
         switch entry {
+        case .command(let row): ToolActivityView(row: row, clipped: model.commandActivityClipped)
         case .turn(let turn):
             if let envelope = turn.envelope {
                 let body = text(of: envelope)

@@ -208,7 +208,12 @@ public struct RelayAPI: MeshService {
 
     public func events(since: String?) async throws -> [MeshEvent] {
         let query = since.map { [URLQueryItem(name: "since", value: $0)] } ?? []
-        return try Self.decoder.decode(Lossy<MeshEvent>.self, from: await data(for: request("events", query: query))).elements
+        return try Self.decoder.decode(Lossy<ReceivedMeshEvent>.self, from: await data(for: request("events", query: query))).elements.map(
+            \.event)
+    }
+
+    public func events(since: String?, machine: String?) async throws -> [MeshEvent] {
+        try await on(machine).events(since: since)
     }
 
     public func eventStream(since: String?) -> AsyncThrowingStream<MeshEvent, Error> {
@@ -222,9 +227,9 @@ public struct RelayAPI: MeshService {
                     try Self.check(response, data: Data())
                     for try await line in bytes.lines {
                         guard let payload = ServerSentEvents.payload(line),
-                            let event = try? Self.decoder.decode(MeshEvent.self, from: Data(payload.utf8))
+                            let event = try? Self.decoder.decode(ReceivedMeshEvent.self, from: Data(payload.utf8))
                         else { continue }
-                        continuation.yield(event)
+                        continuation.yield(event.event)
                     }
                     continuation.finish()
                 } catch {
