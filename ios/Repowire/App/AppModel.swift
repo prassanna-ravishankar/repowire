@@ -536,7 +536,14 @@ final class AppModel {
             registry: fixtureRegistry, nameless: fixtureNameless, excerptOnly: fixtureExcerptOnly,
             rowSamples: ProcessInfo.processInfo.arguments.contains("-rowSamples"),
             compactRecipients: ProcessInfo.processInfo.arguments.contains("-compactRecipientEntry"), jobDetailFixture: fixtureJobDetail,
-            agentsHomeFixture: fixtureAgentsHome, recallFixture: fixtureRecall, commandActivityFixture: fixtureCommandActivity)
+            agentsHomeFixture: fixtureAgentsHome, recallFixture: fixtureRecall, commandActivityFixture: fixtureCommandActivity,
+            filesMetadataFixture: fixtureFilesMetadata)
+    }
+
+    private static var fixtureFilesMetadata: FilesMetadataFixture? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "-filesMetadataFixture"), index + 1 < args.count else { return nil }
+        return FilesMetadataFixture(rawValue: args[index + 1])
     }
 
     private static var fixtureRecall: RecallFixture? {
