@@ -1220,10 +1220,49 @@ final class AppModel {
         Task { await deliver(localId, to: peer) }
     }
 
-    /// Tries a message that did not get through again.
+    nonisolated enum SendRecovery { case unavailable, review, retry }
+
+    /// Resolve against the current stored record, never the row snapshot a tap carried.
+    /// A saved display copy is not the original text/files held by Outgoing.
+    func sendRecovery(_ localId: String?) -> SendRecovery {
+        guard let localId, !localId.isEmpty,
+            let current = sentAsks.first(where: { $0.localId == localId }),
+            current.answers == nil, current.delivery == .failed
+        else { return .unavailable }
+        return outbox[localId] == nil ? .review : .retry
+    }
+
+    /// Read-only recovery evidence; opening it cannot deliver, answer, or change a draft.
+    func savedSendReview(_ localId: String?) -> (details: String, copy: String)? {
+        guard sendRecovery(localId) == .review,
+            let current = sentAsks.first(where: { $0.localId == localId })
+        else { return nil }
+        let details = """
+            Delivery not confirmed
+            This message may already have arrived. Sending it again could duplicate the instruction.
+
+            Saved display copy
+            \(current.text)
+
+            Files are not recovered
+            Original files and upload state are not available here. Recheck the text and select files again if you choose to send another message. Attachment labels are only saved text.
+
+            Recorded destination peer ID: \(current.peerId)
+            Recorded reply reference: \(current.inReplyTo ?? "None")
+            Original machine, relay, account and session: Not recorded
+            Recorded detail: \(current.step ?? "None")
+
+            Copying does not send or answer anything. Before sending elsewhere, check the recipient, machine and whether the composer says “Reply to” an open question. A current recipient lookup does not prove the original destination.
+            """
+        return (details, current.text)
+    }
+
+    /// Existing in-process retry only. Failed delivery is not proof it never arrived.
     func retry(_ sent: SentAsk) {
-        guard let localId = sent.localId, let peer = peer(id: sent.peerId) else { return }
-        if outbox[localId] == nil { outbox[localId] = Outgoing(text: sent.text, attachments: [], inReplyTo: sent.inReplyTo) }
+        guard sendRecovery(sent.localId) == .retry, let localId = sent.localId,
+            let current = sentAsks.first(where: { $0.localId == localId }),
+            let peer = peer(id: current.peerId)
+        else { return }
         update(localId) {
             $0.delivery = .sending
             $0.step = nil
