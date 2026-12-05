@@ -10,6 +10,10 @@ public enum AgentsHomeFixture: String, Sendable {
     case pages, jobsUnavailable
 }
 
+public enum RecallFixture: String, Sendable {
+    case available, degraded, degradedEmpty, unavailable, offline, missing, sessionChanged
+}
+
 public actor FixtureMesh: MeshService {
     private var peerList: [Peer]
     private var log: [MeshEvent]
@@ -28,6 +32,7 @@ public actor FixtureMesh: MeshService {
     public private(set) var registeredDevices: [String] = []
     /// False: a relay without the machine registry, listing bare daemons with
     /// no home, its rows naming their host in `machine` (rfcs/machines.md).
+    private let recallFixture: RecallFixture?
     private let registry: Bool
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
@@ -39,8 +44,10 @@ public actor FixtureMesh: MeshService {
 
     public init(
         now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
-        compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil
+        compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
+        recallFixture: RecallFixture? = nil
     ) {
+        self.recallFixture = recallFixture
         self.jobDetailFixture = jobDetailFixture
         self.agentsHomeFixture = agentsHomeFixture
         self.registry = registry
@@ -276,6 +283,10 @@ public actor FixtureMesh: MeshService {
             }
             remotePeers[0].remoteLabel = "GPU performance and compatibility verification on build-box"
         }
+        if recallFixture != nil {
+            if let index = peerList.firstIndex(where: { $0.peerId == "p-orch" }) { peerList[index].label = "Recall agent" }
+            remotePeers[0].remoteLabel = "Recall agent"
+        }
         if compactRecipients {
             let label = "Release coordination and compatibility verification"
             if let index = peerList.firstIndex(where: { $0.peerId == "p-orch" }) { peerList[index].label = label }
@@ -322,6 +333,48 @@ public actor FixtureMesh: MeshService {
             Task { await self.subscribe(id, machine, continuation) }
             continuation.onTermination = { _ in Task { await self.unsubscribe(id) } }
         }
+    }
+
+    public func peerTimeline(peerId: String, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage {
+        try recallPage(peerId: peerId, query: nil, sessionId: sessionId, machine: machine)
+    }
+
+    public func searchPeerTimeline(peerId: String, query: String, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage
+    {
+        try recallPage(peerId: peerId, query: query, sessionId: sessionId, machine: machine)
+    }
+
+    private func recallPage(peerId: String, query: String?, sessionId: String?, machine: RecallMachine) throws -> PeerRecallPage {
+        guard let mode = recallFixture else { throw RecallFailure.unavailable }
+        if mode == .offline { throw MeshError.machineOffline(machine.header ?? "studio") }
+        if mode == .missing { throw MeshError.server(status: 404, message: "Peer not found") }
+        let owner = machine.header ?? "studio"
+        let runtime = mode == .sessionChanged && query != nil ? "replaced-session" : "recall-session"
+        let binding = mode == .sessionChanged && query != nil ? "replaced-binding" : "recall-binding"
+        let limited = mode == .degraded || mode == .degradedEmpty || mode == .unavailable
+        func item(_ index: Int) -> RecallItem {
+            RecallItem(
+                id: "history:recall-session:turn-\(index)", kind: "turn", source: "history",
+                timestamp: "2026-12-01T12:00:00Z", sessionId: "recall-session", turnId: "turn-\(index)",
+                role: index % 2 == 0 ? "assistant" : "user",
+                text: "Recall \(index) on \(owner): compatibility café / 修正 & regression. "
+                    + (index == 0 ? String(repeating: "Retained full matching context. ", count: 40) : "Neighbor text."),
+                toolCalls: nil, eventIds: [], provenance: nil)
+        }
+        let recent = mode == .unavailable ? [] : (1...100).map(item)
+        let candidates = [item(0), item(50)]
+        let results =
+            mode == .degradedEmpty || mode == .unavailable
+            ? []
+            : candidates.filter {
+                $0.text.localizedCaseInsensitiveContains(query ?? "")
+            }.map { RecallMatch(item: $0, match: .init(snippet: String($0.text.prefix(100)))) }
+        return PeerRecallPage(
+            peerId: peerId, historyStatus: limited ? "unavailable" : "available", historyBackend: "codex",
+            historyMessage: limited ? "Local history is unavailable; only retained live data can be searched." : "History loaded.",
+            repowireSessionId: binding, runtimeSessionId: runtime, sessionId: sessionId,
+            bindingStatus: "bound", degraded: limited, degradationMessage: limited ? "Local history is unavailable." : "",
+            items: query == nil ? recent : nil, results: query == nil ? nil : results)
     }
 
     public func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage {

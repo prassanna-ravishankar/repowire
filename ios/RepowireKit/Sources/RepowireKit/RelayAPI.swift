@@ -245,6 +245,24 @@ public struct RelayAPI: MeshService {
         return page
     }
 
+    public func peerTimeline(peerId: String, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage {
+        try await recall(peerId: peerId, query: nil, sessionId: sessionId, machine: machine)
+    }
+
+    public func searchPeerTimeline(peerId: String, query: String, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage
+    {
+        try await recall(peerId: peerId, query: query, sessionId: sessionId, machine: machine)
+    }
+
+    private func recall(peerId: String, query: String?, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage {
+        var parameters = [URLQueryItem(name: "limit", value: query == nil ? "100" : "20")]
+        if let query { parameters.append(URLQueryItem(name: "q", value: query)) }
+        if let sessionId { parameters.append(URLQueryItem(name: "session_id", value: sessionId)) }
+        let client = on(machine.header)
+        let route = "peers/\(peerId)/timeline" + (query == nil ? "" : "/search")
+        return try Self.decoder.decode(PeerRecallPage.self, from: await client.data(for: client.request(route, query: parameters)))
+    }
+
     public func send(
         _ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef], inReplyTo: String?
     ) async throws -> SendResult {
