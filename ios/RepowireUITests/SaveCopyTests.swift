@@ -211,16 +211,33 @@ final class SaveCopyTests: XCTestCase {
             XCTFail("Expected one current OS picker navigation owner")
             return nil
         }
-        let labels = headers.element.staticTexts.matching(identifier: title)
-        let names = pickers.element.descendants(matching: .textField)
+        let expectedTitle = headers.element.staticTexts.matching(identifier: title)
+        let titleAppeared = expectedTitle.element(boundBy: 0).waitForExistence(timeout: 10)
+        // Waiting may span native route publication. Resolve the current owners
+        // again, rather than returning an earlier navigation query.
+        let currentPickers = app.otherElements.matching(identifier: "Browse View (Picker)")
+        guard titleAppeared, currentPickers.count == 1 else {
+            capture(app, "Expected OS route did not land; no action")
+            XCTFail("Expected exact OS route title did not appear")
+            return nil
+        }
+        let currentHeaders = currentPickers.element.descendants(matching: .navigationBar)
+            .matching(identifier: "FullDocumentManagerViewControllerNavigationBar")
+        guard currentHeaders.count == 1 else {
+            XCTFail("Expected one current OS header after route wait")
+            return nil
+        }
+        let labels = currentHeaders.element.staticTexts.matching(identifier: title)
+        let names = currentPickers.element.descendants(matching: .textField)
             .matching(identifier: "DOCPicker.filenameTextField")
+        capture(app, "Reacquired current OS route after exact title wait " + title)
         guard labels.count == 1,
             !requireFilename || (names.count == 1 && names.element.value as? String == "save-copy-fixture")
         else {
             XCTFail("Unexpected current OS picker route or fixture basename; no action")
             return nil
         }
-        return headers.element
+        return currentHeaders.element
     }
 
     func testRealExporterPresentationAndCancel() {
