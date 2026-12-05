@@ -38,9 +38,8 @@ struct SaveCopyExporter: UIViewControllerRepresentable {
         var event: (Event) -> Void
         private var picker: Picker?
         private var started = false
-        private var dismissalRequested = false
+        private var presentation = SaveCopyPresentation()
         private var outcomeReported = false
-        private var dismissalReported = false
 
         init(fileURL: URL, willHandoff: @escaping () -> Bool, event: @escaping (Event) -> Void) {
             self.fileURL = fileURL
@@ -54,20 +53,27 @@ struct SaveCopyExporter: UIViewControllerRepresentable {
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
-            guard !started, !dismissalRequested else { return }
+            guard !started, !presentation.dismissalRequested else { return }
             started = true
             // Recheck current source/account immediately before the URL reaches UIKit.
             guard willHandoff() else {
-                event(.rejectedBeforeHandoff)
+                emit(.rejectedBeforeHandoff)
                 return
             }
             let picker = Picker(forExporting: [fileURL], asCopy: true)
             self.picker = picker
             picker.delegate = self
-            picker.disappeared = { [weak self] in self?.reportActualDismissalIfGone() }
+            picker.attachmentChanged = { [weak self, weak picker] in
+                guard let self, let picker else { return }
+                if picker.viewIfLoaded?.window != nil { self.presentation.observeAttachment() }
+                self.dismissPicker()
+                self.reportActualDismissalIfGone()
+            }
             present(picker, animated: true) { [weak self, weak picker] in
                 picker?.presentationController?.delegate = self
-                if self?.dismissalRequested == true { self?.dismissPicker() }
+                if picker?.viewIfLoaded?.window != nil { self?.presentation.observeAttachment() }
+                self?.dismissPicker()
+                self?.reportActualDismissalIfGone()
             }
             picker.presentationController?.delegate = self
         }
@@ -78,14 +84,13 @@ struct SaveCopyExporter: UIViewControllerRepresentable {
         }
 
         func withdraw() {
-            guard !dismissalReported else { return }
-            dismissalRequested = true
+            guard presentation.requestDismissal() else { return }
             guard picker != nil else {
                 // No URL was handed to an exporter. The consumer can release
                 // after its preparation task has joined without a dismissal event.
                 if !started {
                     started = true
-                    event(.rejectedBeforeHandoff)
+                    emit(.rejectedBeforeHandoff)
                 }
                 return
             }
@@ -96,33 +101,47 @@ struct SaveCopyExporter: UIViewControllerRepresentable {
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt _: [URL]) {
             guard controller === picker else { return }
             // Accepted by the OS exporter, not proof of cloud synchronization.
+            presentation.observeAttachment()
             reportOutcome(.saved)
-            dismissalRequested = true
+            presentation.requestDismissal()
             dismissPicker()
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
             guard controller === picker else { return }
+            presentation.observeAttachment()
             reportOutcome(.cancelled)
-            dismissalRequested = true
+            presentation.requestDismissal()
             dismissPicker()
         }
 
         func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
             guard presentationController.presentedViewController === picker else { return }
-            dismissalRequested = true
+            // UIKit's actual dismissal delegate is historical presentation evidence.
+            presentation.observeAttachment()
+            presentation.requestDismissal()
             reportOutcome(.cancelled)
             reportActualDismissalIfGone()
+        }
+
+        private func emit(_ value: Event) {
+            let callback = event
+            // Never publish observable consumer state from representable update/
+            // teardown. The callback must fence its captured immutable request.
+            Task { @MainActor in
+                await Task.yield()
+                callback(value)
+            }
         }
 
         private func reportOutcome(_ outcome: SaveCopyLifecycle.Outcome) {
             guard !outcomeReported else { return }
             outcomeReported = true
-            event(.outcome(outcome))
+            emit(.outcome(outcome))
         }
 
         private func dismissPicker() {
-            guard let picker else { return }
+            guard let picker, presentation.beginDismissal() else { return }
             // Retain this host through the actual dismissal completion even if
             // SwiftUI dismantles its representable while the OS is closing.
             picker.dismiss(animated: true) { self.reportActualDismissalIfGone() }
@@ -130,22 +149,30 @@ struct SaveCopyExporter: UIViewControllerRepresentable {
         }
 
         private func reportActualDismissalIfGone() {
-            guard dismissalRequested, !dismissalReported, let picker,
-                picker.presentingViewController == nil, picker.viewIfLoaded?.window == nil
+            guard let picker,
+                presentation.reportIfGone(
+                    hasPresenter: picker.presentingViewController != nil, hasWindow: picker.viewIfLoaded?.window != nil)
             else { return }
-            dismissalReported = true
-            picker.disappeared = nil
+            picker.attachmentChanged = nil
             self.picker = nil
-            event(.dismissed)
+            emit(.dismissed)
         }
     }
 
     @MainActor
     private final class Picker: UIDocumentPickerViewController {
-        var disappeared: (() -> Void)?
+        var attachmentChanged: (() -> Void)?
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            attachmentChanged?()
+        }
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            attachmentChanged?()
+        }
         override func viewDidDisappear(_ animated: Bool) {
             super.viewDidDisappear(animated)
-            disappeared?()
+            attachmentChanged?()
         }
     }
 }
