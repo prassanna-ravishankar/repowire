@@ -77,8 +77,11 @@ struct RecurringJobDetail: View {
             if template.key == nil || template.loading || latest.loading || report.loading { ProgressView("Reading job details") }
             if let prompt = shown.execution?.prompt?.body, !prompt.isEmpty {
                 Section {
-                    DisclosureGroup("Instructions") { MarkdownBody(prompt).textSelection(.enabled) }
-                        .accessibilityIdentifier("jobs.instructions.expand")
+                    DisclosureGroup {
+                        MarkdownBody(prompt).textSelection(.enabled)
+                    } label: {
+                        Text("Instructions").accessibilityIdentifier("jobs.instructions.expand")
+                    }
                 }
             }
             Section {
@@ -259,8 +262,11 @@ struct JobRunDetail: View {
                 }
                 if let prompt = status.execution?.prompt?.body, !prompt.isEmpty {
                     Section {
-                        DisclosureGroup("Instructions") { MarkdownBody(prompt).textSelection(.enabled) }
-                            .accessibilityIdentifier("jobs.instructions.expand")
+                        DisclosureGroup {
+                            MarkdownBody(prompt).textSelection(.enabled)
+                        } label: {
+                            Text("Instructions").accessibilityIdentifier("jobs.instructions.expand")
+                        }
                     }
                 }
                 Section {
@@ -349,10 +355,11 @@ private struct JobOutcome: View {
         } else if let summary = result?.summary ?? status.resultSummary, !summary.isEmpty {
             Text(markdown: summary).lineLimit(3)
             Text("Agent’s report · preview").font(.caption).foregroundStyle(Theme.Palette.muted)
-            DisclosureGroup("Full agent report") {
+            DisclosureGroup {
                 MarkdownBody(summary).textSelection(.enabled).accessibilityIdentifier("jobs.report.body")
+            } label: {
+                Text("Full agent report").accessibilityIdentifier("jobs.report.expand")
             }
-            .accessibilityIdentifier("jobs.report.expand")
         } else if result == nil {
             Text(loading ? "Reading report" : "Report unavailable").foregroundStyle(Theme.Palette.muted)
         } else if rawState == "failed" || rawState == "unavailable" {
