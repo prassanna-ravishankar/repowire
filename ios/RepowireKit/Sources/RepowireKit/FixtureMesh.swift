@@ -10,7 +10,7 @@ public enum AgentsHomeFixture: String, Sendable {
     case pages, jobsUnavailable, statusPresentation
 }
 
-public enum CommandActivityFixture: String, Sendable { case completed, running, conflict, readUnavailable }
+public enum CommandActivityFixture: String, Sendable { case completed, running, conflict, readUnavailable, metadata }
 public enum RecallFixture: String, Sendable {
     case available, degraded, degradedEmpty, unavailable, offline, missing, sessionChanged
 }
@@ -374,7 +374,46 @@ public actor FixtureMesh: MeshService {
         var events = [event("started")].compactMap { $0 }
         if mode != .running { events += [event("completed")].compactMap { $0 } }
         if mode == .conflict { events += [event("completed", conflict: true)].compactMap { $0 } }
+        if mode == .metadata { events += metadataFixtureEvents(peerId: peerId) }
         return events
+    }
+
+    /// Synthetic source-contract metadata, not captured provider execution.
+    private static func metadataFixtureEvents(peerId: String) -> [MeshEvent] {
+        func event(kind: String, subject: String, phase: String, inconsistent: Bool = false) -> MeshEvent? {
+            let ended = phase == "completed"
+            let dynamic = kind == "dynamic"
+            let body: [String: Any] = [
+                "id": "act-\(subject)-\(phase)", "type": "runtime_activity",
+                "timestamp": ended ? "2026-12-05T14:01:01Z" : "2026-12-05T14:01:00Z",
+                "peer_id": peerId, "session_id": "durable-fixture", "version": 1, "family": "tool", "kind": kind,
+                "subject_id": subject, "runtime_session_id": "runtime-fixture", "repowire_session_id": "durable-fixture",
+                "turn_id": "turn-fixture", "authority": "bridge_observed", "coverage": "partial", "freshness": "last_observed",
+                "state": [
+                    "lifecycle": ended ? "ended" : "running", "outcome": ended && dynamic ? "succeeded" : "unknown", "conflict": false,
+                ],
+                "observation": [
+                    "type": "activity_observation", "profile": dynamic ? "codex-dynamic-v1" : "codex-mcp-v1",
+                    "runtime_session_id": "runtime-fixture", "turn_id": "turn-fixture", "item_id": subject,
+                    "phase": phase, "status": ended ? "completed" : "inProgress",
+                    "server": dynamic ? NSNull() : "fixture_server", "namespace": dynamic ? "fixture_namespace" : NSNull(),
+                    "tool": subject == "mcp-fixture" ? "lookup_" + String(repeating: "界", count: 40) : "fixture_tool",
+                    "labels_limited": subject == "mcp-fixture", "success": dynamic && (ended || inconsistent) ? true : NSNull(),
+                    "error_present": dynamic ? NSNull() : false, "source_inconsistent": inconsistent,
+                    "input_omitted": true, "result_text_omitted": true, "error_text_omitted": true,
+                ],
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+            return try? RelayAPI.decoder.decode(ReceivedMeshEvent.self, from: data).event
+        }
+        return [
+            event(kind: "mcp", subject: "mcp-fixture", phase: "started"),
+            event(kind: "mcp", subject: "mcp-fixture", phase: "completed"),
+            event(kind: "dynamic", subject: "dynamic-fixture", phase: "started"),
+            event(kind: "dynamic", subject: "dynamic-fixture", phase: "completed"),
+            event(kind: "dynamic", subject: "inconsistent-fixture", phase: "started", inconsistent: true),
+            event(kind: "dynamic", subject: "inconsistent-fixture", phase: "completed"),
+        ].compactMap { $0 }
     }
 
     public func validate() async throws {}

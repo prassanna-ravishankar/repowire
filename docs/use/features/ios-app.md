@@ -118,9 +118,20 @@ machines and missing peers are errors. Removed peers, all archived sessions and
 global mesh search are not covered. Queries/results stay in view memory and are
 not indexed, persisted or logged. Long text is normally user-scrollable.
 
+Supported MCP and dynamic-tool observations can appear in the same inline group.
+These rows provide server/namespace and tool labels plus source-reported lifecycle
+facts, not tool controls. MCP completion alone leaves the outcome unknown;
+dynamic success is explicitly labelled as reported by the tool. Inconsistent
+source facts remain uncertain independently of conflicting retained records.
+Expand to read the full bounded labels and any shortened-label notice.
+Arguments, result text and error text were not captured; omission is not an empty
+result. Availability still depends on the authenticated daemon's supported source
+profile and capture configuration. Unsupported kinds preserve the existing thread
+and do not establish that no tools ran.
 
 ### Save a copy from Files
 
 A supported reference in Files may offer **Save a copy…**. The app verifies that exact upload on your current home connection before handing a protected temporary copy to the system exporter. Choose a destination there or cancel. **Copy saved** means the system accepted the copy; it does not confirm a cloud service finished syncing.
 
 References without a current binding, older connections and remote read targets remain metadata-only. Recorded producer names and machines do not prove file origin. This action does not preview active file contents or search every machine for a file. Changing connection or source cancels pending publication, but cannot revoke a copy already accepted by the system.
+
