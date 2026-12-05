@@ -56,6 +56,41 @@ final class PeerRecallTests: XCTestCase {
             extra: ["-recallFixture", mode])
         app.launch()
         app.tab("Agents")
+        if peer == "gpu-runner" {
+            let fields = app.searchFields
+            XCTAssertTrue(fields.element(boundBy: 0).waitToAppear().exists)
+            XCTAssertEqual(fields.count, 1)
+            let field = fields.element(boundBy: 0)
+            XCTAssertTrue(field.isHittable)
+            field.tap()
+            field.typeText("gpu-runner@build-box\n")
+            let matches = app.buttons.matching(identifier: "peer.gpu-runner")
+            XCTAssertTrue(matches.element(boundBy: 0).waitToAppear().exists)
+            let count = matches.count
+            let value = field.value as? String
+            let nav = app.navigationBars.allElementsBoundByIndex.filter(\.isHittable).map { $0.frame }
+            let keyboards = app.keyboards.allElementsBoundByIndex.map { $0.frame }
+            let tabs = app.tabBars.allElementsBoundByIndex.filter(\.isHittable).map { $0.frame }
+            let assistants = app.otherElements.matching(identifier: "SystemInputAssistantView").allElementsBoundByIndex.map { $0.frame }
+            let top = max(app.frame.minY, nav.map { $0.maxY }.max() ?? app.frame.minY)
+            let bottom = (keyboards + tabs + assistants.filter { !$0.isEmpty }).map { $0.minY }.min() ?? app.frame.maxY
+            let usable = CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: max(0, bottom - top))
+            let row = count == 1 ? matches.element(boundBy: 0) : nil
+            let rowFrame = row?.frame ?? .zero
+            let hittable = row?.isHittable ?? false
+            let facts = XCTAttachment(
+                string:
+                    "query=\(value ?? "missing") count=\(count) row=\(rowFrame) hittable=\(hittable) usable=\(usable) nav=\(nav) keyboards=\(keyboards) assistants=\(assistants) tabs=\(tabs)"
+            )
+            facts.name = "Exact remote Agents search entry operands (sequential)"
+            facts.lifetime = .keepAlways
+            add(facts)
+            capture(app, "Exact remote Agents search entry")
+            XCTAssertEqual(value, "gpu-runner@build-box")
+            XCTAssertEqual(count, 1)
+            XCTAssertLessThanOrEqual(assistants.count, 1)
+            XCTAssertTrue(hittable && !rowFrame.isEmpty && usable.contains(rowFrame))
+        }
         let agent = app.buttons["peer.\(peer)"]
         XCTAssertTrue(agent.waitToAppear().isHittable)
         agent.tap()
