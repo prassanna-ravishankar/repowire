@@ -132,7 +132,7 @@ func literalJobShellWord(raw string) bool {
 			quote = r
 			continue
 		}
-		if strings.ContainsRune(";|&<>*?[{}()~\n\r", r) {
+		if strings.ContainsRune(";|&<>*?[{}()~#\n\r", r) {
 			return false
 		}
 	}
