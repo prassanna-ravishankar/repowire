@@ -205,7 +205,7 @@ final class ComposerRecipientTests: XCTestCase {
         }
     }
 
-    func testComponentOverflowContextAndExtremeCanvasStayReachable() {
+    func testComponentOverflowContextAndExtremeCanvasStayReachable() throws {
         let app = launch(
             extra: ["-rowSamples", "-recipientOverflowSamples", "-replyComponentFixture"],
             textSize: "UICTContentSizeCategoryAccessibilityXXXL", appearance: "dark")
@@ -219,23 +219,28 @@ final class ComposerRecipientTests: XCTestCase {
         let content = contentCandidates.element(boundBy: 0)
         let attach = sheet.buttons["composer.attach"]
         let send = sheet.buttons["composer.send"]
+        requireNoKeyboardTutorial(app, sheet: sheet)
         checkReplyLayout(app, sheet: sheet, name: "Portrait context overflow with genuinely fitting outer content") {
             guard context.exists, whole.exists, contentCandidates.count == 1, content.exists, field.exists, destination.exists,
-                attach.exists, send.exists, app.keyboards.firstMatch.exists
+                attach.exists, send.exists, app.keyboards.firstMatch.exists,
+                let viewport = self.viewportSnapshot(app, sheet: sheet, content: content)
             else { return false }
+            let readable = self.usableBounds(app, scope: sheet)
             return destination.label == prefix + " · build-box"
                 && destination.frame.height > context.frame.height
-                && whole.frame.contains(content.frame) && whole.frame.contains(field.frame)
-                && self.usableBounds(app, scope: sheet).contains(whole.frame)
+                && content.frame.height <= viewport.height && content.frame.width == viewport.width
+                && readable.contains(content.frame) && content.frame.contains(context.frame)
+                && readable.contains(field.frame) && readable.contains(attach.frame) && readable.contains(send.frame)
+                && context.frame.maxY <= field.frame.minY
                 && field.isHittable && attach.isHittable && send.isHittable
         }
+        let portrait = try XCTUnwrap(viewportSnapshot(app, sheet: sheet, content: content))
         let pinnedInput = field.frame
-        requireNoKeyboardTutorial(app, sheet: sheet)
         context.swipeUp()
         checkReplyLayout(app, sheet: sheet, name: "User scrolled context to machine suffix; input stayed pinned") {
             let end = destination.frame.maxY
             return contentCandidates.count == 1 && end <= context.frame.maxY && end > context.frame.minY
-                && field.frame == pinnedInput && whole.frame.contains(content.frame)
+                && field.frame == pinnedInput && self.usableBounds(app, scope: sheet).contains(content.frame)
                 && field.isHittable && attach.isHittable && send.isHittable
         }
 
@@ -243,44 +248,48 @@ final class ComposerRecipientTests: XCTestCase {
         checkReplyLayout(app, sheet: sheet, name: "Actual landscape canvas below usable input plus context minimum") {
             guard app.frame.width > app.frame.height, app.keyboards.firstMatch.exists,
                 whole.exists, contentCandidates.count == 1, content.exists, context.exists, field.exists, attach.exists, send.exists,
-                field.value as? String == ""
+                field.value as? String == "",
+                let viewport = self.viewportSnapshot(app, sheet: sheet, content: content),
+                viewport.presentation == portrait.presentation, viewport.category == portrait.category
             else { return false }
             // The empty field is this landscape's actual usable line, not a
             // portrait-font assumption. Controls share its HStack, not an
             // additional height. The remaining chrome is observed, not guessed.
             let chrome = max(0, content.frame.height - context.frame.height - field.frame.height)
             let usableContext = max(attach.frame.height, send.frame.height)
-            return content.frame.height > whole.frame.height
-                && whole.frame.height < chrome + field.frame.height + usableContext
-                && self.usableBounds(app, scope: sheet).contains(whole.frame)
+            return content.frame.height > viewport.height
+                && viewport.canvasHeight < chrome + field.frame.height + usableContext
+                && viewport.height <= viewport.canvasHeight
+                && viewport.height <= self.usableBounds(app, scope: sheet).height
         }
-        whole.swipeDown()
-        whole.swipeDown()
+        dragReplyReadingArea(app, sheet: sheet, upwards: false)
+        dragReplyReadingArea(app, sheet: sheet, upwards: false)
         checkReplyLayout(app, sheet: sheet, name: "Whole composition user scroll: identity beginning") {
-            contentCandidates.count == 1 && destination.frame.minY >= whole.frame.minY && destination.frame.minY < whole.frame.maxY
+            let readable = self.usableBounds(app, scope: sheet)
+            return contentCandidates.count == 1 && destination.frame.minY >= readable.minY && destination.frame.minY < readable.maxY
                 && destination.label == prefix + " · build-box"
         }
         // A slow half-viewport reading drag, rather than an offset write or a
         // fling that could skip the identity's final line.
-        let start = whole.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
-        let end = whole.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
-        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        dragReplyReadingArea(app, sheet: sheet, upwards: true)
         checkReplyLayout(app, sheet: sheet, name: "Whole composition user reading: machine suffix") {
-            contentCandidates.count == 1 && destination.frame.maxY <= whole.frame.maxY && destination.frame.maxY > whole.frame.minY
+            let readable = self.usableBounds(app, scope: sheet)
+            return contentCandidates.count == 1 && destination.frame.maxY <= readable.maxY && destination.frame.maxY > readable.minY
         }
-        whole.swipeUp()
-        whole.swipeUp()
+        dragReplyReadingArea(app, sheet: sheet, upwards: true)
+        dragReplyReadingArea(app, sheet: sheet, upwards: true)
         checkReplyLayout(app, sheet: sheet, name: "Landscape keyboard, focus and empty caret BEFORE append") {
             app.keyboards.firstMatch.exists && field.value as? String == ""
-                && whole.frame.contains(field.frame) && whole.frame.contains(attach.frame) && whole.frame.contains(send.frame)
+                && self.usableBounds(app, scope: sheet).contains(field.frame) && self.usableBounds(app, scope: sheet).contains(attach.frame)
+                && self.usableBounds(app, scope: sheet).contains(send.frame)
                 && field.isHittable && attach.isHittable && send.isHittable
         }
         // No tap/refocus: the preceding capture, not this append, is the
         // evidence of observed focus/caret after rotation. typeText may act implicitly.
         field.typeText("END929")
         checkReplyLayout(app, sheet: sheet, name: "Extreme canvas: reachable input and visible END929 caret") {
-            field.value as? String == "END929" && whole.frame.contains(field.frame)
-                && whole.frame.contains(attach.frame) && whole.frame.contains(send.frame)
+            field.value as? String == "END929" && self.usableBounds(app, scope: sheet).contains(field.frame)
+                && self.usableBounds(app, scope: sheet).contains(attach.frame) && self.usableBounds(app, scope: sheet).contains(send.frame)
                 && field.isHittable && attach.isHittable && send.isHittable
         }
     }
@@ -313,6 +322,40 @@ final class ComposerRecipientTests: XCTestCase {
         let app = XCUIApplication.fixtures(appearance: appearance, textSize: textSize, extra: ["-recipientSamples"] + extra)
         app.launch()
         return app
+    }
+
+    private struct ViewportSnapshot {
+        let width: CGFloat
+        let height: CGFloat
+        let canvasHeight: CGFloat
+        let presentation: String
+        let category: String
+    }
+
+    private func viewportSnapshot(_ app: XCUIApplication, sheet: XCUIElement, content: XCUIElement) -> ViewportSnapshot? {
+        let close = sheet.buttons.matching(identifier: "Close")
+        guard close.count == 1, let value = close.element(boundBy: 0).value as? String,
+            let data = value.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let width = object["width"] as? Double, let height = object["height"] as? Double,
+            let canvasWidth = object["canvasWidth"] as? Double, let canvasHeight = object["canvasHeight"] as? Double,
+            let orientation = object["orientation"] as? Int, let category = object["category"] as? String,
+            let presentation = object["presentation"] as? String,
+            [width, height, canvasWidth, canvasHeight].allSatisfy({ $0.isFinite && $0 > 0 }),
+            orientation == XCUIDevice.shared.orientation.rawValue, canvasWidth >= width, canvasWidth <= app.frame.width,
+            width == content.frame.width, !category.isEmpty, !presentation.isEmpty
+        else { return nil }
+        return ViewportSnapshot(width: width, height: height, canvasHeight: canvasHeight, presentation: presentation, category: category)
+    }
+
+    /// Physical reading gestures use the independently readable window, never
+    /// an origin synthesized for the size-only viewport observation.
+    private func dragReplyReadingArea(_ app: XCUIApplication, sheet: XCUIElement, upwards: Bool) {
+        let readable = usableBounds(app, scope: sheet)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let lower = origin.withOffset(CGVector(dx: readable.midX, dy: readable.minY + readable.height * 0.75))
+        let upper = origin.withOffset(CGVector(dx: readable.midX, dy: readable.minY + readable.height * 0.25))
+        (upwards ? lower : upper).press(
+            forDuration: 0.05, thenDragTo: upwards ? upper : lower, withVelocity: .slow, thenHoldForDuration: 0.1)
     }
 
     private func requireNoKeyboardTutorial(_ app: XCUIApplication, sheet: XCUIElement) {
@@ -387,6 +430,7 @@ final class ComposerRecipientTests: XCTestCase {
                 window=\(app.frame) sheet=\(sheet.frame) usable=\(usableBounds(app, scope: sheet))
                 context \(sample(sheet.scrollViews["composer.context.scroll"]))
                 outer \(sample(sheet.scrollViews["composer.scroll"]))
+                viewport close-leaf count=\(sheet.buttons.matching(identifier: "Close").count) samples=\(sheet.buttons.matching(identifier: "Close").allElementsBoundByIndex.map(sample))
                 content direct-container count=\(containers.count) samples=\(containers.map(sample))
                 attach \(sample(sheet.buttons["composer.attach"]))
                 send \(sample(sheet.buttons["composer.send"]))

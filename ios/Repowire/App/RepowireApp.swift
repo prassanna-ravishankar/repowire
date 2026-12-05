@@ -100,6 +100,7 @@ struct RootView: View {
         @State private var attempted = false
         @State private var selection: Selection?
         @State private var failure: String?
+        @State private var viewportProbe = ReplyViewportProbe()
 
         static var enabled: Bool {
             let arguments = ProcessInfo.processInfo.arguments
@@ -134,6 +135,7 @@ struct RootView: View {
                     failure = "Reply fixture note or canonical remote peer is missing or ambiguous"
                     return
                 }
+                viewportProbe.snapshot = nil
                 selection = Selection(peer: peer, target: ReplyTarget(text: note.text, messageId: note.id, date: note.date))
             }
             .onChange(of: model.lastError, initial: true) { _, error in
@@ -142,7 +144,9 @@ struct RootView: View {
                     failure = "Reply fixture load failed: " + error
                 }
             }
-            .sheet(item: $selection) { item in ReplySheet(peer: item.peer, target: item.target) }
+            .sheet(item: $selection) { item in
+                ReplySheet(peer: item.peer, target: item.target).environment(viewportProbe)
+            }
         }
     }
 #endif

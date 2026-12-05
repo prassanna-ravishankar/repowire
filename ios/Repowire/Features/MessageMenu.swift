@@ -276,6 +276,61 @@ struct ShareConversationSheet: View {
 /// ChatGPT's reply: only the message you reply to and a composer, the keyboard
 /// up; after you send, your reply under it. Closing returns to the thread,
 /// where the reply carries a hint row back to the message.
+#if DEBUG
+    /// Fixture-only facts; never consumed by composition sizing or scrolling.
+    @Observable final class ReplyViewportProbe {
+        nonisolated struct Snapshot: Equatable {
+            let size: CGSize
+            let canvas: CGSize
+            let category: String
+            let orientation: Int
+        }
+
+        let presentation = UUID().uuidString
+        var snapshot: Snapshot?
+        var value: String {
+            guard let snapshot else { return "unknown" }
+            let fields: [String: Any] = [
+                "width": snapshot.size.width, "height": snapshot.size.height,
+                "canvasWidth": snapshot.canvas.width, "canvasHeight": snapshot.canvas.height,
+                "category": snapshot.category, "orientation": snapshot.orientation,
+                "presentation": presentation,
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]),
+                let value = String(data: data, encoding: .utf8)
+            else { return "unknown" }
+            return value
+        }
+    }
+
+    struct ReplyViewportObservation: ViewModifier {
+        @Environment(ReplyViewportProbe.self) private var probe: ReplyViewportProbe?
+        @Environment(\.sizeCategory) private var category
+        let canvas: CGSize
+
+        func body(content: Content) -> some View {
+            if let probe {
+                let category = String(describing: category)
+                let orientation = UIDevice.current.orientation.rawValue
+                content.onGeometryChange(for: ReplyViewportProbe.Snapshot.self) { [canvas, category, orientation] geometry in
+                    .init(size: geometry.size, canvas: canvas, category: category, orientation: orientation)
+                } action: {
+                    probe.snapshot = $0
+                }
+            } else {
+                content
+            }
+        }
+    }
+
+    private struct ReplyViewportValue: ViewModifier {
+        @Environment(ReplyViewportProbe.self) private var probe: ReplyViewportProbe?
+        func body(content: Content) -> some View {
+            if let probe { content.accessibilityValue(probe.value) } else { content }
+        }
+    }
+#endif
+
 struct ReplySheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -310,7 +365,12 @@ struct ReplySheet: View {
             .navigationTitle("Reply")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .close) { dismiss() }
+                        #if DEBUG
+                            .modifier(ReplyViewportValue())
+                        #endif
+                }
             }
         }
         .accessibilityIdentifier("reply.sheet")

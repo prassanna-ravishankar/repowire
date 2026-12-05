@@ -347,6 +347,9 @@ struct Composer: View {
             }
         }
         .frame(height: height.map { min($0, total ?? $0) })
+        #if DEBUG
+            .modifier(ReplyViewportObservation(canvas: canvas))
+        #endif
         // Do not disable this scroll view through the environment: that would
         // also disable the nested context scroller. A fitting total has no
         // scroll range, and basedOnSize removes its bounce.
