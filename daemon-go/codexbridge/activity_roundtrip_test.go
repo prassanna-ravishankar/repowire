@@ -32,6 +32,12 @@ func (activityNoProcesses) PIDAlive(int) bool { return false }
 // notifications cross actual bridge parsing, mesh WS admission, SQLite, SSE,
 // and the relay's private/anonymous HTTP routes. All services are loopback fakes.
 func TestActivityProtocolRoundTrip(t *testing.T) {
+	for _, initializedVersion := range []string{"0.172.0", "0.174.0", "0.173.0", "0.174.1", "0.174.0-alpha.1"} {
+		t.Run(initializedVersion, func(t *testing.T) { activityProtocolRoundTrip(t, initializedVersion) })
+	}
+}
+
+func activityProtocolRoundTrip(t *testing.T, initializedVersion string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	store, err := state.NewStore(filepath.Join(t.TempDir(), "daemon.sqlite"))
@@ -222,6 +228,7 @@ func TestActivityProtocolRoundTrip(t *testing.T) {
 	reminded := make(chan struct{})
 	rpcErrors := make(chan string, 4)
 	var appWrite sync.Mutex
+	var readyOnce sync.Once
 	writeApp := func(v any) error { appWrite.Lock(); defer appWrite.Unlock(); return wsjson.Write(ctx, producer, v) }
 	go func() {
 		defer close(rpcDone)
@@ -237,7 +244,7 @@ func TestActivityProtocolRoundTrip(t *testing.T) {
 			result := map[string]any{}
 			switch method {
 			case "initialize":
-				result["userAgent"] = "codex_cli_rs/0.172.0"
+				result["userAgent"] = "codex_cli_rs/" + initializedVersion
 			case "thread/loaded/list":
 				result["data"] = []string{}
 			case "thread/read":
@@ -250,7 +257,7 @@ func TestActivityProtocolRoundTrip(t *testing.T) {
 				return
 			}
 			if method == "thread/loaded/list" {
-				close(ready)
+				readyOnce.Do(func() { close(ready) })
 			}
 			if method == "thread/inject_items" {
 				close(reminded)
@@ -288,6 +295,39 @@ func TestActivityProtocolRoundTrip(t *testing.T) {
 		}
 	}
 	item := map[string]any{"id": "fixture-item", "type": "commandExecution", "command": "PRIVATE_COMMAND_SENTINEL", "status": "inProgress"}
+
+	if !commandProfileSupported("codex_cli_rs/" + initializedVersion) {
+		send("item/started", item)
+		item["status"] = "completed"
+		item["exitCode"] = 0
+		send("item/completed", item)
+		// A real supported RPC barrier follows both notifications on the same
+		// AppServer reader. Unknown initialization must never enqueue telemetry.
+		if _, err := b.call(ctx, "thread/loaded/list", map[string]any{}); err != nil {
+			t.Fatal(err)
+		}
+		public("PUBLIC_UNSUPPORTED_AFTER")
+		waitLine(owner, "PUBLIC_UNSUPPORTED_AFTER")
+		waitLine(anon, "PUBLIC_UNSUPPORTED_AFTER")
+		select {
+		case <-admitted:
+			t.Fatal("unsupported initialize version admitted activity")
+		default:
+		}
+		rows, err := store.LoadRecentEvents(ctx, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row["type"] == proto.ActivityEvent {
+				t.Fatal("unsupported initialize persisted activity")
+			}
+		}
+		if b.commandActivity.Load() {
+			t.Fatal("unsupported initialize enabled capture")
+		}
+		return
+	}
 	send("item/started", item)
 	start := next()
 	waitLine(owner, start.EventID)

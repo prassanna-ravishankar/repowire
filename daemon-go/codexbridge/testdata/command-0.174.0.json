@@ -1,0 +1,48 @@
+[
+  {
+    "method": "item/started",
+    "params": {
+      "threadId": "thread-fixture",
+      "turnId": "turn-fixture",
+      "startedAtMs": 1,
+      "item": {
+        "type": "commandExecution",
+        "id": "command-fixture",
+        "command": "printf test",
+        "cwd": "/fixture",
+        "processId": null,
+        "source": "agent",
+        "status": "inProgress",
+        "commandActions": [],
+        "aggregatedOutput": null,
+        "exitCode": null,
+        "durationMs": null,
+        "pluginId": null,
+        "scriptPath": null
+      }
+    }
+  },
+  {
+    "method": "item/completed",
+    "params": {
+      "threadId": "thread-fixture",
+      "turnId": "turn-fixture",
+      "completedAtMs": 2,
+      "item": {
+        "type": "commandExecution",
+        "id": "command-fixture",
+        "command": "printf test",
+        "cwd": "/fixture",
+        "processId": null,
+        "source": "agent",
+        "status": "completed",
+        "commandActions": [],
+        "aggregatedOutput": "test",
+        "exitCode": 0,
+        "durationMs": 1,
+        "pluginId": null,
+        "scriptPath": null
+      }
+    }
+  }
+]
