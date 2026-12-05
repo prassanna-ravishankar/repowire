@@ -10,76 +10,97 @@ import SwiftUI
     var zoom: Zoom = .direct
     /// The `all` zoom's type filters; none selected shows everything.
     var types: Set<ActivityType> = []
-    private(set) var items: [ConversationItem] = []
-    private(set) var older: String?
-    private(set) var newer: String?
-    private(set) var loading = false
+    private(set) var window = ConversationWindow()
+    var items: [ConversationItem] { window.items }
+    var older: String? { window.older }
+    var newer: String? { window.newer }
+    var loading: Bool { window.active != nil }
     private(set) var error: MeshError?
-    /// The daemon has no conversations yet: say so, not an error.
     private(set) var unsupported = false
-    /// The item to keep in view across a zoom change or a jump.
     var anchor: String?
-    /// Items on screen now, for picking the anchor when the zoom changes.
     var visible: [String] = []
-
     var isEveryAgent: Bool { peer == ConversationSummary.everyAgent }
 
-    /// The newest page, or a page around `anchor` (a zoom change, a jump from
-    /// the Inbox). An anchor not at this zoom falls back to its direct item,
-    /// then to the newest page.
+    @MainActor
+    func readScope(_ model: AppModel) -> ConversationReadScope {
+        ConversationReadScope(connection: model.connectionGeneration, peer: peer, zoom: zoom.rawValue, types: types.map(\.rawValue))
+    }
+
+    @MainActor
+    func currentItems(_ model: AppModel) -> [ConversationItem] {
+        readScope(model) == window.scope ? items : []
+    }
+
+    @MainActor
+    func currentError(_ model: AppModel) -> MeshError? {
+        readScope(model) == window.scope ? error : nil
+    }
+
+    @MainActor
+    func evidence(_ model: AppModel, itemID: String? = nil) -> AttachmentEvidenceIndex {
+        let scope = readScope(model)
+        guard scope == window.scope, zoom == .direct else {
+            return AttachmentEvidenceIndex(scope: scope.evidenceKey, projection: nil, items: [])
+        }
+        return AttachmentEvidenceIndex(
+            scope: scope.evidenceKey, projection: window.projection,
+            items: itemID.map { id in items.filter { $0.id == id } } ?? items)
+    }
+
     @MainActor
     func load(_ model: AppModel, around: String? = nil, fallback: String? = nil) async {
-        loading = true
-        defer { loading = false }
-        let order = [around, fallback].compactMap(\.self)
-        for id in order {
-            if let page = try? await model.conversationPage(peer: peer, zoom: zoom, types: Array(types), cursor: .around(id)) {
-                apply(page)
-                anchor = id
+        let scope = readScope(model)
+        let selectedZoom = zoom
+        let selectedTypes = Array(types)
+        guard let request = window.begin(scope: scope, direction: .replace) else { return }
+        defer { window.finish(request, current: readScope(model)) }
+        error = nil
+        unsupported = false
+        for id in [around, fallback].compactMap(\.self) {
+            guard window.owns(request, current: readScope(model)), !Task.isCancelled else { return }
+            if let page = try? await model.conversationPage(peer: scope.peer, zoom: selectedZoom, types: selectedTypes, cursor: .around(id))
+            {
+                if window.receive(page, for: request, current: readScope(model)) { anchor = id }
                 return
             }
         }
+        guard window.owns(request, current: readScope(model)), !Task.isCancelled else { return }
         do {
-            apply(try await model.conversationPage(peer: peer, zoom: zoom, types: Array(types), cursor: .newest))
-            anchor = nil
-        } catch is ConversationUnsupported {
-            unsupported = true
+            let page = try await model.conversationPage(peer: scope.peer, zoom: selectedZoom, types: selectedTypes, cursor: .newest)
+            if window.receive(page, for: request, current: readScope(model)) { anchor = nil }
         } catch {
-            self.error = error as? MeshError ?? .server(status: 0, message: error.localizedDescription)
+            guard window.finish(request, current: readScope(model)), !Task.isCancelled else { return }
+            if error is ConversationUnsupported {
+                unsupported = true
+            } else {
+                self.error = error as? MeshError ?? .server(status: 0, message: error.localizedDescription)
+            }
         }
     }
 
     @MainActor
-    func loadOlder(_ model: AppModel) async {
-        guard let older, !loading else { return }
-        loading = true
-        defer { loading = false }
-        guard let page = try? await model.conversationPage(peer: peer, zoom: zoom, types: Array(types), cursor: .before(older))
-        else { return }
-        let known = Set(items.map(\.id))
-        items = page.items.filter { !known.contains($0.id) } + items
-        self.older = page.older
-    }
-
-    /// The page after this one, after a jump landed mid-thread.
+    func loadOlder(_ model: AppModel) async { await page(model, older: true) }
     @MainActor
-    func loadNewer(_ model: AppModel) async {
-        guard let newer, !loading else { return }
-        loading = true
-        defer { loading = false }
-        guard let page = try? await model.conversationPage(peer: peer, zoom: zoom, types: Array(types), cursor: .after(newer))
-        else { return }
-        let known = Set(items.map(\.id))
-        items += page.items.filter { !known.contains($0.id) }
-        self.newer = page.newer
-    }
+    func loadNewer(_ model: AppModel) async { await page(model, older: false) }
 
-    private func apply(_ page: ConversationPage) {
-        items = page.items
-        unsupported = false
-        older = page.older
-        newer = page.newer
-        error = nil
+    @MainActor
+    private func page(_ model: AppModel, older: Bool) async {
+        let scope = readScope(model)
+        let selectedZoom = zoom
+        let selectedTypes = Array(types)
+        guard let cursor = older ? window.older : window.newer,
+            let request = window.begin(scope: scope, direction: older ? .older(cursor) : .newer(cursor))
+        else { return }
+        defer { window.finish(request, current: readScope(model)) }
+        do {
+            let page = try await model.conversationPage(
+                peer: scope.peer, zoom: selectedZoom, types: selectedTypes,
+                cursor: older ? .before(cursor) : .after(cursor))
+            if window.receive(page, for: request, current: readScope(model)) { error = nil }
+        } catch {
+            guard window.finish(request, current: readScope(model)), !Task.isCancelled else { return }
+            self.error = error as? MeshError ?? .server(status: 0, message: error.localizedDescription)
+        }
     }
 
     /// The item the reader is looking at: the middle of what is on screen.
@@ -97,6 +118,8 @@ struct ConversationTab: View {
     @State private var feed = ConversationFeed()
     @State private var picking = false
     @State private var showInfo = false
+    @State private var showFiles = false
+    @State private var fileItemID: String?
     @State private var attachments: [PendingAttachment] = []
     @State private var composing = false
     @State private var position = ScrollPosition()
@@ -112,6 +135,22 @@ struct ConversationTab: View {
         return model.name(key: feed.peer, recorded: row?.displayName, label: row?.label)
     }
 
+    private func filesView(itemID: String?) -> FilesEvidenceView {
+        let scope = feed.readScope(model)
+        return FilesEvidenceView(
+            index: feed.evidence(model, itemID: itemID),
+            context: feed.isEveryAgent ? "Every agent · loaded Direct messages" : "\(title) · loaded Direct messages",
+            readFailed: feed.currentError(model) != nil,
+            sourceAvailable: { row in feed.window.containsSource(row, current: feed.readScope(model)) },
+            showSource: { row in
+                guard feed.readScope(model) == scope, feed.window.containsSource(row, current: scope) else { return }
+                showInfo = false
+                showFiles = false
+                feed.anchor = row.id.item
+                position.scrollTo(id: row.id.item, anchor: .center)
+            })
+    }
+
     var body: some View {
         NavigationStack {
             thread
@@ -125,7 +164,12 @@ struct ConversationTab: View {
                 }
                 .toolbarVisibility(.hidden, for: .navigationBar)
                 .navigationDestination(for: ConversationLink.self) { ConversationView(peerId: $0.peerId) }
-                .sheet(isPresented: $showInfo) { if let peer = model.peer(id: feed.peer) { AgentInfo(peer: peer) } }
+                .sheet(isPresented: $showInfo) {
+                    if let peer = model.peer(id: feed.peer) {
+                        AgentInfo(peer: peer, files: feed.zoom == .direct ? { filesView(itemID: nil) } : nil)
+                    }
+                }
+                .sheet(isPresented: $showFiles) { NavigationStack { filesView(itemID: fileItemID) } }
                 .sheet(item: $replies.sheetText) { ReadTextSheet(item: $0) }
                 .forwardSheet($replies)
                 .sheet(item: $replies.replyTarget) { target in
@@ -133,16 +177,16 @@ struct ConversationTab: View {
                 }
         }
         .environment(replies)
-        .task(id: "\(feed.peer)|\(feed.zoom)|\(feed.types.map(\.rawValue).sorted())") {
-            let reading = feed.readingItem
+        .task(id: "\(model.connectionGeneration)|\(feed.peer)|\(feed.zoom)|\(feed.types.map(\.rawValue).sorted())") {
+            let reading = feed.readScope(model) == feed.window.scope ? feed.readingItem : nil
             await feed.load(model, around: reading?.id, fallback: reading?.directAnchor)
             if let anchor = feed.anchor { position.scrollTo(id: anchor, anchor: .center) }
         }
         // What a reply's hint quotes: each item by id, and the human's message
         // by its correlation id, for an answer that links only by that.
-        .onChange(of: feed.items, initial: true) {
+        .onChange(of: feed.currentItems(model), initial: true) {
             var linked: [String: String] = [:]
-            for item in feed.items {
+            for item in feed.currentItems(model) {
                 linked[item.id] = item.excerpt
                 if item.isFromHuman, let cid = item.correlationId { linked[cid] = item.excerpt }
             }
@@ -176,7 +220,7 @@ struct ConversationTab: View {
 
     /// The agent a reply goes to: the item's own peer, in any view.
     private func replyPeer(_ target: ReplyTarget) -> Peer? {
-        let item = feed.items.first { $0.id == target.messageId }
+        let item = feed.currentItems(model).first { $0.id == target.messageId }
         return model.peer(id: item?.peer ?? feed.peer) ?? recipient
     }
 
@@ -245,16 +289,22 @@ struct ConversationTab: View {
                         )
                     }
                     .accessibilityIdentifier("conversation.needsUpdate")
-                } else if let error = feed.error, feed.items.isEmpty {
+                } else if let error = feed.currentError(model), feed.currentItems(model).isEmpty {
                     ErrorNote(error: error) { Task { await feed.load(model) } }
-                } else if feed.items.isEmpty && !feed.loading {
+                } else if feed.currentItems(model).isEmpty && !feed.loading {
                     ContentUnavailableView("Nothing here yet", systemImage: "bubble.left.and.bubble.right")
                 }
-                ForEach(feed.items) { item in
+                ForEach(feed.currentItems(model)) { item in
                     ItemRow(item: item, labelled: feed.isEveryAgent || item.peer != item.from.peerId && !item.isFromHuman, zoom: feed.zoom)
                         .padding(
                             .leading, feed.zoom == .chatter && item.directAnchor != nil && item.directAnchor != item.id ? Theme.Space.xl : 0
                         )
+                    if feed.zoom == .direct, !feed.evidence(model, itemID: item.id).rows.isEmpty {
+                        Button("Files in this message", systemImage: "paperclip") {
+                            fileItemID = item.id
+                            showFiles = true
+                        }.font(.caption)
+                    }
                 }
             }
             .padding(.horizontal, Theme.Space.l)

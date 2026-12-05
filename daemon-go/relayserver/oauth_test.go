@@ -2,9 +2,12 @@ package relayserver
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,12 +25,20 @@ type authFixture struct {
 	http                        *httptest.Server
 	client                      *http.Client
 	key, clientID, verifier, db string
+	laptopRead                  <-chan struct{}
 }
 
 func newAuthFixture(t *testing.T) *authFixture {
 	t.Helper()
 	s := New("")
-	hs := httptest.NewUnstartedServer(s.Handler())
+	laptopDone := make(chan struct{})
+	handler := s.Handler()
+	hs := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ws/relay" && r.URL.Query().Get("daemon_id") == "laptop" {
+			defer close(laptopDone)
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	issuer := "http://" + hs.Listener.Addr().String()
 	db := filepath.Join(t.TempDir(), "oauth.db")
 	if err := s.EnableMCP(issuer, db); err != nil {
@@ -36,8 +47,43 @@ func newAuthFixture(t *testing.T) *authFixture {
 	hs.Start()
 	t.Cleanup(func() { hs.Close(); _ = s.Close() })
 	f := &authFixture{s: s, http: hs, client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, key: "rw_fixture-secret-with-entropy", verifier: strings.Repeat("v", 43), db: db}
-	key, _ := s.tokens.validate(f.key)
-	s.registerConn(&daemonConn{userID: key.UserID, daemonID: "laptop", connectedAt: time.Now()})
+	// An online machine must have a writable socket: home announcements also
+	// reach this fixture row. Never advertise a socketless daemonConn.
+	dialCtx, stopDial := context.WithTimeout(context.Background(), 5*time.Second)
+	conn, _, err := websocket.Dial(dialCtx, relayWebSocketURL(hs.URL, f.key, "laptop"), nil)
+	stopDial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	readCtx, stopRead := context.WithCancel(context.Background())
+	readDone, firstRead := make(chan struct{}), make(chan struct{})
+	f.laptopRead = firstRead
+	go func() {
+		defer close(readDone)
+		var once sync.Once
+		for {
+			var frame map[string]any
+			if wsjson.Read(readCtx, conn, &frame) != nil {
+				return
+			}
+			once.Do(func() { close(firstRead) })
+		}
+	}()
+	t.Cleanup(func() {
+		stopRead()
+		_ = conn.CloseNow()
+		select {
+		case <-readDone:
+		case <-time.After(5 * time.Second):
+			t.Errorf("fixture laptop reader did not join")
+		}
+		select {
+		case <-laptopDone:
+		case <-time.After(5 * time.Second):
+			t.Errorf("fixture laptop server handler did not join")
+		}
+	})
+	waitForDaemon(t, hs.URL, f.key, "laptop")
 	res := f.request(t, "POST", "/oauth/register", `{"client_name":"Test client","redirect_uris":["https://client.example/callback"],"token_endpoint_auth_method":"none"}`, nil)
 	f.clientID = jsonBody(t, res)["client_id"].(string)
 	return f

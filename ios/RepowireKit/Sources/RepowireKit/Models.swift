@@ -22,6 +22,11 @@ public struct Peer: Codable, Identifiable, Hashable, Sendable {
     public var addressable: Bool?
     public var initiator: String?
     public var parentRuntimeId: String?
+    public var source: String?
+    public var parentPeerId: String?
+    public var ephemeral: Bool?
+    public var addressableReason: String?
+    public var metadata: PeerRuntimeMetadata?
     public var lastSeen: String?
     /// False for a circle that never leaves its machine (a reserved name such
     /// as a tmux session number); the daemon decides (`circle_shared`).
@@ -67,6 +72,13 @@ public struct Peer: Codable, Identifiable, Hashable, Sendable {
         self.circle = circle
         self.description = description
     }
+}
+
+/// Only the source-owned runtime ID is retained for relationship inspection.
+/// It is metadata, not proof of the active execution binding.
+public struct PeerRuntimeMetadata: Codable, Hashable, Sendable {
+    public var runtimeSessionId: String?
+    public init(runtimeSessionId: String? = nil) { self.runtimeSessionId = runtimeSessionId }
 }
 
 public struct QuestionOption: Codable, Hashable, Sendable, Identifiable {
@@ -575,6 +587,15 @@ public struct AskThread: Decodable, Hashable, Sendable {
     public var open: Bool
     /// The holder's assistant turns since it was handed the ask; -1 when not counted.
     public var holderTurns: Int?
+    /// Optional source envelope. Older daemons/fixtures remain status-only.
+    public var id: String?
+    public var kind: String?
+    public var from: RecordedWireParty?
+    public var holder: RecordedWireParty?
+    public var via: [RecordedWireParty]?
+    public var protected: Bool?
+    public var protectedBy: String?
+    public var stages: [RecordedWireStage]?
 
     public init(state: String, open: Bool, holderTurns: Int? = nil) {
         self.state = state

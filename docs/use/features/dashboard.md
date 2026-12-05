@@ -187,3 +187,19 @@ which requires positive origin and byte-count proof before download. Arbitrary p
 and Markdown images are never fetched. Existing attachment chips elsewhere keep
 their existing behavior. Jobs' recorded outputs stay in Jobs detail. Attachment
 retention is unchanged, and metadata does not prove the bytes still exist.
+
+
+## Observed tool activity
+
+The existing inline activity area can show Codex command observations and bounded
+MCP or dynamic-tool metadata. Expand a tool row to read its server/namespace and
+tool labels; shortened labels are marked. Arguments, result text and error text
+are not captured in this metadata path. Existing legacy summaries remain separate
+and may describe the same work.
+
+Lifecycle and outcome are separate: an MCP completion does not establish success;
+dynamic success/failure is tool-reported. Source inconsistency, conflicting
+observations and clipped history remain explicit uncertainty. “Last observed
+running” is not proof of current execution. Coverage stays partial and depends on
+the current runtime binding and retained window; an empty area does not prove no
+tools ran. These observations add no controls, file links or new navigation.

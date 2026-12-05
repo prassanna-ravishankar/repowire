@@ -37,7 +37,17 @@ func TestActivityProtocolRoundTrip(t *testing.T) {
 	}
 }
 
+func TestToolActivityProtocolRoundTrip(t *testing.T) {
+	for _, kind := range []string{"mcp", "dynamic"} {
+		for _, version := range []string{"0.172.0", "0.174.0", "0.173.0"} {
+			t.Run(kind+"/"+version, func(t *testing.T) { activityProtocolRoundTripKind(t, version, kind) })
+		}
+	}
+}
 func activityProtocolRoundTrip(t *testing.T, initializedVersion string) {
+	activityProtocolRoundTripKind(t, initializedVersion, "command")
+}
+func activityProtocolRoundTripKind(t *testing.T, initializedVersion, kind string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	store, err := state.NewStore(filepath.Join(t.TempDir(), "daemon.sqlite"))
@@ -302,6 +312,25 @@ func activityProtocolRoundTrip(t *testing.T, initializedVersion string) {
 		}
 	}
 	item := map[string]any{"id": "fixture-item", "type": "commandExecution", "command": "PRIVATE_COMMAND_SENTINEL", "status": "inProgress"}
+	positiveLabels := []string{"PRIVATE_COMMAND_SENTINEL", "PRIVATE_OUTPUT_SENTINEL"}
+	expectedOutcome := "succeeded"
+	if kind != "command" {
+		item = map[string]any{"id": "fixture-item", "tool": "PRIVATE_TOOL_SENTINEL", "status": "inProgress", "arguments": map[string]any{"secret": "ARGUMENT_BODY_SENTINEL"}}
+		if kind == "mcp" {
+			item["type"] = "mcpToolCall"
+			item["server"] = "PRIVATE_SERVER_SENTINEL"
+			item["error"] = nil
+			item["result"] = nil
+			positiveLabels = []string{"PRIVATE_SERVER_SENTINEL", "PRIVATE_TOOL_SENTINEL"}
+			expectedOutcome = "unknown"
+		} else {
+			item["type"] = "dynamicToolCall"
+			item["namespace"] = "PRIVATE_NAMESPACE_SENTINEL"
+			item["success"] = nil
+			item["contentItems"] = nil
+			positiveLabels = []string{"PRIVATE_NAMESPACE_SENTINEL", "PRIVATE_TOOL_SENTINEL"}
+		}
+	}
 
 	// Existing loaded threads are not subscribed by initialize/list/read. The
 	// fixture withholds notifications, matching the pinned upstream sender.
@@ -317,13 +346,25 @@ func activityProtocolRoundTrip(t *testing.T, initializedVersion string) {
 		t.Fatal("unsubscribed activity admitted")
 	default:
 	}
-	// TEST ONLY: resume is the supported attaching operation, but is NOT a
-	// passive observer API. Production does not issue it for telemetry.
-	if _, err := b.call(ctx, "thread/resume", map[string]any{"threadId": runtimeID, "excludeTurns": true}); err != nil {
-		t.Fatal(err)
-	}
-	if !subscriptions.delivers(runtimeID) || subscriptions.attributionChanges != 1 {
-		t.Fatal("resume model did not attach/change attribution")
+	if kind == "command" {
+		// TEST ONLY: resume is the supported attaching operation, but is NOT a
+		// passive observer API. Production does not issue it for telemetry.
+		if _, err := b.call(ctx, "thread/resume", map[string]any{"threadId": runtimeID, "excludeTurns": true}); err != nil {
+			t.Fatal(err)
+		}
+		if !subscriptions.delivers(runtimeID) || subscriptions.attributionChanges != 1 {
+			t.Fatal("resume model did not attach/change attribution")
+		}
+
+	} else {
+		// Source-derived new-thread autoattachment model on this initialized
+		// normal connection. Peer/binding ownership is independently seeded
+		// above; this is NOT upstream Rust/new-thread discovery certification.
+		// Unlike the historical command fixture, no resume RPC is issued.
+		subscriptions.created(runtimeID)
+		if !subscriptions.delivers(runtimeID) || subscriptions.attributionChanges != 0 {
+			t.Fatal("new-thread model did not attach without resume")
+		}
 	}
 
 	if !commandProfileSupported("codex_cli_rs/" + initializedVersion) {
@@ -387,18 +428,29 @@ func activityProtocolRoundTrip(t *testing.T, initializedVersion string) {
 		t.Fatal("turn not cleared")
 	}
 	item["status"] = "completed"
-	item["aggregatedOutput"] = "PRIVATE_OUTPUT_SENTINEL"
-	item["exitCode"] = 0
+	if kind == "command" {
+		item["aggregatedOutput"] = "PRIVATE_OUTPUT_SENTINEL"
+		item["exitCode"] = 0
+	} else if kind == "mcp" {
+		item["result"] = map[string]any{"content": []any{map[string]any{"type": "text", "text": "RESULT_BODY_SENTINEL"}}, "structuredContent": map[string]any{"secret": "STRUCTURED_BODY_SENTINEL"}}
+	} else {
+		item["success"] = true
+		item["contentItems"] = []any{map[string]any{"type": "inputText", "text": "RESULT_BODY_SENTINEL"}, map[string]any{"type": "inputImage", "imageUrl": "data:MEDIA_BODY_SENTINEL"}}
+	}
 	send("item/completed", item)
 	end := next()
 	waitLine(owner, end.EventID)
-	if end.Payload["state"] != (proto.CommandState{Lifecycle: "ended", Outcome: "succeeded"}) {
+	if end.Payload["state"] != (proto.CommandState{Lifecycle: "ended", Outcome: expectedOutcome}) {
 		t.Fatal("late completion lost exit outcome", end.Payload["state"])
 	}
 	if start.Payload["subject_id"] != end.Payload["subject_id"] {
 		t.Fatal("late result identity drift")
 	}
-	item["aggregatedOutput"] = "CONFLICTING_SECRET_SENTINEL"
+	if kind == "command" {
+		item["aggregatedOutput"] = "CONFLICTING_SECRET_SENTINEL"
+	} else {
+		item["tool"] = "CONFLICTING_SECRET_SENTINEL"
+	}
 	send("item/completed", item)
 	marker := next()
 	waitLine(owner, marker.EventID)
@@ -411,13 +463,28 @@ func activityProtocolRoundTrip(t *testing.T, initializedVersion string) {
 	owner.mu.Lock()
 	private := owner.body.String()
 	owner.mu.Unlock()
-	if !strings.Contains(private, "PRIVATE_COMMAND_SENTINEL") || !strings.Contains(private, "PRIVATE_OUTPUT_SENTINEL") || strings.Contains(private, "CONFLICTING_SECRET_SENTINEL") {
-		t.Fatal("private SSE preview/conflict mismatch")
+	for _, label := range positiveLabels {
+		if !strings.Contains(private, label) {
+			t.Fatal("private SSE omitted expected label")
+		}
+	}
+	if strings.Contains(private, "CONFLICTING_SECRET_SENTINEL") {
+		t.Fatal("private SSE conflicting label retained")
+	}
+	if kind != "command" {
+		// This tool-only fixture contains no legacy final chat. Zero body is a
+		// NEW typed-path policy, not a claim that existing legacy chat summaries
+		// elsewhere cannot contain the same text.
+		for _, body := range []string{"ARGUMENT_BODY_SENTINEL", "RESULT_BODY_SENTINEL", "STRUCTURED_BODY_SENTINEL", "MEDIA_BODY_SENTINEL"} {
+			if strings.Contains(private, body) {
+				t.Fatal("new typed path leaked body")
+			}
+		}
 	}
 	anon.mu.Lock()
 	anonymous := anon.body.String()
 	anon.mu.Unlock()
-	for _, secret := range []string{"PRIVATE_COMMAND_SENTINEL", "PRIVATE_OUTPUT_SENTINEL", "CONFLICTING_SECRET_SENTINEL", start.EventID, end.EventID, marker.EventID} {
+	for _, secret := range append(append([]string{}, positiveLabels...), "CONFLICTING_SECRET_SENTINEL", start.EventID, end.EventID, marker.EventID) {
 		if strings.Contains(anonymous, secret) {
 			t.Fatalf("anonymous leak %s", secret)
 		}
@@ -430,7 +497,7 @@ func activityProtocolRoundTrip(t *testing.T, initializedVersion string) {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(events)
-	for _, value := range []string{start.EventID, end.EventID, marker.EventID, "PRIVATE_COMMAND_SENTINEL", "PRIVATE_OUTPUT_SENTINEL"} {
+	for _, value := range append([]string{start.EventID, end.EventID, marker.EventID}, positiveLabels...) {
 		if !bytes.Contains(raw, []byte(value)) {
 			t.Fatalf("GET omitted %s", value)
 		}

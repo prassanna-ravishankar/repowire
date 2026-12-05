@@ -603,7 +603,10 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 			return "", fmt.Errorf("provide exactly one of fire_at or cron")
 		}
 		result, err := h.createSchedule(ctx, scheduleCreateRequest{FromPeer: caller, ToPeer: caller, Text: a.Text, FireAt: strPtr(a.FireAt), Cron: strPtr(a.Cron), Kind: firstNonempty(a.Kind, "notify"), Circle: strPtr(a.Circle)})
-		return result.ScheduleID, err
+		if err != nil {
+			return "", err
+		}
+		return result.ScheduleID, nil
 	})
 	addMCPTool(srv, "schedule_list", "List pending scheduled messages.", func(ctx context.Context, caller string, a mcpScheduleListArgs) (string, error) {
 		var fromPeer *string
@@ -678,7 +681,10 @@ func scheduleTool(h *Hub, cfg config.MCPHTTPConfig, cron bool) func(context.Cont
 			return "", fmt.Errorf("fire_at is required")
 		}
 		result, err := h.createSchedule(ctx, scheduleCreateRequest{FromPeer: caller, ToPeer: a.ToPeer, Text: a.Text, FireAt: strPtr(a.FireAt), Cron: strPtr(a.Cron), Kind: firstNonempty(a.Kind, "notify"), Circle: strPtr(a.Circle)})
-		return result.ScheduleID, err
+		if err != nil {
+			return "", err
+		}
+		return result.ScheduleID, nil
 	}
 }
 

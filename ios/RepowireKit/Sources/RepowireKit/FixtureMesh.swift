@@ -11,6 +11,11 @@ public enum AgentsHomeFixture: String, Sendable {
 }
 
 public enum CommandActivityFixture: String, Sendable { case completed, running, conflict, readUnavailable }
+public enum RecallFixture: String, Sendable {
+    case available, degraded, degradedEmpty, unavailable, offline, missing, sessionChanged
+}
+
+public enum FilesMetadataFixture: String, Sendable { case complete, limited, unsupported }
 
 public actor FixtureMesh: MeshService {
     private var peerList: [Peer]
@@ -30,8 +35,10 @@ public actor FixtureMesh: MeshService {
     public private(set) var registeredDevices: [String] = []
     /// False: a relay without the machine registry, listing bare daemons with
     /// no home, its rows naming their host in `machine` (rfcs/machines.md).
+    private let filesMetadataFixture: FilesMetadataFixture?
     private let commandActivityFixture: CommandActivityFixture?
     private var commandReadFailures = 0
+    private let recallFixture: RecallFixture?
     private let registry: Bool
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
@@ -44,10 +51,13 @@ public actor FixtureMesh: MeshService {
     public init(
         now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
-        commandActivityFixture: CommandActivityFixture? = nil
+        commandActivityFixture: CommandActivityFixture? = nil,
+        filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil
     ) {
+        self.filesMetadataFixture = filesMetadataFixture
         self.commandReadFailures = commandActivityFixture == .readUnavailable ? 1 : 0
         self.commandActivityFixture = commandActivityFixture
+        self.recallFixture = recallFixture
         self.jobDetailFixture = jobDetailFixture
         self.agentsHomeFixture = agentsHomeFixture
         self.registry = registry
@@ -305,6 +315,10 @@ public actor FixtureMesh: MeshService {
             }
             remotePeers[0].remoteLabel = "GPU performance and compatibility verification on build-box"
         }
+        if recallFixture != nil {
+            if let index = peerList.firstIndex(where: { $0.peerId == "p-orch" }) { peerList[index].label = "Recall agent" }
+            remotePeers[0].remoteLabel = "Recall agent"
+        }
         if compactRecipients {
             let label = "Release coordination and compatibility verification"
             if let index = peerList.firstIndex(where: { $0.peerId == "p-orch" }) { peerList[index].label = label }
@@ -401,6 +415,48 @@ public actor FixtureMesh: MeshService {
             Task { await self.subscribe(id, machine, continuation) }
             continuation.onTermination = { _ in Task { await self.unsubscribe(id) } }
         }
+    }
+
+    public func peerTimeline(peerId: String, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage {
+        try recallPage(peerId: peerId, query: nil, sessionId: sessionId, machine: machine)
+    }
+
+    public func searchPeerTimeline(peerId: String, query: String, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage
+    {
+        try recallPage(peerId: peerId, query: query, sessionId: sessionId, machine: machine)
+    }
+
+    private func recallPage(peerId: String, query: String?, sessionId: String?, machine: RecallMachine) throws -> PeerRecallPage {
+        guard let mode = recallFixture else { throw RecallFailure.unavailable }
+        if mode == .offline { throw MeshError.machineOffline(machine.header ?? "studio") }
+        if mode == .missing { throw MeshError.server(status: 404, message: "Peer not found") }
+        let owner = machine.header ?? "studio"
+        let runtime = mode == .sessionChanged && query != nil ? "replaced-session" : "recall-session"
+        let binding = mode == .sessionChanged && query != nil ? "replaced-binding" : "recall-binding"
+        let limited = mode == .degraded || mode == .degradedEmpty || mode == .unavailable
+        func item(_ index: Int) -> RecallItem {
+            RecallItem(
+                id: "history:recall-session:turn-\(index)", kind: "turn", source: "history",
+                timestamp: "2026-12-01T12:00:00Z", sessionId: "recall-session", turnId: "turn-\(index)",
+                role: index % 2 == 0 ? "assistant" : "user",
+                text: "Recall \(index) on \(owner): compatibility café / 修正 & regression. "
+                    + (index == 0 ? String(repeating: "Retained full matching context. ", count: 40) : "Neighbor text."),
+                toolCalls: nil, eventIds: [], provenance: nil)
+        }
+        let recent = mode == .unavailable ? [] : (1...100).map(item)
+        let candidates = [item(0), item(50)]
+        let results =
+            mode == .degradedEmpty || mode == .unavailable
+            ? []
+            : candidates.filter {
+                $0.text.localizedCaseInsensitiveContains(query ?? "")
+            }.map { RecallMatch(item: $0, match: .init(snippet: String($0.text.prefix(100)))) }
+        return PeerRecallPage(
+            peerId: peerId, query: query, historyStatus: limited ? "unavailable" : "available", historyBackend: "codex",
+            historyMessage: limited ? "Local history is unavailable; only retained live data can be searched." : "History loaded.",
+            repowireSessionId: binding, runtimeSessionId: runtime, sessionId: sessionId,
+            bindingStatus: "active", degraded: limited, degradationMessage: limited ? "Local history is unavailable." : "",
+            items: query == nil ? recent : nil, results: query == nil ? nil : results)
     }
 
     public func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage {
@@ -623,6 +679,9 @@ public actor FixtureMesh: MeshService {
     public func conversation(
         peer: String, zoom: Zoom, types: [ActivityType], cursor: ConversationCursor, limit: Int
     ) async throws -> ConversationPage {
+        if let filesMetadataFixture, zoom == .direct {
+            return try filesMetadataPage(mode: filesMetadataFixture, peer: peer, zoom: zoom)
+        }
         let human = Party(peerId: "p-human", name: "human", role: "human")
         let items = inboxItems.compactMap { item -> ConversationItem? in
             guard let peerId = item.fromPeerId, peer == ConversationSummary.everyAgent || peer == peerId else { return nil }
@@ -655,6 +714,32 @@ public actor FixtureMesh: MeshService {
         }
         .sorted { $0.createdAt < $1.createdAt }
         return ConversationPage(peer: peer, zoom: zoom, items: Array(items.suffix(limit)), older: nil, openAsks: openAsks())
+    }
+
+    private func filesMetadataPage(mode: FilesMetadataFixture, peer: String, zoom: Zoom) throws -> ConversationPage {
+        let item: [String: Any] = [
+            "id": "files-source-original", "source": "inbox", "kind": "message", "type": "message", "peer": "p-orch",
+            "peer_name": "orchestrator", "from": ["peer_id": "p-orch", "name": "orchestrator", "role": "agent"],
+            "excerpt": "Files fixture original source message.", "text": "Files fixture original source message.",
+            "created_at": "2026-12-05T12:00:00Z",
+            "attachment_evidence": [
+                "status": mode == .limited ? "limited" : "complete", "omitted_count": mode == .limited ? 1 : 0,
+                "references": [
+                    [
+                        "slot": 0, "attachment_id": "files-fixture-reference", "filename": "release-notes.txt",
+                        "content_type": "text/plain", "size": 2048, "metadata_limited": false,
+                        "storage_origin": ["state": "unknown"],
+                    ]
+                ],
+            ],
+        ]
+        var wire: [String: Any] = ["peer": peer, "zoom": zoom.rawValue, "items": [item]]
+        if mode != .unsupported {
+            wire["attachment_projection"] = [
+                "version": 1, "scope": "loaded_direct_items", "status": mode == .limited ? "limited" : "complete",
+            ]
+        }
+        return try RelayAPI.decoder.decode(ConversationPageWire.self, from: JSONSerialization.data(withJSONObject: wire)).page
     }
 
     public func conversations() async throws -> ConversationList {

@@ -536,13 +536,26 @@ final class AppModel {
             registry: fixtureRegistry, nameless: fixtureNameless, excerptOnly: fixtureExcerptOnly,
             rowSamples: ProcessInfo.processInfo.arguments.contains("-rowSamples"),
             compactRecipients: ProcessInfo.processInfo.arguments.contains("-compactRecipientEntry"), jobDetailFixture: fixtureJobDetail,
-            agentsHomeFixture: fixtureAgentsHome, commandActivityFixture: fixtureCommandActivity)
+            agentsHomeFixture: fixtureAgentsHome, commandActivityFixture: fixtureCommandActivity,
+            filesMetadataFixture: fixtureFilesMetadata, recallFixture: fixtureRecall)
+    }
+
+    private static var fixtureFilesMetadata: FilesMetadataFixture? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "-filesMetadataFixture"), index + 1 < args.count else { return nil }
+        return FilesMetadataFixture(rawValue: args[index + 1])
     }
 
     private static var fixtureCommandActivity: CommandActivityFixture? {
         let args = ProcessInfo.processInfo.arguments
         guard let index = args.firstIndex(of: "-commandActivityFixture"), index + 1 < args.count else { return nil }
         return CommandActivityFixture(rawValue: args[index + 1])
+    }
+
+    private static var fixtureRecall: RecallFixture? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "-recallFixture"), index + 1 < args.count else { return nil }
+        return RecallFixture(rawValue: args[index + 1])
     }
 
     private static var fixtureAgentsHome: AgentsHomeFixture? {
@@ -1572,6 +1585,34 @@ final class AppModel {
         for id in Set(ids).prefix(20) {
             if let body = try? await service.messageBody(id: id, peerId: peer.peerId) { messageBodies[id] = body }
         }
+    }
+
+    func recallMachine(for peer: Peer) -> RecallMachine {
+        if let machine = peer.machineId, machine != homeMachine?.id { return .remote(machine) }
+        return .home
+    }
+
+    func recall(for peer: Peer, machine: RecallMachine, query: String?, binding: RecallBinding?) async throws -> PeerRecallPage {
+        guard let service else { throw RecallFailure.unavailable }
+        guard peers.contains(where: { $0.peerId == peer.peerId && $0.machineId == peer.machineId }),
+            recallMachine(for: peer) == machine
+        else { throw RecallFailure.scopeChanged }
+        let generation = connectionGeneration
+        let response = try await RecallConnectionRead.perform(
+            generation: generation, currentGeneration: { [weak self] in self?.connectionGeneration ?? .max },
+            operation: {
+                if let query {
+                    return try await service.searchPeerTimeline(
+                        peerId: peer.peerId, query: query, sessionId: binding?.runtime, machine: machine)
+                }
+                return try await service.peerTimeline(peerId: peer.peerId, sessionId: nil, machine: machine)
+            })
+        guard response.sessionId == nil || response.sessionId == binding?.runtime,
+            query == nil ? response.items != nil : response.results != nil,
+            peers.contains(where: { $0.peerId == peer.peerId && $0.machineId == peer.machineId })
+        else { throw RecallFailure.scopeChanged }
+        try response.validate(peerId: peer.peerId, binding: binding, query: query)
+        return response
     }
 
     /// A page of a peer's conversation by peer_id; `before` pages back.

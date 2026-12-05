@@ -1391,7 +1391,9 @@ struct AgentInfo: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let peer: Peer
+    var files: (() -> FilesEvidenceView)? = nil
     @State private var sharing = false
+    @State private var detent = PresentationDetent.medium
 
     var body: some View {
         NavigationStack {
@@ -1431,6 +1433,23 @@ struct AgentInfo: View {
                     if let runtimeModel = peer.model { LabeledContent("Model", value: runtimeModel) }
                     LabeledContent("Peer ID") { Text(peer.peerId).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                 }
+                Section {
+                    NavigationLink {
+                        PeerRecallView(
+                            peer: peer, machine: model.recallMachine(for: peer), machineLabel: model.machineName(peer) ?? "Home machine"
+                        )
+                        .onAppear { detent = .large }
+                    } label: {
+                        Label("Search history", systemImage: "magnifyingglass")
+                    }
+                    .accessibilityIdentifier("info.searchHistory")
+                }
+                if let files {
+                    Section {
+                        NavigationLink("Files in loaded messages") { files() }
+                            .accessibilityIdentifier("info.files")
+                    }
+                }
                 // Repowire's own read-only link, as `repowire share` makes it; a
                 // link belongs to the agent's machine, so only home offers it here.
                 if !model.isRemote(peer) {
@@ -1447,7 +1466,7 @@ struct AgentInfo: View {
                 ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
     }
 }
 
