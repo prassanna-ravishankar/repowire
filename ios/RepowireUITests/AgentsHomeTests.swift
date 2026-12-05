@@ -10,10 +10,17 @@ final class AgentsHomeTests: XCTestCase {
         app.buttons["peer.orchestrator"].waitToAppear()
         XCTAssertFalse(app.tabBars.buttons["Jobs"].exists)
         XCTAssertFalse(app.buttons["jobs.recurring.cal-cancelled"].exists)
-        XCTAssertFalse(app.element("jobs.run.failed-fire-0").exists)
+        XCTAssertFalse(app.buttons["jobs.run.failed-fire-0"].exists)
         visible(app.buttons["jobs.more.active"], app).tap()
         visible(app.buttons["jobs.recurring.cal-later"], app).waitToAppear()
         capture(app, "agents--later-schedule-page")
+        visible(app.buttons["jobs.recurring.cal-audit"], app).tap()
+        visible(app.buttons["jobs.latest"], app).tap()
+        app.navigationBars["Run details"].waitToAppear()
+        app.staticTexts["Nightly dependency audit"].waitToAppear()
+        capture(app, "schedule--exact-current-run")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars.buttons.firstMatch.tap()
         visible(app.buttons["jobs.active.cancelled-parent-active"], app).tap()
         app.navigationBars["Run details"].waitToAppear()
         app.staticTexts["Work still running after schedule cancellation"].waitToAppear()
@@ -21,7 +28,7 @@ final class AgentsHomeTests: XCTestCase {
         visible(app.buttons["agents.history"], app).tap()
         app.buttons["jobs.recurring.cal-cancelled"].waitToAppear()
         app.buttons["jobs.past"].waitToAppear().tap()
-        visible(app.element("jobs.run.failed-fire-0"), app).waitToAppear()
+        visible(app.buttons["jobs.run.failed-fire-0"], app).waitToAppear()
         capture(app, "history--terminal-failures-retained")
         app.navigationBars.buttons.firstMatch.tap()
         app.buttons["agents.offline"].waitToAppear().tap()
@@ -40,6 +47,24 @@ final class AgentsHomeTests: XCTestCase {
         XCTAssertTrue(failure.element("conversation.title").label.contains("Orchestrator"))
         capture(failure, "jobs-read-failed--live-conversation-reachable")
         failure.terminate()
+
+        // Presentation/reachability only: do not repeat the state/data matrix.
+        for variant in ["dark", "accessibility-xxxl"] {
+            let sample = XCUIApplication.fixtures(
+                appearance: variant == "dark" ? "dark" : "light",
+                textSize: variant == "accessibility-xxxl" ? "UICTContentSizeCategoryAccessibilityXXXL" : nil,
+                extra: ["-agentsHomeFixture", "pages"])
+            sample.launch()
+            sample.tab("Agents")
+            sample.buttons["peer.orchestrator"].waitToAppear()
+            capture(sample, "\(variant)--live")
+            visible(sample.buttons["jobs.recurring.cal-audit"], sample).waitToAppear()
+            capture(sample, "\(variant)--scheduled")
+            visible(sample.buttons["agents.history"], sample).tap()
+            visible(sample.buttons["jobs.recurring.cal-cancelled"], sample).waitToAppear()
+            capture(sample, "\(variant)--history")
+            sample.terminate()
+        }
     }
 
     @discardableResult
