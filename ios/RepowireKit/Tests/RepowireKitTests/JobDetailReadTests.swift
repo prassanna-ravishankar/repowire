@@ -111,4 +111,25 @@ import Testing
         #expect(!latest.loading)
     }
 
+    @Test func `report retry succeeds while the independent template read remains unavailable`() async throws {
+        let api = StubProtocol.api("independent-report-retry.test") { request in
+            if request.url?.path() == "/jobs/work-a/result" {
+                return (200, Data(#"{"result":{"state":"completed","summary":"Recorded report recovered"}}"#.utf8))
+            }
+            return (503, Data(#"{"error":"template unavailable"}"#.utf8))
+        }
+        var template = JobDetailRead<RecurringJob>()
+        let templateRequest = template.begin(key: "cal-a")
+        do { template.receive(try await api.recurringJob(id: "cal-a"), for: templateRequest) } catch {
+            template.fail(error, for: templateRequest)
+        }
+        var report = JobDetailRead<JobResult>()
+        report.fail(MeshError.server(status: 503, message: "report unavailable"), for: report.begin(key: "work-a"))
+        let retry = report.begin(key: "work-a")
+        report.receive(try await api.jobResult(id: "work-a"), for: retry)
+        #expect(template.failure != nil)
+        #expect(report.failure == nil)
+        #expect(report.value?.summary == "Recorded report recovered")
+    }
+
 }
