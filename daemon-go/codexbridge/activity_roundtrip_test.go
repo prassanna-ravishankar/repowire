@@ -227,6 +227,7 @@ func activityProtocolRoundTrip(t *testing.T, initializedVersion string) {
 	ready := make(chan struct{})
 	reminded := make(chan struct{})
 	rpcErrors := make(chan string, 4)
+	subscriptions := newActivitySubscriptions(runtimeID)
 	var appWrite sync.Mutex
 	var readyOnce sync.Once
 	writeApp := func(v any) error { appWrite.Lock(); defer appWrite.Unlock(); return wsjson.Write(ctx, producer, v) }
@@ -246,9 +247,12 @@ func activityProtocolRoundTrip(t *testing.T, initializedVersion string) {
 			case "initialize":
 				result["userAgent"] = "codex_cli_rs/" + initializedVersion
 			case "thread/loaded/list":
-				result["data"] = []string{}
+				result["data"] = []string{runtimeID}
 			case "thread/read":
 				result["thread"] = map[string]any{"id": runtimeID, "turns": []any{}}
+			case "thread/resume":
+				params, _ := r["params"].(map[string]any)
+				subscriptions.resume(stringValue(params, "threadId"))
 			case "thread/inject_items":
 			default:
 				rpcErrors <- method
@@ -280,6 +284,9 @@ func activityProtocolRoundTrip(t *testing.T, initializedVersion string) {
 	})
 	send := func(method string, item map[string]any) {
 		t.Helper()
+		if !subscriptions.delivers(runtimeID) {
+			return
+		}
 		if err := writeApp(map[string]any{"method": method, "params": map[string]any{"threadId": runtimeID, "turnId": "fixture-turn", "item": item}}); err != nil {
 			t.Fatal(err)
 		}
@@ -295,6 +302,29 @@ func activityProtocolRoundTrip(t *testing.T, initializedVersion string) {
 		}
 	}
 	item := map[string]any{"id": "fixture-item", "type": "commandExecution", "command": "PRIVATE_COMMAND_SENTINEL", "status": "inProgress"}
+
+	// Existing loaded threads are not subscribed by initialize/list/read. The
+	// fixture withholds notifications, matching the pinned upstream sender.
+	send("item/started", item)
+	if _, err := b.call(ctx, "thread/read", map[string]any{"threadId": runtimeID}); err != nil {
+		t.Fatal(err)
+	}
+	if subscriptions.delivers(runtimeID) {
+		t.Fatal("read unexpectedly subscribed")
+	}
+	select {
+	case <-admitted:
+		t.Fatal("unsubscribed activity admitted")
+	default:
+	}
+	// TEST ONLY: resume is the supported attaching operation, but is NOT a
+	// passive observer API. Production does not issue it for telemetry.
+	if _, err := b.call(ctx, "thread/resume", map[string]any{"threadId": runtimeID, "excludeTurns": true}); err != nil {
+		t.Fatal(err)
+	}
+	if !subscriptions.delivers(runtimeID) || subscriptions.attributionChanges != 1 {
+		t.Fatal("resume model did not attach/change attribution")
+	}
 
 	if !commandProfileSupported("codex_cli_rs/" + initializedVersion) {
 		send("item/started", item)
