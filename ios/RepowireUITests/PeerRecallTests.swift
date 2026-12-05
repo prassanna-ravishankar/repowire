@@ -29,9 +29,7 @@ final class PeerRecallTests: XCTestCase {
         let app = openHistory(mode: "degraded", peer: "gpu-runner", large: true)
         search(app, text: "café")
         XCTAssertTrue(app.staticTexts["recall.availability"].waitToAppear().label.contains("unavailable"))
-        let hit = app.buttons["recall.result.history:recall-session:turn-0"]
-        XCTAssertTrue(hit.waitToAppear().isHittable)
-        hit.tap()
+        guard openVisibleRemoteResult(app) else { return }
         let body = app.staticTexts["recall.fullText"].waitToAppear()
         XCTAssertTrue(body.label.contains("Recall 0 on build-box"))
         capture(app, "Remote exact full item and context limit at Accessibility Large")
@@ -171,6 +169,82 @@ final class PeerRecallTests: XCTestCase {
         entry.tap()
         XCTAssertTrue(app.navigationBars["Search history"].waitToAppear().exists)
         return app
+    }
+
+    private func openVisibleRemoteResult(_ app: XCUIApplication) -> Bool {
+        let explanation = "Search covers this active binding snapshot, not every saved session."
+        let leaves = app.staticTexts.matching(NSPredicate(format: "label == %@", explanation))
+        let lists = app.collectionViews.containing(NSPredicate(format: "label == %@", explanation))
+        let leafCount = leaves.count
+        let listCount = lists.count
+        guard leafCount == 1, listCount == 1 else {
+            capture(app, "Remote result reading owner missing or ambiguous; no gesture")
+            XCTFail("Expected one exact binding explanation and owning List; leaves=\(leafCount) lists=\(listCount)")
+            return false
+        }
+        let leaf = leaves.element(boundBy: 0)
+        let list = lists.element(boundBy: 0)
+        let leafFrame = leaf.frame
+        let leafHit = leaf.isHittable
+        let listFrame = list.frame
+        let before = recallReadableRegion(app, stage: "Before remote result reading gesture")
+        let ownerFacts = XCTAttachment(string: "leaves=\(leafCount) lists=\(listCount) leaf=\(leafFrame) hit=\(leafHit) list=\(listFrame)")
+        ownerFacts.name = "Remote result gesture owner operands (sequential)"
+        ownerFacts.lifetime = .keepAlways
+        add(ownerFacts)
+        capture(app, "Remote result before one reading gesture")
+        guard let before, finitePositive(leafFrame), finitePositive(listFrame), leafHit,
+            before.contains(leafFrame), listFrame.contains(leafFrame)
+        else {
+            XCTFail(
+                "Exact binding explanation must be fully readable and hittable before its sole swipe; frame=\(leafFrame) hit=\(leafHit) list=\(listFrame)"
+            )
+            return false
+        }
+        leaf.swipeUp()
+        let hits = list.buttons.matching(identifier: "recall.result.history:recall-session:turn-0")
+        let count = hits.count
+        let hit = count == 1 ? hits.element(boundBy: 0) : nil
+        let frame = hit?.frame ?? .zero
+        let hittable = hit?.isHittable ?? false
+        let after = recallReadableRegion(app, stage: "After remote result reading gesture")
+        let facts = XCTAttachment(string: "count=\(count) frame=\(frame) hit=\(hittable) readable=\(String(describing: after))")
+        facts.name = "Remote exact result landing operands (sequential)"
+        facts.lifetime = .keepAlways
+        add(facts)
+        capture(app, "Remote result after one reading gesture, before sole tap")
+        guard let after, count == 1, finitePositive(frame), hittable, after.contains(frame), let hit else {
+            XCTFail("Exact turn-0 result must fit the readable region after one gesture; no tap or retry")
+            return false
+        }
+        hit.tap()
+        return true
+    }
+
+    private func finitePositive(_ frame: CGRect) -> Bool {
+        [frame.minX, frame.minY, frame.width, frame.height].allSatisfy { $0.isFinite }
+            && frame.width > 0 && frame.height > 0
+    }
+
+    private func recallReadableRegion(_ app: XCUIApplication, stage: String) -> CGRect? {
+        let window = app.frame
+        let bars = app.navigationBars.allElementsBoundByIndex.map { $0.frame }
+        let searches = app.searchFields.allElementsBoundByIndex.map { $0.frame }
+        let keyboards = app.keyboards.allElementsBoundByIndex.map { $0.frame }
+        let assistants = app.otherElements.matching(identifier: "SystemInputAssistantView").allElementsBoundByIndex.map { $0.frame }
+        let top = max(window.minY, bars.map { $0.maxY }.max() ?? window.minY)
+        let bottom =
+            ([window.maxY] + searches.map { $0.minY } + keyboards.map { $0.minY } + assistants.map { $0.minY }).min() ?? window.maxY
+        let region = CGRect(x: window.minX, y: top, width: window.width, height: max(0, bottom - top))
+        let facts = XCTAttachment(
+            string: "window=\(window) nav=\(bars) searches=\(searches) keyboards=\(keyboards) assistants=\(assistants) region=\(region)")
+        facts.name = stage + " readable operands (sequential)"
+        facts.lifetime = .keepAlways
+        add(facts)
+        guard searches.count == 1, assistants.count <= 1, finitePositive(window),
+            (bars + searches + keyboards + assistants).allSatisfy(finitePositive), finitePositive(region)
+        else { return nil }
+        return region
     }
 
     private func search(_ app: XCUIApplication, text: String) {
