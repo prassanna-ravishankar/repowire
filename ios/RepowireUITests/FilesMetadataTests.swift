@@ -56,6 +56,20 @@ final class FilesMetadataTests: XCTestCase {
             XCTFail("Expected the canonical studio machine leaf")
             return
         }
+        let owners = unsupported.collectionViews.containing(.staticText, identifier: "info.machine")
+        let ownerCount = owners.count
+        let ownerFrame = ownerCount == 1 ? owners.element.frame : .zero
+        let machineFrame = machine.frame
+        let operands = XCTAttachment(string: "ownerCount=\(ownerCount) owner=\(ownerFrame) machine=\(machineFrame)")
+        operands.name = "Canonical About machine owner operands"
+        operands.lifetime = .keepAlways
+        add(operands)
+        guard ownerCount == 1, [ownerFrame.minX, ownerFrame.minY, ownerFrame.width, ownerFrame.height].allSatisfy({ $0.isFinite }),
+            !ownerFrame.isEmpty, ownerFrame.contains(machineFrame)
+        else {
+            XCTFail("Expected one About list owning the canonical machine leaf")
+            return
+        }
         requireControl(machine, in: unsupported)
         machine.swipeUp()  // One scoped native list gesture; no row or direction fallback.
         let files = unsupported.buttons.matching(identifier: "info.files")
@@ -81,12 +95,35 @@ final class FilesMetadataTests: XCTestCase {
     }
 
     private func requireControl(_ element: XCUIElement, in app: XCUIApplication) {
+        let exists = element.exists
+        let frame = exists ? element.frame : .zero
+        let window = app.windows.element(boundBy: 0).frame
+        let bars = app.navigationBars.allElementsBoundByIndex.filter { $0.isHittable }.map { $0.frame }
+        let tabs = app.tabBars.allElementsBoundByIndex.filter { $0.isHittable }.map { $0.frame }
+        let keyboards = app.keyboards.allElementsBoundByIndex.map { $0.frame }
+        let assistants = app.toolbars.allElementsBoundByIndex.filter { $0.identifier == "KeyboardAssistant" }.map { $0.frame }
+        let composers = app.textViews.matching(identifier: "composer.text").allElementsBoundByIndex.filter { $0.isHittable }.map {
+            $0.frame
+        }
+        let zoom = app.segmentedControls["conversation.zoom"]
+        let headerControl = ["conversation.info", "conversation.talkingTo"].contains(element.identifier)
+        let zoomTop = !headerControl && zoom.exists && zoom.isHittable ? zoom.frame.maxY : window.minY
+        let top = max(window.minY, bars.map { $0.maxY }.max() ?? window.minY, zoomTop)
+        let bottom = min(window.maxY, (tabs + keyboards + assistants + composers).map { $0.minY }.min() ?? window.maxY)
+        let usable = CGRect(x: window.minX, y: top, width: window.width, height: max(0, bottom - top))
+        let finite = [frame.minX, frame.minY, frame.width, frame.height, usable.minX, usable.minY, usable.width, usable.height]
+            .allSatisfy { $0.isFinite }
+        let facts = XCTAttachment(
+            string:
+                "exists=\(exists) id=\(element.identifier) frame=\(frame) hit=\(exists && element.isHittable) usable=\(usable) nav=\(bars) tabs=\(tabs) keyboard=\(keyboards) assistant=\(assistants) composer=\(composers)"
+        )
+        facts.name = "Physical control operands"
+        facts.lifetime = .keepAlways
+        add(facts)
         capture(app, "Before physical control assertion")
-        XCTAssertTrue(element.exists)
+        XCTAssertTrue(exists)
         XCTAssertTrue(element.isHittable)
-        let frame = element.frame
-        XCTAssertTrue(frame.width.isFinite && frame.height.isFinite && frame.width > 0 && frame.height > 0)
-        XCTAssertTrue(app.windows.element(boundBy: 0).frame.contains(frame))
+        XCTAssertTrue(finite && !frame.isEmpty && usable.contains(frame))
     }
 
     private func capture(_ app: XCUIApplication, _ name: String) {
