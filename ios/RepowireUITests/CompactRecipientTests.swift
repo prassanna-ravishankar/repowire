@@ -161,6 +161,7 @@ final class CompactRecipientTests: XCTestCase {
                 }
             }
             if let reason { failures.append("readable: " + reason) }
+            for index in frames.indices where frames[index].isEmpty { failures.append("empty frame[\(index)]") }
             if cueLabel != label { failures.append("cue label") }
             if infoValue != label { failures.append("Info value") }
             for index in hits.indices where !hits[index] { failures.append("hittable[\(index)]") }
