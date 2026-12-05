@@ -96,7 +96,7 @@ func codexRegistrationCommand(command, warmup string) (string, error) {
 }
 
 func codexJobSubcommand(s string) bool {
-	return set("agents", "exec", "e", "review", "login", "logout", "plugin", "app-server", "remote-control", "app", "completion", "update", "doctor", "sandbox", "debug", "apply", "resume", "queue", "archive", "delete", "migrate-rollouts", "migrate-nfs-db", "unarchive", "fork", "cloud", "exec-server", "features", "help")[s]
+	return set("agents", "mcp", "exec", "e", "review", "login", "logout", "plugin", "app-server", "remote-control", "app", "completion", "update", "doctor", "sandbox", "debug", "apply", "resume", "queue", "archive", "delete", "migrate-rollouts", "migrate-nfs-db", "unarchive", "fork", "cloud", "exec-server", "features", "help")[s]
 }
 
 // Preserve quoted literals, but do not infer argv after shell expansion,
@@ -132,7 +132,7 @@ func literalJobShellWord(raw string) bool {
 			quote = r
 			continue
 		}
-		if strings.ContainsRune(";|&<>*?[\n\r", r) {
+		if strings.ContainsRune(";|&<>*?[{}()~\n\r", r) {
 			return false
 		}
 	}

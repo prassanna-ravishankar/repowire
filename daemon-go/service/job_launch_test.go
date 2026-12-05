@@ -26,6 +26,9 @@ func TestCodexRegistrationCommandNativePrompt(t *testing.T) {
 		{base: `codex -- 'literal -c check_for_update_on_startup=false'`, existing: true},
 		{base: `codex resume session 'configured prompt'`, existing: true},
 		{base: `codex 'literal $VAR; not expansion'`, existing: true},
+		{base: `codex '{-c,check_for_update_on_startup=false}'`, existing: true},
+		{base: `codex "literal {a,b} (group) ~home"`, existing: true},
+		{base: `codex -c 'features={foo=true,bar=false}'`},
 	} {
 		t.Run(tc.base, func(t *testing.T) {
 			got, err := codexRegistrationCommand(tc.base, warmup)
@@ -38,6 +41,12 @@ func TestCodexRegistrationCommandNativePrompt(t *testing.T) {
 				}
 			} else {
 				words, _ := splitShellWords(got)
+				original, _ := splitShellWords(tc.base)
+				for i, word := range original {
+					if word.Value != "" && words[i] != word {
+						t.Fatalf("configured argument/quoting changed: %q", got)
+					}
+				}
 				if words[len(words)-1].Value != warmup {
 					t.Fatal("wrong native prompt", got)
 				}
@@ -54,7 +63,7 @@ func TestCodexRegistrationCommandNativePrompt(t *testing.T) {
 	}
 }
 func TestCodexRegistrationCommandRejectsAmbiguity(t *testing.T) {
-	for _, s := range []string{"", "codex 'unterminated", "codex first second", "codex resume", "codex resume --last", "codex resume id first second", "codex exec", "codex --unknown value", "codex --image photo.png", "codex -m", `codex "$DYNAMIC"`, "codex $PROMPT", "codex && other", "codex *.txt"} {
+	for _, s := range []string{"", "codex 'unterminated", "codex first second", "codex resume", "codex resume --last", "codex resume id first second", "codex exec", "codex --unknown value", "codex --image photo.png", "codex -m", `codex "$DYNAMIC"`, "codex $PROMPT", "codex && other", "codex *.txt", "codex {-c,check_for_update_on_startup=false}", "codex {first,second}", "codex (group)", "codex ~user", "codex mcp"} {
 		if _, err := codexRegistrationCommand(s, "register"); err == nil {
 			t.Fatalf("accepted ambiguous %q", s)
 		}
