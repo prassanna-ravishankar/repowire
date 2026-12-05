@@ -6,6 +6,7 @@
 // holds; the dashboard only renders, pages and sends.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { attachmentPage, mergeAttachmentProjection, type AttachmentProjection, type AttachmentEvidence } from "./attachmentEvidence";
 import { homeOfflineText } from "./machines";
 import type { RemoteRef } from "../types";
 import { DASHBOARD_SURFACE } from "./utils";
@@ -41,6 +42,7 @@ export interface ConvParty {
 }
 
 export interface ConvItem {
+  attachment_evidence?: AttachmentEvidence;
   id: string;
   source: "inbox" | "message" | "event" | "turn";
   kind: "message" | "ask" | "notice" | "activity" | "answer";
@@ -86,6 +88,7 @@ export interface OpenAsk {
 }
 
 export interface ConversationPage {
+  attachment_projection?: AttachmentProjection;
   peer: string;
   zoom: Zoom;
   items: ConvItem[];
@@ -210,6 +213,7 @@ function pageURL(apiBase: string, peer: string, zoom: Zoom, types: string[], ext
 }
 
 export interface ConversationState {
+  attachmentProjection?: AttachmentProjection;
   items: ConvItem[];
   openAsks: OpenAsk[];
   hasOlder: boolean;
@@ -244,8 +248,9 @@ export function useConversation(
   signal: number,
   anchor: Anchor | null,
   onAnchorMiss: () => void,
+  scopeKey: string = apiBase,
 ): ConversationState {
-  type Page = { items: ConvItem[]; older: string | null; openAsks: OpenAsk[]; centred: Anchor | null };
+  type Page = { attachmentProjection?: AttachmentProjection; items: ConvItem[]; older: string | null; openAsks: OpenAsk[]; centred: Anchor | null };
   const empty: Page = { items: [], older: null, openAsks: [], centred: null };
   const [page, setPage] = useState<Page>(empty);
   const [loading, setLoading] = useState(true);
@@ -264,7 +269,7 @@ export function useConversation(
 
   // A new view (conversation, zoom, filters or anchor) starts empty, at one
   // page: the previous view's items are never shown under the new header.
-  const viewKey = `${peer}|${zoom}|${typeKey}|${anchor ? `${anchor.id}#${anchor.seq}` : ""}`;
+  const viewKey = `${scopeKey}|${apiBase}|${peer}|${zoom}|${typeKey}|${anchor ? `${anchor.id}#${anchor.seq}` : ""}`;
   const [shownKey, setShownKey] = useState(viewKey);
   if (shownKey !== viewKey) {
     setShownKey(viewKey);
@@ -280,6 +285,7 @@ export function useConversation(
 
   useEffect(() => {
     const gen = ++genRef.current;
+    let active = true;
     const load = async () => {
       setLoading(true);
       const typeList = typeKey ? typeKey.split(",") : [];
@@ -296,22 +302,24 @@ export function useConversation(
             // Not at this zoom (or gone): the newest page, and the view lets go.
             if (!(err instanceof HttpError) || err.status !== 404) throw err;
             data = await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { limit }));
-            if (gen === genRef.current) missRef.current();
+            if (active && gen === genRef.current) missRef.current();
           }
         } else {
           data = await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { limit }));
         }
-        if (gen !== genRef.current) return;
-        setPage({ items: data.items ?? [], older: data.older ?? null, openAsks: data.open_asks ?? [], centred });
+        if (!active || gen !== genRef.current) return;
+        data = attachmentPage(data);
+        setPage({ attachmentProjection: data.attachment_projection, items: data.items ?? [], older: data.older ?? null, openAsks: data.open_asks ?? [], centred });
         setError(null);
       } catch (err) {
-        if (gen !== genRef.current) return;
+        if (!active || gen !== genRef.current) return;
         setError(readError(err, "failed to load the conversation"));
       } finally {
-        if (gen === genRef.current) setLoading(false);
+        if (active && gen === genRef.current) setLoading(false);
       }
     };
     void load();
+    return () => { active = false; };
     // anchor is part of viewKey.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiBase, viewKey, signal]);
@@ -323,7 +331,7 @@ export function useConversation(
     setLoadingOlder(true);
     try {
       const typeList = typeKey ? typeKey.split(",") : [];
-      const data = await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { before: page.older, limit: String(PAGE) }));
+      const data = attachmentPage(await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { before: page.older, limit: String(PAGE) })));
       if (gen !== genRef.current) return;
       setPage((prev) => {
         const seen = new Set(prev.items.map((it) => it.id));
@@ -331,7 +339,7 @@ export function useConversation(
         const items = [...older, ...prev.items];
         depthRef.current = items.length;
         if (anchor) olderThanAnchorRef.current = Math.max(0, items.findIndex((it) => it.id === anchor.id));
-        return { ...prev, items, older: data.older ?? null };
+        return { ...prev, attachmentProjection: mergeAttachmentProjection(prev.attachmentProjection, data.attachment_projection), items, older: data.older ?? null };
       });
     } catch (err) {
       if (gen === genRef.current) setError(readError(err, "failed to load older items"));
@@ -342,6 +350,7 @@ export function useConversation(
   }, [apiBase, peer, zoom, typeKey, anchor, page.older, loadingOlder]);
 
   return {
+    attachmentProjection: page.attachmentProjection,
     items: page.items,
     openAsks: page.openAsks,
     hasOlder: Boolean(page.older),

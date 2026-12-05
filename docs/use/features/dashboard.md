@@ -161,3 +161,20 @@ The `Fork to…` control (in **i**, Advanced) starts a sibling agent on another 
 Press **Cmd-K** (macOS) or **Ctrl-K** (elsewhere; on macOS Ctrl-K stays the text fields' delete-to-end-of-line) to open the command palette, from anywhere but another open dialog. It lists the dashboard's own actions: go to the conversation, inbox, agents or jobs, settings, spawn, broadcast and refresh. It also lists every visible peer to open, and, with a peer open, **Set description**. Type any words of a command or a peer's name, circle or status to filter; use the arrow keys and Enter to run one, and Escape to close. The palette adds no action of its own: each command does what its button does.
 
 A peer's description (its current task, as an agent sets it with `set_description`) is its **Focus** in **i**. Edit it under Advanced, or from the palette (which opens **i**). Enter saves it through `POST /peers/{id}/description`, an empty description clears it, and Escape cancels. It is the same field the agent sets, so the agent's next `set_description` replaces what you wrote.
+
+## Files in a conversation
+
+At Direct, **Files** inspects structured attachment references from loaded
+messages in the current conversation. Every agent explicitly aggregates those
+loaded conversations; it does not select a send recipient. Each row names who
+shared the file, its conversation agent, and the machine when recorded. Human
+uploads are not labeled as agent-produced outputs. **View source message** uses
+the existing conversation jump, including its normal read behavior.
+
+This is a metadata index, not all files or a complete output history. Older
+messages enter it only when loaded. Unsupported daemons, known-empty sources
+and incomplete/unavailable metadata have different states. File location is
+unverified, so opening from this index is unavailable; arbitrary paths in prose
+and Markdown images are never fetched. Existing attachment chips elsewhere keep
+their existing behavior. Jobs' recorded outputs stay in Jobs detail. Attachment
+retention is unchanged, and metadata does not prove the bytes still exist.

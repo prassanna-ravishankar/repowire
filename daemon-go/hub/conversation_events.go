@@ -137,7 +137,7 @@ func (h *Hub) announceItem(ctx context.Context, id, op string) {
 	if row == nil {
 		return
 	}
-	items, err := h.loadDirect(ctx, []state.InboxIndexRow{*row}, ix, h.lookup())
+	items, _, err := h.loadDirect(ctx, []state.InboxIndexRow{*row}, ix, h.lookup())
 	if err != nil || len(items) != 1 {
 		return
 	}

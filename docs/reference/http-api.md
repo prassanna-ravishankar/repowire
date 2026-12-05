@@ -432,3 +432,34 @@ Only an absent key routes. `"to_peer": ""`, whitespace and `"to_peer": null` are
 
 The hosted relay has a separate [OAuth-authenticated MCP surface](relay-mcp.md);
 it does not tunnel the daemon's administrative `/mcp` endpoint.
+
+### Direct attachment metadata
+
+Owner-authenticated `GET /conversation?zoom=direct` adds optional
+`attachment_projection: {version: 1, scope: "loaded_direct_items", status: "complete" | "limited"}`.
+Absence or an unknown version means unsupported, not an empty file history.
+Other zooms and common item serialization do not gain attachment metadata.
+
+Each supported Direct item carries `attachment_evidence` with `status`
+(`complete`, `limited`, or `unavailable`), `references` (always an array), and
+optional exact `omitted_count`. Complete-empty means no structured references
+on that currently retained supported source; unavailable does not mean empty.
+Limited means filtering, truncation or budget omitted metadata. Older messages
+are outside the index until loaded through normal conversation pagination.
+
+References contain original array `slot`, optional `attachment_id`, `filename`,
+`content_type`, `size`, `metadata_limited`, and `storage_origin: {state: "unknown"}`.
+IDs are never truncated (invalid or over128 UTF-8 bytes are omitted); filename
+and type display fields are capped at256/128 UTF-8 bytes with a limitation flag.
+Numeric fields are nonnegative JavaScript-safe integers. At most10 references
+per item and200 per page are emitted, with1024 examined slots and32KiB serialized
+metadata per page. The existing conversation item count/order/cursors do not change.
+An unreadable or unsupported source is unavailable, without fabricated references.
+
+This is bounded private conversation metadata, not a file capability or producer
+attestation. Caller-carried paths, IDs, local rows and remote conversation identity
+do not establish file storage origin. No raw file path or URL is added here.
+All origins remain unknown, and clients offer source-message navigation rather
+than opening files from this index. Job output paths remain descriptive in Jobs
+detail. The metadata does not extend attachment/content retention; old metadata
+can outlive file bytes. There is no expiry-time or availability guarantee.
