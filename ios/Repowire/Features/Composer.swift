@@ -156,7 +156,7 @@ struct Composer: View {
             }
         }
         .padding(.horizontal, Theme.Space.m)
-        .padding(.vertical, Theme.Space.s)
+        .padding(.vertical, availableSize == nil ? Theme.Space.s : 0)
         .onAppear {
             #if DEBUG
                 // A real bound attachment for the answer→message caption case.
@@ -284,8 +284,7 @@ struct Composer: View {
     private func boundedComposition(in canvas: CGSize) -> some View {
         let width = max(1, canvas.width.isFinite ? (canvas.width - 2 * Theme.Space.m).rounded(.down) : 1)
         let height: CGFloat? =
-            canvas.height.isFinite && canvas.height > 2 * Theme.Space.s
-            ? canvas.height - 2 * Theme.Space.s : nil
+            canvas.height.isFinite && canvas.height > 0 ? canvas.height : nil
         let measuredHeader = headerSize?.height(width: width, category: sizeCategory)
         let measuredAttachment = attachmentSize?.height(width: width - 2 * Theme.Space.xs, category: sizeCategory)
         let measuredFooter = footerSize?.height(width: width, category: sizeCategory)
