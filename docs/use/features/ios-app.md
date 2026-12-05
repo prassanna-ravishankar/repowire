@@ -128,3 +128,19 @@ Arguments, result text and error text were not captured; omission is not an empt
 result. Availability still depends on the authenticated daemon's supported source
 profile and capture configuration. Unsupported kinds preserve the existing thread
 and do not establish that no tools ran.
+
+### Private tool result previews (v2 client preparation)
+
+The v2 client can read bounded provider-typed result text in an expanded MCP or
+dynamic-tool row. Arguments and formal error text remain uncaptured. Text is
+shown literally: links, Markdown and JSON-looking content do not become actions.
+It may contain sensitive information; this is not redaction or a DLP guarantee.
+No automatic clipboard, export or forwarding action is added.
+
+An empty result array, explicit null result, missing/malformed result and an
+ineligible outcome are different states. Entry counts describe the scanned
+prefix; eligibility in the unscanned tail is unknown. Text and scan limitations
+are labelled. A preview never proves success or clears inconsistent/conflicting
+row evidence. V1 and v2 observations retain separate profile-scoped identities.
+This client preparation alone does not activate producer capture, attach existing
+threads, backfill history or establish live-provider coverage.

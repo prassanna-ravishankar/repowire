@@ -289,3 +289,30 @@ execution, parent/child inference, Files links or legacy-name deduplication.
 the canonical 30 decoder examples in `testdata/runtime-activity` are source-derived,
 not provider recordings or installed-capture proof. Command activity's existing
 fixture modes and wire encoding remain unchanged.
+
+### Result-preview v2 client boundary
+
+The exact `codex-mcp-v2` / `codex-dynamic-v2` observation schema replaces the v1
+result-omission field with a closed 11-field preview and closed 3-field text atoms.
+Native validates field presence/null/types, eligible end-state relations, ordered
+entry indexes, 32 scanned entries, eight atoms, 4096 UTF-8 bytes per atom and
+16384 aggregate text bytes. Captured empty text/result and unavailable/omitted
+states stay distinct. The producer owns admitted same-profile start proof; a
+bounded client snapshot need not retain that start to display an eligible end.
+
+Go's 20 KiB escaped observation including newline and 24 KiB flat root limits
+remain daemon-admission guarantees, as do duplicate-key rejection and canonical
+integer spellings. Do not substitute Swift encoder length for those checks.
+Actual stored observations continue to count against the one shared native
+512 KiB / 500 observation / 256 subject window. No second preview cache exists.
+
+Result atoms use noninterpreting `Text(verbatim:)` inside the existing scrollable
+thread. No new route, automatic clipboard/export, network read or execution
+control is introduced. Result text can include secrets or JSON; no redaction
+claim is made. Profile identity is part of each known native-call association;
+one subject claiming incompatible profiles becomes local uncertainty rather than
+merged authority. Command and metadata-v1 encoding remain unchanged.
+
+The v2 source-derived fixture/unit and future renderer gates are separate from
+Build 36's two metadata-v1 fixture passes. No provider/live/VoiceOver/maximum
+Dynamic Type or runtime-activation proof follows from compiling this preparation.

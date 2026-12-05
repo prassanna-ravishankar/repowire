@@ -98,8 +98,44 @@ struct ToolActivityView: View {
             Text(observation.success.map { "Provider-reported success: \($0 ? "Yes" : "No")" } ?? "Success was not provided.")
         }
         if observation.labelsLimited { Text("Source labels were shortened.") }
-        Text("Arguments, result text and error text were not captured.")
+        if let result = observation.resultPreview {
+            resultPreview(result)
+            Text("Arguments and formal error text were not captured.")
+        } else {
+            Text("Arguments, result text and error text were not captured.")
+        }
         Text("Source: \(observation.profile)").font(.caption).textSelection(.enabled)
+    }
+
+    @ViewBuilder
+    private func resultPreview(_ result: ToolResultPreview) -> some View {
+        Text("Private result preview").font(.caption)
+        Text("Provider text may contain sensitive information. It is not redacted or proof of success.").font(.caption)
+        switch result.availability {
+        case "available":
+            if result.entriesTotal == 0 { Text("The source provided an empty result array.") }
+            if result.entriesScanned > 0, result.atoms.isEmpty { Text("No eligible text was retained from the scanned entries.") }
+            Text(
+                "Source entries: \(result.entriesTotal ?? 0); scanned: \(result.entriesScanned); unscanned: \(result.entriesUnscanned ?? 0)."
+            )
+            .font(.caption)
+            Text(
+                "Eligible text entries in scanned prefix: \(result.textSeenScanned); omitted: \(result.textOmittedScanned); unsupported entries: \(result.unsupportedEntriesScanned)."
+            )
+            .font(.caption)
+            ForEach(Array(result.atoms.enumerated()), id: \.offset) { _, atom in
+                Text("Source entry \(atom.entryIndex + 1)").font(.caption)
+                Text(verbatim: atom.text.isEmpty ? "(Empty text)" : atom.text)
+                    .font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
+                if atom.limited { Text("This text preview was shortened.").font(.caption) }
+            }
+            if result.scanLimited { Text("The remaining entries were not inspected; their text eligibility is unknown.").font(.caption) }
+            if result.limited { Text("This is a limited preview.").font(.caption) }
+        case "not_captured_start": Text("Results are not captured in a start observation.")
+        case "omitted_outcome": Text("Result text was omitted because this observation was not eligible.")
+        case "not_provided": Text("The source explicitly provided no result.")
+        default: Text(result.sourceIssue == "missing" ? "The result field was missing." : "The result format was unavailable.")
+        }
     }
 
     private var status: String {

@@ -31,7 +31,7 @@ public enum ActivityObservation: Encodable, Hashable, Sendable {
     }
 }
 
-/// Canonical metadata only: no input, result/error text, media or arbitrary JSON.
+/// Canonical metadata with optional v2 private result text; no arguments/formal errors/media.
 public struct ToolObservation: Codable, Hashable, Sendable {
     public let type: String
     public let profile: String
@@ -49,11 +49,12 @@ public struct ToolObservation: Codable, Hashable, Sendable {
     public let sourceInconsistent: Bool
     public let inputOmitted: Bool
     public let resultTextOmitted: Bool
+    public let resultPreview: ToolResultPreview?
     public let errorTextOmitted: Bool
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
         case type, profile, runtimeSessionId, turnId, itemId, phase, status, server, namespace, tool
-        case labelsLimited, success, errorPresent, sourceInconsistent, inputOmitted, resultTextOmitted, errorTextOmitted
+        case labelsLimited, success, errorPresent, sourceInconsistent, inputOmitted, resultTextOmitted, errorTextOmitted, resultPreview
     }
     private struct Field: CodingKey {
         let stringValue: String
@@ -64,10 +65,13 @@ public struct ToolObservation: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: Field.self)
-        guard Set(fields.allKeys.map(\.stringValue)) == Set(CodingKeys.allCases.map(\.rawValue)) else {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedProfile = try c.decode(String.self, forKey: .profile)
+        let v2 = ["codex-mcp-v2", "codex-dynamic-v2"].contains(decodedProfile)
+        let excluded: CodingKeys = v2 ? .resultTextOmitted : .resultPreview
+        guard Set(fields.allKeys.map(\.stringValue)) == Set(CodingKeys.allCases.filter { $0 != excluded }.map(\.rawValue)) else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unsupported tool field set"))
         }
-        let c = try decoder.container(keyedBy: CodingKeys.self)
         type = try c.decode(String.self, forKey: .type)
         profile = try c.decode(String.self, forKey: .profile)
         runtimeSessionId = try c.decode(String.self, forKey: .runtimeSessionId)
@@ -83,7 +87,8 @@ public struct ToolObservation: Codable, Hashable, Sendable {
         errorPresent = try c.decodeIfPresent(Bool.self, forKey: .errorPresent)
         sourceInconsistent = try c.decode(Bool.self, forKey: .sourceInconsistent)
         inputOmitted = try c.decode(Bool.self, forKey: .inputOmitted)
-        resultTextOmitted = try c.decode(Bool.self, forKey: .resultTextOmitted)
+        resultPreview = v2 ? try c.decode(ToolResultPreview.self, forKey: .resultPreview) : nil
+        resultTextOmitted = v2 ? false : try c.decode(Bool.self, forKey: .resultTextOmitted)
         errorTextOmitted = try c.decode(Bool.self, forKey: .errorTextOmitted)
     }
 
@@ -104,25 +109,37 @@ public struct ToolObservation: Codable, Hashable, Sendable {
         try c.encode(errorPresent, forKey: .errorPresent)
         try c.encode(sourceInconsistent, forKey: .sourceInconsistent)
         try c.encode(inputOmitted, forKey: .inputOmitted)
-        try c.encode(resultTextOmitted, forKey: .resultTextOmitted)
+        if let resultPreview {
+            try c.encode(resultPreview, forKey: .resultPreview)
+        } else {
+            try c.encode(resultTextOmitted, forKey: .resultTextOmitted)
+        }
         try c.encode(errorTextOmitted, forKey: .errorTextOmitted)
     }
 
     public func supported(kind: String) -> Bool {
-        guard type == "activity_observation", inputOmitted, resultTextOmitted, errorTextOmitted,
+        guard type == "activity_observation", inputOmitted, resultTextOmitted || resultPreview != nil, errorTextOmitted,
             [runtimeSessionId, turnId, itemId].allSatisfy(Self.validNativeID),
             !tool.isEmpty, Self.validLabel(tool), server.map(Self.validLabel) ?? true, namespace.map(Self.validLabel) ?? true
         else { return false }
         switch kind {
         case "mcp":
-            guard profile == "codex-mcp-v1", server?.isEmpty == false, namespace == nil, success == nil else { return false }
+            guard ["codex-mcp-v1", "codex-mcp-v2"].contains(profile), server?.isEmpty == false, namespace == nil, success == nil else {
+                return false
+            }
         case "dynamic":
-            guard profile == "codex-dynamic-v1", server == nil, errorPresent == nil else { return false }
+            guard ["codex-dynamic-v1", "codex-dynamic-v2"].contains(profile), server == nil, errorPresent == nil else { return false }
         default: return false
         }
         guard sourceInconsistent == expectedSourceInconsistent else { return false }
+        if let resultPreview, !resultPreview.supported(phase: phase, eligibleEnd: eligibleResultEnd) { return false }
         return phase == "started" && status == "inProgress"
             || phase == "completed" && ["completed", "failed"].contains(status)
+    }
+
+    private var eligibleResultEnd: Bool {
+        phase == "completed" && status == "completed" && !sourceInconsistent
+            && (["codex-mcp-v1", "codex-mcp-v2"].contains(profile) ? errorPresent == false : success == true)
     }
 
     public var expectedState: CommandActivityState {
@@ -130,7 +147,7 @@ public struct ToolObservation: Codable, Hashable, Sendable {
         if phase == "completed", !sourceInconsistent {
             if status == "failed" {
                 value.outcome = "failed"
-            } else if profile == "codex-dynamic-v1", success == true {
+            } else if ["codex-dynamic-v1", "codex-dynamic-v2"].contains(profile), success == true {
                 value.outcome = "succeeded"
             }
         }
@@ -138,7 +155,7 @@ public struct ToolObservation: Codable, Hashable, Sendable {
     }
     private var expectedSourceInconsistent: Bool {
         if phase == "started" { return success != nil || errorPresent == true }
-        if profile == "codex-mcp-v1" { return status == "completed" && errorPresent == true }
+        if ["codex-mcp-v1", "codex-mcp-v2"].contains(profile) { return status == "completed" && errorPresent == true }
         return success.map { status == "completed" && !$0 || status == "failed" && $0 } ?? false
     }
     static func validNativeID(_ value: String) -> Bool {

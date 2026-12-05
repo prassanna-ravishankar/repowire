@@ -198,13 +198,16 @@ public struct ActivityWindow: Sendable {
         let kind: String
         let turn: String
         var item: String?
+        var profile: String?
         init(_ value: RuntimeActivity) {
             kind = value.kind
             turn = value.turnId
             item = value.observation?.itemId
+            profile = value.observation?.toolValue?.profile ?? value.observation?.commandValue?.profile
         }
         func agrees(with other: Self) -> Bool {
             kind == other.kind && turn == other.turn && (item == nil || other.item == nil || item == other.item)
+                && (profile == nil || other.profile == nil || profile == other.profile)
         }
     }
     private struct Record: Sendable {
@@ -287,6 +290,9 @@ public struct ActivityWindow: Sendable {
                     continue  // Preserve the first native call's lifecycle and preview; do not associate another call.
                 }
                 if identities[value.subjectId]?.item == nil, let item = incoming.item { identities[value.subjectId]?.item = item }
+                if identities[value.subjectId]?.profile == nil, let profile = incoming.profile {
+                    identities[value.subjectId]?.profile = profile
+                }
                 rows[index].state = rows[index].state.merging(state)
                 rows[index].localConflict = rows[index].localConflict || record.localConflict
                 // Prefer the retained completion preview, without reopening on a late start.
