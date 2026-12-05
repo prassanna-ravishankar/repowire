@@ -50,7 +50,7 @@ final class CompactRecipientTests: XCTestCase {
     func testStandardQuotedReplyDisclosesSameNameOnAnotherMachineAtAXText() {
         let app = launch(entry: "quote", large: true)
         let sheet = app.otherElements["reply.sheet"].waitToAppear()
-        expectCue(app, scope: sheet, label: "To \(sameName). Machine: build-box")
+        expectCue(app, scope: sheet, label: "To \(sameName). Machine: build-box", observeOperands: true)
         let field = sheet.textViews["composer.text"]
         field.tap()
         field.typeText("Reviewing")
@@ -74,14 +74,53 @@ final class CompactRecipientTests: XCTestCase {
         return app
     }
 
-    private func expectCue(_ app: XCUIApplication, scope explicit: XCUIElement? = nil, label: String) {
+    private func expectCue(_ app: XCUIApplication, scope explicit: XCUIElement? = nil, label: String, observeOperands: Bool = false) {
         let scope = explicit ?? app
         let cues = scope.descendants(matching: .any).matching(identifier: "composer.destination")
         let infos = scope.buttons.matching(identifier: "composer.recipient.info")
         let fields = scope.textViews.matching(identifier: "composer.text")
         let attaches = scope.buttons.matching(identifier: "composer.attach")
         let sends = scope.buttons.matching(identifier: "composer.send")
+        var lastOperands = "No predicate evaluation recorded"
         let ready = NSPredicate { _, _ in
+            if observeOperands {
+                let queries = [("cue", cues), ("info", infos), ("field", fields), ("attach", attaches), ("send", sends)]
+                let counts = queries.map { ($0.0, $0.1.count) }
+                var clauses = counts.map { ("\($0.0).count == 1", $0.1 == 1) }
+                var facts = counts.map { "\($0.0).count=\($0.1)" }
+                if counts.allSatisfy({ $0.1 == 1 }) {
+                    let elements = queries.map { ($0.0, $0.1.element(boundBy: 0)) }
+                    let labels = elements.map { $0.1.label }
+                    let values = elements.map { $0.1.value as? String }
+                    let hits = elements.map { $0.1.isHittable }
+                    let frames = elements.map { $0.1.frame }
+                    let usable = self.readable(app, scope: scope)
+                    clauses += [("cue.label == expected", labels[0] == label), ("info.value == expected", values[1] == label)]
+                    for index in 0..<4 { clauses.append(("\(elements[index].0).hittable", hits[index])) }
+                    for index in 0..<5 { clauses.append(("\(elements[index].0).contained", usable.contains(frames[index]))) }
+                    clauses.append(("cue before field", frames[0].maxY <= frames[2].minY))
+                    facts += elements.indices.map {
+                        "\(elements[$0].0): label=\(String(reflecting: labels[$0])) value=\(String(reflecting: values[$0])) hittable=\(hits[$0]) frame=\(frames[$0])"
+                    }
+                    facts.append("readable=\(usable)")
+                }
+                // Freeze the evaluated result before any additional diagnostic queries.
+                let passed = clauses.allSatisfy { $0.1 }
+                facts.append("Post-evaluation readable inputs (sequential, not atomic): app=\(app.frame) scope=\(scope.frame)")
+                facts.append("nav=\(scope.navigationBars.allElementsBoundByIndex.map { "frame=\($0.frame) hittable=\($0.isHittable)" })")
+                let zoom = scope.segmentedControls["conversation.zoom"]
+                facts.append("zoom.exists=\(zoom.exists) frame=\(zoom.exists ? zoom.frame : .zero)")
+                facts.append("keyboards=\(app.keyboards.allElementsBoundByIndex.map { $0.frame })")
+                facts.append(
+                    "assistants=\(app.otherElements.matching(identifier: "SystemInputAssistantView").allElementsBoundByIndex.map { $0.frame })"
+                )
+                facts.append("tabs=\(app.tabBars.allElementsBoundByIndex.map { "frame=\($0.frame) hittable=\($0.isHittable)" })")
+                lastOperands =
+                    (facts + [
+                        "expected=\(String(reflecting: label))", "result=\(passed)", "failed=\(clauses.filter { !$0.1 }.map { $0.0 })",
+                    ]).joined(separator: "\n")
+                return passed
+            }
             guard cues.count == 1, infos.count == 1, fields.count == 1, attaches.count == 1, sends.count == 1 else { return false }
             let cue = cues.element(boundBy: 0)
             let info = infos.element(boundBy: 0)
@@ -94,6 +133,12 @@ final class CompactRecipientTests: XCTestCase {
                 && cue.frame.maxY <= field.frame.minY
         }
         let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 10)
+        if observeOperands {
+            let facts = XCTAttachment(string: lastOperands)
+            facts.name = "Frozen last scoped cue predicate operands"
+            facts.lifetime = .keepAlways
+            add(facts)
+        }
         record(app, scope: scope, name: label)
         XCTAssertEqual(result, .completed, "Compact cue, Info and real input/controls must be usable; no full unbounded-caption contract")
     }
