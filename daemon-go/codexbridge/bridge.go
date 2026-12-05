@@ -44,15 +44,16 @@ type rpcReply struct {
 }
 
 type Bridge struct {
-	ctx       context.Context
-	version   string
-	app       *websocket.Conn
-	appWrite  sync.Mutex
-	nextID    atomic.Int64
-	rpcMu     sync.Mutex
-	pending   map[int64]chan rpcReply
-	threadsMu sync.Mutex
-	threads   map[string]*threadPeer
+	ctx             context.Context
+	version         string
+	commandActivity atomic.Bool
+	app             *websocket.Conn
+	appWrite        sync.Mutex
+	nextID          atomic.Int64
+	rpcMu           sync.Mutex
+	pending         map[int64]chan rpcReply
+	threadsMu       sync.Mutex
+	threads         map[string]*threadPeer
 	// closed tracks threads whose peer an operator closed (#530); guarded by threadsMu.
 	closed map[string]tombstone
 	// internal holds the runtime's own helper threads (see meshThread), so
@@ -205,12 +206,19 @@ func (b *Bridge) serveApp(conn *websocket.Conn) error {
 	}()
 	initCtx, cancel := context.WithTimeout(b.ctx, 10*time.Second)
 	defer cancel()
-	if _, err := b.call(initCtx, "initialize", map[string]any{
+	initResult, initErr := b.call(initCtx, "initialize", map[string]any{
 		"clientInfo":   map[string]any{"name": "repowire", "title": "Repowire", "version": b.version},
 		"capabilities": map[string]any{"experimentalApi": true},
-	}); err != nil {
-		return fmt.Errorf("initialize Codex App Server: %w", err)
+	})
+	if initErr != nil {
+		return fmt.Errorf("initialize Codex App Server: %w", initErr)
 	}
+	var initialized struct {
+		UserAgent string `json:"userAgent"`
+	}
+	_ = json.Unmarshal(initResult, &initialized)
+	b.commandActivity.Store(commandProfileSupported(initialized.UserAgent))
+	defer b.commandActivity.Store(false)
 	if err := b.notify(b.ctx, "initialized", map[string]any{}); err != nil {
 		return fmt.Errorf("acknowledge Codex App Server initialization: %w", err)
 	}
@@ -405,7 +413,10 @@ func (b *Bridge) handleNotification(method string, params map[string]any) {
 			turn, _ := params["turn"].(map[string]any)
 			b.finishTurn(p, turn)
 		}
+	case "item/started":
+		b.postCommandObservation(params, "started")
 	case "item/completed":
+		b.postCommandObservation(params, "completed")
 		b.postChatItem(params)
 	case "thread/closed", "thread/deleted":
 		b.closeThread(stringValue(params, "threadId"))

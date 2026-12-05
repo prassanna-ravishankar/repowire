@@ -27,7 +27,7 @@ func (s *Store) EventsOfTypes(ctx context.Context, types ...string) ([]EventRow,
 	q := `SELECT type, timestamp, COALESCE(peer_id, ''), COALESCE(peer_name, ''),
 		CASE WHEN type = 'ask' THEN payload_json
 		     ELSE json_remove(payload_json, '$.text', '$.tool_calls') END
-		FROM events WHERE type IN (` + marks + `)`
+		FROM events WHERE type IN (` + marks + `) AND type <> 'runtime_activity'`
 	args := make([]any, len(types))
 	for i, t := range types {
 		args[i] = t
@@ -63,7 +63,7 @@ func (s *Store) EventsOfTypes(ctx context.Context, types ...string) ([]EventRow,
 // and the transcript events that are nothing but text.
 var (
 	contentEventTypes = []string{"notification", "broadcast", "ask", "query", "response", "ask_delegated"}
-	transcriptTypes   = []string{"chat_turn", "chat_turn_delta"}
+	transcriptTypes   = []string{"chat_turn", "chat_turn_delta", "runtime_activity"}
 	eventContentKeys  = []string{"$.text", "$.message", "$.note", "$.question", "$.attachments"}
 )
 

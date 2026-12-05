@@ -521,3 +521,11 @@ func extractDeliveryID(v any) (string, bool) {
 	}
 	return "", false
 }
+
+// IsCurrentConnection rejects frames from a replaced socket sharing a peer ID.
+func (t *WebSocketTransport) IsCurrentConnection(id proto.PeerID, ws *websocket.Conn) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	c := t.conns[id]
+	return ws != nil && c != nil && c.WS == ws
+}

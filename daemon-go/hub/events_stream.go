@@ -83,7 +83,7 @@ func (h *Hub) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 	lastEventID := since
 	initial := h.reg.EventsSince(since)
 	_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
-	for _, ev := range initial {
+	for _, ev := range h.filterActivity(initial, time.Now()) {
 		if !writeSSEEvent(w, ev) {
 			return
 		}
@@ -111,7 +111,7 @@ func (h *Hub) handleEventsStream(w http.ResponseWriter, r *http.Request) {
 		case <-wake:
 			newEvents := h.reg.EventsSince(lastEventID)
 			_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
-			for _, ev := range newEvents {
+			for _, ev := range h.filterActivity(newEvents, time.Now()) {
 				if !writeSSEEvent(w, ev) {
 					return
 				}

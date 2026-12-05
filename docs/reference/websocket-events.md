@@ -24,3 +24,48 @@ The exact event payloads are transport-facing internals unless documented by an 
 - [Message types](../concepts/message-types.md)
 - [MCP tools](mcp-tools.md)
 - [Operate: transports](../operate/transports.md)
+
+## Observed Codex command activity
+
+The optional client-to-daemon `activity_observation` frame currently accepts only
+`codex-command-0.172.0-v1`. The bridge gates this profile on the initialize
+user-agent build version; unknown versions keep legacy chat summaries. This is
+source-contract compatibility, not a live-runtime certification. See the pinned
+source references in `daemon-go/codexbridge/testdata/command-0.172.0.SOURCE.md`.
+
+The frame contains runtime session, native turn/item IDs, `started`/`completed`,
+source status, command, nullable aggregate output/exit code and truncation flags.
+It cannot select another peer, machine, durable session, authority or activity
+family. Admission requires the actual current registered socket and an active
+Codex runtime binding. Claude, file/MCP/subagent capture, output deltas and raw
+history backfill are not part of this profile. A native subagent relationship,
+mesh delegation, approval and durable work remain separate source-owned facts.
+
+The daemon's private-controller event is `runtime_activity`: stable subject ID,
+source observation, separate lifecycle/outcome, `bridge_observed` authority and
+`last_observed` freshness with **partial** coverage. An ended command with no
+explicit exit/outcome remains unknown; a nonzero exit is failed even if the
+provider says completed. `declined` remains distinct. Tool-only turns do not
+wait for final assistant prose. An open event stream does not prove a command
+is still running or that all activity was captured.
+
+Command previews are at most 4 KiB and output previews at most 16 KiB of UTF-8;
+total encoded frame is at most 24 KiB, so JSON escaping can require smaller
+previews. Bounds are not a guarantee that arbitrary secrets are removed. No
+cwd, environment, hidden reasoning or arbitrary raw objects are captured.
+The registered controller's existing authenticated event routes carry this
+data. Anonymous shares, analysis/export reads, peer-forwarding and push do not.
+
+Events are inserted before any live/observer fanout. A duplicate keeps its
+original server timestamp and publishes nothing. Conflicting data does not
+replace the first observation: one deterministic references-only conflict
+marker makes the subject's outcome unknown, including after restart. Both
+observations and markers use existing content retention. GET/SSE replay filters
+expired activity still present in the memory window. Typed history consists
+only of the retained journal/window; old disk transcripts are not republished.
+The existing missing-cursor fallback returns its retained window, which remains
+partial coverage rather than a contiguous history guarantee.
+
+This daemon protocol slice does not add a new app tab, tool controls, execution
+permissions or universal backend lifecycle. Native/web rendering integration is
+a separate coordinated change within the existing conversation/navigation.
