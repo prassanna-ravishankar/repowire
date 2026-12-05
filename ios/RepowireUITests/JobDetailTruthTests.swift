@@ -1,0 +1,115 @@
+import XCTest
+
+@MainActor
+final class JobDetailTruthTests: XCTestCase {
+    private let tail = "Final fixture paragraph: all recorded detail remains available."
+
+    /// One affected gate; no answers, sends, older-page walk or broad tour.
+    func testDetailReadsAndDisclosures() {
+        continueAfterFailure = false
+        for variant in ["normal", "dark", "accessibility-xxxl"] {
+            let app = launch("report", variant: variant)
+            app.staticTexts["Agent’s report · preview"].waitToAppear()
+            XCTAssertFalse(app.element("jobs.report.body").exists)
+            capture(app, "\(variant)--report-preview")
+            visible(app.element("jobs.report.expand"), app).tap()
+            visible(app.staticTexts[tail], app).waitToAppear()
+            XCTAssertTrue(app.element("jobs.report.body").exists)
+            capture(app, "\(variant)--complete-report-tail")
+            visible(app.element("jobs.instructions.expand"), app).tap()
+            visible(app.staticTexts["Fixture instructions: inspect recorded output only; do not send messages."], app).waitToAppear()
+            capture(app, "\(variant)--instructions")
+            XCTAssertFalse(app.buttons["jobs.history.history-audit-0"].exists)
+            visible(app.element("jobs.history.expand"), app).tap()
+            let exact = app.buttons["jobs.history.history-audit-0"].waitToAppear()
+            visible(exact, app)
+            capture(app, "\(variant)--retained-history")
+            exact.tap()
+            app.navigationBars["Run details"].waitToAppear()
+            app.staticTexts["Agent’s report · preview"].waitToAppear()
+            app.navigationBars.buttons.firstMatch.tap()
+            app.navigationBars["Recurring job"].waitToAppear()
+            XCTAssertTrue(app.buttons["jobs.history.history-audit-0"].exists)
+            app.terminate()
+        }
+
+        let missing = launch("latestMissing")
+        missing.staticTexts["The latest run is no longer available."].waitToAppear()
+        XCTAssertFalse(missing.buttons["jobs.latest"].exists)
+        XCTAssertFalse(missing.staticTexts["No run recorded yet."].exists)
+        visible(missing.element("jobs.history.expand"), missing).tap()
+        visible(missing.staticTexts["No retained runs recorded."], missing).waitToAppear()
+        capture(missing, "latest404--successful-empty-history")
+        missing.terminate()
+
+        let history = launch("historyMissing")
+        history.staticTexts["No final report yet."].waitToAppear()
+        XCTAssertTrue(history.buttons["jobs.latest"].exists)
+        visible(history.element("jobs.history.expand"), history).tap()
+        visible(history.buttons["Retry reading history"], history).waitToAppear()
+        XCTAssertTrue(history.staticTexts["Run history is unavailable on this connection."].exists)
+        XCTAssertFalse(history.staticTexts["No retained runs recorded."].exists)
+        capture(history, "history404--independent-active-status")
+        visible(history.element("jobs.history.expand"), history).tap()
+        history.staticTexts["Unavailable · open for details and retry"].waitToAppear()
+        capture(history, "history404--collapsed-error")
+        history.terminate()
+
+        let retry = launch("reportRetry")
+        visible(retry.buttons["jobs.retry.report"], retry).waitToAppear()
+        XCTAssertTrue(retry.staticTexts["Completed"].exists)
+        capture(retry, "report503--valid-status")
+        retry.buttons["jobs.retry.report"].tap()
+        retry.element("jobs.error.report").waitToDisappear()
+        XCTAssertFalse(retry.element("jobs.error.schedule").exists)
+        XCTAssertFalse(retry.element("jobs.error.latest").exists)
+        visible(retry.element("jobs.report.expand"), retry).tap()
+        visible(retry.staticTexts[tail], retry).waitToAppear()
+        visible(retry.staticTexts["Result-only retry recovered."], retry).waitToAppear()
+        capture(retry, "report-retry--recovered-full-tail")
+        retry.terminate()
+    }
+
+    private func launch(_ scenario: String, variant: String = "normal") -> XCUIApplication {
+        let app = XCUIApplication.fixtures(
+            appearance: variant == "dark" ? "dark" : "light",
+            textSize: variant == "accessibility-xxxl" ? "UICTContentSizeCategoryAccessibilityXXXL" : nil,
+            extra: ["-jobDetailFixture", scenario])
+        app.launch()
+        app.tab("Jobs")
+        let schedule = app.buttons["jobs.recurring.cal-audit"].waitToAppear()
+        XCTAssertTrue(schedule.isHittable)
+        schedule.tap()
+        app.navigationBars["Recurring job"].waitToAppear()
+        return app
+    }
+
+    @discardableResult
+    private func visible(_ element: XCUIElement, _ app: XCUIApplication) -> XCUIElement {
+        for step in 0...18 {
+            let top = app.navigationBars.firstMatch.frame.maxY
+            let bottom = app.tabBars.firstMatch.frame.minY
+            if element.exists, element.isHittable, element.frame.minY >= top, element.frame.maxY <= bottom { return element }
+            guard step < 18 else { break }
+            let list = app.collectionViews.firstMatch
+            let direction: CGFloat = element.exists && element.frame.minY < top ? 0.8 : 0.2
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+                forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: direction)))
+        }
+        capture(app, "failed-visibility--\(element.identifier)")
+        let facts = XCTAttachment(
+            string:
+                "Expected target \(element.identifier), frame \(element.frame), exists \(element.exists), hittable \(element.isHittable)")
+        facts.lifetime = .keepAlways
+        add(facts)
+        XCTFail("Presentation target did not become visible after bounded direction-aware scrolling")
+        return element
+    }
+
+    private func capture(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}

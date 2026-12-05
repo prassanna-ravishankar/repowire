@@ -426,7 +426,13 @@ final class AppModel {
     private static func fixtureMesh() -> FixtureMesh {
         FixtureMesh(
             registry: fixtureRegistry, nameless: fixtureNameless, excerptOnly: fixtureExcerptOnly,
-            rowSamples: ProcessInfo.processInfo.arguments.contains("-rowSamples"))
+            rowSamples: ProcessInfo.processInfo.arguments.contains("-rowSamples"), jobDetailFixture: fixtureJobDetail)
+    }
+
+    private static var fixtureJobDetail: JobDetailFixture? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "-jobDetailFixture"), index + 1 < args.count else { return nil }
+        return JobDetailFixture(rawValue: args[index + 1])
     }
 
     /// `-excerptOnly`: /conversation as a daemon before v0.22.0 serves it.

@@ -132,4 +132,34 @@ import Testing
         #expect(report.value?.summary == "Recorded report recovered")
     }
 
+    @Test func `native detail fixtures preserve canonical latest and retained-history truth`() async throws {
+        let completed = FixtureMesh(jobDetailFixture: .report)
+        let template = try await completed.recurringJob(id: "cal-audit")
+        let page = try await completed.jobRuns(calendarId: "cal-audit", cursor: nil)
+        #expect(template.lastOccurrenceWorkId == page.work.first?.id)
+        let report = try await completed.jobResult(id: #require(template.lastOccurrenceWorkId))
+        #expect(report.summary?.hasSuffix("Final fixture paragraph: all recorded detail remains available.") == true)
+        let missing = FixtureMesh(jobDetailFixture: .latestMissing)
+        #expect(try await missing.jobRuns(calendarId: "cal-audit", cursor: nil).work.isEmpty)
+        #expect(try await missing.jobs(group: .active, cursor: nil).work.allSatisfy { $0.calendarId != "cal-audit" })
+        await #expect(throws: MeshError.self) { try await missing.jobStatus(id: "removed-fixture-work") }
+        let defaults = try await FixtureMesh().recurringJob(id: "cal-audit")
+        #expect(defaults.lastOccurrenceWorkId == "job-1")
+    }
+
+    @Test func `native report retry fixture rejects unrelated rereads but permits result-only recovery`() async throws {
+        let service = FixtureMesh(jobDetailFixture: .reportRetry)
+        _ = try await service.recurringJob(id: "cal-audit")
+        _ = try await service.jobStatus(id: "history-audit-0")
+        await #expect(throws: MeshError.self) { try await service.jobResult(id: "history-audit-0") }
+        await #expect(throws: MeshError.self) { try await service.recurringJob(id: "cal-audit") }
+        await #expect(throws: MeshError.self) { try await service.jobStatus(id: "history-audit-0") }
+        let recovered = try await service.jobResult(id: "history-audit-0")
+        #expect(recovered.state == "completed")
+        #expect(recovered.summary?.hasSuffix("Result-only retry recovered.") == true)
+        let historyUnavailable = FixtureMesh(jobDetailFixture: .historyMissing)
+        await #expect(throws: MeshError.self) { try await historyUnavailable.jobRuns(calendarId: "cal-audit", cursor: nil) }
+        #expect(try await historyUnavailable.jobResult(id: "job-1").resultState == "not_ready")
+    }
+
 }
