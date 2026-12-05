@@ -123,8 +123,8 @@ final class JobDetailTruthTests: XCTestCase {
     private func resultOnlyRetry() {
         let retry = launch("reportRetry")
         capture(retry, "report503--before-assertions")
+        retry.staticTexts["Completed"].waitToAppear()
         visible(retry.buttons["jobs.retry.report"], retry).waitToAppear()
-        XCTAssertTrue(retry.staticTexts["Completed"].exists)
         capture(retry, "report503--valid-status")
         XCTAssertEqual(retry.buttons.matching(identifier: "jobs.retry.report").count, 1)
         retry.buttons["jobs.retry.report"].tap()
