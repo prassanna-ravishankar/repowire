@@ -76,7 +76,7 @@ func TestActivityAdmissionBindingAndPersistence(t *testing.T) {
 			observed.Add(1)
 		}
 	})
-	a := &commandAdmission{}
+	a := h.commandAdmissionFor(ctx, id)
 	o := proto.CommandObservation{Type: proto.FrameActivity, Profile: proto.CommandProfile, RuntimeSessionID: session, TurnID: "turn", ItemID: "item", Phase: "started", Status: "inProgress", Command: "test"}
 	emit := func(conn *websocket.Conn, value proto.CommandObservation) {
 		raw, _ := json.Marshal(value)
@@ -99,7 +99,7 @@ func TestActivityAdmissionBindingAndPersistence(t *testing.T) {
 	}
 	second := activitySocket(t)
 	h.transport.Connect(ctx, &service.ConnectionInfo{SessionID: id, WS: second})
-	a = &commandAdmission{}
+	a = h.commandAdmissionFor(ctx, id)
 	end := o
 	end.Phase = "completed"
 	end.Status = "completed"
@@ -154,6 +154,29 @@ func TestActivityAdmissionBindingAndPersistence(t *testing.T) {
 	emit(second, next)
 	if observed.Load() != 3 {
 		t.Fatal("failed DB write was published")
+	}
+	// A new binding of this SAME peer must not authorize the old socket's
+	// session just because the historical binding still has an active flag.
+	if _, err = external.Exec(`DROP TRIGGER reject_activity`); err != nil {
+		t.Fatal(err)
+	}
+	newerRuntime := "newer-thread"
+	if _, err = s.UpsertObservation(ctx, state.Observation{PeerID: &who, Backend: "codex", ProjectPath: &path, RuntimeSessionID: &newerRuntime, ObservedAt: time.Now().Add(time.Second).Format(time.RFC3339Nano)}); err != nil {
+		t.Fatal(err)
+	}
+	emit(second, next)
+	if observed.Load() != 3 {
+		t.Fatal("old pinned binding survived session change")
+	}
+	a = h.commandAdmissionFor(ctx, id)
+	emit(second, next) // caller still cannot select the old own-session binding
+	if observed.Load() != 3 {
+		t.Fatal("body selected historical own binding")
+	}
+	next.RuntimeSessionID = newerRuntime
+	emit(second, next)
+	if observed.Load() != 4 {
+		t.Fatal("new server-selected binding unavailable")
 	}
 }
 func TestActivityReadCutoff(t *testing.T) {

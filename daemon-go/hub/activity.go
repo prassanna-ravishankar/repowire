@@ -15,9 +15,33 @@ import (
 type commandAdmission struct {
 	mu sync.Mutex
 	// All fields guarded by mu. Bound tracked starts, not a general activity store.
-	starts map[string]bool
-	count  int
-	second int64
+	runtimeSessionID string
+	durableSessionID string
+	starts           map[string]bool
+	count            int
+	second           int64
+}
+
+// commandAdmissionFor pins server-selected session ownership to this socket.
+// The producer may name a call, but cannot choose an older binding of its peer.
+func (h *Hub) commandAdmissionFor(ctx context.Context, id proto.PeerID) *commandAdmission {
+	if h.store == nil {
+		return nil
+	}
+	p, ok := h.reg.GetPeer(id)
+	if !ok || p.Backend != proto.AgentCodex || p.Source != proto.SourceCodexAppServer {
+		return nil
+	}
+	bindings, err := h.store.ListBindingsByPeer(ctx, string(id))
+	if err != nil {
+		return nil
+	}
+	for _, b := range bindings {
+		if b.Backend == "codex" && b.ProjectPath == p.Path && b.Status == state.BindingActive && b.CurrentExecutorPeerID != nil && *b.CurrentExecutorPeerID == string(id) && b.RuntimeSessionID != nil && *b.RuntimeSessionID != "" {
+			return &commandAdmission{runtimeSessionID: *b.RuntimeSessionID, durableSessionID: b.RepowireSessionID}
+		}
+	}
+	return nil
 }
 
 func (h *Hub) ingestCommand(ctx context.Context, id proto.PeerID, conn *websocket.Conn, raw []byte, a *commandAdmission) {
@@ -32,8 +56,14 @@ func (h *Hub) ingestCommand(ctx context.Context, id proto.PeerID, conn *websocke
 	if !ok || p.Backend != proto.AgentCodex || p.Source != proto.SourceCodexAppServer {
 		return
 	}
-	backend := string(proto.AgentCodex)
-	binding, err := h.store.GetByRuntimeSession(ctx, o.RuntimeSessionID, &backend, &p.Path)
+	if o.RuntimeSessionID != a.runtimeSessionID {
+		return
+	}
+	current := h.commandAdmissionFor(ctx, id)
+	if current == nil || current.runtimeSessionID != a.runtimeSessionID || current.durableSessionID != a.durableSessionID {
+		return
+	}
+	binding, err := h.store.GetSessionBinding(ctx, a.durableSessionID)
 	if err != nil || binding == nil || binding.Status != state.BindingActive || binding.CurrentExecutorPeerID == nil || *binding.CurrentExecutorPeerID != string(id) {
 		return
 	}

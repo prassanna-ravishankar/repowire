@@ -333,7 +333,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		h.flushQueuedDeliveries(ctx, conn, peerID, assignedName)
 	}
 
-	admission := &commandAdmission{}
+	admission := h.commandAdmissionFor(ctx, sessionID)
 	// Read loop: dispatch frames by type until the socket drops.
 	for {
 		_, raw, err := conn.Read(ctx)

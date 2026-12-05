@@ -69,3 +69,12 @@ partial coverage rather than a contiguous history guarantee.
 This daemon protocol slice does not add a new app tab, tool controls, execution
 permissions or universal backend lifecycle. Native/web rendering integration is
 a separate coordinated change within the existing conversation/navigation.
+
+Telemetry uses one bounded asynchronous sender per mesh connection. The app-server
+RPC reader never waits for its write lock or network; busy control writers and a
+full one-frame queue cause telemetry loss (coverage stays partial). No short
+telemetry-owned cancellation deadline closes the primary control socket. One
+bounded frame still shares normal socket backpressure, so this is not a promise
+of zero control latency. Queued observations never retarget a replacement socket.
+The event's machine value is the daemon-observed peer machine label, not attested
+storage/routing authority; consumers keep their authenticated outer machine scope.

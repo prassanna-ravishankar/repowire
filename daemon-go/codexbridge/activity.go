@@ -4,8 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"time"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
@@ -38,18 +39,19 @@ func (b *Bridge) postCommandObservation(params map[string]any, phase string) {
 	}
 	turn := stringValue(params, "turnId")
 	p.mu.Lock()
-	conn, active := p.conn, p.activeTurn
+	conn, active, sender := p.conn, p.activeTurn, p.commandSender
 	p.mu.Unlock()
-	if conn == nil || turn == "" || turn != active {
+	// Only a start must belong to the currently active turn. A live result
+	// may legitimately arrive after final chat/turn completion; the daemon
+	// admits it only against an exact retained start on this runtime binding.
+	if conn == nil || sender == nil || turn == "" || (phase == "started" && turn != active) {
 		return
 	}
 	o, ok := mapCommandObservation(p.id, turn, item, phase)
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(b.ctx, 200*time.Millisecond)
-	defer cancel()
-	p.writeMesh(ctx, conn, o)
+	sender.offer(o)
 }
 
 // mapCommandObservation is a pure decoder tested against source-contract-derived
@@ -89,4 +91,63 @@ func mapCommandObservation(runtime, turn string, item map[string]any, phase stri
 		return o, false
 	}
 	return o, true
+}
+
+// commandSender has one worker and at most one pending frame per connection.
+// The provider read/RPC loop never waits for writeMu or network I/O.
+type commandSender struct {
+	queue chan proto.CommandObservation
+	done  chan struct{}
+}
+
+func newCommandSender(ctx context.Context, write func(proto.CommandObservation)) *commandSender {
+	s := &commandSender{queue: make(chan proto.CommandObservation, 1), done: make(chan struct{})}
+	go func() {
+		defer close(s.done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case o := <-s.queue:
+				if ctx.Err() != nil {
+					return
+				}
+				write(o)
+			}
+		}
+	}()
+	return s
+}
+func (s *commandSender) offer(o proto.CommandObservation) bool {
+	select {
+	case <-s.done:
+		return false
+	default:
+	}
+	select {
+	case s.queue <- o:
+		return true
+	default:
+		return false
+	}
+}
+
+// startCommandSender uses the normal connection lifetime, never a telemetry
+// deadline (coder/websocket closes a connection on write-context cancellation).
+// One bounded frame still shares normal writer backpressure; it is not a
+// zero-latency guarantee for other traffic. Busy control writers get priority.
+func (p *threadPeer) startCommandSender(ctx context.Context, conn *websocket.Conn) *commandSender {
+	return newCommandSender(ctx, func(o proto.CommandObservation) {
+		if p.controlWrites.Load() > 0 || !p.writeMu.TryLock() {
+			return
+		}
+		defer p.writeMu.Unlock()
+		p.mu.Lock()
+		current := p.conn == conn
+		p.mu.Unlock()
+		if !current {
+			return
+		}
+		_ = wsjson.Write(ctx, conn, o)
+	})
 }

@@ -128,11 +128,13 @@ type threadPeer struct {
 	// pubMu orders every daemon write that carries provenance (registration
 	// and /provenance pushes) so a stale snapshot can never land after a newer
 	// one. Held across the HTTP request; never while holding mu.
-	pubMu   sync.Mutex
-	mu      sync.Mutex
-	writeMu sync.Mutex
-	conn    *websocket.Conn
-	cancel  context.CancelFunc
+	pubMu         sync.Mutex
+	mu            sync.Mutex
+	writeMu       sync.Mutex
+	controlWrites atomic.Int32
+	conn          *websocket.Conn
+	commandSender *commandSender
+	cancel        context.CancelFunc
 }
 
 // Run keeps the bridge attached until the service is stopped. App Server
@@ -804,16 +806,25 @@ func (p *threadPeer) runMesh(ctx context.Context) {
 			continue
 		}
 		failures = 0
+		senderCtx, stopSender := context.WithCancel(ctx)
 		p.mu.Lock()
 		p.conn = conn
+		p.mu.Unlock()
+		sender := p.startCommandSender(senderCtx, conn)
+		p.mu.Lock()
+		p.commandSender = sender
 		p.mu.Unlock()
 		err = p.readMesh(ctx, conn)
 		p.mu.Lock()
 		if p.conn == conn {
 			p.conn = nil
+			p.commandSender = nil
 		}
 		p.mu.Unlock()
 		_ = conn.CloseNow()
+		// Cancel only after the normal connection has actually closed. Telemetry
+		// must never own a shorter timeout that closes the primary control socket.
+		stopSender()
 		if ctx.Err() == nil {
 			log.Printf("codex bridge: mesh connection for %s closed: %v", p.id, err)
 			if !wait(ctx, time.Second) {
@@ -1396,7 +1407,9 @@ func (p *threadPeer) deliveryAck(ctx context.Context, conn *websocket.Conn, deli
 }
 
 func (p *threadPeer) writeMesh(ctx context.Context, conn *websocket.Conn, value any) {
+	p.controlWrites.Add(1)
 	p.writeMu.Lock()
+	p.controlWrites.Add(-1)
 	defer p.writeMu.Unlock()
 	if err := wsjson.Write(ctx, conn, value); err != nil {
 		log.Printf("codex bridge: write mesh frame for %s: %v", p.id, err)
