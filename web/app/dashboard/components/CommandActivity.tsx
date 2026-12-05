@@ -8,7 +8,7 @@ export function CommandActivity({ row }: { row: CommandRow }) {
   const outcome = row.conflict ? "Conflicting observations · outcome unknown" : row.outcome === "unknown" ? "Outcome unknown" : row.outcome;
   return <section className="my-2 min-w-0 rounded border border-border-faint bg-surface-container-low p-3" aria-label="Observed command activity">
     <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="w-full min-w-0 text-left text-sm focus-visible:outline-2 focus-visible:outline-primary">
-      <span className="block break-all font-mono">{row.command || "Command preview unavailable"}</span>
+      <span className="line-clamp-3 break-all font-mono">{row.command || "Command preview unavailable"}</span>
       <span className="block text-xs text-outline">{lifecycle} · {outcome} · Partial coverage</span>
       <span className="text-xs text-primary">{open ? "Hide observed details" : "Show observed details"}</span>
     </button>

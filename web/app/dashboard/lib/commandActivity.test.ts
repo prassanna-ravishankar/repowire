@@ -49,3 +49,11 @@ it("does not collapse two identical commands with distinct subject IDs", () => {
   const row = observation("completed", { id: "second", subject_id: "other" });
   expect(activityRows(mergeActivity(emptyActivity(scope.key), [observation("completed"), row], scope))).toHaveLength(2);
 });
+
+it("rejects reference-only markers claiming execution", () => {
+  for (const lifecycle of ["running", "ended"]) {
+    const malformed = { ...marker(), state: { lifecycle, outcome: "unknown", conflict: true } };
+    expect(activityRows(mergeActivity(emptyActivity(scope.key), [malformed], scope))).toEqual([]);
+  }
+  expect(activityRows(mergeActivity(emptyActivity(scope.key), [marker()], scope))[0].lifecycle).toBe("unknown");
+});

@@ -23,10 +23,12 @@ export function useCommandActivity({ apiBase, machine, peerId, selectedRuntime, 
 
   useEffect(() => {
     let disposed = false, reading = false;
+    let confirmedScope: ActivityScope | null = null;
     const controller = new AbortController();
     const owns = () => !disposed && identity.current === key;
     const loseAuth = () => {
       if (!owns()) return;
+      confirmedScope = null;
       seenLive.current = { key, ids: new Set() };
       setView({ ...initial(key), authLost: true, note: "Command activity unavailable: authentication required." });
     };
@@ -46,10 +48,18 @@ export function useCommandActivity({ apiBase, machine, peerId, selectedRuntime, 
         const runtime = info?.runtime_session_id, durable = info?.repowire_session_id;
         if (info?.binding_status !== "active" || info?.history_backend !== "codex" || typeof runtime !== "string" || !runtime || typeof durable !== "string" || !durable ||
           (metadataRuntime && runtime !== metadataRuntime) || (selectedRuntime && runtime !== selectedRuntime)) {
+          confirmedScope = null;
           seenLive.current = { key, ids: new Set() };
           setView(initial(key)); return;
         }
         const scope: ActivityScope = { key, peerId, runtimeSessionId: runtime, durableSessionId: durable };
+        if (!confirmedScope || confirmedScope.runtimeSessionId !== runtime || confirmedScope.durableSessionId !== durable) {
+          // Empty-turn peers can rebind without changing the route props.
+          // Clear old activity before the new window request can fail.
+          confirmedScope = scope;
+          seenLive.current = { key, ids: new Set() };
+          setView({ ...initial(key), scope });
+        }
         const response = await fetchOn(`${apiBase}/events`, machine, { credentials: "include", signal: controller.signal });
         if (!owns()) return;
         if (response.status === 401 || response.status === 403) { loseAuth(); return; }

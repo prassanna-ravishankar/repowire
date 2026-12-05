@@ -72,3 +72,27 @@ it("reconciles an empty retained window on focus rather than resurrecting old ev
   rerender({ events: [live, { id: "unrelated", type: "status_change", timestamp: "t" } as Event] });
   expect(result.current.rows).toHaveLength(0);
 });
+
+it("clears changed binding before a failed window and accepts new binding recovery", async () => {
+  let rebound = false;
+  let finish!: (value: Response) => void;
+  const next = { ...binding, runtime_session_id: "runtime2", repowire_session_id: "durable2" };
+  const event = observation("completed", { runtime_session_id: "runtime2", repowire_session_id: "durable2", session_id: "durable2" });
+  event.observation.runtime_session_id = "runtime2";
+  vi.stubGlobal("fetch", vi.fn((url: string) => url.includes("transcript") ? Promise.resolve(json(rebound ? next : binding)) : rebound ? new Promise<Response>((r) => { finish = r; }) : Promise.resolve(json([observation()]))));
+  const { result, rerender } = renderHook(({ events }) => useCommandActivity({ ...opts, events }), { initialProps: { events: [] as Event[] } });
+  await waitFor(() => expect(result.current.rows).toHaveLength(1));
+  rebound = true;
+  act(() => window.dispatchEvent(new window.Event("focus")));
+  await waitFor(() => expect(finish).toBeTypeOf("function"));
+  expect(result.current.rows).toEqual([]);
+  await act(async () => { finish(new Response("", { status: 503 })); });
+  expect(result.current.rows).toEqual([]);
+  rerender({ events: [event as unknown as Event] });
+  await waitFor(() => expect(result.current.rows[0]).toMatchObject({ lifecycle: "ended", outcome: "succeeded" }));
+  act(() => window.dispatchEvent(new window.Event("focus")));
+  await act(async () => { await Promise.resolve(); });
+  await act(async () => { finish(json([event])); });
+  expect(result.current.rows).toHaveLength(1);
+  expect(result.current.note).toMatch(/Locally observed snapshot/);
+});

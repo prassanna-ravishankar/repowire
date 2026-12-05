@@ -29,7 +29,7 @@ function decode(value: unknown, scope: ActivityScope): Fact | null {
   if (!s || !["running", "ended", "unknown"].includes(s.lifecycle as string) || !["unknown", "succeeded", "failed", "declined"].includes(s.outcome as string) || typeof s.conflict !== "boolean") return null;
   const fact: Fact = { id: e.id, subject: e.subject_id, at: new Date(e.timestamp).toISOString(), turn: e.turn_id, lifecycle: s.lifecycle as Lifecycle, outcome: s.outcome as Outcome, conflict: s.conflict };
   const o = record(e.observation);
-  if (!o) return e.authority === "daemon_recorded" && s.conflict && s.outcome === "unknown" && ["started", "completed"].includes(e.conflict_phase as string) ? fact : null;
+  if (!o) return e.authority === "daemon_recorded" && s.conflict && s.lifecycle === "unknown" && s.outcome === "unknown" && ["started", "completed"].includes(e.conflict_phase as string) ? fact : null;
   if (e.authority !== "bridge_observed" || o.type !== "activity_observation" || o.profile !== "codex-command-0.172.0-v1" ||
     o.runtime_session_id !== scope.runtimeSessionId || o.turn_id !== e.turn_id || !id(o.item_id) ||
     typeof o.command !== "string" || new TextEncoder().encode(o.command).length > 4096 ||
