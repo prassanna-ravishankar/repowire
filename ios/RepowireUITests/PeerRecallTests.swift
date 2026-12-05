@@ -104,11 +104,17 @@ final class PeerRecallTests: XCTestCase {
             let machineAppeared = machines.element(boundBy: 0).waitForExistence(timeout: 5)
             let lists = app.collectionViews.containing(.staticText, identifier: "info.machine")
             capture(app, "Expanded remote About before scoped reading gesture")
-            XCTAssertTrue(machineAppeared)
-            XCTAssertEqual(machines.count, 1)
-            XCTAssertEqual(machines.element(boundBy: 0).label, "Machine, build-box")
-            XCTAssertEqual(lists.count, 1)
-            XCTAssertTrue(lists.element(boundBy: 0).isHittable)
+            let machineCount = machines.count
+            let listCount = lists.count
+            let machineLabel = machineCount == 1 ? machines.element(boundBy: 0).label : nil
+            let listHittable = listCount == 1 && lists.element(boundBy: 0).isHittable
+            guard machineAppeared, machineCount == 1, machineLabel == "Machine, build-box", listCount == 1, listHittable else {
+                capture(app, "Remote About owner is unavailable or ambiguous; no gesture")
+                XCTFail(
+                    "Expected one visible build-box About list; machineCount=\(machineCount) machine=\(machineLabel ?? "missing") lists=\(listCount) hittable=\(listHittable)"
+                )
+                return app
+            }
             lists.element(boundBy: 0).swipeUp()
             let entries = app.buttons.matching(identifier: "info.searchHistory")
             let appeared = entries.element(boundBy: 0).waitForExistence(timeout: 5)
