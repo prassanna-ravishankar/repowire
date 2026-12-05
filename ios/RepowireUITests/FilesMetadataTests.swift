@@ -85,9 +85,8 @@ final class FilesMetadataTests: XCTestCase {
         else { return }
         requireControl(files, in: app)
         files.tap()
-        let unavailable = app.staticTexts.matching(identifier: "File metadata is unavailable on this connection.")
         guard
-            readFilesListTarget(
+            let unavailable = readFilesListTarget(
                 app, title: "Files", anchor: "Orchestrator · loaded Direct messages",
                 targetIdentifier: "File metadata is unavailable on this connection.", control: false,
                 name: "Unsupported metadata explanation")
