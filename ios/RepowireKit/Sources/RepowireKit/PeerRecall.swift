@@ -41,6 +41,7 @@ public struct RecallBinding: Hashable, Sendable {
 
 public struct PeerRecallPage: Codable, Sendable {
     public var peerId: String
+    public var query: String?
     public var historyStatus: String?
     public var historyBackend: String?
     public var historyMessage: String?
@@ -56,7 +57,7 @@ public struct PeerRecallPage: Codable, Sendable {
     /// Only an unrequested initial response can establish a binding. A requested
     /// session echoed by the daemon is not confirmation of ownership.
     public var confirmedBinding: RecallBinding? {
-        guard sessionId == nil,
+        guard sessionId == nil, bindingStatus == "active",
             let repowire = repowireSessionId, !repowire.isEmpty,
             let runtime = runtimeSessionId, !runtime.isEmpty,
             let backend = historyBackend, !backend.isEmpty
@@ -64,10 +65,11 @@ public struct PeerRecallPage: Codable, Sendable {
         return RecallBinding(repowire: repowire, runtime: runtime, backend: backend)
     }
 
-    public func validate(peerId expected: String, binding: RecallBinding?) throws {
+    public func validate(peerId expected: String, binding: RecallBinding?, query expectedQuery: String? = nil) throws {
         guard peerId == expected else { throw RecallFailure.scopeChanged }
+        if let query, query != expectedQuery { throw RecallFailure.scopeChanged }
         if let binding {
-            guard repowireSessionId == binding.repowire, runtimeSessionId == binding.runtime,
+            guard bindingStatus == "active", repowireSessionId == binding.repowire, runtimeSessionId == binding.runtime,
                 historyBackend == binding.backend, sessionId == nil || sessionId == binding.runtime
             else { throw RecallFailure.scopeChanged }
         }
@@ -103,6 +105,25 @@ public enum RecallFailure: LocalizedError, Equatable {
         case .scopeChanged: "This agent's history scope changed. Close Search history and reopen it to refresh the scope."
         case .ambiguousItems: "The history response contains ambiguous item identities."
         case .unavailable: "Search history is unavailable on this connection."
+        }
+    }
+}
+
+/// A recall read belongs to the authenticated connection that started it, even
+/// if a replacement account happens to expose identical machine/peer IDs.
+public enum RecallConnectionRead {
+    @MainActor public static func perform(
+        generation: UInt64, currentGeneration: () -> UInt64,
+        operation: @MainActor () async throws -> PeerRecallPage
+    ) async throws -> PeerRecallPage {
+        guard currentGeneration() == generation else { throw RecallFailure.scopeChanged }
+        do {
+            let page = try await operation()
+            guard currentGeneration() == generation else { throw RecallFailure.scopeChanged }
+            return page
+        } catch {
+            guard currentGeneration() == generation else { throw RecallFailure.scopeChanged }
+            throw error
         }
     }
 }

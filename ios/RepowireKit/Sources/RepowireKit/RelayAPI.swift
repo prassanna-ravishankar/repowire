@@ -255,6 +255,9 @@ public struct RelayAPI: MeshService {
     }
 
     private func recall(peerId: String, query: String?, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage {
+        guard !peerId.isEmpty, peerId != ".", peerId != "..",
+            peerId.rangeOfCharacter(from: CharacterSet(charactersIn: "/%?#\\").union(.controlCharacters)) == nil
+        else { throw MeshError.invalidURL }
         var parameters = [URLQueryItem(name: "limit", value: query == nil ? "100" : "20")]
         if let query { parameters.append(URLQueryItem(name: "q", value: query)) }
         if let sessionId { parameters.append(URLQueryItem(name: "session_id", value: sessionId)) }

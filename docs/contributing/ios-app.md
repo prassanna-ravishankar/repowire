@@ -211,3 +211,12 @@ recent window. Session bindings are confirmed only by unrequested returned
 metadata, never an echoed requested session. Query/read generations are local;
 late or cancelled reads cannot publish after scope changes. No global index,
 raw history logs, live-thread scroll policy, send or resume behavior is added.
+
+Recall additionally fences reads by the authenticated connection generation,
+advanced on attach and sign-out. A deterministic held-read test completes after
+replacement with identical peer IDs and verifies rejection. Only returned
+`active` binding snapshots can pin a runtime; detached/resumable/archived/lost/
+superseded or unknown statuses are not current-session confirmation. Returned
+query metadata is checked where supplied. Canonical peer routes reject segment
+escape characters. No account history survives in the recall view after a
+connection-generation change.
