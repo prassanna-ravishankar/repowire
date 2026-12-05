@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"sync"
 	"time"
@@ -96,6 +97,9 @@ func (h *Hub) ingestCommand(ctx context.Context, id proto.PeerID, conn *websocke
 		"runtime_session_id": o.RuntimeID(), "repowire_session_id": binding.RepowireSessionID, "machine": p.Machine, "turn_id": o.NativeTurnID(),
 		"observation": o, "state": o.State(), "authority": "bridge_observed", "coverage": "partial", "freshness": "last_observed"}
 	e := peer.Event{EventID: o.EventID(p.Machine, binding.RepowireSessionID), Type: proto.ActivityEvent, Timestamp: now, PeerID: id, SessionID: proto.PeerID(binding.RepowireSessionID), Payload: data}
+	if _, preview := o.(proto.ToolResultObservation); preview && !toolResultRootFits(e) {
+		return
+	}
 	result, err := h.store.InsertActivity(ctx, e)
 	if err != nil {
 		log.Printf("activity: insert failed for peer %s", id)
@@ -108,6 +112,9 @@ func (h *Hub) ingestCommand(ctx context.Context, id proto.PeerID, conn *websocke
 			"version": 1, "family": "tool", "kind": o.Kind(), "subject_id": subject, "runtime_session_id": o.RuntimeID(),
 			"repowire_session_id": binding.RepowireSessionID, "machine": p.Machine, "turn_id": o.NativeTurnID(), "conflict_phase": o.PhaseName(),
 			"state": proto.CommandState{Lifecycle: "unknown", Outcome: "unknown", Conflict: true}, "authority": "daemon_recorded", "coverage": "partial", "freshness": "last_observed"}}
+		if _, preview := o.(proto.ToolResultObservation); preview && !toolResultRootFits(marker) {
+			return
+		}
 		inserted, markerErr := h.store.InsertActivity(ctx, marker)
 		if markerErr != nil {
 			log.Printf("activity: conflict marker insert failed for peer %s", id)
@@ -157,4 +164,13 @@ func (a *commandAdmission) acceptRate(now time.Time) bool {
 	}
 	a.count++
 	return a.count <= 16
+}
+
+// Use the SAME serializer as served publication. Fixed maximal UTC timestamp
+// width avoids per-retry truncation/rewrite while checking actual outer IDs and
+// remote-reference enrichment. Oversize is lossy/partial BEFORE journal/fanout.
+func toolResultRootFits(e peer.Event) bool {
+	e.Timestamp = time.Date(2000, 12, 31, 23, 59, 59, 999999999, time.UTC)
+	raw, err := json.Marshal(e.WireMap())
+	return err == nil && len(raw) <= proto.ActivityLimit
 }
