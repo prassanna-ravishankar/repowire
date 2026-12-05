@@ -53,7 +53,7 @@ struct InboxView: View {
                     Section {
                         ForEach(shownMessages) { item in
                             MessageRow(item: item)
-                                .listRowBackground(Theme.Palette.surface)
+                                .listRowBackground(Color.clear)
                                 .swipeActions(edge: .leading, allowsFullSwipe: true) {
                                     if !item.read {
                                         Button("Mark read", systemImage: "envelope.open") { Task { await model.markRead(item) } }

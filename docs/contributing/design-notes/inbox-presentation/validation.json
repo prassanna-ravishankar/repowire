@@ -1,0 +1,33 @@
+{
+  "base": "7a0266db12d74a7d191afa152ead9619fd580c4c",
+  "production_files": [
+    "ios/Repowire/Features/InboxView.swift",
+    "ios/Repowire/Features/QuestionCard.swift"
+  ],
+  "compile": {
+    "result": "TEST BUILD SUCCEEDED",
+    "command": "xcodebuild build-for-testing -project ios/Repowire.xcodeproj -scheme Repowire -destination generic/platform=iOS Simulator CODE_SIGNING_ALLOWED=NO -jobs 2",
+    "toolchain": "Xcode 27.2 (27B52)",
+    "runtime_executed": false
+  },
+  "checks": [
+    "swift format strict lint: PASS",
+    "design-lint: 2 files clean",
+    "git diff --check: PASS",
+    "actions/answer section byte-identical to base",
+    "Inbox change limited to Messages row background"
+  ],
+  "actions_section_sha256": "1cd9dd61a971858e8a05ef019e5bae4c2d036b2115b9525c122a38155d1beac8",
+  "visual_limits": [
+    "Actual historical native before fixture; QuestionCard source matches base.",
+    "Candidate after is HTML reconstruction, not SwiftUI or native AX/density evidence.",
+    "Two artifact browser QA rounds; final mobile width 390/390.",
+    "No native execution, simulator, CI, merge or upload.",
+    "Static detector output was truncated; no clean detector verdict claimed."
+  ],
+  "previews": {
+    "desktop.png": "fe5efff6181088f22b99af728b0c095b8c3fc2b434e40b48d148e0aecc5aa9e3",
+    "remote-large-dark.png": "c017fcf32dd6e86d77db2e0fece8e907191e84e164342045a95b8ec5bfdc23eb",
+    "mobile.png": "790466223178f6343819ee3258fe605e083cfac50ffd29bb0743fe80c7d40794"
+  }
+}

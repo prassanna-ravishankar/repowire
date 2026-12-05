@@ -14,33 +14,39 @@ struct QuestionCard: View {
     private var busy: Bool { model.answering.contains(item.correlationId) }
     private var sender: String { model.name(id: item.fromPeerId, fallback: item.from) }
 
+    /// Keep the open-ask state readable without relying on a badge or tint.
+    /// Machine context comes only from the canonical sender's current peer.
+    private var context: String {
+        let state = item.isApproval ? "Needs you · Permission request" : "Needs you"
+        guard model.showsMachines,
+            let id = item.fromPeerId,
+            let peer = model.peer(id: id),
+            let machine = model.machineName(peer)
+        else { return state }
+        return "\(state) · \(machine)"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
-            HeaderRow {
-                HStack(alignment: .center, spacing: Theme.Space.s) {
-                    if !compact && !typeSize.isAccessibilitySize {
-                        Monogram(
-                            name: sender, seed: item.fromPeerId ?? item.from,
-                            isOrchestrator: item.fromPeerId.flatMap(model.peer(id:))?.isOrchestrator == true,
-                            size: Theme.Size.avatarSmall)
-                    }
-                    Text(sender)
-                        .font(.subheadline.weight(.semibold))
-                        // A short name never breaks mid-word; a long one truncates.
-                        .lineLimit(1)
-                        .layoutPriority(1)
-                        .foregroundStyle(Theme.Palette.foreground)
-                    // The open-ask word every surface uses; the tint tells an approval.
-                    Badge(
-                        text: "Needs you",
-                        tint: item.isApproval ? Theme.Palette.warning : Theme.Palette.accent)
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                Text(sender)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Theme.Palette.foreground)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                HeaderRow {
+                    Text(context)
+                        .font(.caption)
+                        .foregroundStyle(item.isApproval ? Theme.Palette.warning : Theme.Palette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } trailing: {
+                    Timestamp(date: item.askedAt)
                 }
-            } trailing: {
-                Timestamp(date: item.askedAt)
             }
 
             MarkdownBody(item.text)
-                .font(compact ? .subheadline : .body)
+                .font(compact ? .subheadline : .body.weight(.medium))
                 .foregroundStyle(Theme.Palette.foreground)
                 .fixedSize(horizontal: false, vertical: true)
 
