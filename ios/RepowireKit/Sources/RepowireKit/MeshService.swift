@@ -52,6 +52,10 @@ public protocol MeshService: Sendable {
     func share(peerName: String) async throws -> MeshShare
     /// Ends a share link before it expires (`DELETE /shares/{id}`).
     func revokeShare(id: String) async throws
+    /// A configured authenticated home-route identity, never inferred from a file's producer.
+    var boundAttachmentHomeRoute: String? { get }
+    /// Positive store/instance-bound read. Old transports refuse rather than use a legacy GET.
+    func boundAttachment(id: String, binding: LocalAttachmentBinding) async throws -> BoundAttachmentFile
     /// Stores a file on the daemon for a later send. Files over 10 MB are refused here.
     func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef
     func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws

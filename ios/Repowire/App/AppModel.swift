@@ -1587,6 +1587,24 @@ final class AppModel {
         }
     }
 
+    var saveCopyHomeTarget: SaveCopyHomeTarget? {
+        guard connection == .live, let service else { return nil }
+        return SaveCopyHomeTarget.resolve(
+            connection: connectionGeneration, route: service.boundAttachmentHomeRoute,
+            machines: machines, homeOffline: homeOffline != nil)
+    }
+
+    func readSaveCopy(_ key: SaveCopyKey, currentKey: () -> SaveCopyKey?) async throws -> BoundAttachmentFile {
+        guard let service, let target = saveCopyHomeTarget,
+            let id = key.reference.attachmentId, let binding = key.reference.localOpenBinding
+        else { throw SaveCopyReadError.homeUnavailable }
+        return try await SaveCopyHomeRead.perform(
+            key: key, target: target, currentKey: currentKey,
+            currentTarget: { self.saveCopyHomeTarget },
+            registry: { try await service.machines() },
+            download: { try await service.boundAttachment(id: id, binding: binding) })
+    }
+
     func recallMachine(for peer: Peer) -> RecallMachine {
         if let machine = peer.machineId, machine != homeMachine?.id { return .remote(machine) }
         return .home
