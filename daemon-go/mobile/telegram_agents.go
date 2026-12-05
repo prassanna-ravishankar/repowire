@@ -23,17 +23,20 @@ const agentPromptCap = 64
 
 type agentTarget struct{ id, machine, address, label, name, status string }
 type agentPicker struct {
+	creation      string
 	user, message int64
 	targets       []agentTarget
 	partial       bool
 	expires       time.Time
 	busy          bool
+	closed        bool
 }
 type agentPrompt struct {
+	creation       string
 	user, message  int64
 	target         agentTarget
 	expires        time.Time
-	state          string // ready, inflight, unknown, accepted, rejected
+	state          string // ready, inflight, unknown, accepted, rejected, cancelled
 	update, source int64
 	body, failure  string
 }
@@ -44,6 +47,7 @@ type telegramAgents struct {
 	pickers     map[string]*agentPicker
 	prompts     map[int64]*agentPrompt
 	creating    int
+	nextUnknown int64
 }
 
 func tgID(v any) int64 {
@@ -71,8 +75,15 @@ func agentContext(m map[string]any) bool {
 	return m["message_thread_id"] == nil && m["is_topic_message"] != true && m["business_connection_id"] == nil && m["external_reply"] == nil
 }
 func agentsCommand(s string) bool {
-	switch s {
-	case "/agents", "/peers", "/list", keyPeers, legacyKeyPeers:
+	if s == keyPeers || s == legacyKeyPeers {
+		return true
+	}
+	words := strings.Fields(s)
+	if len(words) == 0 {
+		return false
+	}
+	switch strings.ToLower(words[0]) {
+	case "/agents", "/peers", "/list":
 		return true
 	}
 	return false
@@ -135,11 +146,10 @@ func (b *Telegram) ownAgentBot(ctx context.Context) (int64, error) {
 	}
 	return me.ID, nil
 }
-func (b *Telegram) agentRoster(ctx context.Context, filtered bool) ([]agentTarget, bool, error) {
-	path := "/peers?machines=all"
-	if filtered {
-		path += "&listed=true&addressable=true"
-	}
+func (b *Telegram) agentRoster(ctx context.Context, activeOnly bool) ([]agentTarget, bool, error) {
+	path := "/peers?machines=all&listed=true&addressable=true"
+	// Only the presentation read applies an online/busy filter below.
+	// Both reads delegate listed eligibility (including parent liveness) to the daemon.
 	var out struct {
 		Peers      []map[string]any `json:"peers"`
 		Self       string           `json:"self"`
@@ -159,7 +169,7 @@ func (b *Telegram) agentRoster(ctx context.Context, filtered bool) ([]agentTarge
 		if role != "agent" && role != "orchestrator" {
 			continue
 		}
-		if p["addressable"] == false || p["listed"] == false || textField(p, "initiator") == "system" {
+		if p["addressable"] == false || textField(p, "initiator") == "system" {
 			continue
 		}
 		id := textField(p, "peer_id")
@@ -167,7 +177,7 @@ func (b *Telegram) agentRoster(ctx context.Context, filtered bool) ([]agentTarge
 			continue
 		}
 		status := textField(p, "status")
-		if filtered && status != "online" && status != "busy" {
+		if activeOnly && status != "online" && status != "busy" {
 			continue
 		}
 		machine := textField(p, "machine")
@@ -262,7 +272,7 @@ func agentPage(token string, p *agentPicker, page int) (string, any) {
 	}
 	return text, map[string]any{"inline_keyboard": rows}
 }
-func (b *Telegram) openAgents(ctx context.Context, m map[string]any) error {
+func (b *Telegram) openAgents(ctx context.Context, m map[string]any, creation string) error {
 	user := agentUser(m)
 	if user <= 0 || !agentContext(m) {
 		return b.send(ctx, "Agent picker requires an identified user in an ordinary chat (not a topic or business message).", nil)
@@ -283,16 +293,22 @@ func (b *Telegram) openAgents(ctx context.Context, m map[string]any) error {
 		return err
 	}
 	token := hex.EncodeToString(entropy[:])
-	p := &agentPicker{user: user, targets: targets, partial: partial, expires: time.Now().Add(agentTTL), busy: true}
+	p := &agentPicker{creation: creation, user: user, targets: targets, partial: partial, expires: time.Now().Add(agentTTL), busy: true}
 	a := &b.agents
 	a.mu.Lock()
 	a.prune(time.Now())
 	if a.pickers == nil {
 		a.pickers = map[string]*agentPicker{}
 	}
+	for _, previous := range a.pickers {
+		if previous.creation == creation {
+			a.mu.Unlock()
+			return nil
+		}
+	}
 	if len(a.pickers) >= agentPickerCap {
 		a.mu.Unlock()
-		return b.send(ctx, "Too many open agent pickers; close one or wait for it to expire.", nil)
+		return b.send(ctx, "Too many recent agent pickers; wait for an existing picker receipt to expire.", nil)
 	}
 	a.pickers[token] = p
 	a.mu.Unlock()
@@ -305,25 +321,25 @@ func (b *Telegram) openAgents(ctx context.Context, m map[string]any) error {
 	p.message = sent.ID
 	p.busy = false
 	a.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	if sent.ID <= 0 {
-		return fmt.Errorf("agent picker has no message identity")
+	if err != nil || sent.ID <= 0 {
+		// Creation is terminal for this update even if the response was lost.
+		// Failure of this best-effort notice must not replay the creation.
+		_ = b.send(ctx, "The picker could not be confirmed. Tap Agents again to retry deliberately.", nil)
+		return nil
 	}
 	return nil
 }
 func (b *Telegram) agentCallback(ctx context.Context, c, m map[string]any) error {
 	refuse := func() error { return b.send(ctx, "This agent picker is unavailable. Tap Agents again.", nil) }
 	parts := strings.Split(textField(c, "data"), ":")
-	if len(parts) != 4 || len(textField(c, "data")) > 64 || !agentContext(m) {
+	if len(parts) != 4 || len(textField(c, "data")) > 64 || textField(c, "id") == "" || len(textField(c, "id")) > 256 || !agentContext(m) {
 		return refuse()
 	}
 	user := agentUser(c)
 	botID, identityErr := b.ownAgentBot(ctx)
 	from, _ := m["from"].(map[string]any)
 	if identityErr != nil {
-		return identityErr
+		return b.send(ctx, "Could not verify this bot. No draft was opened. Tap Agents again.", nil)
 	}
 	if tgID(from["id"]) != botID || from["is_bot"] != true {
 		return refuse()
@@ -339,7 +355,7 @@ func (b *Telegram) agentCallback(ctx context.Context, c, m map[string]any) error
 	a.mu.Lock()
 	a.prune(time.Now())
 	p := a.pickers[parts[1]]
-	if p == nil || p.busy || p.user != user || p.message != tgID(m["message_id"]) || time.Now().After(p.expires) {
+	if p == nil || p.busy || p.closed || p.user != user || p.message != tgID(m["message_id"]) || time.Now().After(p.expires) {
 		a.mu.Unlock()
 		return refuse()
 	}
@@ -350,14 +366,14 @@ func (b *Telegram) agentCallback(ctx context.Context, c, m map[string]any) error
 	switch parts[2] {
 	case "x":
 		a.mu.Lock()
-		delete(a.pickers, parts[1])
+		p.closed = true
 		a.mu.Unlock()
 		return b.call(ctx, "editMessageText", map[string]any{"chat_id": b.chatID, "message_id": p.message, "text": "Agent picker closed.", "reply_markup": map[string]any{"inline_keyboard": []any{}}}, nil)
 	case "r":
 		a.mu.Lock()
-		delete(a.pickers, parts[1])
+		p.closed = true
 		a.mu.Unlock()
-		return b.openAgents(ctx, map[string]any{"from": c["from"]})
+		return b.openAgents(ctx, map[string]any{"from": c["from"]}, "c:"+textField(c, "id"))
 	case "p":
 		if i >= (len(snapshot.targets)+agentPageSize-1)/agentPageSize {
 			return refuse()
@@ -374,6 +390,12 @@ func (b *Telegram) agentCallback(ctx context.Context, c, m map[string]any) error
 		}
 		a.mu.Lock()
 		a.prune(time.Now())
+		for _, previous := range a.prompts {
+			if previous.creation == "c:"+textField(c, "id") {
+				a.mu.Unlock()
+				return nil
+			}
+		}
 		if len(a.prompts)+a.creating >= agentPromptCap {
 			a.mu.Unlock()
 			return b.send(ctx, "Too many compose drafts; wait for an existing draft to expire.", nil)
@@ -397,18 +419,17 @@ func (b *Telegram) agentCallback(ctx context.Context, c, m map[string]any) error
 		}
 		if err == nil && sent.ID > 0 {
 			a.creating--
-			a.prompts[sent.ID] = &agentPrompt{user: user, message: sent.ID, target: t, expires: time.Now().Add(agentTTL), state: "ready"}
+			a.prompts[sent.ID] = &agentPrompt{creation: "c:" + textField(c, "id"), user: user, message: sent.ID, target: t, expires: time.Now().Add(agentTTL), state: "ready"}
 		} else { // bounded reservation with an unaddressable private key
 			a.creating--
-			key := -time.Now().UnixNano()
-			a.prompts[key] = &agentPrompt{expires: time.Now().Add(agentTTL), state: "unknown"}
+			a.nextUnknown--
+			key := a.nextUnknown
+			a.prompts[key] = &agentPrompt{creation: "c:" + textField(c, "id"), expires: time.Now().Add(agentTTL), state: "unknown"}
 		}
 		a.mu.Unlock()
-		if err != nil {
-			return err
-		}
-		if sent.ID <= 0 {
-			return fmt.Errorf("compose prompt has no message identity")
+		if err != nil || sent.ID <= 0 {
+			_ = b.send(ctx, "The compose prompt could not be confirmed. No agent message was sent. Choose again deliberately.", nil)
+			return nil
 		}
 		return nil
 	}
@@ -428,7 +449,7 @@ func (b *Telegram) agentMessage(ctx context.Context, u, m map[string]any) (bool,
 	marker := strings.HasPrefix(textField(parent, "text"), agentMarker)
 	if p == nil && !marker {
 		if parent == nil && agentsCommand(strings.TrimSpace(textField(m, "text"))) {
-			return true, b.openAgents(ctx, m)
+			return true, b.openAgents(ctx, m, fmt.Sprintf("m:%d:%d", tgID(u["update_id"]), tgID(m["message_id"])))
 		}
 		return false, nil
 	}
@@ -457,6 +478,10 @@ func (b *Telegram) agentMessage(ctx context.Context, u, m map[string]any) (bool,
 		return deny("This draft already has a send in progress. Wait for its result.")
 	}
 	same := p.update == update && p.source == source && p.body == body
+	if p.state == "cancelled" {
+		a.mu.Unlock()
+		return deny("This compose draft was cancelled. Tap Agents to start another.")
+	}
 	if p.state == "accepted" {
 		a.mu.Unlock()
 		return deny("This draft was already sent. Tap Agents to start another.")
@@ -471,7 +496,7 @@ func (b *Telegram) agentMessage(ctx context.Context, u, m map[string]any) (bool,
 		return deny("✗ " + failure)
 	}
 	if p.state != "unknown" && body == "/cancel" {
-		delete(a.prompts, id)
+		p.state = "cancelled"
 		a.mu.Unlock()
 		return deny("Compose draft cancelled.")
 	}

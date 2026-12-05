@@ -20,6 +20,7 @@ type agentRig struct {
 	posts            []map[string]any
 	queries          []string
 	partial          []string
+	hidden           string
 	inbox, status    int
 	ambiguous        bool
 	entered, release chan struct{}
@@ -37,7 +38,16 @@ func newAgentRig(t *testing.T) *agentRig {
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			r.queries = append(r.queries, q.URL.RawQuery)
-			_ = json.NewEncoder(w).Encode(map[string]any{"peers": r.rows, "self": "desk", "partial": r.partial})
+			rows := r.rows
+			if q.URL.Query().Get("listed") == "true" && r.hidden != "" {
+				rows = nil
+				for _, row := range r.rows {
+					if textField(row, "peer_id") != r.hidden {
+						rows = append(rows, row)
+					}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"peers": rows, "self": "desk", "partial": r.partial})
 		case "/conversation":
 			var p map[string]any
 			_ = json.NewDecoder(q.Body).Decode(&p)
@@ -399,8 +409,19 @@ func TestTelegramAgentsAmbiguousPromptCreationReservesCapacity(t *testing.T) {
 		}
 		return ""
 	}
-	if err := r.callback(token, p, "s:0"); err == nil {
-		t.Fatal("ambiguous creation accepted")
+	for i := 0; i < 2; i++ {
+		if err := r.callback(token, p, "s:0"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attempts := 0
+	for _, c := range r.api.sent() {
+		if strings.HasPrefix(textField(c.payload, "text"), agentMarker) {
+			attempts++
+		}
+	}
+	if attempts != 1 {
+		t.Fatalf("same callback created %d prompts", attempts)
 	}
 	if len(r.bot.agents.prompts) != 1 {
 		t.Fatal("ambiguous slot not retained")
@@ -454,8 +475,8 @@ func TestTelegramAgentsCrossMachineLabelsAndRosterQueries(t *testing.T) {
 func TestTelegramAgentsPartialIdentityAndFilteredPresentation(t *testing.T) {
 	r := newAgentRig(t)
 	p := r.prompt(t)
-	if len(r.queries) != 2 || !strings.Contains(r.queries[0], "listed=true") || strings.Contains(r.queries[1], "listed=true") {
-		t.Fatal("selection reused filtered roster", r.queries)
+	if len(r.queries) != 2 || !strings.Contains(r.queries[0], "listed=true") || !strings.Contains(r.queries[1], "listed=true") {
+		t.Fatal("selection omitted owning eligibility query", r.queries)
 	}
 	r.partial = []string{"desk"}
 	if err := r.reply(p, 2, "hello"); err != nil {
@@ -483,5 +504,141 @@ func TestTelegramAgentsForgedQuoteAndCallbackOrigin(t *testing.T) {
 	}
 	if r.count() != 0 || r.inbox != 0 {
 		t.Fatal("forged quote fell through")
+	}
+}
+
+func TestTelegramAgentsAmbiguousPickerCommandRedelivery(t *testing.T) {
+	r := newAgentRig(t)
+	r.api.script = func(_ int, c telegramCall) string {
+		if c.method == "getMe" {
+			return `{"ok":true,"result":{"id":900,"is_bot":true}}`
+		}
+		// Simulate lost picker response AND failed best-effort notice.
+		if c.method == "sendMessage" {
+			return `broken`
+		}
+		return ""
+	}
+	update := agentUpdate(11, map[string]any{"message_id": int64(20), "text": "/AGENTS ignored"})
+	for i := 0; i < 2; i++ {
+		if err := r.bot.handleUpdate(context.Background(), update); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attempts := 0
+	for _, c := range r.api.sent() {
+		if strings.HasPrefix(textField(c.payload, "text"), "Choose an agent") {
+			attempts++
+		}
+	}
+	if attempts != 1 || len(r.bot.agents.pickers) != 1 || r.bot.offset != 12 {
+		t.Fatalf("attempts=%d slots=%d offset=%d", attempts, len(r.bot.agents.pickers), r.bot.offset)
+	}
+}
+func TestTelegramAgentsEligibilityUsesServerListedRule(t *testing.T) {
+	r := newAgentRig(t)
+	p := r.prompt(t)
+	// Real PeerInfo has no listed boolean. The server's existing listed=true
+	// rule can omit this unchanged addressable child when its parent exits.
+	for _, row := range r.rows {
+		if _, present := row["listed"]; present {
+			t.Fatal("invented wire field")
+		}
+	}
+	r.hidden = p.target.id
+	if err := r.reply(p, 2, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if r.count() != 0 || p.state != "rejected" {
+		t.Fatal("server-unlisted identity accepted")
+	}
+	if !strings.Contains(r.queries[len(r.queries)-1], "listed=true") {
+		t.Fatal("eligibility proof bypassed owner")
+	}
+}
+func TestTelegramAgentsCallbackIdentityFailureVisible(t *testing.T) {
+	r := newAgentRig(t)
+	token, p := r.open(t)
+	r.bot.agents.botID = 0
+	r.api.script = func(_ int, c telegramCall) string {
+		if c.method == "getMe" {
+			return `{"ok":false,"error_code":503,"description":"unavailable"}`
+		}
+		return ""
+	}
+	if err := r.callback(token, p, "s:0"); err != nil {
+		t.Fatal(err)
+	}
+	sent := r.api.sent()
+	if !strings.Contains(textField(sent[len(sent)-1].payload, "text"), "Could not verify") {
+		t.Fatal("missing refusal")
+	}
+	if len(r.bot.agents.prompts) != 0 || r.count() != 0 {
+		t.Fatal("unverified selection proceeded")
+	}
+}
+
+func TestTelegramAgentsAcceptedCreationRedelivery(t *testing.T) {
+	r := newAgentRig(t)
+	token, p := r.open(t)
+	if err := r.bot.onUpdate(context.Background(), agentUpdate(1, map[string]any{"message_id": int64(10), "text": keyPeers})); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.bot.agents.pickers) != 1 {
+		t.Fatal("duplicate command created picker")
+	}
+	for i := 0; i < 2; i++ {
+		if err := r.callback(token, p, "s:0"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(r.bot.agents.prompts) != 1 {
+		t.Fatal("duplicate callback created prompt")
+	}
+	picker, prompt := 0, 0
+	for _, c := range r.api.sent() {
+		text := textField(c.payload, "text")
+		if strings.HasPrefix(text, "Choose an agent") {
+			picker++
+		}
+		if strings.HasPrefix(text, agentMarker) {
+			prompt++
+		}
+	}
+	if picker != 1 || prompt != 1 {
+		t.Fatalf("picker=%d prompt=%d", picker, prompt)
+	}
+}
+
+func TestTelegramAgentsCreationReceiptsSurviveCloseAndCancel(t *testing.T) {
+	r := newAgentRig(t)
+	token, picker := r.open(t)
+	if err := r.callback(token, picker, "s:0"); err != nil {
+		t.Fatal(err)
+	}
+	var prompt *agentPrompt
+	for _, p := range r.bot.agents.prompts {
+		prompt = p
+	}
+	if err := r.reply(prompt, 2, "/cancel"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.callback(token, picker, "s:0"); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.bot.agents.prompts) != 1 || prompt.state != "cancelled" {
+		t.Fatal("cancel discarded creation receipt")
+	}
+	if err := r.callback(token, picker, "x:0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.bot.onUpdate(context.Background(), agentUpdate(1, map[string]any{"message_id": int64(10), "text": keyPeers})); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.bot.agents.pickers) != 1 || !picker.closed {
+		t.Fatal("close discarded command receipt")
+	}
+	if r.count() != 0 {
+		t.Fatal("cancel/close sent")
 	}
 }
