@@ -110,12 +110,17 @@ final class FilesMetadataTests: XCTestCase {
             XCTFail("Expected one exact Files inspection anchor/list/navigation owner")
             return nil
         }
-        let ownerFrame = initialOwners.element.frame
+        let initialOwnerFrame = initialOwners.element.frame
         let firstAnchor = anchors.element
         var previousProgress: Double?
         for landing in 0...3 {
             let currentBars = app.navigationBars.matching(identifier: title)
-            let owners = app.collectionViews.allElementsBoundByIndex.filter { $0.frame == ownerFrame }
+            // Current canonical route + unique list establish ownership.
+            // Geometry from another AX sample is diagnostic, not identity.
+            let owners = app.collectionViews.allElementsBoundByIndex
+            let ownerFrames = owners.map { $0.frame }
+            let ownerFrame = ownerFrames.count == 1 ? ownerFrames[0] : .zero
+            let closeCount = currentBars.count == 1 ? currentBars.element.buttons.matching(identifier: "Close").count : 0
             let keyboards = app.keyboards.allElementsBoundByIndex.map { $0.frame }
             let assistants = app.otherElements.matching(identifier: "SystemInputAssistantView")
             let assistantFrames = assistants.allElementsBoundByIndex.map { $0.frame }
@@ -147,20 +152,24 @@ final class FilesMetadataTests: XCTestCase {
             ].allSatisfy { $0.isFinite }
             let facts = XCTAttachment(
                 string:
-                    "landing=\(landing) title=\(title) bars=\(currentBars.count) owners=\(owners.count) owner=\(ownerFrame) readable=\(readable) targetCount=\(count) target=\(frame) hit=\(hit) progress=\(progressStrings) assistants=\(assistantFrames) keyboard=\(keyboards)"
+                    "landing=\(landing) title=\(title) bars=\(currentBars.count) close=\(closeCount) owners=\(owners.count) allOwnerFrames=\(ownerFrames) initialOwner=\(initialOwnerFrame) owner=\(ownerFrame) readable=\(readable) targetCount=\(count) target=\(frame) hit=\(hit) progress=\(progressStrings) assistants=\(assistantFrames) keyboard=\(keyboards)"
             )
             facts.name = name + " sequential reading operands"
             facts.lifetime = .keepAlways
             add(facts)
             capture(app, name + " landing \(landing) before action/assertions")
-            guard currentBars.count == 1, owners.count == 1, assistants.count <= 1, finite,
-                !ownerFrame.isEmpty, !readable.isEmpty, let progress
+            guard
+                FilesInspectionGuard.validOwner(
+                    canonicalRoute: currentBars.count == 1 && closeCount == 1,
+                    frames: ownerFrames, readable: readable),
+                assistants.count <= 1, finite, let progress
             else {
                 XCTFail("Files inspection owner or progress is unavailable; stop")
                 return nil
             }
-            if let item, !frame.isEmpty,
-                control ? (hit && readable.contains(frame)) : !readable.intersection(frame).isEmpty
+            if let item,
+                FilesInspectionGuard.readableTarget(
+                    frame, in: readable, control: control, hittable: hit)
             {
                 // Semantic text may span a viewport; the captured readable
                 // portion is manual evidence, not full paragraph containment.
@@ -258,5 +267,24 @@ final class FilesMetadataTests: XCTestCase {
         pixels.name = name
         pixels.lifetime = .keepAlways
         add(pixels)
+    }
+}
+
+// Pure operands used by the actual native reading guard; exercised offline
+// without launching the app. No cross-sample geometry equality is identity.
+private enum FilesInspectionGuard {
+    static func validOwner(canonicalRoute: Bool, frames: [CGRect], readable: CGRect) -> Bool {
+        guard canonicalRoute, frames.count == 1 else { return false }
+        return positiveFinite(frames[0]) && positiveFinite(readable) && frames[0].contains(readable)
+    }
+
+    static func readableTarget(_ frame: CGRect, in readable: CGRect, control: Bool, hittable: Bool) -> Bool {
+        guard positiveFinite(frame), positiveFinite(readable) else { return false }
+        return control ? hittable && readable.contains(frame) : !readable.intersection(frame).isEmpty
+    }
+
+    private static func positiveFinite(_ frame: CGRect) -> Bool {
+        [frame.minX, frame.minY, frame.width, frame.height].allSatisfy { $0.isFinite }
+            && frame.width > 0 && frame.height > 0
     }
 }
