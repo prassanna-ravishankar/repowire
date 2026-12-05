@@ -8,6 +8,7 @@ public protocol MeshService: Sendable {
     func validate() async throws
     func peers() async throws -> [Peer]
     func events(since: String?) async throws -> [MeshEvent]
+    func events(since: String?, machine: String?) async throws -> [MeshEvent]
     /// Live events after `since` (an event id), or the daemon's whole window
     /// when nil. Ends when the connection drops; callers reconnect. A daemon
     /// older than `?since` on the stream sends the whole window regardless, so
@@ -158,6 +159,13 @@ public enum MeshError: LocalizedError, Equatable {
 }
 
 extension MeshService {
+    public func events(since: String?, machine: String?) async throws -> [MeshEvent] {
+        guard machine == nil else {
+            throw MeshError.server(status: 0, message: "This connection cannot read that machine's retained events.")
+        }
+        return try await events(since: since)
+    }
+
     /// A message that answers nothing in particular.
     public func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> SendResult {
         try await send(text, to: peerId, mode: mode, attachments: attachments, inReplyTo: nil)

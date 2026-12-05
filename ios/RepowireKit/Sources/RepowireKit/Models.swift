@@ -129,6 +129,14 @@ public struct MeshEvent: Codable, Identifiable, Hashable, Sendable {
     /// turn changed; nil from older daemons.
     public var turnState: String?
 
+    /// Attached by ReceivedMeshEvent from the same flat root; never a wire field.
+    public var runtimeActivity: RuntimeActivity?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, type, timestamp, from, to, fromPeerId, toPeerId, remote, fromRemote, toRemote, text, correlationId
+        case question, peer, peerId, peerName, role, sessionId, newStatus, status, turnState
+    }
+
     public init(
         id: String, type: String, timestamp: String = "", from: String? = nil, to: String? = nil, text: String? = nil,
         correlationId: String? = nil, question: AskQuestion? = nil
@@ -341,6 +349,17 @@ public struct TranscriptPage: Codable, Sendable {
     public var turns: [TranscriptTurn]
     public var nextBefore: String?
     public var repowireSessionId: String?
+    public var runtimeSessionId: String?
+    public var bindingStatus: String?
+    public var historyBackend: String?
+
+    public var activityBinding: ActivityBinding? {
+        guard bindingStatus == "active", historyBackend == "codex",
+            let durable = repowireSessionId, !durable.isEmpty,
+            let runtime = runtimeSessionId, !runtime.isEmpty
+        else { return nil }
+        return ActivityBinding(durable: durable, runtime: runtime)
+    }
 
     public init(turns: [TranscriptTurn], nextBefore: String?, repowireSessionId: String?) {
         self.turns = turns
