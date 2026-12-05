@@ -38,13 +38,19 @@ Send it to one agent instead by starting with its name:
 @repowire status?
 ```
 
+Tap **📋 agents** (or `/agents`) to choose from six readable name-and-machine buttons per page. **Previous**, **Next**, **Refresh** and **Close** keep the list compact. Selecting an agent sends nothing to it: the bot opens a text compose prompt showing the destination. Reply to that exact prompt to send, or reply `/cancel`. The picker includes available agents across your authenticated mesh; an unreadable machine is reported rather than guessed.
+
+A compose prompt belongs to the person who opened it, expires after 15 minutes, and accepts text only. Commands, `@addressing`, photos and documents in that prompt are refused; use an ordinary message for those existing workflows. Topics/business contexts are not supported by the picker. There is no persistent selected target: closing Telegram's reply composer and typing normally keeps the ordinary routing below. An agent that disappears, changes identity or cannot be verified must be chosen again. A known same-identity offline agent can use the daemon's existing queued delivery; an omitted remote machine cannot be verified.
+
+Draft bindings live only in the bot process. An identifiable reply to an expired prompt or after a restart is refused; it never falls back to an agent or orchestrator. Telegram can omit reply-parent metadata, so a message without that parent is an ordinary message, not a recoverable draft. If a send's response is lost, the same Telegram update can reconcile under its original idempotency key; a different message cannot take over the uncertain draft. This is bounded best effort, not a durable outbox. When draft capacity is full, new prompts are refused instead of evicting active sends.
+
 Reply to an agent's message with Telegram's **Reply**: on an ask it acks the ask with your text; on anything else it opens a new ask to that agent. A reply to any part of a long, split message works. Plain text typed straight under an open ask (nothing else in the chat between them) answers that ask too, whichever agent sent it; a choice question still needs its buttons. Text right under an agent's note about its own open ask (a note whose reply link or thread names that ask) answers the ask as well. Anything else you type is a new message to the orchestrator; use `@name message` to send something new to an agent, even right under an ask. An ask that arrives just as you send counts as the message above yours. An agent's answer to your ask arrives as a Telegram reply under your original message.
 
 When plain text under an agent's progress note answers an earlier ask, the bot adds a concise `✓ Answered #ask-…: preview` confirmation using that reply's canonical receipt. Ordinary adjacent answers keep their reaction. The preview is plain text, at most 80 characters, and the confirmation links to the older ask when its recorded Telegram reference is valid; otherwise it replies under your message. On an older daemon without this receipt context, the reaction remains unchanged.
 
 This confirmation is best effort: one Bot API attempt, with no automatic retry or replay of the already completed reply if that attempt fails or its outcome is unknown. Cached duplicate updates do not send another confirmation. A lost response, daemon restart or expired receipt cache can leave the confirmation missing; it is not a durable delivery guarantee.
 
-Messages carry buttons only where a bot would offer a choice: a choice question shows its options (plus **✗ Deny** for a tool permission), and an acknowledge question shows **✓ Got it**. A plain message or a free-text ask has no buttons; Reply, or plain text right under it, is the answer. When an agent closes an ask or notice it sent (by acking its own message), its buttons go and a reply under it says who withdrew it; there is nothing left to answer. When a message you sent expires unanswered, a reply under your message says so; an answer arrives under it as usual.
+Inbox messages carry buttons only where a bot would offer a choice: a choice question shows its options (plus **✗ Deny** for a tool permission), and an acknowledge question shows **✓ Got it**. A plain message or a free-text ask has no buttons; Reply, or plain text right under it, is the answer. When an agent closes an ask or notice it sent (by acking its own message), its buttons go and a reply under it says who withdrew it; there is nothing left to answer. When a message you sent expires unanswered, a reply under your message says so; an answer arrives under it as usual.
 
 An agent's message is shown formatted: bold, italic, strikethrough, inline code, code blocks, links, headings (bold), lists and quotes, with line breaks as written. A table arrives as a monospace block, as typed, and an image as a link named by its alt text (or its URL). Only http, https and mailto links are links; any other scheme shows as text. Indented and fenced code stay verbatim. A long message is split between blocks, never inside one. If Telegram refuses the formatting, the same message is sent again as the plain text the agent wrote.
 
@@ -68,7 +74,7 @@ Send a photo when an agent should inspect it: it goes to the orchestrator, or to
 | Swipe-reply `/fwd @peer [note]` | Forward that message to another agent; to `name@machine` it is sent on, quoted, and an open ask stays yours |
 | `/inbox` | What needs you (open asks, oldest first), then what is unread |
 | `/all [n]` | A digest of the last `n` items (default 10, at most 50) across every agent: messages, agent-to-agent chatter and delivery stages |
-| `/agents` (or `/peers`, `/list`) | List the agents and their status |
+| `/agents` (or `/peers`, `/list`) | Open the paged agent picker |
 | `/start`, `/help` | How this chat works |
 | `/keyboard on` / `/keyboard off` | Show or hide the persistent keyboard (Inbox, Peers) |
 
@@ -98,7 +104,7 @@ notify_peer("human", "deploy finished, green across CI")
 ## Troubleshooting
 
 - Bot does not respond to `/agents`: confirm `TELEGRAM_BOT_TOKEN` is set and the bot is registered with `@BotFather`.
-- A message went to the orchestrator instead of an agent: start it with `@name`. `/agents` lists the names.
+- A message went to the orchestrator instead of an agent: use the Agents picker and reply to its destination prompt, or start an ordinary message with `@name`.
 - Photos do not reach the agent: confirm the daemon is reachable from the bot host and `/attachments` is not blocked by a proxy.
 
 ## See also
