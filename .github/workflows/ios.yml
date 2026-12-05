@@ -26,7 +26,10 @@ jobs:
           sudo xcode-select -s /Applications/Xcode_26.6.app
           test "$(xcodebuild -version)" = $'Xcode 26.6\nBuild version 17F113'
           xcrun simctl list devices available -j > /tmp/devices.json
-          udid=$(python3 -c 'import json; d=json.load(open("/tmp/devices.json"))["devices"]; print(next(x["udid"] for k,v in d.items() if k=="com.apple.CoreSimulator.SimRuntime.iOS-26-5" for x in v if x["name"]=="iPhone 17 Pro"))')
+          mkdir -p ios/build
+          udid=$(python3 -c 'import json; runtime="com.apple.CoreSimulator.SimRuntime.iOS-26-5"; d=json.load(open("/tmp/devices.json"))["devices"]; matches=[x for x in d.get(runtime,[]) if x["name"]=="iPhone 17 Pro" and x.get("isAvailable",False)]; assert len(matches)==1, matches; json.dump({"runtime":runtime,"device":matches[0]},open("ios/build/selected-device.json","w")); print(matches[0]["udid"])')
+          cat ios/build/selected-device.json
+          echo "IOS_COMPACT_UDID=$udid" >> "$GITHUB_ENV"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
       - name: Compile the frozen app and UI target
@@ -36,7 +39,7 @@ jobs:
           cd ios
           mkdir -p build
           xcodebuild build-for-testing -project Repowire.xcodeproj -scheme Repowire \
-            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' \
+            -destination "platform=iOS Simulator,id=$IOS_COMPACT_UDID" \
             -destination-timeout 30 -derivedDataPath build/DerivedData \
             > build/reply-budget-build.log 2>&1
       - name: Run three compact recipient branches once
@@ -47,7 +50,7 @@ jobs:
           cd ios
           set +e
           xcodebuild test-without-building -project Repowire.xcodeproj -scheme Repowire \
-            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' \
+            -destination "platform=iOS Simulator,id=$IOS_COMPACT_UDID" \
             -destination-timeout 30 -derivedDataPath build/DerivedData \
             -resultBundlePath build/ReplyBudget.xcresult \
             -parallel-testing-enabled NO -test-timeouts-enabled YES \
@@ -88,6 +91,7 @@ jobs:
         with:
           name: compact-recipient-b20
           path: |
+            ios/build/selected-device.json
             ios/build/ReplyBudget.xcresult
             ios/build/reply-budget-build.log
             ios/build/reply-budget-tests.log
