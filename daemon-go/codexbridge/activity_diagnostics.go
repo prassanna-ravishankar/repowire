@@ -15,7 +15,7 @@ import (
 // command previews, arguments, raw user agents or runtime error text enter it.
 var diagnosticVersion = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`)
 var diagnosticKinds = [...]string{"command", "mcp", "dynamic", "file_change", "collaboration", "other"}
-var diagnosticReasons = [...]string{"profile_disabled", "thread_untracked", "non_command", "mesh_unavailable", "start_turn_mismatch", "invalid_command", "queue_accepted", "queue_busy", "writer_busy", "socket_replaced", "write_failed", "write_sent"}
+var diagnosticReasons = [...]string{"profile_disabled", "thread_untracked", "non_command", "mesh_unavailable", "start_turn_mismatch", "invalid_command", "queue_accepted", "queue_busy", "writer_busy", "socket_replaced", "write_failed", "write_sent", "invalid_tool"}
 
 const (
 	diagProfileDisabled = iota
@@ -30,6 +30,7 @@ const (
 	diagSocketReplaced
 	diagWriteFailed
 	diagWriteSent
+	diagInvalidTool
 )
 
 type activityDiagnosticReport struct {
