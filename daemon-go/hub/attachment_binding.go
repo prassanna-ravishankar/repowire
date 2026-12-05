@@ -88,8 +88,25 @@ func privateAttachmentDir(path string, create bool) error {
 	return nil
 }
 
-// openOwnedAttachment never follows a symlink or reopens a path after checking.
+// attachmentRoot rejects an explicitly redirected or foreign-owned storage root.
+// It does not defend against a hostile same-UID ancestor replacement race.
+func attachmentRoot(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errAttachmentBinding
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(stat.Uid) != os.Geteuid() {
+		return errAttachmentBinding
+	}
+	return nil
+}
+
+// openOwnedAttachment checks the root and opens the checked regular leaf once.
 func openOwnedAttachment(dir, name string, private bool) (*os.File, error) {
+	if err := attachmentRoot(dir); err != nil {
+		return nil, err
+	}
 	if name == "" || filepath.Base(name) != name || strings.ContainsAny(name, "/\\") {
 		return nil, errAttachmentBinding
 	}

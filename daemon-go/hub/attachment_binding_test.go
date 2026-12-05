@@ -516,3 +516,31 @@ func TestBoundAttachmentRejectsRelativeOrMissingHome(t *testing.T) {
 		t.Fatal("missing HOME accepted")
 	}
 }
+
+func TestBoundAttachmentLegacyRejectsSymlinkRoot(t *testing.T) {
+	attachmentTestHome(t)
+	dir := AttachmentsDir()
+	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "outside.txt"), []byte("not attachment storage"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, dir); err != nil {
+		t.Fatal(err)
+	}
+	h := &Hub{}
+	mux := http.NewServeMux()
+	h.registerAttachmentRoutes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/attachments/outside")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("symlink-root legacy GET status=%d", resp.StatusCode)
+	}
+}

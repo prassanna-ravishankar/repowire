@@ -147,6 +147,10 @@ func (h *Hub) getAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dir := AttachmentsDir()
+	if attachmentRoot(dir) != nil {
+		writeError(w, 404, "Attachment not found")
+		return
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		writeError(w, 404, "Attachment not found")
