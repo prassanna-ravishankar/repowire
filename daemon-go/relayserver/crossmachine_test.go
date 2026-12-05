@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,17 @@ func connectMachine(t *testing.T, ctx context.Context, f *authFixture, id string
 	c.Start(ctx)
 	t.Cleanup(c.Stop)
 	waitForDaemon(t, f.http.URL, f.key, id)
+	// Registry insertion can precede the client publishing its live session.
+	// Wait for that lifecycle predicate, never retry the business request.
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for !c.Status().Connected {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("client %s not ready: %v", id, ctx.Err())
+		case <-tick.C:
+		}
+	}
 	return c
 }
 
@@ -77,40 +89,121 @@ func TestRelayResponsesBindToTheirTargetConnection(t *testing.T) {
 	f := newAuthFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	slow := make(chan struct{})
+	entered, exited, slow := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(slow) }) }
+	defer release()
 	connectMachine(t, ctx, f, "beta", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		defer close(exited)
 		<-slow
 		_, _ = io.WriteString(w, `{"from":"beta"}`)
 	}))
 	a := connectMachine(t, ctx, f, "alpha", http.NotFoundHandler())
-
-	// An impostor connection on the same owner answers every request id it
-	// can guess; none of its frames may complete the request.
-	impostor, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(f.http.URL, "http")+"/ws/relay?api_key="+f.key+"&daemon_id=impostor", nil)
+	owner, _ := f.s.tokens.validate(f.key)
+	beta := f.s.daemon(owner.UserID, "beta")
+	impostor, _, err := websocket.Dial(ctx, relayWebSocketURL(f.http.URL, f.key, "impostor"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer impostor.CloseNow()
-
-	done := make(chan []byte, 1)
+	type result struct {
+		status int
+		body   []byte
+		err    error
+	}
+	done := make(chan result, 1)
+	requestJoined := make(chan struct{})
 	go func() {
-		_, body, _ := a.MachineRequest(ctx, "beta", http.MethodPost, "/remote/peers", nil)
-		done <- body
+		defer close(requestJoined)
+		status, body, err := a.MachineRequest(ctx, "beta", http.MethodPost, "/remote/peers", nil)
+		done <- result{status, body, err}
 	}()
-	time.Sleep(100 * time.Millisecond)
+	defer func() {
+		release()
+		cancel()
+		select {
+		case <-requestJoined:
+		case <-time.After(2 * time.Second):
+			t.Errorf("request did not join")
+		}
+		select {
+		case <-entered:
+			select {
+			case <-exited:
+			case <-time.After(2 * time.Second):
+				t.Errorf("started target handler did not join")
+			}
+		default:
+		}
+	}()
+	select {
+	case <-entered:
+	case got := <-done:
+		t.Fatalf("request ended before target arrival: status=%d err=%v", got.status, got.err)
+	case <-ctx.Done():
+		t.Fatal("target handler never entered")
+	}
+	// One actual target arrival, one exact pending connection. No sleep-based
+	// guesses or unrelated request IDs can satisfy the impostor oracle.
 	f.s.mu.Lock()
-	ids := []string{}
-	for id := range f.s.pending {
-		ids = append(ids, id)
+	var id string
+	var pending *pendingRequest
+	for candidate, p := range f.s.pending {
+		if p.conn == beta {
+			if pending != nil {
+				f.s.mu.Unlock()
+				t.Fatal("multiple target requests")
+			}
+			id, pending = candidate, p
+		}
 	}
+	count := len(f.s.pending)
 	f.s.mu.Unlock()
-	for _, id := range ids {
-		_ = wsjson.Write(ctx, impostor, map[string]any{"type": "http_response", "request_id": id, "status": 200, "body": "eyJmcm9tIjoiaW1wb3N0b3IifQ=="})
+	if beta == nil || pending == nil || count != 1 {
+		t.Fatalf("pending target missing: beta=%v pending=%v count=%d", beta != nil, pending != nil, count)
 	}
-	time.Sleep(100 * time.Millisecond)
-	close(slow)
-	if body := <-done; !strings.Contains(string(body), "beta") {
-		t.Fatalf("response %s", body)
+	if err := wsjson.Write(ctx, impostor, map[string]any{"type": "http_response", "request_id": id, "status": 200, "body": "eyJmcm9tIjoiaW1wb3N0b3IifQ=="}); err != nil {
+		t.Fatal(err)
+	}
+	// The relay processes frames synchronously on this socket. Its machine_list
+	// response proves the earlier impostor response was examined before beta
+	// is released. If accepted, that response is first in the pending FIFO.
+	const barrier = "binding-proof-barrier"
+	if err := wsjson.Write(ctx, impostor, map[string]any{"type": "machine_list", "id": barrier}); err != nil {
+		t.Fatal(err)
+	}
+	var ack map[string]any
+	if err := wsjson.Read(ctx, impostor, &ack); err != nil {
+		t.Fatal(err)
+	}
+	if ack["type"] != "machine_response" || ack["id"] != barrier || intValue(ack["status"], 0) != 200 {
+		t.Fatal("impostor processing barrier missing")
+	}
+	select {
+	case got := <-done:
+		t.Fatalf("impostor completed target request: status=%d err=%v", got.status, got.err)
+	default:
+	}
+	f.s.mu.Lock()
+	same := f.s.pending[id] == pending && pending.conn == beta
+	f.s.mu.Unlock()
+	if !same {
+		t.Fatal("pending target changed before release")
+	}
+	release()
+	select {
+	case got := <-done:
+		if got.err != nil || got.status != 200 || !strings.Contains(string(got.body), "beta") {
+			t.Fatalf("target result: status=%d err=%v body=%s", got.status, got.err, got.body)
+		}
+	case <-ctx.Done():
+		t.Fatal("target response deadline")
+	}
+	select {
+	case <-exited:
+	case <-ctx.Done():
+		t.Fatal("target handler did not exit")
 	}
 }
 
