@@ -597,6 +597,8 @@ A merged or closed PR stays listed for 7 days after your last review of it, then
 
 ## Scheduling
 
+Schedule creation tools return a tool error when configuration, time/cron validation, target checks, or storage rejects creation. A failed creation returns no schedule ID; callers must not treat the error as an accepted schedule or automatically resend it.
+
 ### `schedule_create`
 
 ```text
