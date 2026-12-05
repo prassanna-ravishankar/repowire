@@ -192,7 +192,6 @@ final class ComposerRecipientTests: XCTestCase {
         whole.swipeUp()
         checkReplyLayout(app, sheet: sheet, name: "Landscape keyboard, focus and empty caret BEFORE append") {
             app.keyboards.firstMatch.exists && field.value as? String == ""
-                && (field.value(forKey: "hasKeyboardFocus") as? Bool) == true
                 && whole.frame.contains(field.frame) && whole.frame.contains(attach.frame) && whole.frame.contains(send.frame)
                 && field.isHittable && attach.isHittable && send.isHittable
         }
@@ -281,6 +280,7 @@ final class ComposerRecipientTests: XCTestCase {
         dragReplyReadingArea(app, sheet: sheet, upwards: true)
         checkReplyLayout(app, sheet: sheet, name: "Landscape keyboard, focus and empty caret BEFORE append") {
             app.keyboards.firstMatch.exists && field.value as? String == ""
+                && (field.value(forKey: "hasKeyboardFocus") as? Bool) == true
                 && self.usableBounds(app, scope: sheet).contains(field.frame) && self.usableBounds(app, scope: sheet).contains(attach.frame)
                 && self.usableBounds(app, scope: sheet).contains(send.frame)
                 && field.isHittable && attach.isHittable && send.isHittable
