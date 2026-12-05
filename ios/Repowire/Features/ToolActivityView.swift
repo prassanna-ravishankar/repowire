@@ -36,7 +36,7 @@ struct ToolActivityView: View {
             Text("Retained observations · partial coverage").font(.caption).foregroundStyle(Theme.Palette.muted)
             if clipped { Text("The device's retained activity snapshot has been clipped.").font(.caption) }
             if row.state.conflict { Text("Conflicting observations. Outcome is unknown.") }
-            if row.localConflict { Text("The client observed inconsistent data for one repeated event ID.") }
+            if row.localConflict { Text("The client observed inconsistent identities or repeated event data.") }
             if row.clippedUncertainty {
                 Text("Evicted observations may include conflicting evidence. Outcome remains unknown until a fresh retained snapshot.")
             }
