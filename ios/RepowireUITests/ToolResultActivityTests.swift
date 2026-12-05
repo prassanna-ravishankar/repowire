@@ -43,15 +43,8 @@ final class ToolResultActivityTests: XCTestCase {
         else { return }
         inconsistent.tap()
         capture(app, "Expanded inconsistent row before staged result reading; output position not assumed")
-        // Source order places metadata, sensitivity and count paragraphs before the atom.
-        // Reacquire the currently visible expanded header; never use an offscreen output as a gesture anchor.
-        guard
-            let header = action(
-                app, id: "activity.dynamic.result-inconsistent", status: "Ended · outcome unknown · inconsistent source facts",
-                expanded: true)
-        else { return }
-        header.swipeUp()
-        capture(app, "One staged header reading gesture before reacquiring output")
+        // Actual retained evidence lands on the output while the expanded header is offscreen.
+        // The header remains semantic identity evidence; send no gesture to it.
         // One explicit user reading gesture; text queries are reacquired afterward.
         guard let readingText = readableText(app, label: "Eligible end text remains private. The row outcome stays unknown. RESULT_END")
         else { return }
@@ -126,14 +119,33 @@ final class ToolResultActivityTests: XCTestCase {
     }
 
     private func readableText(_ app: XCUIApplication, label: String) -> XCUIElement? {
-        let texts = app.staticTexts.matching(NSPredicate(format: "label == %@", label))
+        let id = "activity.dynamic.result-inconsistent"
+        let markers = app.otherElements.matching(identifier: id)
+        let markerCount = markers.count
+        let candidates = app.otherElements.containing(.other, identifier: id).allElementsBoundByIndex.filter {
+            $0.children(matching: .other).matching(identifier: id).count == 1
+                && $0.children(matching: .staticText).matching(NSPredicate(format: "label == %@", label)).count == 1
+        }
+        let ownerCount = candidates.count
+        guard markerCount == 1, ownerCount == 1 else {
+            capture(app, "Private result expanded marker or direct content owner missing or ambiguous; no gesture")
+            XCTFail("Expected one canonical expanded row and its direct content owner")
+            return nil
+        }
+        let owner = candidates[0]
+        let marker = markers.element(boundBy: 0)
+        let markerLabel = marker.label
+        let markerValue = marker.value as? String
+        let ownerFrame = owner.frame
+        let texts = owner.children(matching: .staticText).matching(NSPredicate(format: "label == %@", label))
         let count = texts.count
         guard count == 1 else {
-            capture(app, "Private result reading owner missing or ambiguous; no gesture")
-            XCTFail("Expected one exact private result reading leaf")
+            capture(app, "Private result exact owned output missing or ambiguous; no gesture")
+            XCTFail("Expected one exact owned result reading leaf")
             return nil
         }
         let text = texts.element(boundBy: 0)
+        let outputLabel = text.label
         let frame = text.frame
         let hit = text.isHittable
         let window = app.frame
@@ -153,14 +165,17 @@ final class ToolResultActivityTests: XCTestCase {
         }
         let facts = XCTAttachment(
             string:
-                "count=\(count) text=\(frame) hit=\(hit) nav=\(nav) fields=\(fields) keyboards=\(keyboards) assistants=\(assistants) tabs=\(tabs) zooms=\(zooms) usable=\(usable)"
+                "markerCount=\(markerCount) ownerCount=\(ownerCount) outputCount=\(count) markerLabel=\(markerLabel) markerValue=\(markerValue ?? "missing") owner=\(ownerFrame) text=\(frame) hit=\(hit) nav=\(nav) fields=\(fields) keyboards=\(keyboards) assistants=\(assistants) tabs=\(tabs) zooms=\(zooms) usable=\(usable)"
         )
         facts.name = "Private result reading operands (sequential)"
         facts.lifetime = .keepAlways
         add(facts)
         capture(app, "Private result before reading gesture assertion")
+        let sampled = ToolResultReadingGuard(
+            markerCount: markerCount, ownerCount: ownerCount, outputCount: count, markerLabel: markerLabel,
+            markerValue: markerValue, outputLabel: outputLabel, hittable: hit, owner: ownerFrame, output: frame, readable: usable)
         guard finite, nav.count == 1, fields.count == 1, keyboards.count <= 1, assistants.count <= 1,
-            tabs.count <= 1, zooms.count <= 1, hit, usable.contains(frame)
+            tabs.count <= 1, zooms.count <= 1, sampled.permitsReading
         else {
             XCTFail("Reading leaf must be unique and fully readable; no gesture")
             return nil
