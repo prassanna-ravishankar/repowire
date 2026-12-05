@@ -65,14 +65,17 @@ jobs:
           xcodebuild test-without-building -project ios/Repowire.xcodeproj -scheme Repowire \
             -destination "platform=iOS Simulator,id=$ROWS_UDID" \
             -derivedDataPath ios/build/RowDerived -resultBundlePath ios/build/RowProof.xcresult \
-            "${selected[@]}" -maximum-test-execution-time-allowance 900 CODE_SIGNING_ALLOWED=NO > ios/build/row-proof/test.log 2>&1
+            "${selected[@]}" -test-timeouts-enabled YES -parallel-testing-enabled NO -maximum-test-execution-time-allowance 900 CODE_SIGNING_ALLOWED=NO > ios/build/row-proof/test.log 2>&1
           xcrun xcresulttool get test-results summary --path ios/build/RowProof.xcresult --compact > ios/build/row-proof/summary.json
           python3 - <<'SUMMARY'
           import json, os
           s=json.load(open('ios/build/row-proof/summary.json'))
           print(s)
           expected=1
-          assert s['result']=='Passed' and s['passedTests']==expected and s['failedTests']==0 and s['skippedTests']==0
+          assert (s['result']=='Passed' and s['passedTests']==expected and s['failedTests']==0
+                  and s['skippedTests']==0 and s.get('totalTestCount')==1
+                  and s.get('expectedFailures')==0 and s.get('finishTime',0)>s.get('startTime',0)>0
+                  and not s.get('runtimeWarnings')), s
           SUMMARY
       - name: Export actual outcome and screenshots
         if: always()
