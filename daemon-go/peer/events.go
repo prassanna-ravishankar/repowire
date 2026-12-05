@@ -90,11 +90,9 @@ func (b *eventBuffer) subscribe() (<-chan struct{}, func()) {
 	return ch, unsubscribe
 }
 
-// appendStructured records a lifecycle Event (the journal shape the registry
-// emits) into the dashboard window using the same wire keys the Python EventLog
-// produces, so a dashboard reading GET /events sees lifecycle and chat events in
-// one stream. Only non-empty/non-zero fields are projected.
-func (b *eventBuffer) appendStructured(e Event) {
+// WireMap is the actual flat root used by event publication, including remote
+// references. Callers treat the returned map/payload values as read-only.
+func (e Event) WireMap() map[string]any {
 	ev := map[string]any{
 		"id":        e.EventID,
 		"type":      e.Type,
@@ -115,8 +113,11 @@ func (b *eventBuffer) appendStructured(e Event) {
 		}
 		ev[k] = v
 	}
-	b.push(ev)
+	proto.AddRemoteRefs(ev)
+	return ev
 }
+
+func (b *eventBuffer) appendStructured(e Event) { b.push(e.WireMap()) }
 
 // AddEvent records a dashboard event of the given type, merging data into the
 // wire shape {"id","type","timestamp",...data} and returning the minted event id.

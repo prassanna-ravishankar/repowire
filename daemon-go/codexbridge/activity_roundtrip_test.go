@@ -437,6 +437,9 @@ func activityProtocolRoundTripKind(t *testing.T, initializedVersion, kind string
 		item["success"] = true
 		item["contentItems"] = []any{map[string]any{"type": "inputText", "text": "RESULT_BODY_SENTINEL"}, map[string]any{"type": "inputImage", "imageUrl": "data:MEDIA_BODY_SENTINEL"}}
 	}
+	if kind != "command" {
+		positiveLabels = append(positiveLabels, "RESULT_BODY_SENTINEL")
+	}
 	send("item/completed", item)
 	end := next()
 	waitLine(owner, end.EventID)
@@ -449,7 +452,11 @@ func activityProtocolRoundTripKind(t *testing.T, initializedVersion, kind string
 	if kind == "command" {
 		item["aggregatedOutput"] = "CONFLICTING_SECRET_SENTINEL"
 	} else {
-		item["tool"] = "CONFLICTING_SECRET_SENTINEL"
+		if kind == "mcp" {
+			item["result"] = map[string]any{"content": []any{map[string]any{"type": "text", "text": "CONFLICTING_SECRET_SENTINEL"}}}
+		} else {
+			item["contentItems"] = []any{map[string]any{"type": "inputText", "text": "CONFLICTING_SECRET_SENTINEL"}}
+		}
 	}
 	send("item/completed", item)
 	marker := next()
@@ -472,10 +479,9 @@ func activityProtocolRoundTripKind(t *testing.T, initializedVersion, kind string
 		t.Fatal("private SSE conflicting label retained")
 	}
 	if kind != "command" {
-		// This tool-only fixture contains no legacy final chat. Zero body is a
-		// NEW typed-path policy, not a claim that existing legacy chat summaries
-		// elsewhere cannot contain the same text.
-		for _, body := range []string{"ARGUMENT_BODY_SENTINEL", "RESULT_BODY_SENTINEL", "STRUCTURED_BODY_SENTINEL", "MEDIA_BODY_SENTINEL"} {
+		// Result-only typed text is private; arguments and nontext fields stay omitted.
+		// This does not change or redact legacy final chat.
+		for _, body := range []string{"ARGUMENT_BODY_SENTINEL", "STRUCTURED_BODY_SENTINEL", "MEDIA_BODY_SENTINEL"} {
 			if strings.Contains(private, body) {
 				t.Fatal("new typed path leaked body")
 			}

@@ -108,7 +108,7 @@ func BoundToolLabel(s string) (string, bool) {
 		}
 		return r
 	}, s)
-	return s, limited
+	return strings.Clone(s), limited
 }
 
 func DecodeToolObservation(raw []byte) (ToolObservation, error) {
@@ -214,7 +214,7 @@ func MergeToolEvidence(prior, next ToolEvidence) ToolEvidence {
 	return result
 }
 
-// ActivityObservation is a sealed two-schema union, not a plugin registry or raw
+// ActivityObservation is a sealed reviewed-schema union, not a plugin registry or raw
 // JSON escape hatch. The existing command schema/serialized values are unchanged.
 type ActivityObservation interface {
 	activityObservation()
@@ -252,6 +252,8 @@ func DecodeActivityObservation(raw []byte) (ActivityObservation, error) {
 		return DecodeCommandObservation(raw)
 	case MCPProfile, DynamicProfile:
 		return DecodeToolObservation(raw)
+	case MCPResultProfile, DynamicResultProfile:
+		return DecodeToolResultObservation(raw)
 	default:
 		return nil, errors.New("unsupported activity profile")
 	}
