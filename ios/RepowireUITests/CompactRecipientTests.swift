@@ -50,17 +50,17 @@ final class CompactRecipientTests: XCTestCase {
     func testStandardQuotedReplyDisclosesSameNameOnAnotherMachineAtAXText() {
         let app = launch(entry: "quote", large: true)
         let sheet = app.otherElements["reply.sheet"].waitToAppear()
-        expectCue(app, scope: sheet, label: "To \(sameName). Machine: build-box", observeOperands: true)
+        expectObservedCue(app, scope: sheet, label: "To \(sameName). Machine: build-box")
         let field = sheet.textViews["composer.text"]
         field.tap()
         field.typeText("Reviewing")
         let written = field.value as? String
-        expectCue(app, scope: sheet, label: "To \(sameName). Machine: build-box")
+        expectObservedCue(app, scope: sheet, label: "To \(sameName). Machine: build-box")
         inspectInfo(app, scope: sheet, expected: ["Name: \(sameName)", "Machine: build-box", "Address: p-gpu@build-box", "Peer ID: p-gpu"])
-        expectCue(app, scope: sheet, label: "To \(sameName). Machine: build-box")
+        expectObservedCue(app, scope: sheet, label: "To \(sameName). Machine: build-box")
         XCTAssertEqual(field.value as? String, written)
         sheet.navigationBars["Reply"].buttons["Close"].tap()
-        expectCue(app, label: "To \(sameName). Machine: studio")
+        expectObservedCue(app, label: "To \(sameName). Machine: studio")
         inspectInfo(app, scope: app, expected: ["Name: \(sameName)", "Machine: studio", "Address: p-orch", "Peer ID: p-orch"])
     }
 
@@ -74,48 +74,14 @@ final class CompactRecipientTests: XCTestCase {
         return app
     }
 
-    private func expectCue(_ app: XCUIApplication, scope explicit: XCUIElement? = nil, label: String, observeOperands: Bool = false) {
+    private func expectCue(_ app: XCUIApplication, scope explicit: XCUIElement? = nil, label: String) {
         let scope = explicit ?? app
         let cues = scope.descendants(matching: .any).matching(identifier: "composer.destination")
         let infos = scope.buttons.matching(identifier: "composer.recipient.info")
         let fields = scope.textViews.matching(identifier: "composer.text")
         let attaches = scope.buttons.matching(identifier: "composer.attach")
         let sends = scope.buttons.matching(identifier: "composer.send")
-        var lastOperands = "No predicate evaluation recorded"
         let ready = NSPredicate { _, _ in
-            if observeOperands {
-                let evaluationStart = ProcessInfo.processInfo.systemUptime
-                let queries = [("cue", cues), ("info", infos), ("field", fields), ("attach", attaches), ("send", sends)]
-                let counts = queries.map { ($0.0, $0.1.count) }
-                var clauses = counts.map { ("\($0.0).count == 1", $0.1 == 1) }
-                var facts = counts.map { "\($0.0).count=\($0.1)" }
-                if counts.allSatisfy({ $0.1 == 1 }) {
-                    let elements = queries.map { ($0.0, $0.1.element(boundBy: 0)) }
-                    let cueLabel = elements[0].1.label
-                    let infoValue = elements[1].1.value as? String
-                    let hits = elements.prefix(4).map { $0.1.isHittable }
-                    let frames = elements.map { $0.1.frame }
-                    let usable = self.readable(app, scope: scope)
-                    clauses += [("cue.label == expected", cueLabel == label), ("info.value == expected", infoValue == label)]
-                    for index in 0..<4 { clauses.append(("\(elements[index].0).hittable", hits[index])) }
-                    for index in 0..<5 { clauses.append(("\(elements[index].0).contained", usable.contains(frames[index]))) }
-                    clauses.append(("cue before field", frames[0].maxY <= frames[2].minY))
-                    facts.append("cue.label=\(String(reflecting: cueLabel)) info.value=\(String(reflecting: infoValue))")
-                    facts += elements.indices.map {
-                        "\(elements[$0].0): frame=\(frames[$0])"
-                    }
-                    facts += hits.indices.map { "\(elements[$0].0).hittable=\(hits[$0])" }
-                    facts.append("readable=\(usable)")
-                }
-                // Freeze the evaluated result before any additional diagnostic queries.
-                let passed = clauses.allSatisfy { $0.1 }
-                facts.append("evaluationStart=\(evaluationStart) evaluationEnd=\(ProcessInfo.processInfo.systemUptime)")
-                lastOperands =
-                    (facts + [
-                        "expected=\(String(reflecting: label))", "result=\(passed)", "failed=\(clauses.filter { !$0.1 }.map { $0.0 })",
-                    ]).joined(separator: "\n")
-                return passed
-            }
             guard cues.count == 1, infos.count == 1, fields.count == 1, attaches.count == 1, sends.count == 1 else { return false }
             let cue = cues.element(boundBy: 0)
             let info = infos.element(boundBy: 0)
@@ -127,27 +93,96 @@ final class CompactRecipientTests: XCTestCase {
                 && usable.contains(attaches.element(boundBy: 0).frame) && usable.contains(sends.element(boundBy: 0).frame)
                 && cue.frame.maxY <= field.frame.minY
         }
-        let waitStart = ProcessInfo.processInfo.systemUptime
         let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 10)
-        let waitEnd = ProcessInfo.processInfo.systemUptime
-        if observeOperands {
-            var chrome = ["waitStart=\(waitStart) waitEnd=\(waitEnd)"]
-            chrome.append("Post-wait readable inputs (sequential, not atomic): app=\(app.frame) scope=\(scope.frame)")
-            chrome.append("nav=\(scope.navigationBars.allElementsBoundByIndex.map { "frame=\($0.frame) hittable=\($0.isHittable)" })")
-            let zoom = scope.segmentedControls["conversation.zoom"]
-            chrome.append("zoom.exists=\(zoom.exists) frame=\(zoom.exists ? zoom.frame : .zero)")
-            chrome.append("keyboards=\(app.keyboards.allElementsBoundByIndex.map { $0.frame })")
-            chrome.append(
-                "assistants=\(app.otherElements.matching(identifier: "SystemInputAssistantView").allElementsBoundByIndex.map { $0.frame })"
-            )
-            chrome.append("tabs=\(app.tabBars.allElementsBoundByIndex.map { "frame=\($0.frame) hittable=\($0.isHittable)" })")
-            let facts = XCTAttachment(string: lastOperands + "\n" + chrome.joined(separator: "\n"))
-            facts.name = "Frozen last scoped cue predicate operands"
-            facts.lifetime = .keepAlways
-            add(facts)
-        }
         record(app, scope: scope, name: label)
         XCTAssertEqual(result, .completed, "Compact cue, Info and real input/controls must be usable; no full unbounded-caption contract")
+    }
+
+    // Observed usable state after unique existence; not a readiness-within-10s assertion.
+    private func expectObservedCue(_ app: XCUIApplication, scope explicit: XCUIElement? = nil, label: String) {
+        let scope = explicit ?? app
+        let queries = [
+            scope.descendants(matching: .any).matching(identifier: "composer.destination"),
+            scope.buttons.matching(identifier: "composer.recipient.info"),
+            scope.textViews.matching(identifier: "composer.text"),
+            scope.buttons.matching(identifier: "composer.attach"),
+            scope.buttons.matching(identifier: "composer.send"),
+        ]
+        let unique = NSPredicate { _, _ in queries.allSatisfy { $0.count == 1 } }
+        let existence = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: unique, object: nil)], timeout: 10)
+        let start = ProcessInfo.processInfo.systemUptime
+        let counts = queries.map { $0.count }
+        var facts = ["existence=\(existence) strictCounts=\(counts) start=\(start)"]
+        var failures: [String] = []
+        if existence != .completed { failures.append("unique existence wait") }
+        if counts != [1, 1, 1, 1, 1] { failures.append("strict unique counts") }
+        if failures.isEmpty {
+            let elements = queries.map { $0.element(boundBy: 0) }
+            let cueLabel = elements[0].label
+            let infoValue = elements[1].value as? String
+            let hits = elements.prefix(4).map { $0.isHittable }
+            let frames = elements.map { $0.frame }
+            let appFrame = app.frame
+            let scopeFrame = scope.frame
+            let nav = scope.navigationBars.allElementsBoundByIndex.map { ($0.frame, $0.isHittable) }
+            let zoom = scope.segmentedControls["conversation.zoom"]
+            let zoomExists = zoom.exists
+            let zoomFrame = zoomExists ? zoom.frame : .zero
+            let keyboards = app.keyboards.allElementsBoundByIndex.map { $0.frame }
+            let assistants = app.otherElements.matching(identifier: "SystemInputAssistantView").allElementsBoundByIndex.map { $0.frame }
+            let tabs = app.tabBars.allElementsBoundByIndex.map { ($0.frame, $0.isHittable) }
+            let window = appFrame.intersection(scopeFrame)
+            let allFrames =
+                frames + [appFrame, scopeFrame, window] + nav.map { $0.0 }
+                + (zoomExists ? [zoomFrame] : []) + keyboards + assistants + tabs.map { $0.0 }
+            let finite = allFrames.allSatisfy {
+                [$0.minX, $0.minY, $0.width, $0.height].allSatisfy { $0.isFinite }
+            }
+            var reason: String? = nil
+            var usable = CGRect.zero
+            if !finite {
+                reason = "nonfinite source frame"
+            } else if window.isEmpty {
+                reason = "empty app/scope intersection"
+            } else if assistants.count > 1 {
+                reason = "ambiguous assistant count"
+            } else {
+                let top = max(
+                    window.minY, nav.filter { $0.1 }.map { $0.0.maxY }.max() ?? window.minY,
+                    zoomExists ? zoomFrame.maxY : window.minY)
+                var bottom = window.maxY
+                if let edge = keyboards.map({ $0.minY }).min() { bottom = min(bottom, edge) }
+                if let assistant = assistants.first, assistant.height > 0 { bottom = min(bottom, assistant.minY) }
+                if let edge = tabs.filter({ $0.1 }).map({ $0.0.minY }).min() { bottom = min(bottom, edge) }
+                if bottom <= top {
+                    reason = "nonpositive readable height: top=\(top) bottom=\(bottom)"
+                } else {
+                    usable = CGRect(x: window.minX, y: top, width: window.width, height: bottom - top)
+                }
+            }
+            if let reason { failures.append("readable: " + reason) }
+            if cueLabel != label { failures.append("cue label") }
+            if infoValue != label { failures.append("Info value") }
+            for index in hits.indices where !hits[index] { failures.append("hittable[\(index)]") }
+            for index in frames.indices where !usable.contains(frames[index]) { failures.append("contained[\(index)]") }
+            if frames[0].maxY > frames[2].minY { failures.append("cue before field") }
+            facts += [
+                "expected=\(String(reflecting: label)) cue=\(String(reflecting: cueLabel)) info=\(String(reflecting: infoValue))",
+                "hits=\(hits) frames=\(frames)", "app=\(appFrame) scope=\(scopeFrame) window=\(window)",
+                "nav=\(nav) zoomExists=\(zoomExists) zoomFrame=\(zoomFrame)",
+                "keyboards=\(keyboards) assistants=\(assistants) tabs=\(tabs)",
+                "readable=\(usable) zeroReason=\(reason ?? "none")",
+            ]
+        }
+        // No further AX reads until this strict observation and its result are frozen.
+        let passed = failures.isEmpty
+        facts.append("end=\(ProcessInfo.processInfo.systemUptime) passed=\(passed) failed=\(failures)")
+        let attachment = XCTAttachment(string: facts.joined(separator: "\n"))
+        attachment.name = "Single strict scoped usable-state observation (sequential, not atomic)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        record(app, scope: scope, name: label)
+        XCTAssertTrue(passed, "Strict observed usable state: \(failures)")
     }
 
     private func inspectInfo(_ app: XCUIApplication, scope: XCUIElement, expected: [String]) {
