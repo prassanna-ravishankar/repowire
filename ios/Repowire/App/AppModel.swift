@@ -140,6 +140,108 @@ final class AppModel {
         didSet { UserDefaults.standard.set(chosenOrchestratorId, forKey: Keys.orchestrator) }
     }
 
+    nonisolated private struct ActivityPeer: Hashable {
+        let peerId: String
+        let machine: String?
+    }
+    private(set) var connectionGeneration: UInt64 = 0
+    private var activityCursor: String?
+    private var commandWindow = ActivityWindow()
+    private var commandScopes: [ActivityPeer: ActivityReadScope] = [:]
+    private var commandReadTokens: [ActivityPeer: UUID] = [:]
+    private var commandPending: Set<ActivityPeer> = []
+    private var commandReadErrors: [ActivityPeer: String] = [:]
+
+    func commandActivity(for peer: Peer) -> [CommandActivityRow] {
+        let key = ActivityPeer(peerId: peer.peerId, machine: isRemote(peer) ? peer.machineId : nil)
+        guard !commandPending.contains(key), let scope = commandScopes[key], scope.generation == connectionGeneration else { return [] }
+        return commandWindow.rows(for: scope)
+    }
+    var commandActivityClipped: Bool { commandWindow.clipped }
+    func commandActivityError(for peer: Peer) -> String? {
+        commandReadErrors[ActivityPeer(peerId: peer.peerId, machine: isRemote(peer) ? peer.machineId : nil)]
+    }
+    func retryCommandActivity(for peer: Peer) async {
+        let generation = connectionGeneration
+        do {
+            let page = try await transcript(for: peer)
+            guard generation == connectionGeneration else { return }
+            await prepareCommandActivity(for: peer, transcript: page, generation: generation, reconcile: true)
+        } catch {
+            guard generation == connectionGeneration else { return }
+            let key = ActivityPeer(peerId: peer.peerId, machine: isRemote(peer) ? peer.machineId : nil)
+            commandReadErrors[key] = "Retained activity could not be read. Reconnect or retry."
+        }
+    }
+
+    private func clearCommandActivity() {
+        commandWindow.clear()
+        commandScopes = [:]
+        commandReadTokens = [:]
+        commandPending = []
+        commandReadErrors = [:]
+    }
+
+    private func activityAuthorizationFailed(_ error: Error, generation: UInt64) {
+        guard generation == connectionGeneration else { return }
+        if case MeshError.unauthorized = error { clearCommandActivity() }
+        if case MeshError.server(status: 403, message: _) = error { clearCommandActivity() }
+    }
+
+    private func ingestCommandActivity(_ incoming: [MeshEvent], machine: String?, generation: UInt64) {
+        guard generation == connectionGeneration else { return }
+        for event in incoming where event.type == "runtime_activity" {
+            guard let id = event.peerId,
+                let scope = commandScopes[ActivityPeer(peerId: id, machine: machine)], scope.generation == generation
+            else { continue }
+            commandWindow.ingest(event, scope: scope)
+        }
+    }
+
+    /// One retained-window read on real focus or a newly confirmed binding;
+    /// never triggered by a typed activity observation itself.
+    func prepareCommandActivity(for peer: Peer, transcript: TranscriptPage, generation: UInt64, reconcile: Bool) async {
+        do { try ActivityReadGuard.requireCurrent(generation: generation, currentGeneration: connectionGeneration) } catch { return }
+        guard !Task.isCancelled else { return }
+        let machine = isRemote(peer) ? peer.machineId : nil
+        let key = ActivityPeer(peerId: peer.peerId, machine: machine)
+        guard let binding = transcript.activityBinding, let service else {
+            commandReadErrors.removeValue(forKey: key)
+            commandPending.remove(key)
+            commandReadTokens.removeValue(forKey: key)
+            if let old = commandScopes.removeValue(forKey: key) { commandWindow.remove(scope: old) }
+            return
+        }
+        let scope = ActivityReadScope(generation: generation, machine: machine, peerId: peer.peerId, binding: binding)
+        guard reconcile || commandReadErrors[key] == nil else { return }
+        let old = commandScopes[key]
+        guard reconcile || old != scope else { return }
+        if let old { commandWindow.remove(scope: old) }
+        commandScopes[key] = scope
+        let token = UUID()
+        commandReadTokens[key] = token
+        commandPending.insert(key)
+        commandReadErrors.removeValue(forKey: key)
+        do {
+            let retained = try await ActivityReadGuard.read(
+                generation: generation, currentGeneration: { [weak self] in self?.connectionGeneration ?? .max },
+                operation: { try await service.events(since: nil, machine: machine) })
+            guard generation == connectionGeneration, commandScopes[key] == scope, commandReadTokens[key] == token, !Task.isCancelled else {
+                return
+            }
+            ingestCommandActivity(retained, machine: machine, generation: generation)
+            commandPending.remove(key)
+        } catch {
+            guard generation == connectionGeneration, commandReadTokens[key] == token else { return }
+            activityAuthorizationFailed(error, generation: generation)
+            commandPending.remove(key)
+            commandReadTokens.removeValue(forKey: key)
+            commandScopes.removeValue(forKey: key)
+            commandWindow.remove(scope: scope)
+            commandReadErrors[key] = "Retained activity could not be read. Reconnect or retry."
+        }
+    }
+
     private var service: (any MeshService)?
     private var streamTask: Task<Void, Never>?
     private var pushToken: String?
@@ -434,7 +536,13 @@ final class AppModel {
             registry: fixtureRegistry, nameless: fixtureNameless, excerptOnly: fixtureExcerptOnly,
             rowSamples: ProcessInfo.processInfo.arguments.contains("-rowSamples"),
             compactRecipients: ProcessInfo.processInfo.arguments.contains("-compactRecipientEntry"), jobDetailFixture: fixtureJobDetail,
-            agentsHomeFixture: fixtureAgentsHome)
+            agentsHomeFixture: fixtureAgentsHome, commandActivityFixture: fixtureCommandActivity)
+    }
+
+    private static var fixtureCommandActivity: CommandActivityFixture? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "-commandActivityFixture"), index + 1 < args.count else { return nil }
+        return CommandActivityFixture(rawValue: args[index + 1])
     }
 
     private static var fixtureAgentsHome: AgentsHomeFixture? {
@@ -469,6 +577,9 @@ final class AppModel {
     }
 
     func signOut() {
+        connectionGeneration &+= 1
+        activityCursor = nil
+        clearCommandActivity()
         streamTask?.cancel()
         if !fixtures { store.clear() }
         service = nil
@@ -488,6 +599,9 @@ final class AppModel {
     }
 
     private func attach(_ service: any MeshService, host: String) {
+        connectionGeneration &+= 1
+        activityCursor = nil
+        clearCommandActivity()
         jobsGeneration += 1
         jobPages = JobPages()
         jobsReadAt = nil
@@ -525,16 +639,19 @@ final class AppModel {
     /// Initial load, then the live stream. On a drop it backs off and recovers
     /// the gap with `/events?since=`, mirroring the dashboard's `useEventStream`.
     private func run(_ service: any MeshService) async {
+        let generation = connectionGeneration
         var backoff: Double = 1
         var dropped = false
         connection = .connecting
         await refresh()
-        while !Task.isCancelled {
+        while !Task.isCancelled, generation == connectionGeneration {
             // When the current stream opened; nil until it does.
             var opened: ContinuousClock.Instant?
             do {
-                if let last = events.last?.id {
-                    merge(try await service.events(since: last))
+                if let last = activityCursor {
+                    let gap = try await service.events(since: last)
+                    guard generation == connectionGeneration else { return }
+                    merge(gap, generation: generation)
                 }
                 // Back after a real drop: everything reloads, so open threads
                 // catch up (turns merge by id, so nothing repeats or goes missing).
@@ -542,8 +659,9 @@ final class AppModel {
                 dropped = false
                 connection = .live
                 opened = .now
-                for try await event in service.eventStream(since: events.last?.id) {
-                    merge([event])
+                for try await event in service.eventStream(since: activityCursor) {
+                    guard generation == connectionGeneration else { return }
+                    merge([event], generation: generation)
                 }
                 // The stream ended cleanly. Proxies in front of the relay close
                 // long responses on a timer (Google's load balancer at 30 s by
@@ -557,6 +675,8 @@ final class AppModel {
             } catch is CancellationError {
                 return
             } catch {
+                guard generation == connectionGeneration else { return }
+                activityAuthorizationFailed(error, generation: generation)
                 log.error("stream dropped: \(error.localizedDescription, privacy: .public)")
                 if case MeshError.unauthorized = error {
                     connection = .failed(error.localizedDescription)
@@ -590,6 +710,7 @@ final class AppModel {
     /// never looks like "nothing here"; `lastError` says what went wrong.
     func refresh() async {
         guard let service else { return }
+        let generation = connectionGeneration
         let peersRead = startPeersRead()
         async let peers = loadPeers(service)
         async let events = service.events(since: nil)
@@ -601,7 +722,18 @@ final class AppModel {
             if peersRead >= peersReadShown { peersError = error.localizedDescription }
             failure = error
         }
-        do { self.events = Array(try await events.suffix(Self.eventWindow)) } catch { failure = failure ?? error }
+        do {
+            let retained = try await events
+            if generation == connectionGeneration {
+                let batch = ActivityEventBatch(retained)
+                activityCursor = batch.cursor
+                ingestCommandActivity(batch.typed, machine: nil, generation: generation)
+                self.events = Array(batch.legacy.suffix(Self.eventWindow))
+            }
+        } catch {
+            activityAuthorizationFailed(error, generation: generation)
+            failure = failure ?? error
+        }
         do { try await jobs } catch { failure = failure ?? error }
         // What the daemon offers (Forward) before the items it applies to: a
         // question's menu read without Forward while the list still loaded.
@@ -619,7 +751,12 @@ final class AppModel {
         await reconcileSentAsks(all: true)
     }
 
-    private func merge(_ incoming: [MeshEvent]) {
+    private func merge(_ batch: [MeshEvent], generation: UInt64, advanceCursor: Bool = true) {
+        guard generation == connectionGeneration else { return }
+        let split = ActivityEventBatch(batch)
+        if advanceCursor, let cursor = split.cursor { activityCursor = cursor }
+        ingestCommandActivity(split.typed, machine: nil, generation: generation)
+        let incoming = split.legacy
         let known = Set(events.map(\.id))
         let fresh = incoming.filter { !known.contains($0.id) }
         guard !fresh.isEmpty else { return }
@@ -874,19 +1011,27 @@ final class AppModel {
     /// agent there is open, follow that machine's stream for its events, as the
     /// web does. Each (re)open counts as activity, so a gap is re-read.
     func follow(_ peer: Peer) async {
-        guard isRemote(peer), let machine = peer.machineId else { return }
+        guard isRemote(peer), let machine = peer.machineId, let service else { return }
+        let generation = connectionGeneration
+        var cursor: String?
         var backoff: Double = 1
-        while !Task.isCancelled, let service {
+        while !Task.isCancelled, generation == connectionGeneration {
             do {
                 activity[peer.peerId, default: 0] += 1
-                for try await event in service.eventStream(since: nil, machine: machine)
-                where [event.peerId, event.fromPeerId, event.toPeerId].contains(peer.peerId) {
-                    activity[peer.peerId, default: 0] += 1
+                for try await event in service.eventStream(since: cursor, machine: machine) {
+                    guard generation == connectionGeneration else { return }
+                    cursor = event.id
+                    if event.type == "runtime_activity" {
+                        ingestCommandActivity([event], machine: machine, generation: generation)
+                    } else if [event.peerId, event.fromPeerId, event.toPeerId].contains(peer.peerId) {
+                        activity[peer.peerId, default: 0] += 1
+                    }
                     backoff = 1
                 }
-            } catch is CancellationError {
-                return
-            } catch {
+            } catch is CancellationError { return } catch {
+                guard generation == connectionGeneration else { return }
+                activityAuthorizationFailed(error, generation: generation)
+                if case MeshError.unauthorized = error { return }
                 log.error("\(machine, privacy: .public) stream dropped: \(error.localizedDescription, privacy: .public)")
             }
             try? await Task.sleep(for: .seconds(backoff))
@@ -1137,11 +1282,12 @@ final class AppModel {
             inboxItems[index].replied = true
             inboxItems[index].read = true
         }
-        merge([
-            MeshEvent(
-                id: "local-ack-\(correlationId)", type: "ack", timestamp: ISO8601DateFormatter().string(from: .now),
-                correlationId: correlationId)
-        ])
+        merge(
+            [
+                MeshEvent(
+                    id: "local-ack-\(correlationId)", type: "ack", timestamp: ISO8601DateFormatter().string(from: .now),
+                    correlationId: correlationId)
+            ], generation: connectionGeneration, advanceCursor: false)
     }
 
     /// Answers by correlation id, for notification actions that arrive before
@@ -1431,7 +1577,15 @@ final class AppModel {
     /// A page of a peer's conversation by peer_id; `before` pages back.
     func transcript(for peer: Peer, before: String? = nil) async throws -> TranscriptPage {
         guard let service else { return TranscriptPage(turns: [], nextBefore: nil, repowireSessionId: nil) }
-        return try await service.transcript(peerId: peer.peerId, limit: 50, before: before, machine: peer.machineId)
+        let generation = connectionGeneration
+        do {
+            return try await ActivityReadGuard.read(
+                generation: generation, currentGeneration: { [weak self] in self?.connectionGeneration ?? .max },
+                operation: { try await service.transcript(peerId: peer.peerId, limit: 50, before: before, machine: peer.machineId) })
+        } catch {
+            activityAuthorizationFailed(error, generation: generation)
+            throw error
+        }
     }
 
     /// Answers the relay's possession challenge for this device's token.

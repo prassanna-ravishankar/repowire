@@ -10,6 +10,8 @@ public enum AgentsHomeFixture: String, Sendable {
     case pages, jobsUnavailable, statusPresentation
 }
 
+public enum CommandActivityFixture: String, Sendable { case completed, running, conflict, readUnavailable }
+
 public actor FixtureMesh: MeshService {
     private var peerList: [Peer]
     private var log: [MeshEvent]
@@ -28,6 +30,8 @@ public actor FixtureMesh: MeshService {
     public private(set) var registeredDevices: [String] = []
     /// False: a relay without the machine registry, listing bare daemons with
     /// no home, its rows naming their host in `machine` (rfcs/machines.md).
+    private let commandActivityFixture: CommandActivityFixture?
+    private var commandReadFailures = 0
     private let registry: Bool
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
@@ -39,8 +43,11 @@ public actor FixtureMesh: MeshService {
 
     public init(
         now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
-        compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil
+        compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
+        commandActivityFixture: CommandActivityFixture? = nil
     ) {
+        self.commandReadFailures = commandActivityFixture == .readUnavailable ? 1 : 0
+        self.commandActivityFixture = commandActivityFixture
         self.jobDetailFixture = jobDetailFixture
         self.agentsHomeFixture = agentsHomeFixture
         self.registry = registry
@@ -312,7 +319,48 @@ public actor FixtureMesh: MeshService {
             note.fromRemote = question.fromRemote
             inboxItems += [question, note]
         }
+        if let mode = commandActivityFixture {
+            if let index = peerList.firstIndex(where: { $0.peerId == "p-orch" }) { peerList[index].backend = "codex" }
+            transcripts["orchestrator"] = []
+            inboxItems.removeAll { $0.fromPeerId == "p-orch" || $0.from == "orchestrator" }
+            log += Self.commandFixtureEvents(mode: mode, peerId: "p-orch")
+        }
 
+    }
+
+    private static func commandFixtureEvents(mode: CommandActivityFixture, peerId: String) -> [MeshEvent] {
+        func event(_ phase: String, conflict: Bool = false) -> MeshEvent? {
+            let ended = phase == "completed"
+            var body: [String: Any] = [
+                "id": "act-fixture-" + phase + (conflict ? "-conflict" : ""), "type": "runtime_activity",
+                "timestamp": ended ? "2026-12-05T14:00:01Z" : "2026-12-05T14:00:00Z", "peer_id": peerId,
+                "session_id": "durable-fixture", "version": 1, "family": "tool", "kind": "command",
+                "subject_id": "cmd-fixture", "runtime_session_id": "runtime-fixture", "repowire_session_id": "durable-fixture",
+                "turn_id": "turn-fixture", "authority": conflict ? "daemon_recorded" : "bridge_observed",
+                "coverage": "partial", "freshness": "last_observed",
+                "state": [
+                    "lifecycle": conflict ? "unknown" : ended ? "ended" : "running",
+                    "outcome": ended && !conflict ? "succeeded" : "unknown", "conflict": conflict,
+                ],
+            ]
+            if conflict {
+                body["conflict_phase"] = "completed"
+            } else {
+                body["observation"] = [
+                    "type": "activity_observation", "profile": "codex-command-0.172.0-v1",
+                    "runtime_session_id": "runtime-fixture", "turn_id": "turn-fixture", "item_id": "item-fixture",
+                    "phase": phase, "status": ended ? "completed" : "inProgress", "command": "printf fixture",
+                    "output": ended ? "fixture output\n" : NSNull(), "exit_code": ended ? 0 : NSNull(),
+                    "command_truncated": false, "output_truncated": ended,
+                ]
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+            return try? RelayAPI.decoder.decode(ReceivedMeshEvent.self, from: data).event
+        }
+        var events = [event("started")].compactMap { $0 }
+        if mode != .running { events += [event("completed")].compactMap { $0 } }
+        if mode == .conflict { events += [event("completed", conflict: true)].compactMap { $0 } }
+        return events
     }
 
     public func validate() async throws {}
@@ -324,6 +372,15 @@ public actor FixtureMesh: MeshService {
             row.machine = "desk.local"
             return row
         }
+    }
+
+    public func events(since: String?, machine: String?) async throws -> [MeshEvent] {
+        if commandReadFailures > 0 {
+            commandReadFailures -= 1
+            throw MeshError.server(status: 503, message: "Synthetic retained activity read unavailable")
+        }
+        guard machine == nil || machine == "studio" else { return [] }
+        return try await events(since: since)
     }
 
     public func events(since: String?) async throws -> [MeshEvent] {
@@ -347,6 +404,13 @@ public actor FixtureMesh: MeshService {
     }
 
     public func transcript(peerId: String, limit: Int, before: String?) async throws -> TranscriptPage {
+        if commandActivityFixture != nil, peerId == "p-orch" {
+            var page = TranscriptPage(turns: [], nextBefore: nil, repowireSessionId: "durable-fixture")
+            page.runtimeSessionId = "runtime-fixture"
+            page.bindingStatus = "active"
+            page.historyBackend = "codex"
+            return page
+        }
         let name = (peerList + remotePeers).first { $0.peerId == peerId }?.name ?? peerId
         return TranscriptPage(turns: Array((transcripts[name] ?? []).suffix(limit)), nextBefore: nil, repowireSessionId: nil)
     }
