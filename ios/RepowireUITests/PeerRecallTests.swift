@@ -216,10 +216,15 @@ final class PeerRecallTests: XCTestCase {
             facts.lifetime = .keepAlways
             add(facts)
             capture(app, "Remote About after one scoped reading gesture")
-            XCTAssertTrue(appeared)
-            XCTAssertEqual(count, 1)
-            XCTAssertEqual(bars.count, 1)
-            XCTAssertTrue(hittable && finitePositive(frame) && usable.contains(frame) && currentOwnerFrame.contains(frame))
+            guard appeared, count == 1, bars.count == 1, hittable, finitePositive(frame),
+                usable.contains(frame), currentOwnerFrame.contains(frame), let candidate
+            else {
+                XCTFail("Search history must be unique and fully readable in its current About owner; no tap")
+                return app
+            }
+            candidate.tap()
+            XCTAssertTrue(app.navigationBars["Search history"].waitToAppear().exists)
+            return app
         }
         let entry = app.buttons["info.searchHistory"]
         XCTAssertTrue(entry.waitToAppear().isHittable)
