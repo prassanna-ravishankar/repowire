@@ -17,6 +17,18 @@ import Testing
         return try decoder.decode(ConversationPageWire.self, from: Data(json.utf8)).page
     }
 
+    @Test func mixedPageCapabilityNeverBecomesCompleteUntilWindowReplacement() throws {
+        let known = try decoder.decode(AttachmentProjection.self, from: Data(projection.utf8))
+        let future = try decoder.decode(
+            AttachmentProjection.self, from: Data(#"{"version":2,"scope":"loaded_direct_items","status":"complete"}"#.utf8))
+        #expect(AttachmentProjection.mergingLoaded(nil, future) == nil)
+        #expect(AttachmentProjection.mergingLoaded(known, known)?.status == "complete")
+        let mixed = AttachmentProjection.mergingLoaded(known, future)
+        #expect(mixed?.isSupported == true && mixed?.status == "limited")
+        #expect(AttachmentProjection.mergingLoaded(mixed, known)?.status == "limited")
+        #expect(known.status == "complete")
+    }
+
     @Test func malformedOptionalEvidenceDoesNotLoseMessage() throws {
         for evidence in ["true", "42", #"{"status":"future","references":[]}"#, #"{"status":"complete","references":true}"#] {
             let p = try page(evidence, capability: projection)

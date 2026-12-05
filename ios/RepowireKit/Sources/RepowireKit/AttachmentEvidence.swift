@@ -8,6 +8,19 @@ public struct AttachmentProjection: Codable, Hashable, Sendable {
     public var isSupported: Bool {
         version == 1 && scope == "loaded_direct_items" && ["complete", "limited"].contains(status)
     }
+    /// Aggregate only the pages actually loaded in the current accepted scope.
+    /// Mixed unsupported/limited pages stay limited until a full window replace.
+    public static func mergingLoaded(_ previous: Self?, _ next: Self?) -> Self? {
+        let a = previous?.isSupported == true ? previous : nil
+        let b = next?.isSupported == true ? next : nil
+        guard a != nil || b != nil else { return nil }
+        return Self(status: a?.status == "complete" && b?.status == "complete" ? "complete" : "limited")
+    }
+    private init(status: String) {
+        version = 1
+        scope = "loaded_direct_items"
+        self.status = status
+    }
     public init(from decoder: Decoder) throws {
         struct Wire: Decodable {
             let version: Int
