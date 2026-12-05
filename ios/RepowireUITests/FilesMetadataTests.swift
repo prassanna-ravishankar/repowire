@@ -1,0 +1,102 @@
+import XCTest
+
+@MainActor
+final class FilesMetadataTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        continueAfterFailure = false
+    }
+
+    func testLoadedFilesMetadataAndExactSourceStayHonest() {
+        let complete = open(mode: "complete")
+        let entry = complete.buttons.matching(identifier: "Files in this message")
+        _ = entry.element.waitToAppear()
+        requireControl(entry.element, in: complete)
+        XCTAssertEqual(entry.count, 1)
+        entry.element.tap()
+        XCTAssertTrue(complete.staticTexts["release-notes.txt"].waitToAppear().exists)
+        XCTAssertTrue(complete.staticTexts["Storage origin is not verified. File opening and downloading are unavailable."].exists)
+        XCTAssertFalse(complete.buttons["Open"].exists)
+        XCTAssertFalse(complete.buttons["Download"].exists)
+        capture(complete, "Complete loaded metadata and unknown storage origin")
+        let source = complete.buttons.matching(identifier: "Show source")
+        XCTAssertEqual(source.count, 1)
+        requireControl(source.element, in: complete)
+        source.element.tap()
+        XCTAssertTrue(complete.buttons["Files in this message"].waitToAppear().exists)
+        XCTAssertTrue(complete.staticTexts["Files fixture original source message."].exists)
+        capture(complete, "Exact original source after metadata navigation")
+        complete.terminate()
+
+        let limited = open(mode: "limited", dark: true)
+        let limitedEntry = limited.buttons["Files in this message"].waitToAppear()
+        requireControl(limitedEntry, in: limited)
+        limitedEntry.tap()
+        XCTAssertTrue(limited.staticTexts["Some loaded messages have incomplete or unavailable file metadata."].waitToAppear().exists)
+        XCTAssertTrue(limited.staticTexts["release-notes.txt"].exists)
+        capture(limited, "Dark limited metadata is not a complete file history")
+        limited.terminate()
+
+        let unsupported = open(mode: "unsupported", large: true)
+        XCTAssertFalse(unsupported.buttons["Files in this message"].exists)
+        let picker = unsupported.buttons["conversation.talkingTo"].waitToAppear()
+        requireControl(picker, in: unsupported)
+        picker.tap()
+        let agent = unsupported.buttons["picker.orchestrator"].waitToAppear()
+        requireControl(agent, in: unsupported)
+        agent.tap()
+        let info = unsupported.buttons["conversation.info"].waitToAppear()
+        requireControl(info, in: unsupported)
+        info.tap()
+        unsupported.swipeUp()  // Expand the existing medium About sheet.
+        let machines = unsupported.staticTexts.matching(identifier: "info.machine")
+        let machine = machines.element.waitToAppear()
+        capture(unsupported, "Unsupported metadata About entry before scoped reveal")
+        guard machines.count == 1, machine.label == "Machine, studio" else {
+            XCTFail("Expected the canonical studio machine leaf")
+            return
+        }
+        requireControl(machine, in: unsupported)
+        machine.swipeUp()  // One scoped native list gesture; no row or direction fallback.
+        let files = unsupported.buttons.matching(identifier: "info.files")
+        _ = files.element.waitToAppear()
+        capture(unsupported, "Files entry in canonical agent inspection")
+        XCTAssertEqual(files.count, 1)
+        requireControl(files.element, in: unsupported)
+        files.element.tap()
+        XCTAssertTrue(unsupported.staticTexts["File metadata is unavailable on this connection."].waitToAppear().exists)
+        XCTAssertFalse(unsupported.staticTexts["release-notes.txt"].exists)
+        capture(unsupported, "Named Accessibility XXXL unsupported metadata remains unavailable")
+    }
+
+    private func open(mode: String, dark: Bool = false, large: Bool = false) -> XCUIApplication {
+        let app = XCUIApplication.fixtures(
+            appearance: dark || large ? "dark" : "light",
+            textSize: large ? "UICTContentSizeCategoryAccessibilityXXXL" : nil,
+            extra: ["-filesMetadataFixture", mode])
+        app.launch()
+        app.tab("Conversation")
+        app.segmentedControls["conversation.zoom"].buttons["Direct"].waitToAppear().tap()
+        return app
+    }
+
+    private func requireControl(_ element: XCUIElement, in app: XCUIApplication) {
+        capture(app, "Before physical control assertion")
+        XCTAssertTrue(element.exists)
+        XCTAssertTrue(element.isHittable)
+        let frame = element.frame
+        XCTAssertTrue(frame.width.isFinite && frame.height.isFinite && frame.width > 0 && frame.height > 0)
+        XCTAssertTrue(app.windows.element(boundBy: 0).frame.contains(frame))
+    }
+
+    private func capture(_ app: XCUIApplication, _ name: String) {
+        let facts = XCTAttachment(string: app.debugDescription)
+        facts.name = name
+        facts.lifetime = .keepAlways
+        add(facts)
+        let pixels = XCTAttachment(screenshot: app.screenshot())
+        pixels.name = name
+        pixels.lifetime = .keepAlways
+        add(pixels)
+    }
+}

@@ -12,6 +12,8 @@ public enum AgentsHomeFixture: String, Sendable {
 
 public enum CommandActivityFixture: String, Sendable { case completed, running, conflict, readUnavailable }
 
+public enum FilesMetadataFixture: String, Sendable { case complete, limited, unsupported }
+
 public actor FixtureMesh: MeshService {
     private var peerList: [Peer]
     private var log: [MeshEvent]
@@ -30,6 +32,7 @@ public actor FixtureMesh: MeshService {
     public private(set) var registeredDevices: [String] = []
     /// False: a relay without the machine registry, listing bare daemons with
     /// no home, its rows naming their host in `machine` (rfcs/machines.md).
+    private let filesMetadataFixture: FilesMetadataFixture?
     private let commandActivityFixture: CommandActivityFixture?
     private var commandReadFailures = 0
     private let registry: Bool
@@ -44,8 +47,10 @@ public actor FixtureMesh: MeshService {
     public init(
         now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
-        commandActivityFixture: CommandActivityFixture? = nil
+        commandActivityFixture: CommandActivityFixture? = nil,
+        filesMetadataFixture: FilesMetadataFixture? = nil
     ) {
+        self.filesMetadataFixture = filesMetadataFixture
         self.commandReadFailures = commandActivityFixture == .readUnavailable ? 1 : 0
         self.commandActivityFixture = commandActivityFixture
         self.jobDetailFixture = jobDetailFixture
@@ -623,6 +628,9 @@ public actor FixtureMesh: MeshService {
     public func conversation(
         peer: String, zoom: Zoom, types: [ActivityType], cursor: ConversationCursor, limit: Int
     ) async throws -> ConversationPage {
+        if let filesMetadataFixture, zoom == .direct {
+            return try filesMetadataPage(mode: filesMetadataFixture, peer: peer, zoom: zoom)
+        }
         let human = Party(peerId: "p-human", name: "human", role: "human")
         let items = inboxItems.compactMap { item -> ConversationItem? in
             guard let peerId = item.fromPeerId, peer == ConversationSummary.everyAgent || peer == peerId else { return nil }
@@ -655,6 +663,32 @@ public actor FixtureMesh: MeshService {
         }
         .sorted { $0.createdAt < $1.createdAt }
         return ConversationPage(peer: peer, zoom: zoom, items: Array(items.suffix(limit)), older: nil, openAsks: openAsks())
+    }
+
+    private func filesMetadataPage(mode: FilesMetadataFixture, peer: String, zoom: Zoom) throws -> ConversationPage {
+        let item: [String: Any] = [
+            "id": "files-source-original", "source": "inbox", "kind": "message", "type": "message", "peer": "p-orch",
+            "peer_name": "orchestrator", "from": ["peer_id": "p-orch", "name": "orchestrator", "role": "agent"],
+            "excerpt": "Files fixture original source message.", "text": "Files fixture original source message.",
+            "created_at": "2026-12-05T12:00:00Z",
+            "attachment_evidence": [
+                "status": mode == .limited ? "limited" : "complete", "omitted_count": mode == .limited ? 1 : 0,
+                "references": [
+                    [
+                        "slot": 0, "attachment_id": "files-fixture-reference", "filename": "release-notes.txt",
+                        "content_type": "text/plain", "size": 2048, "metadata_limited": false,
+                        "storage_origin": ["state": "unknown"],
+                    ]
+                ],
+            ],
+        ]
+        var wire: [String: Any] = ["peer": peer, "zoom": zoom.rawValue, "items": [item]]
+        if mode != .unsupported {
+            wire["attachment_projection"] = [
+                "version": 1, "scope": "loaded_direct_items", "status": mode == .limited ? "limited" : "complete",
+            ]
+        }
+        return try RelayAPI.decoder.decode(ConversationPageWire.self, from: JSONSerialization.data(withJSONObject: wire)).page
     }
 
     public func conversations() async throws -> ConversationList {
