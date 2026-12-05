@@ -246,7 +246,7 @@ not poll, execute a command or silently remain loading.
 
 ### Files from loaded conversation messages
 
-At Direct zoom, an agent’s About inspection offers Files in loaded messages; a message with supported file metadata also has a source-attached Files action. The list describes only the accepted loaded window, with explicit unsupported or limited metadata states. Recorded names, type and size do not verify storage origin or grant file access, so this slice offers no Open or Download action. Show source returns only to the exact original item still in the same authenticated connection and view scope.
+At Direct zoom, an agent’s About inspection offers Files in loaded messages; a message with supported file metadata also has a source-attached Files action. The list describes only the accepted loaded window, with explicit unsupported or limited metadata states. Recorded names, type and size do not verify storage origin or grant file access. Save a copy is separate and requires a current home-store binding plus positive byte-response proof; there is no file-opening preview. Show source returns only to the exact original item still in the same authenticated connection and view scope.
 
 Conversation pages accept items, metadata capability and cursors together against the captured connection generation, peer, zoom and filters. Replacement reads invalidate older pagination; older/newer page reads are serialized and duplicate cursor completions cannot merge twice. A mixed-capability window remains limited until full replacement. Metadata from unsupported pages never contributes file references. Reconnect/account changes hide the prior scope rather than publishing its late response. Existing composer routing and draft/attachment ownership are unchanged.
 
@@ -268,3 +268,14 @@ superseded or unknown statuses are not current-session confirmation. Returned
 query metadata is checked where supplied. Canonical peer routes reject segment
 escape characters. No account history survives in the recall view after a
 connection-generation change.
+
+
+### Save a verified copy
+
+Files offers Save a copy only for an exact reference still in the accepted Direct window and a positively configured current home route. The producer peer/machine label does not establish storage ownership. The facade confirms the unique current home with a fresh registry read before the existing store/instance-bound GET, and fences both reads against the one connection generation and current full source/reference. Unsupported old transports, remote read targets and missing bindings remain metadata-only.
+
+Save Copy uses a request-owned protected lease, bounded bytes and explicit OS as-copy export. A successful delegate result is distinct from actual exporter teardown. The consumer awaits its network/writer task, retains the lease/root lock through actual OS dismissal, and publishes Saved only after successful owned cleanup. Cleanup failure retains the capability for explicit Retry cleanup. The app neither retains destination URLs nor promises cloud synchronization or revocation of already exported bytes.
+
+Expired non-live leases are swept lazily on real save requests; there is no timer or exact wall-clock deletion guarantee. Live/pending OS leases never expire out from under the exporter. A picker that never reports attachment/teardown remains held with visible waiting/cancel state instead of fabricating a dismissal or Saved. Current-key changes withdraw pending publication; source, file-response proof, filesystem protection and actual UIKit behavior remain separate evidence boundaries.
+
+Run scripts/test-save-copy-consumer.py for the actual Foundation/Observation consumer against the actual protected lease using only owned temporary directories. It does not run UIKit, a provider, a live API or the app sandbox, and cannot establish OS delegate/dismissal ordering.

@@ -1594,7 +1594,7 @@ final class AppModel {
             machines: machines, homeOffline: homeOffline != nil)
     }
 
-    func readSaveCopy(_ key: SaveCopyKey, currentKey: () -> SaveCopyKey?) async throws -> BoundAttachmentFile {
+    func readSaveCopy(_ key: SaveCopyKey, currentKey: @MainActor () -> SaveCopyKey?) async throws -> BoundAttachmentFile {
         guard let service, let target = saveCopyHomeTarget,
             let id = key.reference.attachmentId, let binding = key.reference.localOpenBinding
         else { throw SaveCopyReadError.homeUnavailable }

@@ -5,11 +5,7 @@ import UIKit
 /// Export delegate acceptance and actual UIKit teardown are separate events.
 /// Destination URLs belong to the OS and are deliberately neither retained nor read.
 struct SaveCopyExporter: UIViewControllerRepresentable {
-    enum Event {
-        case rejectedBeforeHandoff
-        case outcome(SaveCopyLifecycle.Outcome)
-        case dismissed
-    }
+    typealias Event = SaveCopyExportEvent
 
     let fileURL: URL
     let withdrawing: Bool
@@ -40,6 +36,7 @@ struct SaveCopyExporter: UIViewControllerRepresentable {
         private var started = false
         private var presentation = SaveCopyPresentation()
         private var outcomeReported = false
+        private let statusLabel = UILabel()
 
         init(fileURL: URL, willHandoff: @escaping () -> Bool, event: @escaping (Event) -> Void) {
             self.fileURL = fileURL
@@ -50,6 +47,31 @@ struct SaveCopyExporter: UIViewControllerRepresentable {
 
         @available(*, unavailable)
         required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+        override func loadView() {
+            let root = UIView()
+            root.backgroundColor = .systemBackground
+            statusLabel.text = "Opening system export…"
+            statusLabel.font = .preferredFont(forTextStyle: .body)
+            statusLabel.adjustsFontForContentSizeCategory = true
+            statusLabel.numberOfLines = 0
+            let cancel = UIButton(type: .system)
+            cancel.setTitle("Cancel save", for: .normal)
+            cancel.titleLabel?.font = .preferredFont(forTextStyle: .body)
+            cancel.titleLabel?.adjustsFontForContentSizeCategory = true
+            cancel.addAction(UIAction { [weak self] _ in self?.withdraw() }, for: .touchUpInside)
+            let stack = UIStackView(arrangedSubviews: [statusLabel, cancel])
+            stack.axis = .vertical
+            stack.spacing = 16
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.leadingAnchor.constraint(equalTo: root.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+                stack.trailingAnchor.constraint(equalTo: root.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+                stack.centerYAnchor.constraint(equalTo: root.safeAreaLayoutGuide.centerYAnchor),
+            ])
+            view = root
+        }
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
@@ -85,6 +107,7 @@ struct SaveCopyExporter: UIViewControllerRepresentable {
 
         func withdraw() {
             guard presentation.requestDismissal() else { return }
+            statusLabel.text = "Waiting for the system exporter to close. The temporary copy remains protected."
             guard picker != nil else {
                 // No URL was handed to an exporter. The consumer can release
                 // after its preparation task has joined without a dismissal event.

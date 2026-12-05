@@ -1,3 +1,10 @@
+/// Producer events are request-fenced by the consumer; delivery order may vary.
+public enum SaveCopyExportEvent: Sendable {
+    case rejectedBeforeHandoff
+    case outcome(SaveCopyLifecycle.Outcome)
+    case dismissed
+}
+
 /// UIKit observations are supplied by the exporter host. Absence before an
 /// observed presentation is never evidence that an OS-owned lease is released.
 public struct SaveCopyPresentation: Sendable {

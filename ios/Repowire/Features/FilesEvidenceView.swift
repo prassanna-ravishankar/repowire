@@ -7,8 +7,15 @@ struct FilesEvidenceView: View {
     let context: String
     var readFailed = false
     let sourceAvailable: (AttachmentEvidenceRow) -> Bool
+    var saveKey: (@MainActor (AttachmentEvidenceRow) -> SaveCopyKey?)? = nil
+    var readCopy: (@MainActor (SaveCopyKey, @MainActor () -> SaveCopyKey?) async throws -> BoundAttachmentFile)? = nil
     let showSource: (AttachmentEvidenceRow) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var copy = SaveCopyController()
+
+    private var activeCopyKey: SaveCopyKey? {
+        copy.row.flatMap { saveKey?($0) }
+    }
 
     var body: some View {
         List {
@@ -20,8 +27,34 @@ struct FilesEvidenceView: View {
                 }
                 Text("Metadata from loaded Direct messages only. This is not a complete file history.")
                     .font(.caption).foregroundStyle(Theme.Palette.muted)
-                Text("Storage origin is not verified. File opening and downloading are unavailable.")
-                    .font(.caption).foregroundStyle(Theme.Palette.muted)
+                Text(
+                    index.rows.contains(where: { saveKey?($0) != nil })
+                        ? "Storage origin is not verified. Save a copy verifies this upload on the current home connection. File opening is unavailable."
+                        : "Storage origin is not verified. File opening and downloading are unavailable."
+                )
+                .font(.caption).foregroundStyle(Theme.Palette.muted)
+            }
+            if copy.busy || copy.message != nil {
+                Section {
+                    if let message = copy.message { Text(message).textSelection(.enabled) }
+                    if copy.busy {
+                        switch copy.lifecycle.phase {
+                        case .downloading: ProgressView("Verifying this copy…")
+                        case .preparing: ProgressView("Preparing temporary copy…")
+                        case .ready: ProgressView("Opening system export…")
+                        case .presenting: Text("The system exporter controls saving this copy.")
+                        case .withdrawing: Text("Waiting for the exporter to close before removing the temporary copy.")
+                        case .releasing: Text("Removing the temporary copy…")
+                        case .idle: EmptyView()
+                        }
+                        if copy.cleanupFailed {
+                            Button("Retry cleanup") { copy.retryCleanup() }
+                        } else {
+                            Button("Cancel save", role: .cancel) { copy.cancel() }
+                                .disabled(copy.lifecycle.phase == .releasing)
+                        }
+                    }
+                }
             }
             if !index.supported {
                 Section {
@@ -57,6 +90,12 @@ struct FilesEvidenceView: View {
                         if !row.item.excerpt.isEmpty {
                             Text(row.item.excerpt).font(.subheadline).lineLimit(3)
                         }
+                        if let saveKey, let readCopy, saveKey(row) != nil {
+                            Button("Save a copy…") {
+                                copy.start(row: row, currentKey: { saveKey(row) }, download: readCopy)
+                            }
+                            .disabled(copy.busy)
+                        }
                         if sourceAvailable(row) {
                             Button("Show source") { showSource(row) }
                         } else {
@@ -69,6 +108,27 @@ struct FilesEvidenceView: View {
         }
         .listStyle(.insetGrouped).pageBackground()
         .navigationTitle("Files")
-        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Close") { dismiss() } } }
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Close") {
+                    copy.cancel()
+                    dismiss()
+                }
+            }
+        }
+        .onChange(of: activeCopyKey) { _, _ in copy.sourceChanged() }
+        .onDisappear { copy.cancel() }
+        .sheet(
+            item: Binding(
+                get: { copy.export },
+                set: { value in if value == nil { copy.cancel() } })
+        ) { export in
+            SaveCopyExporter(
+                fileURL: export.lease.fileURL, withdrawing: copy.withdrawing,
+                willHandoff: { copy.willHandoff(export.request) },
+                event: { copy.exporterEvent($0, request: export.request) }
+            )
+            .interactiveDismissDisabled()
+        }
     }
 }

@@ -32,8 +32,8 @@ public enum SaveCopyReadError: Error, LocalizedError, Sendable {
 public enum SaveCopyHomeRead {
     @MainActor public static func perform(
         key: SaveCopyKey, target: SaveCopyHomeTarget,
-        currentKey: () -> SaveCopyKey?, currentTarget: () -> SaveCopyHomeTarget?,
-        registry: () async throws -> [Machine], download: () async throws -> BoundAttachmentFile
+        currentKey: @MainActor () -> SaveCopyKey?, currentTarget: @MainActor () -> SaveCopyHomeTarget?,
+        registry: @MainActor () async throws -> [Machine], download: @MainActor () async throws -> BoundAttachmentFile
     ) async throws -> BoundAttachmentFile {
         func requireCurrent() throws {
             try Task.checkCancellation()

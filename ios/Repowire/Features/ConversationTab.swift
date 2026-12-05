@@ -142,6 +142,14 @@ struct ConversationTab: View {
             context: feed.isEveryAgent ? "Every agent · loaded Direct messages" : "\(title) · loaded Direct messages",
             readFailed: feed.currentError(model) != nil,
             sourceAvailable: { row in feed.window.containsSource(row, current: feed.readScope(model)) },
+            saveKey: { row in
+                guard feed.readScope(model) == scope, feed.window.containsSource(row, current: scope),
+                    let target = model.saveCopyHomeTarget
+                else { return nil }
+                let key = target.key(for: row)
+                return key.hasCandidateBinding ? key : nil
+            },
+            readCopy: { key, current in try await model.readSaveCopy(key, currentKey: current) },
             showSource: { row in
                 guard feed.readScope(model) == scope, feed.window.containsSource(row, current: scope) else { return }
                 showInfo = false
