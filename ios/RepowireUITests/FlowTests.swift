@@ -154,39 +154,36 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(keyboard.exists, "keyboard after a tap on the title: \(seen.joined(separator: " -> "))")
     }
 
-    /// Restored metadata is failed, never a still-running upload. Attachment
-    /// bytes/outbox recovery after termination is deliberately not asserted.
-    func testAnInterruptedSendRestoresAsFailedAndCanRetry() {
+    /// Saved display metadata must not become a new send with missing files.
+    func testAnInterruptedSendOffersReadOnlyReviewInsteadOfRetry() {
         let app = XCUIApplication.fixtures(extra: ["-interruptedSend"])
         app.launch()
         app.openOrchestrator()
-        let interrupted = app.bubble("Interrupted fixture send").waitToAppear()
-        let legacy = app.bubble("Legacy failed fixture send").waitToAppear()
-        let failed = app.bubble("Failed fixture upload").waitToAppear()
-        let retries = app.buttons.matching(identifier: "conversation.retry")
-        retries.firstMatch.waitToAppear()
-        XCTAssertEqual(retries.count, 3)
+        app.bubble("Interrupted fixture send").waitToAppear()
+        let reviews = app.buttons.matching(identifier: "conversation.reviewSaved")
+        reviews.firstMatch.waitToAppear()
+        XCTAssertEqual(reviews.count, 3)
+        XCTAssertEqual(app.buttons.matching(identifier: "conversation.retry").count, 0)
         let reason = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Attachment 2 of 2 didn't upload (timed out)"))
             .firstMatch
         reason.waitToAppear()
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Uploading'")).firstMatch.exists)
-        // Bind the action to this exact message's row, not Retry ordering.
-        let messageBottom = interrupted.frame.maxY
-        let rowBottom =
-            [legacy.frame.minY, failed.frame.minY]
-            .filter { $0 > messageBottom }.min() ?? app.textViews["composer.text"].frame.minY
-        let rowRetries = retries.allElementsBoundByIndex.filter {
-            let frame = $0.frame
-            return frame.minY >= messageBottom && frame.maxY <= rowBottom
-        }
-        XCTAssertEqual(rowRetries.count, 1, "Exactly one Retry belongs below the interrupted bubble")
-        guard rowRetries.count == 1, let retry = rowRetries.first else { return }
-        XCTAssertTrue(retry.isHittable, "The interrupted message's Retry must be reachable")
-        retry.tap()
-        app.bubble("Looking now").waitToAppear(10)
-        XCTAssertEqual(retries.count, 2)
-        XCTAssertTrue(reason.exists, "A genuine failed-upload reason survives restoration")
-        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Uploading'")).firstMatch.exists)
+        let field = app.textViews["composer.text"]
+        let draft = field.value as? String
+        reviews.firstMatch.tap()
+        app.navigationBars["Saved message"].waitToAppear()
+        let copy = app.buttons["savedMessage.copy"].waitToAppear()
+        let warning = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Sending it again could duplicate"))
+            .firstMatch
+        warning.waitToAppear()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Files are not recovered")).firstMatch.exists)
+        copy.tap()  // Explicit copy only; no composer transfer or send action.
+        app.buttons["Close"].tap()
+        reviews.firstMatch.waitToAppear()
+        XCTAssertEqual(reviews.count, 3)
+        XCTAssertEqual(field.value as? String, draft)
+        XCTAssertTrue(reason.exists)
+        XCTAssertFalse(app.staticTexts["Looking now"].exists)
+        XCTAssertEqual(app.buttons.matching(identifier: "conversation.retry").count, 0)
     }
 
     func testAnAskWaitsForItsReply() {
