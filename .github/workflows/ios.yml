@@ -42,6 +42,50 @@ jobs:
             -destination "platform=iOS Simulator,id=$IOS_COMPACT_UDID" \
             -destination-timeout 30 -derivedDataPath build/DerivedData \
             > build/reply-budget-build.log 2>&1
+      - name: Verify the exact simulator remains a scheme destination
+        timeout-minutes: 4
+        run: |
+          python3 - <<'PYCODE'
+          import datetime, json, os, re, subprocess
+          from pathlib import Path
+          root=Path('ios/build')
+          def capture(name, command, timeout=30):
+              try:
+                  result=subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+                  text=result.stdout + result.stderr
+                  code=result.returncode
+              except subprocess.TimeoutExpired as error:
+                  def decoded(value):
+                      return value.decode(errors='replace') if isinstance(value, bytes) else (value or '')
+                  text=decoded(error.stdout)+decoded(error.stderr)+'\nCOMMAND TIMED OUT\n'
+                  code=124
+              (root/name).write_text(text)
+              return code, text
+          (root/'postbuild-time.txt').write_text(datetime.datetime.now(datetime.timezone.utc).isoformat())
+          version_code, version=capture('postbuild-toolchain.txt', ['xcodebuild', '-version'])
+          runtime_code, runtimes=capture('postbuild-runtimes.json', ['xcrun', 'simctl', 'list', 'runtimes', '-j'])
+          device_code, devices=capture('postbuild-devices.json', ['xcrun', 'simctl', 'list', 'devices', '-j'])
+          destination_code, destinations=capture('postbuild-destinations.txt', ['xcodebuild', '-showdestinations', '-project', 'ios/Repowire.xcodeproj', '-scheme', 'Repowire'], 60)
+          selected=json.loads((root/'selected-device.json').read_text())
+          udid=os.environ['IOS_COMPACT_UDID']
+          errors=[]
+          try:
+              assert version_code==0 and version.strip()=='Xcode 26.6\nBuild version 17F113'
+              assert runtime_code==device_code==destination_code==0
+              assert selected['device']['udid']==udid
+              runtime=selected['runtime']
+              assert any(x['identifier']==runtime and x.get('isAvailable') is True for x in json.loads(runtimes)['runtimes'])
+              matches=[x for x in json.loads(devices)['devices'].get(runtime, []) if x['udid']==udid]
+              assert len(matches)==1 and matches[0].get('isAvailable') is True and matches[0]['state']=='Booted'
+              available=destinations.split('Available destinations for',1)[1].split('Ineligible destinations',1)[0]
+              assert any('platform:iOS Simulator' in line and re.search(r'\bid:\s*'+re.escape(udid)+r'\s*[,}]', line) for line in available.splitlines())
+          except (AssertionError, KeyError, ValueError, IndexError) as error:
+              errors.append(type(error).__name__+': '+str(error))
+          (root/'postbuild-boundary.json').write_text(json.dumps({'udid':udid, 'passed':not errors, 'errors':errors}))
+          if errors:
+              capture('postbuild-simulator-diagnostics.log', ['/usr/bin/log', 'show', '--last', '5m', '--style', 'compact', '--predicate', 'process == "CoreSimulatorService" OR subsystem CONTAINS "CoreSimulator" OR subsystem CONTAINS "DVT"'], 20)
+              raise SystemExit('Exact simulator boundary failed; retained diagnostics; no tests or repair attempted')
+          PYCODE
       - name: Run two blocked compact recipient branches once
         id: candidate
         timeout-minutes: 20
@@ -91,6 +135,7 @@ jobs:
           name: compact-recipient-e37
           path: |
             ios/build/selected-device.json
+            ios/build/postbuild-*
             ios/build/ReplyBudget.xcresult
             ios/build/reply-budget-build.log
             ios/build/reply-budget-tests.log
