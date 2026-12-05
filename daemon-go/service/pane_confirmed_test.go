@@ -3,25 +3,50 @@ package service
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/hooks"
 )
 
-func writePaneMeta(t *testing.T, pane string, meta map[string]any) {
+// Keep this package's fixed-pane fixture in a different owned HOME from hub's.
+// Validate HOME before the hook helper's MkdirAll, then use the captured path.
+func ownedConfirmedPaneMetadataPath(t *testing.T) string {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	resolved, err := os.UserHomeDir()
+	if err != nil || resolved != home {
+		t.Fatalf("owned HOME not resolved: %q %v", resolved, err)
+	}
+	want := filepath.Join(home, ".cache", "repowire", "logs", "ws-hook-29.meta.json")
+	path := hooks.WSHookMetaPath("%29")
+	rel, err := filepath.Rel(home, path)
+	if err != nil || path != want || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		t.Fatalf("pane metadata escaped owned HOME: path=%q relative=%q err=%v", path, rel, err)
+	}
+	t.Logf("owned pane fixture HOME=%q metadata=%q", home, path)
+	return path
+}
+
+func writePaneMeta(t *testing.T, path string, meta map[string]any) {
 	t.Helper()
 	raw, err := json.Marshal(meta)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(hooks.WSHookMetaPath(pane), raw, 0o600); err != nil {
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestPaneConfirmedPeerNeedsTheSameProcess(t *testing.T) {
-	t.Setenv("REPOWIRE_CACHE_DIR", t.TempDir())
+	metaPath := ownedConfirmedPaneMetadataPath(t)
 	pid := os.Getpid()
 	started, ok := hooks.ProcessStartTime(pid)
 	if !ok {
@@ -40,7 +65,7 @@ func TestPaneConfirmedPeerNeedsTheSameProcess(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			writePaneMeta(t, "%29", tc.meta)
+			writePaneMeta(t, metaPath, tc.meta)
 			got, ok := PaneConfirmedPeer("%29", pid)
 			if string(got) != tc.want || ok != (tc.want != "") {
 				t.Fatalf("PaneConfirmedPeer = %q, %v; want %q", got, ok, tc.want)
@@ -50,9 +75,9 @@ func TestPaneConfirmedPeerNeedsTheSameProcess(t *testing.T) {
 	// Legacy metadata (no agent_started) written before this process started
 	// describes an earlier process that had the same pane id and pid: a tmux
 	// server restart reuses pane ids.
-	writePaneMeta(t, "%29", map[string]any{"peer_id": "repow-1-dead", "agent_pid": pid})
+	writePaneMeta(t, metaPath, map[string]any{"peer_id": "repow-1-dead", "agent_pid": pid})
 	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-	if err := os.Chtimes(hooks.WSHookMetaPath("%29"), old, old); err != nil {
+	if err := os.Chtimes(metaPath, old, old); err != nil {
 		t.Fatal(err)
 	}
 	if got, ok := PaneConfirmedPeer("%29", pid); ok {
