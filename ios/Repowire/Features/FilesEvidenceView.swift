@@ -122,11 +122,11 @@ struct FilesEvidenceView: View {
             item: Binding(
                 get: { [copy] in copy.export },
                 set: { [copy] value in if value == nil { copy.cancel() } })
-        ) { export in
+        ) { [copy] export in
             SaveCopyExporter(
                 fileURL: export.lease.fileURL, withdrawing: copy.withdrawing,
-                willHandoff: { copy.willHandoff(export.request) },
-                event: { copy.exporterEvent($0, request: export.request) }
+                willHandoff: { [copy] in copy.willHandoff(export.request) },
+                event: { [copy] event in copy.exporterEvent(event, request: export.request) }
             )
             .interactiveDismissDisabled()
         }
