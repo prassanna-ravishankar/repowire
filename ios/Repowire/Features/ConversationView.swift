@@ -293,14 +293,8 @@ struct ConversationView<Top: View>: View {
         } action: { _, x in
             sidewaysProbe = "\(x)"
         }
-        .overlay(alignment: .topLeading) {
-            if Theme.Motion.still {
-                Color.clear.frame(width: Theme.Stroke.hairline, height: Theme.Stroke.hairline)
-                    .accessibilityElement()
-                    .accessibilityIdentifier("conversation.sideways")
-                    .accessibilityValue(sidewaysProbe)
-            }
-        }
+        // EXPERIMENT (#888): the probe's accessibility element removed, to see
+        // whether it masks the audit's sideways scroll.
         .environment(replies)
         .environment(\.offersShareLink, !model.isRemote(peer))
         // Links in messages keep the accent; only the chrome is monochrome.
