@@ -1,0 +1,2178 @@
+{
+  "provenance": "Source-derived synthetic plan fixtures ONLY; not executed tests, captured runtime notifications, upstream Rust execution or live certification",
+  "source_pins": {
+    "174": "2d42293d1d32079068f1e4ed8aa70fdbf146ec01",
+    "172": "3d86e43b075adeba2193ec5c22ac92f55afd82e6"
+  },
+  "fixtures": [
+    {
+      "name": "mcp-start-null-error",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/started",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "mcpToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "inProgress",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "server": "fixture_server",
+            "result": null,
+            "error": null
+          }
+        }
+      },
+      "expected_kind": "mcp",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-mcp-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "started",
+        "status": "inProgress",
+        "server": "fixture_server",
+        "namespace": null,
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": false,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "running",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "mcp-completed-result-not-success",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "mcpToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "completed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "server": "fixture_server",
+            "result": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "RESULT_SENTINEL"
+                },
+                {
+                  "type": "image",
+                  "data": "BINARY_SENTINEL"
+                }
+              ],
+              "structuredContent": {
+                "do_not_capture": "STRUCTURED_SENTINEL"
+              },
+              "_meta": {
+                "do_not_capture": "META_SENTINEL"
+              }
+            },
+            "error": null
+          }
+        }
+      },
+      "expected_kind": "mcp",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-mcp-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "completed",
+        "server": "fixture_server",
+        "namespace": null,
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": false,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "mcp-explicit-failed",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "mcpToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "failed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "server": "fixture_server",
+            "result": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "RESULT_SENTINEL"
+                },
+                {
+                  "type": "image",
+                  "data": "BINARY_SENTINEL"
+                }
+              ],
+              "structuredContent": {
+                "do_not_capture": "STRUCTURED_SENTINEL"
+              },
+              "_meta": {
+                "do_not_capture": "META_SENTINEL"
+              }
+            },
+            "error": {
+              "message": "ERROR_SENTINEL"
+            }
+          }
+        }
+      },
+      "expected_kind": "mcp",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-mcp-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "failed",
+        "server": "fixture_server",
+        "namespace": null,
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": true,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "failed",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "mcp-completed-error-inconsistent",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "mcpToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "completed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "server": "fixture_server",
+            "result": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "RESULT_SENTINEL"
+                },
+                {
+                  "type": "image",
+                  "data": "BINARY_SENTINEL"
+                }
+              ],
+              "structuredContent": {
+                "do_not_capture": "STRUCTURED_SENTINEL"
+              },
+              "_meta": {
+                "do_not_capture": "META_SENTINEL"
+              }
+            },
+            "error": {
+              "message": "ERROR_SENTINEL"
+            }
+          }
+        }
+      },
+      "expected_kind": "mcp",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-mcp-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "completed",
+        "server": "fixture_server",
+        "namespace": null,
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": true,
+        "source_inconsistent": true,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "mcp-failed-error-unavailable",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "mcpToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "failed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "server": "fixture_server",
+            "result": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "RESULT_SENTINEL"
+                },
+                {
+                  "type": "image",
+                  "data": "BINARY_SENTINEL"
+                }
+              ],
+              "structuredContent": {
+                "do_not_capture": "STRUCTURED_SENTINEL"
+              },
+              "_meta": {
+                "do_not_capture": "META_SENTINEL"
+              }
+            }
+          }
+        }
+      },
+      "expected_kind": "mcp",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-mcp-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "failed",
+        "server": "fixture_server",
+        "namespace": null,
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "failed",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "dynamic-start",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/started",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "inProgress",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": null,
+            "success": null
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "started",
+        "status": "inProgress",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "running",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "dynamic-explicit-success",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "completed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ],
+            "success": true
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "completed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": true,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "succeeded",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "dynamic-explicit-failure",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "failed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ],
+            "success": false
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "failed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": false,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "failed",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "dynamic-completed-null-success",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "completed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ],
+            "success": null
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "completed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "dynamic-completed-missing-success",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "completed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ]
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "completed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "dynamic-completed-false-inconsistent",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "completed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ],
+            "success": false
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "completed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": false,
+        "error_present": null,
+        "source_inconsistent": true,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "dynamic-failed-true-inconsistent",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "failed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ],
+            "success": true
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "failed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": true,
+        "error_present": null,
+        "source_inconsistent": true,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "dynamic-failed-null-success",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "failed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ],
+            "success": null
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "failed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "failed",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "dynamic-start-unexpected-success-inconsistent",
+      "initialized_version": "0.174.0",
+      "source_notification": {
+        "method": "item/started",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "inProgress",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": null,
+            "success": true
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "started",
+        "status": "inProgress",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": true,
+        "error_present": null,
+        "source_inconsistent": true,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "running",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-mcp-start-null-error",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/started",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "mcpToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "inProgress",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "server": "fixture_server",
+            "result": null,
+            "error": null
+          }
+        }
+      },
+      "expected_kind": "mcp",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-mcp-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "started",
+        "status": "inProgress",
+        "server": "fixture_server",
+        "namespace": null,
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": false,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "running",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-mcp-completed-result-not-success",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "mcpToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "completed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "server": "fixture_server",
+            "result": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "RESULT_SENTINEL"
+                },
+                {
+                  "type": "image",
+                  "data": "BINARY_SENTINEL"
+                }
+              ],
+              "structuredContent": {
+                "do_not_capture": "STRUCTURED_SENTINEL"
+              },
+              "_meta": {
+                "do_not_capture": "META_SENTINEL"
+              }
+            },
+            "error": null
+          }
+        }
+      },
+      "expected_kind": "mcp",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-mcp-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "completed",
+        "server": "fixture_server",
+        "namespace": null,
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": false,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-mcp-explicit-failed",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "mcpToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "failed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "server": "fixture_server",
+            "result": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "RESULT_SENTINEL"
+                },
+                {
+                  "type": "image",
+                  "data": "BINARY_SENTINEL"
+                }
+              ],
+              "structuredContent": {
+                "do_not_capture": "STRUCTURED_SENTINEL"
+              },
+              "_meta": {
+                "do_not_capture": "META_SENTINEL"
+              }
+            },
+            "error": {
+              "message": "ERROR_SENTINEL"
+            }
+          }
+        }
+      },
+      "expected_kind": "mcp",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-mcp-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "failed",
+        "server": "fixture_server",
+        "namespace": null,
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": true,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "failed",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-mcp-completed-error-inconsistent",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "mcpToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "completed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "server": "fixture_server",
+            "result": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "RESULT_SENTINEL"
+                },
+                {
+                  "type": "image",
+                  "data": "BINARY_SENTINEL"
+                }
+              ],
+              "structuredContent": {
+                "do_not_capture": "STRUCTURED_SENTINEL"
+              },
+              "_meta": {
+                "do_not_capture": "META_SENTINEL"
+              }
+            },
+            "error": {
+              "message": "ERROR_SENTINEL"
+            }
+          }
+        }
+      },
+      "expected_kind": "mcp",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-mcp-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "completed",
+        "server": "fixture_server",
+        "namespace": null,
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": true,
+        "source_inconsistent": true,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-mcp-failed-error-unavailable",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "mcpToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "failed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "server": "fixture_server",
+            "result": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "RESULT_SENTINEL"
+                },
+                {
+                  "type": "image",
+                  "data": "BINARY_SENTINEL"
+                }
+              ],
+              "structuredContent": {
+                "do_not_capture": "STRUCTURED_SENTINEL"
+              },
+              "_meta": {
+                "do_not_capture": "META_SENTINEL"
+              }
+            }
+          }
+        }
+      },
+      "expected_kind": "mcp",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-mcp-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "failed",
+        "server": "fixture_server",
+        "namespace": null,
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "failed",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-dynamic-start",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/started",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "inProgress",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": null,
+            "success": null
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "started",
+        "status": "inProgress",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "running",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-dynamic-explicit-success",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "completed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ],
+            "success": true
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "completed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": true,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "succeeded",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-dynamic-explicit-failure",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "failed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ],
+            "success": false
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "failed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": false,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "failed",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-dynamic-completed-null-success",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "completed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ],
+            "success": null
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "completed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-dynamic-completed-missing-success",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "completed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ]
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "completed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-dynamic-completed-false-inconsistent",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "completed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ],
+            "success": false
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "completed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": false,
+        "error_present": null,
+        "source_inconsistent": true,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-dynamic-failed-true-inconsistent",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "failed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ],
+            "success": true
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "failed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": true,
+        "error_present": null,
+        "source_inconsistent": true,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-dynamic-failed-null-success",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/completed",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "failed",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": [
+              {
+                "type": "inputText",
+                "text": "RESULT_SENTINEL"
+              },
+              {
+                "type": "inputImage",
+                "imageUrl": "data:IMAGE_SENTINEL"
+              },
+              {
+                "type": "inputAudio",
+                "audioUrl": "data:AUDIO_SENTINEL"
+              }
+            ],
+            "success": null
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "completed",
+        "status": "failed",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": null,
+        "error_present": null,
+        "source_inconsistent": false,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "ended",
+        "outcome": "failed",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    },
+    {
+      "name": "172-dynamic-start-unexpected-success-inconsistent",
+      "initialized_version": "0.172.0",
+      "source_notification": {
+        "method": "item/started",
+        "params": {
+          "threadId": "fixture-thread",
+          "turnId": "fixture-turn",
+          "item": {
+            "type": "dynamicToolCall",
+            "id": "fixture-item",
+            "tool": "fixture_tool",
+            "status": "inProgress",
+            "arguments": {
+              "do_not_capture": "ARGUMENT_SENTINEL",
+              "env": {
+                "do_not_capture": "ENV_SENTINEL"
+              }
+            },
+            "namespace": "fixture_namespace",
+            "contentItems": null,
+            "success": true
+          }
+        }
+      },
+      "expected_kind": "dynamic",
+      "expected_frame": {
+        "type": "activity_observation",
+        "profile": "codex-dynamic-v1",
+        "runtime_session_id": "fixture-thread",
+        "turn_id": "fixture-turn",
+        "item_id": "fixture-item",
+        "phase": "started",
+        "status": "inProgress",
+        "server": null,
+        "namespace": "fixture_namespace",
+        "tool": "fixture_tool",
+        "labels_limited": false,
+        "success": true,
+        "error_present": null,
+        "source_inconsistent": true,
+        "input_omitted": true,
+        "result_text_omitted": true,
+        "error_text_omitted": true
+      },
+      "expected_state": {
+        "lifecycle": "running",
+        "outcome": "unknown",
+        "conflict": false
+      },
+      "expected_body_sentinels_absent": [
+        "ARGUMENT_SENTINEL",
+        "ENV_SENTINEL",
+        "RESULT_SENTINEL",
+        "STRUCTURED_SENTINEL",
+        "META_SENTINEL",
+        "BINARY_SENTINEL",
+        "IMAGE_SENTINEL",
+        "AUDIO_SENTINEL",
+        "ERROR_SENTINEL"
+      ]
+    }
+  ],
+  "golden_identity_examples": [
+    {
+      "kind": "mcp",
+      "subject": "tool-a54a5f39f3796470d18d7c95e0130adca3d22d5b14129c0ee5a891892eb8e8ae",
+      "started": "act-19f6fa51dec6a300f76613ee2aa81e5897159420db9d058b5b3c6761b984996e",
+      "completed": "act-f3846f3e3f332df35225c99e6559ebcf0dd62e6c3999b1bd28ffc15d4a6d2bcd",
+      "namespace_note": "Origin account/owner route must scope these; observed machine label is not authority"
+    },
+    {
+      "kind": "dynamic",
+      "subject": "tool-452143c5aaee8679cbda58f6f333d90ed458b484f6a9b2c1d3adb377abf06155",
+      "started": "act-119715b9590955278eb5b23a24d6624d28e232478eca4506724142f1503f5e1c",
+      "completed": "act-714158d9f03af70c75c0109e02970d78ea4e9c6fa659dfbd4aa40d68db085aa2",
+      "namespace_note": "Origin account/owner route must scope these; observed machine label is not authority"
+    }
+  ],
+  "negative_and_composition_matrix": [
+    {
+      "case": "unknown-initialized-version",
+      "values": [
+        "0.173.0",
+        "0.174.1",
+        "0.175.0",
+        "0.174.0-alpha.1",
+        "unrecognized"
+      ],
+      "expect": "profile off, no new-family frame"
+    },
+    {
+      "case": "missing-empty-over128-or-CR-LF-NUL-native-ID",
+      "expect": "drop, never trim/hash label or create random identity"
+    },
+    {
+      "case": "wrong-family/profile/unknown-wire-field",
+      "expect": "strict decoder rejects before admission"
+    },
+    {
+      "case": "unsupported-phase-status",
+      "values": [
+        "started+completed",
+        "completed+inProgress",
+        "completed+cancelled",
+        "completed+declined"
+      ],
+      "expect": "drop/partial, no manufactured command states"
+    },
+    {
+      "case": "missing-tool-or-MCP-server-label",
+      "expect": "drop unsupported shape"
+    },
+    {
+      "case": "UTF8-name-over128-and-control-label",
+      "expect": "UTF8 boundary cut/control replacement, labels_limited, native IDs unchanged"
+    },
+    {
+      "case": "source-item/tool/call-server-request",
+      "expect": "NOT capture or respond; execution/control ownership unchanged"
+    },
+    {
+      "case": "thread/read-finishTurn-raw-legacy-events",
+      "expect": "NO typed live capture"
+    },
+    {
+      "case": "preexisting-unsubscribed-thread-and-reconnect",
+      "expect": "no fabricated delivery; no resume or private RPC"
+    },
+    {
+      "case": "new-thread-autoattach-source-model",
+      "expect": "eligible real item notification in faithful OFFLINE fixture only"
+    },
+    {
+      "case": "wrong-current-socket-or-runtime/durable-binding",
+      "expect": "drop even with syntactically valid body"
+    },
+    {
+      "case": "completed-without-current-or-retained-start",
+      "expect": "drop, do not invent start"
+    },
+    {
+      "case": "late-end-after-turn-completed-with-exact-retained-start",
+      "expect": "admit on current socket/binding"
+    },
+    {
+      "case": "same-ID-replay-after-reconnect/restart",
+      "expect": "one first row/server timestamp, no repeated fanout/renewal"
+    },
+    {
+      "case": "same-subject-phase-label/status-drift",
+      "expect": "immutable first + one durable reference-only conflict marker; sticky unknown, no conflicting body"
+    },
+    {
+      "case": "mixed-command/MCP/dynamic-burst",
+      "expect": "SHARED16/sec+128starts+oneworker/onepending; bounded lossy telemetry; RPC/readloop barrier unaffected"
+    },
+    {
+      "case": "retention-expiry-memory-GET-SSE/restart",
+      "expect": "same content cutoff; no rawbackfill/nonresurrection"
+    },
+    {
+      "case": "private-owner-and-real-anonymous-share-proxy",
+      "expect": "owner retained/live label/status positives; anonymous raw-byte absence of start/end/conflict label sentinels with public before/after controls"
+    },
+    {
+      "case": "old-native/web-client",
+      "expect": "skip new kind/profile, preserve ordinary event/cursor/legacy rows and command golden IDs"
+    },
+    {
+      "case": "new-client-unknown-kind/profile",
+      "expect": "skip safely, no universal supported/no-tools claim"
+    }
+  ]
+}

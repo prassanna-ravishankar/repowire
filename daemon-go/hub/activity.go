@@ -14,7 +14,7 @@ import (
 
 type commandAdmission struct {
 	mu sync.Mutex
-	// All fields guarded by mu. Bound tracked starts, not a general activity store.
+	// All fields guarded by mu. SHARED across command/MCP/dynamic, not per-family quotas.
 	runtimeSessionID string
 	durableSessionID string
 	starts           map[string]bool
@@ -48,7 +48,7 @@ func (h *Hub) ingestCommand(ctx context.Context, id proto.PeerID, conn *websocke
 	if h.store == nil || a == nil || !h.transport.IsCurrentConnection(id, conn) {
 		return
 	}
-	o, err := proto.DecodeCommandObservation(raw)
+	o, err := proto.DecodeActivityObservation(raw)
 	if err != nil {
 		return
 	}
@@ -56,7 +56,7 @@ func (h *Hub) ingestCommand(ctx context.Context, id proto.PeerID, conn *websocke
 	if !ok || p.Backend != proto.AgentCodex || p.Source != proto.SourceCodexAppServer {
 		return
 	}
-	if o.RuntimeSessionID != a.runtimeSessionID {
+	if o.RuntimeID() != a.runtimeSessionID {
 		return
 	}
 	current := h.commandAdmissionFor(ctx, id)
@@ -74,34 +74,26 @@ func (h *Hub) ingestCommand(ctx context.Context, id proto.PeerID, conn *websocke
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now().UTC()
-	second := now.Unix()
-	if a.second != second {
-		a.second = second
-		a.count = 0
-	}
-	a.count++
-	if a.count > 16 {
+	if !a.acceptRate(now) {
 		return
-	} // telemetry is lossy/partial, never retry in a tight loop
+	} // shared lossy telemetry, never retry in a tight loop
 	subject := o.SubjectID(p.Machine, binding.RepowireSessionID)
 	if a.starts == nil {
 		a.starts = map[string]bool{}
 	}
-	if o.Phase == "started" && !a.starts[subject] && len(a.starts) >= 128 {
+	if o.PhaseName() == "started" && !a.starts[subject] && len(a.starts) >= 128 {
 		return
 	}
-	if o.Phase == "completed" && !a.starts[subject] {
-		start := o
-		start.Phase = "started"
-		found, readErr := h.store.RetainedActivity(ctx, start.EventID(p.Machine, binding.RepowireSessionID), h.attachmentRetention.ContentCutoff(now))
+	if o.PhaseName() == "completed" && !a.starts[subject] {
+		found, readErr := h.store.RetainedActivity(ctx, o.StartedEventID(p.Machine, binding.RepowireSessionID), h.attachmentRetention.ContentCutoff(now))
 		if readErr != nil || !found {
 			return
 		}
 	}
 	// Ownership is server-derived. Exclude changing peer labels from the durable
 	// payload so the exact same source observation is stable across reconnects.
-	data := map[string]any{"version": 1, "family": "tool", "kind": "command", "subject_id": subject,
-		"runtime_session_id": o.RuntimeSessionID, "repowire_session_id": binding.RepowireSessionID, "machine": p.Machine, "turn_id": o.TurnID,
+	data := map[string]any{"version": 1, "family": "tool", "kind": o.Kind(), "subject_id": subject,
+		"runtime_session_id": o.RuntimeID(), "repowire_session_id": binding.RepowireSessionID, "machine": p.Machine, "turn_id": o.NativeTurnID(),
 		"observation": o, "state": o.State(), "authority": "bridge_observed", "coverage": "partial", "freshness": "last_observed"}
 	e := peer.Event{EventID: o.EventID(p.Machine, binding.RepowireSessionID), Type: proto.ActivityEvent, Timestamp: now, PeerID: id, SessionID: proto.PeerID(binding.RepowireSessionID), Payload: data}
 	result, err := h.store.InsertActivity(ctx, e)
@@ -113,8 +105,8 @@ func (h *Hub) ingestCommand(ctx context.Context, id proto.PeerID, conn *websocke
 		// Preserve the first observation, but make ambiguity durable and visible.
 		// This marker carries references only, never the conflicting preview.
 		marker := peer.Event{EventID: e.EventID + "-conflict", Type: proto.ActivityEvent, Timestamp: now, PeerID: id, SessionID: e.SessionID, Payload: map[string]any{
-			"version": 1, "family": "tool", "kind": "command", "subject_id": subject, "runtime_session_id": o.RuntimeSessionID,
-			"repowire_session_id": binding.RepowireSessionID, "machine": p.Machine, "turn_id": o.TurnID, "conflict_phase": o.Phase,
+			"version": 1, "family": "tool", "kind": o.Kind(), "subject_id": subject, "runtime_session_id": o.RuntimeID(),
+			"repowire_session_id": binding.RepowireSessionID, "machine": p.Machine, "turn_id": o.NativeTurnID(), "conflict_phase": o.PhaseName(),
 			"state": proto.CommandState{Lifecycle: "unknown", Outcome: "unknown", Conflict: true}, "authority": "daemon_recorded", "coverage": "partial", "freshness": "last_observed"}}
 		inserted, markerErr := h.store.InsertActivity(ctx, marker)
 		if markerErr != nil {
@@ -126,10 +118,10 @@ func (h *Hub) ingestCommand(ctx context.Context, id proto.PeerID, conn *websocke
 		}
 		return
 	}
-	if o.Phase == "started" {
+	if o.PhaseName() == "started" {
 		a.starts[subject] = true
 	}
-	if o.Phase == "completed" {
+	if o.PhaseName() == "completed" {
 		delete(a.starts, subject)
 	}
 	if result == "inserted" {
@@ -153,4 +145,16 @@ func (h *Hub) filterActivity(events []map[string]any, now time.Time) []map[strin
 		out = append(out, e)
 	}
 	return out
+}
+
+// Caller holds a.mu. One counter for all reviewed families; the explicit clock
+// permits deterministic quota tests without waiting on real second boundaries.
+func (a *commandAdmission) acceptRate(now time.Time) bool {
+	second := now.Unix()
+	if a.second != second {
+		a.second = second
+		a.count = 0
+	}
+	a.count++
+	return a.count <= 16
 }
