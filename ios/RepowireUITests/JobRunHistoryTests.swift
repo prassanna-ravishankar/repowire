@@ -26,6 +26,7 @@ final class JobRunHistoryTests: XCTestCase {
         let recurring = app.buttons["jobs.recurring.cal-audit"].waitToAppear()
         XCTAssertTrue(recurring.isHittable, "The initial recurring job must be reachable before navigation")
         recurring.tap()
+        app.reveal(app.buttons["jobs.history.expand"]).tap()
         let newest = app.buttons["jobs.history.history-audit-0"]
         app.reveal(newest).waitToAppear()
         XCTAssertGreaterThanOrEqual(newest.frame.height, 44)
@@ -58,6 +59,7 @@ final class JobRunHistoryTests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         app.reveal(app.buttons["jobs.recurring.cal-first"]).tap()
         revealFirstRunCopy(app.staticTexts["No run recorded yet."], in: app).waitToAppear()
+        app.reveal(app.buttons["jobs.history.expand"]).tap()
         app.reveal(app.staticTexts["No retained runs recorded."]).waitToAppear()
         capture(app, "\(variant)--first-run-history")
         app.terminate()
@@ -93,6 +95,7 @@ final class JobRunHistoryTests: XCTestCase {
         app.launch()
         app.tab("Jobs")
         app.reveal(app.buttons["jobs.recurring.cal-audit"]).tap()
+        app.reveal(app.buttons["jobs.history.expand"]).tap()
         app.reveal(app.buttons["jobs.history.history-audit-0"]).waitToAppear()
         try app.performAccessibilityAudit()
     }
