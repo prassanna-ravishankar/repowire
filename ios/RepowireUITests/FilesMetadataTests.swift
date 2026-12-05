@@ -23,9 +23,20 @@ final class FilesMetadataTests: XCTestCase {
         XCTAssertEqual(source.count, 1)
         requireControl(source.element, in: complete)
         source.element.tap()
-        XCTAssertTrue(complete.buttons["Files in this message"].waitToAppear().exists)
-        XCTAssertTrue(complete.staticTexts["Files fixture original source message."].exists)
-        capture(complete, "Exact original source after metadata navigation")
+        capture(complete, "After Show source before dismissal and destination assertions")
+        let filesDismissed = complete.navigationBars["Files"].waitForNonExistence(timeout: 5)
+        let sourceActionsGone = complete.buttons["Show source"].waitForNonExistence(timeout: 5)
+        let originals = complete.staticTexts.matching(identifier: "Orchestrator: Files fixture original source message.")
+        let originalAppeared = originals.element.waitForExistence(timeout: 5)
+        let originalCount = originals.count
+        capture(complete, "Returned source combined sender and text after Files dismissal")
+        XCTAssertTrue(filesDismissed && sourceActionsGone)
+        XCTAssertTrue(originalAppeared)
+        XCTAssertEqual(originalCount, 1)
+        requireControl(originals.element, in: complete)
+        // Native pixels/label prove this one fixture's destination. Canonical
+        // source tuple, reference and connection scope are separate model tests.
+        XCTAssertTrue(complete.buttons["Files in this message"].exists)
         complete.terminate()
 
         let limited = open(mode: "limited", dark: true)
