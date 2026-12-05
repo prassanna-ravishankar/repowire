@@ -41,8 +41,8 @@ struct JobRunHistoryView: View {
                         Text("Open to read retained runs").font(.caption).foregroundStyle(Theme.Palette.muted)
                     }
                 }
+                .accessibilityIdentifier("jobs.history.expand")
             }
-            .accessibilityIdentifier("jobs.history.expand")
             .task(id: expanded ? readKey : nil) {
                 guard expanded, loadedKey != readKey, !Task.isCancelled else { return }
                 await read(reset: true)
