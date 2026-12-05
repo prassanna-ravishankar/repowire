@@ -17,33 +17,46 @@ final class JobDetailTruthTests: XCTestCase {
         independentReadStates()
     }
 
+    func testIndependentResourceReadStates() {
+        continueAfterFailure = false
+        independentReadStates()
+    }
+
+    func testAccessibilityDetailPresentation() {
+        continueAfterFailure = false
+        reportVariants(["accessibility-xxxl"])
+    }
+
     private func reportVariants(_ variants: [String]) {
         for variant in variants {
             let app = launch("report", variant: variant)
-            app.staticTexts["Agent’s report · preview"].waitToAppear()
+            visible(app.staticTexts["Agent’s report · preview"], app, towardEarlier: false, requiresFullBounds: false).waitToAppear()
             XCTAssertFalse(app.staticTexts[tail].exists)
             capture(app, "\(variant)--report-preview")
             let disclosure = app.buttons["jobs.report.expand"]
-            visible(disclosure, app).tap()
-            visible(app.staticTexts[tail], app).waitToAppear()
+            visible(disclosure, app, towardEarlier: false).tap()
+            visible(app.staticTexts[tail], app, towardEarlier: false, requiresFullBounds: false).waitToAppear()
             // Prove actual expanded/collapsed content, not a container ID that
             // SwiftUI can flatten out of the accessibility tree.
-            visible(disclosure, app).tap()
+            visible(disclosure, app, towardEarlier: true).tap()
             app.staticTexts[tail].waitToDisappear()
-            visible(disclosure, app).tap()
-            visible(app.staticTexts[tail], app).waitToAppear()
+            visible(disclosure, app, towardEarlier: true).tap()
+            visible(app.staticTexts[tail], app, towardEarlier: false, requiresFullBounds: false).waitToAppear()
             capture(app, "\(variant)--complete-report-tail")
-            visible(app.element("jobs.instructions.expand"), app).tap()
-            visible(app.staticTexts["Fixture instructions: inspect recorded output only; do not send messages."], app).waitToAppear()
+            visible(app.element("jobs.instructions.expand"), app, towardEarlier: false).tap()
+            visible(
+                app.staticTexts["Fixture instructions: inspect recorded output only; do not send messages."], app, towardEarlier: false,
+                requiresFullBounds: false
+            ).waitToAppear()
             capture(app, "\(variant)--instructions")
             XCTAssertFalse(app.buttons["jobs.history.history-audit-0"].exists)
-            visible(app.element("jobs.history.expand"), app).tap()
+            visible(app.element("jobs.history.expand"), app, towardEarlier: true).tap()
             let exact = app.buttons["jobs.history.history-audit-0"].waitToAppear()
-            visible(exact, app)
+            visible(exact, app, towardEarlier: false)
             capture(app, "\(variant)--retained-history")
             exact.tap()
             app.navigationBars["Run details"].waitToAppear()
-            app.staticTexts["Agent’s report · preview"].waitToAppear()
+            visible(app.staticTexts["Agent’s report · preview"], app, towardEarlier: false, requiresFullBounds: false).waitToAppear()
             app.navigationBars.buttons.firstMatch.tap()
             app.navigationBars["Recurring job"].waitToAppear()
             XCTAssertTrue(app.buttons["jobs.history.history-audit-0"].exists)
@@ -54,6 +67,7 @@ final class JobDetailTruthTests: XCTestCase {
 
     private func independentReadStates() {
         let missing = launch("latestMissing")
+        capture(missing, "latest404--before-assertions")
         missing.staticTexts["The latest run is no longer available."].waitToAppear()
         XCTAssertFalse(missing.buttons["jobs.latest"].exists)
         XCTAssertFalse(missing.staticTexts["No run recorded yet."].exists)
@@ -63,6 +77,7 @@ final class JobDetailTruthTests: XCTestCase {
         missing.terminate()
 
         let history = launch("historyMissing")
+        capture(history, "history404--before-assertions")
         history.staticTexts["No final report yet."].waitToAppear()
         XCTAssertTrue(history.buttons["jobs.latest"].exists)
         visible(history.element("jobs.history.expand"), history).tap()
@@ -76,6 +91,7 @@ final class JobDetailTruthTests: XCTestCase {
         history.terminate()
 
         let retry = launch("reportRetry")
+        capture(retry, "report503--before-assertions")
         visible(retry.buttons["jobs.retry.report"], retry).waitToAppear()
         XCTAssertTrue(retry.staticTexts["Completed"].exists)
         capture(retry, "report503--valid-status")
@@ -122,14 +138,23 @@ final class JobDetailTruthTests: XCTestCase {
     }
 
     @discardableResult
-    private func visible(_ element: XCUIElement, _ app: XCUIApplication) -> XCUIElement {
+    private func visible(
+        _ element: XCUIElement, _ app: XCUIApplication, towardEarlier: Bool? = nil, requiresFullBounds: Bool = true
+    ) -> XCUIElement {
         for step in 0...18 {
             let top = app.navigationBars.firstMatch.frame.maxY
             let bottom = app.tabBars.firstMatch.frame.minY
-            if element.exists, element.isHittable, element.frame.minY >= top, element.frame.maxY <= bottom { return element }
+            if element.exists {
+                let inViewport =
+                    requiresFullBounds
+                    ? element.frame.minY >= top && element.frame.maxY <= bottom
+                    : element.frame.maxY > top && element.frame.minY < bottom
+                if element.isHittable, inViewport { return element }
+            }
             guard step < 18 else { break }
             let list = app.collectionViews.firstMatch
-            let direction: CGFloat = element.exists && element.frame.minY < top ? 0.8 : 0.2
+            let earlier = towardEarlier ?? (element.exists && element.frame.minY < top)
+            let direction: CGFloat = earlier ? 0.8 : 0.2
             list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
                 forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: direction)))
         }

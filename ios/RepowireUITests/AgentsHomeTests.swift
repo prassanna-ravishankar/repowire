@@ -44,6 +44,34 @@ final class AgentsHomeTests: XCTestCase {
         independentReadsAndPresentation()
     }
 
+    func testAccessibilityHistoryPresentation() {
+        continueAfterFailure = false
+        let app = XCUIApplication.fixtures(
+            textSize: "UICTContentSizeCategoryAccessibilityXXXL", extra: ["-agentsHomeFixture", "pages"])
+        app.launch()
+        app.tab("Agents")
+        visible(app.buttons["agents.history"], app, towardEarlier: false).tap()
+        app.navigationBars["History"].waitToAppear()
+        let row = app.buttons["jobs.recurring.cal-cancelled"]
+        visible(row, app, towardEarlier: false, requiresFullBounds: false)
+        XCTAssertTrue(row.label.contains("Earlier cancelled schedule"))
+        XCTAssertTrue(row.label.contains("Schedule cancelled"))
+        // Combined row semantics do not establish full physical visibility.
+        // These bounded viewport samples require separate manual title/state review.
+        capture(app, "accessibility-xxxl--history-title-portion")
+        for portion in 1...2 {
+            let list = app.collectionViews.firstMatch
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55)).press(
+                forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
+            capture(app, "accessibility-xxxl--history-state-portion-\(portion)")
+        }
+        let facts = XCTAttachment(string: app.debugDescription)
+        facts.name = "accessibility-xxxl--history-semantic-hierarchy"
+        facts.lifetime = .keepAlways
+        add(facts)
+        app.terminate()
+    }
+
     private func independentReadsAndPresentation() {
         let failure = XCUIApplication.fixtures(extra: ["-agentsHomeFixture", "jobsUnavailable"])
         failure.launch()
@@ -110,14 +138,23 @@ final class AgentsHomeTests: XCTestCase {
     }
 
     @discardableResult
-    private func visible(_ element: XCUIElement, _ app: XCUIApplication) -> XCUIElement {
+    private func visible(
+        _ element: XCUIElement, _ app: XCUIApplication, towardEarlier: Bool? = nil, requiresFullBounds: Bool = true
+    ) -> XCUIElement {
         for step in 0...18 {
             let top = app.navigationBars.firstMatch.frame.maxY
             let bottom = app.tabBars.firstMatch.frame.minY
-            if element.exists, element.isHittable, element.frame.minY >= top, element.frame.maxY <= bottom { return element }
+            if element.exists {
+                let inViewport =
+                    requiresFullBounds
+                    ? element.frame.minY >= top && element.frame.maxY <= bottom
+                    : element.frame.maxY > top && element.frame.minY < bottom
+                if element.isHittable, inViewport { return element }
+            }
             guard step < 18 else { break }
             let list = app.collectionViews.firstMatch
-            let direction: CGFloat = element.exists && element.frame.minY < top ? 0.8 : 0.2
+            let earlier = towardEarlier ?? (element.exists && element.frame.minY < top)
+            let direction: CGFloat = earlier ? 0.8 : 0.2
             list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
                 forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: direction)))
         }
