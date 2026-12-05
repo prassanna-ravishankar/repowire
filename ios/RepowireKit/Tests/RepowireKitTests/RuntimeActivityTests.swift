@@ -70,8 +70,8 @@ import Testing
         #expect(window.rows(for: scope()).count == 1)
         let row = try #require(window.rows(for: scope()).first)
         #expect(row.state == CommandActivityState(lifecycle: "ended", outcome: "unknown", conflict: false))
-        #expect(row.observation?.output == "")
-        #expect(row.observation?.exitCode == nil)
+        #expect(row.observation?.commandValue?.output == "")
+        #expect(row.observation?.commandValue?.exitCode == nil)
     }
 
     @Test func `references-only conflicts stay unknown in every replay order`() throws {
@@ -117,12 +117,15 @@ import Testing
         window.ingest(original, scope: scope())
         for index in 1...100 {
             var conflicting = original
-            conflicting.runtimeActivity?.observation?.command = "different \(index)"
+            if var observation = conflicting.runtimeActivity?.observation?.commandValue {
+                observation.command = "different \(index)"
+                conflicting.runtimeActivity?.observation = .command(observation)
+            }
             window.ingest(conflicting, scope: scope())
         }
         let row = try #require(window.rows(for: scope()).first)
         #expect(row.state.conflict && row.localConflict && row.state.outcome == "unknown")
-        #expect(row.observation?.command == "printf fixture")
+        #expect(row.observation?.commandValue?.command == "printf fixture")
         #expect(!window.clipped)
     }
 
