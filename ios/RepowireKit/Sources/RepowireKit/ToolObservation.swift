@@ -11,6 +11,12 @@ public enum ActivityObservation: Encodable, Hashable, Sendable {
         case .metadata(let value): value.phase
         }
     }
+    var itemId: String {
+        switch self {
+        case .command(let value): value.itemId
+        case .metadata(let value): value.itemId
+        }
+    }
     public var commandValue: CommandObservation? {
         if case .command(let value) = self { value } else { nil }
     }
@@ -104,9 +110,7 @@ public struct ToolObservation: Codable, Hashable, Sendable {
 
     public func supported(kind: String) -> Bool {
         guard type == "activity_observation", inputOmitted, resultTextOmitted, errorTextOmitted,
-            [runtimeSessionId, turnId, itemId].allSatisfy({
-                !$0.isEmpty && $0.utf8.count <= 128 && !$0.contains(where: { "\r\n\0".contains($0) })
-            }),
+            [runtimeSessionId, turnId, itemId].allSatisfy(Self.validNativeID),
             !tool.isEmpty, Self.validLabel(tool), server.map(Self.validLabel) ?? true, namespace.map(Self.validLabel) ?? true
         else { return false }
         switch kind {
@@ -136,6 +140,9 @@ public struct ToolObservation: Codable, Hashable, Sendable {
         if phase == "started" { return success != nil || errorPresent == true }
         if profile == "codex-mcp-v1" { return status == "completed" && errorPresent == true }
         return success.map { status == "completed" && !$0 || status == "failed" && $0 } ?? false
+    }
+    static func validNativeID(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 128 && !value.contains(where: { "\r\n\0".contains($0) })
     }
     private static func validLabel(_ value: String) -> Bool {
         value.utf8.count <= 128 && value.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value != 127 }

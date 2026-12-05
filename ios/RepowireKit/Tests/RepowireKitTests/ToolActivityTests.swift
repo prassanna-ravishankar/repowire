@@ -240,4 +240,61 @@ import Testing
         #expect(row.localConflict && row.state.conflict && row.state.outcome == "unknown")
     }
 
+    @Test func `new metadata markers validate native runtime and turn IDs even without observations`() throws {
+        for name in ["mcp-refs-only-journal-conflict", "dynamic-refs-only-journal-conflict"] {
+            let original = try #require(roots()[name])
+            for field in ["runtime_session_id", "turn_id"] {
+                for invalid in ["", String(repeating: "x", count: 129), "bad\r\nID", "bad\0ID"] {
+                    var root = original
+                    root[field] = invalid
+                    #expect(try decode(root).runtimeActivity == nil)
+                }
+            }
+        }
+    }
+
+    @Test func `same kind subject collisions preserve the first known native item and turn in either order`() throws {
+        let values = try roots()
+        let firstRoot = try #require(values["dynamic-start"])
+        let first = try decode(firstRoot)
+        for field in ["item_id", "turn_id"] {
+            var otherRoot = try #require(values["dynamic-explicit-success"])
+            var observation = try #require(otherRoot["observation"] as? [String: Any])
+            observation[field] = "different-native-identity"
+            otherRoot["observation"] = observation
+            if field == "turn_id" { otherRoot["turn_id"] = "different-native-identity" }
+            let other = try decode(otherRoot)
+            for sequence in [[first, other], [other, first]] {
+                var window = ActivityWindow()
+                for event in sequence { window.ingest(event, scope: scope()) }
+                let row = try #require(window.rows(for: scope()).first)
+                #expect(row.observation == sequence[0].runtimeActivity?.observation)
+                #expect(row.localConflict && row.state.conflict && row.state.outcome == "unknown")
+                #expect(row.state.lifecycle == sequence[0].runtimeActivity?.state.lifecycle)
+            }
+        }
+    }
+
+    @Test func `marker prefix has no item until the first observation and bounded mismatched replays never replace it`() throws {
+        let values = try roots()
+        let marker = try decode(#require(values["dynamic-refs-only-journal-conflict"]))
+        let first = try decode(#require(values["dynamic-start"]))
+        var otherRoot = try #require(values["dynamic-explicit-success"])
+        var observation = try #require(otherRoot["observation"] as? [String: Any])
+        observation["item_id"] = "other-item"
+        otherRoot["observation"] = observation
+        let other = try decode(otherRoot)
+        for order in [[first, other], [other, first]] {
+            var window = ActivityWindow(observationLimit: 3)
+            window.ingest(marker, scope: scope())
+            window.ingest(order[0], scope: scope())
+            let compatible = try #require(window.rows(for: scope()).first)
+            #expect(!compatible.localConflict && compatible.observation == order[0].runtimeActivity?.observation)
+            for _ in 0..<100 { window.ingest(order[1], scope: scope()) }
+            let row = try #require(window.rows(for: scope()).first)
+            #expect(row.localConflict && row.state.outcome == "unknown" && !window.clipped)
+            #expect(row.observation == order[0].runtimeActivity?.observation)
+        }
+    }
+
 }

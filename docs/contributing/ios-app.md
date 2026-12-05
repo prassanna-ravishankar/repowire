@@ -263,7 +263,7 @@ its ordinary event and cursor.
 All families share the existing 512 KiB / 500 observation / 256 subject window,
 account/binding generation, read retry and whole-subject clipping uncertainty.
 Source inconsistency is sticky row evidence, distinct from journal conflict and
-local duplicate-ID conflict. It forces outcome unknown without manufacturing a
+local duplicate-ID or native-identity conflict. Same-subject records with different known native kind/turn/item preserve the first call instead of fusing previews; item-less markers do not invent an item mismatch. It forces outcome unknown without manufacturing a
 journal marker or persisting a second ledger. There are no new streams, polling,
 execution, parent/child inference, Files links or legacy-name deduplication.
 `-commandActivityFixture metadata` is an opt-in synthetic mixed renderer fixture;

@@ -79,6 +79,7 @@ public struct RuntimeActivity: Codable, Hashable, Sendable {
             ["running", "ended", "unknown"].contains(state.lifecycle),
             ["unknown", "succeeded", "failed", "declined"].contains(state.outcome)
         else { return false }
+        if kind != "command", ![runtimeSessionId, turnId].allSatisfy(ToolObservation.validNativeID) { return false }
         if state.conflict {
             return authority == "daemon_recorded" && observation == nil && state.lifecycle == "unknown" && state.outcome == "unknown"
                 && conflictPhase.map { ["started", "completed"].contains($0) } == true
@@ -192,6 +193,20 @@ public struct CommandActivityRow: Identifiable, Hashable, Sendable {
 
 /// Bounded snapshot, not a durable history cache or server-expiry guarantee.
 public struct ActivityWindow: Sendable {
+    /// An opaque subject must not fuse two known native calls.
+    private struct NativeIdentity {
+        let kind: String
+        let turn: String
+        var item: String?
+        init(_ value: RuntimeActivity) {
+            kind = value.kind
+            turn = value.turnId
+            item = value.observation?.itemId
+        }
+        func agrees(with other: Self) -> Bool {
+            kind == other.kind && turn == other.turn && (item == nil || other.item == nil || item == other.item)
+        }
+    }
     private struct Record: Sendable {
         var scope: ActivityReadScope
         var eventId: String
@@ -255,17 +270,22 @@ public struct ActivityWindow: Sendable {
     public func rows(for scope: ActivityReadScope) -> [CommandActivityRow] {
         var rows: [CommandActivityRow] = []
         var positions: [String: Int] = [:]
+        var identities: [String: NativeIdentity] = [:]
         for record in records where record.scope == scope {
             let value = record.activity
             let state =
                 record.localConflict
                 ? value.state.merging(.init(lifecycle: "unknown", outcome: "unknown", conflict: true)) : value.state
             if let index = positions[value.subjectId] {
-                rows[index].state = rows[index].state.merging(state)
-                if rows[index].kind != value.kind {
+                let incoming = NativeIdentity(value)
+                if let known = identities[value.subjectId], !known.agrees(with: incoming) {
                     rows[index].localConflict = true
-                    rows[index].state = rows[index].state.merging(.init(lifecycle: "unknown", outcome: "unknown", conflict: true))
+                    rows[index].state.outcome = "unknown"
+                    rows[index].state.conflict = true
+                    continue  // Preserve the first native call's lifecycle and preview; do not associate another call.
                 }
+                if identities[value.subjectId]?.item == nil, let item = incoming.item { identities[value.subjectId]?.item = item }
+                rows[index].state = rows[index].state.merging(state)
                 rows[index].localConflict = rows[index].localConflict || record.localConflict
                 // Prefer the retained completion preview, without reopening on a late start.
                 if rows[index].kind == value.kind, let observation = value.observation,
@@ -280,6 +300,7 @@ public struct ActivityWindow: Sendable {
                 }
             } else {
                 positions[value.subjectId] = rows.count
+                identities[value.subjectId] = NativeIdentity(value)
                 rows.append(
                     CommandActivityRow(
                         id: .init(scope: scope, subject: value.subjectId), state: state,
