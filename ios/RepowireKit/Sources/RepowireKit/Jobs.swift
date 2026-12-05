@@ -8,11 +8,51 @@ public struct RecurringJob: Codable, Hashable, Sendable, Identifiable {
     public var cron: String?
     public var nextDueAt: String?
     public var lastOccurrenceWorkId: String?
+    public var lastMaterializedAt: String?
     public var assignedPeerId: String?
     public var updatedAt: String?
     public var execution: JobExecution?
 
     public var id: String { calendarId }
+}
+
+/// Uses the calendar's recorded occurrence creation time, never its edit time.
+public enum RecurringJobSort: String, CaseIterable, Sendable {
+    case name, latestRunCreated
+
+    public func sorted(_ jobs: [RecurringJob]) -> [RecurringJob] {
+        jobs.sorted { first, second in
+            if self == .latestRunCreated {
+                let a = first.lastOccurrenceWorkId.flatMap { $0.isEmpty ? nil : first.lastMaterializedAt.flatMap(MeshEvent.parseDate) }
+                let b = second.lastOccurrenceWorkId.flatMap { $0.isEmpty ? nil : second.lastMaterializedAt.flatMap(MeshEvent.parseDate) }
+                if a != b {
+                    if let a, let b { return a > b }
+                    return a != nil
+                }
+                return first.id < second.id
+            }
+            let order = (first.title ?? first.id).localizedStandardCompare(second.title ?? second.id)
+            return order == .orderedSame ? first.id < second.id : order == .orderedAscending
+        }
+    }
+}
+
+public enum JobAttemptExecutor: Equatable, Sendable {
+    case sharedWithRun
+    case recordedPeerId(String)
+    case unknown
+}
+
+extension JobStatus {
+    /// Both references come from this same work record on its owning machine.
+    /// No friendly names or current peer aliases participate in the comparison.
+    public func executorForAttempt(at index: Int) -> JobAttemptExecutor {
+        guard let attempts = runner?.attempts, attempts.indices.contains(index),
+            let peerId = attempts[index].assignedPeerId, !peerId.isEmpty
+        else { return .unknown }
+        if let runPeerId = assignedPeerId, !runPeerId.isEmpty, runPeerId == peerId { return .sharedWithRun }
+        return .recordedPeerId(peerId)
+    }
 }
 
 /// Detail is read only for the selected work record, never for every list row.

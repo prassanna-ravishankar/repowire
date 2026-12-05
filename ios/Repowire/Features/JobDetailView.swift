@@ -225,9 +225,11 @@ struct JobRunDetail: View {
                                 if let date = attempt.completedAt.flatMap(jobDate) {
                                     LabeledContent("Finished") { Text(date, format: .dateTime.month().day().hour().minute()) }
                                 }
-                                if let agent = attempt.assignedPeerId { agentRow(agent) }
-                                if let attemptId = attempt.attemptId {
-                                    Text(attemptId).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
+                                switch status.executorForAttempt(at: index) {
+                                case .sharedWithRun:
+                                    Text("Uses the run executor in Run context.").font(.caption).foregroundStyle(Theme.Palette.muted)
+                                case .recordedPeerId(let agent): agentRow(agent)
+                                case .unknown: LabeledContent("Agent", value: "Not recorded")
                                 }
                             }
                         }
@@ -242,7 +244,7 @@ struct JobRunDetail: View {
                         }
                     }
                 }
-                Section("Context") {
+                Section("Run context") {
                     if status.sourceKind == "calendar", let parent = status.sourceId,
                         let template = model.recurringJobs.first(where: { $0.id == parent })
                     {
@@ -252,7 +254,11 @@ struct JobRunDetail: View {
                             LabeledContent("Recurring job", value: template.title ?? "Recurring job")
                         }
                     }
-                    if let agent = status.assignedPeerId { agentRow(agent) }
+                    if let agent = status.assignedPeerId, !agent.isEmpty {
+                        agentRow(agent)
+                    } else {
+                        LabeledContent("Agent", value: "Not recorded")
+                    }
                     if let date = status.dueAt.flatMap(jobDate) {
                         LabeledContent("Scheduled for") { Text(date, format: .dateTime.month().day().hour().minute()) }
                     }
@@ -273,6 +279,27 @@ struct JobRunDetail: View {
                     DisclosureGroup("Technical details") {
                         if let execution = status.execution { JobExecutionDetails(execution: execution) }
                         LabeledContent("Run ID") { Text(id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+                        if let agent = status.assignedPeerId {
+                            LabeledContent("Run executor ID") { Text(agent).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+                        }
+                        if let attempts = status.runner?.attempts {
+                            ForEach(Array(attempts.enumerated()), id: \.offset) { index, attempt in
+                                if attempt.attemptId != nil || attempt.assignedPeerId != nil {
+                                    DisclosureGroup("Attempt \(index + 1) · \(JobState(attempt.status).label)") {
+                                        if let attemptId = attempt.attemptId {
+                                            LabeledContent("Attempt ID") {
+                                                Text(attemptId).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
+                                            }
+                                        }
+                                        if let agent = attempt.assignedPeerId {
+                                            LabeledContent("Recorded executor ID") {
+                                                Text(agent).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if let reason = status.stateReason { Text(reason).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                         if let phase = status.phase { LabeledContent("Phase", value: phase) }
                     }
