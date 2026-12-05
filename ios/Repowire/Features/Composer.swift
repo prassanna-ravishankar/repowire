@@ -346,7 +346,6 @@ struct Composer: View {
             } action: {
                 compositionSize = $0
             }
-            .accessibilityIdentifier("composer.content")
         }
         .frame(height: height.map { min($0, total ?? $0) })
         // Do not disable this scroll view through the environment: that would

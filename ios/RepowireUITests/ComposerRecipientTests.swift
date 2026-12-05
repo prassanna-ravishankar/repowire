@@ -99,11 +99,12 @@ final class ComposerRecipientTests: XCTestCase {
         let destination = sheet.staticTexts["composer.destination"]
         let context = sheet.scrollViews["composer.context.scroll"]
         let whole = sheet.scrollViews["composer.scroll"]
-        let content = sheet.descendants(matching: .any)["composer.content"]
+        let contentCandidates = replyContent(in: sheet)
+        let content = contentCandidates.element(boundBy: 0)
         let attach = sheet.buttons["composer.attach"]
         let send = sheet.buttons["composer.send"]
         checkReplyLayout(app, sheet: sheet, name: "Portrait context overflow with genuinely fitting outer content") {
-            guard context.exists, whole.exists, content.exists, field.exists, destination.exists,
+            guard context.exists, whole.exists, contentCandidates.count == 1, content.exists, field.exists, destination.exists,
                 attach.exists, send.exists, app.keyboards.firstMatch.exists,
                 sheet.descendants(matching: .any)["composer.attachment"].exists
             else { return false }
@@ -117,7 +118,7 @@ final class ComposerRecipientTests: XCTestCase {
         context.swipeUp()
         checkReplyLayout(app, sheet: sheet, name: "User scrolled context to machine suffix; input stayed pinned") {
             let end = destination.frame.maxY
-            return end <= context.frame.maxY && end > context.frame.minY
+            return contentCandidates.count == 1 && end <= context.frame.maxY && end > context.frame.minY
                 && field.frame == pinnedInput && whole.frame.contains(content.frame)
                 && field.isHittable && attach.isHittable && send.isHittable
         }
@@ -125,7 +126,7 @@ final class ComposerRecipientTests: XCTestCase {
         XCUIDevice.shared.orientation = .landscapeLeft
         checkReplyLayout(app, sheet: sheet, name: "Actual landscape canvas below usable input plus context minimum") {
             guard app.frame.width > app.frame.height, app.keyboards.firstMatch.exists,
-                whole.exists, content.exists, context.exists, field.exists, attach.exists, send.exists,
+                whole.exists, contentCandidates.count == 1, content.exists, context.exists, field.exists, attach.exists, send.exists,
                 field.value as? String == ""
             else { return false }
             // The empty field is this landscape's actual usable line, not a
@@ -140,7 +141,7 @@ final class ComposerRecipientTests: XCTestCase {
         whole.swipeDown()
         whole.swipeDown()
         checkReplyLayout(app, sheet: sheet, name: "Whole composition user scroll: identity beginning") {
-            destination.frame.minY >= whole.frame.minY && destination.frame.minY < whole.frame.maxY
+            contentCandidates.count == 1 && destination.frame.minY >= whole.frame.minY && destination.frame.minY < whole.frame.maxY
                 && destination.label == prefix + " · build-box"
         }
         // A slow half-viewport reading drag, rather than an offset write or a
@@ -149,7 +150,7 @@ final class ComposerRecipientTests: XCTestCase {
         let end = whole.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
         checkReplyLayout(app, sheet: sheet, name: "Whole composition user reading: machine suffix") {
-            destination.frame.maxY <= whole.frame.maxY && destination.frame.maxY > whole.frame.minY
+            contentCandidates.count == 1 && destination.frame.maxY <= whole.frame.maxY && destination.frame.maxY > whole.frame.minY
         }
         whole.swipeUp()
         whole.swipeUp()
@@ -227,21 +228,29 @@ final class ComposerRecipientTests: XCTestCase {
     }
 
     private func checkReplyLayout(_ app: XCUIApplication, sheet: XCUIElement, name: String, condition: @escaping () -> Bool) {
-        let ready = NSPredicate { _, _ in condition() }
+        let ready = NSPredicate { _, _ in self.replyContent(in: sheet).count == 1 && condition() }
         let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 10)
         captureReplyLayout(app, sheet: sheet, name: name)
         XCTAssertEqual(result, .completed, name)
     }
 
+    /// Observe the native content owner, never give a layout-only ancestor an
+    /// identifier that can override its accessible descendants. No interaction
+    /// uses this query; conditions require its direct container to be unique.
+    private func replyContent(in sheet: XCUIElement) -> XCUIElementQuery {
+        sheet.scrollViews["composer.scroll"].children(matching: .other).containing(.textView, identifier: "composer.text")
+    }
+
     private func captureReplyLayout(_ app: XCUIApplication, sheet: XCUIElement, name: String) {
         let field = sheet.textViews["composer.text"]
+        let containers = replyContent(in: sheet).allElementsBoundByIndex
         let facts = XCTAttachment(
             string: """
                 uptime=\(ProcessInfo.processInfo.systemUptime) orientation=\(XCUIDevice.shared.orientation.rawValue)
                 window=\(app.frame) sheet=\(sheet.frame) usable=\(usableBounds(app, scope: sheet))
                 context \(sample(sheet.scrollViews["composer.context.scroll"]))
                 outer \(sample(sheet.scrollViews["composer.scroll"]))
-                content \(sample(sheet.descendants(matching: .any)["composer.content"]))
+                content direct-container count=\(containers.count) samples=\(containers.map(sample))
                 attach \(sample(sheet.buttons["composer.attach"]))
                 send \(sample(sheet.buttons["composer.send"]))
                 field focus/caret snapshot BEFORE any subsequent action:
