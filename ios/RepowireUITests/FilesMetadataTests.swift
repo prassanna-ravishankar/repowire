@@ -48,50 +48,152 @@ final class FilesMetadataTests: XCTestCase {
         capture(limited, "Dark limited metadata is not a complete file history")
         limited.terminate()
 
-        let unsupported = open(mode: "unsupported", large: true)
-        XCTAssertFalse(unsupported.buttons["Files in this message"].exists)
-        let picker = unsupported.buttons["conversation.talkingTo"].waitToAppear()
-        requireControl(picker, in: unsupported)
+        unsupportedInspection()
+    }
+
+    func testUnsupportedFilesMetadataAtAccessibilityXXXL() {
+        unsupportedInspection()
+    }
+
+    private func unsupportedInspection() {
+        let app = open(mode: "unsupported", large: true)
+        XCTAssertFalse(app.buttons["Files in this message"].exists)
+        let picker = app.buttons["conversation.talkingTo"].waitToAppear()
+        requireControl(picker, in: app)
         picker.tap()
-        let agent = unsupported.buttons["picker.orchestrator"].waitToAppear()
-        requireControl(agent, in: unsupported)
+        let agent = app.buttons["picker.orchestrator"].waitToAppear()
+        requireControl(agent, in: app)
         agent.tap()
-        let info = unsupported.buttons["conversation.info"].waitToAppear()
-        requireControl(info, in: unsupported)
+        let info = app.buttons["conversation.info"].waitToAppear()
+        requireControl(info, in: app)
         info.tap()
-        unsupported.swipeUp()  // Expand the existing medium About sheet.
-        let machines = unsupported.staticTexts.matching(identifier: "info.machine")
-        let machine = machines.element.waitToAppear()
-        capture(unsupported, "Unsupported metadata About entry before scoped reveal")
-        guard machines.count == 1, machine.label == "Machine, studio" else {
-            XCTFail("Expected the canonical studio machine leaf")
+        app.swipeUp()  // Expand the existing medium About sheet.
+        let machines = app.staticTexts.matching(identifier: "info.machine")
+        let appeared = machines.element.waitForExistence(timeout: 5)
+        capture(app, "Unsupported About canonical route before reading")
+        guard appeared, machines.count == 1, machines.element.label == "Machine, studio (home)" else {
+            XCTFail("Expected the recorded canonical home machine label; no gesture")
             return
         }
-        let owners = unsupported.collectionViews.containing(.staticText, identifier: "info.machine")
-        let ownerCount = owners.count
-        let ownerFrame = ownerCount == 1 ? owners.element.frame : .zero
-        let machineFrame = machine.frame
-        let operands = XCTAttachment(string: "ownerCount=\(ownerCount) owner=\(ownerFrame) machine=\(machineFrame)")
-        operands.name = "Canonical About machine owner operands"
-        operands.lifetime = .keepAlways
-        add(operands)
-        guard ownerCount == 1, [ownerFrame.minX, ownerFrame.minY, ownerFrame.width, ownerFrame.height].allSatisfy({ $0.isFinite }),
-            !ownerFrame.isEmpty, ownerFrame.contains(machineFrame)
-        else {
-            XCTFail("Expected one About list owning the canonical machine leaf")
-            return
+        // The partly visible machine row is NOT a gesture target. The observed
+        // Focus row is fully readable; Files follows the known reference sections.
+        guard
+            let files = readFilesListTarget(
+                app, title: "Orchestrator",
+                anchor: "Focus, Coordinating the iOS redesign and the relay fix rollout",
+                target: app.buttons.matching(identifier: "info.files"), control: true, name: "About Files entry")
+        else { return }
+        requireControl(files, in: app)
+        files.tap()
+        let unavailable = app.staticTexts.matching(identifier: "File metadata is unavailable on this connection.")
+        guard
+            readFilesListTarget(
+                app, title: "Files", anchor: "Orchestrator · loaded Direct messages",
+                target: unavailable, control: false, name: "Unsupported metadata explanation") != nil
+        else { return }
+        XCTAssertEqual(unavailable.count, 1)
+        XCTAssertFalse(app.staticTexts["release-notes.txt"].exists)
+        capture(app, "Named Accessibility XXXL unsupported metadata readable portion")
+    }
+
+    /// Local to the two Files inspection lists. Direction is established by
+    /// their source order; this is bounded reading, never a tap retry/fallback.
+    private func readFilesListTarget(
+        _ app: XCUIApplication, title: String, anchor: String, target: XCUIElementQuery, control: Bool, name: String
+    ) -> XCUIElement? {
+        let anchors = app.staticTexts.matching(identifier: anchor)
+        let anchorAppeared = anchors.element.waitForExistence(timeout: 5)
+        let initialOwners = app.collectionViews.containing(.staticText, identifier: anchor)
+        let bars = app.navigationBars.matching(identifier: title)
+        capture(app, name + " initial owner before assertions")
+        guard anchorAppeared, anchors.count == 1, initialOwners.count == 1, bars.count == 1 else {
+            XCTFail("Expected one exact Files inspection anchor/list/navigation owner")
+            return nil
         }
-        requireControl(machine, in: unsupported)
-        machine.swipeUp()  // One scoped native list gesture; no row or direction fallback.
-        let files = unsupported.buttons.matching(identifier: "info.files")
-        _ = files.element.waitToAppear()
-        capture(unsupported, "Files entry in canonical agent inspection")
-        XCTAssertEqual(files.count, 1)
-        requireControl(files.element, in: unsupported)
-        files.element.tap()
-        XCTAssertTrue(unsupported.staticTexts["File metadata is unavailable on this connection."].waitToAppear().exists)
-        XCTAssertFalse(unsupported.staticTexts["release-notes.txt"].exists)
-        capture(unsupported, "Named Accessibility XXXL unsupported metadata remains unavailable")
+        let ownerFrame = initialOwners.element.frame
+        let firstAnchor = anchors.element
+        var previousProgress: Double?
+        for landing in 0...3 {
+            let currentBars = app.navigationBars.matching(identifier: title)
+            let owners = app.collectionViews.allElementsBoundByIndex.filter { $0.frame == ownerFrame }
+            let keyboards = app.keyboards.allElementsBoundByIndex.map { $0.frame }
+            let assistants = app.otherElements.matching(identifier: "SystemInputAssistantView")
+            let assistantFrames = assistants.allElementsBoundByIndex.map { $0.frame }
+            let window = app.windows.element(boundBy: 0).frame
+            let top = currentBars.count == 1 ? currentBars.element.frame.maxY : window.maxY
+            let bottom = min(window.maxY, (keyboards + assistantFrames).map { $0.minY }.min() ?? window.maxY)
+            let readable = CGRect(x: window.minX, y: top, width: window.width, height: max(0, bottom - top))
+                .intersection(ownerFrame)
+            let count = target.count
+            let item = count == 1 ? target.element : nil
+            let frame = item?.frame ?? .zero
+            let hit = item?.isHittable ?? false
+            let progressStrings: Set<String> =
+                owners.count == 1
+                ? Set(
+                    owners[0].otherElements.matching(NSPredicate(format: "label BEGINSWITH %@", "Vertical scroll bar"))
+                        .allElementsBoundByIndex.compactMap { $0.value as? String })
+                : []
+            let progress =
+                progressStrings.count == 1
+                ? progressStrings.first.flatMap { Double($0.replacingOccurrences(of: "%", with: "")) } : nil
+            let finite = [
+                ownerFrame.minX, ownerFrame.minY, ownerFrame.width, ownerFrame.height,
+                readable.minX, readable.minY, readable.width, readable.height,
+                frame.minX, frame.minY, frame.width, frame.height,
+            ].allSatisfy { $0.isFinite }
+            let facts = XCTAttachment(
+                string:
+                    "landing=\(landing) title=\(title) bars=\(currentBars.count) owners=\(owners.count) owner=\(ownerFrame) readable=\(readable) targetCount=\(count) target=\(frame) hit=\(hit) progress=\(progressStrings) assistants=\(assistantFrames) keyboard=\(keyboards)"
+            )
+            facts.name = name + " sequential reading operands"
+            facts.lifetime = .keepAlways
+            add(facts)
+            capture(app, name + " landing \(landing) before action/assertions")
+            guard currentBars.count == 1, owners.count == 1, assistants.count <= 1, finite,
+                !ownerFrame.isEmpty, !readable.isEmpty, let progress
+            else {
+                XCTFail("Files inspection owner or progress is unavailable; stop")
+                return nil
+            }
+            if let item, !frame.isEmpty,
+                control ? (hit && readable.contains(frame)) : !readable.intersection(frame).isEmpty
+            {
+                // Semantic text may span a viewport; the captured readable
+                // portion is manual evidence, not full paragraph containment.
+                return item
+            }
+            if let previousProgress, progress <= previousProgress {
+                XCTFail("Files reading made no measurable progress; stop")
+                return nil
+            }
+            guard landing < 3 else {
+                XCTFail("Files entry/text did not become readable within three known-order readings")
+                return nil
+            }
+            previousProgress = progress
+            if landing == 0 {
+                let anchorFrame = firstAnchor.frame
+                guard firstAnchor.exists, firstAnchor.isHittable, ownerFrame.contains(anchorFrame),
+                    readable.contains(anchorFrame),
+                    [anchorFrame.minX, anchorFrame.minY, anchorFrame.width, anchorFrame.height].allSatisfy({ $0.isFinite })
+                else {
+                    XCTFail("Exact initial Files reading anchor is not fully readable")
+                    return nil
+                }
+                firstAnchor.swipeUp()
+            } else {
+                guard readable.height > 160 else {
+                    XCTFail("No safe native page-reading gesture extent")
+                    return nil
+                }
+                let origin = owners[0].coordinate(withNormalizedOffset: .zero)
+                let start = origin.withOffset(CGVector(dx: readable.midX - ownerFrame.minX, dy: readable.maxY - 40 - ownerFrame.minY))
+                let end = origin.withOffset(CGVector(dx: readable.midX - ownerFrame.minX, dy: readable.minY + 40 - ownerFrame.minY))
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+            }
+        }
+        return nil
     }
 
     private func open(mode: String, dark: Bool = false, large: Bool = false) -> XCUIApplication {
