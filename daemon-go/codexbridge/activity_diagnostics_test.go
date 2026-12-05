@@ -23,7 +23,8 @@ func TestActivityDiagnosticsSanitizedAndBounded(t *testing.T) {
 	var mu sync.Mutex
 	var lines []string
 	reported := make(chan struct{}, 3)
-	r := newActivityDiagnosticReporter(ctx, func(line string) { mu.Lock(); lines = append(lines, line); mu.Unlock() })
+	r := newActivityDiagnosticReporter(ctx, func(line string) { mu.Lock(); lines = append(lines, line); mu.Unlock(); reported <- struct{}{} })
+	defer func() { cancel(); <-r.done }()
 	d := &activityConnectionDiagnostics{version: "unrecognized", reporter: r}
 	d.report(-1, -1)
 	for range 10000 {
