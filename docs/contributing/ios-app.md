@@ -195,3 +195,21 @@ An assigned worker is not exclusive ownership: peers remain visible, and no titl
 Agents owns job visibility/event refresh. Peer and jobs reads retain independent error presentation, so failed job reads do not hide a successfully loaded roster. Calendar records from later active/closed pages are retained alongside work, with independent cursors and refresh/source generation guards. Valid timestamps resolve newer calendar state; contradictory equal/unknown timestamps stay visible as uncertain rather than silently moving to cancelled History. Search covers loaded live peers and schedules; explicit load-more controls retain partial-page truth. Execution target/lifetime/session-policy values, when present on the existing wire, remain optional **Technical details** instead of agent types.
 
 Calendar conflicts conservatively remain marked until a full successful refresh; a later same-group page does not alone erase that uncertainty. This is a presentation warning to refresh, not a permanent lifecycle state or an unresolved human-action claim.
+
+Command activity uses the same-root `ReceivedMeshEvent` wrapper: ordinary event
+and cursor decoding survives unsupported/malformed typed payloads. The scoped
+projection requires an unrequested active binding response, including empty-turn
+metadata; it never picks a session from an event or the first turn. Authenticated
+connection generation and owning-machine scope are captured at reads/streams.
+Typed observations advance replay cursors but do not enter transcript reload,
+read-mark or inbox reconciliation paths. The device window is capped at 512 KiB,
+500 observations and 256 subjects with whole-subject eviction and clipping state.
+No duplicate command preview is retained in the generic event array.
+
+`-fixtures -commandActivityFixture completed|running|conflict` supplies synthetic
+source-contract examples on an empty transcript. They are not provider recordings
+or live execution proof. Pure tests cover event isolation, lifecycle/result order,
+conflict replay, scope separation, bound eviction, metadata and held-read account
+replacement. Dedicated renderer tests are prepared separately; a static fixture
+pass alone cannot claim intermediate-update pixels, native VoiceOver or complete
+history. No timers, provider calls, commands or human messages are generated.
