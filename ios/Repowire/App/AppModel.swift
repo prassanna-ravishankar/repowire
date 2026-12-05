@@ -91,7 +91,6 @@ final class AppModel {
         }
     }
 
-    private(set) var connectionGeneration: UInt64 = 0
     private(set) var phase: Phase = .onboarding
     private(set) var connection: Connection = .connecting
     private(set) var peers: [Peer] = []
