@@ -26,7 +26,7 @@ struct PeersView: View {
     }
 
     private var circles: [(group: CircleGroup, peers: [Peer])] {
-        let matches = model.listedPeers.filter { !$0.isOrchestrator }.filter { peer in
+        let matches = model.listedPeers.filter { !$0.isOrchestrator && $0.status != .offline }.filter { peer in
             query.isEmpty
                 || [peer.wireName, model.name(peer), peer.description ?? "", peer.circle ?? ""].contains {
                     $0.localizedCaseInsensitiveContains(query)
@@ -44,6 +44,16 @@ struct PeersView: View {
         .sorted { $0.group < $1.group }
     }
 
+    private var liveOrchestrators: [Peer] {
+        model.orchestratorCandidates.filter { peer in
+            peer.status != .offline
+                && (query.isEmpty
+                    || [peer.wireName, model.name(peer), peer.description ?? "", peer.circle ?? ""].contains {
+                        $0.localizedCaseInsensitiveContains(query)
+                    })
+        }
+    }
+
     @State private var showSettings = false
     @State private var spawning = false
 
@@ -58,15 +68,15 @@ struct PeersView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                if query.isEmpty, !model.orchestratorCandidates.isEmpty {
+                if !liveOrchestrators.isEmpty {
                     Section {
-                        ForEach(model.orchestratorCandidates) { peer in
+                        ForEach(liveOrchestrators) { peer in
                             NavigationLink(value: ConversationLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
                                 .listRowBackground(Theme.Palette.surface)
                                 .accessibilityIdentifier("peer.\(peer.name)")
                         }
                     } header: {
-                        SectionTitle(text: "Orchestrator", count: nil)
+                        SectionTitle(text: "Live · Orchestrator", count: nil)
                     }
                 }
                 // One circle is the whole mesh: no grouping to name or fold.
@@ -74,34 +84,37 @@ struct PeersView: View {
                     Section {
                         rows(circle.peers)
                     } header: {
-                        CircleHeader(group: circle.group, title: "All agents", peers: circle.peers)
+                        CircleHeader(group: circle.group, title: "Live · All agents", peers: circle.peers)
                     }
                 } else {
                     ForEach(circles, id: \.group) { circle in
                         Section(isExpanded: expanded(circle.group.key)) {
                             rows(circle.peers)
                         } header: {
-                            CircleHeader(group: circle.group, title: circle.group.title, peers: circle.peers)
+                            CircleHeader(group: circle.group, title: "Live · \(circle.group.title)", peers: circle.peers)
                         }
                     }
+                }
+                if let error = model.peersError {
+                    Section {
+                        Label("Couldn’t refresh live agents", systemImage: "exclamationmark.triangle")
+                        Text(error).font(.subheadline).foregroundStyle(Theme.Palette.muted)
+                    }
+                } else if !model.hasReadPeers {
+                    Section { ProgressView("Reading agents").accessibilityIdentifier("agents.reading") }
+                } else if circles.isEmpty, liveOrchestrators.isEmpty {
+                    Section { Text(query.isEmpty ? "No live agents." : "No matching live agents.").foregroundStyle(Theme.Palette.muted) }
+                }
+                AgentWorkSections(query: query)
+                Section {
+                    NavigationLink("History") { AgentsHistoryView() }
+                        .accessibilityIdentifier("agents.history")
                 }
             }
             .listStyle(.sidebar)
             .sensoryFeedback(.selection, trigger: collapsedStorage)
             .pageBackground()
-            .overlay {
-                if !model.hasReadPeers && model.listedPeers.isEmpty {
-                    // As the web says it until the first answer arrives (#873).
-                    ProgressView("Reading agents").accessibilityIdentifier("agents.reading")
-                } else if model.listedPeers.isEmpty {
-                    CalmEmpty(
-                        title: "No agents yet", line: "Your agents appear here when they start.",
-                        detail: "Start a session on a computer running `repowire up`.")
-                } else if circles.isEmpty {
-                    ContentUnavailableView.search(text: query)
-                }
-            }
-            .searchable(text: $query, prompt: "Agents, circles, tasks")
+            .searchable(text: $query, prompt: "Agents, circles, schedules")
             .refreshable { await model.refresh() }
             .navigationTitle("Agents")
             .toolbar {

@@ -507,7 +507,7 @@ final class FlowTests: XCTestCase {
     func testJobsShowRecurringResponsibilitiesAndLazyRunDetails() {
         let app = XCUIApplication.fixtures()
         app.launch()
-        app.tab("Jobs")
+        app.tab("Agents")
         app.buttons["jobs.recurring.cal-audit"].waitToAppear().tap()
         app.buttons["jobs.latest"].waitToAppear().tap()
         app.navigationBars["Run details"].waitToAppear()
@@ -518,6 +518,7 @@ final class FlowTests: XCTestCase {
         app.buttons["jobs.recurring.cal-first"].waitToAppear().tap()
         XCTAssertTrue(app.staticTexts["No run recorded yet."].waitToAppear().exists)
         app.navigationBars.buttons.firstMatch.tap()
+        app.reveal(app.buttons["agents.history"]).tap()
         app.buttons["jobs.past"].waitToAppear().tap()
         app.staticTexts["Flaky test triage"].waitToAppear().tap()
         XCTAssertTrue(app.staticTexts["Fixed a race in the demotion test."].waitToAppear().exists)

@@ -82,8 +82,8 @@ final class JobDetailTruthTests: XCTestCase {
             textSize: variant == "accessibility-xxxl" ? "UICTContentSizeCategoryAccessibilityXXXL" : nil,
             extra: ["-jobDetailFixture", scenario])
         app.launch()
-        app.tab("Jobs")
-        let schedule = app.buttons["jobs.recurring.cal-audit"].waitToAppear()
+        app.tab("Agents")
+        let schedule = visible(app.buttons["jobs.recurring.cal-audit"], app)
         XCTAssertTrue(schedule.isHittable)
         schedule.tap()
         app.navigationBars["Recurring job"].waitToAppear()

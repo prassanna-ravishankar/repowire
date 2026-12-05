@@ -40,8 +40,8 @@ final class ScreenshotTour: XCTestCase {
             // Back puts the keyboard away. (Swiping the thread first minimizes the
             // tab bar, which then shows only the current tab.)
             app.navigationBars.buttons.element(boundBy: 0).tap()
-            app.tab("Jobs")
-            app.staticTexts["Dependency audit"].waitToAppear()
+            app.tab("Agents")
+            app.reveal(app.staticTexts["Dependency audit"]).waitToAppear()
             capture(app, variant.name, "7-jobs")
 
             app.tab("Agents")
@@ -58,8 +58,8 @@ final class ScreenshotTour: XCTestCase {
         for variant in Self.variants {
             let app = XCUIApplication.fixtures(appearance: variant.appearance, textSize: variant.textSize)
             app.launch()
-            app.tab("Jobs")
-            app.staticTexts["Dependency audit"].waitToAppear()
+            app.tab("Agents")
+            app.reveal(app.staticTexts["Dependency audit"]).waitToAppear()
             capture(app, variant.name, "7-jobs")
             app.buttons["jobs.recurring.cal-audit"].waitToAppear().tap()
             app.staticTexts["Schedule active"].waitToAppear()
@@ -75,6 +75,7 @@ final class ScreenshotTour: XCTestCase {
             app.staticTexts["No run recorded yet."].waitToAppear()
             capture(app, variant.name, "7c-first-run")
             app.navigationBars.buttons.firstMatch.tap()
+            app.reveal(app.buttons["agents.history"]).tap()
             app.reveal(app.buttons["jobs.past"]).tap()
             app.staticTexts["Flaky test triage"].waitToAppear().tap()
             app.staticTexts["Fixed a race in the demotion test."].waitToAppear()
