@@ -240,14 +240,16 @@ struct Composer: View {
     /// A display-only snapshot at opening, never a destination selection or lock.
     private var recipientDetails: String {
         let address = recipient.flatMap(model.address) ?? "Unknown"
-        let id = replying ? replyTo?.fromPeerId : peer.peerId
+        let id = recipient?.peerId ?? "Unknown"
+        let reference = replying ? replyTo?.fromPeerId : nil
+        let source = reference.flatMap { $0 == id ? nil : "\nSource reference ID: \($0)" } ?? ""
         return """
             Destination at opening
 
             Name: \(recipientName)
             Machine: \(recipientMachine ?? "Unknown")
             Address: \(address)
-            Peer ID: \(id ?? "Unknown")
+            Peer ID: \(id)\(source)
             """
     }
 
