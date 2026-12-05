@@ -4,9 +4,9 @@ Plan only, 2026-12-05. Source baseline `072b24fbd752f00d7a7f6aa8e7779e31a252646e
 
 ## Recommendation
 
-Add **Search history** to the existing pushed agent conversation's About screen, opening a native read-only history/search destination on the same navigation stack. Reuse the current native List, searchable field, standard text detail and theme. Keep the peer's canonical name and machine visible. Do not add another Agents search field: its existing search filters agents/work, not transcript content.
+Add **Search history** to the existing pushed agent conversation's About screen, opening a native read-only history/search destination inside **AgentInfo's existing sheet NavigationStack**. AgentInfo already owns medium/large sheet detents; present recall at its large detent through normal presentation selection, not a new nested sheet or live-thread navigation rewrite. Reuse the current native List, searchable field, standard text detail and theme. Keep the peer's canonical name and machine visible. Do not add another Agents search field: its existing search filters agents/work, not transcript content.
 
-The useful first question is “Where did this agent discuss this fix?” A submitted query searches that one peer on its owning machine using the existing daemon route. Selecting a result opens the exact returned full item in a read-only detail with role, date, session reference and available source context. Back returns to the retained query/results/selection, then to the original live thread. No result resumes a session, sends, marks an inbox item read or changes the composer target/draft.
+The useful first question is “Where did this agent discuss this fix?” A submitted query searches that one peer on its owning machine using the existing daemon route. Selecting a result opens the exact returned full item in a read-only detail with role, date, session reference and available source context. Back returns to the retained query/results/selection, then AgentInfo; Close returns to the original live thread. No result resumes a session, sends, marks an inbox item read or changes the composer target/draft.
 
 ## Existing contracts and limits
 
@@ -52,7 +52,7 @@ There is no mesh-wide fan-out in this slice, hence no fabricated global complete
 - `MeshService.swift`, `RelayAPI.swift`: two read-only machine-scoped timeline/search methods, URLQueryItem encoding and existing authentication/machine header. Default protocol compatibility may explicitly report unsupported, never return a silent empty successful search.
 - `AppModel.swift`: only a narrow read facade resolving canonical peer/machine; no global recall state, refresh changes, send or draft changes.
 - New `Features/PeerRecallView.swift`: view-owned scope/request state, native search/results/detail/back. Small local enum for states, no general projection framework.
-- Existing peer About view (currently within conversation feature source): one navigation entry; do not crowd the Terminal/Info toolbar or change live thread IDs, landing/follow or routing. A mechanical extraction of the About body is optional only if required to keep its owner clear.
+- Existing `AgentInfo` in `ConversationView.swift:1347`: one navigation entry within its own sheet NavigationStack; do not crowd the Terminal/Info toolbar or change live thread IDs, landing/follow or routing. A mechanical extraction of the About body is optional only if required to keep its owner clear.
 - `FixtureMesh.swift`: default-off deterministic per-peer recall response fixtures and explicit unsupported/offline cases. Preserve existing compact recipient, Agents/jobs arguments and records.
 - New Kit transport/model tests and dedicated `PeerRecallTests.swift`; docs/use/features/ios-app.md and contributing guide describing coverage boundaries.
 
