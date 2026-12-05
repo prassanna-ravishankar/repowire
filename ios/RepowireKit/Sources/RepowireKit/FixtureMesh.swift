@@ -10,7 +10,7 @@ public enum AgentsHomeFixture: String, Sendable {
     case pages, jobsUnavailable, statusPresentation
 }
 
-public enum CommandActivityFixture: String, Sendable { case completed, running, conflict }
+public enum CommandActivityFixture: String, Sendable { case completed, running, conflict, readUnavailable }
 
 public actor FixtureMesh: MeshService {
     private var peerList: [Peer]
@@ -31,6 +31,7 @@ public actor FixtureMesh: MeshService {
     /// False: a relay without the machine registry, listing bare daemons with
     /// no home, its rows naming their host in `machine` (rfcs/machines.md).
     private let commandActivityFixture: CommandActivityFixture?
+    private var commandReadFailures = 0
     private let registry: Bool
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
@@ -45,6 +46,7 @@ public actor FixtureMesh: MeshService {
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
         commandActivityFixture: CommandActivityFixture? = nil
     ) {
+        self.commandReadFailures = commandActivityFixture == .readUnavailable ? 1 : 0
         self.commandActivityFixture = commandActivityFixture
         self.jobDetailFixture = jobDetailFixture
         self.agentsHomeFixture = agentsHomeFixture
@@ -370,6 +372,15 @@ public actor FixtureMesh: MeshService {
             row.machine = "desk.local"
             return row
         }
+    }
+
+    public func events(since: String?, machine: String?) async throws -> [MeshEvent] {
+        if commandReadFailures > 0 {
+            commandReadFailures -= 1
+            throw MeshError.server(status: 503, message: "Synthetic retained activity read unavailable")
+        }
+        guard machine == nil || machine == "studio" else { return [] }
+        return try await events(since: since)
     }
 
     public func events(since: String?) async throws -> [MeshEvent] {
