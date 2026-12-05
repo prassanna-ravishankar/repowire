@@ -112,7 +112,7 @@ final class CompactRecipientTests: XCTestCase {
         for fragment in expected { XCTAssertTrue(full.contains(fragment), "Missing exact identity: \(fragment)") }
         // The existing text sheet is user-scrollable and selectable. A fixed
         // reading gesture captures its continuation; no layout or scroll repair.
-        let readers = app.scrollViews.containing(.staticText, identifier: full)
+        let readers = app.scrollViews.containing(NSPredicate(format: "label == %@", full))
         XCTAssertEqual(readers.count, 1, "The full identity must have one existing native reading container")
         readers.element(boundBy: 0).swipeUp()
         record(app, scope: app, name: "Read-only recipient snapshot after user reading gesture")
