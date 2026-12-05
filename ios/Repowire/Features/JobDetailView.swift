@@ -218,7 +218,7 @@ struct JobRunDetail: View {
                 if let attempts = status.runner?.attempts, !attempts.isEmpty {
                     Section("Recorded attempts") {
                         ForEach(Array(attempts.enumerated()), id: \.offset) { index, attempt in
-                            DisclosureGroup("Attempt \(index + 1) · \(JobState(attempt.status).label)") {
+                            DisclosureGroup {
                                 if let date = attempt.startedAt.flatMap(jobDate) {
                                     LabeledContent("Acquired") { Text(date, format: .dateTime.month().day().hour().minute()) }
                                 }
@@ -228,9 +228,18 @@ struct JobRunDetail: View {
                                 switch status.executorForAttempt(at: index) {
                                 case .sharedWithRun:
                                     Text("Uses the run executor in Run context.").font(.caption).foregroundStyle(Theme.Palette.muted)
-                                case .recordedPeerId(let agent): agentRow(agent)
-                                case .unknown: LabeledContent("Agent", value: "Not recorded")
+                                        .accessibilityIdentifier(attempt.attemptId.map { "jobs.attempt.\($0).executor" } ?? "")
+                                case .recordedPeerId(let agent):
+                                    agentRow(agent, valueID: attempt.attemptId.map { "jobs.attempt.\($0).executor" })
+                                case .unknown:
+                                    LabeledContent("Agent") {
+                                        Text("Not recorded").accessibilityIdentifier(
+                                            attempt.attemptId.map { "jobs.attempt.\($0).executor" } ?? "")
+                                    }
                                 }
+                            } label: {
+                                Text("Attempt \(index + 1) · \(JobState(attempt.status).label)")
+                                    .accessibilityIdentifier(attempt.attemptId.map { "jobs.attempt.\($0).header" } ?? "")
                             }
                         }
                     }
@@ -278,17 +287,20 @@ struct JobRunDetail: View {
                 Section {
                     DisclosureGroup("Technical details") {
                         if let execution = status.execution { JobExecutionDetails(execution: execution) }
-                        LabeledContent("Run ID") { Text(id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+                        LabeledContent("Run ID") {
+                            Text(id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
+                        }
                         if let agent = status.assignedPeerId {
                             LabeledContent("Run executor ID") { Text(agent).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                         }
                         if let attempts = status.runner?.attempts {
                             ForEach(Array(attempts.enumerated()), id: \.offset) { index, attempt in
                                 if attempt.attemptId != nil || attempt.assignedPeerId != nil {
-                                    DisclosureGroup("Attempt \(index + 1) · \(JobState(attempt.status).label)") {
+                                    DisclosureGroup {
                                         if let attemptId = attempt.attemptId {
                                             LabeledContent("Attempt ID") {
                                                 Text(attemptId).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
+                                                    .accessibilityIdentifier("jobs.technical.\(attemptId).id")
                                             }
                                         }
                                         if let agent = attempt.assignedPeerId {
@@ -296,6 +308,9 @@ struct JobRunDetail: View {
                                                 Text(agent).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
                                             }
                                         }
+                                    } label: {
+                                        Text("Attempt \(index + 1) · \(JobState(attempt.status).label)")
+                                            .accessibilityIdentifier(attempt.attemptId.map { "jobs.technical.\($0).header" } ?? "")
                                     }
                                 }
                             }
@@ -312,11 +327,17 @@ struct JobRunDetail: View {
         .refreshable { await load() }
     }
 
-    @ViewBuilder private func agentRow(_ id: String) -> some View {
+    @ViewBuilder private func agentRow(_ id: String, valueID: String? = nil) -> some View {
         if let peer = model.peer(id: id) {
-            NavigationLink(value: ConversationLink(peerId: peer.peerId)) { LabeledContent("Agent", value: model.name(peer)) }
+            NavigationLink(value: ConversationLink(peerId: peer.peerId)) {
+                LabeledContent("Agent") {
+                    Text(model.name(peer)).accessibilityIdentifier(valueID ?? "")
+                }
+            }
         } else {
-            LabeledContent("Recorded agent") { Text(id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+            LabeledContent("Recorded agent") {
+                Text(id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled).accessibilityIdentifier(valueID ?? "")
+            }
         }
     }
 
