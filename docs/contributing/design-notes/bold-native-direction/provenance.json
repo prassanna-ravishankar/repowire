@@ -1,0 +1,66 @@
+{
+  "proposal_base": "7a0266db",
+  "captured_reference_retrieval_date": "2026-12-05",
+  "official_rollout_date": "2026-11-19",
+  "official_screenshot_creation_dates": "not supplied; current help illustrations, not proven launch-day screenshots",
+  "sources": [
+    "https://help.openai.com/en/articles/6825453-chatgpt-release-notes",
+    "https://help.openai.com/en/articles/20001723-using-the-new-experience-in-the-chatgpt-mobile-app"
+  ],
+  "before": {
+    "inbox_and_agents": {
+      "source": "9e416b9a7343a58d4b5e7d924731762778454733",
+      "run": "47406881704",
+      "relevant_view_blobs_identical_to_base": true
+    },
+    "jobs": {
+      "source": "2f48c08228a2641b8985b70de3838dc69b15d0e7",
+      "assembly": "012a3d77c12dd9b39b544e142411e43ae0384990",
+      "run": "47421903961",
+      "relevant_view_blobs_identical_to_base": true
+    },
+    "conversation": {
+      "source_prefix": "8ade",
+      "fixture": "production ConversationView fixed scroll-control thread",
+      "relevant_view_blobs_identical_to_base": true
+    }
+  },
+  "limits": [
+    "Not an exact Build 30 screenshot tour",
+    "No verified new-rollout Mobbin capture used",
+    "Proposed content is synthetic, not matched to before data",
+    "HTML larger text is not native Dynamic Type or VoiceOver proof",
+    "No app code, routing, API, analytics or capability change",
+    "No live messages/requests from the study"
+  ],
+  "assets": {
+    "before-conversation.png": {
+      "sha256": "eb7d093ac3dd6cda247aad1476e552902fd1bcab6ef4e78e74f733026f49c07c",
+      "bytes": 443532
+    },
+    "chatgpt-official-composer.webp": {
+      "sha256": "56fc007d579d63088c84bbd5100f94a0dd7205f3e0bdd7f4b42f700a7c7e3234",
+      "bytes": 2006
+    },
+    "chatgpt-official-more.webp": {
+      "sha256": "a1c3ac68723bf8afdf3c54ea80abbf2632699ab851f2d7794b9db608a9ab7564",
+      "bytes": 36710
+    },
+    "before-agents.png": {
+      "sha256": "7c45ea10e2659f6adeb7d12e4c27fcb617b3d48fb5946f8dd9e0b6a6ba6db28c",
+      "bytes": 358082
+    },
+    "before-jobs.png": {
+      "sha256": "69f808d4d97144f3e7c2062342964a0b660a594e8195dac7f5630470fb14579f",
+      "bytes": 311954
+    },
+    "chatgpt-official-home.webp": {
+      "sha256": "66886b8918c16510b4702c0362a97e3eccaf0b920f773f8d881e463d092e26bc",
+      "bytes": 35218
+    },
+    "before-inbox.png": {
+      "sha256": "cdf9a8aae97603a898f3d8b42e891575a83d9fbfa4d1c54451c1f0e9f92f0d71",
+      "bytes": 214743
+    }
+  }
+}

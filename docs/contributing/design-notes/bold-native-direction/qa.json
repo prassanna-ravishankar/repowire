@@ -1,0 +1,61 @@
+{
+  "qa_rounds": 2,
+  "ceiling_reached": true,
+  "desktop_viewport": [
+    1440,
+    1100
+  ],
+  "mobile_viewport": [
+    390,
+    844
+  ],
+  "horizontal_overflow": false,
+  "all_seven_reference_images_loaded": true,
+  "local_interactions_observed": [
+    "mobile screen switch",
+    "appearance and larger-text toggle",
+    "prototype draft boundary explicitly sends nothing",
+    "feedback cleared on screen switch",
+    "recorded completed run selection changes output/context",
+    "run details dialog opens with labelled heading",
+    "current-before and references panels switch"
+  ],
+  "final_dom_checks": {
+    "filter_states": [
+      "false",
+      "true",
+      "false"
+    ],
+    "dialog_labelledby": "sheet-title",
+    "stale_notice_cleared": true
+  },
+  "independent_finish_disposition": "Accept the proposal study",
+  "original_findings": {
+    "feedback_screen_switch": "resolved",
+    "dialog_accessible_name": "resolved",
+    "initial_filter_states": "resolved",
+    "visible_unknown_reference_image_dates": "resolved"
+  },
+  "detector": {
+    "runs": 1,
+    "warnings": 2,
+    "classification": "CSS border triangle geometric play icon, not thick rounded-card accents; not a claimed detector-empty result"
+  },
+  "native_proof": false,
+  "no_app_source_changes": true,
+  "no_ci_or_simulator": true,
+  "no_live_messages": true,
+  "previews": {
+    "desktop.png": "88312acdf5d83f713a28eacad4b92d8ae15a5a5c7259fd919d98b5aafb6cfafa",
+    "dark.png": "4a14a0e571beb0b2489365864f56b3855a27083e63eee683e997f54400a5611e",
+    "mobile-inbox.png": "f3b3a8ac8107bf6966afbd16a1b393c8e7fc4e91286d131aed4c2f416c81d30b",
+    "mobile-conversation.png": "cc3ac1f91f10ae4867f93d595e71998029efeb10b51f350831a3eb6889dd7d0f",
+    "mobile-jobs.png": "bb3cd2a117a1ba794cfd5be22c0b32356434c4ac5a8467dd2d35d873d9d6973f",
+    "mobile-jobs-large-dark.png": "b7bf0a2d9925db72e872678b48eec6f366f381df6f76225f194c780b9cb146ff",
+    "before.png": "688eaf74e9f6c0d96a00af599060445b6190434dc18dd2175d6c2d353b6041f2",
+    "references.png": "8958148fa9b15cd2f020de3fbb6c0fb11728ae6f2f181275207136123d1d4e8e",
+    "mobile-before.png": "50d7d153060cab715c394b759a50c7c88bc37010777dae8cde92fe5b8210a2a2",
+    "mobile-references.png": "65f90084ba1425a7d6628e64a06d4d295a8435299f3cfa617d28677cde98b4a9"
+  },
+  "visible_buttons_minimum_target_css_px": 44
+}
