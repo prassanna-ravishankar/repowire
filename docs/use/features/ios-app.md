@@ -102,3 +102,14 @@ thread focus/reopen reconciles the retained read; continuously visible previews
 are not a promise of immediate server-expiry enforcement. Account/auth changes
 clear private activity. Native child relationships, approvals, artifacts and
 mesh delegation are separate capabilities.
+
+Supported MCP and dynamic-tool observations can appear in the same inline group.
+These rows provide server/namespace and tool labels plus source-reported lifecycle
+facts, not tool controls. MCP completion alone leaves the outcome unknown;
+dynamic success is explicitly labelled as reported by the tool. Inconsistent
+source facts remain uncertain independently of conflicting retained records.
+Expand to read the full bounded labels and any shortened-label notice.
+Arguments, result text and error text were not captured; omission is not an empty
+result. Availability still depends on the authenticated daemon's supported source
+profile and capture configuration. Unsupported kinds preserve the existing thread
+and do not establish that no tools ran.

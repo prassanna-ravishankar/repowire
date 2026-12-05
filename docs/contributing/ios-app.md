@@ -249,3 +249,24 @@ not poll, execute a command or silently remain loading.
 At Direct zoom, an agent’s About inspection offers Files in loaded messages; a message with supported file metadata also has a source-attached Files action. The list describes only the accepted loaded window, with explicit unsupported or limited metadata states. Recorded names, type and size do not verify storage origin or grant file access, so this slice offers no Open or Download action. Show source returns only to the exact original item still in the same authenticated connection and view scope.
 
 Conversation pages accept items, metadata capability and cursors together against the captured connection generation, peer, zoom and filters. Replacement reads invalidate older pagination; older/newer page reads are serialized and duplicate cursor completions cannot merge twice. A mixed-capability window remains limited until full replacement. Metadata from unsupported pages never contributes file references. Reconnect/account changes hide the prior scope rather than publishing its late response. Existing composer routing and draft/attachment ownership are unchanged.
+
+Metadata tool activity uses a sealed kind-first observation payload:
+`command/codex-command-0.172.0-v1` retains its existing schema and IDs;
+`mcp/codex-mcp-v1` and `dynamic/codex-dynamic-v1` validate the exact 17 metadata
+keys, explicit nullable facts, literal omission flags, bounded UTF-8 labels and
+recomputed per-observation state. There is no second raw JSON parser: duplicate
+member rejection is the authenticated daemon-admission boundary, followed by
+canonical typed-journal serialization; native keyed decoding does not claim
+independent byte-level duplicate rejection. Unsupported typed data still keeps
+its ordinary event and cursor.
+
+All families share the existing 512 KiB / 500 observation / 256 subject window,
+account/binding generation, read retry and whole-subject clipping uncertainty.
+Source inconsistency is sticky row evidence, distinct from journal conflict and
+local duplicate-ID conflict. It forces outcome unknown without manufacturing a
+journal marker or persisting a second ledger. There are no new streams, polling,
+execution, parent/child inference, Files links or legacy-name deduplication.
+`-commandActivityFixture metadata` is an opt-in synthetic mixed renderer fixture;
+the canonical 30 decoder examples in `testdata/runtime-activity` are source-derived,
+not provider recordings or installed-capture proof. Command activity's existing
+fixture modes and wire encoding remain unchanged.
