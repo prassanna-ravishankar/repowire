@@ -42,13 +42,16 @@ final class ToolResultActivityTests: XCTestCase {
                 app, id: "activity.dynamic.result-inconsistent", status: "Ended · outcome unknown · inconsistent source facts")
         else { return }
         inconsistent.tap()
-        let note = app.staticTexts["Source facts are inconsistent. Outcome is unknown."].waitForExistence(timeout: 5)
-        let text = app.staticTexts["Eligible end text remains private. The row outcome stays unknown. RESULT_END"]
-        let textAppeared = text.waitForExistence(timeout: 5)
-        capture(app, "Sticky source uncertainty with independently eligible end text")
-        XCTAssertTrue(note && textAppeared)
-        XCTAssertEqual(app.otherElements["activity.dynamic.result-inconsistent"].value as? String, "Expanded")
-        XCTAssertFalse(app.staticTexts["Conflicting observations. Outcome is unknown."].exists)
+        capture(app, "Expanded inconsistent row before staged result reading; output position not assumed")
+        // Source order places metadata, sensitivity and count paragraphs before the atom.
+        // Reacquire the currently visible expanded header; never use an offscreen output as a gesture anchor.
+        guard
+            let header = action(
+                app, id: "activity.dynamic.result-inconsistent", status: "Ended · outcome unknown · inconsistent source facts",
+                expanded: true)
+        else { return }
+        header.swipeUp()
+        capture(app, "One staged header reading gesture before reacquiring output")
         // One explicit user reading gesture; text queries are reacquired afterward.
         guard let readingText = readableText(app, label: "Eligible end text remains private. The row outcome stays unknown. RESULT_END")
         else { return }
