@@ -26,7 +26,7 @@ public actor FixtureMesh: MeshService {
 
     public init(
         now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
-        recipientSamples: Bool = false, withoutOrchestrator: Bool = false
+        recipientSamples: Bool = false, withoutOrchestrator: Bool = false, recipientOverflowSamples: Bool = false
     ) {
         self.registry = registry
         self.excerptOnly = excerptOnly
@@ -228,9 +228,13 @@ public actor FixtureMesh: MeshService {
             remotePeers[0].remoteLabel = "GPU performance and compatibility verification on build-box"
         }
         if recipientSamples {
+            if recipientOverflowSamples {
+                remotePeers[0].remoteLabel = "GPU performance and compatibility verification on build-box and archived report review"
+            }
             // A stationary quoted-reply target, without a send or delayed arrival.
             var note = InboxItem(
-                id: "inb-recipient-remote", kind: "notify", from: "gpu-runner", text: "The remote report is ready for review.",
+                id: "inb-recipient-remote", kind: "notify", from: "gpu-runner",
+                text: recipientOverflowSamples ? "Ready." : "The remote report is ready for review.",
                 createdAt: stamp(1), read: true, fromPeerId: "remote:build-box:p-gpu")
             note.fromRemote = RemoteRef(machine: "build-box", peerId: "p-gpu", address: "p-gpu@build-box")
             inboxItems.append(note)

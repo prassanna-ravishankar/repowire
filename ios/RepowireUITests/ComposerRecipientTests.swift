@@ -5,6 +5,28 @@ final class ComposerRecipientTests: XCTestCase {
     override func setUp() {
         super.setUp()
         continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    override func tearDown() {
+        XCUIDevice.shared.orientation = .portrait
+        super.tearDown()
+    }
+
+    func testReplyComposerGrowsNaturallyAtOrdinaryText() {
+        let app = launch()
+        let prefix = "To Gpu runner on build-box"
+        let sheet = openRemoteReply(app, prefix: prefix)
+        expectDestination(app, prefix: prefix)
+        let field = sheet.textViews["composer.text"]
+        let initialHeight = field.frame.height
+        let message = "Line one\nLine two\nEND929"
+        field.tap()
+        field.typeText(message)
+        expectDestination(app, prefix: prefix)
+        checkReplyLayout(app, sheet: sheet, name: "Ordinary natural growth and visible END929 caret") {
+            field.value as? String == message && field.frame.height > initialHeight
+        }
     }
 
     func testAggregateRecipientPersistsWhileTypingAndAllRemainsReadOnly() {
@@ -50,28 +72,100 @@ final class ComposerRecipientTests: XCTestCase {
 
     func testRemoteQuotedReplyKeepsFullDestinationAtLargestText() {
         let app = launch(extra: ["-rowSamples"], textSize: "UICTContentSizeCategoryAccessibilityXXXL", appearance: "dark")
-        openPeer("gpu-runner", app: app)
-        let identity = expectDestination(app, prefix: "To GPU performance and compatibility verification on build-box")
-        XCTAssertTrue(identity.label.hasSuffix("· build-box"))
-        XCTAssertGreaterThanOrEqual(identity.frame.minX, app.frame.minX)
-        XCTAssertLessThanOrEqual(identity.frame.maxX, app.frame.maxX)
-        let original = remoteBody(app)
-        original.press(forDuration: 1)
-        let reply = app.buttons["Reply"]
-        let appeared = reply.waitForExistence(timeout: 5)
-        if !appeared {
-            captureRemoteBody(app, "Reply menu absent after the sole body press", hierarchy: true)
+        let prefix = "To GPU performance and compatibility verification on build-box"
+        let sheet = openRemoteReply(app, prefix: prefix)
+        expectDestination(app, prefix: prefix)
+        let field = sheet.textViews["composer.text"]
+        field.tap()
+        field.typeText("I will review the report")
+        expectDestination(app, prefix: prefix)
+        captureReplyLayout(app, sheet: sheet, name: "Known-fit caption after original typing")
+        let continuation = "\nFirst check\nSecond check\nEND929"
+        field.typeText(continuation)
+        expectDestination(app, prefix: prefix)
+        checkReplyLayout(app, sheet: sheet, name: "Known-fit internal input scroll and visible END929 caret") {
+            field.value as? String == "I will review the report" + continuation
         }
-        XCTAssertTrue(appeared, "Reply must appear after one press; do not retry or substitute a target")
-        reply.tap()
-        let sheet = app.otherElements["reply.sheet"].waitToAppear()
-        sheet.descendants(matching: .any)["reply.original"].waitToAppear()
-        expectDestination(app, prefix: "To GPU performance and compatibility verification on build-box")
-        sheet.textViews["composer.text"].tap()
-        sheet.textViews["composer.text"].typeText("I will review the report")
-        expectDestination(app, prefix: "To GPU performance and compatibility verification on build-box")
-        capture(app, "Remote quoted reply while typing")
         XCTAssertEqual(sheet.staticTexts.matching(identifier: "composer.destination").count, 1)
+    }
+
+    func testOverflowingReplyContextAndExtremeCanvasStayReachable() {
+        let app = launch(
+            extra: ["-rowSamples", "-recipientOverflowSamples", "-recipientSampleAttachment"],
+            textSize: "UICTContentSizeCategoryAccessibilityXXXL", appearance: "dark")
+        let prefix = "To GPU performance and compatibility verification on build-box and archived report review"
+        let sheet = openRemoteReply(app, prefix: prefix, note: "Ready.")
+        let field = sheet.textViews["composer.text"]
+        let destination = sheet.staticTexts["composer.destination"]
+        let context = sheet.scrollViews["composer.context.scroll"]
+        let whole = sheet.scrollViews["composer.scroll"]
+        let content = sheet.descendants(matching: .any)["composer.content"]
+        let attach = sheet.buttons["composer.attach"]
+        let send = sheet.buttons["composer.send"]
+        checkReplyLayout(app, sheet: sheet, name: "Portrait context overflow with genuinely fitting outer content") {
+            guard context.exists, whole.exists, content.exists, field.exists, destination.exists,
+                attach.exists, send.exists, app.keyboards.firstMatch.exists,
+                sheet.descendants(matching: .any)["composer.attachment"].exists
+            else { return false }
+            return destination.label == prefix + " · build-box"
+                && destination.frame.height > context.frame.height
+                && whole.frame.contains(content.frame) && whole.frame.contains(field.frame)
+                && self.usableBounds(app, scope: sheet).contains(whole.frame)
+                && field.isHittable && attach.isHittable && send.isHittable
+        }
+        let pinnedInput = field.frame
+        context.swipeUp()
+        checkReplyLayout(app, sheet: sheet, name: "User scrolled context to machine suffix; input stayed pinned") {
+            let end = destination.frame.maxY
+            return end <= context.frame.maxY && end > context.frame.minY
+                && field.frame == pinnedInput && whole.frame.contains(content.frame)
+                && field.isHittable && attach.isHittable && send.isHittable
+        }
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        checkReplyLayout(app, sheet: sheet, name: "Actual landscape canvas below usable input plus context minimum") {
+            guard app.frame.width > app.frame.height, app.keyboards.firstMatch.exists,
+                whole.exists, content.exists, context.exists, field.exists, attach.exists, send.exists,
+                field.value as? String == ""
+            else { return false }
+            // The empty field is this landscape's actual usable line, not a
+            // portrait-font assumption. Controls share its HStack, not an
+            // additional height. The remaining chrome is observed, not guessed.
+            let chrome = max(0, content.frame.height - context.frame.height - field.frame.height)
+            let usableContext = max(attach.frame.height, send.frame.height)
+            return content.frame.height > whole.frame.height
+                && whole.frame.height < chrome + field.frame.height + usableContext
+                && self.usableBounds(app, scope: sheet).contains(whole.frame)
+        }
+        whole.swipeDown()
+        whole.swipeDown()
+        checkReplyLayout(app, sheet: sheet, name: "Whole composition user scroll: identity beginning") {
+            destination.frame.minY >= whole.frame.minY && destination.frame.minY < whole.frame.maxY
+                && destination.label == prefix + " · build-box"
+        }
+        // A slow half-viewport reading drag, rather than an offset write or a
+        // fling that could skip the identity's final line.
+        let start = whole.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+        let end = whole.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        checkReplyLayout(app, sheet: sheet, name: "Whole composition user reading: machine suffix") {
+            destination.frame.maxY <= whole.frame.maxY && destination.frame.maxY > whole.frame.minY
+        }
+        whole.swipeUp()
+        whole.swipeUp()
+        checkReplyLayout(app, sheet: sheet, name: "Landscape keyboard, focus and empty caret BEFORE append") {
+            app.keyboards.firstMatch.exists && field.value as? String == ""
+                && whole.frame.contains(field.frame) && whole.frame.contains(attach.frame) && whole.frame.contains(send.frame)
+                && field.isHittable && attach.isHittable && send.isHittable
+        }
+        // No tap/refocus: the preceding capture, not this append, is the
+        // evidence of observed focus/caret after rotation. typeText may act implicitly.
+        field.typeText("END929")
+        checkReplyLayout(app, sheet: sheet, name: "Extreme canvas: reachable input and visible END929 caret") {
+            field.value as? String == "END929" && whole.frame.contains(field.frame)
+                && whole.frame.contains(attach.frame) && whole.frame.contains(send.frame)
+                && field.isHittable && attach.isHittable && send.isHittable
+        }
     }
 
     func testOfflineAndLoadedUnavailableRecipientStayHonest() {
@@ -112,10 +206,56 @@ final class ComposerRecipientTests: XCTestCase {
         app.buttons["peer.\(name)"].waitToAppear().tap()
     }
 
-    private static let remoteNote = "The remote report is ready for review."
+    private func openRemoteReply(
+        _ app: XCUIApplication, prefix: String, note: String = "The remote report is ready for review."
+    ) -> XCUIElement {
+        openPeer("gpu-runner", app: app)
+        let identity = expectDestination(app, prefix: prefix)
+        XCTAssertTrue(identity.label.hasSuffix("· build-box"))
+        let original = remoteBody(app, note: note)
+        original.press(forDuration: 1)
+        let reply = app.buttons["Reply"]
+        let appeared = reply.waitForExistence(timeout: 5)
+        if !appeared {
+            captureRemoteBody(app, "Reply menu absent after the sole body press", note: note, hierarchy: true)
+        }
+        XCTAssertTrue(appeared, "Reply must appear after one press; do not retry or substitute a target")
+        reply.tap()
+        let sheet = app.otherElements["reply.sheet"].waitToAppear()
+        sheet.descendants(matching: .any)["reply.original"].waitToAppear()
+        return sheet
+    }
 
-    private func remoteBody(_ app: XCUIApplication) -> XCUIElement {
-        let bodies = app.staticTexts.matching(NSPredicate(format: "label == %@", Self.remoteNote))
+    private func checkReplyLayout(_ app: XCUIApplication, sheet: XCUIElement, name: String, condition: @escaping () -> Bool) {
+        let ready = NSPredicate { _, _ in condition() }
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 10)
+        captureReplyLayout(app, sheet: sheet, name: name)
+        XCTAssertEqual(result, .completed, name)
+    }
+
+    private func captureReplyLayout(_ app: XCUIApplication, sheet: XCUIElement, name: String) {
+        let field = sheet.textViews["composer.text"]
+        let facts = XCTAttachment(
+            string: """
+                uptime=\(ProcessInfo.processInfo.systemUptime) orientation=\(XCUIDevice.shared.orientation.rawValue)
+                window=\(app.frame) sheet=\(sheet.frame) usable=\(usableBounds(app, scope: sheet))
+                context \(sample(sheet.scrollViews["composer.context.scroll"]))
+                outer \(sample(sheet.scrollViews["composer.scroll"]))
+                content \(sample(sheet.descendants(matching: .any)["composer.content"]))
+                attach \(sample(sheet.buttons["composer.attach"]))
+                send \(sample(sheet.buttons["composer.send"]))
+                field focus/caret snapshot BEFORE any subsequent action:
+                \(field.exists ? field.debugDescription : "absent")
+                """
+        )
+        facts.name = "\(name) layout and focus sequential observations"
+        facts.lifetime = .keepAlways
+        add(facts)
+        capture(app, name)
+    }
+
+    private func remoteBody(_ app: XCUIApplication, note: String) -> XCUIElement {
+        let bodies = app.staticTexts.matching(NSPredicate(format: "label == %@", note))
         let ready = NSPredicate { _, _ in
             guard bodies.count == 1 else { return false }
             let body = bodies.element(boundBy: 0)
@@ -123,7 +263,7 @@ final class ComposerRecipientTests: XCTestCase {
             return self.remoteBodyBounds(app).contains(body.frame)
         }
         let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 10)
-        captureRemoteBody(app, "Exact remote body before the sole press", hierarchy: result != .completed)
+        captureRemoteBody(app, "Exact remote body before the sole press", note: note, hierarchy: result != .completed)
         XCTAssertEqual(result, .completed, "One exact, fully visible body is required; no parent or firstMatch fallback")
         return bodies.element(boundBy: 0)
     }
@@ -138,9 +278,9 @@ final class ComposerRecipientTests: XCTestCase {
             .intersection(usable)
     }
 
-    private func captureRemoteBody(_ app: XCUIApplication, _ name: String, hierarchy: Bool) {
-        let leaves = app.staticTexts.matching(NSPredicate(format: "label == %@", Self.remoteNote)).allElementsBoundByIndex
-        let groups = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label != %@", Self.remoteNote, Self.remoteNote))
+    private func captureRemoteBody(_ app: XCUIApplication, _ name: String, note: String, hierarchy: Bool) {
+        let leaves = app.staticTexts.matching(NSPredicate(format: "label == %@", note)).allElementsBoundByIndex
+        let groups = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label != %@", note, note))
             .allElementsBoundByIndex
         let destinations = app.staticTexts.matching(identifier: "composer.destination").allElementsBoundByIndex
         let facts = XCTAttachment(

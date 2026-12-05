@@ -163,7 +163,7 @@ struct Composer: View {
                 // Default off; no file picker, send, or live service is involved.
                 let arguments = ProcessInfo.processInfo.arguments
                 if arguments.contains("-fixtures"), arguments.contains("-recipientSampleAttachment"),
-                    ["p-infra", "p-orch"].contains(peer.peerId),
+                    ["p-infra", "p-orch", "p-gpu"].contains(peer.peerId),
                     attachments.isEmpty
                 {
                     attachments.append(
@@ -346,6 +346,7 @@ struct Composer: View {
             } action: {
                 compositionSize = $0
             }
+            .accessibilityIdentifier("composer.content")
         }
         .frame(height: height.map { min($0, total ?? $0) })
         // Do not disable this scroll view through the environment: that would

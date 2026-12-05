@@ -428,7 +428,8 @@ final class AppModel {
             registry: fixtureRegistry, nameless: fixtureNameless, excerptOnly: fixtureExcerptOnly,
             rowSamples: ProcessInfo.processInfo.arguments.contains("-rowSamples"),
             recipientSamples: ProcessInfo.processInfo.arguments.contains("-recipientSamples"),
-            withoutOrchestrator: ProcessInfo.processInfo.arguments.contains("-withoutOrchestrator"))
+            withoutOrchestrator: ProcessInfo.processInfo.arguments.contains("-withoutOrchestrator"),
+            recipientOverflowSamples: ProcessInfo.processInfo.arguments.contains("-recipientOverflowSamples"))
     }
 
     /// `-excerptOnly`: /conversation as a daemon before v0.22.0 serves it.
