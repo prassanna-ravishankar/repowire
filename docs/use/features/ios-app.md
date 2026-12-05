@@ -134,4 +134,3 @@ and do not establish that no tools ran.
 A supported reference in Files may offer **Save a copy…**. The app verifies that exact upload on your current home connection before handing a protected temporary copy to the system exporter. Choose a destination there or cancel. **Copy saved** means the system accepted the copy; it does not confirm a cloud service finished syncing.
 
 References without a current binding, older connections and remote read targets remain metadata-only. Recorded producer names and machines do not prove file origin. This action does not preview active file contents or search every machine for a file. Changing connection or source cancels pending publication, but cannot revoke a copy already accepted by the system.
-

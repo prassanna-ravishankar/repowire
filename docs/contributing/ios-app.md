@@ -299,4 +299,3 @@ Save Copy uses a request-owned protected lease, bounded bytes and explicit OS as
 Expired non-live leases are swept lazily on real save requests; there is no timer or exact wall-clock deletion guarantee. Live/pending OS leases never expire out from under the exporter. A picker that never reports attachment/teardown remains held with visible waiting/cancel state instead of fabricating a dismissal or Saved. Current-key changes withdraw pending publication; source, file-response proof, filesystem protection and actual UIKit behavior remain separate evidence boundaries.
 
 Run scripts/test-save-copy-consumer.py for the actual Foundation/Observation consumer against the actual protected lease using only owned temporary directories. It does not run UIKit, a provider, a live API or the app sandbox, and cannot establish OS delegate/dismissal ordering.
-
