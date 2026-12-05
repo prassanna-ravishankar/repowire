@@ -5,10 +5,11 @@ import SwiftUI
 struct AgentWorkSections: View {
     @Environment(AppModel.self) private var model
     let query: String
+    @AppStorage("agents.scheduleSort") private var sortRaw = RecurringJobSort.name.rawValue
 
     private var scheduled: [RecurringJob] {
-        model.scheduledJobs.filter { query.isEmpty || ($0.title ?? "").localizedCaseInsensitiveContains(query) }
-            .sorted { ($0.title ?? $0.id).localizedStandardCompare($1.title ?? $1.id) == .orderedAscending }
+        (RecurringJobSort(rawValue: sortRaw) ?? .name).sorted(
+            model.scheduledJobs.filter { query.isEmpty || ($0.title ?? "").localizedCaseInsensitiveContains(query) })
     }
 
     var body: some View {
@@ -20,7 +21,7 @@ struct AgentWorkSections: View {
                 Button("Try again") { Task { await model.reloadJobs() } }.disabled(model.jobsLoading)
             }
         }
-        Section("Scheduled · Home machine") {
+        Section {
             ForEach(scheduled) { job in RecurringJobRow(job: job) }
             if model.hasMoreJobs(.active) {
                 JobsMoreButton(group: .active, title: "Load more schedules and work")
@@ -28,6 +29,21 @@ struct AgentWorkSections: View {
                 Text(query.isEmpty ? "No active schedules." : "No matching schedules in this list.").foregroundStyle(Theme.Palette.muted)
             }
             if model.jobsReadAt == nil, model.jobsError == nil { ProgressView("Reading scheduled work") }
+        } header: {
+            HStack {
+                Text("Scheduled · Home machine")
+                Spacer()
+                Menu {
+                    Picker("Sort schedules", selection: $sortRaw) {
+                        Text("Name").tag(RecurringJobSort.name.rawValue)
+                        Text("Latest run created").tag(RecurringJobSort.latestRunCreated.rawValue)
+                    }
+                } label: {
+                    Label("Sort", systemImage: "arrow.up.arrow.down")
+                }
+                .accessibilityLabel("Sort schedules")
+                .accessibilityValue(sortRaw == RecurringJobSort.latestRunCreated.rawValue ? "Latest run created" : "Name")
+            }
         }
         let other = model.otherActiveWork.filter { query.isEmpty || ($0.title ?? "").localizedCaseInsensitiveContains(query) }
         if !other.isEmpty {
@@ -57,24 +73,26 @@ struct RecurringJobRow: View {
         } label: {
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 Text(job.title ?? "Scheduled work").font(.body.weight(.medium))
+                let current = (model.jobGroups[.active] ?? []).filter { $0.calendarId == job.id }
+                let currentStates = job.loadedRunStates(in: current)
+                ForEach(currentStates, id: \.self) { rawState in
+                    let status = JobState(rawState)
+                    Label("Current: \(status.label)", systemImage: status.symbol)
+                        .font(.subheadline.weight(.medium)).foregroundStyle(status.tint)
+                }
                 Text(uncertain ? "Schedule state needs refresh" : state)
-                    .font(.subheadline).foregroundStyle(Theme.Palette.muted)
+                    .font(.caption).foregroundStyle(Theme.Palette.muted)
                 if !uncertain, job.state == "active", let date = job.nextDueAt.flatMap(jobDate) {
                     Text("Next \(date.formatted(.dateTime.month().day().hour().minute()))")
                         .font(.caption).foregroundStyle(Theme.Palette.muted)
                 }
-                let currentStates = Set(
-                    (model.jobGroups[.active] ?? []).filter { $0.calendarId == job.id }.map { JobState($0.state).label })
-                if !currentStates.isEmpty {
-                    Text("Current work: \(currentStates.sorted().joined(separator: ", "))")
-                        .font(.caption).foregroundStyle(Theme.Palette.muted)
-                }
-                let matches = model.jobs.filter { $0.id == job.lastOccurrenceWorkId }
-                if let last = matches.first, Set(matches.compactMap(\.state)).count == 1 {
-                    Text("Latest recorded run: \(JobState(last.state).label)").font(.caption).foregroundStyle(Theme.Palette.muted)
-                } else {
-                    Text(job.lastOccurrenceWorkId == nil ? "Open for schedule and run details" : "Open for the latest recorded run")
-                        .font(.caption).foregroundStyle(Theme.Palette.muted)
+                let matches = model.jobs.filter { $0.id == job.lastOccurrenceWorkId && $0.calendarId == job.id }
+                if let last = matches.first, Set(matches.compactMap(\.state)).count == 1,
+                    !current.contains(where: { $0.id == last.id })
+                {
+                    let status = JobState(last.state)
+                    Label("Last run: \(status.label)", systemImage: status.symbol)
+                        .font(.caption).foregroundStyle(status.tint)
                 }
             }
             .padding(.vertical, Theme.Space.xxs)
