@@ -192,6 +192,7 @@ final class ComposerRecipientTests: XCTestCase {
         whole.swipeUp()
         checkReplyLayout(app, sheet: sheet, name: "Landscape keyboard, focus and empty caret BEFORE append") {
             app.keyboards.firstMatch.exists && field.value as? String == ""
+                && (field.value(forKey: "hasKeyboardFocus") as? Bool) == true
                 && whole.frame.contains(field.frame) && whole.frame.contains(attach.frame) && whole.frame.contains(send.frame)
                 && field.isHittable && attach.isHittable && send.isHittable
         }
@@ -340,11 +341,26 @@ final class ComposerRecipientTests: XCTestCase {
             let canvasWidth = object["canvasWidth"] as? Double, let canvasHeight = object["canvasHeight"] as? Double,
             let orientation = object["orientation"] as? Int, let category = object["category"] as? String,
             let presentation = object["presentation"] as? String,
+            let guideOrientation = object["guideOrientation"] as? Int,
+            object["positivePhysicalCanvas"] as? Bool == true,
+            let bounds = proofRectangle(object["containerBounds"]), let safe = proofRectangle(object["containerSafeArea"]),
+            let guide = proofRectangle(object["keyboardGuide"]), let child = proofRectangle(object["childFrame"]),
+            guideOrientation == orientation, bounds.width > 0, bounds.height > 0,
+            child.minY == safe.minY, child.minX == safe.minX, child.maxX == safe.maxX,
+            child.maxY == guide.minY, child.width == canvasWidth, child.height == canvasHeight,
+            bounds.contains(child),
             [width, height, canvasWidth, canvasHeight].allSatisfy({ $0.isFinite && $0 > 0 }),
             orientation == XCUIDevice.shared.orientation.rawValue, canvasWidth >= width, canvasWidth <= app.frame.width,
             width == content.frame.width, !category.isEmpty, !presentation.isEmpty
         else { return nil }
         return ViewportSnapshot(width: width, height: height, canvasHeight: canvasHeight, presentation: presentation, category: category)
+    }
+
+    private func proofRectangle(_ value: Any?) -> CGRect? {
+        guard let numbers = value as? [Double], numbers.count == 4, numbers.allSatisfy(\.isFinite),
+            numbers[2] >= 0, numbers[3] >= 0
+        else { return nil }
+        return CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
     }
 
     /// Physical reading gestures use the independently readable window, never
@@ -426,6 +442,7 @@ final class ComposerRecipientTests: XCTestCase {
         XCTAssertEqual(sheet.buttons.matching(identifier: "composer.attach").count, 1)
         XCTAssertEqual(sheet.buttons.matching(identifier: "composer.send").count, 1)
         XCTAssertEqual(replyContent(in: sheet).count, 1)
+        checkReplyLayout(app, sheet: sheet, name: "Current physical keyboard guide and child agreement before typing") { true }
         return sheet
     }
 
@@ -458,7 +475,16 @@ final class ComposerRecipientTests: XCTestCase {
     }
 
     private func checkReplyLayout(_ app: XCUIApplication, sheet: XCUIElement, name: String, condition: @escaping () -> Bool) {
-        let ready = NSPredicate { _, _ in self.replyContent(in: sheet).count == 1 && condition() }
+        let ready = NSPredicate { _, _ in
+            let content = self.replyContent(in: sheet)
+            guard content.count == 1 else { return false }
+            if app.launchArguments.contains("-replyComponentFixture"),
+                self.viewportSnapshot(app, sheet: sheet, content: content.element(boundBy: 0)) == nil
+            {
+                return false
+            }
+            return condition()
+        }
         let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 10)
         captureReplyLayout(app, sheet: sheet, name: name)
         XCTAssertEqual(result, .completed, name)
@@ -527,6 +553,7 @@ final class ComposerRecipientTests: XCTestCase {
             string: """
                 uptime=\(ProcessInfo.processInfo.systemUptime) window=\(app.frame) readable=\(remoteBodyBounds(app))
                 keyboard \(sample(app.keyboards.firstMatch))
+                assistant count=\(app.otherElements.matching(identifier: "SystemInputAssistantView").count) samples=\(app.otherElements.matching(identifier: "SystemInputAssistantView").allElementsBoundByIndex.map(sample))
                 navigation \(sample(app.navigationBars.firstMatch))
                 destination count=\(destinations.count) samples=\(destinations.prefix(10).map(sample))
                 body count=\(leaves.count) samples=\(leaves.prefix(10).map(sample))
@@ -570,6 +597,7 @@ final class ComposerRecipientTests: XCTestCase {
                 uptime=\(ProcessInfo.processInfo.systemUptime)
                 window=\(app.frame) presentation=\(scope.identifier) bounds=\(scope.frame) usableBounds=\(usableBounds(app, scope: scope))
                 keyboard \(sample(app.keyboards.firstMatch))
+                assistant count=\(app.otherElements.matching(identifier: "SystemInputAssistantView").count) samples=\(app.otherElements.matching(identifier: "SystemInputAssistantView").allElementsBoundByIndex.map(sample))
                 navigation \(sample(scope.navigationBars.firstMatch))
                 zoom \(sample(scope.segmentedControls["conversation.zoom"]))
                 destination \(sample(scope.staticTexts["composer.destination"]))
@@ -600,7 +628,15 @@ final class ComposerRecipientTests: XCTestCase {
         let zoom = scope.segmentedControls["conversation.zoom"]
         let keyboard = app.keyboards.firstMatch
         let top = max(window.minY, nav.exists ? nav.frame.maxY : window.minY, zoom.exists ? zoom.frame.maxY : window.minY)
-        let bottom = min(window.maxY, keyboard.exists ? keyboard.frame.minY : window.maxY)
+        var bottom = min(window.maxY, keyboard.exists ? keyboard.frame.minY : window.maxY)
+        if scope.identifier == "reply.sheet", keyboard.exists {
+            let assistant = app.otherElements.matching(identifier: "SystemInputAssistantView")
+            guard assistant.count <= 1 else { return .zero }
+            if assistant.count == 1 {
+                let frame = assistant.element(boundBy: 0).frame
+                if frame.height > 0 { bottom = min(bottom, frame.minY) }
+            }
+        }
         guard bottom > top else { return .zero }
         return CGRect(x: window.minX, y: top, width: window.width, height: bottom - top)
     }
