@@ -180,7 +180,7 @@ func TestSessionControlBackendResumePassesResumeCommandToSpawn(t *testing.T) {
 	if acq.Strategy != "backend_resume" {
 		t.Fatalf("strategy = %q, want backend_resume", acq.Strategy)
 	}
-	want := "codex --dangerously-bypass-approvals-and-sandbox resume runtime-123"
+	want := "codex --dangerously-bypass-approvals-and-sandbox resume runtime-123 -c 'check_for_update_on_startup=false'"
 	if spawner.last.Command != want {
 		t.Fatalf("spawn command = %q, want %q", spawner.last.Command, want)
 	}

@@ -180,6 +180,12 @@ func (c *SessionControl) AcquireExecutorForWork(ctx context.Context, work *state
 			return nil, &ExecutorAcquisitionUnavailableError{Reason: "resume_command_unavailable", OperationID: op.OperationID, Status: "failed", Phase: "spawn", Err: errObj}
 		}
 	}
+	command, cerr = unattendedJobCommand(command, backend)
+	if cerr != nil {
+		errObj := map[string]any{"reason": "spawn_failed", "message": cerr.Error()}
+		c.failOp(ctx, op.OperationID, strategy, errObj)
+		return nil, &ExecutorAcquisitionUnavailableError{Reason: "spawn_failed", OperationID: op.OperationID, Status: "failed", Phase: "spawn", Err: errObj}
+	}
 	out, err := c.spawn.Spawn(SpawnConfig{
 		Path:    path,
 		Circle:  circle,
