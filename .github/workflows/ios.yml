@@ -6,7 +6,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 40
     env:
-      PRODUCT_SHA: e7b847c49cb6d7e5de2435b7361fd288e17bb054
+      PRODUCT_SHA: 571fe7589c8f1803eea5e3e005139b0bd4f98a32
     steps:
       - uses: actions/checkout@v5
       - name: Pin complete reviewed product trees and toolchain
