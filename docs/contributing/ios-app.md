@@ -201,3 +201,13 @@ An assigned worker is not exclusive ownership: peers remain visible, and no titl
 Agents owns job visibility/event refresh. Peer and jobs reads retain independent error presentation, so failed job reads do not hide a successfully loaded roster. Calendar records from later active/closed pages are retained alongside work, with independent cursors and refresh/source generation guards. Valid timestamps resolve newer calendar state; contradictory equal/unknown timestamps stay visible as uncertain rather than silently moving to cancelled History. Search covers loaded live peers and schedules; explicit load-more controls retain partial-page truth. Execution target/lifetime/session-policy values, when present on the existing wire, remain optional **Technical details** instead of agent types.
 
 Calendar conflicts conservatively remain marked until a full successful refresh; a later same-group page does not alone erase that uncertainty. This is a presentation warning to refresh, not a permanent lifecycle state or an unresolved human-action claim.
+
+Peer recall uses the existing About sheet navigation, canonical machine/peer
+scope and existing read-only timeline/search routes. `-fixtures -recallFixture
+available|degraded|degradedEmpty|unavailable|offline|missing|sessionChanged` selects
+synthetic responses without live traffic. The same-friendly-name home/remote
+fixtures retain distinct machines; search includes an older item absent from the
+recent window. Session bindings are confirmed only by unrequested returned
+metadata, never an echoed requested session. Query/read generations are local;
+late or cancelled reads cannot publish after scope changes. No global index,
+raw history logs, live-thread scroll policy, send or resume behavior is added.
