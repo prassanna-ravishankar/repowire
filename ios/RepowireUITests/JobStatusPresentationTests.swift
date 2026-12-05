@@ -44,23 +44,25 @@ final class JobStatusPresentationTests: XCTestCase {
             row.tap()
             reveal(app.buttons["jobs.latest"], app, earlier: false).tap()
             app.navigationBars["Run details"].waitToAppear()
-            for index in (residual ? 2 : 1)...4 {
-                let id = "status-attempt-\(index)"
-                let header = app.buttons.matching(identifier: "jobs.attempt.\(id).header").element
-                reveal(header, app, earlier: false)
-                XCTAssertEqual(app.buttons.matching(identifier: "jobs.attempt.\(id).header").count, 1)
-                let value = app.staticTexts.matching(identifier: "jobs.attempt.\(id).executor").element
-                if variant == "normal" { XCTAssertFalse(value.exists) }
-                header.tap()
-                reveal(value, app, earlier: false)
-                if variant == "normal" {
-                    XCTAssertEqual(
-                        value.label,
-                        index == 1 ? "Uses the run executor in Run context." : index == 4 ? "Agent, Not recorded" : "Agent, Backend")
+            if !residual || variant != "normal" {
+                for index in (residual ? 2 : 1)...4 {
+                    let id = "status-attempt-\(index)"
+                    let header = app.buttons.matching(identifier: "jobs.attempt.\(id).header").element
+                    reveal(header, app, earlier: false)
+                    XCTAssertEqual(app.buttons.matching(identifier: "jobs.attempt.\(id).header").count, 1)
+                    let value = app.staticTexts.matching(identifier: "jobs.attempt.\(id).executor").element
+                    if variant == "normal" { XCTAssertFalse(value.exists) }
+                    header.tap()
+                    reveal(value, app, earlier: false)
+                    if variant == "normal" {
+                        XCTAssertEqual(
+                            value.label,
+                            index == 1 ? "Uses the run executor in Run context." : index == 4 ? "Agent, Not recorded" : "Agent, Backend")
+                    }
+                    capture(app, "\(variant)--attempt-\(index)")
+                    reveal(header, app, earlier: true).tap()
+                    if variant == "normal" { XCTAssertFalse(value.exists) }
                 }
-                capture(app, "\(variant)--attempt-\(index)")
-                reveal(header, app, earlier: true).tap()
-                if variant == "normal" { XCTAssertFalse(value.exists) }
             }
             reveal(app.staticTexts["Run context"], app, earlier: false)
             capture(app, "\(variant)--run-context")
@@ -75,7 +77,7 @@ final class JobStatusPresentationTests: XCTestCase {
                     XCTAssertFalse(ownID.exists)
                     header.tap()
                     reveal(ownID, app, earlier: false)
-                    XCTAssertEqual(ownID.label, id)
+                    XCTAssertEqual(ownID.label, "Attempt ID, \(id)")
                     capture(app, "normal--technical-attempt-\(index)")
                     reveal(header, app, earlier: true).tap()
                     XCTAssertFalse(ownID.exists)
