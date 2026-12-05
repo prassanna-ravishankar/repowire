@@ -254,3 +254,9 @@ that original token before binding installation. A stale completed-page test
 covers this later boundary separately from the in-read fence. A failed retained
 read removes pending private rows and shows an explicit read-only Retry; it does
 not poll, execute a command or silently remain loading.
+
+### Files from loaded conversation messages
+
+At Direct zoom, an agent’s About inspection offers Files in loaded messages; a message with supported file metadata also has a source-attached Files action. The list describes only the accepted loaded window, with explicit unsupported or limited metadata states. Recorded names, type and size do not verify storage origin or grant file access, so this slice offers no Open or Download action. Show source returns only to the exact original item still in the same authenticated connection and view scope.
+
+Conversation pages accept items, metadata capability and cursors together against the captured connection generation, peer, zoom and filters. Replacement reads invalidate older pagination; older/newer page reads are serialized and duplicate cursor completions cannot merge twice. A mixed-capability window remains limited until full replacement. Metadata from unsupported pages never contributes file references. Reconnect/account changes hide the prior scope rather than publishing its late response. Existing composer routing and draft/attachment ownership are unchanged.

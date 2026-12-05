@@ -91,6 +91,7 @@ final class AppModel {
         }
     }
 
+    private(set) var connectionGeneration: UInt64 = 0
     private(set) var phase: Phase = .onboarding
     private(set) var connection: Connection = .connecting
     private(set) var peers: [Peer] = []
@@ -586,6 +587,7 @@ final class AppModel {
         connectionGeneration &+= 1
         activityCursor = nil
         clearCommandActivity()
+
         streamTask?.cancel()
         if !fixtures { store.clear() }
         service = nil
@@ -608,6 +610,7 @@ final class AppModel {
         connectionGeneration &+= 1
         activityCursor = nil
         clearCommandActivity()
+
         jobsGeneration += 1
         jobPages = JobPages()
         jobsReadAt = nil
