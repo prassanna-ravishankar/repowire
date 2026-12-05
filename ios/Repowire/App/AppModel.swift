@@ -189,6 +189,10 @@ final class AppModel {
                 return
             }
         #endif
+        if fixtures, ProcessInfo.processInfo.arguments.contains("-inboxSamples") {
+            // Display an in-flight answer without sending or changing transport behavior.
+            answering.insert("ask-presentation-busy")
+        }
         if fixtures {
             attach(Self.fixtureMesh(), host: "relay.repowire.io")
         } else if let saved = store.load() {
@@ -426,7 +430,8 @@ final class AppModel {
     private static func fixtureMesh() -> FixtureMesh {
         FixtureMesh(
             registry: fixtureRegistry, nameless: fixtureNameless, excerptOnly: fixtureExcerptOnly,
-            rowSamples: ProcessInfo.processInfo.arguments.contains("-rowSamples"))
+            rowSamples: ProcessInfo.processInfo.arguments.contains("-rowSamples"),
+            inboxSamples: ProcessInfo.processInfo.arguments.contains("-inboxSamples"))
     }
 
     /// `-excerptOnly`: /conversation as a daemon before v0.22.0 serves it.

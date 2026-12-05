@@ -24,7 +24,10 @@ public actor FixtureMesh: MeshService {
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
 
-    public init(now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false) {
+    public init(
+        now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
+        inboxSamples: Bool = false
+    ) {
         self.registry = registry
         self.excerptOnly = excerptOnly
         let stamp = { (minutesAgo: Double) in FixtureMesh.iso(now.addingTimeInterval(-minutesAgo * 60)) }
@@ -203,6 +206,29 @@ public actor FixtureMesh: MeshService {
                 fromPeerId: "remote:spare-box:p-old")
             item.fromRemote = RemoteRef(machine: "spare-box", peerId: "p-old", address: "p-old@spare-box")
             inboxItems.append(item)
+        }
+        if inboxSamples {
+            // Opt-in display cases only: all existing asks/options retain their IDs.
+            let longName = "Storage migration and compatibility verification across release environments"
+            peerList[1].label = longName
+            remotePeers[0].label = longName
+            remotePeers[0].remoteLabel = longName
+            var remoteAsk = InboxItem(
+                id: "inb-presentation-remote", kind: "ask", from: "gpu-runner@build-box",
+                text: "**Recorded checks passed.** Review the complete migration notes before continuing. `state.db` remains unchanged.",
+                createdAt: stamp(4), correlationId: "ask-presentation-remote", answerable: true,
+                fromPeerId: "remote:build-box:p-gpu")
+            remoteAsk.fromRemote = RemoteRef(machine: "build-box", peerId: "p-gpu", address: "p-gpu@build-box")
+            inboxItems.append(remoteAsk)
+            inboxItems.append(
+                InboxItem(
+                    id: "inb-presentation-missing", kind: "ask", from: "Archived verification sender",
+                    text: "The earlier verification record is ready to read.", createdAt: stamp(6),
+                    correlationId: "ask-presentation-missing", answerable: true, fromPeerId: "p-no-longer-listed"))
+            inboxItems.append(
+                InboxItem(
+                    id: "inb-presentation-busy", kind: "ask", from: "docs", text: "An answer is already being recorded.",
+                    createdAt: stamp(12), correlationId: "ask-presentation-busy", answerable: true, fromPeerId: "p-docs"))
         }
         if rowSamples {
             // The same identities, ordering and questions with longer friendly
