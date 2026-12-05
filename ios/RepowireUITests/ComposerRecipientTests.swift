@@ -219,7 +219,7 @@ final class ComposerRecipientTests: XCTestCase {
         let content = contentCandidates.element(boundBy: 0)
         let attach = sheet.buttons["composer.attach"]
         let send = sheet.buttons["composer.send"]
-        requireNoKeyboardTutorial(app, sheet: sheet)
+        try prepareNativeKeyboardOnboarding(app, sheet: sheet)
         checkReplyLayout(app, sheet: sheet, name: "Portrait context overflow with genuinely fitting outer content") {
             guard context.exists, whole.exists, contentCandidates.count == 1, content.exists, field.exists, destination.exists,
                 attach.exists, send.exists, app.keyboards.firstMatch.exists,
@@ -358,14 +358,59 @@ final class ComposerRecipientTests: XCTestCase {
             forDuration: 0.05, thenDragTo: upwards ? upper : lower, withVelocity: .slow, thenHoldForDuration: 0.1)
     }
 
-    private func requireNoKeyboardTutorial(_ app: XCUIApplication, sheet: XCUIElement) {
-        let tutorial = app.staticTexts[
-            "Speed up your typing by sliding your finger across the letters to compose a word."]
-        let blocked = tutorial.exists && app.buttons["Continue"].exists
-        if blocked {
-            captureReplyLayout(app, sheet: sheet, name: "Blocked by native keyboard tutorial; no dismissal or retry")
+    /// Explicit simulator environment preparation, separate from the layout proof.
+    /// Only the observed native keyboard tutorial may receive one Continue tap.
+    private func prepareNativeKeyboardOnboarding(_ app: XCUIApplication, sheet: XCUIElement) throws {
+        let sentence = "Speed up your typing by sliding your finger across the letters to compose a word."
+        let tutorials = app.staticTexts.matching(NSPredicate(format: "label == %@", sentence))
+        let continues = app.buttons.matching(NSPredicate(format: "label == %@", "Continue"))
+        captureKeyboardSetup(app, sheet: sheet, name: "Keyboard onboarding environment BEFORE setup")
+        XCTAssertEqual(app.alerts.count, 0, "Unexpected alert blocks keyboard environment setup")
+        if tutorials.count == 0 && continues.count == 0 {
+            captureKeyboardSetup(app, sheet: sheet, name: "Keyboard onboarding absent; environment setup NO-OP")
+            return
         }
-        XCTAssertFalse(blocked, "Native keyboard tutorial blocks the overflow precondition; no fallback proof")
+        let owners = app.keyboards.containing(.staticText, identifier: sentence).containing(.button, identifier: "Continue")
+        XCTAssertEqual(tutorials.count, 1, "Unsupported keyboard tutorial identity; no action")
+        XCTAssertEqual(continues.count, 1, "Ambiguous Continue; no action")
+        XCTAssertEqual(app.keyboards.count, 1, "Keyboard ownership must be unique")
+        XCTAssertEqual(owners.count, 1, "Exact tutorial and Continue must share one native Keyboard; no alternate container")
+        let keyboard = owners.element(boundBy: 0)
+        let button = keyboard.buttons.matching(NSPredicate(format: "label == %@", "Continue"))
+        XCTAssertEqual(button.count, 1)
+        XCTAssertTrue(button.element(boundBy: 0).isEnabled && button.element(boundBy: 0).isHittable)
+        let destinations = sheet.staticTexts.matching(identifier: "composer.destination")
+        let originals = sheet.descendants(matching: .any).matching(identifier: "reply.original")
+        let content = replyContent(in: sheet)
+        XCTAssertEqual(destinations.count, 1)
+        XCTAssertEqual(originals.count, 1)
+        XCTAssertEqual(content.count, 1)
+        let destination = destinations.element(boundBy: 0).label
+        let original = originals.element(boundBy: 0).label
+        let before = try XCTUnwrap(viewportSnapshot(app, sheet: sheet, content: content.element(boundBy: 0)))
+        let keyboardIdentifier = keyboard.identifier
+        button.element(boundBy: 0).tap()  // Exactly one explicit environment action.
+        let ready = NSPredicate { _, _ in
+            guard tutorials.count == 0, continues.count == 0, sheet.exists, app.alerts.count == 0,
+                app.keyboards.count == 1, destinations.count == 1, originals.count == 1, content.count == 1,
+                app.keyboards.element(boundBy: 0).identifier == keyboardIdentifier,
+                app.keyboards.element(boundBy: 0).isHittable,
+                destinations.element(boundBy: 0).label == destination, originals.element(boundBy: 0).label == original,
+                let after = self.viewportSnapshot(app, sheet: sheet, content: content.element(boundBy: 0))
+            else { return false }
+            return after.presentation == before.presentation && after.category == before.category
+        }
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 10)
+        captureKeyboardSetup(app, sheet: sheet, name: "Keyboard onboarding environment AFTER sole Continue")
+        XCTAssertEqual(result, .completed, "Keyboard onboarding must finish without changing the reply; no second tap or retry")
+    }
+
+    private func captureKeyboardSetup(_ app: XCUIApplication, sheet: XCUIElement, name: String) {
+        captureReplyLayout(app, sheet: sheet, name: name)
+        let hierarchy = XCTAttachment(string: "APP\n" + app.debugDescription + "\nSHEET\n" + sheet.debugDescription)
+        hierarchy.name = name + " complete hierarchy"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
     }
 
     private func componentReply(_ app: XCUIApplication) -> XCUIElement {
