@@ -26,15 +26,20 @@ func commandProfileSupported(userAgent string) bool {
 // postCommandObservation is called ONLY from live item notification dispatch.
 // thread/read and completed-turn backfill MUST NOT call it.
 func (b *Bridge) postCommandObservation(params map[string]any, phase string) {
+	d := b.activityDiagnostics.Load()
+	item, _ := params["item"].(map[string]any)
+	d.noteKind(stringValue(item, "type"), phase)
 	if !b.commandActivity.Load() {
+		d.noteReason(diagProfileDisabled)
 		return
 	}
 	p := b.thread(stringValue(params, "threadId"))
 	if p == nil {
+		d.noteReason(diagThreadUntracked)
 		return
 	}
-	item, _ := params["item"].(map[string]any)
 	if stringValue(item, "type") != "commandExecution" {
+		d.noteReason(diagNonCommand)
 		return
 	}
 	turn := stringValue(params, "turnId")
@@ -44,14 +49,24 @@ func (b *Bridge) postCommandObservation(params map[string]any, phase string) {
 	// Only a start must belong to the currently active turn. A live result
 	// may legitimately arrive after final chat/turn completion; the daemon
 	// admits it only against an exact retained start on this runtime binding.
-	if conn == nil || sender == nil || turn == "" || (phase == "started" && turn != active) {
+	if conn == nil || sender == nil || turn == "" {
+		d.noteReason(diagMeshUnavailable)
+		return
+	}
+	if phase == "started" && turn != active {
+		d.noteReason(diagStartTurnMismatch)
 		return
 	}
 	o, ok := mapCommandObservation(p.id, turn, item, phase)
 	if !ok {
+		d.noteReason(diagInvalidCommand)
 		return
 	}
-	sender.offer(o)
+	if sender.offer(o) {
+		d.noteReason(diagQueueAccepted)
+	} else {
+		d.noteReason(diagQueueBusy)
+	}
 }
 
 // mapCommandObservation is a pure decoder tested against source-contract-derived
@@ -137,8 +152,10 @@ func (s *commandSender) offer(o proto.CommandObservation) bool {
 // One bounded frame still shares normal writer backpressure; it is not a
 // zero-latency guarantee for other traffic. Busy control writers get priority.
 func (p *threadPeer) startCommandSender(ctx context.Context, conn *websocket.Conn) *commandSender {
+	d := p.bridge.activityDiagnostics.Load()
 	return newCommandSender(ctx, func(o proto.CommandObservation) {
 		if p.controlWrites.Load() > 0 || !p.writeMu.TryLock() {
+			d.noteReason(diagWriterBusy)
 			return
 		}
 		defer p.writeMu.Unlock()
@@ -146,8 +163,13 @@ func (p *threadPeer) startCommandSender(ctx context.Context, conn *websocket.Con
 		current := p.conn == conn
 		p.mu.Unlock()
 		if !current {
+			d.noteReason(diagSocketReplaced)
 			return
 		}
-		_ = wsjson.Write(ctx, conn, o)
+		if err := wsjson.Write(ctx, conn, o); err != nil {
+			d.noteReason(diagWriteFailed)
+		} else {
+			d.noteReason(diagWriteSent)
+		}
 	})
 }

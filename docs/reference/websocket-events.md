@@ -78,3 +78,21 @@ bounded frame still shares normal socket backpressure, so this is not a promise
 of zero control latency. Queued observations never retarget a replacement socket.
 The event's machine value is the daemon-observed peer machine label, not attested
 storage/routing authority; consumers keep their authenticated outer machine scope.
+
+### Local command coverage diagnostics
+
+The bridge logs a normalized numeric initialized version (or `unrecognized`)
+and whether the existing command profile is enabled. It counts only live
+item-started/completed notifications into fixed command/MCP/dynamic/file-change/
+collaboration/other buckets, plus fixed gate/queue/write dispositions. Native IDs,
+raw user agents, hostnames, arguments, previews, and runtime error text are omitted.
+
+Reports are best effort: at most one initialization report and the first report
+for each kind/phase and disposition per AppServer connection. `count_at_report`
+is the counter when the worker formats that report, not a complete session total.
+One bounded queue and worker per bridge lifetime keep slow log output off the
+AppServer reader and control writer; reports can drop under contention. The worker
+stops with bridge context once any current log write returns. There is no timer,
+new endpoint, payload logger, or historical backfill count. Queued/sent means only
+bridge queue/write progress, not daemon admission or durable activity. An absent
+report, or no typed events in a retained window, does not establish no commands.
