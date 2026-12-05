@@ -10,8 +10,10 @@ public struct RelationshipReadScope: Hashable, Sendable {
     public var source: String?
     public var backend: String?
 
-    public init(connectionGeneration: UInt64, ownerMachine: String, peerID: String,
-                runtimeID: String?, source: String?, backend: String?) {
+    public init(
+        connectionGeneration: UInt64, ownerMachine: String, peerID: String,
+        runtimeID: String?, source: String?, backend: String?
+    ) {
         self.connectionGeneration = connectionGeneration
         self.ownerMachine = ownerMachine
         self.peerID = peerID
@@ -51,13 +53,15 @@ public struct NativeRelationships: Sendable {
     /// Read-only provenance relationships, never execution/control authority.
     /// No name/path/circle joins and no inferred native child from a Task call.
     public static func project(scope: RelationshipReadScope, inventory: RelationshipInventory) -> Self {
-        var result = Self(scope: scope, parent: nil, parentResolution: .unavailable,
-                          children: [], childrenComplete: false, omittedChildren: 0, unresolvedChildren: 0, anchorAvailable: false)
+        var result = Self(
+            scope: scope, parent: nil, parentResolution: .unavailable,
+            children: [], childrenComplete: false, omittedChildren: 0, unresolvedChildren: 0, anchorAvailable: false)
         guard inventory.scope == scope else { return result }
         let anchors = inventory.peers.filter { $0.peerId == scope.peerID }
         guard anchors.count == 1, let anchor = anchors.first,
-              anchor.metadata?.runtimeSessionId == scope.runtimeID,
-              anchor.source == scope.source, anchor.backend == scope.backend else { return result }
+            anchor.metadata?.runtimeSessionId == scope.runtimeID,
+            anchor.source == scope.source, anchor.backend == scope.backend
+        else { return result }
         result.anchorAvailable = true
         guard anchor.source == "codex-app-server", anchor.backend == "codex" else {
             result.parentResolution = .unsupported
@@ -74,8 +78,8 @@ public struct NativeRelationships: Sendable {
             return sameSource.filter { $0.metadata?.runtimeSessionId == id }
         }
         func verified(_ child: Peer, _ parent: Peer) -> Bool {
-            child.peerId != parent.peerId && child.parentPeerId == parent.peerId &&
-            groups[parent.peerId]?.count == 1 && groups[child.peerId]?.count == 1
+            child.peerId != parent.peerId && child.parentPeerId == parent.peerId && groups[parent.peerId]?.count == 1
+                && groups[child.peerId]?.count == 1
         }
         // Follow only exact unique supplied relationships; cycles never become
         // a tree. The inventory bound also bounds this local inspection.
@@ -85,7 +89,8 @@ public struct NativeRelationships: Sendable {
             for _ in 0..<inventory.peers.count {
                 let parents = resolveParent(current)
                 guard parents.count == 1, let parent = parents.first,
-                      current.parentPeerId == parent.peerId else { return false }
+                    current.parentPeerId == parent.peerId
+                else { return false }
                 if !seen.insert(parent.peerId).inserted { return true }
                 current = parent
             }
@@ -97,18 +102,21 @@ public struct NativeRelationships: Sendable {
             result.parentResolution = nonempty(anchor.parentPeerId) == nil ? .noneRecorded : .unresolved
         } else {
             let parents = resolveParent(anchor)
-            if parents.count > 1 { result.parentResolution = .ambiguous }
-            else if let parent = parents.first, verified(anchor, parent), !cyclic(anchor) {
+            if parents.count > 1 {
+                result.parentResolution = .ambiguous
+            } else if let parent = parents.first, verified(anchor, parent), !cyclic(anchor) {
                 result.parent = parent
                 result.parentResolution = .resolved
-            } else { result.parentResolution = .unresolved }
+            } else {
+                result.parentResolution = .unresolved
+            }
         }
         // An incomplete inventory cannot prove uniqueness; retain no actionable
         // parent/child links from it, including an apparently empty result.
         guard inventory.complete else { return result }
         let children = sameSource.filter { child in
-            child.parentRuntimeId == runtime && child.parentPeerId == anchor.peerId &&
-            resolveParent(child).count == 1 && verified(child, anchor) && !cyclic(child)
+            child.parentRuntimeId == runtime && child.parentPeerId == anchor.peerId && resolveParent(child).count == 1
+                && verified(child, anchor) && !cyclic(child)
         }.sorted { $0.peerId < $1.peerId }
         result.unresolvedChildren = sameSource.filter { $0.parentRuntimeId == runtime }.count - children.count
         result.children = Array(children.prefix(32))
