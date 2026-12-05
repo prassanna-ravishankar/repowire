@@ -205,6 +205,85 @@ final class ComposerRecipientTests: XCTestCase {
         }
     }
 
+    func testComponentOverflowContextAndExtremeCanvasStayReachable() {
+        let app = launch(
+            extra: ["-rowSamples", "-recipientOverflowSamples", "-replyComponentFixture"],
+            textSize: "UICTContentSizeCategoryAccessibilityXXXL", appearance: "dark")
+        let prefix = "To GPU performance and compatibility verification on build-box and archived report review"
+        let sheet = componentReply(app)
+        let field = sheet.textViews["composer.text"]
+        let destination = sheet.staticTexts["composer.destination"]
+        let context = sheet.scrollViews["composer.context.scroll"]
+        let whole = sheet.scrollViews["composer.scroll"]
+        let contentCandidates = replyContent(in: sheet)
+        let content = contentCandidates.element(boundBy: 0)
+        let attach = sheet.buttons["composer.attach"]
+        let send = sheet.buttons["composer.send"]
+        checkReplyLayout(app, sheet: sheet, name: "Portrait context overflow with genuinely fitting outer content") {
+            guard context.exists, whole.exists, contentCandidates.count == 1, content.exists, field.exists, destination.exists,
+                attach.exists, send.exists, app.keyboards.firstMatch.exists
+            else { return false }
+            return destination.label == prefix + " · build-box"
+                && destination.frame.height > context.frame.height
+                && whole.frame.contains(content.frame) && whole.frame.contains(field.frame)
+                && self.usableBounds(app, scope: sheet).contains(whole.frame)
+                && field.isHittable && attach.isHittable && send.isHittable
+        }
+        let pinnedInput = field.frame
+        context.swipeUp()
+        checkReplyLayout(app, sheet: sheet, name: "User scrolled context to machine suffix; input stayed pinned") {
+            let end = destination.frame.maxY
+            return contentCandidates.count == 1 && end <= context.frame.maxY && end > context.frame.minY
+                && field.frame == pinnedInput && whole.frame.contains(content.frame)
+                && field.isHittable && attach.isHittable && send.isHittable
+        }
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        checkReplyLayout(app, sheet: sheet, name: "Actual landscape canvas below usable input plus context minimum") {
+            guard app.frame.width > app.frame.height, app.keyboards.firstMatch.exists,
+                whole.exists, contentCandidates.count == 1, content.exists, context.exists, field.exists, attach.exists, send.exists,
+                field.value as? String == ""
+            else { return false }
+            // The empty field is this landscape's actual usable line, not a
+            // portrait-font assumption. Controls share its HStack, not an
+            // additional height. The remaining chrome is observed, not guessed.
+            let chrome = max(0, content.frame.height - context.frame.height - field.frame.height)
+            let usableContext = max(attach.frame.height, send.frame.height)
+            return content.frame.height > whole.frame.height
+                && whole.frame.height < chrome + field.frame.height + usableContext
+                && self.usableBounds(app, scope: sheet).contains(whole.frame)
+        }
+        whole.swipeDown()
+        whole.swipeDown()
+        checkReplyLayout(app, sheet: sheet, name: "Whole composition user scroll: identity beginning") {
+            contentCandidates.count == 1 && destination.frame.minY >= whole.frame.minY && destination.frame.minY < whole.frame.maxY
+                && destination.label == prefix + " · build-box"
+        }
+        // A slow half-viewport reading drag, rather than an offset write or a
+        // fling that could skip the identity's final line.
+        let start = whole.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+        let end = whole.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        checkReplyLayout(app, sheet: sheet, name: "Whole composition user reading: machine suffix") {
+            contentCandidates.count == 1 && destination.frame.maxY <= whole.frame.maxY && destination.frame.maxY > whole.frame.minY
+        }
+        whole.swipeUp()
+        whole.swipeUp()
+        checkReplyLayout(app, sheet: sheet, name: "Landscape keyboard, focus and empty caret BEFORE append") {
+            app.keyboards.firstMatch.exists && field.value as? String == ""
+                && whole.frame.contains(field.frame) && whole.frame.contains(attach.frame) && whole.frame.contains(send.frame)
+                && field.isHittable && attach.isHittable && send.isHittable
+        }
+        // No tap/refocus: the preceding capture, not this append, is the
+        // evidence of observed focus/caret after rotation. typeText may act implicitly.
+        field.typeText("END929")
+        checkReplyLayout(app, sheet: sheet, name: "Extreme canvas: reachable input and visible END929 caret") {
+            field.value as? String == "END929" && whole.frame.contains(field.frame)
+                && whole.frame.contains(attach.frame) && whole.frame.contains(send.frame)
+                && field.isHittable && attach.isHittable && send.isHittable
+        }
+    }
+
     func testOfflineAndLoadedUnavailableRecipientStayHonest() {
         let app = launch()
         openPeer("reviewer", app: app)
