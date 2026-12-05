@@ -136,6 +136,7 @@ struct RootView: View {
                     return
                 }
                 viewportProbe.snapshot = nil
+                viewportProbe.guideFrames = nil
                 selection = Selection(peer: peer, target: ReplyTarget(text: note.text, messageId: note.id, date: note.date))
             }
             .onChange(of: model.lastError, initial: true) { _, error in

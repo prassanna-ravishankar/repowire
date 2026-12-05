@@ -286,16 +286,36 @@ struct ShareConversationSheet: View {
             let orientation: Int
         }
 
+        nonisolated struct GuideFrames: Equatable {
+            let bounds: CGRect
+            let safeArea: CGRect
+            let keyboard: CGRect
+            let child: CGRect
+            let orientation: Int
+        }
+
         let presentation = UUID().uuidString
         var snapshot: Snapshot?
+        var guideFrames: GuideFrames?
         var value: String {
             guard let snapshot else { return "unknown" }
-            let fields: [String: Any] = [
+            var fields: [String: Any] = [
                 "width": snapshot.size.width, "height": snapshot.size.height,
                 "canvasWidth": snapshot.canvas.width, "canvasHeight": snapshot.canvas.height,
                 "category": snapshot.category, "orientation": snapshot.orientation,
                 "presentation": presentation,
             ]
+            if let guideFrames {
+                func rectangle(_ rect: CGRect) -> [CGFloat] { [rect.minX, rect.minY, rect.width, rect.height] }
+                fields["containerBounds"] = rectangle(guideFrames.bounds)
+                fields["containerSafeArea"] = rectangle(guideFrames.safeArea)
+                fields["keyboardGuide"] = rectangle(guideFrames.keyboard)
+                fields["childFrame"] = rectangle(guideFrames.child)
+                fields["guideOrientation"] = guideFrames.orientation
+                fields["positivePhysicalCanvas"] =
+                    guideFrames.child.width > 0 && guideFrames.child.height > 0
+                    && guideFrames.keyboard.minY > guideFrames.safeArea.minY
+            }
             guard let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]),
                 let value = String(data: data, encoding: .utf8)
             else { return "unknown" }
@@ -350,15 +370,17 @@ struct ReplySheet: View {
 
     var body: some View {
         NavigationStack {
-            GeometryReader { canvas in
-                VStack(spacing: 0) {
-                    messages
-                        .frame(maxHeight: .infinity)
-                    Composer(
-                        peer: peer, focused: $focused, attachments: $attachments, quote: target.text, quoteId: target.messageId,
-                        availableSize: canvas.size
-                    ) {}
-                    .layoutPriority(1)
+            ReplyKeyboardContent {
+                GeometryReader { canvas in
+                    VStack(spacing: 0) {
+                        messages
+                            .frame(maxHeight: .infinity)
+                        Composer(
+                            peer: peer, focused: $focused, attachments: $attachments, quote: target.text, quoteId: target.messageId,
+                            availableSize: canvas.size
+                        ) {}
+                        .layoutPriority(1)
+                    }
                 }
             }
             .background(Theme.Palette.page)
