@@ -27,6 +27,33 @@ final class JobDetailTruthTests: XCTestCase {
         reportVariants(["accessibility-xxxl"])
     }
 
+    func testAccessibilityHistoryIdentityAndBack() {
+        continueAfterFailure = false
+        let app = launch("report", variant: "accessibility-xxxl")
+        let headers = app.buttons.matching(identifier: "jobs.history.expand")
+        let header = headers.element
+        visible(header, app, towardEarlier: false).tap()
+        let exact = app.buttons["jobs.history.history-audit-0"]
+        visible(exact, app, towardEarlier: false).waitToAppear()
+        XCTAssertEqual(headers.count, 1)
+        XCTAssertEqual(app.buttons.matching(identifier: "jobs.history.history-audit-0").count, 1)
+        capture(app, "accessibility-xxxl--canonical-history-identifiers")
+        exact.tap()
+        app.navigationBars["Run details"].waitToAppear()
+        visible(app.staticTexts["Agent’s report · preview"], app, towardEarlier: false, requiresFullBounds: false).waitToAppear()
+        app.navigationBars.buttons.firstMatch.tap()
+        app.navigationBars["Recurring job"].waitToAppear()
+        XCTAssertEqual(headers.count, 1)
+        XCTAssertTrue(app.buttons["jobs.history.history-audit-0"].exists)
+        capture(app, "accessibility-xxxl--history-back-retained")
+        app.terminate()
+    }
+
+    func testResultOnlyRetryAndReportIdentity() {
+        continueAfterFailure = false
+        resultOnlyRetry()
+    }
+
     private func reportVariants(_ variants: [String]) {
         for variant in variants {
             let app = launch("report", variant: variant)
@@ -90,16 +117,23 @@ final class JobDetailTruthTests: XCTestCase {
         capture(history, "history404--collapsed-error")
         history.terminate()
 
+        resultOnlyRetry()
+    }
+
+    private func resultOnlyRetry() {
         let retry = launch("reportRetry")
         capture(retry, "report503--before-assertions")
         visible(retry.buttons["jobs.retry.report"], retry).waitToAppear()
         XCTAssertTrue(retry.staticTexts["Completed"].exists)
         capture(retry, "report503--valid-status")
+        XCTAssertEqual(retry.buttons.matching(identifier: "jobs.retry.report").count, 1)
         retry.buttons["jobs.retry.report"].tap()
         retry.element("jobs.error.report").waitToDisappear()
         XCTAssertFalse(retry.element("jobs.error.schedule").exists)
         XCTAssertFalse(retry.element("jobs.error.latest").exists)
-        visible(retry.buttons["jobs.report.expand"], retry).tap()
+        let reportHeaders = retry.buttons.matching(identifier: "jobs.report.expand")
+        visible(reportHeaders.element, retry).tap()
+        XCTAssertEqual(reportHeaders.count, 1)
         visible(retry.staticTexts[tail], retry).waitToAppear()
         visible(retry.staticTexts["Result-only retry recovered."], retry).waitToAppear()
         capture(retry, "report-retry--recovered-full-tail")
