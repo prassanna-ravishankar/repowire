@@ -51,7 +51,7 @@ jobs:
             -derivedDataPath ios/build/DetailADerived -resultBundlePath ios/build/DetailA.xcresult \
             -only-testing:RepowireUITests/JobDetailTruthTests/testDetailReadsAndDisclosures \
             -test-timeouts-enabled YES -parallel-testing-enabled NO \
-            -maximum-test-execution-time-allowance 900 CODE_SIGNING_ALLOWED=NO \
+            -default-test-execution-time-allowance 900 -maximum-test-execution-time-allowance 900 CODE_SIGNING_ALLOWED=NO \
             > ios/build/detail-a-proof/test.log 2>&1
           xcrun xcresulttool get test-results summary --path ios/build/DetailA.xcresult --compact > ios/build/detail-a-proof/summary.json
           python3 - <<'SUMMARY'
