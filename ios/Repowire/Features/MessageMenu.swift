@@ -295,35 +295,16 @@ struct ReplySheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Theme.Space.m) {
-                    if let date = target.date {
-                        Text(date, format: .dateTime.weekday().day().month().hour().minute())
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(Theme.Palette.muted)
-                            .frame(maxWidth: .infinity)
-                    }
-                    // A preview, as the web's chip: one plain line.
-                    Text(MarkdownBlocks.plainLine(target.text))
-                        .font(.body)
-                        .foregroundStyle(Theme.Palette.foreground)
-                        .lineLimit(1)
-                        .padding(.horizontal, Theme.Space.m)
-                        .padding(.vertical, Theme.Space.s + Theme.Space.xxs)
-                        .background(Theme.Palette.agentBubble, in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
-                        .accessibilityIdentifier("reply.original")
-                    ForEach(sent) { reply in
-                        Bubble(text: QuotedReply.split(reply.text).body, style: .mine, sender: "You", date: reply.sentAt)
-                    }
+            GeometryReader { canvas in
+                VStack(spacing: 0) {
+                    messages
+                        .frame(maxHeight: .infinity)
+                    Composer(
+                        peer: peer, focused: $focused, attachments: $attachments, quote: target.text, quoteId: target.messageId,
+                        availableSize: canvas.size
+                    ) {}
+                    .layoutPriority(1)
                 }
-                .padding(Theme.Space.l)
-            }
-            .defaultScrollAnchor(.bottom)
-            .scrollDismissesKeyboard(.interactively)
-            .safeAreaBar(edge: .bottom) {
-                Composer(
-                    peer: peer, focused: $focused, attachments: $attachments, quote: target.text, quoteId: target.messageId
-                ) {}
             }
             .background(Theme.Palette.page)
             .navigationTitle("Reply")
@@ -334,4 +315,33 @@ struct ReplySheet: View {
         }
         .accessibilityIdentifier("reply.sheet")
     }
+
+    private var messages: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Space.m) {
+                if let date = target.date {
+                    Text(date, format: .dateTime.weekday().day().month().hour().minute())
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Theme.Palette.muted)
+                        .frame(maxWidth: .infinity)
+                }
+                // A preview, as the web's chip: one plain line.
+                Text(MarkdownBlocks.plainLine(target.text))
+                    .font(.body)
+                    .foregroundStyle(Theme.Palette.foreground)
+                    .lineLimit(1)
+                    .padding(.horizontal, Theme.Space.m)
+                    .padding(.vertical, Theme.Space.s + Theme.Space.xxs)
+                    .background(Theme.Palette.agentBubble, in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
+                    .accessibilityIdentifier("reply.original")
+                ForEach(sent) { reply in
+                    Bubble(text: QuotedReply.split(reply.text).body, style: .mine, sender: "You", date: reply.sentAt)
+                }
+            }
+            .padding(Theme.Space.l)
+        }
+        .defaultScrollAnchor(.bottom)
+        .scrollDismissesKeyboard(.interactively)
+    }
+
 }

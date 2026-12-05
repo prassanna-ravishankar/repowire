@@ -10,11 +10,18 @@ struct MessageField: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
     let placeholder: String
+    /// Only the bounded Reply composer supplies a cap. Other callers retain
+    /// natural growth up to the existing six-line limit.
+    var maximumHeight: CGFloat? = nil
     /// A pasted or dropped image or file, as the composer's attachment.
     let attach: (Data, String, UTType) -> Void
 
     /// Grows to this many lines, then scrolls.
     private static let maxLines: CGFloat = 6
+    private static var textInsets: UIEdgeInsets { UIEdgeInsets(top: Theme.Space.s, left: 0, bottom: Theme.Space.s, right: 0) }
+    static var minimumHeight: CGFloat {
+        UIFont.preferredFont(forTextStyle: .body).lineHeight + textInsets.top + textInsets.bottom
+    }
 
     func makeUIView(context: Context) -> PastingTextView {
         let view = PastingTextView()
@@ -22,7 +29,7 @@ struct MessageField: UIViewRepresentable {
         view.font = .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear
-        view.textContainerInset = UIEdgeInsets(top: Theme.Space.s, left: 0, bottom: Theme.Space.s, right: 0)
+        view.textContainerInset = Self.textInsets
         view.textContainer.lineFragmentPadding = 0
         // Always scrollable: it grows to its cap while the text fits, then
         // scrolls inside. Switching scrolling on only past the cap lagged a
@@ -60,7 +67,14 @@ struct MessageField: UIViewRepresentable {
         let fitting = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let lineHeight = view.font?.lineHeight ?? UIFont.preferredFont(forTextStyle: .body).lineHeight
         let cap = lineHeight * Self.maxLines + view.textContainerInset.top + view.textContainerInset.bottom
-        return CGSize(width: width, height: min(fitting, cap))
+        let natural = min(fitting, cap)
+        guard let maximumHeight, maximumHeight.isFinite, maximumHeight > 0 else {
+            return CGSize(width: width, height: natural)
+        }
+        let minimum = lineHeight + view.textContainerInset.top + view.textContainerInset.bottom
+        // A usable line is never crushed. An exceptionally small canvas uses
+        // the composer's whole-content scrolling fallback instead.
+        return CGSize(width: width, height: min(natural, max(minimum, maximumHeight)))
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }

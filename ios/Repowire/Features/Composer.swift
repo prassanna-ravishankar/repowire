@@ -81,6 +81,8 @@ struct Composer: View {
     var quote: String?
     var quoteId: String?
     var dismissReply: () -> Void = {}
+    /// Reply sheets supply their keyboard-adjusted content canvas; other callers keep natural sizing.
+    var availableSize: CGSize? = nil
     let didSend: () -> Void
     @State private var draft: Draft?
     @State private var error: String?
@@ -89,6 +91,23 @@ struct Composer: View {
     @State private var pickingPhoto = false
     @State private var pickingFile = false
     @State private var photos: [PhotosPickerItem] = []
+    @Environment(\.sizeCategory) private var sizeCategory
+    @State private var headerSize: NaturalSize?
+    @State private var attachmentSize: NaturalSize?
+    @State private var footerSize: NaturalSize?
+    @State private var compositionSize: NaturalSize?
+
+    /// Natural content is measured at its rendered width, before any viewport
+    /// clipping. Assigned input/scroll heights never feed these measurements.
+    nonisolated private struct NaturalSize: Equatable {
+        let size: CGSize
+        let category: ContentSizeCategory
+
+        func height(width: CGFloat, category: ContentSizeCategory) -> CGFloat? {
+            guard size.width == width, self.category == category, size.height.isFinite, size.height > 0 else { return nil }
+            return size.height
+        }
+    }
 
     private struct Draft {
         let peerId: String
@@ -125,74 +144,15 @@ struct Composer: View {
     private var canSend: Bool { hasContent }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s) {
-            if let error {
-                Label(error, systemImage: "exclamationmark.circle")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.Palette.danger)
-                    .padding(.horizontal, Theme.Space.s)
-                    .accessibilityIdentifier("composer.error")
-            }
-            HStack(alignment: .top, spacing: Theme.Space.s) {
-                Text(
-                    "\(Text(replying ? "Reply to" : "To").foregroundStyle(Theme.Palette.muted)) \(Text(destination).fontWeight(.semibold))"
-                )
-                .font(.footnote)
-                .foregroundStyle(Theme.Palette.foreground)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("composer.destination")
-                Spacer(minLength: 0)
-                if replyTo != nil, quote == nil {
-                    Button(replying ? "Send a new message instead" : "Dismiss question reply", systemImage: "xmark", action: dismissReply)
-                        .labelStyle(.iconOnly)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Theme.Palette.muted)
-                        .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-                        .contentShape(.rect)
-                        .accessibilityIdentifier("composer.reply.dismiss")
+        Group {
+            if let availableSize {
+                boundedComposition(in: availableSize)
+            } else {
+                VStack(alignment: .leading, spacing: Theme.Space.s) {
+                    header
+                    inputPill(maximumHeight: nil)
+                    footer
                 }
-            }
-            .padding(.horizontal, Theme.Space.m)
-            // The identity is read before the field. Its existing dismiss action
-            // stays separate; the destination itself is not a picker or button.
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier(replying ? "composer.reply" : "composer.context")
-            // One pill, as ChatGPT draws it: + on the left, what you write, send on the right.
-            VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                if !attachments.isEmpty {
-                    AttachmentStrip(attachments: attachments) { removed in
-                        attachments.removeAll { $0.id == removed.id }
-                    }
-                }
-                HStack(alignment: .bottom, spacing: Theme.Space.s) {
-                    Menu {
-                        Button("Photo library", systemImage: "photo.on.rectangle") { pickingPhoto = true }
-                        Button("Files", systemImage: "folder") { pickingFile = true }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.title3.weight(.regular))
-                            .foregroundStyle(Theme.Palette.foreground)
-                            .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
-                            .contentShape(.circle)
-                    }
-                    .accessibilityLabel("Attach")
-                    .accessibilityIdentifier("composer.attach")
-
-                    MessageField(text: textBinding, focused: $focused, placeholder: placeholder) { data, name, type in
-                        Task { await attachDropped(data, name: name, type: type) }
-                    }
-                    sendButton
-                }
-            }
-            .padding(.horizontal, Theme.Space.xs)
-            .padding(.vertical, Theme.Space.xxs)
-            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.pill, style: .continuous))
-            if peer.status == .offline {
-                Text("Waits until \(model.name(peer)) is back")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.Palette.muted)
-                    .padding(.horizontal, Theme.Space.m)
-                    .accessibilityIdentifier("composer.waits")
             }
         }
         .padding(.horizontal, Theme.Space.m)
@@ -233,6 +193,169 @@ struct Composer: View {
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         .sensoryFeedback(.error, trigger: failed)
         .sensoryFeedback(.error, trigger: model.failedSends)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.Palette.danger)
+                    .padding(.horizontal, Theme.Space.s)
+                    .accessibilityIdentifier("composer.error")
+            }
+            HStack(alignment: .top, spacing: Theme.Space.s) {
+                Text(
+                    "\(Text(replying ? "Reply to" : "To").foregroundStyle(Theme.Palette.muted)) \(Text(destination).fontWeight(.semibold))"
+                )
+                .font(.footnote)
+                .foregroundStyle(Theme.Palette.foreground)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("composer.destination")
+                Spacer(minLength: 0)
+                if replyTo != nil, quote == nil {
+                    Button(replying ? "Send a new message instead" : "Dismiss question reply", systemImage: "xmark", action: dismissReply)
+                        .labelStyle(.iconOnly)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.Palette.muted)
+                        .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
+                        .contentShape(.rect)
+                        .accessibilityIdentifier("composer.reply.dismiss")
+                }
+            }
+            .padding(.horizontal, Theme.Space.m)
+            // The identity is read before the field. Its existing dismiss action
+            // stays separate; the destination itself is not a picker or button.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(replying ? "composer.reply" : "composer.context")
+        }
+    }
+
+    private func inputPill(maximumHeight: CGFloat?) -> some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            if !attachments.isEmpty {
+                AttachmentStrip(attachments: attachments) { removed in
+                    attachments.removeAll { $0.id == removed.id }
+                }
+                .onGeometryChange(for: NaturalSize.self) {
+                    NaturalSize(size: $0.size, category: sizeCategory)
+                } action: {
+                    attachmentSize = $0
+                }
+            }
+            HStack(alignment: .bottom, spacing: Theme.Space.s) {
+                Menu {
+                    Button("Photo library", systemImage: "photo.on.rectangle") { pickingPhoto = true }
+                    Button("Files", systemImage: "folder") { pickingFile = true }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.title3.weight(.regular))
+                        .foregroundStyle(Theme.Palette.foreground)
+                        .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
+                        .contentShape(.circle)
+                }
+                .accessibilityLabel("Attach")
+                .accessibilityIdentifier("composer.attach")
+
+                MessageField(text: textBinding, focused: $focused, placeholder: placeholder, maximumHeight: maximumHeight) {
+                    data, name, type in
+                    Task { await attachDropped(data, name: name, type: type) }
+                }
+                sendButton
+            }
+        }
+        .padding(.horizontal, Theme.Space.xs)
+        .padding(.vertical, Theme.Space.xxs)
+        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.pill, style: .continuous))
+    }
+
+    @ViewBuilder private var footer: some View {
+        if peer.status == .offline {
+            Text("Waits until \(model.name(peer)) is back")
+                .font(.footnote)
+                .foregroundStyle(Theme.Palette.muted)
+                .padding(.horizontal, Theme.Space.m)
+                .accessibilityIdentifier("composer.waits")
+        }
+    }
+
+    /// Local, one-way allocation: natural context -> input cap -> measured total.
+    /// The outer scroll viewport does not change any of those intrinsic sizes.
+    private func boundedComposition(in canvas: CGSize) -> some View {
+        let width = max(1, canvas.width.isFinite ? (canvas.width - 2 * Theme.Space.m).rounded(.down) : 1)
+        let height: CGFloat? =
+            canvas.height.isFinite && canvas.height > 2 * Theme.Space.s
+            ? canvas.height - 2 * Theme.Space.s : nil
+        let measuredHeader = headerSize?.height(width: width, category: sizeCategory)
+        let measuredAttachment = attachmentSize?.height(width: width - 2 * Theme.Space.xs, category: sizeCategory)
+        let measuredFooter = footerSize?.height(width: width, category: sizeCategory)
+        let headerHeight = measuredHeader ?? height ?? MessageField.minimumHeight
+        let hasFooter = peer.status == .offline
+        let ready = measuredHeader != nil && (attachments.isEmpty || measuredAttachment != nil) && (!hasFooter || measuredFooter != nil)
+        let chrome =
+            Theme.Space.s + 2 * Theme.Space.xxs
+            + (attachments.isEmpty ? 0 : (measuredAttachment ?? 0) + Theme.Space.xs)
+            + (hasFooter ? (measuredFooter ?? 0) + Theme.Space.s : 0)
+        let inputMinimum = max(MessageField.minimumHeight, Theme.Size.roundButton)
+        let contextMinimum = min(headerHeight, max(UIFont.preferredFont(forTextStyle: .footnote).lineHeight, Theme.Size.tapTarget))
+        // Unknown/zero/nonfinite proposals are ideal measurement, not zero caps.
+        // Below the physical minimum, the whole composition can scroll; it is
+        // deliberately NOT described as a pinned-input mode.
+        let room = height ?? .infinity
+        let wholeComposition = !ready || height == nil || room < chrome + inputMinimum + contextMinimum
+        let contextHeight = wholeComposition ? headerHeight : min(headerHeight, room - chrome - inputMinimum)
+        let inputMaximum = wholeComposition ? nil : room - chrome - contextHeight
+        let total = compositionSize?.height(width: width, category: sizeCategory)
+        let scrollAll = wholeComposition || total.map { $0 > room } == true
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                // One stable, non-lazy context subtree for both fit and overflow.
+                ScrollView {
+                    header
+                        .frame(width: width, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: NaturalSize.self) {
+                            NaturalSize(size: $0.size, category: sizeCategory)
+                        } action: {
+                            headerSize = $0
+                        }
+                }
+                .frame(height: contextHeight)
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.visible)
+                .scrollDismissesKeyboard(.never)
+                .accessibilityIdentifier("composer.context.scroll")
+                .accessibilityHint(contextHeight < headerHeight ? "Scroll to read the full destination" : "")
+
+                inputPill(maximumHeight: inputMaximum)
+                if hasFooter {
+                    footer
+                        .frame(width: width, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onGeometryChange(for: NaturalSize.self) {
+                            NaturalSize(size: $0.size, category: sizeCategory)
+                        } action: {
+                            footerSize = $0
+                        }
+                }
+            }
+            .frame(width: width, alignment: .leading)
+            .onGeometryChange(for: NaturalSize.self) {
+                NaturalSize(size: $0.size, category: sizeCategory)
+            } action: {
+                compositionSize = $0
+            }
+        }
+        .frame(height: height.map { min($0, total ?? $0) })
+        // Do not disable this scroll view through the environment: that would
+        // also disable the nested context scroller. A fitting total has no
+        // scroll range, and basedOnSize removes its bounce.
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollIndicators(.visible)
+        .scrollDismissesKeyboard(.never)
+        .accessibilityIdentifier("composer.scroll")
+        .accessibilityHint(scrollAll ? "Scroll to reach the complete message and controls" : "")
     }
 
     /// Accent when there is something to send, quiet grey when not.
