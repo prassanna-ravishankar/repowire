@@ -261,6 +261,7 @@ export interface Event {
     | "status_change"
     | "chat_turn"
     | "chat_turn_delta"
+    | "runtime_activity"
     | "ask"
     | "ack"
     | "ask_delegated"
@@ -323,7 +324,19 @@ export interface Event {
   // chat_turn_delta fields
   turn_id?: string;
   chunk_index?: number;
-  kind?: "text" | "tool_use";
+  kind?: "text" | "tool_use" | "command";
+  /** Optional private-controller activity; decoded by commandActivity before use. */
+  version?: number;
+  family?: string;
+  subject_id?: string;
+  runtime_session_id?: string;
+  repowire_session_id?: string;
+  observation?: unknown;
+  state?: unknown;
+  authority?: string;
+  coverage?: string;
+  freshness?: string;
+  conflict_phase?: string;
   tool_call?: { name: string; input: string };
   is_final?: boolean;
   // structured question carried on an ask event (mesh questions primitive)

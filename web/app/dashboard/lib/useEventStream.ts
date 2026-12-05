@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Event } from "../types";
 import { fetchOn, onMachine } from "./machines";
 
@@ -29,6 +29,8 @@ interface UseEventStreamOptions {
   machine?: string;
   /** False opens nothing (default true). */
   enabled?: boolean;
+  /** Consumer identity within the authenticated route, e.g. selected peer/binding. */
+  scopeKey?: string;
 }
 
 const INITIAL_BACKOFF_MS = 1000;
@@ -64,7 +66,11 @@ export function useEventStream({
   getLastSeenId,
   machine,
   enabled = true,
+  scopeKey = "",
 }: UseEventStreamOptions): ConnectionState {
+  const identity = JSON.stringify([apiBase, machine ?? "", scopeKey, enabled]);
+  const currentIdentity = useRef(identity);
+  useLayoutEffect(() => { currentIdentity.current = identity; }, [identity]);
   const [state, setState] = useState<ConnectionState>({ status: "disconnected" });
   const onEventRef = useRef(onEvent);
   const onReconnectedRef = useRef(onReconnected);
@@ -85,6 +91,7 @@ export function useEventStream({
   useEffect(() => {
     if (!enabled) return;
     let disposed = false;
+    const owns = () => !disposed && currentIdentity.current === identity;
     let source: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let countdownTimer: ReturnType<typeof setInterval> | null = null;
@@ -103,15 +110,16 @@ export function useEventStream({
     };
 
     const recoverGap = async () => {
+      if (!owns()) return;
       const lastSeen = getLastSeenIdRef.current();
       if (!lastSeen) return;
       try {
         const res = await fetchOn(`${apiBase}/events?since=${encodeURIComponent(lastSeen)}`, machine);
-        if (!res.ok) return;
+        if (!owns() || !res.ok) return;
         const missed: unknown = await res.json();
-        if (!Array.isArray(missed)) return;
+        if (!owns() || !Array.isArray(missed)) return;
         for (const item of missed) {
-          if (isValidEvent(item)) onEventRef.current(item);
+          if (owns() && isValidEvent(item)) onEventRef.current(item);
         }
       } catch {
         // Network errors during gap fetch are non-fatal — the live stream
@@ -120,21 +128,23 @@ export function useEventStream({
     };
 
     const connect = () => {
-      if (disposed) return;
+      if (!owns()) return;
       clearTimers();
       // surface=dashboard makes home's stream the dashboard's inbox surface.
       source = new EventSource(machine ? onMachine(`${apiBase}/events/stream`, machine) : `${apiBase}/events/stream?surface=dashboard`);
 
       source.onopen = () => {
+        if (!owns()) return;
         backoffMs = INITIAL_BACKOFF_MS;
         setState({ status: "live" });
         if (hasConnected) {
-          void recoverGap().then(() => onReconnectedRef.current?.());
+          void recoverGap().then(() => { if (owns()) onReconnectedRef.current?.(); });
         }
         hasConnected = true;
       };
 
       source.onmessage = (e) => {
+        if (!owns()) return;
         try {
           const parsed: unknown = JSON.parse(e.data);
           if (isValidEvent(parsed)) onEventRef.current(parsed);
@@ -144,7 +154,7 @@ export function useEventStream({
       };
 
       source.onerror = () => {
-        if (disposed) return;
+        if (!owns()) return;
         source?.close();
         source = null;
 
@@ -172,12 +182,12 @@ export function useEventStream({
       clearTimers();
       source?.close();
     };
-  }, [apiBase, machine, enabled]);
+  }, [apiBase, machine, enabled, identity]);
 
   return state;
 }
 
-const CHAT_TYPES = new Set(["chat_turn", "chat_turn_delta"]);
+const CHAT_TYPES = new Set(["chat_turn", "chat_turn_delta", "runtime_activity"]);
 
 /**
  * One agent's chat events from its own machine's stream, for an agent on
@@ -187,14 +197,17 @@ const CHAT_TYPES = new Set(["chat_turn", "chat_turn_delta"]);
  */
 export function useMachineChat(apiBase: string, machine: string | undefined, peerId: string): Event[] {
   const [chat, setChat] = useState<{ key: string; events: Event[] }>({ key: "", events: [] });
-  const key = machine ? `${machine}\u0000${peerId}` : "";
+  const key = machine ? JSON.stringify([apiBase, machine, peerId]) : "";
   // Ids seen on this machine's stream (the same machine for the next agent).
-  const seen = useRef({ ids: new Set<string>(), last: null as string | null });
+  const seen = useRef({ key, ids: new Set<string>(), last: null as string | null });
+  useLayoutEffect(() => { seen.current = { key, ids: new Set<string>(), last: null }; }, [key]);
   const onEvent = useCallback(
     (event: Event) => {
       const mine = seen.current;
+      if (mine.key !== key) return;
       if (mine.ids.has(event.id)) return;
       mine.ids.add(event.id);
+      if (mine.ids.size > 500) mine.ids.delete(mine.ids.values().next().value!);
       mine.last = event.id;
       if (!CHAT_TYPES.has(event.type) || event.peer_id !== peerId) return;
       setChat((prev) => {
@@ -205,7 +218,7 @@ export function useMachineChat(apiBase: string, machine: string | undefined, pee
     [key, peerId],
   );
   const getLastSeenId = useCallback(() => seen.current.last, []);
-  useEventStream({ apiBase, machine, enabled: Boolean(machine), onEvent, getLastSeenId });
+  useEventStream({ apiBase, machine, scopeKey: key, enabled: Boolean(machine), onEvent, getLastSeenId });
   return chat.key === key ? chat.events : NO_EVENTS;
 }
 

@@ -1,0 +1,74 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useCommandActivity } from "./useCommandActivity";
+import { observation } from "./commandActivity.fixtures";
+import type { Event } from "../types";
+const binding = { turns: [], runtime_session_id: "runtime", repowire_session_id: "durable", binding_status: "active", history_backend: "codex" };
+const opts = { apiBase: "", peerId: "p", selectedRuntime: null, metadataRuntime: null, events: [] as Event[] };
+const json = (v: unknown) => new Response(JSON.stringify(v));
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe("retained command reads", () => {
+  it("uses unrequested empty-turn active binding and machine-scoped reads", async () => {
+    const fetch = vi.fn(async (url: string) => json(url.includes("transcript") ? binding : [observation()]));
+    vi.stubGlobal("fetch", fetch);
+    const { result } = renderHook(() => useCommandActivity({ ...opts, machine: "box" }));
+    await waitFor(() => expect(result.current.rows).toHaveLength(1));
+    expect(fetch.mock.calls[0][0]).toBe("/peers/p/transcript?limit=1");
+    const init = (fetch.mock.calls[0] as unknown[])[1] as RequestInit;
+    expect(new Headers(init.headers).get("X-Repowire-Machine")).toBe("box");
+  });
+  it("does not let a delayed old peer response publish into a new peer", async () => {
+    let resolve!: (value: Response) => void;
+    vi.stubGlobal("fetch", vi.fn((url: string) => url.includes("/p/") ? new Promise<Response>((r) => { resolve = r; }) : Promise.resolve(json({ ...binding, binding_status: "lost" }))));
+    const { result, rerender } = renderHook(({ peerId }) => useCommandActivity({ ...opts, peerId }), { initialProps: { peerId: "p" } });
+    rerender({ peerId: "other" });
+    await act(async () => { resolve(json(binding)); });
+    expect(result.current.rows).toEqual([]);
+  });
+  it("merges a live terminal result arriving during a retained-window request", async () => {
+    let resolve!: (value: Response) => void;
+    vi.stubGlobal("fetch", vi.fn((url: string) => url.includes("transcript") ? Promise.resolve(json(binding)) : new Promise<Response>((r) => { resolve = r; })));
+    const { result, rerender } = renderHook(({ events }) => useCommandActivity({ ...opts, events }), { initialProps: { events: [] as Event[] } });
+    await waitFor(() => expect(resolve).toBeTypeOf("function"));
+    rerender({ events: [observation("completed") as unknown as Event] });
+    await act(async () => { resolve(json([observation()])); });
+    expect(result.current.rows[0]).toMatchObject({ lifecycle: "ended", outcome: "succeeded" });
+  });
+  it("clears protected observations on auth loss and coalesces focus events", async () => {
+    let auth = false;
+    const fetch = vi.fn(async (url: string) => auth ? new Response("", { status: 401 }) : json(url.includes("transcript") ? binding : [observation()]));
+    vi.stubGlobal("fetch", fetch);
+    const { result } = renderHook(() => useCommandActivity(opts));
+    await waitFor(() => expect(result.current.rows).toHaveLength(1));
+    auth = true;
+    act(() => { window.dispatchEvent(new window.Event("focus")); document.dispatchEvent(new window.Event("visibilitychange")); });
+    await waitFor(() => expect(result.current.rows).toEqual([]));
+    expect(result.current.note).toMatch(/authentication required/);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+});
+
+it("preserves same-scope observations on a transient read failure without claiming fresh retention", async () => {
+  let failed = false;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => failed ? new Response("", { status: 503 }) : json(url.includes("transcript") ? binding : [observation("completed")])));
+  const { result } = renderHook(() => useCommandActivity(opts));
+  await waitFor(() => expect(result.current.rows).toHaveLength(1));
+  failed = true;
+  act(() => window.dispatchEvent(new window.Event("focus")));
+  await waitFor(() => expect(result.current.note).toMatch(/server retention not rechecked/));
+  expect(result.current.rows[0].outcome).toBe("succeeded");
+});
+
+it("reconciles an empty retained window on focus rather than resurrecting old event props", async () => {
+  let empty = false;
+  const live = observation("completed") as unknown as Event;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => json(url.includes("transcript") ? binding : empty ? [] : [live])));
+  const { result, rerender } = renderHook(({ events }) => useCommandActivity({ ...opts, events }), { initialProps: { events: [live] } });
+  await waitFor(() => expect(result.current.rows).toHaveLength(1));
+  empty = true;
+  act(() => window.dispatchEvent(new window.Event("focus")));
+  await waitFor(() => expect(result.current.rows).toHaveLength(0));
+  rerender({ events: [live, { id: "unrelated", type: "status_change", timestamp: "t" } as Event] });
+  expect(result.current.rows).toHaveLength(0);
+});

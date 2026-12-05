@@ -38,6 +38,14 @@ Everything else is in **Cmd-K**.
 
 Agents are named by their label, the name the daemon gives for people to read ("Orchestrator", "Repowire 3"), in lists, titles and item headers, as the app does. An agent on another machine reads "Bob on desk". Without a label the dashboard shows the display name as the daemon gives it (`bob@desk` for one on another machine), and with no name at all, "an agent" or "an agent on desk". `@` marks a handle only: addresses, the sentence when a machine gave no address ("Can't send to @bob@desk: …") and outcomes such as "Forwarded to @name". Both composers read as the app's: "Message <name>", "Reply to <name>" while answering one of the agent's questions (named for whoever asked), and "Reply" when replying to a quoted message.
 
+## Observed command activity
+
+An agent's thread can show **Observed commands** from the authenticated daemon event window. Expand a command to read its bounded plain-text input, aggregate output and exit code when supplied. Lifecycle and outcome are separate: **Ended** does not imply success, a missing exit code remains unknown, and **Last observed running** does not prove current execution. Conflicting observations keep an unknown outcome. Preview truncation and partial coverage are explicit; this is not an execution control or a complete tool history.
+
+The initial source profile is limited to version-gated Codex command observations. No typed observations does not mean no tools ran or that a backend is universally unsupported; existing legacy summaries remain separate. Retained and live observations share stable call identity without guessing joins to old transcript summaries. A tool-only turn can appear without final assistant prose.
+
+The browser keeps a byte-bounded in-memory snapshot for the selected authenticated route, machine and verified active session. Opening or returning focus rereads the retained window without polling; a transient read failure may leave a clearly labeled local snapshot whose server retention was not rechecked. Authentication failure clears the protected activity view. Continuous in-page memory is not a server-expiry or cross-account-retention guarantee. Command/output previews may contain sensitive text: bounds are not a promise of secret removal, and output never creates links, file access, approvals or rerun actions.
+
 ## Conversation
 
 The **Conversation** view is where the dashboard opens. It shows your conversations with the mesh the way the iOS app does, read from the daemon's [conversation projection](../../reference/http-api.md) (`GET /conversation`), so every surface shows the same items in the same places.

@@ -1,3 +1,5 @@
+import { CommandActivity } from "./CommandActivity";
+import { useCommandActivity } from "../lib/useCommandActivity";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { AlertCircle, ArrowLeft, Bell, Check, ChevronDown, Clock, Copy, CornerUpLeft, Info, Link2, Paperclip, Plus, Reply, Play, RefreshCw, RotateCcw, RotateCw, Search, Send, TerminalSquare, Trash2, X } from "lucide-react";
 import { cn, shortPath, statusDot, timeAgo } from "../lib/utils";
@@ -295,6 +297,8 @@ export function PeerView({
   useEffect(() => {
     activeSessionRef.current = activeSessionState;
   }, [activeSessionState]);
+  const commandActivity = useCommandActivity({ apiBase, machine: target, peerId: peer.peer_id,
+    selectedRuntime: activeSessionId, metadataRuntime: metadataSession, events: target ? machineChat : events });
   const realtimeSessionIds = useMemo(() => {
     const ids: string[] = [];
     for (const event of threadEvents) {
@@ -749,7 +753,7 @@ export function PeerView({
             />
             )}
             <div data-testid="thread-content">
-            {thread.length === 0 ? (
+            {thread.length === 0 && commandActivity.rows.length === 0 ? (
               <div className="py-10 font-mono text-xs leading-6 text-outline">
                 {timelineLoading && !timelineInitialized ? (
                   <>&gt; loading…</>
@@ -798,6 +802,13 @@ export function PeerView({
                 );
               })
             )}
+            {commandActivity.rows.length > 0 && <div data-testid="command-activity" className="min-w-0">
+              <p className="text-xs text-outline">Observed commands · {commandActivity.note}</p>
+              {commandActivity.clipped && <p className="text-xs text-outline">Observation window clipped; coverage remains partial.</p>}
+              <p className="text-xs text-outline">Legacy tool summaries remain separate; they may describe the same work.</p>
+              {commandActivity.rows.map((row) => <CommandActivity key={`${commandActivity.scopeKey}:${row.id}`} row={row} />)}
+            </div>}
+            {commandActivity.rows.length === 0 && commandActivity.note && <p className="text-xs text-outline">{commandActivity.note}</p>}
             <div ref={bottomRef} />
             </div>
           </div>
