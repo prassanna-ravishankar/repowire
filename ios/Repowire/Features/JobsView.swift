@@ -74,8 +74,8 @@ struct RecurringJobRow: View {
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 Text(job.title ?? "Scheduled work").font(.body.weight(.medium))
                 let current = (model.jobGroups[.active] ?? []).filter { $0.calendarId == job.id }
-                let currentStates = Set(current.compactMap(\.state))
-                ForEach(currentStates.sorted(), id: \.self) { rawState in
+                let currentStates = job.loadedRunStates(in: current)
+                ForEach(currentStates, id: \.self) { rawState in
                     let status = JobState(rawState)
                     Label("Current: \(status.label)", systemImage: status.symbol)
                         .font(.subheadline.weight(.medium)).foregroundStyle(status.tint)

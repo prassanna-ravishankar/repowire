@@ -220,3 +220,11 @@ superseded or unknown statuses are not current-session confirmation. Returned
 query metadata is checked where supplied. Canonical peer routes reject segment
 escape characters. No account history survives in the recall view after a
 connection-generation change.
+
+### Schedule status and run context
+
+Agents distinguishes the current execution state from the schedule's active, paused or cancelled lifecycle and its last recorded outcome. Status uses the existing semantic symbol, color and text; a linked run with an unavailable state remains visible as unknown. Navigation chevrons lead to details without extra “Open for…” hint lines.
+
+The schedule sort menu offers **Name** and **Latest run created**. The latter uses the existing calendar `last_materialized_at` paired with `last_occurrence_work_id`, ordered by absolute timestamp and then calendar ID; missing or invalid dates sort last. This means occurrence creation/materialization, not completion time, schedule due time or the calendar's last edit. The current daemon sends the complete matching recurring set on the group's first work page; sorting adds no per-row requests. Cached/read-failure and old-daemon missing-field states remain explicit.
+
+Run context identifies the run's executor once. An attempt with that identical recorded executor refers to Run context; different or unknown attempt executors remain independently visible. Comparison uses recorded peer IDs within the same owning work record, never friendly names or live aliases. Technical details preserve each attempt's own ID and executor reference under its numbered attempt, along with the run executor ID.
