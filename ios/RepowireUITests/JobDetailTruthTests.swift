@@ -10,11 +10,17 @@ final class JobDetailTruthTests: XCTestCase {
         for variant in ["normal", "dark", "accessibility-xxxl"] {
             let app = launch("report", variant: variant)
             app.staticTexts["Agent’s report · preview"].waitToAppear()
-            XCTAssertFalse(app.element("jobs.report.body").exists)
+            XCTAssertFalse(app.staticTexts[tail].exists)
             capture(app, "\(variant)--report-preview")
-            visible(app.element("jobs.report.expand"), app).tap()
+            let disclosure = app.buttons["jobs.report.expand"]
+            visible(disclosure, app).tap()
             visible(app.staticTexts[tail], app).waitToAppear()
-            XCTAssertTrue(app.element("jobs.report.body").exists)
+            // Prove actual expanded/collapsed content, not a container ID that
+            // SwiftUI can flatten out of the accessibility tree.
+            visible(disclosure, app).tap()
+            app.staticTexts[tail].waitToDisappear()
+            visible(disclosure, app).tap()
+            visible(app.staticTexts[tail], app).waitToAppear()
             capture(app, "\(variant)--complete-report-tail")
             visible(app.element("jobs.instructions.expand"), app).tap()
             visible(app.staticTexts["Fixture instructions: inspect recorded output only; do not send messages."], app).waitToAppear()
@@ -63,7 +69,7 @@ final class JobDetailTruthTests: XCTestCase {
         retry.element("jobs.error.report").waitToDisappear()
         XCTAssertFalse(retry.element("jobs.error.schedule").exists)
         XCTAssertFalse(retry.element("jobs.error.latest").exists)
-        visible(retry.element("jobs.report.expand"), retry).tap()
+        visible(retry.buttons["jobs.report.expand"], retry).tap()
         visible(retry.staticTexts[tail], retry).waitToAppear()
         visible(retry.staticTexts["Result-only retry recovered."], retry).waitToAppear()
         capture(retry, "report-retry--recovered-full-tail")
