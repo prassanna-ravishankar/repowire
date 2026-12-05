@@ -106,15 +106,6 @@ final class CompactRecipientTests: XCTestCase {
                 }
                 // Freeze the evaluated result before any additional diagnostic queries.
                 let passed = clauses.allSatisfy { $0.1 }
-                facts.append("Post-evaluation readable inputs (sequential, not atomic): app=\(app.frame) scope=\(scope.frame)")
-                facts.append("nav=\(scope.navigationBars.allElementsBoundByIndex.map { "frame=\($0.frame) hittable=\($0.isHittable)" })")
-                let zoom = scope.segmentedControls["conversation.zoom"]
-                facts.append("zoom.exists=\(zoom.exists) frame=\(zoom.exists ? zoom.frame : .zero)")
-                facts.append("keyboards=\(app.keyboards.allElementsBoundByIndex.map { $0.frame })")
-                facts.append(
-                    "assistants=\(app.otherElements.matching(identifier: "SystemInputAssistantView").allElementsBoundByIndex.map { $0.frame })"
-                )
-                facts.append("tabs=\(app.tabBars.allElementsBoundByIndex.map { "frame=\($0.frame) hittable=\($0.isHittable)" })")
                 lastOperands =
                     (facts + [
                         "expected=\(String(reflecting: label))", "result=\(passed)", "failed=\(clauses.filter { !$0.1 }.map { $0.0 })",
@@ -134,7 +125,17 @@ final class CompactRecipientTests: XCTestCase {
         }
         let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)], timeout: 10)
         if observeOperands {
-            let facts = XCTAttachment(string: lastOperands)
+            var chrome: [String] = []
+            chrome.append("Post-wait readable inputs (sequential, not atomic): app=\(app.frame) scope=\(scope.frame)")
+            chrome.append("nav=\(scope.navigationBars.allElementsBoundByIndex.map { "frame=\($0.frame) hittable=\($0.isHittable)" })")
+            let zoom = scope.segmentedControls["conversation.zoom"]
+            chrome.append("zoom.exists=\(zoom.exists) frame=\(zoom.exists ? zoom.frame : .zero)")
+            chrome.append("keyboards=\(app.keyboards.allElementsBoundByIndex.map { $0.frame })")
+            chrome.append(
+                "assistants=\(app.otherElements.matching(identifier: "SystemInputAssistantView").allElementsBoundByIndex.map { $0.frame })"
+            )
+            chrome.append("tabs=\(app.tabBars.allElementsBoundByIndex.map { "frame=\($0.frame) hittable=\($0.isHittable)" })")
+            let facts = XCTAttachment(string: lastOperands + "\n" + chrome.joined(separator: "\n"))
             facts.name = "Frozen last scoped cue predicate operands"
             facts.lifetime = .keepAlways
             add(facts)
