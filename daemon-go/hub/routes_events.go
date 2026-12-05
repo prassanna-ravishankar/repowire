@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -62,7 +63,7 @@ func (h *Hub) getEvents(w http.ResponseWriter, r *http.Request) {
 	if events == nil {
 		events = []map[string]any{}
 	}
-	writeJSON(w, http.StatusOK, events)
+	writeJSON(w, http.StatusOK, h.filterActivity(events, time.Now()))
 }
 
 // toolCallInfo mirrors the Python ToolCallInfo wire shape.

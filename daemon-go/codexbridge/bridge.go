@@ -44,15 +44,16 @@ type rpcReply struct {
 }
 
 type Bridge struct {
-	ctx       context.Context
-	version   string
-	app       *websocket.Conn
-	appWrite  sync.Mutex
-	nextID    atomic.Int64
-	rpcMu     sync.Mutex
-	pending   map[int64]chan rpcReply
-	threadsMu sync.Mutex
-	threads   map[string]*threadPeer
+	ctx             context.Context
+	version         string
+	commandActivity atomic.Bool
+	app             *websocket.Conn
+	appWrite        sync.Mutex
+	nextID          atomic.Int64
+	rpcMu           sync.Mutex
+	pending         map[int64]chan rpcReply
+	threadsMu       sync.Mutex
+	threads         map[string]*threadPeer
 	// closed tracks threads whose peer an operator closed (#530); guarded by threadsMu.
 	closed map[string]tombstone
 	// internal holds the runtime's own helper threads (see meshThread), so
@@ -127,11 +128,13 @@ type threadPeer struct {
 	// pubMu orders every daemon write that carries provenance (registration
 	// and /provenance pushes) so a stale snapshot can never land after a newer
 	// one. Held across the HTTP request; never while holding mu.
-	pubMu   sync.Mutex
-	mu      sync.Mutex
-	writeMu sync.Mutex
-	conn    *websocket.Conn
-	cancel  context.CancelFunc
+	pubMu         sync.Mutex
+	mu            sync.Mutex
+	writeMu       sync.Mutex
+	controlWrites atomic.Int32
+	conn          *websocket.Conn
+	commandSender *commandSender
+	cancel        context.CancelFunc
 }
 
 // Run keeps the bridge attached until the service is stopped. App Server
@@ -205,12 +208,19 @@ func (b *Bridge) serveApp(conn *websocket.Conn) error {
 	}()
 	initCtx, cancel := context.WithTimeout(b.ctx, 10*time.Second)
 	defer cancel()
-	if _, err := b.call(initCtx, "initialize", map[string]any{
+	initResult, initErr := b.call(initCtx, "initialize", map[string]any{
 		"clientInfo":   map[string]any{"name": "repowire", "title": "Repowire", "version": b.version},
 		"capabilities": map[string]any{"experimentalApi": true},
-	}); err != nil {
-		return fmt.Errorf("initialize Codex App Server: %w", err)
+	})
+	if initErr != nil {
+		return fmt.Errorf("initialize Codex App Server: %w", initErr)
 	}
+	var initialized struct {
+		UserAgent string `json:"userAgent"`
+	}
+	_ = json.Unmarshal(initResult, &initialized)
+	b.commandActivity.Store(commandProfileSupported(initialized.UserAgent))
+	defer b.commandActivity.Store(false)
 	if err := b.notify(b.ctx, "initialized", map[string]any{}); err != nil {
 		return fmt.Errorf("acknowledge Codex App Server initialization: %w", err)
 	}
@@ -405,7 +415,10 @@ func (b *Bridge) handleNotification(method string, params map[string]any) {
 			turn, _ := params["turn"].(map[string]any)
 			b.finishTurn(p, turn)
 		}
+	case "item/started":
+		b.postCommandObservation(params, "started")
 	case "item/completed":
+		b.postCommandObservation(params, "completed")
 		b.postChatItem(params)
 	case "thread/closed", "thread/deleted":
 		b.closeThread(stringValue(params, "threadId"))
@@ -793,16 +806,25 @@ func (p *threadPeer) runMesh(ctx context.Context) {
 			continue
 		}
 		failures = 0
+		senderCtx, stopSender := context.WithCancel(ctx)
 		p.mu.Lock()
 		p.conn = conn
+		p.mu.Unlock()
+		sender := p.startCommandSender(senderCtx, conn)
+		p.mu.Lock()
+		p.commandSender = sender
 		p.mu.Unlock()
 		err = p.readMesh(ctx, conn)
 		p.mu.Lock()
 		if p.conn == conn {
 			p.conn = nil
+			p.commandSender = nil
 		}
 		p.mu.Unlock()
 		_ = conn.CloseNow()
+		// Cancel only after the normal connection has actually closed. Telemetry
+		// must never own a shorter timeout that closes the primary control socket.
+		stopSender()
 		if ctx.Err() == nil {
 			log.Printf("codex bridge: mesh connection for %s closed: %v", p.id, err)
 			if !wait(ctx, time.Second) {
@@ -1385,7 +1407,9 @@ func (p *threadPeer) deliveryAck(ctx context.Context, conn *websocket.Conn, deli
 }
 
 func (p *threadPeer) writeMesh(ctx context.Context, conn *websocket.Conn, value any) {
+	p.controlWrites.Add(1)
 	p.writeMu.Lock()
+	p.controlWrites.Add(-1)
 	defer p.writeMu.Unlock()
 	if err := wsjson.Write(ctx, conn, value); err != nil {
 		log.Printf("codex bridge: write mesh frame for %s: %v", p.id, err)

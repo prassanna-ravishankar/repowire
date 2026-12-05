@@ -277,3 +277,15 @@ func lastSeenAfter(a, b *proto.Peer) bool {
 	}
 	return a.LastSeen.After(*b.LastSeen)
 }
+
+// PublishStoredEvent fans out an activity ONLY after its durable insert succeeds.
+// It deliberately does not call appendEvent/journal (which mint/replace rows).
+func (r *Registry) PublishStoredEvent(e Event) {
+	r.evlog.appendStructured(e)
+	r.observersMu.Lock()
+	observers := append([]func(Event){}, r.observers...)
+	r.observersMu.Unlock()
+	for _, f := range observers {
+		f(e)
+	}
+}

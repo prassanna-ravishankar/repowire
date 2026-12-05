@@ -284,7 +284,7 @@ func (t ShareToken) address() string {
 // Without a peer_id the match is by name, as before.
 func (t ShareToken) shows(event map[string]any) bool {
 	switch typ := stringValue(event["type"]); {
-	case strings.HasPrefix(typ, "inbox_"), typ == "conversation_item", typ == "activity_item":
+	case strings.HasPrefix(typ, "inbox_"), typ == "conversation_item", typ == "activity_item", typ == "runtime_activity":
 		return false
 	}
 	keys, want := []string{"peer", "peer_name", "from", "from_peer", "to", "to_peer", "display_name"}, t.PeerName

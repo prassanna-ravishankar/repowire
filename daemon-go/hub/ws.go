@@ -333,13 +333,14 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		h.flushQueuedDeliveries(ctx, conn, peerID, assignedName)
 	}
 
+	admission := h.commandAdmissionFor(ctx, sessionID)
 	// Read loop: dispatch frames by type until the socket drops.
 	for {
 		_, raw, err := conn.Read(ctx)
 		if err != nil {
 			return
 		}
-		h.dispatch(ctx, sessionID, raw)
+		h.dispatchConnected(ctx, sessionID, conn, raw, admission)
 	}
 }
 
@@ -552,12 +553,18 @@ func (h *Hub) dropQueuedIfNotAddressable(ctx context.Context, id proto.PeerID, v
 // dispatch routes one inbound frame to the right handler. Unknown / malformed
 // frames are logged, not fatal — a single bad message must not kill the loop.
 func (h *Hub) dispatch(ctx context.Context, id proto.PeerID, raw []byte) {
+	h.dispatchConnected(ctx, id, nil, raw, nil)
+}
+
+func (h *Hub) dispatchConnected(ctx context.Context, id proto.PeerID, conn *websocket.Conn, raw []byte, admission *commandAdmission) {
 	ftype, err := proto.ParseEnvelope(raw)
 	if err != nil {
 		log.Printf("ws: malformed frame from %s: %v", id, err)
 		return
 	}
 	switch ftype {
+	case proto.FrameActivity:
+		h.ingestCommand(ctx, id, conn, raw, admission)
 	case proto.FrameStatus:
 		var f proto.StatusFrame
 		if err := json.Unmarshal(raw, &f); err != nil {
