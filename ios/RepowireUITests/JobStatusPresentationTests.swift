@@ -34,22 +34,22 @@ final class JobStatusPresentationTests: XCTestCase {
             app.navigationBars["Run details"].waitToAppear()
             let names = ["Attempt 1 · Completed", "Attempt 2 · Failed", "Attempt 3 · Completed", "Attempt 4 · Running"]
             for (index, name) in names.enumerated() {
-                let button = app.buttons[name].element
+                let button = app.buttons.matching(identifier: name).element
                 reveal(button, app, earlier: false).tap()
                 let content = index == 0 ? "Uses the run executor in Run context." : index == 3 ? "Not recorded" : "backend"
-                reveal(app.staticTexts[content].element, app, earlier: false)
+                reveal(app.staticTexts.matching(identifier: content).element, app, earlier: false)
                 capture(app, "\(variant)--attempt-\(index + 1)")
                 reveal(button, app, earlier: true).tap()
             }
             reveal(app.staticTexts["Run context"], app, earlier: false)
             capture(app, "\(variant)--run-context")
-            reveal(app.buttons["Technical details"].element, app, earlier: false).tap()
+            reveal(app.buttons.matching(identifier: "Technical details").element, app, earlier: false).tap()
             for (index, name) in names.enumerated() {
                 let matches = app.buttons.matching(identifier: name)
                 XCTAssertEqual(matches.count, 2, "Recorded and Technical attempt headers must remain distinct")
                 let technical = matches.element(boundBy: 1)
                 reveal(technical, app, earlier: false).tap()
-                let ownID = app.staticTexts["status-attempt-\(index + 1)"].element
+                let ownID = app.staticTexts.matching(identifier: "status-attempt-\(index + 1)").element
                 reveal(ownID, app, earlier: false)
                 capture(app, "\(variant)--technical-attempt-\(index + 1)")
                 reveal(technical, app, earlier: true).tap()
