@@ -150,6 +150,7 @@ final class AppModel {
     private var commandScopes: [ActivityPeer: ActivityReadScope] = [:]
     private var commandReadTokens: [ActivityPeer: UUID] = [:]
     private var commandPending: Set<ActivityPeer> = []
+    private var commandReadErrors: [ActivityPeer: String] = [:]
 
     func commandActivity(for peer: Peer) -> [CommandActivityRow] {
         let key = ActivityPeer(peerId: peer.peerId, machine: isRemote(peer) ? peer.machineId : nil)
@@ -157,12 +158,28 @@ final class AppModel {
         return commandWindow.rows(for: scope)
     }
     var commandActivityClipped: Bool { commandWindow.clipped }
+    func commandActivityError(for peer: Peer) -> String? {
+        commandReadErrors[ActivityPeer(peerId: peer.peerId, machine: isRemote(peer) ? peer.machineId : nil)]
+    }
+    func retryCommandActivity(for peer: Peer) async {
+        let generation = connectionGeneration
+        do {
+            let page = try await transcript(for: peer)
+            guard generation == connectionGeneration else { return }
+            await prepareCommandActivity(for: peer, transcript: page, generation: generation, reconcile: true)
+        } catch {
+            guard generation == connectionGeneration else { return }
+            let key = ActivityPeer(peerId: peer.peerId, machine: isRemote(peer) ? peer.machineId : nil)
+            commandReadErrors[key] = "Retained activity could not be read. Reconnect or retry."
+        }
+    }
 
     private func clearCommandActivity() {
         commandWindow.clear()
         commandScopes = [:]
         commandReadTokens = [:]
         commandPending = []
+        commandReadErrors = [:]
     }
 
     private func activityAuthorizationFailed(_ error: Error, generation: UInt64) {
@@ -183,17 +200,20 @@ final class AppModel {
 
     /// One retained-window read on real focus or a newly confirmed binding;
     /// never triggered by a typed activity observation itself.
-    func prepareCommandActivity(for peer: Peer, transcript: TranscriptPage, reconcile: Bool) async {
+    func prepareCommandActivity(for peer: Peer, transcript: TranscriptPage, generation: UInt64, reconcile: Bool) async {
+        do { try ActivityReadGuard.requireCurrent(generation: generation, currentGeneration: connectionGeneration) } catch { return }
+        guard !Task.isCancelled else { return }
         let machine = isRemote(peer) ? peer.machineId : nil
         let key = ActivityPeer(peerId: peer.peerId, machine: machine)
         guard let binding = transcript.activityBinding, let service else {
+            commandReadErrors.removeValue(forKey: key)
             commandPending.remove(key)
             commandReadTokens.removeValue(forKey: key)
             if let old = commandScopes.removeValue(forKey: key) { commandWindow.remove(scope: old) }
             return
         }
-        let generation = connectionGeneration
         let scope = ActivityReadScope(generation: generation, machine: machine, peerId: peer.peerId, binding: binding)
+        guard reconcile || commandReadErrors[key] == nil else { return }
         let old = commandScopes[key]
         guard reconcile || old != scope else { return }
         if let old { commandWindow.remove(scope: old) }
@@ -201,6 +221,7 @@ final class AppModel {
         let token = UUID()
         commandReadTokens[key] = token
         commandPending.insert(key)
+        commandReadErrors.removeValue(forKey: key)
         do {
             let retained = try await ActivityReadGuard.read(
                 generation: generation, currentGeneration: { [weak self] in self?.connectionGeneration ?? .max },
@@ -211,7 +232,13 @@ final class AppModel {
             ingestCommandActivity(retained, machine: machine, generation: generation)
             commandPending.remove(key)
         } catch {
+            guard generation == connectionGeneration, commandReadTokens[key] == token else { return }
             activityAuthorizationFailed(error, generation: generation)
+            commandPending.remove(key)
+            commandReadTokens.removeValue(forKey: key)
+            commandScopes.removeValue(forKey: key)
+            commandWindow.remove(scope: scope)
+            commandReadErrors[key] = "Retained activity could not be read. Reconnect or retry."
         }
     }
 

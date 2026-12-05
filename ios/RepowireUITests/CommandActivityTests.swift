@@ -33,6 +33,19 @@ final class CommandActivityTests: XCTestCase {
         capture(conflicted, "Conflict stays unknown with retained preview")
     }
 
+    func testRetainedReadFailureOffersExplicitRetryWithoutExecution() {
+        let app = open(mode: "readUnavailable")
+        let error = app.staticTexts["activity.readError"].waitToAppear()
+        capture(app, "Retained read unavailable is not silent pending")
+        XCTAssertTrue(error.label.contains("could not be read"))
+        let retry = app.buttons["activity.retry"]
+        XCTAssertTrue(retry.isHittable)
+        retry.tap()
+        XCTAssertTrue(app.buttons["activity.command.cmd-fixture"].waitToAppear().isHittable)
+        XCTAssertFalse(error.exists)
+        capture(app, "Explicit read-only retry restores retained snapshot")
+    }
+
     private func open(mode: String, large: Bool = false) -> XCUIApplication {
         let app = XCUIApplication.fixtures(
             appearance: large ? "dark" : "light", textSize: large ? "UICTContentSizeCategoryAccessibilityL" : nil,

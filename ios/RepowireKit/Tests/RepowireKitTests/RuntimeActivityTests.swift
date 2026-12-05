@@ -219,6 +219,31 @@ import Testing
         #expect(ActivityEventBatch([value]).cursor == value.id)
     }
 
+    @MainActor @Test func `a completed transcript snapshot cannot install a binding after a later suspension changes account`() async throws
+    {
+        var generation: UInt64 = 1
+        let captured = generation
+        var page = TranscriptPage(turns: [], nextBefore: nil, repowireSessionId: "old-durable")
+        page.runtimeSessionId = "old-runtime"
+        page.historyBackend = "codex"
+        page.bindingStatus = "active"
+        let returned = try await ActivityReadGuard.read(generation: captured, currentGeneration: { generation }, operation: { page })
+        #expect(returned.activityBinding != nil)
+        // The read has already completed. This is the later landing/handoff
+        // boundary, not another check inside the network operation.
+        generation = 2
+        #expect(throws: ActivityReadChanged.self) {
+            try ActivityReadGuard.requireCurrent(generation: captured, currentGeneration: generation)
+        }
+    }
+
+    @Test func `retained read failure is explicit and an intentional later retry can recover`() async throws {
+        let mesh = FixtureMesh(commandActivityFixture: .readUnavailable)
+        await #expect(throws: MeshError.self) { try await mesh.events(since: nil, machine: nil) }
+        let retry = try await mesh.events(since: nil, machine: nil)
+        #expect(retry.contains { $0.runtimeActivity != nil })
+    }
+
     @Test func `fixture tool-only transcript carries independent binding and retained command events`() async throws {
         let mesh = FixtureMesh(commandActivityFixture: .conflict)
         let transcript = try await mesh.transcript(peerId: "p-orch", limit: 50, before: nil)

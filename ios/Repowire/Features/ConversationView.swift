@@ -274,6 +274,15 @@ struct ConversationView<Top: View>: View {
                         if let ask, row.id == anchor { AskStatusLine(ask: ask, status: model.status(of: ask, on: peer), peer: peer) }
                     }
                 }
+                if let failure = model.commandActivityError(for: peer) {
+                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                        Text(failure).font(.footnote).accessibilityIdentifier("activity.readError")
+                        Button("Retry retained activity", systemImage: "arrow.clockwise") {
+                            Task { await model.retryCommandActivity(for: peer) }
+                        }
+                        .font(.footnote).accessibilityIdentifier("activity.retry")
+                    }
+                }
                 if let ask, anchor == nil {
                     AskStatusLine(ask: ask, status: model.status(of: ask, on: peer), peer: peer)
                 }
@@ -466,11 +475,13 @@ struct ConversationView<Top: View>: View {
     }
 
     private func load(_ peer: Peer) async {
+        let generation = model.connectionGeneration
         var activityPage: TranscriptPage?
         // The daemon's record of the human's messages loads alongside.
         Task { await model.loadHumanMessages(for: peer) }
         do {
             let page = try await model.transcript(for: peer)
+            guard generation == model.connectionGeneration, !Task.isCancelled else { return }
             activityPage = page
             // Keep pages already loaded above the newest one.
             let newest = Set(page.turns.map(\.id))
@@ -480,9 +491,11 @@ struct ConversationView<Top: View>: View {
             loadError = nil
             Task { await model.loadMessageTexts(for: page.turns, peer: peer) }
         } catch is HomeOffline {
+            guard generation == model.connectionGeneration else { return }
             // The banner says it, in the one sentence: no second panel.
             loadError = nil
         } catch {
+            guard generation == model.connectionGeneration else { return }
             loadError = (error as? MeshError) ?? .server(status: 0, message: error.localizedDescription)
         }
         loading = false
@@ -497,10 +510,11 @@ struct ConversationView<Top: View>: View {
             try? await Task.sleep(for: .milliseconds(50))
             if !reading { scroll.scrollToLatest() }
         }
+        guard generation == model.connectionGeneration, !Task.isCancelled else { return }
         if let activityPage {
             let reconcile = !activityFocused
             activityFocused = true
-            await model.prepareCommandActivity(for: peer, transcript: activityPage, reconcile: reconcile)
+            await model.prepareCommandActivity(for: peer, transcript: activityPage, generation: generation, reconcile: reconcile)
         }
     }
 

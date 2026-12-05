@@ -251,6 +251,10 @@ public enum ActivityReadChanged: Error { case connection }
 
 /// Production read fence, also exercised with deterministic held completions.
 public enum ActivityReadGuard {
+    @MainActor public static func requireCurrent(generation: UInt64, currentGeneration: UInt64) throws {
+        guard generation == currentGeneration else { throw ActivityReadChanged.connection }
+    }
+
     @MainActor public static func read<Value: Sendable>(
         generation: UInt64, currentGeneration: () -> UInt64, operation: @MainActor () async throws -> Value
     ) async throws -> Value {
