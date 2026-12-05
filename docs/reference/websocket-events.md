@@ -90,6 +90,9 @@ raw user agents, hostnames, arguments, previews, and runtime error text are omit
 Reports are best effort: at most one initialization report and the first report
 for each kind/phase and disposition per AppServer connection. `count_at_report`
 is the counter when the worker formats that report, not a complete session total.
+An independent logger avoids the default logger mutex; the same OS stderr sink
+can still impose baseline backpressure on unrelated writers. Each queued command
+carries its originating AppServer diagnostic context across mesh-socket reuse.
 One bounded queue and worker per bridge lifetime keep slow log output off the
 AppServer reader and control writer; reports can drop under contention. The worker
 stops with bridge context once any current log write returns. There is no timer,

@@ -182,7 +182,7 @@ func TestActivityBlockedWriterDoesNotBlockReadApp(t *testing.T) {
 	senderCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	var writes atomic.Int32
-	sender := newCommandSender(senderCtx, func(proto.CommandObservation) {
+	sender := newCommandSender(senderCtx, func(queuedCommand) {
 		if writes.Add(1) == 1 {
 			close(entered)
 			<-release

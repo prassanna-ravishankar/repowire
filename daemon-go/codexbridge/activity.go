@@ -62,7 +62,7 @@ func (b *Bridge) postCommandObservation(params map[string]any, phase string) {
 		d.noteReason(diagInvalidCommand)
 		return
 	}
-	if sender.offer(o) {
+	if sender.offer(o, d) {
 		d.noteReason(diagQueueAccepted)
 	} else {
 		d.noteReason(diagQueueBusy)
@@ -110,13 +110,18 @@ func mapCommandObservation(runtime, turn string, item map[string]any, phase stri
 
 // commandSender has one worker and at most one pending frame per connection.
 // The provider read/RPC loop never waits for writeMu or network I/O.
+type queuedCommand struct {
+	observation proto.CommandObservation
+	diagnostics *activityConnectionDiagnostics
+}
+
 type commandSender struct {
-	queue chan proto.CommandObservation
+	queue chan queuedCommand
 	done  chan struct{}
 }
 
-func newCommandSender(ctx context.Context, write func(proto.CommandObservation)) *commandSender {
-	s := &commandSender{queue: make(chan proto.CommandObservation, 1), done: make(chan struct{})}
+func newCommandSender(ctx context.Context, write func(queuedCommand)) *commandSender {
+	s := &commandSender{queue: make(chan queuedCommand, 1), done: make(chan struct{})}
 	go func() {
 		defer close(s.done)
 		for {
@@ -133,14 +138,14 @@ func newCommandSender(ctx context.Context, write func(proto.CommandObservation))
 	}()
 	return s
 }
-func (s *commandSender) offer(o proto.CommandObservation) bool {
+func (s *commandSender) offer(o proto.CommandObservation, d *activityConnectionDiagnostics) bool {
 	select {
 	case <-s.done:
 		return false
 	default:
 	}
 	select {
-	case s.queue <- o:
+	case s.queue <- queuedCommand{o, d}:
 		return true
 	default:
 		return false
@@ -152,8 +157,8 @@ func (s *commandSender) offer(o proto.CommandObservation) bool {
 // One bounded frame still shares normal writer backpressure; it is not a
 // zero-latency guarantee for other traffic. Busy control writers get priority.
 func (p *threadPeer) startCommandSender(ctx context.Context, conn *websocket.Conn) *commandSender {
-	d := p.bridge.activityDiagnostics.Load()
-	return newCommandSender(ctx, func(o proto.CommandObservation) {
+	return newCommandSender(ctx, func(q queuedCommand) {
+		o, d := q.observation, q.diagnostics
 		if p.controlWrites.Load() > 0 || !p.writeMu.TryLock() {
 			d.noteReason(diagWriterBusy)
 			return

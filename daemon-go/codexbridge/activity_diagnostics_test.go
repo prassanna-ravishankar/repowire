@@ -1,7 +1,10 @@
 package codexbridge
 
 import (
+	"bytes"
 	"context"
+	"github.com/repowire/repowire/daemon-go/proto"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -116,5 +119,92 @@ func TestActivityDiagnosticsBlockedLogDoesNotBlockReadApp(t *testing.T) {
 	b.postChatItem(map[string]any{"threadId": "not-tracked", "item": map[string]any{"type": "dynamicToolCall"}})
 	if d.kinds[2].Load() != 100 {
 		t.Fatal("backfill counted as live")
+	}
+}
+
+type activityBlockingLogWriter struct{ entered, release chan struct{} }
+
+func (w activityBlockingLogWriter) Write(p []byte) (int, error) {
+	close(w.entered)
+	<-w.release
+	return len(p), nil
+}
+
+func TestActivityDiagnosticsDoesNotOwnDefaultLoggerLock(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	sink := independentActivityDiagnosticSink(activityBlockingLogWriter{entered, release})
+	done := make(chan struct{})
+	go func() { sink("bounded diagnostic"); close(done) }()
+	defer func() { close(release); <-done }()
+	<-entered
+	var baseline bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&baseline)
+	defer log.SetOutput(old)
+	logged := make(chan struct{})
+	go func() { log.Print("ordinary bridge log"); close(logged) }()
+	select {
+	case <-logged:
+	case <-time.After(time.Second):
+		t.Fatal("diagnostics held default logger lock")
+	}
+	if !strings.Contains(baseline.String(), "ordinary bridge log") {
+		t.Fatal("baseline logger failed")
+	}
+}
+
+func TestActivityDiagnosticsWritesUseOfferedConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	frames := make(chan struct{}, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, e := websocket.Accept(w, r, nil)
+		if e != nil {
+			return
+		}
+		defer c.CloseNow()
+		for range 2 {
+			var frame map[string]any
+			if wsjson.Read(ctx, c, &frame) != nil {
+				return
+			}
+			frames <- struct{}{}
+		}
+	}))
+	defer srv.Close()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	reports := make(chan string, 2)
+	reporter := newActivityDiagnosticReporter(ctx, func(line string) { reports <- line })
+	defer func() { cancel(); <-reporter.done }()
+	old := &activityConnectionDiagnostics{version: "0.171.0", reporter: reporter}
+	current := &activityConnectionDiagnostics{version: "0.172.0", enabled: true, reporter: reporter}
+	b := &Bridge{ctx: ctx}
+	b.activityDiagnostics.Store(old)
+	p := &threadPeer{bridge: b, conn: conn}
+	sender := p.startCommandSender(ctx, conn)
+	defer func() { cancel(); <-sender.done }()
+	// A retained mesh sender must use each offered observation's AppServer context.
+	b.activityDiagnostics.Store(current)
+	for _, d := range []*activityConnectionDiagnostics{old, current} {
+		if !sender.offer(proto.CommandObservation{}, d) {
+			t.Fatal("fixture queue unexpectedly busy")
+		}
+		select {
+		case <-frames:
+		case <-ctx.Done():
+			t.Fatal("missing mesh write")
+		}
+		select {
+		case <-reports:
+		case <-ctx.Done():
+			t.Fatal("missing write diagnostic")
+		}
+	}
+	if old.reasons[diagWriteSent].Load() != 1 || current.reasons[diagWriteSent].Load() != 1 {
+		t.Fatal("write attributed to wrong AppServer connection")
 	}
 }

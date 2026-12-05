@@ -3,7 +3,9 @@ package codexbridge
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
+	"os"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -59,6 +61,14 @@ func normalizedActivityVersion(raw string) string {
 
 // Exactly one worker per Bridge lifetime. A blocked log sink cannot stall the
 // AppServer reader or command/control writer; excess diagnostic reports drop.
+// independentActivityDiagnosticSink never takes the package-default logger lock.
+// It still shares the OS stderr destination: a wedged OS sink can affect any
+// writer using that destination, which diagnostics cannot promise to eliminate.
+func independentActivityDiagnosticSink(w io.Writer) func(string) {
+	logger := log.New(w, "", log.LstdFlags)
+	return func(line string) { logger.Print(line) }
+}
+
 func newActivityDiagnosticReporter(ctx context.Context, emit func(string)) *activityDiagnosticReporter {
 	r := &activityDiagnosticReporter{queue: make(chan activityDiagnosticReport, 16), done: make(chan struct{})}
 	go func() {
@@ -131,7 +141,7 @@ func (r activityDiagnosticReport) line() string {
 func (b *Bridge) initializeActivityDiagnostics(raw string) {
 	b.activityDiagnosticOnce.Do(func() {
 		if b.activityReporter == nil {
-			b.activityReporter = newActivityDiagnosticReporter(b.ctx, func(line string) { log.Print(line) })
+			b.activityReporter = newActivityDiagnosticReporter(b.ctx, independentActivityDiagnosticSink(os.Stderr))
 		}
 	})
 	d := &activityConnectionDiagnostics{version: normalizedActivityVersion(raw), enabled: commandProfileSupported(raw), reporter: b.activityReporter}
