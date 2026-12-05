@@ -237,8 +237,8 @@ struct Composer: View {
                 AttachmentStrip(attachments: attachments) { removed in
                     attachments.removeAll { $0.id == removed.id }
                 }
-                .onGeometryChange(for: NaturalSize.self) {
-                    NaturalSize(size: $0.size, category: sizeCategory)
+                .onGeometryChange(for: NaturalSize.self) { [category = sizeCategory] geometry in
+                    NaturalSize(size: geometry.size, category: category)
                 } action: {
                     attachmentSize = $0
                 }
@@ -315,8 +315,8 @@ struct Composer: View {
                     header
                         .frame(width: width, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
-                        .onGeometryChange(for: NaturalSize.self) {
-                            NaturalSize(size: $0.size, category: sizeCategory)
+                        .onGeometryChange(for: NaturalSize.self) { [category = sizeCategory] geometry in
+                            NaturalSize(size: geometry.size, category: category)
                         } action: {
                             headerSize = $0
                         }
@@ -333,16 +333,16 @@ struct Composer: View {
                     footer
                         .frame(width: width, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
-                        .onGeometryChange(for: NaturalSize.self) {
-                            NaturalSize(size: $0.size, category: sizeCategory)
+                        .onGeometryChange(for: NaturalSize.self) { [category = sizeCategory] geometry in
+                            NaturalSize(size: geometry.size, category: category)
                         } action: {
                             footerSize = $0
                         }
                 }
             }
             .frame(width: width, alignment: .leading)
-            .onGeometryChange(for: NaturalSize.self) {
-                NaturalSize(size: $0.size, category: sizeCategory)
+            .onGeometryChange(for: NaturalSize.self) { [category = sizeCategory] geometry in
+                NaturalSize(size: geometry.size, category: category)
             } action: {
                 compositionSize = $0
             }
