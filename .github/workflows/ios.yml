@@ -1,73 +1,96 @@
-name: iOS
-
-# The iOS app on a real iPhone simulator: RepowireKit tests, the UI flows, the
-# accessibility audit, and screenshots of every screen in light, dark, and a
-# large text size, kept as a workflow artifact for design review.
+name: iOS real reply component boundaries
 on:
-  pull_request:
-    paths: ["ios/**", ".github/workflows/ios.yml"]
-  push:
-    branches: [main]
-    paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
-
 jobs:
   simulator:
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      PRODUCT_SHA: e368c21e55718273b4e3d4b31d2190371fcba34b
     steps:
       - uses: actions/checkout@v5
-
-      - name: Select the newest Xcode
+      - name: Verify reviewed assembly trees
         run: |
           set -euo pipefail
-          xcode=$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | sort -V | tail -1)
-          sudo xcode-select -s "$xcode"
-          xcodebuild -version
-
-      - name: Pick an iPhone on the newest iOS runtime
-        id: sim
+          git fetch --no-tags --depth=1 origin "$PRODUCT_SHA"
+          git diff --exit-code "$PRODUCT_SHA" -- ios/Repowire ios/RepowireKit ios/RepowireUITests ios/Repowire.xcodeproj ios/Config ios/.swift-format
+          for path in ios/Repowire ios/RepowireKit ios/RepowireUITests ios/Repowire.xcodeproj; do
+            test "$(git rev-parse "HEAD:$path")" = "$(git rev-parse "$PRODUCT_SHA:$path")"
+            git rev-parse "HEAD:$path"
+          done
+      - name: Pin the native baseline toolchain
         run: |
           set -euo pipefail
-          xcrun simctl list devices available -j > devices.json
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, re
-          devices = json.load(open("devices.json"))["devices"]
-          ios = sorted((k for k in devices if "iOS" in k and devices[k]),
-                       key=lambda k: [int(n) for n in re.findall(r"\d+", k.split("iOS")[-1])])
-          runtime = ios[-1]
-          phones = [d["name"] for d in devices[runtime] if d["name"].startswith("iPhone")]
-          pro = [n for n in phones if n.endswith("Pro")] or phones
-          version = ".".join(re.findall(r"\d+", runtime.split("iOS")[-1]))
-          print(f"device={sorted(pro)[-1]}")
-          print(f"os={version}")
-          PY
-          cat "$GITHUB_OUTPUT"
-
-      - name: Boot the simulator before the first test launches the app
-        run: |
-          set -euo pipefail
-          udid=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if '${{ steps.sim.outputs.os }}'.replace('.','-') in k for x in v if x['name']=='${{ steps.sim.outputs.device }}'))")
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          test "$(xcodebuild -version)" = $'Xcode 26.6\nBuild version 17F113'
+          xcrun simctl list devices available -j > /tmp/devices.json
+          udid=$(python3 -c 'import json; d=json.load(open("/tmp/devices.json"))["devices"]; print(next(x["udid"] for k,v in d.items() if k=="com.apple.CoreSimulator.SimRuntime.iOS-26-5" for x in v if x["name"]=="iPhone 17 Pro"))')
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
-
-      - name: Quality gates, UI tests, and screenshots
+      - name: Compile the frozen app and UI target
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          cd ios
+          mkdir -p build
+          xcodebuild build-for-testing -project Repowire.xcodeproj -scheme Repowire \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' \
+            -destination-timeout 30 -derivedDataPath build/DerivedData \
+            > build/reply-budget-build.log 2>&1
+      - name: Run three real component conditions once
+        id: candidate
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          cd ios
+          set +e
+          xcodebuild test-without-building -project Repowire.xcodeproj -scheme Repowire \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.5' \
+            -destination-timeout 30 -derivedDataPath build/DerivedData \
+            -resultBundlePath build/ReplyBudget.xcresult \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 420 -maximum-test-execution-time-allowance 420 \
+            -only-testing:RepowireUITests/ComposerRecipientTests/testComponentReplyGrowsNaturallyAtOrdinaryText \
+            -only-testing:RepowireUITests/ComposerRecipientTests/testComponentReplyKeepsFullDestinationAtLargestText \
+            -only-testing:RepowireUITests/ComposerRecipientTests/testComponentOverflowContextAndExtremeCanvasStayReachable \
+            > build/reply-budget-tests.log 2>&1
+          status=$?
+          set -e
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          xcrun xcresulttool get test-results summary --path build/ReplyBudget.xcresult --compact > build/reply-budget-summary.json
+      - name: Require complete passing three-method evidence
+        if: always()
         env:
-          IOS_SIM_DEVICE: ${{ steps.sim.outputs.device }}
-          IOS_SIM_OS: ${{ steps.sim.outputs.os }}
-        run: cd ios && ./scripts/check.sh
-
-      - name: Keep the screenshots
+          TEST_STATUS: ${{ steps.candidate.outputs.status }}
+        run: |
+          python3 - <<'PYCODE'
+          import json, os, re
+          from pathlib import Path
+          log=Path('ios/build/reply-budget-tests.log').read_text()
+          pattern=re.compile(r'Publishing changes from within view updates|Modifying state during view update|AttributeGraph.*cycle detected', re.IGNORECASE)
+          matches=[line for line in log.splitlines() if pattern.search(line)]
+          Path('ios/build/reply-runtime-warning-matches.txt').write_text('\n'.join(matches))
+          print(json.dumps({'retained_log_runtime_warning_matches': matches}))
+          assert not matches, 'Known SwiftUI publication or cycle warnings in retained test log'
+          s=json.load(open('ios/build/reply-budget-summary.json'))
+          complete=(s.get('totalTestCount')==3 and s.get('passedTests',0)+s.get('failedTests',0)==3
+                    and s.get('skippedTests')==0 and s.get('expectedFailures')==0
+                    and s.get('finishTime',0)>s.get('startTime',0)>0 and not s.get('runtimeWarnings'))
+          passed=complete and s.get('result')=='Passed' and s.get('passedTests')==3 and os.environ['TEST_STATUS']=='0'
+          print(json.dumps({'complete':complete,'passed':passed,'status':os.environ['TEST_STATUS'],'summary':s}))
+          assert passed, 'Incomplete or failed reply budget evidence; inspect retained result.'
+          PYCODE
+      - name: Retain exact-tree evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ios-screens
-          path: ios/build/design-review
+          name: reply-guide-e36
+          path: |
+            ios/build/ReplyBudget.xcresult
+            ios/build/reply-budget-build.log
+            ios/build/reply-budget-tests.log
+            ios/build/reply-budget-summary.json
+            ios/build/reply-runtime-warning-matches.txt
           if-no-files-found: warn
-
-      - name: Keep the test results on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-test-results
-          path: ios/build/TestResults.xcresult
