@@ -3,6 +3,14 @@ import XCTest
 @MainActor
 final class JobStatusPresentationTests: XCTestCase {
     func testStatusSortAndExecutorContext() {
+        statusPresentation(residual: false)
+    }
+
+    func testRemainingExecutorAndPresentation() {
+        statusPresentation(residual: true)
+    }
+
+    private func statusPresentation(residual: Bool) {
         continueAfterFailure = false
         for variant in ["normal", "dark", "accessibility-xxxl"] {
             let app = XCUIApplication.fixtures(
@@ -19,7 +27,7 @@ final class JobStatusPresentationTests: XCTestCase {
             selectSort("Name", sort: sort, app: app)
             XCTAssertEqual(sort.value as? String, "Name")
             capture(app, "\(variant)--name-status")
-            if variant == "normal" {
+            if variant == "normal", !residual {
                 observeOrder(app, expected: ["cal-tie-z", "cal-tie-a", "cal-unknown", "cal-audit"])
                 selectSort("Latest run created", sort: sort, app: app)
                 XCTAssertEqual(sort.value as? String, "Latest run created")
@@ -27,14 +35,16 @@ final class JobStatusPresentationTests: XCTestCase {
             }
             let row = app.buttons["jobs.recurring.cal-audit"]
             reveal(row, app, earlier: false)
-            XCTAssertTrue(row.label.contains("Current: Running"))
-            XCTAssertTrue(row.label.contains("Schedule active"))
-            XCTAssertFalse(row.label.contains("Open for"))
+            if !residual {
+                XCTAssertTrue(row.label.contains("Current: Running"))
+                XCTAssertTrue(row.label.contains("Schedule active"))
+                XCTAssertFalse(row.label.contains("Open for"))
+            }
             capture(app, "\(variant)--current-schedule")
             row.tap()
             reveal(app.buttons["jobs.latest"], app, earlier: false).tap()
             app.navigationBars["Run details"].waitToAppear()
-            for index in 1...4 {
+            for index in (residual ? 2 : 1)...4 {
                 let id = "status-attempt-\(index)"
                 let header = app.buttons.matching(identifier: "jobs.attempt.\(id).header").element
                 reveal(header, app, earlier: false)
@@ -45,7 +55,8 @@ final class JobStatusPresentationTests: XCTestCase {
                 reveal(value, app, earlier: false)
                 if variant == "normal" {
                     XCTAssertEqual(
-                        value.label, index == 1 ? "Uses the run executor in Run context." : index == 4 ? "Not recorded" : "backend")
+                        value.label,
+                        index == 1 ? "Uses the run executor in Run context." : index == 4 ? "Agent, Not recorded" : "Agent, Backend")
                 }
                 capture(app, "\(variant)--attempt-\(index)")
                 reveal(header, app, earlier: true).tap()
