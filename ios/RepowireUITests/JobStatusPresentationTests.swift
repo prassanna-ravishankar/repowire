@@ -8,18 +8,20 @@ final class JobStatusPresentationTests: XCTestCase {
             let app = XCUIApplication.fixtures(
                 appearance: variant == "dark" ? "dark" : "light",
                 textSize: variant == "accessibility-xxxl" ? "UICTContentSizeCategoryAccessibilityXXXL" : nil,
-                extra: ["-agentsHomeFixture", "statusPresentation", "-agents.scheduleSort", "name"])
+                extra: ["-agentsHomeFixture", "statusPresentation"])
             app.launch()
             defer { app.terminate() }
             app.tab("Agents")
             let sort = app.buttons["Sort schedules"]
             reveal(sort, app, earlier: false)
+            let priorSort = sort.value as? String
+            XCTAssertTrue(priorSort == "Name" || priorSort == "Latest run created")
+            selectSort("Name", sort: sort, app: app)
             XCTAssertEqual(sort.value as? String, "Name")
             capture(app, "\(variant)--name-status")
             if variant == "normal" {
                 observeOrder(app, expected: ["cal-tie-z", "cal-tie-a", "cal-unknown", "cal-audit"])
-                reveal(sort, app, earlier: true).tap()
-                app.buttons["Latest run created"].waitToAppear().tap()
+                selectSort("Latest run created", sort: sort, app: app)
                 XCTAssertEqual(sort.value as? String, "Latest run created")
                 observeOrder(app, expected: ["cal-audit", "cal-tie-a", "cal-tie-z", "cal-unknown"])
             }
@@ -69,7 +71,22 @@ final class JobStatusPresentationTests: XCTestCase {
                 }
             }
 
+            app.navigationBars.buttons.element.tap()
+            app.navigationBars["Recurring job"].waitToAppear()
+            app.navigationBars.buttons.element.tap()
+            app.navigationBars["Agents"].waitToAppear()
+            if let priorSort { selectSort(priorSort, sort: sort, app: app) }
+
         }
+    }
+
+    private func selectSort(_ name: String, sort: XCUIElement, app: XCUIApplication) {
+        reveal(sort, app, earlier: true)
+        if sort.value as? String == name { return }
+        sort.tap()
+        app.buttons.matching(identifier: name).element.waitToAppear().tap()
+        let selected = expectation(for: NSPredicate(format: "value == %@", name), evaluatedWith: sort)
+        wait(for: [selected], timeout: 5)
     }
 
     /// Global order is asserted only when the entire bounded fixture is published.
