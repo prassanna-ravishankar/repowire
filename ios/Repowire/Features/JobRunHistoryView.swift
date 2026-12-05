@@ -15,7 +15,7 @@ struct JobRunHistoryView: View {
     private var loading: Bool { readState.loading }
     private var error: String? {
         switch readState.failure {
-        case .missing: "Run history is unavailable on this connection. Your latest run details remain available above."
+        case .missing: "Run history is unavailable on this connection."
         case .unavailable(let message): "Couldn’t read run history. \(message)"
         case nil: nil
         }

@@ -69,10 +69,10 @@ struct RecurringJobDetail: View {
                 JobReadError(title: "Couldn’t refresh the schedule", failure: failure, retry: load)
             }
             if let failure = latest.failure {
-                JobReadError(title: "Couldn’t read the latest run", failure: failure, retry: load)
+                JobReadError(title: "Couldn’t read the latest run", failure: failure, retry: loadLatest)
             }
             if let failure = report.failure {
-                JobReadError(title: "Couldn’t read the report", failure: failure, retry: load)
+                JobReadError(title: "Couldn’t read the report", failure: failure, retry: loadReport)
             }
             if template.key == nil || template.loading || latest.loading || report.loading { ProgressView("Reading job details") }
             if let prompt = shown.execution?.prompt?.body, !prompt.isEmpty {
@@ -137,12 +137,18 @@ struct RecurringJobDetail: View {
             latest.clear()
             report.clear()
         }
-        guard let id else { return }
+        guard id != nil else { return }
+        await loadLatest()
+    }
+
+    private func loadLatest() async {
+        guard template.failure != .missing, let id = shown.lastOccurrenceWorkId else { return }
+        report.cancelRead()
         let statusRequest = latest.begin(key: id)
         do {
             let status = try await model.jobStatus(id: id)
             try Task.checkCancellation()
-            guard generation == readGeneration else { return }
+            guard latest.isCurrent(statusRequest) else { return }
             if latest.value?.state != status.state { report.clear() }
             latest.receive(status, for: statusRequest)
         } catch {
@@ -150,11 +156,15 @@ struct RecurringJobDetail: View {
             if latest.isCurrent(statusRequest), latest.failure == .missing { report.clear() }
             return
         }
+        await loadReport()
+    }
+
+    private func loadReport() async {
+        guard let id = shown.lastOccurrenceWorkId, latest.key == id, latest.value != nil else { return }
         let reportRequest = report.begin(key: id)
         do {
             let result = try await model.jobResult(id: id)
             try Task.checkCancellation()
-            guard generation == readGeneration else { return }
             report.receive(result, for: reportRequest)
         } catch {
             report.fail(error, for: reportRequest)
@@ -180,7 +190,7 @@ struct JobRunDetail: View {
                 if run.failure == .missing { Text("This run is no longer available.").foregroundStyle(Theme.Palette.muted) }
             }
             if let failure = run.failure { JobReadError(title: "Couldn’t read this run", failure: failure, retry: load) }
-            if let failure = report.failure { JobReadError(title: "Couldn’t read the report", failure: failure, retry: load) }
+            if let failure = report.failure { JobReadError(title: "Couldn’t read the report", failure: failure, retry: loadReport) }
             if run.key == nil || run.loading || report.loading { ProgressView("Reading run details") }
             if let status {
                 if let notes = status.progressEvents, !notes.isEmpty {
@@ -283,11 +293,15 @@ struct JobRunDetail: View {
             if run.isCurrent(request), run.failure == .missing { report.clear() }
             return
         }
+        await loadReport()
+    }
+
+    private func loadReport() async {
+        guard run.value != nil, run.failure != .missing else { return }
         let reportRequest = report.begin(key: id)
         do {
             let result = try await model.jobResult(id: id)
             try Task.checkCancellation()
-            guard generation == readGeneration else { return }
             report.receive(result, for: reportRequest)
         } catch {
             report.fail(error, for: reportRequest)
