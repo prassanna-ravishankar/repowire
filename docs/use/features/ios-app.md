@@ -102,3 +102,18 @@ thread focus/reopen reconciles the retained read; continuously visible previews
 are not a promise of immediate server-expiry enforcement. Account/auth changes
 clear private activity. Native child relationships, approvals, artifacts and
 mesh delegation are separate capabilities.
+
+### Search an agent's history
+
+Open an agent's conversation, then **About → Search history**. Search is scoped
+to that canonical agent on its owning machine. Submit a query to see up to 20
+matches; open one to read its full returned text and references. Back retains
+that query and its results. This read-only view does not send, resume a session,
+change the composer or mark messages read.
+
+Recent context is shown only when the captured source item and payload match.
+An older or changed result remains readable with a context-unavailable note.
+Availability warnings distinguish missing local history from no matches; offline
+machines and missing peers are errors. Removed peers, all archived sessions and
+global mesh search are not covered. Queries/results stay in view memory and are
+not indexed, persisted or logged. Long text is normally user-scrollable.
