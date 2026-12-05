@@ -34,7 +34,8 @@ final class JobDetailTruthTests: XCTestCase {
         let header = headers.element
         visible(header, app, towardEarlier: false).tap()
         let exact = app.buttons["jobs.history.history-audit-0"]
-        visible(exact, app, towardEarlier: false).waitToAppear()
+        exact.waitToAppear()
+        landCanonicalHistoryRow(exact, app)
         XCTAssertEqual(headers.count, 1)
         XCTAssertEqual(app.buttons.matching(identifier: "jobs.history.history-audit-0").count, 1)
         capture(app, "accessibility-xxxl--canonical-history-identifiers")
@@ -52,6 +53,36 @@ final class JobDetailTruthTests: XCTestCase {
     func testResultOnlyRetryAndReportIdentity() {
         continueAfterFailure = false
         resultOnlyRetry()
+    }
+
+    private func landCanonicalHistoryRow(_ row: XCUIElement, _ app: XCUIApplication) {
+        for step in 0...18 {
+            guard row.exists else { break }  // No direction inference for a virtualized/absent target.
+            let frame = row.frame
+            let top = app.navigationBars.firstMatch.frame.maxY
+            let bottom = app.tabBars.firstMatch.frame.minY
+            if frame.minY >= top, frame.maxY <= bottom, row.isHittable { return }
+            guard step < 18, frame.height <= bottom - top else { break }
+            let overflow: CGFloat
+            if frame.minY < top {
+                overflow = top - frame.minY
+            } else if frame.maxY > bottom {
+                overflow = bottom - frame.maxY
+            } else {
+                break  // Within bounds but not hittable: do not move or retry a tap.
+            }
+            let list = app.collectionViews.firstMatch
+            let distance = min(0.15, max(0.03, abs(overflow) / list.frame.height))
+            let landing = 0.5 + (overflow > 0 ? distance : -distance)
+            list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+                forDuration: 0.05, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: landing)))
+        }
+        capture(app, "failed-canonical-history-landing")
+        let facts = XCTAttachment(string: app.debugDescription)
+        facts.name = "canonical-history-landing-failure-hierarchy"
+        facts.lifetime = .keepAlways
+        add(facts)
+        XCTFail("Exact canonical history row did not land fully within the content viewport")
     }
 
     private func reportVariants(_ variants: [String]) {
