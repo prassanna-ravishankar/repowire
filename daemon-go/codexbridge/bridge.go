@@ -420,9 +420,9 @@ func (b *Bridge) handleNotification(method string, params map[string]any) {
 			b.finishTurn(p, turn)
 		}
 	case "item/started":
-		b.postCommandObservation(params, "started")
+		b.postActivityObservation(params, "started")
 	case "item/completed":
-		b.postCommandObservation(params, "completed")
+		b.postActivityObservation(params, "completed")
 		b.postChatItem(params)
 	case "thread/closed", "thread/deleted":
 		b.closeThread(stringValue(params, "threadId"))

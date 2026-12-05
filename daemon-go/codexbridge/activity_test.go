@@ -194,9 +194,18 @@ func TestActivityBlockedWriterDoesNotBlockReadApp(t *testing.T) {
 	b.commandActivity.Store(true)
 	readerDone := make(chan struct{})
 	go func() { _ = b.readApp(app); close(readerDone) }()
+	sequence := 0
 	sendStart := func(item string) {
 		t.Helper()
-		err := wsjson.Write(ctx, producer, map[string]any{"method": "item/started", "params": map[string]any{"threadId": "thread", "turnId": "turn", "item": map[string]any{"type": "commandExecution", "id": item, "command": "test", "status": "inProgress"}}})
+		source := map[string]any{"type": "commandExecution", "id": item, "command": "test", "status": "inProgress"}
+		if sequence%3 == 1 {
+			source = map[string]any{"type": "mcpToolCall", "id": item, "server": "fixture", "tool": "test", "status": "inProgress", "error": nil}
+		}
+		if sequence%3 == 2 {
+			source = map[string]any{"type": "dynamicToolCall", "id": item, "tool": "test", "status": "inProgress", "namespace": nil, "success": nil}
+		}
+		sequence++
+		err := wsjson.Write(ctx, producer, map[string]any{"method": "item/started", "params": map[string]any{"threadId": "thread", "turnId": "turn", "item": source}})
 		if err != nil {
 			t.Fatal(err)
 		}

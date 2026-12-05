@@ -27,8 +27,8 @@ The exact event payloads are transport-facing internals unless documented by an 
 
 ## Observed Codex command activity
 
-The optional client-to-daemon `activity_observation` frame currently accepts only
-`codex-command-0.172.0-v1`. The bridge gates this profile on the initialize
+The command schema of the optional client-to-daemon `activity_observation` frame
+uses `codex-command-0.172.0-v1`. The bridge gates this profile on the initialize
 user-agent build version: ONLY exact `0.172.0` and `0.174.0` are supported.
 The profile string is a historically named logical normalizer contract, not a
 runtime-version assertion. Both pinned source versions have identical command
@@ -90,7 +90,7 @@ storage/routing authority; consumers keep their authenticated outer machine scop
 ### Local command coverage diagnostics
 
 The bridge logs a normalized numeric initialized version (or `unrecognized`)
-and whether the existing command profile is enabled. It counts only live
+and whether the reviewed activity profiles are enabled. It counts only live
 item-started/completed notifications into fixed command/MCP/dynamic/file-change/
 collaboration/other buckets, plus fixed gate/queue/write dispositions. Native IDs,
 raw user agents, hostnames, arguments, previews, and runtime error text are omitted.
@@ -99,7 +99,7 @@ Reports are best effort: at most one initialization report and the first report
 for each kind/phase and disposition per AppServer connection. `count_at_report`
 is the counter when the worker formats that report, not a complete session total.
 An independent logger avoids the default logger mutex; the same OS stderr sink
-can still impose baseline backpressure on unrelated writers. Each queued command
+can still impose baseline backpressure on unrelated writers. Each queued observation
 carries its originating AppServer diagnostic context across mesh-socket reuse.
 One bounded queue and worker per bridge lifetime keep slow log output off the
 AppServer reader and control writer; reports can drop under contention. The worker
@@ -107,3 +107,59 @@ stops with bridge context once any current log write returns. There is no timer,
 new endpoint, payload logger, or historical backfill count. Queued/sent means only
 bridge queue/write progress, not daemon admission or durable activity. An absent
 report, or no typed events in a retained window, does not establish no commands.
+
+
+## Observed MCP and dynamic-tool metadata
+
+Two additional strict logical profiles, `codex-mcp-v1` and `codex-dynamic-v1`,
+use the SAME frame/event transport and exact initialized-version gate: only
+0.172.0 and0.174.0. They consume canonical live `item/started`/`item/completed`
+notifications, not legacy events, `item/tool/call` execution requests or history.
+The command schema/profile/subject IDs are unchanged. Unknown clients skip these
+new kinds while retaining ordinary events/cursors/legacy chat.
+
+The event remains `runtime_activity`, version1/familytool, with kindmcp or dynamic.
+New observations retain exact runtime/turn/item identity, phase/status, tool and
+nullable server/namespace display labels, labels_limited, nullable dynamic success
+or MCP error_present, source_inconsistent and literal-true input_omitted,
+result_text_omitted and error_text_omitted. Required nullable facts must be present
+on the frame; missing/malformed source facts map unknown, never false. Unknown
+fields and duplicate frame keys are rejected. Source IDs are never shortened;
+display labels are UTF8-bounded to128bytes each with control replacement/limits.
+
+This first slice captures **zero argument, result or error body bytes**. No
+arbitrary JSON, structuredContent/_meta, environment, hidden reasoning, media,
+URLs/resource/app context or raw fallback enters the new typed observation.
+Labels are private source-observed text, not trusted addresses or controls. This
+policy applies to the new typed path; existing legacy chat summaries are unchanged
+and may independently contain the same names/text. It is not global redaction.
+
+MCP completed means ended/unknown, not business success. Explicit failed status
+is failed. Dynamic completed with explicit true success is provider-reported
+success; failed with false/null is failed; completed with null stays unknown.
+Contradictory completed+false/failed+true, or MCP completed+error_present=true,
+are inconsistent/unknown. A started observation with an unexpected success/error
+fact is inconsistent and running/unknown. Reducers OR source_inconsistent across
+retained observations: later consistent completion cannot erase earlier evidence.
+This flag is distinct from a durable journal conflict; missing prefixes are
+partial/unknown, not fabricated inconsistent facts. No cancelled/declined/tool
+permission/subagent/work ownership state is invented from these profiles.
+
+All families SHARE the existing16/sec admission,128 tracked starts and one worker/
+one pending sender per current connection, including actual socket/runtime binding
+checks. Late ends still require exact retained start; DB-before-fanout, immutable
+first timestamps, refs-only conflicts, private audiences and content cutoffs apply
+unchanged. Metadata labels do not enter canonical identity; new subject keys
+include family/profile/native runtime+turn+item and origin namespace. The observed
+machine label is not owning-machine authority. No new polling/store/cursor exists.
+
+Subscription remains limited: naturally new threads can autoattach to an already
+initialized normal app-server connection; initialize/list/read do not attach
+preexisting threads and reconnect loses subscriptions. There is no automatic
+resume or private subscribe. Enabled adapters or empty windows are not full live
+coverage. See `docs/contributing/design-notes/codex-activity-subscription.md`.
+
+Fixtures in `daemon-go/proto/testdata/tool-activity-v1.json` and its SOURCE note are
+synthetic/source-derived, not provider recordings, upstream Rust execution or live
+certification. Native/web family renderers are separate coordinated additions to
+the existing inline activity surface; this daemon slice adds no controls or tabs.

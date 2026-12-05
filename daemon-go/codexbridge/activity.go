@@ -26,9 +26,9 @@ func commandProfileSupported(userAgent string) bool {
 	return len(parts) == 2 && parts[0] != "" && (parts[1] == "0.172.0" || parts[1] == "0.174.0")
 }
 
-// postCommandObservation is called ONLY from live item notification dispatch.
+// postActivityObservation is called ONLY from live item notification dispatch.
 // thread/read and completed-turn backfill MUST NOT call it.
-func (b *Bridge) postCommandObservation(params map[string]any, phase string) {
+func (b *Bridge) postActivityObservation(params map[string]any, phase string) {
 	d := b.activityDiagnostics.Load()
 	item, _ := params["item"].(map[string]any)
 	d.noteKind(stringValue(item, "type"), phase)
@@ -41,8 +41,12 @@ func (b *Bridge) postCommandObservation(params map[string]any, phase string) {
 		d.noteReason(diagThreadUntracked)
 		return
 	}
-	if stringValue(item, "type") != "commandExecution" {
-		d.noteReason(diagNonCommand)
+	if kind := stringValue(item, "type"); kind != "commandExecution" {
+		if kind == "mcpToolCall" || kind == "dynamicToolCall" {
+			b.postToolObservation(params, item, phase, p, d)
+		} else {
+			d.noteReason(diagNonCommand)
+		}
 		return
 	}
 	turn := stringValue(params, "turnId")
@@ -114,7 +118,7 @@ func mapCommandObservation(runtime, turn string, item map[string]any, phase stri
 // commandSender has one worker and at most one pending frame per connection.
 // The provider read/RPC loop never waits for writeMu or network I/O.
 type queuedCommand struct {
-	observation proto.CommandObservation
+	observation proto.ActivityObservation
 	diagnostics *activityConnectionDiagnostics
 }
 
@@ -141,7 +145,7 @@ func newCommandSender(ctx context.Context, write func(queuedCommand)) *commandSe
 	}()
 	return s
 }
-func (s *commandSender) offer(o proto.CommandObservation, d *activityConnectionDiagnostics) bool {
+func (s *commandSender) offer(o proto.ActivityObservation, d *activityConnectionDiagnostics) bool {
 	select {
 	case <-s.done:
 		return false
