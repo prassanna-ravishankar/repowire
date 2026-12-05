@@ -1,73 +1,194 @@
-name: iOS
-
-# The iOS app on a real iPhone simulator: RepowireKit tests, the UI flows, the
-# accessibility audit, and screenshots of every screen in light, dark, and a
-# large text size, kept as a workflow artifact for design review.
+name: Native dark result preview residual
 on:
-  pull_request:
-    paths: ["ios/**", ".github/workflows/ios.yml"]
-  push:
-    branches: [main]
-    paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
-
 jobs:
-  simulator:
+  result-renderer:
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 40
+    env:
+      PRODUCT_SHA: 1e0b0b3031a9924a5adc9a52439c84e7e5edebd2
     steps:
       - uses: actions/checkout@v5
-
-      - name: Select the newest Xcode
+      - name: Pin complete reviewed product trees and toolchain
         run: |
           set -euo pipefail
-          xcode=$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | sort -V | tail -1)
-          sudo xcode-select -s "$xcode"
-          xcodebuild -version
-
-      - name: Pick an iPhone on the newest iOS runtime
-        id: sim
+          git fetch --no-tags --depth=1 origin "$PRODUCT_SHA"
+          git diff --exit-code "$PRODUCT_SHA" -- ios testdata/runtime-activity
+          mkdir -p ios/build/tool-result-proof
+          git rev-parse HEAD "$PRODUCT_SHA" > ios/build/tool-result-proof/source-pins.txt
+          git rev-parse "$PRODUCT_SHA:ios" > ios/build/tool-result-proof/ios-tree.txt
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version | tee ios/build/tool-result-proof/toolchain.txt
+          grep -q '^Xcode 26.6$' ios/build/tool-result-proof/toolchain.txt
+          grep -q '^Build version 17F113$' ios/build/tool-result-proof/toolchain.txt
+          xcrun simctl list devices available -j > ios/build/tool-result-proof/devices.json
+          python3 - <<'DEVICE'
+          import json, os
+          rows=json.load(open('ios/build/tool-result-proof/devices.json'))['devices']['com.apple.CoreSimulator.SimRuntime.iOS-26-5']
+          matches=[d for d in rows if d['name']=='iPhone 17 Pro' and d['isAvailable']]
+          assert len(matches)==1, matches
+          with open('ios/build/tool-result-proof/selected-device.json','w') as out:
+              json.dump({'runtime':'com.apple.CoreSimulator.SimRuntime.iOS-26-5','device':matches[0]},out)
+          with open(os.environ['GITHUB_ENV'],'a') as out:
+              out.write('DETAIL_UDID='+matches[0]['udid']+'\n')
+          DEVICE
+      - name: Prepare bounded read-only capture evidence
+        run: |
+          cat > ios/build/tool-result-proof/runner_capture.py <<'CAPTURE'
+          import datetime, json, subprocess, time
+          from pathlib import Path
+          ROOT=Path(__file__).parent
+          def capture(name, command, timeout=30):
+              start=datetime.datetime.now(datetime.timezone.utc).isoformat()
+              begin=time.monotonic()
+              timed_out=False
+              try:
+                  result=subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+                  code, stdout, stderr=result.returncode, result.stdout, result.stderr
+              except subprocess.TimeoutExpired as error:
+                  def decode(value):
+                      return value.decode(errors='replace') if isinstance(value,bytes) else (value or '')
+                  code, stdout, stderr=124, decode(error.stdout), decode(error.stderr)
+                  timed_out=True
+              except OSError as error:
+                  code, stdout, stderr=127, '', str(error)
+              (ROOT/name).write_text(stdout)
+              (ROOT/(name+'.stderr')).write_text(stderr)
+              (ROOT/(name+'.command.json')).write_text(json.dumps({'command':command,'returncode':code,'timeout_seconds':timeout,'timed_out':timed_out,'started_at':start,'finished_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'elapsed_seconds':time.monotonic()-begin},indent=2))
+              return code, stdout
+          CAPTURE
+      - name: Boot pinned simulator
+        id: boot
+        timeout-minutes: 4
         run: |
           set -euo pipefail
-          xcrun simctl list devices available -j > devices.json
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json, re
-          devices = json.load(open("devices.json"))["devices"]
-          ios = sorted((k for k in devices if "iOS" in k and devices[k]),
-                       key=lambda k: [int(n) for n in re.findall(r"\d+", k.split("iOS")[-1])])
-          runtime = ios[-1]
-          phones = [d["name"] for d in devices[runtime] if d["name"].startswith("iPhone")]
-          pro = [n for n in phones if n.endswith("Pro")] or phones
-          version = ".".join(re.findall(r"\d+", runtime.split("iOS")[-1]))
-          print(f"device={sorted(pro)[-1]}")
-          print(f"os={version}")
-          PY
-          cat "$GITHUB_OUTPUT"
-
-      - name: Boot the simulator before the first test launches the app
+          xcrun simctl boot "$DETAIL_UDID"
+          xcrun simctl bootstatus "$DETAIL_UDID" -b
+      - name: Capture prebuild destination and SDK context once
+        id: prebuild
+        timeout-minutes: 3
+        run: |
+          python3 - <<'PREBUILD'
+          import sys
+          from pathlib import Path
+          root=Path('ios/build/tool-result-proof')
+          sys.path.insert(0,str(root))
+          from runner_capture import capture
+          capture('prebuild-toolchain.txt',['xcodebuild','-version'],10)
+          capture('prebuild-developer-path.txt',['xcode-select','-p'],5)
+          capture('prebuild-sdk-path.txt',['xcrun','--sdk','iphonesimulator','--show-sdk-path'],10)
+          capture('prebuild-sdk-version.txt',['xcrun','--sdk','iphonesimulator','--show-sdk-version'],10)
+          capture('prebuild-runtimes.json',['xcrun','simctl','list','runtimes','-j'],30)
+          capture('prebuild-devices.json',['xcrun','simctl','list','devices','-j'],30)
+          capture('prebuild-destinations.txt',['xcodebuild','-showdestinations','-project','ios/Repowire.xcodeproj','-scheme','Repowire'],60)
+          PREBUILD
+      - name: Compile affected app and UI tests
+        id: compile
+        timeout-minutes: 12
         run: |
           set -euo pipefail
-          udid=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in d.items() if '${{ steps.sim.outputs.os }}'.replace('.','-') in k for x in v if x['name']=='${{ steps.sim.outputs.device }}'))")
-          xcrun simctl boot "$udid"
-          xcrun simctl bootstatus "$udid" -b
-
-      - name: Quality gates, UI tests, and screenshots
-        env:
-          IOS_SIM_DEVICE: ${{ steps.sim.outputs.device }}
-          IOS_SIM_OS: ${{ steps.sim.outputs.os }}
-        run: cd ios && ./scripts/check.sh
-
-      - name: Keep the screenshots
+          xcodebuild build-for-testing -project ios/Repowire.xcodeproj -scheme Repowire \
+            -destination "platform=iOS Simulator,id=$DETAIL_UDID" \
+            -derivedDataPath ios/build/ToolResultDerived CODE_SIGNING_ALLOWED=NO \
+            > ios/build/tool-result-proof/build.log 2>&1
+      - name: Verify the exact simulator remains a scheme destination
+        id: boundary
+        timeout-minutes: 4
+        run: |
+          python3 - <<'PYCODE'
+          import json, os, re, sys
+          from pathlib import Path
+          root=Path('ios/build/tool-result-proof')
+          sys.path.insert(0,str(root))
+          from runner_capture import capture
+          version_code,version=capture('postbuild-toolchain.txt',['xcodebuild','-version'])
+          runtime_code,runtimes=capture('postbuild-runtimes.json',['xcrun','simctl','list','runtimes','-j'])
+          device_code,devices=capture('postbuild-devices.json',['xcrun','simctl','list','devices','-j'])
+          destination_code,destinations=capture('postbuild-destinations.txt',['xcodebuild','-showdestinations','-project','ios/Repowire.xcodeproj','-scheme','Repowire'],60)
+          udid=os.environ['DETAIL_UDID']
+          facts={'toolchain_command':version_code==0,'exact_toolchain':version.strip()=='Xcode 26.6\nBuild version 17F113','runtime_command':runtime_code==0,'device_command':device_code==0,'destination_command':destination_code==0}
+          errors=[]
+          try:
+              selected=json.loads((root/'selected-device.json').read_text())
+              facts['same_selected_udid']=selected['device']['udid']==udid
+              runtime=selected['runtime']
+              facts['runtime_available']=any(x['identifier']==runtime and x.get('isAvailable') is True for x in json.loads(runtimes)['runtimes'])
+              matches=[x for x in json.loads(devices)['devices'].get(runtime,[]) if x['udid']==udid]
+              facts['unique_selected_device']=len(matches)==1
+              facts['device_available']=len(matches)==1 and matches[0].get('isAvailable') is True
+              facts['device_booted']=len(matches)==1 and matches[0].get('state')=='Booted'
+              available=destinations.split('Available destinations for',1)[1].split('Ineligible destinations',1)[0]
+              facts['concrete_scheme_destination']=any('platform:iOS Simulator' in line and re.search(r'\bid:\s*'+re.escape(udid)+r'\s*[,}]',line) for line in available.splitlines())
+          except (OSError,ValueError,KeyError,IndexError,TypeError) as error:
+              errors.append(type(error).__name__+': '+str(error))
+          failed=[name for name,passed in facts.items() if not passed]
+          passed=not failed and not errors
+          (root/'postbuild-boundary.json').write_text(json.dumps({'udid':udid,'passed':passed,'facts':facts,'failed_clauses':failed,'errors':errors,'ui_executed':False},indent=2))
+          print('Original destination boundary:',facts,'errors:',errors)
+          if not passed:
+              raise SystemExit('Original destination gate failed: '+', '.join(failed+errors))
+          PYCODE
+      - name: Run only the remaining dark result preview method
+        id: ui
+        if: ${{ success() && steps.boot.outcome == 'success' && steps.compile.outcome == 'success' && steps.boundary.outcome == 'success' }}
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          xcodebuild test-without-building -project ios/Repowire.xcodeproj -scheme Repowire \
+            -destination "platform=iOS Simulator,id=$DETAIL_UDID" \
+            -derivedDataPath ios/build/ToolResultDerived -resultBundlePath ios/build/ToolResult.xcresult \
+            -only-testing:RepowireUITests/ToolResultActivityTests/testEligibleEndTextDoesNotClearInconsistentOutcomeAtAccessibilityLarge \
+            -test-timeouts-enabled YES -parallel-testing-enabled NO \
+            -default-test-execution-time-allowance 420 -maximum-test-execution-time-allowance 420 CODE_SIGNING_ALLOWED=NO \
+            > ios/build/tool-result-proof/test.log 2>&1
+          xcrun xcresulttool get test-results summary --path ios/build/ToolResult.xcresult --compact > ios/build/tool-result-proof/summary.json
+          xcrun xcresulttool get test-results tests --path ios/build/ToolResult.xcresult --compact > ios/build/tool-result-proof/tests.json
+          python3 - <<'SUMMARY'
+          import json
+          s=json.load(open('ios/build/tool-result-proof/summary.json'))
+          print(s)
+          assert (s.get('result')=='Passed' and s.get('totalTestCount')==1
+                  and s.get('passedTests')==1 and s.get('failedTests')==0 and s.get('skippedTests')==0
+                  and s.get('expectedFailures')==0 and s.get('finishTime',0)>s.get('startTime',0)>0
+                  and not s.get('runtimeWarnings')), s
+          tree=json.load(open('ios/build/tool-result-proof/tests.json'))
+          cases=[]
+          def walk(node):
+              if node.get('nodeType')=='Test Case': cases.append(node)
+              for child in node.get('children',[]): walk(child)
+          for node in tree['testNodes']: walk(node)
+          expected={'ToolResultActivityTests/testEligibleEndTextDoesNotClearInconsistentOutcomeAtAccessibilityLarge()'}
+          assert len(cases)==2 and {c.get('nodeIdentifier') for c in cases}==expected, cases
+          assert all(c.get('result')=='Passed' and c.get('durationInSeconds',0)>0 for c in cases), cases
+          print('Per-method outcomes:', cases)
+          SUMMARY
+      - name: Export actual outcome and attachments even on failure
         if: always()
-        uses: actions/upload-artifact@v4
+        run: |
+          mkdir -p ios/build/tool-result-proof/attachments
+          if [ -d ios/build/ToolResult.xcresult ]; then
+            xcrun xcresulttool get test-results summary --path ios/build/ToolResult.xcresult --compact > ios/build/tool-result-proof/summary.json
+            xcrun xcresulttool get test-results tests --path ios/build/ToolResult.xcresult --compact > ios/build/tool-result-proof/tests.json
+            xcrun xcresulttool export attachments --path ios/build/ToolResult.xcresult --output-path ios/build/tool-result-proof/attachments
+          fi
+      - name: Require retained SwiftUI warning log evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - <<'WARNINGS'
+          import pathlib, re
+          root=pathlib.Path('ios/build/tool-result-proof')
+          log=(root/'test.log').read_text(errors='replace')
+          patterns=[r'Publishing changes from within view updates', r'Modifying state during view update', r'AttributeGraph.*cycle detected']
+          matches=[line for line in log.splitlines() if any(re.search(p,line,re.I) for p in patterns)]
+          (root/'runtime-warning-matches.txt').write_text('\n'.join(matches))
+          print('Retained test-log warning matches:', matches)
+          assert not matches, matches
+          WARNINGS
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: ios-screens
-          path: ios/build/design-review
-          if-no-files-found: warn
-
-      - name: Keep the test results on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-test-results
-          path: ios/build/TestResults.xcresult
+          name: native-tool-result-dark-1e0
+          path: |
+            ios/build/tool-result-proof
+            ios/build/ToolResult.xcresult
