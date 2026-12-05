@@ -28,8 +28,9 @@ struct PeerRecallView: View {
                 Text(machineLabel).foregroundStyle(Theme.Palette.muted)
                 if let binding {
                     Text("Session: \(binding.runtime)").font(.caption).textSelection(.enabled)
-                    Text("Search covers this confirmed session, not every saved session.").font(.footnote)
+                    Text("Search covers this active binding snapshot, not every saved session.").font(.footnote)
                 } else {
+                    if let status = page?.bindingStatus { Text("Binding snapshot: \(status)").font(.caption) }
                     Text("Current session is unconfirmed; items retain their own session references.").font(.footnote)
                 }
                 Text("Search this agent's available history. Up to 20 matches.")
@@ -91,6 +92,7 @@ struct PeerRecallView: View {
             started = true
             begin(query: nil)
         }
+        .onChange(of: model.connectionGeneration) { invalidateScope() }
         .onChange(of: peer.peerId) { invalidateScope() }
         .onChange(of: machine) { invalidateScope() }
         .onDisappear {
@@ -130,6 +132,10 @@ struct PeerRecallView: View {
         request = UUID()
         page = nil
         recent = nil
+        binding = nil
+        selected = nil
+        query = ""
+        submitted = nil
         loading = false
         failure = RecallFailure.scopeChanged.errorDescription
     }
