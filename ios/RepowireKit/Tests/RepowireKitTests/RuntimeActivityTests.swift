@@ -91,6 +91,53 @@ import Testing
         #expect(markerOnly.rows(for: scope()).first?.observation == nil)
     }
 
+    @Test func `daemon conflict markers require unknown states and a valid phase`() throws {
+        let original = try event("completed", marker: true)
+        let marker = try #require(original.runtimeActivity)
+        for lifecycle in ["running", "ended"] {
+            var invalid = marker
+            invalid.state.lifecycle = lifecycle
+            #expect(!invalid.supported)
+        }
+        for outcome in ["succeeded", "failed", "declined"] {
+            var invalid = marker
+            invalid.state.outcome = outcome
+            #expect(!invalid.supported)
+        }
+        for phase in [nil, "", "future"] as [String?] {
+            var invalid = marker
+            invalid.conflictPhase = phase
+            #expect(!invalid.supported)
+        }
+    }
+
+    @Test func `many inconsistent repeats create bounded local evidence without daemon event fabrication`() throws {
+        var window = ActivityWindow(observationLimit: 1)
+        let original = try event("completed", exit: 0)
+        window.ingest(original, scope: scope())
+        for index in 1...100 {
+            var conflicting = original
+            conflicting.runtimeActivity?.observation?.command = "different \(index)"
+            window.ingest(conflicting, scope: scope())
+        }
+        let row = try #require(window.rows(for: scope()).first)
+        #expect(row.state.conflict && row.localConflict && row.state.outcome == "unknown")
+        #expect(row.observation?.command == "printf fixture")
+        #expect(!window.clipped)
+    }
+
+    @Test func `eviction followed by a late terminal cannot resurrect clean success`() throws {
+        var window = ActivityWindow(subjectLimit: 1)
+        window.ingest(try event("completed", marker: true), scope: scope())
+        window.ingest(try event(subject: "other"), scope: scope())
+        window.ingest(try event("completed", exit: 0), scope: scope())
+        let row = try #require(window.rows(for: scope()).first)
+        #expect(row.state.lifecycle == "ended" && row.state.outcome == "unknown" && row.clippedUncertainty)
+        window.remove(scope: scope())
+        window.ingest(try event("completed", exit: 0), scope: scope())
+        #expect(window.rows(for: scope()).first?.state.outcome == "succeeded")
+    }
+
     @Test func `same IDs on different machine or account scopes never merge`() throws {
         var window = ActivityWindow()
         window.ingest(try event(), scope: scope())

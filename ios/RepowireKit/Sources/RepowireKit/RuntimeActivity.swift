@@ -79,8 +79,11 @@ public struct RuntimeActivity: Codable, Hashable, Sendable {
             ["running", "ended", "unknown"].contains(state.lifecycle),
             ["unknown", "succeeded", "failed", "declined"].contains(state.outcome)
         else { return false }
-        if state.conflict, authority == "daemon_recorded", observation == nil { return true }
-        guard authority == "bridge_observed", let observation,
+        if state.conflict {
+            return authority == "daemon_recorded" && observation == nil && state.lifecycle == "unknown" && state.outcome == "unknown"
+                && conflictPhase.map { ["started", "completed"].contains($0) } == true
+        }
+        guard authority == "bridge_observed", conflictPhase == nil, let observation,
             observation.type == "activity_observation", observation.profile == "codex-command-0.172.0-v1",
             observation.runtimeSessionId == runtimeSessionId, observation.turnId == turnId,
             !observation.itemId.isEmpty, observation.command.utf8.count <= 4096,
@@ -133,6 +136,8 @@ public struct CommandActivityRow: Identifiable, Hashable, Sendable {
     public var observation: CommandObservation?
     public var firstObserved: String
     public var lastObserved: String
+    public var localConflict = false
+    public var clippedUncertainty = false
     public var date: Date? { MeshEvent.parseDate(firstObserved) }
     public var viewId: String {
         let parts = [
@@ -151,6 +156,7 @@ public struct ActivityWindow: Sendable {
         var timestamp: String
         var activity: RuntimeActivity
         var bytes: Int
+        var localConflict = false
     }
     private var records: [Record] = []
     public private(set) var clipped = false
@@ -168,25 +174,19 @@ public struct ActivityWindow: Sendable {
         records = []
         clipped = false
     }
-    public mutating func remove(scope: ActivityReadScope) { records.removeAll { $0.scope == scope } }
+    public mutating func remove(scope: ActivityReadScope) {
+        records.removeAll { $0.scope == scope }
+        if records.isEmpty { clipped = false }
+    }
 
     public mutating func ingest(_ event: MeshEvent, scope: ActivityReadScope) {
         guard let activity = event.runtimeActivity, activity.supported,
             activity.peerId == scope.peerId, activity.repowireSessionId == scope.binding.durable,
             activity.runtimeSessionId == scope.binding.runtime
         else { return }
-        if let prior = records.first(where: { $0.scope == scope && $0.eventId == event.id }) {
-            // Keep the first preview; inconsistent repeated IDs become unknown.
-            if prior.activity != activity {
-                var marker = activity
-                marker.observation = nil
-                marker.authority = "daemon_recorded"
-                marker.state = .init(lifecycle: "unknown", outcome: "unknown", conflict: true)
-                var conflict = event
-                conflict.id += "-client-conflict"
-                conflict.runtimeActivity = marker
-                ingest(conflict, scope: scope)
-            }
+        if let index = records.firstIndex(where: { $0.scope == scope && $0.eventId == event.id }) {
+            // Bounded LOCAL evidence, never a fabricated daemon envelope/event.
+            if records[index].activity != activity { records[index].localConflict = true }
             return
         }
         guard let encoded = try? JSONEncoder().encode(activity) else { return }
@@ -209,8 +209,12 @@ public struct ActivityWindow: Sendable {
         var positions: [String: Int] = [:]
         for record in records where record.scope == scope {
             let value = record.activity
+            let state =
+                record.localConflict
+                ? value.state.merging(.init(lifecycle: "unknown", outcome: "unknown", conflict: true)) : value.state
             if let index = positions[value.subjectId] {
-                rows[index].state = rows[index].state.merging(value.state)
+                rows[index].state = rows[index].state.merging(state)
+                rows[index].localConflict = rows[index].localConflict || record.localConflict
                 // Prefer the retained completion preview, without reopening on a late start.
                 if let observation = value.observation,
                     rows[index].observation == nil || observation.phase == "completed"
@@ -226,8 +230,17 @@ public struct ActivityWindow: Sendable {
                 positions[value.subjectId] = rows.count
                 rows.append(
                     CommandActivityRow(
-                        id: .init(scope: scope, subject: value.subjectId), state: value.state,
+                        id: .init(scope: scope, subject: value.subjectId), state: state,
                         observation: value.observation, firstObserved: record.timestamp, lastObserved: record.timestamp))
+            }
+            if let index = positions[value.subjectId] { rows[index].localConflict = rows[index].localConflict || record.localConflict }
+        }
+        if clipped {
+            // Evicted evidence may have contained a conflict for a subject that
+            // later reappears. Do not resurrect clean success from that prefix.
+            for index in rows.indices {
+                rows[index].state.outcome = "unknown"
+                rows[index].clippedUncertainty = true
             }
         }
         return rows

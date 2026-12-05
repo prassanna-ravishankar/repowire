@@ -238,3 +238,12 @@ conflict replay, scope separation, bound eviction, metadata and held-read accoun
 replacement. Dedicated renderer tests are prepared separately; a static fixture
 pass alone cannot claim intermediate-update pixels, native VoiceOver or complete
 history. No timers, provider calls, commands or human messages are generated.
+
+References-only daemon conflict markers require unknown lifecycle/outcome and a
+started/completed conflict phase. Inconsistent duplicate IDs are bounded local
+evidence, never fabricated daemon events. Once a retained window clips evidence,
+outcomes remain conservatively unknown; a fresh successful retained read can
+replace that uncertainty. Pending reconciliations do not publish rows, and
+per-scope read tokens reject older concurrent snapshots. Auth failures still
+clear all private typed data. Whole-subject eviction never leaves a known
+success while discarding its conflict marker.

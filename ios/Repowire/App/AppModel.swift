@@ -148,10 +148,12 @@ final class AppModel {
     private var activityCursor: String?
     private var commandWindow = ActivityWindow()
     private var commandScopes: [ActivityPeer: ActivityReadScope] = [:]
+    private var commandReadTokens: [ActivityPeer: UUID] = [:]
+    private var commandPending: Set<ActivityPeer> = []
 
     func commandActivity(for peer: Peer) -> [CommandActivityRow] {
         let key = ActivityPeer(peerId: peer.peerId, machine: isRemote(peer) ? peer.machineId : nil)
-        guard let scope = commandScopes[key], scope.generation == connectionGeneration else { return [] }
+        guard !commandPending.contains(key), let scope = commandScopes[key], scope.generation == connectionGeneration else { return [] }
         return commandWindow.rows(for: scope)
     }
     var commandActivityClipped: Bool { commandWindow.clipped }
@@ -159,6 +161,8 @@ final class AppModel {
     private func clearCommandActivity() {
         commandWindow.clear()
         commandScopes = [:]
+        commandReadTokens = [:]
+        commandPending = []
     }
 
     private func activityAuthorizationFailed(_ error: Error, generation: UInt64) {
@@ -183,6 +187,8 @@ final class AppModel {
         let machine = isRemote(peer) ? peer.machineId : nil
         let key = ActivityPeer(peerId: peer.peerId, machine: machine)
         guard let binding = transcript.activityBinding, let service else {
+            commandPending.remove(key)
+            commandReadTokens.removeValue(forKey: key)
             if let old = commandScopes.removeValue(forKey: key) { commandWindow.remove(scope: old) }
             return
         }
@@ -192,12 +198,18 @@ final class AppModel {
         guard reconcile || old != scope else { return }
         if let old { commandWindow.remove(scope: old) }
         commandScopes[key] = scope
+        let token = UUID()
+        commandReadTokens[key] = token
+        commandPending.insert(key)
         do {
             let retained = try await ActivityReadGuard.read(
                 generation: generation, currentGeneration: { [weak self] in self?.connectionGeneration ?? .max },
                 operation: { try await service.events(since: nil, machine: machine) })
-            guard generation == connectionGeneration, commandScopes[key] == scope, !Task.isCancelled else { return }
+            guard generation == connectionGeneration, commandScopes[key] == scope, commandReadTokens[key] == token, !Task.isCancelled else {
+                return
+            }
             ingestCommandActivity(retained, machine: machine, generation: generation)
+            commandPending.remove(key)
         } catch {
             activityAuthorizationFailed(error, generation: generation)
         }
