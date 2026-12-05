@@ -38,6 +38,7 @@ import { EmptyState } from "../../ui";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { AskAnswers } from "./AskAnswers";
 import { ForwardButton, ForwardPanel, type ForwardTarget } from "./Forward";
+import { ConversationFiles } from "./ConversationFiles";
 import { MessageBody } from "./MessageBody";
 import { gapToEnd, pageToEnd, scrollingPage } from "../lib/scroll";
 import { plainPreview } from "../lib/plain";
@@ -70,8 +71,11 @@ export function ConversationView({
   onMarkRead,
   notice = null,
   agents = [],
+  scopeKey = apiBase,
 }: {
   apiBase: string;
+  /** Existing connection/config identity; changes invalidate loaded metadata. */
+  scopeKey?: string;
   /** Bumped on every conversation or activity signal from the event stream. */
   signal: number;
   /** Picker rows from the page's shared conversations/capability read. */
@@ -98,7 +102,7 @@ export function ConversationView({
   const setReplyTo = useCallback((item: ConvItem | null) => setReply(item ? { peer, item } : null), [peer]);
 
   const letGo = useCallback(() => onTalk({ ...talk, anchor: null }), [talk, onTalk]);
-  const conv = useConversation(apiBase, peer, zoom, types, signal, anchor, letGo);
+  const conv = useConversation(apiBase, peer, zoom, types, signal, anchor, letGo, scopeKey);
   const row = rows.find((r) => r.peer === peer);
   const needsYou = conv.openAsks.length;
   const threadKey = `${peer}|${zoom}|${types.join(",")}|${anchor?.seq ?? ""}`;
@@ -120,6 +124,8 @@ export function ConversationView({
           <TalkingTo rows={rows} peer={peer} onPick={(next) => view({ peer: next })} />
         </div>
         <ZoomControl zoom={zoom} onZoom={(z) => view({ zoom: z })} />
+        {zoom === "direct" && <ConversationFiles scope={`${scopeKey}|${apiBase}|${threadKey}`} items={conv.items} projection={conv.error || conv.loading ? undefined : conv.attachmentProjection} aggregate={peer === ALL_PEERS} hasOlder={conv.hasOlder}
+          onSource={id => onTalk({ ...talk, anchor: { id, seq: (anchor?.seq ?? 0) + 1 } })} />}
         {zoom === "all" && <TypeToggles types={types} onTypes={(t) => view({ types: t })} />}
         {notice && (
           <p role="status" data-testid="conversation-notice" className="font-mono text-[11px] text-outline">

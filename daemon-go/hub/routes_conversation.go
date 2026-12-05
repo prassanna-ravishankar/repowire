@@ -153,17 +153,21 @@ func (ix convIndex) has(peer string) bool {
 
 // ConversationResponse is GET /conversation.
 type ConversationResponse struct {
-	Peer     string                 `json:"peer"`
-	Zoom     string                 `json:"zoom"`
-	Items    []conversation.Item    `json:"items"`
-	Older    *string                `json:"older"`
-	Newer    *string                `json:"newer"`
-	OpenAsks []conversation.OpenAsk `json:"open_asks"`
+	Peer               string                 `json:"peer"`
+	Zoom               string                 `json:"zoom"`
+	Items              []conversation.Item    `json:"items"`
+	Older              *string                `json:"older"`
+	Newer              *string                `json:"newer"`
+	OpenAsks           []conversation.OpenAsk `json:"open_asks"`
+	attachmentEvidence *attachmentPageEvidence
 }
 
 // MarshalJSON adds remote when peer is an agent on another machine.
 func (r ConversationResponse) MarshalJSON() ([]byte, error) {
 	type plain ConversationResponse
+	if r.attachmentEvidence != nil {
+		return marshalAttachmentConversation(r)
+	}
 	return json.Marshal(struct {
 		plain
 		Remote *proto.RemoteRef `json:"remote,omitempty"`
@@ -281,6 +285,9 @@ func (h *Hub) conversation(ctx context.Context, q conversationQuery) (Conversati
 		var page directPage
 		page, err = h.directPage(ctx, ix, peer, before, after, q.around, q.limit, look)
 		resp.Items, resp.Older, resp.Newer = page.items, page.older, page.newer
+		if err == nil && q.zoom == conversation.ZoomDirect {
+			resp.attachmentEvidence = projectAttachmentEvidence(page.items, page.sources)
+		}
 		if err == nil && q.zoom == conversation.ZoomChatter {
 			resp.Items, err = h.chatter(ctx, page, look)
 		}
@@ -323,6 +330,7 @@ func conversationTypes(raw, zoom string) (map[string]bool, error) {
 // ends, which bound the Chatter linked to it.
 type directPage struct {
 	items        []conversation.Item
+	sources      map[string]state.InboxItem
 	older, newer *string
 	lowerAt      string // the page's oldest item, when an older page exists
 	upperAt      string // the next newer item's time, when a newer page exists
@@ -380,21 +388,21 @@ func (h *Hub) directPage(ctx context.Context, ix convIndex, peer string, before,
 		page.newer = cursorOf(pageRows[0])
 		page.upperAt = rows[start-1].CreatedAt
 	}
-	items, err := h.loadDirect(ctx, pageRows, ix, look)
-	page.items = items
+	items, sources, err := h.loadDirect(ctx, pageRows, ix, look)
+	page.items, page.sources = items, sources
 	return page, err
 }
 
 // loadDirect loads and projects rows (newest first) as Direct items, oldest
 // first.
-func (h *Hub) loadDirect(ctx context.Context, rows []state.InboxIndexRow, ix convIndex, look conversation.Lookup) ([]conversation.Item, error) {
+func (h *Hub) loadDirect(ctx context.Context, rows []state.InboxIndexRow, ix convIndex, look conversation.Lookup) ([]conversation.Item, map[string]state.InboxItem, error) {
 	ids := make([]string, len(rows))
 	for i, r := range rows {
 		ids[i] = r.ID
 	}
 	loaded, err := h.store.InboxItemsByID(ctx, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	byID := make(map[string]state.InboxItem, len(loaded))
 	for _, it := range loaded {
@@ -408,7 +416,7 @@ func (h *Hub) loadDirect(ctx context.Context, rows []state.InboxIndexRow, ix con
 	}
 	items := conversation.Direct(ordered, ix.place, look)
 	if err := h.attachSentMessageIDs(ctx, items, byID); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// An answer to the human's ask replies to the human's item, so a client
 	// draws the reply link without matching correlation ids.
@@ -419,7 +427,7 @@ func (h *Hub) loadDirect(ctx context.Context, rows []state.InboxIndexRow, ix con
 			}
 		}
 	}
-	return items, nil
+	return items, byID, nil
 }
 
 // attachSentMessageIDs gives each send of the human's the msg- id it became,
@@ -534,7 +542,7 @@ func (h *Hub) allPage(ctx context.Context, ix convIndex, peer string, cursor *st
 				}
 			}
 		}
-		direct, err := h.loadDirect(ctx, rows, ix, look)
+		direct, _, err := h.loadDirect(ctx, rows, ix, look)
 		if err != nil {
 			return nil, nil, err
 		}

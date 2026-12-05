@@ -144,6 +144,7 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
     public var surface: String?
     /// On a `chatter` or `all` item, the `direct` item it hangs off.
     public var directAnchor: String?
+    public var attachmentEvidence: AttachmentEvidence?
 
     public var date: Date? { MeshEvent.parseDate(createdAt) }
     public var isFromHuman: Bool { from.isHuman }
@@ -154,7 +155,8 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
         id: String, source: String, kind: Kind, type: ActivityType = .message, peer: String, peerName: String?, from: Party,
         to: Party?, excerpt: String, createdAt: String, unread: Bool? = nil, state: String? = nil, correlationId: String? = nil,
         threadId: String? = nil, inReplyTo: String? = nil, questionKind: String? = nil, options: [ItemOption]? = nil,
-        answer: ItemAnswer? = nil, resolution: ItemResolution? = nil, surface: String? = nil, directAnchor: String? = nil
+        answer: ItemAnswer? = nil, resolution: ItemResolution? = nil, surface: String? = nil, directAnchor: String? = nil,
+        attachmentEvidence: AttachmentEvidence? = nil
     ) {
         self.id = id
         self.source = source
@@ -177,6 +179,7 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
         self.resolution = resolution
         self.surface = surface
         self.directAnchor = directAnchor
+        self.attachmentEvidence = attachmentEvidence
     }
 }
 
@@ -210,6 +213,7 @@ public struct OpenAsk: Codable, Hashable, Sendable, Identifiable {
 
 /// A page of a conversation: oldest first, `older` the cursor before it.
 public struct ConversationPage: Sendable {
+    public var attachmentProjection: AttachmentProjection?
     public var peer: String
     public var zoom: Zoom
     public var items: [ConversationItem]
@@ -220,13 +224,17 @@ public struct ConversationPage: Sendable {
     /// Every open ask to the human, all peers, whatever page was asked for.
     public var openAsks: [OpenAsk]
 
-    public init(peer: String, zoom: Zoom, items: [ConversationItem], older: String?, newer: String? = nil, openAsks: [OpenAsk]) {
+    public init(
+        peer: String, zoom: Zoom, items: [ConversationItem], older: String?, newer: String? = nil, openAsks: [OpenAsk],
+        attachmentProjection: AttachmentProjection? = nil
+    ) {
         self.peer = peer
         self.zoom = zoom
         self.items = items
         self.older = older
         self.newer = newer
         self.openAsks = openAsks
+        self.attachmentProjection = attachmentProjection
     }
 }
 
@@ -272,6 +280,7 @@ public enum ConversationCursor: Sendable, Equatable {
 
 /// The wire shapes, decoded leniently: one malformed item never blanks a page.
 struct ConversationPageWire: Decodable {
+    var attachmentProjection: AttachmentProjection?
     var peer: String
     var zoom: Zoom
     var items: Lossy<ConversationItem>
@@ -280,7 +289,9 @@ struct ConversationPageWire: Decodable {
     var openAsks: Lossy<OpenAsk>?
 
     var page: ConversationPage {
-        ConversationPage(peer: peer, zoom: zoom, items: items.elements, older: older, newer: newer, openAsks: openAsks?.elements ?? [])
+        ConversationPage(
+            peer: peer, zoom: zoom, items: items.elements, older: older, newer: newer, openAsks: openAsks?.elements ?? [],
+            attachmentProjection: attachmentProjection)
     }
 }
 

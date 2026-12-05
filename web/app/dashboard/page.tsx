@@ -401,6 +401,7 @@ function DashboardInner() {
           {mainView === "talk" ? (
             <ConversationView
                 apiBase={API_BASE}
+                scopeKey={JSON.stringify([API_BASE, machines.selfId, machines.homeId])}
                 signal={convSignal + refreshSignal}
                 rows={conversationRows}
                 talk={talk}
