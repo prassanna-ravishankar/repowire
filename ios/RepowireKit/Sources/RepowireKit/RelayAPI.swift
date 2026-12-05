@@ -313,7 +313,7 @@ public struct RelayAPI: MeshService {
     }
 
     public func thread(correlationId: String) async throws -> AskThread {
-        try Self.decoder.decode(AskThread.self, from: try await data(for: request("wire/threads/\(correlationId)")))
+        try await boundedAskThread(correlationId: correlationId)
     }
 
     public func pane(peerId: String) async throws -> PaneSnapshot {

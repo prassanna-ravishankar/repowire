@@ -35,6 +35,8 @@ public protocol MeshService: Sendable {
     func trace(correlationId: String) async throws -> [String]
     /// Where an ask stands: delivered or queued, open or closed.
     func thread(correlationId: String) async throws -> AskThread
+    /// Exact owner-machine read; older implementations refuse non-home routing.
+    func thread(correlationId: String, machine: String?) async throws -> AskThread
     /// The visible screen of a peer's pane; throws `PaneUnavailable` when the
     /// daemon cannot show one.
     func pane(peerId: String) async throws -> PaneSnapshot
@@ -183,5 +185,14 @@ public struct SendResult: Sendable, Equatable {
     public init(correlationId: String?, answered: String? = nil) {
         self.correlationId = correlationId
         self.answered = answered
+    }
+}
+
+// Preserve existing conformers without silently reading the home daemon for a
+// requested remote owner. FixtureMesh keeps its established home-only behavior.
+extension MeshService {
+    public func thread(correlationId: String, machine: String?) async throws -> AskThread {
+        guard machine == nil else { throw MeshError.server(status: 501, message: "Machine-scoped thread reads are unavailable.") }
+        return try await thread(correlationId: correlationId)
     }
 }
