@@ -1,10 +1,10 @@
-name: Metadata simulator destination diagnostic (no UI)
+name: Native metadata renderer with retained destination context
 on:
   workflow_dispatch:
 jobs:
-  runner-diagnostic:
+  metadata-renderer:
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       PRODUCT_SHA: 166a8683a01702f67cc3cf12c3a21a82caa5af94
     steps:
@@ -14,27 +14,27 @@ jobs:
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$PRODUCT_SHA"
           git diff --exit-code "$PRODUCT_SHA" -- ios testdata/runtime-activity
-          mkdir -p ios/build/tool-metadata-diagnostic-proof
-          git rev-parse HEAD "$PRODUCT_SHA" > ios/build/tool-metadata-diagnostic-proof/source-pins.txt
-          git rev-parse "$PRODUCT_SHA:ios" > ios/build/tool-metadata-diagnostic-proof/ios-tree.txt
+          mkdir -p ios/build/tool-metadata-context-proof
+          git rev-parse HEAD "$PRODUCT_SHA" > ios/build/tool-metadata-context-proof/source-pins.txt
+          git rev-parse "$PRODUCT_SHA:ios" > ios/build/tool-metadata-context-proof/ios-tree.txt
           sudo xcode-select -s /Applications/Xcode_26.6.app
-          xcodebuild -version | tee ios/build/tool-metadata-diagnostic-proof/toolchain.txt
-          grep -q '^Xcode 26.6$' ios/build/tool-metadata-diagnostic-proof/toolchain.txt
-          grep -q '^Build version 17F113$' ios/build/tool-metadata-diagnostic-proof/toolchain.txt
-          xcrun simctl list devices available -j > ios/build/tool-metadata-diagnostic-proof/devices.json
+          xcodebuild -version | tee ios/build/tool-metadata-context-proof/toolchain.txt
+          grep -q '^Xcode 26.6$' ios/build/tool-metadata-context-proof/toolchain.txt
+          grep -q '^Build version 17F113$' ios/build/tool-metadata-context-proof/toolchain.txt
+          xcrun simctl list devices available -j > ios/build/tool-metadata-context-proof/devices.json
           python3 - <<'DEVICE'
           import json, os
-          rows=json.load(open('ios/build/tool-metadata-diagnostic-proof/devices.json'))['devices']['com.apple.CoreSimulator.SimRuntime.iOS-26-5']
+          rows=json.load(open('ios/build/tool-metadata-context-proof/devices.json'))['devices']['com.apple.CoreSimulator.SimRuntime.iOS-26-5']
           matches=[d for d in rows if d['name']=='iPhone 17 Pro' and d['isAvailable']]
           assert len(matches)==1, matches
-          with open('ios/build/tool-metadata-diagnostic-proof/selected-device.json','w') as out:
+          with open('ios/build/tool-metadata-context-proof/selected-device.json','w') as out:
               json.dump({'runtime':'com.apple.CoreSimulator.SimRuntime.iOS-26-5','device':matches[0]},out)
           with open(os.environ['GITHUB_ENV'],'a') as out:
               out.write('DETAIL_UDID='+matches[0]['udid']+'\n')
           DEVICE
       - name: Prepare bounded read-only capture evidence
         run: |
-          cat > ios/build/tool-metadata-diagnostic-proof/runner_capture.py <<'CAPTURE'
+          cat > ios/build/tool-metadata-context-proof/runner_capture.py <<'CAPTURE'
           import datetime, json, subprocess, time
           from pathlib import Path
           ROOT=Path(__file__).parent
@@ -71,7 +71,7 @@ jobs:
           python3 - <<'PREBUILD'
           import sys
           from pathlib import Path
-          root=Path('ios/build/tool-metadata-diagnostic-proof')
+          root=Path('ios/build/tool-metadata-context-proof')
           sys.path.insert(0,str(root))
           from runner_capture import capture
           capture('prebuild-toolchain.txt',['xcodebuild','-version'],10)
@@ -90,7 +90,7 @@ jobs:
           xcodebuild build-for-testing -project ios/Repowire.xcodeproj -scheme Repowire \
             -destination "platform=iOS Simulator,id=$DETAIL_UDID" \
             -derivedDataPath ios/build/ToolMetadataDerived CODE_SIGNING_ALLOWED=NO \
-            > ios/build/tool-metadata-diagnostic-proof/build.log 2>&1
+            > ios/build/tool-metadata-context-proof/build.log 2>&1
       - name: Verify the exact simulator remains a scheme destination
         id: boundary
         timeout-minutes: 4
@@ -98,7 +98,7 @@ jobs:
           python3 - <<'PYCODE'
           import json, os, re, sys
           from pathlib import Path
-          root=Path('ios/build/tool-metadata-diagnostic-proof')
+          root=Path('ios/build/tool-metadata-context-proof')
           sys.path.insert(0,str(root))
           from runner_capture import capture
           version_code,version=capture('postbuild-toolchain.txt',['xcodebuild','-version'])
@@ -128,43 +128,68 @@ jobs:
           if not passed:
               raise SystemExit('Original destination gate failed: '+', '.join(failed+errors))
           PYCODE
-      - name: Compare exact build selection read-only after the original gate fails
-        id: comparisons
-        if: ${{ failure() && steps.boot.outcome == 'success' && steps.compile.outcome == 'success' && steps.boundary.outcome == 'failure' }}
-        timeout-minutes: 4
+      - name: Run exactly two affected metadata renderer methods
+        id: ui
+        if: ${{ success() && steps.boot.outcome == 'success' && steps.compile.outcome == 'success' && steps.boundary.outcome == 'success' }}
+        timeout-minutes: 18
         run: |
-          python3 - <<'COMPARE'
-          import json, os, sys
-          from pathlib import Path
-          root=Path('ios/build/tool-metadata-diagnostic-proof')
-          sys.path.insert(0,str(root))
-          from runner_capture import capture
-          exact=['-project','ios/Repowire.xcodeproj','-scheme','Repowire','-destination','platform=iOS Simulator,id='+os.environ['DETAIL_UDID'],'-derivedDataPath','ios/build/ToolMetadataDerived','CODE_SIGNING_ALLOWED=NO']
-          capture('comparison-exact-build-settings.txt',['xcodebuild','-showBuildSettings']+exact,60)
-          capture('comparison-exact-destinations.txt',['xcodebuild','-showdestinations']+exact,60)
-          capture('comparison-sdk-destinations.txt',['xcodebuild','-showdestinations']+exact+['-sdk','iphonesimulator'],60)
-          capture('comparison-sdk-path.txt',['xcrun','--sdk','iphonesimulator','--show-sdk-path'],10)
-          capture('postbuild-simulator-diagnostics.log',['/usr/bin/log','show','--last','5m','--style','compact','--predicate','process == "CoreSimulatorService" OR subsystem CONTAINS "CoreSimulator" OR subsystem CONTAINS "DVT"'],20)
-          (root/'comparison-note.json').write_text(json.dumps({'ui_executed':False,'tests_eligible_from_comparisons':False,'note':'Read-only query/context comparison; original gate failure is not waived. New Xcode processes may perturb DVT caches.'},indent=2))
-          COMPARE
-      - name: Record diagnostic-only outcome without an XCTest result
+          set -euo pipefail
+          xcodebuild test-without-building -project ios/Repowire.xcodeproj -scheme Repowire \
+            -destination "platform=iOS Simulator,id=$DETAIL_UDID" \
+            -derivedDataPath ios/build/ToolMetadataDerived -resultBundlePath ios/build/ToolMetadata.xcresult \
+            -only-testing:RepowireUITests/ToolMetadataActivityTests/testMixedMetadataShowsProvidedLabelsAndExplicitlyOmittedBodies \
+            -only-testing:RepowireUITests/ToolMetadataActivityTests/testMetadataSourceInconsistencyStaysUnknownAtAccessibilityLarge \
+            -test-timeouts-enabled YES -parallel-testing-enabled NO \
+            -default-test-execution-time-allowance 420 -maximum-test-execution-time-allowance 420 CODE_SIGNING_ALLOWED=NO \
+            > ios/build/tool-metadata-context-proof/test.log 2>&1
+          xcrun xcresulttool get test-results summary --path ios/build/ToolMetadata.xcresult --compact > ios/build/tool-metadata-context-proof/summary.json
+          xcrun xcresulttool get test-results tests --path ios/build/ToolMetadata.xcresult --compact > ios/build/tool-metadata-context-proof/tests.json
+          python3 - <<'SUMMARY'
+          import json
+          s=json.load(open('ios/build/tool-metadata-context-proof/summary.json'))
+          print(s)
+          assert (s.get('result')=='Passed' and s.get('totalTestCount')==2
+                  and s.get('passedTests')==2 and s.get('failedTests')==0 and s.get('skippedTests')==0
+                  and s.get('expectedFailures')==0 and s.get('finishTime',0)>s.get('startTime',0)>0
+                  and not s.get('runtimeWarnings')), s
+          tree=json.load(open('ios/build/tool-metadata-context-proof/tests.json'))
+          cases=[]
+          def walk(node):
+              if node.get('nodeType')=='Test Case': cases.append(node)
+              for child in node.get('children',[]): walk(child)
+          for node in tree['testNodes']: walk(node)
+          expected={'ToolMetadataActivityTests/testMixedMetadataShowsProvidedLabelsAndExplicitlyOmittedBodies()', 'ToolMetadataActivityTests/testMetadataSourceInconsistencyStaysUnknownAtAccessibilityLarge()'}
+          assert len(cases)==2 and {c.get('nodeIdentifier') for c in cases}==expected, cases
+          assert all(c.get('result')=='Passed' and c.get('durationInSeconds',0)>0 for c in cases), cases
+          print('Per-method outcomes:', cases)
+          SUMMARY
+      - name: Export actual outcome and attachments even on failure
         if: always()
-        env:
-          BOOT_OUTCOME: ${{ steps.boot.outcome }}
-          COMPILE_OUTCOME: ${{ steps.compile.outcome }}
-          BOUNDARY_OUTCOME: ${{ steps.boundary.outcome }}
-          COMPARISON_OUTCOME: ${{ steps.comparisons.outcome }}
         run: |
-          python3 - <<'OUTCOME'
-          import json, os
-          from pathlib import Path
-          root=Path('ios/build/tool-metadata-diagnostic-proof')
-          root.mkdir(parents=True,exist_ok=True)
-          (root/'diagnostic-outcome.json').write_text(json.dumps({'ui_executed':False,'renderer_readiness':False,'product_sha':os.environ['PRODUCT_SHA'],'head_sha':os.environ['GITHUB_SHA'],'steps':{key:os.environ.get(key) for key in ['BOOT_OUTCOME','COMPILE_OUTCOME','BOUNDARY_OUTCOME','COMPARISON_OUTCOME']}},indent=2))
-          OUTCOME
+          mkdir -p ios/build/tool-metadata-context-proof/attachments
+          if [ -d ios/build/ToolMetadata.xcresult ]; then
+            xcrun xcresulttool get test-results summary --path ios/build/ToolMetadata.xcresult --compact > ios/build/tool-metadata-context-proof/summary.json
+            xcrun xcresulttool get test-results tests --path ios/build/ToolMetadata.xcresult --compact > ios/build/tool-metadata-context-proof/tests.json
+            xcrun xcresulttool export attachments --path ios/build/ToolMetadata.xcresult --output-path ios/build/tool-metadata-context-proof/attachments
+          fi
+      - name: Require retained SwiftUI warning log evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          python3 - <<'WARNINGS'
+          import pathlib, re
+          root=pathlib.Path('ios/build/tool-metadata-context-proof')
+          log=(root/'test.log').read_text(errors='replace')
+          patterns=[r'Publishing changes from within view updates', r'Modifying state during view update', r'AttributeGraph.*cycle detected']
+          matches=[line for line in log.splitlines() if any(re.search(p,line,re.I) for p in patterns)]
+          (root/'runtime-warning-matches.txt').write_text('\n'.join(matches))
+          print('Retained test-log warning matches:', matches)
+          assert not matches, matches
+          WARNINGS
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: native-tool-metadata-diagnostic-166
+          name: native-tool-metadata-context-166
           path: |
-            ios/build/tool-metadata-diagnostic-proof
+            ios/build/tool-metadata-context-proof
+            ios/build/ToolMetadata.xcresult
