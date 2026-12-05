@@ -8,7 +8,7 @@ jobs:
     permissions:
       contents: read
     env:
-      PRODUCT_SHA: 829a71f7772a164e06cf082b19172d1a02b4ee22
+      PRODUCT_SHA: dcb6be504bacc734495add8d13bc10d6a2b7d041
     steps:
       - uses: actions/checkout@v5
       - name: Verify reviewed assembly trees
@@ -131,7 +131,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: compact-quote-postwait-829
+          name: compact-quote-single-dcb
           path: |
             ios/build/selected-device.json
             ios/build/postbuild-*
