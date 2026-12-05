@@ -37,6 +37,15 @@ public struct JobStatus: Decodable, Sendable {
 
 public struct JobExecution: Codable, Hashable, Sendable {
     public var prompt: JobPrompt?
+    public var processScope: String?
+    public var continuity: String?
+    public var target: JobExecutionTarget?
+}
+
+public struct JobExecutionTarget: Codable, Hashable, Sendable {
+    public var assignedPeerId: String?
+    public var backend: String?
+    public var path: String?
 }
 
 public struct JobPrompt: Codable, Hashable, Sendable {

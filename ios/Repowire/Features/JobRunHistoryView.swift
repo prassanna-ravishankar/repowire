@@ -9,9 +9,17 @@ struct JobRunHistoryView: View {
     let refresh: Int
     @State private var runs: [RecordedJobRun] = []
     @State private var cursor: String?
-    @State private var loaded = false
-    @State private var loading = false
-    @State private var error: String?
+    @State private var readState = JobDetailRead<JobRunsPage>()
+    @State private var expanded = false
+    private var loaded: Bool { readState.value != nil }
+    private var loading: Bool { readState.loading }
+    private var error: String? {
+        switch readState.failure {
+        case .missing: "Run history is unavailable on this connection."
+        case .unavailable(let message): "Couldn’t read run history. \(message)"
+        case nil: nil
+        }
+    }
     @State private var generation = 0
     @State private var loadedKey: String?
     @State private var failedReset = true
@@ -20,44 +28,62 @@ struct JobRunHistoryView: View {
 
     var body: some View {
         Section {
-            if !runs.isEmpty {
-                if typeSize.isAccessibilitySize {
-                    ForEach(runs) { run in link(run) }
-                } else {
-                    ScrollView(.horizontal) {
-                        HStack(alignment: .top, spacing: Theme.Space.m) {
-                            ForEach(runs) { run in
-                                link(run).frame(width: Theme.Size.tapTarget * 3, alignment: .leading)
-                            }
-                        }
-                        .padding(.vertical, Theme.Space.xs)
-                    }
-                    .accessibilityIdentifier("jobs.history.strip")
+            DisclosureGroup(isExpanded: $expanded) {
+                if expanded {
+                    historyContent
                 }
-            } else if loaded, error == nil {
-                Text("No retained runs recorded.").foregroundStyle(Theme.Palette.muted)
+            } label: {
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    Text("Run history").accessibilityIdentifier("jobs.history.expand")
+                    if error != nil {
+                        Text("Unavailable · open for details and retry").font(.caption).foregroundStyle(Theme.Palette.muted)
+                    } else if !loaded {
+                        Text("Open to read retained runs").font(.caption).foregroundStyle(Theme.Palette.muted)
+                    }
+                }
             }
-            if let error {
-                Text(error).font(.subheadline).foregroundStyle(Theme.Palette.muted)
-                Button("Retry reading history") { Task { await read(reset: failedReset) } }
-                    .frame(minHeight: Theme.Size.tapTarget)
+            .task(id: expanded ? readKey : nil) {
+                guard expanded, loadedKey != readKey, !Task.isCancelled else { return }
+                await read(reset: true)
             }
-            if loading { ProgressView("Reading recorded runs") }
-            if cursor != nil, !loading, error == nil {
-                Button("Load older runs") { Task { await read(reset: false) } }
-                    .frame(minHeight: Theme.Size.tapTarget)
-                    .accessibilityIdentifier("jobs.history.older")
-            }
-        } header: {
-            Text("Recorded runs")
         } footer: {
-            Text(
-                "Newest first · retained runs only. Spacing does not represent time."
-            )
+            if expanded, !runs.isEmpty {
+                Text("Newest first · retained runs only. Spacing does not represent time.")
+            }
         }
-        .task(id: readKey) {
-            guard loadedKey != readKey else { return }
-            await read(reset: true)
+    }
+
+    @ViewBuilder private var historyContent: some View {
+        if !runs.isEmpty {
+            if typeSize.isAccessibilitySize {
+                ForEach(runs) { run in link(run) }
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: Theme.Space.m) {
+                        ForEach(runs) { run in
+                            link(run).frame(width: Theme.Size.tapTarget * 3, alignment: .leading)
+                        }
+                    }
+                    .padding(.vertical, Theme.Space.xs)
+                }
+                .accessibilityIdentifier("jobs.history.strip")
+            }
+        } else if loaded, error == nil {
+            Text("No retained runs recorded.").foregroundStyle(Theme.Palette.muted)
+        }
+        if let error {
+            Text(error).font(.subheadline).foregroundStyle(Theme.Palette.muted)
+            if !runs.isEmpty {
+                Text("Showing previously read runs.").font(.caption).foregroundStyle(Theme.Palette.muted)
+            }
+            Button("Retry reading history") { Task { await read(reset: failedReset) } }
+                .frame(minHeight: Theme.Size.tapTarget)
+        }
+        if loading { ProgressView("Reading recorded runs") }
+        if cursor != nil, !loading, error == nil {
+            Button("Load older runs") { Task { await read(reset: false) } }
+                .frame(minHeight: Theme.Size.tapTarget)
+                .accessibilityIdentifier("jobs.history.older")
         }
     }
 
@@ -87,9 +113,7 @@ struct JobRunHistoryView: View {
         generation += 1
         let requestGeneration = generation
         let requestKey = readKey
-        loading = true
-        error = nil
-        defer { if requestGeneration == generation { loading = false } }
+        let request = readState.begin(key: requestKey)
         do {
             let page = try await model.jobRuns(calendarId: calendarId, cursor: reset ? nil : cursor)
             try Task.checkCancellation()
@@ -97,12 +121,12 @@ struct JobRunHistoryView: View {
             var seen = Set<String>()
             runs = ((reset ? [] : runs) + page.work).filter { seen.insert($0.id).inserted }
             cursor = page.nextCursor
-            loaded = true
+            readState.receive(page, for: request)
             loadedKey = requestKey
         } catch {
-            guard requestGeneration == generation, !Task.isCancelled else { return }
+            guard requestGeneration == generation else { return }
             failedReset = reset
-            self.error = "Run history is unavailable. Your latest run details remain available above. \(error.localizedDescription)"
+            readState.fail(error, for: request)
         }
     }
 }

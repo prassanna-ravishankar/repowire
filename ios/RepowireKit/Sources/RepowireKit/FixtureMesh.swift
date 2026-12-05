@@ -2,6 +2,14 @@ import Foundation
 
 /// A deterministic in-memory mesh for previews, UI tests, and design review.
 /// Answering a question or sending a message mutates it like a real daemon would.
+public enum JobDetailFixture: String, Sendable {
+    case report, latestMissing, historyMissing, reportRetry
+}
+
+public enum AgentsHomeFixture: String, Sendable {
+    case pages, jobsUnavailable
+}
+
 public actor FixtureMesh: MeshService {
     private var peerList: [Peer]
     private var log: [MeshEvent]
@@ -23,11 +31,18 @@ public actor FixtureMesh: MeshService {
     private let registry: Bool
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
+    private let jobDetailFixture: JobDetailFixture?
+    private let agentsHomeFixture: AgentsHomeFixture?
+    private var detailTemplateReads = 0
+    private var detailStatusReads = 0
+    private var detailReportReads = 0
 
     public init(
         now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
-        compactRecipients: Bool = false
+        compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil
     ) {
+        self.jobDetailFixture = jobDetailFixture
+        self.agentsHomeFixture = agentsHomeFixture
         self.registry = registry
         self.excerptOnly = excerptOnly
         let stamp = { (minutesAgo: Double) in FixtureMesh.iso(now.addingTimeInterval(-minutesAgo * 60)) }
@@ -206,6 +221,40 @@ public actor FixtureMesh: MeshService {
                 fromPeerId: "remote:spare-box:p-old")
             item.fromRemote = RemoteRef(machine: "spare-box", peerId: "p-old", address: "p-old@spare-box")
             inboxItems.append(item)
+        }
+        if jobDetailFixture == .report || jobDetailFixture == .reportRetry {
+            recurringList[0].lastOccurrenceWorkId = recordedRuns[0].id
+            recordedRuns[0].job.resultSummary = """
+                **Recorded output:** the fixture verification completed.
+
+                Literal receipt reference: notif-delivery-fixture-0123456789abcdef. Recorded work: history-audit-0.
+
+                This is deliberately longer recorded Markdown, so the preview does not replace or rewrite the full agent report.
+
+                Final fixture paragraph: all recorded detail remains available.
+                """
+            recurringList[0].execution = JobExecution(
+                prompt: JobPrompt(body: "Fixture instructions: inspect recorded output only; do not send messages."))
+        }
+        if jobDetailFixture == .latestMissing {
+            recurringList[0].lastOccurrenceWorkId = "removed-fixture-work"
+            jobList.removeAll { $0.calendarId == "cal-audit" }
+            recordedRuns.removeAll { $0.job.calendarId == "cal-audit" }
+        }
+        if agentsHomeFixture == .pages {
+            recurringList.append(RecurringJob(calendarId: "cal-cancelled", title: "Earlier cancelled schedule", state: "cancelled"))
+            recurringList.append(
+                RecurringJob(calendarId: "cal-later", title: "Later page schedule", state: "active", nextDueAt: stamp(-90)))
+            jobList.append(
+                Job(
+                    workId: "cancelled-parent-active", title: "Work still running after schedule cancellation", state: "running",
+                    sourceKind: "calendar", sourceId: "cal-cancelled", updatedAt: stamp(1)))
+            for index in 0..<3 {
+                jobList.append(
+                    Job(
+                        workId: "failed-fire-\(index)", title: "Earlier failed occurrence", state: "unavailable", sourceKind: "calendar",
+                        sourceId: "cal-cancelled", updatedAt: stamp(Double(index + 5))))
+            }
         }
         if rowSamples {
             // The same identities, ordering and questions with longer friendly
@@ -597,12 +646,28 @@ public actor FixtureMesh: MeshService {
 
     /// Pages like a current daemon: the group's jobs, newest first, one page.
     public func jobs(group: JobGroup, cursor: String?) async throws -> JobsPage {
-        JobsPage(
+        if agentsHomeFixture == .jobsUnavailable { throw MeshError.server(status: 503, message: "Fixture jobs unavailable") }
+        if agentsHomeFixture == .pages {
+            if group == .active, let cursor {
+                guard cursor == "fixture-agents-more" else { throw MeshError.server(status: 400, message: "Invalid fixture cursor") }
+                return JobsPage(work: [], recurring: recurringList.filter { $0.id == "cal-later" }, nextCursor: nil, paged: true)
+            }
+            return JobsPage(
+                work: jobList.filter(group.contains),
+                recurring: group == .active
+                    ? recurringList.filter { $0.state != "cancelled" && $0.id != "cal-later" }
+                    : group == .closed ? recurringList.filter { $0.state == "cancelled" } : [],
+                nextCursor: group == .active ? "fixture-agents-more" : nil, paged: true)
+        }
+        return JobsPage(
             work: jobList.filter(group.contains).sorted { ($0.updatedAt ?? "") > ($1.updatedAt ?? "") },
             recurring: group == .active ? recurringList : [], nextCursor: nil, paged: true)
     }
 
     public func jobRuns(calendarId: String, cursor: String?) async throws -> JobRunsPage {
+        if jobDetailFixture == .historyMissing, calendarId == "cal-audit" {
+            throw MeshError.server(status: 404, message: "History unavailable on this fixture connection")
+        }
         guard recurringList.contains(where: { $0.id == calendarId }) else {
             throw MeshError.server(status: 404, message: "No recurring job")
         }
@@ -615,6 +680,10 @@ public actor FixtureMesh: MeshService {
     }
 
     public func recurringJob(id: String) async throws -> RecurringJob {
+        if jobDetailFixture == .reportRetry, id == "cal-audit" {
+            detailTemplateReads += 1
+            if detailTemplateReads > 1 { throw MeshError.server(status: 503, message: "Fixture template unavailable") }
+        }
         guard let job = recurringList.first(where: { $0.id == id }) else {
             throw MeshError.server(status: 404, message: "No recurring job")
         }
@@ -622,6 +691,10 @@ public actor FixtureMesh: MeshService {
     }
 
     public func jobStatus(id: String) async throws -> JobStatus {
+        if jobDetailFixture == .reportRetry, id == "history-audit-0" {
+            detailStatusReads += 1
+            if detailStatusReads > 1 { throw MeshError.server(status: 503, message: "Fixture status unavailable") }
+        }
         guard let job = (jobList + recordedRuns.map(\.job)).first(where: { $0.id == id }) else {
             throw MeshError.server(status: 404, message: "No work")
         }
@@ -637,11 +710,18 @@ public actor FixtureMesh: MeshService {
     }
 
     public func jobResult(id: String) async throws -> JobResult {
+        if jobDetailFixture == .reportRetry, id == "history-audit-0" {
+            detailReportReads += 1
+            if detailReportReads == 1 { throw MeshError.server(status: 503, message: "Fixture report unavailable") }
+        }
         guard let job = (jobList + recordedRuns.map(\.job)).first(where: { $0.id == id }) else {
             throw MeshError.server(status: 404, message: "No work")
         }
+        let summary =
+            (job.resultSummary ?? "")
+            + (jobDetailFixture == .reportRetry && id == "history-audit-0" ? "\n\nResult-only retry recovered." : "")
         let payload: [String: String] =
-            job.isActive ? ["result_state": "not_ready"] : ["state": job.state ?? "", "summary": job.resultSummary ?? ""]
+            job.isActive ? ["result_state": "not_ready"] : ["state": job.state ?? "", "summary": summary]
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try decoder.decode(JobResult.self, from: JSONSerialization.data(withJSONObject: payload))

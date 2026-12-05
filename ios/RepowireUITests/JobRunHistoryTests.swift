@@ -20,12 +20,13 @@ final class JobRunHistoryTests: XCTestCase {
             appearance: variant == "dark" ? "dark" : "light",
             textSize: variant == "largetext" ? "UICTContentSizeCategoryAccessibilityXXXL" : nil)
         app.launch()
-        app.tab("Jobs")
-        // This first row is visible on entry. The shared upward-only reveal
-        // can scroll its tall accessibility-size label past the viewport.
-        let recurring = app.buttons["jobs.recurring.cal-audit"].waitToAppear()
+        app.tab("Agents")
+        // Schedules now follow live sessions; use the existing bounded,
+        // direction-aware local helper for this tall accessibility-size row.
+        let recurring = revealFirstRunCopy(app.buttons["jobs.recurring.cal-audit"], in: app)
         XCTAssertTrue(recurring.isHittable, "The initial recurring job must be reachable before navigation")
         recurring.tap()
+        app.reveal(app.buttons["jobs.history.expand"]).tap()
         let newest = app.buttons["jobs.history.history-audit-0"]
         app.reveal(newest).waitToAppear()
         XCTAssertGreaterThanOrEqual(newest.frame.height, 44)
@@ -58,6 +59,7 @@ final class JobRunHistoryTests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         app.reveal(app.buttons["jobs.recurring.cal-first"]).tap()
         revealFirstRunCopy(app.staticTexts["No run recorded yet."], in: app).waitToAppear()
+        app.reveal(app.buttons["jobs.history.expand"]).tap()
         app.reveal(app.staticTexts["No retained runs recorded."]).waitToAppear()
         capture(app, "\(variant)--first-run-history")
         app.terminate()
@@ -91,8 +93,9 @@ final class JobRunHistoryTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication.fixtures()
         app.launch()
-        app.tab("Jobs")
+        app.tab("Agents")
         app.reveal(app.buttons["jobs.recurring.cal-audit"]).tap()
+        app.reveal(app.buttons["jobs.history.expand"]).tap()
         app.reveal(app.buttons["jobs.history.history-audit-0"]).waitToAppear()
         try app.performAccessibilityAudit()
     }

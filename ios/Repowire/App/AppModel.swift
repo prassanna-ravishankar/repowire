@@ -94,11 +94,17 @@ final class AppModel {
     private(set) var phase: Phase = .onboarding
     private(set) var connection: Connection = .connecting
     private(set) var peers: [Peer] = []
+    private(set) var peersError: String?
     private(set) var events: [MeshEvent] = []
     /// Work by the daemon's own groups, each with its own cursor.
-    private(set) var jobGroups: [JobGroup: [Job]] = [:]
-    private var jobCursors: [JobGroup: String] = [:]
-    private(set) var recurringJobs: [RecurringJob] = []
+    var jobGroups: [JobGroup: [Job]] { jobPages.work }
+    private var jobPages = JobPages()
+    var pastRuns: [Job] { jobPages.pastRuns }
+    var recurringJobs: [RecurringJob] { jobPages.calendars.rows }
+    var scheduledJobs: [RecurringJob] { jobPages.calendars.scheduled }
+    var cancelledJobs: [RecurringJob] { jobPages.calendars.cancelled }
+    var uncertainSchedules: Set<String> { jobPages.calendars.conflicts }
+    var otherActiveWork: [Job] { jobPages.calendars.otherActiveWork(jobGroups[.active] ?? []) }
     private(set) var jobsReadAt: Date?
     private(set) var jobsLoading = false
     private(set) var jobsError: String?
@@ -427,7 +433,20 @@ final class AppModel {
         FixtureMesh(
             registry: fixtureRegistry, nameless: fixtureNameless, excerptOnly: fixtureExcerptOnly,
             rowSamples: ProcessInfo.processInfo.arguments.contains("-rowSamples"),
-            compactRecipients: ProcessInfo.processInfo.arguments.contains("-compactRecipientEntry"))
+            compactRecipients: ProcessInfo.processInfo.arguments.contains("-compactRecipientEntry"), jobDetailFixture: fixtureJobDetail,
+            agentsHomeFixture: fixtureAgentsHome)
+    }
+
+    private static var fixtureAgentsHome: AgentsHomeFixture? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "-agentsHomeFixture"), index + 1 < args.count else { return nil }
+        return AgentsHomeFixture(rawValue: args[index + 1])
+    }
+
+    private static var fixtureJobDetail: JobDetailFixture? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let index = args.firstIndex(of: "-jobDetailFixture"), index + 1 < args.count else { return nil }
+        return JobDetailFixture(rawValue: args[index + 1])
     }
 
     /// `-excerptOnly`: /conversation as a daemon before v0.22.0 serves it.
@@ -454,11 +473,10 @@ final class AppModel {
         if !fixtures { store.clear() }
         service = nil
         peers = []
+        peersError = nil
         events = []
         jobsGeneration += 1
-        jobGroups = [:]
-        recurringJobs = []
-        jobCursors = [:]
+        jobPages = JobPages()
         jobsReadAt = nil
         jobsError = nil
         jobsLoading = false
@@ -470,6 +488,11 @@ final class AppModel {
     }
 
     private func attach(_ service: any MeshService, host: String) {
+        jobsGeneration += 1
+        jobPages = JobPages()
+        jobsReadAt = nil
+        jobsError = nil
+        jobsLoading = false
         self.service = service
         phase = .connected(host: host)
         streamTask?.cancel()
@@ -574,7 +597,10 @@ final class AppModel {
         async let inbox = service.inbox()
         async let conversations = service.conversations()
         var failure: Error?
-        do { apply(peers: try await peers, read: peersRead) } catch { failure = error }
+        do { apply(peers: try await peers, read: peersRead) } catch {
+            if peersRead >= peersReadShown { peersError = error.localizedDescription }
+            failure = error
+        }
         do { self.events = Array(try await events.suffix(Self.eventWindow)) } catch { failure = failure ?? error }
         do { try await jobs } catch { failure = failure ?? error }
         // What the daemon offers (Forward) before the items it applies to: a
@@ -786,6 +812,7 @@ final class AppModel {
     private func apply(peers: [Peer], read: Int) {
         guard read > peersReadShown else { return }
         peersReadShown = read
+        peersError = nil
         self.peers = peers
         if !hasReadPeers { hasReadPeers = true }
     }
@@ -1000,28 +1027,29 @@ final class AppModel {
         guard let service else { return }
         jobsGeneration += 1
         let generation = jobsGeneration
+        let request = jobPages.beginRefresh()
         jobsLoading = true
         defer { if generation == jobsGeneration { jobsLoading = false } }
         do {
             let first = try await service.jobs(group: .active, cursor: nil)
             if !first.paged {
                 guard generation == jobsGeneration else { return }
-                jobGroups = Dictionary(uniqueKeysWithValues: JobGroup.allCases.map { ($0, first.work.filter($0.contains)) })
-                recurringJobs = first.recurring
-                jobCursors = [:]
+                let pages = Dictionary(
+                    uniqueKeysWithValues: JobGroup.allCases.map { group in
+                        (
+                            group,
+                            JobsPage(
+                                work: first.work.filter(group.contains), recurring: group == .active ? first.recurring : [],
+                                nextCursor: nil, paged: false)
+                        )
+                    })
+                guard jobPages.receive(pages, for: request) else { return }
             } else {
                 async let attention = service.jobs(group: .attention, cursor: nil)
                 async let closed = service.jobs(group: .closed, cursor: nil)
                 let (needsLook, recent) = try await (attention, closed)
                 guard generation == jobsGeneration else { return }
-                jobGroups = [.active: first.work, .attention: needsLook.work, .closed: recent.work]
-                // Cancelled templates arrive with closed; merge by stable identity.
-                recurringJobs = Array(
-                    Dictionary((first.recurring + recent.recurring).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).values)
-                jobCursors = [:]
-                jobCursors[.active] = first.nextCursor
-                jobCursors[.attention] = needsLook.nextCursor
-                jobCursors[.closed] = recent.nextCursor
+                guard jobPages.receive([.active: first, .attention: needsLook, .closed: recent], for: request) else { return }
             }
             jobsReadAt = .now
             jobsError = nil
@@ -1051,18 +1079,15 @@ final class AppModel {
         return try await service.recurringJob(id: id)
     }
 
-    func hasMoreJobs(_ group: JobGroup) -> Bool { jobCursors[group] != nil }
+    func hasMoreJobs(_ group: JobGroup) -> Bool { jobPages.next(group) != nil }
 
     /// Pages stay within their daemon-owned group; no totals are inferred.
     func loadMoreJobs(_ group: JobGroup) async {
-        guard let service, let cursor = jobCursors[group] else { return }
+        guard let service, let request = jobPages.next(group) else { return }
         let generation = jobsGeneration
         do {
-            let page = try await service.jobs(group: group, cursor: cursor)
-            guard generation == jobsGeneration, jobCursors[group] == cursor else { return }
-            let known = Set((jobGroups[group] ?? []).map(\.id))
-            jobGroups[group, default: []] += page.work.filter { !known.contains($0.id) }
-            jobCursors[group] = page.nextCursor
+            let page = try await service.jobs(group: group, cursor: request.cursor)
+            guard generation == jobsGeneration, jobPages.append(page, for: request) else { return }
             jobsError = nil
         } catch {
             if generation == jobsGeneration, !Task.isCancelled { jobsError = error.localizedDescription }

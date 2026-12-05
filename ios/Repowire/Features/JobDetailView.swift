@@ -4,15 +4,13 @@ import SwiftUI
 struct RecurringJobDetail: View {
     @Environment(AppModel.self) private var model
     let job: RecurringJob
-    @State private var current: RecurringJob?
-    @State private var latest: JobStatus?
-    @State private var result: JobResult?
-    @State private var error: String?
-    @State private var loading = true
+    @State private var template = JobDetailRead<RecurringJob>()
+    @State private var latest = JobDetailRead<JobStatus>()
+    @State private var report = JobDetailRead<JobResult>()
     @State private var readGeneration = 0
     @State private var historyRefresh = 0
 
-    private var shown: RecurringJob { current ?? job }
+    private var shown: RecurringJob { template.value ?? job }
 
     var body: some View {
         List {
@@ -20,8 +18,9 @@ struct RecurringJobDetail: View {
                 VStack(alignment: .leading, spacing: Theme.Space.s) {
                     Text(shown.title ?? "Recurring job").font(.title2.weight(.semibold)).textSelection(.enabled)
                     JobStatusLine(
-                        label: scheduleState, symbol: shown.state == "cancelled" ? "slash.circle" : "calendar", tint: Theme.Palette.muted)
-                    if shown.state == "active", let date = shown.nextDueAt.flatMap(jobDate) {
+                        label: template.failure == .missing ? "Schedule no longer available" : scheduleState,
+                        symbol: shown.state == "cancelled" ? "slash.circle" : "calendar", tint: Theme.Palette.muted)
+                    if template.failure != .missing, shown.state == "active", let date = shown.nextDueAt.flatMap(jobDate) {
                         VStack(alignment: .leading, spacing: Theme.Space.xs) {
                             LabeledContent("Next run") { Text(date, format: .dateTime.month().day().hour().minute()) }
                             Text("Your local time.").font(.caption).foregroundStyle(Theme.Palette.muted)
@@ -31,14 +30,24 @@ struct RecurringJobDetail: View {
                 .accessibilityElement(children: .contain)
             }
             Section("Latest recorded run") {
-                if let id = shown.lastOccurrenceWorkId {
-                    if let latest {
-                        JobOutcome(status: latest, result: result, loading: loading)
+                if template.failure == .missing {
+                    Text("This schedule is no longer available. Retained runs can still be found in History.")
+                        .foregroundStyle(Theme.Palette.muted)
+                } else if let id = shown.lastOccurrenceWorkId {
+                    if latest.key == id, let status = latest.value {
+                        JobOutcome(status: status, result: report.key == id ? report.value : nil, loading: report.loading)
                     }
-                    NavigationLink("Open run details") { JobRunDetail(id: id, title: latest?.title ?? shown.title ?? "Run") }
-                        .accessibilityIdentifier("jobs.latest")
-                } else {
+                    if latest.key == id, latest.failure == .missing {
+                        Text("The latest run is no longer available.").foregroundStyle(Theme.Palette.muted)
+                    } else {
+                        NavigationLink("Open run details") { JobRunDetail(id: id, title: latest.value?.title ?? shown.title ?? "Run") }
+                            .accessibilityIdentifier("jobs.latest")
+                    }
+                } else if template.value != nil {
                     Text("No run recorded yet.").foregroundStyle(Theme.Palette.muted)
+                } else {
+                    Text(template.loading || template.key == nil ? "Reading latest run" : "Latest run information unavailable.")
+                        .foregroundStyle(Theme.Palette.muted)
                 }
             }
             JobRunHistoryView(calendarId: shown.id, refresh: historyRefresh).id(shown.id)
@@ -56,10 +65,24 @@ struct RecurringJobDetail: View {
                     Text("Active runs")
                 }
             }
-            if let error { JobReadError(message: error, retry: load) }
-            if loading { ProgressView("Reading job details") }
+            if let failure = template.failure {
+                JobReadError(title: "Couldn’t refresh the schedule", identifier: "schedule", failure: failure, retry: load)
+            }
+            if let failure = latest.failure {
+                JobReadError(title: "Couldn’t read the latest run", identifier: "latest", failure: failure, retry: loadLatest)
+            }
+            if let failure = report.failure {
+                JobReadError(title: "Couldn’t read the report", identifier: "report", failure: failure, retry: loadReport)
+            }
+            if template.key == nil || template.loading || latest.loading || report.loading { ProgressView("Reading job details") }
             if let prompt = shown.execution?.prompt?.body, !prompt.isEmpty {
-                Section("Instructions") { MarkdownBody(prompt).textSelection(.enabled) }
+                Section {
+                    DisclosureGroup {
+                        MarkdownBody(prompt).textSelection(.enabled)
+                    } label: {
+                        Text("Instructions").accessibilityIdentifier("jobs.instructions.expand")
+                    }
+                }
             }
             Section {
                 DisclosureGroup("About run history") {
@@ -74,6 +97,7 @@ struct RecurringJobDetail: View {
                     if let cron = shown.cron {
                         LabeledContent("Cron (UTC)") { Text(cron).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                     }
+                    if let execution = shown.execution { JobExecutionDetails(execution: execution) }
                     LabeledContent("Recurring ID") { Text(shown.id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                 }
             }
@@ -99,28 +123,58 @@ struct RecurringJobDetail: View {
     private func load() async {
         readGeneration += 1
         let generation = readGeneration
-        loading = true
-        defer { if generation == readGeneration { loading = false } }
+        latest.cancelRead()
+        report.cancelRead()
+        let templateRequest = template.begin(key: job.id)
         do {
             let read = try await model.recurringJob(id: job.id)
             try Task.checkCancellation()
             guard generation == readGeneration else { return }
-            current = read
-            latest = nil
-            result = nil
-            error = nil
-            if let id = read.lastOccurrenceWorkId {
-                let run = try await model.jobStatus(id: id)
-                try Task.checkCancellation()
-                guard generation == readGeneration else { return }
-                latest = run
-                let report = try await model.jobResult(id: id)
-                try Task.checkCancellation()
-                guard generation == readGeneration else { return }
-                result = report
-            }
+            template.receive(read, for: templateRequest)
         } catch {
-            if generation == readGeneration, !Task.isCancelled { self.error = error.localizedDescription }
+            template.fail(error, for: templateRequest)
+            if template.isCurrent(templateRequest), template.failure == .missing {
+                latest.clear()
+                report.clear()
+            }
+            return
+        }
+        let id = template.value?.lastOccurrenceWorkId
+        if latest.key != id {
+            latest.clear()
+            report.clear()
+        }
+        guard id != nil else { return }
+        await loadLatest()
+    }
+
+    private func loadLatest() async {
+        guard template.failure != .missing, let id = shown.lastOccurrenceWorkId else { return }
+        report.cancelRead()
+        let statusRequest = latest.begin(key: id)
+        do {
+            let status = try await model.jobStatus(id: id)
+            try Task.checkCancellation()
+            guard latest.isCurrent(statusRequest) else { return }
+            if latest.value?.state != status.state { report.clear() }
+            latest.receive(status, for: statusRequest)
+        } catch {
+            latest.fail(error, for: statusRequest)
+            if latest.isCurrent(statusRequest), latest.failure == .missing { report.clear() }
+            return
+        }
+        await loadReport()
+    }
+
+    private func loadReport() async {
+        guard let id = shown.lastOccurrenceWorkId, latest.key == id, latest.value != nil else { return }
+        let reportRequest = report.begin(key: id)
+        do {
+            let result = try await model.jobResult(id: id)
+            try Task.checkCancellation()
+            report.receive(result, for: reportRequest)
+        } catch {
+            report.fail(error, for: reportRequest)
         }
     }
 }
@@ -129,20 +183,24 @@ struct JobRunDetail: View {
     @Environment(AppModel.self) private var model
     let id: String
     let title: String
-    @State private var status: JobStatus?
-    @State private var result: JobResult?
-    @State private var error: String?
-    @State private var loading = true
+    @State private var run = JobDetailRead<JobStatus>()
+    @State private var report = JobDetailRead<JobResult>()
+    private var status: JobStatus? { run.value }
+    private var result: JobResult? { report.value }
     @State private var readGeneration = 0
 
     var body: some View {
         List {
             Section {
                 Text(status?.title ?? title).font(.title2.weight(.semibold)).textSelection(.enabled)
-                if let status { JobOutcome(status: status, result: result, loading: loading) }
+                if let status { JobOutcome(status: status, result: result, loading: report.loading) }
+                if run.failure == .missing { Text("This run is no longer available.").foregroundStyle(Theme.Palette.muted) }
             }
-            if let error { JobReadError(message: error, retry: load) }
-            if loading { ProgressView("Reading run details") }
+            if let failure = run.failure { JobReadError(title: "Couldn’t read this run", identifier: "run", failure: failure, retry: load) }
+            if let failure = report.failure {
+                JobReadError(title: "Couldn’t read the report", identifier: "report", failure: failure, retry: loadReport)
+            }
+            if run.key == nil || run.loading || report.loading { ProgressView("Reading run details") }
             if let status {
                 if let notes = status.progressEvents, !notes.isEmpty {
                     Section("Recorded progress") {
@@ -203,10 +261,17 @@ struct JobRunDetail: View {
                     }
                 }
                 if let prompt = status.execution?.prompt?.body, !prompt.isEmpty {
-                    Section { DisclosureGroup("Instructions") { MarkdownBody(prompt).textSelection(.enabled) } }
+                    Section {
+                        DisclosureGroup {
+                            MarkdownBody(prompt).textSelection(.enabled)
+                        } label: {
+                            Text("Instructions").accessibilityIdentifier("jobs.instructions.expand")
+                        }
+                    }
                 }
                 Section {
                     DisclosureGroup("Technical details") {
+                        if let execution = status.execution { JobExecutionDetails(execution: execution) }
                         LabeledContent("Run ID") { Text(id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                         if let reason = status.stateReason { Text(reason).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                         if let phase = status.phase { LabeledContent("Phase", value: phase) }
@@ -231,21 +296,31 @@ struct JobRunDetail: View {
     private func load() async {
         readGeneration += 1
         let generation = readGeneration
-        loading = true
-        defer { if generation == readGeneration { loading = false } }
+        report.cancelRead()
+        let request = run.begin(key: id)
         do {
-            let read = try await model.jobStatus(id: id)
+            let status = try await model.jobStatus(id: id)
             try Task.checkCancellation()
             guard generation == readGeneration else { return }
-            status = read
-            result = nil
-            error = nil
-            let report = try await model.jobResult(id: id)
-            try Task.checkCancellation()
-            guard generation == readGeneration else { return }
-            result = report
+            if run.value?.state != status.state { report.clear() }
+            run.receive(status, for: request)
         } catch {
-            if generation == readGeneration, !Task.isCancelled { self.error = error.localizedDescription }
+            run.fail(error, for: request)
+            if run.isCurrent(request), run.failure == .missing { report.clear() }
+            return
+        }
+        await loadReport()
+    }
+
+    private func loadReport() async {
+        guard run.value != nil, run.failure != .missing else { return }
+        let reportRequest = report.begin(key: id)
+        do {
+            let result = try await model.jobResult(id: id)
+            try Task.checkCancellation()
+            report.receive(result, for: reportRequest)
+        } catch {
+            report.fail(error, for: reportRequest)
         }
     }
 }
@@ -275,10 +350,16 @@ private struct JobOutcome: View {
         let rawState = result?.state ?? status.state
         let state = JobState(rawState)
         JobStatusLine(label: state.label, symbol: state.symbol, tint: state.tint)
-        if let summary = result?.summary ?? status.resultSummary, !summary.isEmpty {
-            MarkdownBody(summary).textSelection(.enabled)
-            Text(rawState == "completed" ? "Agent’s final report" : "Recorded report").font(.caption).foregroundStyle(
-                Theme.Palette.muted)
+        if result?.resultState == "not_ready" {
+            Text("No final report yet.").foregroundStyle(Theme.Palette.muted)
+        } else if let summary = result?.summary ?? status.resultSummary, !summary.isEmpty {
+            Text(markdown: summary).lineLimit(3)
+            Text("Agent’s report · preview").font(.caption).foregroundStyle(Theme.Palette.muted)
+            DisclosureGroup {
+                MarkdownBody(summary).textSelection(.enabled).accessibilityIdentifier("jobs.report.body")
+            } label: {
+                Text("Full agent report").accessibilityIdentifier("jobs.report.expand")
+            }
         } else if result == nil {
             Text(loading ? "Reading report" : "Report unavailable").foregroundStyle(Theme.Palette.muted)
         } else if rawState == "failed" || rawState == "unavailable" {
@@ -294,14 +375,37 @@ private struct JobOutcome: View {
 }
 
 private struct JobReadError: View {
-    let message: String
+    let title: String
+    let identifier: String
+    let failure: JobDetailFailure
     let retry: () async -> Void
 
     var body: some View {
         Section {
-            Label("Couldn’t read all details", systemImage: "exclamationmark.triangle").foregroundStyle(Theme.Palette.warning)
-            Text(message).font(.subheadline).foregroundStyle(Theme.Palette.muted)
+            Label(title, systemImage: "exclamationmark.triangle").foregroundStyle(Theme.Palette.warning)
+                .accessibilityIdentifier("jobs.error.\(identifier)")
+            switch failure {
+            case .missing: Text("That record is no longer available.").foregroundStyle(Theme.Palette.muted)
+            case .unavailable(let message):
+                Text(message).font(.subheadline).foregroundStyle(Theme.Palette.muted)
+                Text("Previously read details may still be shown.").font(.caption).foregroundStyle(Theme.Palette.muted)
+            }
             Button("Try again") { Task { await retry() } }
+                .accessibilityIdentifier("jobs.retry.\(identifier)")
         }
+    }
+}
+
+/// Configuration facts belong in advanced context, never new agent types.
+private struct JobExecutionDetails: View {
+    let execution: JobExecution
+    var body: some View {
+        if let worker = execution.target?.assignedPeerId {
+            LabeledContent("Configured worker") { Text(worker).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+        }
+        if let scope = execution.processScope { LabeledContent("Worker lifetime policy", value: scope) }
+        if let continuity = execution.continuity { LabeledContent("Session reuse policy", value: continuity) }
+        if let backend = execution.target?.backend { LabeledContent("Backend", value: backend) }
+        if let path = execution.target?.path { LabeledContent("Workspace") { Text(path).textSelection(.enabled) } }
     }
 }
