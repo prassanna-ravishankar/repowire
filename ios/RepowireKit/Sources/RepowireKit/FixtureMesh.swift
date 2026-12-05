@@ -7,7 +7,7 @@ public enum JobDetailFixture: String, Sendable {
 }
 
 public enum AgentsHomeFixture: String, Sendable {
-    case pages, jobsUnavailable
+    case pages, jobsUnavailable, statusPresentation
 }
 
 public enum RecallFixture: String, Sendable {
@@ -262,6 +262,28 @@ public actor FixtureMesh: MeshService {
                         workId: "failed-fire-\(index)", title: "Earlier failed occurrence", state: "unavailable", sourceKind: "calendar",
                         sourceId: "cal-cancelled", updatedAt: stamp(Double(index + 5))))
             }
+        }
+        if agentsHomeFixture == .statusPresentation {
+            recurringList = [
+                RecurringJob(
+                    calendarId: "cal-audit", title: "Zebra recent", state: "active", lastOccurrenceWorkId: "job-1",
+                    lastMaterializedAt: "2026-12-05T11:00:00Z"),
+                RecurringJob(
+                    calendarId: "cal-tie-a", title: "Beta offset", state: "active", lastOccurrenceWorkId: "status-old-a",
+                    lastMaterializedAt: "2026-12-05T12:00:00+02:00"),
+                RecurringJob(
+                    calendarId: "cal-tie-z", title: "Alpha UTC", state: "active", lastOccurrenceWorkId: "status-old-z",
+                    lastMaterializedAt: "2026-12-05T10:00:00Z"),
+                RecurringJob(calendarId: "cal-unknown", title: "Gamma unknown", state: "active"),
+            ]
+            jobList = [
+                Job(
+                    workId: "job-1", title: "Zebra recent", state: "running", sourceKind: "calendar", sourceId: "cal-audit",
+                    assignedPeerId: "p-orch"),
+                Job(workId: "status-unknown", title: "Unknown execution", sourceKind: "calendar", sourceId: "cal-unknown"),
+                Job(workId: "status-old-a", title: "Beta offset", state: "completed", sourceKind: "calendar", sourceId: "cal-tie-a"),
+                Job(workId: "status-old-z", title: "Alpha UTC", state: "failed", sourceKind: "calendar", sourceId: "cal-tie-z"),
+            ]
         }
         if rowSamples {
             // The same identities, ordering and questions with longer friendly
@@ -750,6 +772,16 @@ public actor FixtureMesh: MeshService {
         }
         guard let job = (jobList + recordedRuns.map(\.job)).first(where: { $0.id == id }) else {
             throw MeshError.server(status: 404, message: "No work")
+        }
+        if agentsHomeFixture == .statusPresentation, id == "job-1" {
+            return JobStatus(
+                workId: job.id, title: job.title, state: job.state, assignedPeerId: "p-orch",
+                runner: JobRunner(attempts: [
+                    JobAttempt(attemptId: "status-attempt-1", status: "completed", assignedPeerId: "p-orch"),
+                    JobAttempt(attemptId: "status-attempt-2", status: "failed", assignedPeerId: "p-backend"),
+                    JobAttempt(attemptId: "status-attempt-3", status: "completed", assignedPeerId: "p-backend"),
+                    JobAttempt(attemptId: "status-attempt-4", status: "running"),
+                ]))
         }
         return JobStatus(
             jobId: job.id, title: job.title, state: job.state, phase: job.phase, resultSummary: job.resultSummary,
