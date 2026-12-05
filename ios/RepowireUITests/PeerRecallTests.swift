@@ -147,6 +147,7 @@ final class PeerRecallTests: XCTestCase {
             let reference = referenceCount == 1 ? references.element(boundBy: 0) : nil
             let referenceFrame = reference?.frame ?? .zero
             let referenceHit = reference?.isHittable ?? false
+            let referenceLabel = reference?.label ?? "missing"
             let referenceListFrame = referenceListCount == 1 ? referenceLists.element(boundBy: 0).frame : .zero
             let referenceBars = app.navigationBars.allElementsBoundByIndex.filter {
                 $0.isHittable && $0.buttons.matching(NSPredicate(format: "label == %@", "Close")).count == 1
@@ -158,23 +159,23 @@ final class PeerRecallTests: XCTestCase {
                 x: app.frame.minX, y: referenceTop, width: app.frame.width, height: max(0, referenceBottom - referenceTop))
             let referenceFacts = XCTAttachment(
                 string:
-                    "peer=p-gpu machine=build-box (verified entry) references=\(referenceCount) owners=\(referenceListCount) reference=\(referenceFrame) hit=\(referenceHit) owner=\(referenceListFrame) previousOwner=\(listFrame) bars=\(referenceBars.map { $0.frame }) keyboards=\(referenceKeyboards) usable=\(referenceUsable)"
+                    "peer=p-gpu machine=build-box (verified entry) referenceLabel=\(referenceLabel) references=\(referenceCount) owners=\(referenceListCount) reference=\(referenceFrame) hit=\(referenceHit) owner=\(referenceListFrame) previousOwner=\(listFrame) bars=\(referenceBars.map { $0.frame }) keyboards=\(referenceKeyboards) usable=\(referenceUsable)"
             )
             referenceFacts.name = "Remote About canonical reference staged reading operands (sequential)"
             referenceFacts.lifetime = .keepAlways
             add(referenceFacts)
             capture(app, "Remote About canonical reference before second staged reading gesture")
-            guard referenceCount == 1, referenceListCount == 1, referenceBars.count == 1,
-                referenceBars.first?.frame == ownerBars.first?.frame,
-                referenceListFrame == listFrame, finitePositive(referenceFrame), finitePositive(referenceListFrame),
-                finitePositive(referenceUsable), referenceHit, referenceUsable.contains(referenceFrame),
-                referenceListFrame.contains(referenceFrame), let reference
+            let referenceGuard = RecallGestureGuard(
+                referenceCount: referenceCount, ownerCount: referenceListCount, closeCount: referenceBars.count,
+                referenceLabel: referenceLabel, hittable: referenceHit, reference: referenceFrame,
+                owner: referenceListFrame, close: referenceBars.first?.frame ?? .zero, readable: referenceUsable)
+            guard referenceGuard.permitsCanonicalPeerReading, let reference
             else {
                 XCTFail("Expected the fully visible canonical p-gpu reference in the same About list; no second gesture")
                 return app
             }
             reference.swipeUp()
-            let entries = app.buttons.matching(identifier: "info.searchHistory")
+            let entries = referenceLists.element(boundBy: 0).buttons.matching(identifier: "info.searchHistory")
             let appeared = entries.element(boundBy: 0).waitForExistence(timeout: 5)
             let count = entries.count
             let candidate = count == 1 ? entries.element(boundBy: 0) : nil
