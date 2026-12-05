@@ -177,6 +177,7 @@ struct ReadTextSheet: View {
                 Text(item.text)
                     .font(item.mono ? Theme.Typeface.mono(.footnote) : .body)
                     .textSelection(.enabled)
+                    .accessibilityIdentifier("readText.body")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Theme.Space.l)
             }

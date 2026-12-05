@@ -154,36 +154,70 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(keyboard.exists, "keyboard after a tap on the title: \(seen.joined(separator: " -> "))")
     }
 
-    /// Saved display metadata must not become a new send with missing files.
+    /// Exact local-ID ownership, including the accessibility-size boundary.
+    /// This UI test does not claim full-service zero-call counters or clipboard round trips.
     func testAnInterruptedSendOffersReadOnlyReviewInsteadOfRetry() {
-        let app = XCUIApplication.fixtures(extra: ["-interruptedSend"])
-        app.launch()
-        app.openOrchestrator()
-        app.bubble("Interrupted fixture send").waitToAppear()
-        let reviews = app.buttons.matching(identifier: "conversation.reviewSaved")
-        reviews.firstMatch.waitToAppear()
-        XCTAssertEqual(reviews.count, 3)
-        XCTAssertEqual(app.buttons.matching(identifier: "conversation.retry").count, 0)
-        let reason = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Attachment 2 of 2 didn't upload (timed out)"))
-            .firstMatch
-        reason.waitToAppear()
-        let field = app.textViews["composer.text"]
-        let draft = field.value as? String
-        reviews.firstMatch.tap()
-        app.navigationBars["Saved message"].waitToAppear()
-        let copy = app.buttons["savedMessage.copy"].waitToAppear()
-        let warning = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Sending it again could duplicate"))
-            .firstMatch
-        warning.waitToAppear()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Files are not recovered")).firstMatch.exists)
-        copy.tap()  // Explicit copy only; no composer transfer or send action.
-        app.buttons["Close"].tap()
-        reviews.firstMatch.waitToAppear()
-        XCTAssertEqual(reviews.count, 3)
-        XCTAssertEqual(field.value as? String, draft)
-        XCTAssertTrue(reason.exists)
-        XCTAssertFalse(app.staticTexts["Looking now"].exists)
-        XCTAssertEqual(app.buttons.matching(identifier: "conversation.retry").count, 0)
+        for variant in ["normal", "accessibility-xxxl"] {
+            let app = XCUIApplication.fixtures(
+                textSize: variant == "accessibility-xxxl" ? "UICTContentSizeCategoryAccessibilityXXXL" : nil,
+                extra: ["-interruptedSend"])
+            app.launch()
+            app.openOrchestrator()
+            func evidence(_ name: String) {
+                let pixels = XCTAttachment(screenshot: app.screenshot())
+                pixels.name = "recovery-\(variant)-\(name)"
+                pixels.lifetime = .keepAlways
+                add(pixels)
+                let hierarchy = XCTAttachment(string: app.debugDescription)
+                hierarchy.name = "recovery-\(variant)-\(name)-hierarchy"
+                hierarchy.lifetime = .keepAlways
+                add(hierarchy)
+            }
+            let field = app.textViews["composer.text"]
+            let draft = field.value as? String
+            for (localId, saved, detail) in [
+                ("fixture-interrupted", "Interrupted fixture send", "Recorded detail: None"),
+                ("fixture-failed", "Failed fixture upload", "Recorded detail: Attachment 2 of 2 didn't upload (timed out)"),
+            ] {
+                let reviews = app.buttons.matching(identifier: "conversation.reviewSaved.\(localId)")
+                // The transcript opens newest first; an earlier row may be above the viewport.
+                for _ in 0..<6 {
+                    if reviews.count == 1, reviews.element(boundBy: 0).isHittable { break }
+                    app.swipeDown()
+                }
+                evidence("\(localId)-before-open")
+                XCTAssertEqual(reviews.count, 1, "One Review action must belong to this exact saved local ID")
+                guard reviews.count == 1 else { return }
+                let review = reviews.element(boundBy: 0)
+                XCTAssertTrue(review.isHittable)
+                XCTAssertEqual(app.buttons.matching(identifier: "conversation.retry").count, 0)
+                review.tap()
+                let bodies = app.staticTexts.matching(identifier: "readText.body")
+                let appeared = bodies.element(boundBy: 0).waitForExistence(timeout: 5)
+                evidence("\(localId)-review")
+                XCTAssertTrue(appeared)
+                XCTAssertEqual(bodies.count, 1)
+                guard appeared, bodies.count == 1 else { return }
+                let text = bodies.element(boundBy: 0).label
+                XCTAssertTrue(text.contains("Saved display copy\n\(saved)\n"), "The sheet must contain this exact saved row")
+                XCTAssertTrue(text.contains("Recorded destination peer ID: p-orch"))
+                XCTAssertTrue(text.contains("Recorded reply reference: None"))
+                XCTAssertTrue(text.contains(detail), "Recorded error/progress must belong to the selected row")
+                XCTAssertTrue(text.contains("Sending it again could duplicate the instruction."))
+                XCTAssertTrue(text.contains("Files are not recovered"))
+                XCTAssertTrue(text.contains("Original machine, relay, account and session: Not recorded"))
+                XCTAssertTrue(text.contains("whether the composer says “Reply to”"))
+                let copy = app.buttons["savedMessage.copy"]
+                XCTAssertTrue(copy.exists && copy.isHittable)
+                copy.tap()  // Explicit copy only: never paste into or send through the composer.
+                app.buttons["Close"].tap()
+                evidence("\(localId)-returned")
+                XCTAssertTrue(reviews.element(boundBy: 0).waitForExistence(timeout: 5))
+                XCTAssertEqual(field.value as? String, draft)
+                XCTAssertEqual(app.buttons.matching(identifier: "conversation.retry").count, 0)
+            }
+            app.terminate()
+        }
     }
 
     func testAnAskWaitsForItsReply() {
