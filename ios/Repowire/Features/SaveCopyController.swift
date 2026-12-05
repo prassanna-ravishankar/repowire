@@ -162,7 +162,9 @@ final class SaveCopyController {
         }
         switch event {
         case .rejectedBeforeHandoff:
-            lifecycle.terminate(request, outcome: .invalidated)
+            if lifecycle.outcome == nil {
+                lifecycle.terminate(request, outcome: currentKey?() == request.key ? .cancelled : .invalidated)
+            }
             if !lifecycle.exporterPresented { export = nil }
         case .outcome(let result):
             lifecycle.terminate(request, outcome: result)

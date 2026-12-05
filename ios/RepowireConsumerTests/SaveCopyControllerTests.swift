@@ -71,6 +71,23 @@ struct SaveCopyControllerTests {
         #expect(!controller.busy)
     }
 
+    @Test func cancelBeforePresentationIsNotReclassifiedAsSourceReplacement() async throws {
+        let root = root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let controller = SaveCopyController(root: root)
+        let row = try row()
+        let key = SaveCopyKey(connectionGeneration: 1, readTarget: "home", row: row)
+        let started = controller.start(row: row, currentKey: { key }, download: { _, _ in file })
+        let joined = try #require(started)
+        await joined.value
+        let export = try #require(controller.export)
+        controller.cancel()
+        controller.exporterEvent(.rejectedBeforeHandoff, request: export.request)
+        await controller.releaseTask?.value
+        #expect(!controller.busy)
+        #expect(controller.message == nil)
+    }
+
     @Test func changedSourceAfterPreparationCannotHandOffAndCleansItsLease() async throws {
         let root = root()
         defer { try? FileManager.default.removeItem(at: root) }

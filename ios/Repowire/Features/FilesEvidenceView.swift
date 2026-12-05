@@ -116,12 +116,12 @@ struct FilesEvidenceView: View {
                 }
             }
         }
-        .onChange(of: activeCopyKey) { _, _ in copy.sourceChanged() }
-        .onDisappear { copy.cancel() }
+        .onChange(of: activeCopyKey) { [copy] _, _ in copy.sourceChanged() }
+        .onDisappear { [copy] in copy.cancel() }
         .sheet(
             item: Binding(
-                get: { copy.export },
-                set: { value in if value == nil { copy.cancel() } })
+                get: { [copy] in copy.export },
+                set: { [copy] value in if value == nil { copy.cancel() } })
         ) { export in
             SaveCopyExporter(
                 fileURL: export.lease.fileURL, withdrawing: copy.withdrawing,
