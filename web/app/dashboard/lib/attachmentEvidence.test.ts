@@ -27,3 +27,12 @@ describe("attachment evidence", () => {
     expect(mergeAttachmentProjection(capability, undefined)?.status).toBe("limited");
   });
 });
+
+it("keeps only exact known-version candidate descriptors, with unknown origin", () => {
+  const id = "5020c0fe-5501-45f0-bc35-f4be899a22ea", binding = { version: 1, store_id: "6d3c1dca-61d2-4d85-9846-b85a36fd7d41", instance_id: id };
+  const evidence = attachmentEvidence({ status: "complete", references: [{ ...ref, attachment_id: id, local_open_binding: binding }] });
+  expect(evidence.references[0].local_open_binding).toEqual(binding); expect(evidence.references[0].storage_origin.state).toBe("unknown");
+  for (const bad of [{ ...binding, version: 2 }, { ...binding, instance_id: binding.store_id }]) {
+    const e = attachmentEvidence({ status: "complete", references: [{ ...ref, attachment_id: id, local_open_binding: bad }] }); expect(e.status).toBe("limited"); expect(e.references[0].local_open_binding).toBeUndefined();
+  }
+});

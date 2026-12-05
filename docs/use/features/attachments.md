@@ -58,3 +58,26 @@ Attachment metadata is carried with asks, notifications, and dashboard events; a
 - [Dashboard](dashboard.md)
 - [Telegram](telegram.md)
 - [HTTP API](../../reference/http-api.md)
+
+## Saving a bound upload
+
+For new uploads on a daemon that returns a binding descriptor, the web Files
+inspection can offer **Save a copy**. It reads only the current authenticated
+connection and verifies the exact upload/store/instance and byte count before
+preparing a download. It refuses old-server responses without positive proof,
+foreign store descriptors, redirects, missing bytes, and modified file contents;
+it never falls back to an arbitrary path or another machine. Older attachments
+remain metadata/source links in this index; their existing legacy chips still
+work under their original rules.
+
+Saving is explicit, with no automatic image or active-content preview. A saved
+browser/OS copy may outlive server retention. Temporary browser blobs are revoked
+when the inspection closes or its source/connection changes. Native download
+helpers are available for coordinated app integration; this does not claim a
+native export UI or device runtime gate has passed.
+
+The private binding association is retained only with its bytes. An ordinary
+daemon restart or machine-label rename does not change its store identity; a
+reinstall without the private store cannot verify old descriptors. Copying a
+whole store does not attest to the original physical machine. Forwarding files
+and remote file discovery are outside this slice.

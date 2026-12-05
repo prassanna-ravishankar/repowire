@@ -141,6 +141,14 @@ public struct MeshEvent: Codable, Identifiable, Hashable, Sendable {
     /// turn changed; nil from older daemons.
     public var turnState: String?
 
+    /// Attached by ReceivedMeshEvent from the same flat root; never a wire field.
+    public var runtimeActivity: RuntimeActivity?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, type, timestamp, from, to, fromPeerId, toPeerId, remote, fromRemote, toRemote, text, correlationId
+        case question, peer, peerId, peerName, role, sessionId, newStatus, status, turnState
+    }
+
     public init(
         id: String, type: String, timestamp: String = "", from: String? = nil, to: String? = nil, text: String? = nil,
         correlationId: String? = nil, question: AskQuestion? = nil
@@ -353,6 +361,17 @@ public struct TranscriptPage: Codable, Sendable {
     public var turns: [TranscriptTurn]
     public var nextBefore: String?
     public var repowireSessionId: String?
+    public var runtimeSessionId: String?
+    public var bindingStatus: String?
+    public var historyBackend: String?
+
+    public var activityBinding: ActivityBinding? {
+        guard bindingStatus == "active", historyBackend == "codex",
+            let durable = repowireSessionId, !durable.isEmpty,
+            let runtime = runtimeSessionId, !runtime.isEmpty
+        else { return nil }
+        return ActivityBinding(durable: durable, runtime: runtime)
+    }
 
     public init(turns: [TranscriptTurn], nextBefore: String?, repowireSessionId: String?) {
         self.turns = turns
@@ -507,13 +526,15 @@ public struct AttachmentRef: Codable, Hashable, Sendable {
     public var filename: String?
     public var size: Int?
     public var contentType: String?
+    public var binding: LocalAttachmentBinding?
 
-    public init(id: String?, path: String?, filename: String?, size: Int?, contentType: String?) {
+    public init(id: String?, path: String?, filename: String?, size: Int?, contentType: String?, binding: LocalAttachmentBinding? = nil) {
         self.id = id
         self.path = path
         self.filename = filename
         self.size = size
         self.contentType = contentType
+        self.binding = binding
     }
 
     /// The daemon refuses a larger file (`maxAttachmentFileSize`, 10 MB).
@@ -527,6 +548,7 @@ public struct AttachmentRef: Codable, Hashable, Sendable {
         if let filename { out["filename"] = filename }
         if let size { out["size"] = size }
         if let contentType { out["content_type"] = contentType }
+        if let binding, binding.matches(id) { out["binding"] = binding.payload }
         return out
     }
 }

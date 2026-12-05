@@ -124,7 +124,7 @@ export function ConversationView({
           <TalkingTo rows={rows} peer={peer} onPick={(next) => view({ peer: next })} />
         </div>
         <ZoomControl zoom={zoom} onZoom={(z) => view({ zoom: z })} />
-        {zoom === "direct" && <ConversationFiles scope={`${scopeKey}|${apiBase}|${threadKey}`} items={conv.items} projection={conv.error || conv.loading ? undefined : conv.attachmentProjection} aggregate={peer === ALL_PEERS} hasOlder={conv.hasOlder}
+        {zoom === "direct" && <ConversationFiles apiBase={apiBase} scope={`${scopeKey}|${apiBase}|${threadKey}`} items={conv.items} projection={conv.error || conv.loading ? undefined : conv.attachmentProjection} aggregate={peer === ALL_PEERS} hasOlder={conv.hasOlder}
           onSource={id => onTalk({ ...talk, anchor: { id, seq: (anchor?.seq ?? 0) + 1 } })} />}
         {zoom === "all" && <TypeToggles types={types} onTypes={(t) => view({ types: t })} />}
         {notice && (

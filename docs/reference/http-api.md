@@ -459,7 +459,55 @@ An unreadable or unsupported source is unavailable, without fabricated reference
 This is bounded private conversation metadata, not a file capability or producer
 attestation. Caller-carried paths, IDs, local rows and remote conversation identity
 do not establish file storage origin. No raw file path or URL is added here.
-All origins remain unknown, and clients offer source-message navigation rather
-than opening files from this index. Job output paths remain descriptive in Jobs
+All origins remain unknown in this metadata contract. Without a separately
+recognized local bound-read descriptor (below), clients offer source-message
+navigation rather than opening files. Job output paths remain descriptive in Jobs
 detail. The metadata does not extend attachment/content retention; old metadata
 can outlive file bytes. There is no expiry-time or availability guarantee.
+
+### Bound reads for new local uploads
+
+New successful `POST /attachments` responses keep their existing fields and add
+`binding: {version: 1, store_id: <UUID>, instance_id: <UUID>}`. New IDs are opaque
+full UUIDs and equal their instance ID; old IDs and regular-file downloads remain
+supported. Bytes are exclusively created and published with a private immutable
+size/digest association outside the public attachment directory. Upload bodies
+are capped before multipart parsing (10 MiB plus64KiB envelope), accept exactly
+one file part, and clean multipart temporary files on every exit. Uploads have a
+60-second server read deadline and a5-second admission budget. In addition to
+200MiB public bytes, private associations are bounded to2048 records of at most
+2KiB each; capacity refusal is507. No content/record retention period is extended.
+
+A Direct reference may add `local_open_binding` only when its ID exactly equals
+the valid descriptor instance and its store matches the responding attachment
+owner. It counts inside the existing32KiB metadata budget; omitted/invalid
+bindings mark metadata limited. The descriptor is only a candidate. It is not a
+bearer grant, physical-machine/producer attestation, expiry guarantee or item ACL.
+`storage_origin` remains unknown until an explicit authenticated read confirms
+that instance. Foreign store descriptors are not discovered or fetched elsewhere.
+
+Explicit bound reads use the existing `GET /attachments/{id}` and require:
+
+- `X-Repowire-Attachment-Binding-Version: 1`
+- `X-Repowire-Attachment-Store: <store_id>`
+- `X-Repowire-Attachment-Instance: <instance_id>`
+
+Any binding header selects strict mode; incomplete/invalid binding headers never
+fall back to legacy reads. Before returning positive proof or bytes, the origin
+opens its exact owned regular file and checks a bounded byte snapshot against its
+private size/digest record. Success echoes all three identity headers and
+`X-Repowire-Attachment-Size`, a canonical nonnegative decimal at most10485760.
+Clients must require that proof and exact bytes through EOF, including zero; an
+old server's200 without proof is refused without a second request. HTTP
+Content-Length may be absent through the existing relay (which strips it); when
+present, it must agree with the mandatory application size proof. No relay
+transport or frame limit changes are needed.
+
+Bound responses are no-store attachment downloads, never active-content previews.
+Clients reject redirects, enforce byte/time limits, and cancel/discard results on
+connection/view changes. The native helper returns bounded memory only; native
+export presentation/lifetime is a separate integration gate. Browser **Save a
+copy** holds a temporary blob only while its inspection context remains valid.
+An explicit OS/browser export is user-owned and can outlive server retention.
+No historical backfill, arbitrary path access, cross-machine discovery or
+attachment-copy forwarding behavior is introduced.

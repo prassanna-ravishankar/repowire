@@ -69,7 +69,7 @@ func TestAttachmentsExpireWithContent(t *testing.T) {
 // A directory full of expired files does not refuse an upload: the upload
 // expires them itself instead of waiting for the hourly sweep.
 func TestUploadExpiresStaleFilesBeforeRefusingAtTheCap(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	attachmentTestHome(t)
 	dir := AttachmentsDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -91,11 +91,14 @@ func TestUploadExpiresStaleFilesBeforeRefusingAtTheCap(t *testing.T) {
 		part, _ := form.CreateFormFile("file", "note.txt")
 		_, _ = part.Write([]byte("hello"))
 		_ = form.Close()
-		req := httptest.NewRequest(http.MethodPost, "/attachments", &body)
-		req.Header.Set("Content-Type", form.FormDataContentType())
-		rec := httptest.NewRecorder()
-		h.uploadAttachment(rec, req)
-		return rec.Code
+		srv := httptest.NewServer(http.HandlerFunc(h.uploadAttachment))
+		defer srv.Close()
+		res, err := http.Post(srv.URL+"/attachments", form.FormDataContentType(), &body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		return res.StatusCode
 	}
 
 	if code := upload(&Hub{}); code != http.StatusInsufficientStorage {
@@ -121,7 +124,7 @@ func (failingReferrer) AttachmentReferences(context.Context) ([]state.Attachment
 // ask's message, then goes with it. A file nothing names still goes a
 // content lifetime after its upload.
 func TestAnAttachmentLivesAsLongAsTheMessagesNamingIt(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	attachmentTestHome(t)
 	ctx, now := context.Background(), time.Now()
 	week := 7 * 24 * time.Hour
 	policy := state.RetentionPolicy{Content: week, Records: 180 * 24 * time.Hour}

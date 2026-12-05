@@ -286,7 +286,7 @@ func (h *Hub) conversation(ctx context.Context, q conversationQuery) (Conversati
 		page, err = h.directPage(ctx, ix, peer, before, after, q.around, q.limit, look)
 		resp.Items, resp.Older, resp.Newer = page.items, page.older, page.newer
 		if err == nil && q.zoom == conversation.ZoomDirect {
-			resp.attachmentEvidence = projectAttachmentEvidence(page.items, page.sources)
+			resp.attachmentEvidence = projectAttachmentEvidence(page.items, page.sources, h.localAttachmentStoreID())
 		}
 		if err == nil && q.zoom == conversation.ZoomChatter {
 			resp.Items, err = h.chatter(ctx, page, look)
