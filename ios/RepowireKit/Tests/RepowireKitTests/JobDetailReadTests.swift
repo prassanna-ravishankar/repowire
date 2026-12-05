@@ -4,6 +4,25 @@ import Testing
 @testable import RepowireKit
 
 @Suite struct JobDetailReadTests {
+    @Test func `cancelled history read can reopen while late completion cannot replace refreshed history`() {
+        var history = JobDetailRead<[String]>()
+        let collapsed = history.begin(key: "calendar-a|0")
+        history.fail(CancellationError(), for: collapsed)
+        #expect(!history.loading)
+        #expect(history.failure == nil)
+        let reopened = history.begin(key: "calendar-a|0")
+        history.receive(["retained-run"], for: reopened)
+        let refreshed = history.begin(key: "calendar-a|1")
+        history.receive(["late-collapsed-run"], for: collapsed)
+        history.receive(["late-reopened-run"], for: reopened)
+        #expect(history.value == nil)
+        #expect(history.loading)
+        history.receive([], for: refreshed)
+        #expect(history.value == [])
+        #expect(!history.loading)
+        #expect(history.failure == nil)
+    }
+
     private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
