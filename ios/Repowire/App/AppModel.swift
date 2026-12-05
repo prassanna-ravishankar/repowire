@@ -145,7 +145,6 @@ final class AppModel {
         let peerId: String
         let machine: String?
     }
-    private(set) var connectionGeneration: UInt64 = 0
     private var activityCursor: String?
     private var commandWindow = ActivityWindow()
     private var commandScopes: [ActivityPeer: ActivityReadScope] = [:]
@@ -587,7 +586,6 @@ final class AppModel {
         connectionGeneration &+= 1
         activityCursor = nil
         clearCommandActivity()
-
         streamTask?.cancel()
         if !fixtures { store.clear() }
         service = nil
@@ -610,7 +608,6 @@ final class AppModel {
         connectionGeneration &+= 1
         activityCursor = nil
         clearCommandActivity()
-
         jobsGeneration += 1
         jobPages = JobPages()
         jobsReadAt = nil
