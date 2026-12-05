@@ -108,14 +108,38 @@ final class PeerRecallTests: XCTestCase {
             let listCount = lists.count
             let machineLabel = machineCount == 1 ? machines.element(boundBy: 0).label : nil
             let listHittable = listCount == 1 && lists.element(boundBy: 0).isHittable
-            guard machineAppeared, machineCount == 1, machineLabel == "Machine, build-box", listCount == 1, listHittable else {
-                capture(app, "Remote About owner is unavailable or ambiguous; no gesture")
-                XCTFail(
-                    "Expected one visible build-box About list; machineCount=\(machineCount) machine=\(machineLabel ?? "missing") lists=\(listCount) hittable=\(listHittable)"
-                )
+            let machine = machineCount == 1 ? machines.element(boundBy: 0) : nil
+            let machineFrame = machine?.frame ?? .zero
+            let machineHittable = machine?.isHittable ?? false
+            let listFrame = listCount == 1 ? lists.element(boundBy: 0).frame : .zero
+            let ownerBars = app.navigationBars.allElementsBoundByIndex.filter {
+                $0.isHittable && $0.buttons.matching(NSPredicate(format: "label == %@", "Close")).count == 1
+            }
+            let ownerTop = ownerBars.map { $0.frame.maxY }.max() ?? app.frame.maxY
+            let ownerKeyboards = app.keyboards.allElementsBoundByIndex.map { $0.frame }
+            let ownerBottom = min(app.frame.maxY, ownerKeyboards.map { $0.minY }.min() ?? app.frame.maxY)
+            let ownerUsable = CGRect(x: app.frame.minX, y: ownerTop, width: app.frame.width, height: max(0, ownerBottom - ownerTop))
+            let finiteFrame = [
+                machineFrame.minX, machineFrame.minY, machineFrame.width, machineFrame.height,
+                listFrame.minX, listFrame.minY, listFrame.width, listFrame.height,
+            ].allSatisfy { $0.isFinite }
+            let ownerFacts = XCTAttachment(
+                string:
+                    "machineCount=\(machineCount) machine=\(machineLabel ?? "missing") lists=\(listCount) listHit=\(listHittable) listFrame=\(listFrame) machineHit=\(machineHittable) machineFrame=\(machineFrame) bars=\(ownerBars.count) keyboards=\(ownerKeyboards) usable=\(ownerUsable)"
+            )
+            ownerFacts.name = "Remote About gesture target operands (sequential)"
+            ownerFacts.lifetime = .keepAlways
+            add(ownerFacts)
+            guard machineAppeared, machineCount == 1, machineLabel == "Machine, build-box", listCount == 1,
+                ownerBars.count == 1, finiteFrame, !machineFrame.isEmpty, machineHittable,
+                ownerUsable.contains(machineFrame), listFrame.contains(machineFrame), let machine
+            else {
+                capture(app, "Remote About machine gesture target is unavailable or ambiguous; no gesture")
+                XCTFail("Expected one fully visible hittable build-box machine leaf owned by the About list")
                 return app
             }
-            lists.element(boundBy: 0).swipeUp()
+            // Gesture on the verified visible child; List container hit testing is diagnostic only.
+            machine.swipeUp()
             let entries = app.buttons.matching(identifier: "info.searchHistory")
             let appeared = entries.element(boundBy: 0).waitForExistence(timeout: 5)
             let count = entries.count
