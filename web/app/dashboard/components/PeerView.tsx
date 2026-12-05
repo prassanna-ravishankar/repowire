@@ -803,7 +803,7 @@ export function PeerView({
               })
             )}
             {commandActivity.rows.length > 0 && <div data-testid="command-activity" className="min-w-0">
-              <p className="text-xs text-outline">Observed commands · {commandActivity.note}</p>
+              <p className="text-xs text-outline">Observed activity · {commandActivity.note}</p>
               {commandActivity.clipped && <p className="text-xs text-outline">Observation window clipped; coverage remains partial.</p>}
               <p className="text-xs text-outline">Legacy tool summaries remain separate; they may describe the same work.</p>
               {commandActivity.rows.map((row) => <CommandActivity key={`${commandActivity.scopeKey}:${row.id}`} row={row} />)}

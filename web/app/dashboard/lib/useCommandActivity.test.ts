@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useCommandActivity } from "./useCommandActivity";
 import { observation } from "./commandActivity.fixtures";
+import toolFixtures from "./toolActivity.fixtures.json";
 import type { Event } from "../types";
 const binding = { turns: [], runtime_session_id: "runtime", repowire_session_id: "durable", binding_status: "active", history_backend: "codex" };
 const opts = { apiBase: "", peerId: "p", selectedRuntime: null, metadataRuntime: null, events: [] as Event[] };
@@ -35,9 +36,9 @@ describe("retained command reads", () => {
     await act(async () => { resolve(json([observation()])); });
     expect(result.current.rows[0]).toMatchObject({ lifecycle: "ended", outcome: "succeeded" });
   });
-  it("clears protected observations on auth loss and coalesces focus events", async () => {
+  it.each([401, 403])("clears protected observations on auth loss %i and coalesces focus events", async (status) => {
     let auth = false;
-    const fetch = vi.fn(async (url: string) => auth ? new Response("", { status: 401 }) : json(url.includes("transcript") ? binding : [observation()]));
+    const fetch = vi.fn(async (url: string) => auth ? new Response("", { status }) : json(url.includes("transcript") ? binding : [observation()]));
     vi.stubGlobal("fetch", fetch);
     const { result } = renderHook(() => useCommandActivity(opts));
     await waitFor(() => expect(result.current.rows).toHaveLength(1));
@@ -95,4 +96,17 @@ it("clears changed binding before a failed window and accepts new binding recove
   await act(async () => { finish(json([event])); });
   expect(result.current.rows).toHaveLength(1);
   expect(result.current.note).toMatch(/Locally observed snapshot/);
+});
+
+it("folds mixed metadata/live facts through the same two reads without another subscription", async () => {
+  const make = (name: string) => { const e = structuredClone(toolFixtures.examples.find((x) => x.case === name)!.synthetic_event); Object.assign(e, { peer_id: "p", runtime_session_id: "runtime", session_id: "durable", repowire_session_id: "durable" }); if (e.observation) e.observation.runtime_session_id = "runtime"; return e; };
+  const mcp = make("mcp-completed-result-not-success"); const dynamic = make("dynamic-explicit-success");
+  const fetch = vi.fn(async (url: string) => json(url.includes("transcript") ? binding : [observation(), mcp]));
+  vi.stubGlobal("fetch", fetch);
+  const { result, rerender } = renderHook(({ events }) => useCommandActivity({ ...opts, events }), { initialProps: { events: [] as Event[] } });
+  await waitFor(() => expect(result.current.rows).toHaveLength(2));
+  rerender({ events: [dynamic as unknown as Event] });
+  await waitFor(() => expect(result.current.rows).toHaveLength(3));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(result.current.rows.map((r) => r.kind).sort()).toEqual(["command", "dynamic", "mcp"]);
 });
