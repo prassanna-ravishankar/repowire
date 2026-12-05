@@ -83,6 +83,8 @@ nonisolated struct ReadText: Identifiable {
     var title: String
     var text: String
     var mono = false
+    /// An explicit Copy action for a read-only saved display copy, never a send.
+    var copyText: String? = nil
     var id: String { title + text }
 }
 
@@ -175,6 +177,7 @@ struct ReadTextSheet: View {
                 Text(item.text)
                     .font(item.mono ? Theme.Typeface.mono(.footnote) : .body)
                     .textSelection(.enabled)
+                    .accessibilityIdentifier("readText.body")
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Theme.Space.l)
             }
@@ -182,6 +185,12 @@ struct ReadTextSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
+                if let copy = item.copyText {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button("Copy saved text", systemImage: "doc.on.doc") { UIPasteboard.general.string = copy }
+                            .accessibilityIdentifier("savedMessage.copy")
+                    }
+                }
             }
         }
         .presentationDetents([.medium, .large])

@@ -893,6 +893,7 @@ private struct DateSeparator: View {
 
 private struct EntryView: View {
     @Environment(AppModel.self) private var model
+    @Environment(ThreadReplies.self) private var replies: ThreadReplies?
     let entry: Entry
     let peer: Peer
 
@@ -951,12 +952,26 @@ private struct EntryView: View {
                     messageId: sent.answers == nil && sent.delivery == nil ? sent.correlationId : nil
                 )
                 .opacity(sent.delivery == .sending ? 0.7 : 1)
-                if sent.delivery == .failed {
-                    Button("Not sent. Try again", systemImage: "exclamationmark.circle") { model.retry(sent) }
+                switch model.sendRecovery(sent.localId) {
+                case .retry:
+                    Button("Delivery not confirmed. Try again", systemImage: "exclamationmark.circle") { model.retry(sent) }
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Theme.Palette.danger)
                         .frame(minHeight: Theme.Size.tapTarget)
                         .accessibilityIdentifier("conversation.retry")
+                case .review:
+                    Text("Delivery not confirmed")
+                        .font(.caption)
+                        .foregroundStyle(Theme.Palette.danger)
+                    Button("Review saved message", systemImage: "doc.text.magnifyingglass") {
+                        guard let review = model.savedSendReview(sent.localId) else { return }
+                        replies?.sheetText = ReadText(title: "Saved message", text: review.details, copyText: review.copy)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .frame(minHeight: Theme.Size.tapTarget)
+                    .accessibilityIdentifier("conversation.reviewSaved.\(sent.localId ?? "")")
+                case .unavailable:
+                    EmptyView()
                 }
             }
         case .message(let item):

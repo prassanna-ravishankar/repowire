@@ -12,6 +12,12 @@ The native client lives in `ios/`. It is a SwiftUI app that reaches a daemon thr
 
 Requirements: Xcode 26 or later with an iOS simulator runtime. The project uses folder-synchronized groups, so new Swift files under `ios/Repowire/` join the target without editing the project file.
 
+## Interrupted messages
+
+The app retains sent-message display records, not a persistent outgoing payload or attachment store. A failed message whose original in-memory payload is unavailable offers **Review saved message**, not a reconstructed Retry. Review and its explicit Copy action never send, upload, answer a question, or move text into the composer. The review warns that delivery is unconfirmed, files are not recovered, original destination details may be missing, and sending again could duplicate the instruction. Copy preserves the saved display text; attachment labels are not files.
+
+Existing explicit retries while the original payload remains in memory are separate. A failed request does not prove the daemon or agent never received it. The daemon's conversation idempotency cache is time-limited and in memory, so neither retry nor a restored record promises duplicate prevention across daemon restarts. Before manually composing another message, verify the recipient, machine, files and whether the composer is answering an open question. Recovery does not grant approval or automatically reuse a reply link.
+
 ## Install on your iPhone
 
 1. In Xcode, add your Apple ID under **Settings → Accounts**. A free Apple ID works; push notifications need a paid Apple Developer account.
