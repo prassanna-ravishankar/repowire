@@ -1,133 +1,146 @@
 import RepowireKit
 import SwiftUI
 
-/// Home's durable responsibilities and work records. Runs retain their own IDs.
-struct JobsView: View {
+/// Home-machine work inside Agents; sessions remain distinct from schedules.
+struct AgentWorkSections: View {
     @Environment(AppModel.self) private var model
+    let query: String
 
-    private var recurring: [RecurringJob] {
-        model.recurringJobs.sorted {
-            if ($0.state == "cancelled") != ($1.state == "cancelled") { return $0.state != "cancelled" }
-            return ($0.title ?? $0.id).localizedStandardCompare($1.title ?? $1.id) == .orderedAscending
-        }
-    }
-
-    private var active: [Job] {
-        let templates = Set(recurring.map(\.id))
-        return (model.jobGroups[.active] ?? []).filter { job in
-            // An occurrence whose template is unavailable remains visible.
-            guard let parent = job.calendarId else { return true }
-            return !templates.contains(parent)
-        }
+    private var scheduled: [RecurringJob] {
+        model.scheduledJobs.filter { query.isEmpty || ($0.title ?? "").localizedCaseInsensitiveContains(query) }
+            .sorted { ($0.title ?? $0.id).localizedStandardCompare($1.title ?? $1.id) == .orderedAscending }
     }
 
     var body: some View {
-        List {
-            if let error = model.jobsError {
-                Section {
-                    Label("Couldn’t refresh jobs", systemImage: "exclamationmark.triangle")
-                    Text(error).font(.subheadline).foregroundStyle(Theme.Palette.muted)
-                    if let read = model.jobsReadAt { Text("Last read \(read.formatted(.relative(presentation: .numeric)))").font(.caption) }
-                    Button("Try again") { Task { await model.reloadJobs() } }.disabled(model.jobsLoading)
-                }
+        if let error = model.jobsError {
+            Section {
+                Label("Couldn’t refresh scheduled work", systemImage: "exclamationmark.triangle")
+                Text(error).font(.subheadline).foregroundStyle(Theme.Palette.muted)
+                if let read = model.jobsReadAt { Text("Last read \(read.formatted(.relative(presentation: .numeric)))").font(.caption) }
+                Button("Try again") { Task { await model.reloadJobs() } }.disabled(model.jobsLoading)
             }
-            if !(model.jobGroups[.attention] ?? []).isEmpty {
-                Section("Needs a look") {
-                    ForEach(model.jobGroups[.attention] ?? []) { job in workRow(job) }
-                    more(.attention)
-                }
+        }
+        Section("Scheduled · Home machine") {
+            ForEach(scheduled) { job in RecurringJobRow(job: job) }
+            if model.hasMoreJobs(.active) {
+                JobsMoreButton(group: .active, title: "Load more schedules and work")
+            } else if scheduled.isEmpty, model.jobsReadAt != nil, model.jobsError == nil {
+                Text(query.isEmpty ? "No active schedules." : "No matching schedules in this list.").foregroundStyle(Theme.Palette.muted)
             }
-            if !recurring.isEmpty {
-                Section("Recurring") {
-                    ForEach(recurring) { job in
-                        NavigationLink {
-                            RecurringJobDetail(job: job)
-                        } label: {
-                            VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                                Text(job.title ?? "Recurring job").font(.body.weight(.medium))
-                                Text(
-                                    job.state == "cancelled"
-                                        ? "Schedule cancelled" : job.state == "paused" ? "Schedule paused" : "Schedule active"
-                                )
-                                .font(.subheadline).foregroundStyle(Theme.Palette.muted)
-                                if job.state == "active", let date = job.nextDueAt.flatMap(jobDate) {
-                                    Text("Next \(date.formatted(.dateTime.month().day().hour().minute()))")
-                                        .font(.caption).foregroundStyle(Theme.Palette.muted)
-                                }
-                                if let last = model.jobs.first(where: { $0.id == job.lastOccurrenceWorkId }) {
-                                    Text("Latest recorded run: \(JobState(last.state).label)")
-                                        .font(.caption).foregroundStyle(Theme.Palette.muted)
-                                } else {
-                                    Text(job.lastOccurrenceWorkId == nil ? "No run recorded yet" : "Open for the latest recorded run")
-                                        .font(.caption).foregroundStyle(Theme.Palette.muted)
-                                }
-                            }
-                            .padding(.vertical, Theme.Space.xxs)
-                        }
-                        .listRowBackground(Theme.Palette.surface)
-                        .accessibilityIdentifier("jobs.recurring.\(job.id)")
+            if model.jobsReadAt == nil, model.jobsError == nil { ProgressView("Reading scheduled work") }
+        }
+        let other = model.otherActiveWork.filter { query.isEmpty || ($0.title ?? "").localizedCaseInsensitiveContains(query) }
+        if !other.isEmpty {
+            Section("Other work in progress · Home machine") {
+                ForEach(other) { job in
+                    NavigationLink {
+                        JobRunDetail(id: job.id, title: job.title ?? "Run")
+                    } label: {
+                        JobRow(job: job)
                     }
+                    .listRowBackground(Theme.Palette.surface)
+                    .accessibilityIdentifier("jobs.active.\(job.id)")
                 }
             }
-            if !active.isEmpty || model.hasMoreJobs(.active) {
-                Section("Other active work") {
-                    ForEach(active) { job in workRow(job) }
-                    more(.active)
+        }
+    }
+}
+
+struct RecurringJobRow: View {
+    @Environment(AppModel.self) private var model
+    let job: RecurringJob
+    private var uncertain: Bool { model.uncertainSchedules.contains(job.id) }
+
+    var body: some View {
+        NavigationLink {
+            RecurringJobDetail(job: job)
+        } label: {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                Text(job.title ?? "Scheduled work").font(.body.weight(.medium))
+                Text(uncertain ? "Schedule state needs refresh" : state)
+                    .font(.subheadline).foregroundStyle(Theme.Palette.muted)
+                if !uncertain, job.state == "active", let date = job.nextDueAt.flatMap(jobDate) {
+                    Text("Next \(date.formatted(.dateTime.month().day().hour().minute()))")
+                        .font(.caption).foregroundStyle(Theme.Palette.muted)
+                }
+                let currentStates = Set(
+                    (model.jobGroups[.active] ?? []).filter { $0.calendarId == job.id }.map { JobState($0.state).label })
+                if !currentStates.isEmpty {
+                    Text("Current work: \(currentStates.sorted().joined(separator: ", "))")
+                        .font(.caption).foregroundStyle(Theme.Palette.muted)
+                }
+                let matches = model.jobs.filter { $0.id == job.lastOccurrenceWorkId }
+                if let last = matches.first, Set(matches.compactMap(\.state)).count == 1 {
+                    Text("Latest recorded run: \(JobState(last.state).label)").font(.caption).foregroundStyle(Theme.Palette.muted)
+                } else {
+                    Text(job.lastOccurrenceWorkId == nil ? "Open for schedule and run details" : "Open for the latest recorded run")
+                        .font(.caption).foregroundStyle(Theme.Palette.muted)
+                }
+            }
+            .padding(.vertical, Theme.Space.xxs)
+        }
+        .listRowBackground(Theme.Palette.surface)
+        .accessibilityIdentifier("jobs.recurring.\(job.id)")
+    }
+
+    private var state: String {
+        switch job.state {
+        case "active": "Schedule active"
+        case "paused": "Schedule paused"
+        case "cancelled": "Schedule cancelled"
+        default: "Schedule status unavailable"
+        }
+    }
+}
+
+struct AgentsHistoryView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        List {
+            Section("Cancelled schedules · Home machine") {
+                ForEach(model.cancelledJobs.sorted { ($0.title ?? $0.id) < ($1.title ?? $1.id) }) { job in RecurringJobRow(job: job) }
+                if model.hasMoreJobs(.closed) { JobsMoreButton(group: .closed, title: "Load more history") }
+                if model.cancelledJobs.isEmpty, !model.hasMoreJobs(.closed), model.jobsReadAt != nil, model.jobsError == nil {
+                    Text("No cancelled schedules recorded.").foregroundStyle(Theme.Palette.muted)
                 }
             }
             Section {
-                NavigationLink("Past runs") { PastRunsView() }
-                    .accessibilityIdentifier("jobs.past")
+                NavigationLink("Past runs") { PastRunsView() }.accessibilityIdentifier("jobs.past")
+                NavigationLink("Offline agents") { OfflineAgentsView() }.accessibilityIdentifier("agents.offline")
+            }
+            if let error = model.jobsError {
+                Text(error).foregroundStyle(Theme.Palette.muted)
+                Button("Retry history") { Task { await model.reloadJobs() } }
+            }
+        }
+        .listStyle(.insetGrouped).pageBackground().navigationTitle("History")
+        .refreshable { await model.refresh() }
+    }
+}
+
+private struct OfflineAgentsView: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        List {
+            ForEach(model.listedPeers.filter { $0.status == .offline }) { peer in
+                NavigationLink(value: ConversationLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
                     .listRowBackground(Theme.Palette.surface)
-            } footer: {
-                Text(
-                    "Completed, cancelled and expired runs, and older failures. Recorded completion means the agent returned a final report."
-                )
-            }
-            if model.jobsReadAt != nil, model.jobs.isEmpty, recurring.isEmpty, model.jobsError == nil {
-                Section {
-                    CalmEmpty(
-                        title: "No jobs yet", line: "Recurring and delegated work will appear here when you or an agent schedules it.")
-                }
+                    .accessibilityIdentifier("peer.\(peer.name)")
             }
         }
-        .listStyle(.insetGrouped)
-        .pageBackground()
-        .overlay {
-            if model.jobsReadAt == nil, model.jobsError == nil { ProgressView("Reading jobs") }
-        }
-        .refreshable { await model.reloadJobs() }
-        .navigationTitle("Jobs")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Text("Home machine").font(.caption).foregroundStyle(Theme.Palette.muted)
-            }
-        }
-    }
-
-    private func workRow(_ job: Job) -> some View {
-        NavigationLink {
-            JobRunDetail(id: job.id, title: job.title ?? "Run")
-        } label: {
-            JobRow(job: job)
-        }
-        .listRowBackground(Theme.Palette.surface)
-    }
-
-    @ViewBuilder private func more(_ group: JobGroup) -> some View {
-        if model.hasMoreJobs(group) {
-            JobsMoreButton(group: group)
-        }
+        .listStyle(.insetGrouped).pageBackground().navigationTitle("Offline agents")
     }
 }
 
 private struct JobsMoreButton: View {
     @Environment(AppModel.self) private var model
     let group: JobGroup
+    var title = "Show more"
     @State private var loading = false
 
     var body: some View {
-        Button(loading ? "Loading" : "Show more") {
+        Button(loading ? "Loading" : title) {
             loading = true
             Task {
                 await model.loadMoreJobs(group)
@@ -142,19 +155,22 @@ private struct JobsMoreButton: View {
 
 private struct PastRunsView: View {
     @Environment(AppModel.self) private var model
+    private var runs: [Job] { model.pastRuns }
     var body: some View {
         List {
-            ForEach(model.jobGroups[.closed] ?? []) { job in
+            ForEach(runs) { job in
                 NavigationLink {
                     JobRunDetail(id: job.id, title: job.title ?? "Run")
                 } label: {
                     JobRow(job: job)
                 }
                 .listRowBackground(Theme.Palette.surface)
+                .accessibilityIdentifier("jobs.run.\(job.id)")
             }
-            if model.hasMoreJobs(.closed) { JobsMoreButton(group: .closed) }
+            if model.hasMoreJobs(.attention) { JobsMoreButton(group: .attention, title: "Load more failed runs") }
+            if model.hasMoreJobs(.closed) { JobsMoreButton(group: .closed, title: "Load more past runs") }
             if let error = model.jobsError { Text(error).foregroundStyle(Theme.Palette.danger) }
-            if model.jobsReadAt != nil, model.jobsError == nil, (model.jobGroups[.closed] ?? []).isEmpty {
+            if model.jobsReadAt != nil, model.jobsError == nil, runs.isEmpty, !model.hasMoreJobs(.attention), !model.hasMoreJobs(.closed) {
                 Text("No past runs recorded.").foregroundStyle(Theme.Palette.muted)
             }
         }

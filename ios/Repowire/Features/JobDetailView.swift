@@ -94,6 +94,7 @@ struct RecurringJobDetail: View {
                     if let cron = shown.cron {
                         LabeledContent("Cron (UTC)") { Text(cron).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                     }
+                    if let execution = shown.execution { JobExecutionDetails(execution: execution) }
                     LabeledContent("Recurring ID") { Text(shown.id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                 }
             }
@@ -264,6 +265,7 @@ struct JobRunDetail: View {
                 }
                 Section {
                     DisclosureGroup("Technical details") {
+                        if let execution = status.execution { JobExecutionDetails(execution: execution) }
                         LabeledContent("Run ID") { Text(id).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                         if let reason = status.stateReason { Text(reason).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                         if let phase = status.phase { LabeledContent("Phase", value: phase) }
@@ -384,5 +386,19 @@ private struct JobReadError: View {
             Button("Try again") { Task { await retry() } }
                 .accessibilityIdentifier("jobs.retry.\(identifier)")
         }
+    }
+}
+
+/// Configuration facts belong in advanced context, never new agent types.
+private struct JobExecutionDetails: View {
+    let execution: JobExecution
+    var body: some View {
+        if let worker = execution.target?.assignedPeerId {
+            LabeledContent("Configured worker") { Text(worker).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+        }
+        if let scope = execution.processScope { LabeledContent("Worker lifetime policy", value: scope) }
+        if let continuity = execution.continuity { LabeledContent("Session reuse policy", value: continuity) }
+        if let backend = execution.target?.backend { LabeledContent("Backend", value: backend) }
+        if let path = execution.target?.path { LabeledContent("Workspace") { Text(path).textSelection(.enabled) } }
     }
 }

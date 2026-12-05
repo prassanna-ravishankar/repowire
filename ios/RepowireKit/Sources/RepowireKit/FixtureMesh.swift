@@ -6,6 +6,10 @@ public enum JobDetailFixture: String, Sendable {
     case report, latestMissing, historyMissing, reportRetry
 }
 
+public enum AgentsHomeFixture: String, Sendable {
+    case pages, jobsUnavailable
+}
+
 public actor FixtureMesh: MeshService {
     private var peerList: [Peer]
     private var log: [MeshEvent]
@@ -28,15 +32,17 @@ public actor FixtureMesh: MeshService {
     /// True: /conversation as a daemon before v0.22.0, excerpts only.
     private let excerptOnly: Bool
     private let jobDetailFixture: JobDetailFixture?
+    private let agentsHomeFixture: AgentsHomeFixture?
     private var detailTemplateReads = 0
     private var detailStatusReads = 0
     private var detailReportReads = 0
 
     public init(
         now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
-        compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil
+        compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil
     ) {
         self.jobDetailFixture = jobDetailFixture
+        self.agentsHomeFixture = agentsHomeFixture
         self.registry = registry
         self.excerptOnly = excerptOnly
         let stamp = { (minutesAgo: Double) in FixtureMesh.iso(now.addingTimeInterval(-minutesAgo * 60)) }
@@ -234,6 +240,21 @@ public actor FixtureMesh: MeshService {
             recurringList[0].lastOccurrenceWorkId = "removed-fixture-work"
             jobList.removeAll { $0.calendarId == "cal-audit" }
             recordedRuns.removeAll { $0.job.calendarId == "cal-audit" }
+        }
+        if agentsHomeFixture == .pages {
+            recurringList.append(RecurringJob(calendarId: "cal-cancelled", title: "Earlier cancelled schedule", state: "cancelled"))
+            recurringList.append(
+                RecurringJob(calendarId: "cal-later", title: "Later page schedule", state: "active", nextDueAt: stamp(-90)))
+            jobList.append(
+                Job(
+                    workId: "cancelled-parent-active", title: "Work still running after schedule cancellation", state: "running",
+                    sourceKind: "calendar", sourceId: "cal-cancelled", updatedAt: stamp(1)))
+            for index in 0..<3 {
+                jobList.append(
+                    Job(
+                        workId: "failed-fire-\(index)", title: "Earlier failed occurrence", state: "unavailable", sourceKind: "calendar",
+                        sourceId: "cal-cancelled", updatedAt: stamp(Double(index + 5))))
+            }
         }
         if rowSamples {
             // The same identities, ordering and questions with longer friendly
@@ -625,7 +646,20 @@ public actor FixtureMesh: MeshService {
 
     /// Pages like a current daemon: the group's jobs, newest first, one page.
     public func jobs(group: JobGroup, cursor: String?) async throws -> JobsPage {
-        JobsPage(
+        if agentsHomeFixture == .jobsUnavailable { throw MeshError.server(status: 503, message: "Fixture jobs unavailable") }
+        if agentsHomeFixture == .pages {
+            if group == .active, let cursor {
+                guard cursor == "fixture-agents-more" else { throw MeshError.server(status: 400, message: "Invalid fixture cursor") }
+                return JobsPage(work: [], recurring: recurringList.filter { $0.id == "cal-later" }, nextCursor: nil, paged: true)
+            }
+            return JobsPage(
+                work: jobList.filter(group.contains),
+                recurring: group == .active
+                    ? recurringList.filter { $0.state != "cancelled" && $0.id != "cal-later" }
+                    : group == .closed ? recurringList.filter { $0.state == "cancelled" } : [],
+                nextCursor: group == .active ? "fixture-agents-more" : nil, paged: true)
+        }
+        return JobsPage(
             work: jobList.filter(group.contains).sorted { ($0.updatedAt ?? "") > ($1.updatedAt ?? "") },
             recurring: group == .active ? recurringList : [], nextCursor: nil, paged: true)
     }

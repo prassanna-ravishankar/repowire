@@ -21,7 +21,7 @@ final class AccessibilityAuditTests: XCTestCase {
         for appearance in ["light", "dark"] {
             let app = XCUIApplication.fixtures(appearance: appearance)
             app.launch()
-            app.tab("Jobs")
+            app.tab("Agents")
             app.staticTexts["Dependency audit"].waitToAppear()
             try audit(app, "jobs")
             app.buttons["jobs.recurring.cal-audit"].waitToAppear().tap()
@@ -33,6 +33,7 @@ final class AccessibilityAuditTests: XCTestCase {
             try audit(app, "run details")
             app.navigationBars.buttons.firstMatch.tap()
             app.navigationBars.buttons.firstMatch.tap()
+            app.reveal(app.buttons["agents.history"]).tap()
             app.reveal(app.buttons["jobs.past"]).tap()
             app.staticTexts["Flaky test triage"].waitToAppear().tap()
             app.staticTexts["Fixed a race in the demotion test."].waitToAppear()
@@ -67,7 +68,7 @@ final class AccessibilityAuditTests: XCTestCase {
         // A pushed conversation hides the tab bar: put the keyboard away and go back.
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        app.tab("Jobs")
+        app.tab("Agents")
         app.staticTexts["Dependency audit"].waitToAppear()
         try audit(app, "jobs")
 
