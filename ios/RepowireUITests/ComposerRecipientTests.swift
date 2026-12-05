@@ -370,13 +370,18 @@ final class ComposerRecipientTests: XCTestCase {
             captureKeyboardSetup(app, sheet: sheet, name: "Keyboard onboarding absent; environment setup NO-OP")
             return
         }
-        let owners = app.keyboards.containing(.staticText, identifier: sentence).containing(.button, identifier: "Continue")
+        let ownerID = "UIContinuousPathIntroductionView"
+        let owners = app.otherElements.matching(identifier: ownerID)
+        let windows = app.windows.containing(.other, identifier: ownerID).containing(.keyboard, identifier: nil)
         XCTAssertEqual(tutorials.count, 1, "Unsupported keyboard tutorial identity; no action")
         XCTAssertEqual(continues.count, 1, "Ambiguous Continue; no action")
         XCTAssertEqual(app.keyboards.count, 1, "Keyboard ownership must be unique")
-        XCTAssertEqual(owners.count, 1, "Exact tutorial and Continue must share one native Keyboard; no alternate container")
-        let keyboard = owners.element(boundBy: 0)
-        let button = keyboard.buttons.matching(NSPredicate(format: "label == %@", "Continue"))
+        XCTAssertEqual(owners.count, 1, "Observed native tutorial owner must be unique; no alternate container")
+        XCTAssertEqual(windows.count, 1, "Tutorial owner and native Keyboard must share one actual AX window")
+        let owner = owners.element(boundBy: 0)
+        XCTAssertEqual(owner.staticTexts.matching(NSPredicate(format: "label == %@", sentence)).count, 1)
+        let keyboard = app.keyboards.element(boundBy: 0)
+        let button = owner.buttons.matching(NSPredicate(format: "label == %@", "Continue"))
         XCTAssertEqual(button.count, 1)
         XCTAssertTrue(button.element(boundBy: 0).isEnabled && button.element(boundBy: 0).isHittable)
         let destinations = sheet.staticTexts.matching(identifier: "composer.destination")
@@ -391,7 +396,7 @@ final class ComposerRecipientTests: XCTestCase {
         let keyboardIdentifier = keyboard.identifier
         button.element(boundBy: 0).tap()  // Exactly one explicit environment action.
         let ready = NSPredicate { _, _ in
-            guard tutorials.count == 0, continues.count == 0, sheet.exists, app.alerts.count == 0,
+            guard tutorials.count == 0, continues.count == 0, owners.count == 0, sheet.exists, app.alerts.count == 0,
                 app.keyboards.count == 1, destinations.count == 1, originals.count == 1, content.count == 1,
                 app.keyboards.element(boundBy: 0).identifier == keyboardIdentifier,
                 app.keyboards.element(boundBy: 0).isHittable,
