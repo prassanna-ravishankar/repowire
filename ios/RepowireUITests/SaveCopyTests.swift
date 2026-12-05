@@ -9,7 +9,7 @@ final class SaveCopyTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testObserveRealExporterAccessibilityContractWithoutAction() {
+    func testObserveRealExporterAccessibilityContractWithoutAction() throws {
         let app = XCUIApplication.fixtures(extra: ["-filesMetadataFixture", "saveCopy"])
         app.launch()
         app.tab("Conversation")
@@ -70,9 +70,11 @@ final class SaveCopyTests: XCTestCase {
             facts["header_descendants_truncated"] = total > 128
             facts["header_descendants"] = (0..<min(total, 128)).map { index in
                 let element = descendants.element(boundBy: index)
-                return ["type": String(describing: element.elementType), "identifier": element.identifier,
-                        "label": element.label, "value": String(describing: element.value),
-                        "frame": String(describing: element.frame), "hittable": String(element.isHittable)]
+                return [
+                    "type": String(describing: element.elementType), "identifier": element.identifier,
+                    "label": element.label, "value": String(describing: element.value),
+                    "frame": String(describing: element.frame), "hittable": String(element.isHittable),
+                ]
             }
         }
         let windowCount = app.windows.count
@@ -81,7 +83,7 @@ final class SaveCopyTests: XCTestCase {
         facts["window_frames"] = (0..<min(windowCount, 16)).map {
             String(describing: app.windows.element(boundBy: $0).frame)
         }
-        let data = try! JSONSerialization.data(withJSONObject: facts, options: [.prettyPrinted, .sortedKeys])
+        let data = try JSONSerialization.data(withJSONObject: facts, options: [.prettyPrinted, .sortedKeys])
         let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
         attachment.name = "Observation only; all action and readiness acceptance flags false"
         attachment.lifetime = .keepAlways
