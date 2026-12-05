@@ -36,6 +36,10 @@ struct ToolActivityView: View {
             Text("Retained observations · partial coverage").font(.caption).foregroundStyle(Theme.Palette.muted)
             if clipped { Text("The device's retained activity snapshot has been clipped.").font(.caption) }
             if row.state.conflict { Text("Conflicting observations. Outcome is unknown.") }
+            if row.localConflict { Text("The client observed inconsistent data for one repeated event ID.") }
+            if row.clippedUncertainty {
+                Text("Evicted observations may include conflicting evidence. Outcome remains unknown until a fresh retained snapshot.")
+            }
             if let observation = row.observation {
                 Text("Command preview").font(.caption)
                 Text(observation.command).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
@@ -59,6 +63,10 @@ struct ToolActivityView: View {
     }
 
     private var status: String {
+        if row.clippedUncertainty {
+            return
+                "\(row.state.lifecycle == "ended" ? "Ended" : row.state.lifecycle == "running" ? "Last observed running" : "Lifecycle unknown") · outcome unknown · snapshot clipped"
+        }
         if row.state.conflict { return "\(row.state.lifecycle == "ended" ? "Ended" : "Lifecycle unknown") · outcome unknown · conflict" }
         if row.state.lifecycle == "running" { return "Last observed running · outcome unknown" }
         return
