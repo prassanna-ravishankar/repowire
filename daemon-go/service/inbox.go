@@ -59,6 +59,7 @@ type InboxStore interface {
 	AllUnrepliedInboxAsks(ctx context.Context) ([]state.InboxItem, error)
 	UnresolvedOutboundAsks(ctx context.Context, cid string) ([]state.InboxItem, error)
 	HasInboxAnswer(ctx context.Context, cid string) (bool, error)
+	HasBareAckForOutbound(ctx context.Context, cid, asker string) (bool, error)
 	InboxThreadRef(ctx context.Context, cid, surface string) (string, error)
 	MarkInboxRead(ctx context.Context, id, surface string) (bool, error)
 	MarkInboxReplied(ctx context.Context, id string, reply state.InboxReply) (bool, error)
@@ -665,7 +666,8 @@ func (i *Inbox) SweepLost(ctx context.Context) (int, error) {
 	}
 	// The human's own sends that closed with no outcome recorded (before
 	// #762 item 5, or while the daemon was down): answered when the agent's
-	// answer reached the inbox, else lost. Quiet, like the asks above.
+	// answer reached the inbox or an accepted bare ack remains in the ledger,
+	// else lost. Quiet, like the asks above. Existing outcomes are not rewritten.
 	sends, err := i.store.UnresolvedOutboundAsks(ctx, "")
 	if err != nil {
 		return lost, err
@@ -681,6 +683,10 @@ func (i *Inbox) SweepLost(ctx context.Context) (int, error) {
 		if answered, err := i.store.HasInboxAnswer(ctx, item.CorrelationID); err != nil {
 			return lost, err
 		} else if answered {
+			outcome, why = OutcomeAnswered, ""
+		} else if acked, err := i.store.HasBareAckForOutbound(ctx, item.CorrelationID, item.FromPeerID); err != nil {
+			return lost, err
+		} else if acked {
 			outcome, why = OutcomeAnswered, ""
 		}
 		if _, err := i.resolve(ctx, item, outcome, daemonResolver, "", why, false); err != nil {

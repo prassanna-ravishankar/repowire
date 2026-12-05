@@ -478,6 +478,39 @@ func (s *Store) HasInboxAnswer(ctx context.Context, cid string) (bool, error) {
 	return n > 0, nil
 }
 
+// HasBareAckForOutbound recognizes accepted bare-ack closure evidence for an
+// unresolved outbound ask. Inspect every terminal row before checking identity:
+// filtering by asker/reason first would hide contradictory evidence. It reads
+// no reply bodies and never identifies a responder or current execution.
+func (s *Store) HasBareAckForOutbound(ctx context.Context, cid, asker string) (bool, error) {
+	if cid == "" || asker == "" {
+		return false, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT kind, status, from_peer_id,
+  CASE WHEN json_valid(detail_json) THEN json_extract(detail_json, '$.close_reason') END
+  FROM delivery_traces WHERE trace_id = ? AND stage = 'closed'`, cid)
+	if err != nil {
+		return false, fmt.Errorf("bare ack evidence: %w", err)
+	}
+	defer rows.Close()
+	found, consistent := false, true
+	for rows.Next() {
+		var kind, status string
+		var from, reason sql.NullString
+		if err := rows.Scan(&kind, &status, &from, &reason); err != nil {
+			return false, fmt.Errorf("bare ack evidence: %w", err)
+		}
+		found = true
+		if kind != "ask" || status != "ok" || !from.Valid || from.String != asker || !reason.Valid || reason.String != "ack" {
+			consistent = false
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("bare ack evidence: %w", err)
+	}
+	return found && consistent, nil
+}
+
 func (s *Store) unrepliedInboxAsks(ctx context.Context, where string, args ...any) ([]InboxItem, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+inboxColumns+` FROM inbox_items
 		WHERE direction = ? AND kind = 'ask' AND replied_at IS NULL`+where+`
