@@ -44,16 +44,19 @@ type rpcReply struct {
 }
 
 type Bridge struct {
-	ctx             context.Context
-	version         string
-	commandActivity atomic.Bool
-	app             *websocket.Conn
-	appWrite        sync.Mutex
-	nextID          atomic.Int64
-	rpcMu           sync.Mutex
-	pending         map[int64]chan rpcReply
-	threadsMu       sync.Mutex
-	threads         map[string]*threadPeer
+	ctx                    context.Context
+	version                string
+	commandActivity        atomic.Bool
+	activityDiagnosticOnce sync.Once
+	activityReporter       *activityDiagnosticReporter
+	activityDiagnostics    atomic.Pointer[activityConnectionDiagnostics]
+	app                    *websocket.Conn
+	appWrite               sync.Mutex
+	nextID                 atomic.Int64
+	rpcMu                  sync.Mutex
+	pending                map[int64]chan rpcReply
+	threadsMu              sync.Mutex
+	threads                map[string]*threadPeer
 	// closed tracks threads whose peer an operator closed (#530); guarded by threadsMu.
 	closed map[string]tombstone
 	// internal holds the runtime's own helper threads (see meshThread), so
@@ -220,6 +223,7 @@ func (b *Bridge) serveApp(conn *websocket.Conn) error {
 	}
 	_ = json.Unmarshal(initResult, &initialized)
 	b.commandActivity.Store(commandProfileSupported(initialized.UserAgent))
+	b.initializeActivityDiagnostics(initialized.UserAgent)
 	defer b.commandActivity.Store(false)
 	if err := b.notify(b.ctx, "initialized", map[string]any{}); err != nil {
 		return fmt.Errorf("acknowledge Codex App Server initialization: %w", err)
