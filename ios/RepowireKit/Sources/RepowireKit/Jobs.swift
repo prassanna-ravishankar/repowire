@@ -14,6 +14,16 @@ public struct RecurringJob: Codable, Hashable, Sendable, Identifiable {
     public var execution: JobExecution?
 
     public var id: String { calendarId }
+
+    /// States of the loaded records explicitly linked to this calendar.
+    /// A missing state remains an unknown item rather than disappearing.
+    public func loadedRunStates(in work: [Job]) -> [String?] {
+        Set(work.filter { $0.calendarId == id }.map(\.state)).sorted { first, second in
+            guard let first else { return false }
+            guard let second else { return true }
+            return first < second
+        }
+    }
 }
 
 /// Uses the calendar's recorded occurrence creation time, never its edit time.

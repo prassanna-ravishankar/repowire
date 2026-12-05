@@ -28,6 +28,15 @@ import Testing
         #expect(RecurringJobSort.latestRunCreated.sorted(jobs).map(\.id) == ["new", "a", "z", "invalid", "unpaired"])
     }
 
+    @Test func `linked missing-state work remains visible and unrelated same-title work does not join`() throws {
+        let calendar = RecurringJob(calendarId: "cal-a", title: "Same title")
+        let work = try decode(
+            [Job].self,
+            #"[{"work_id":"unknown","title":"Same title","source_kind":"calendar","source_id":"cal-a"},{"work_id":"running","state":"running","source_kind":"calendar","source_id":"cal-a"},{"work_id":"other","state":"failed","title":"Same title","source_kind":"calendar","source_id":"cal-b"}]"#
+        )
+        #expect(calendar.loadedRunStates(in: work) == ["running", nil])
+    }
+
     @Test func `name sort remains stable when unrelated calendars have the same friendly title`() {
         let jobs = [RecurringJob(calendarId: "z", title: "Same"), RecurringJob(calendarId: "a", title: "Same")]
         #expect(RecurringJobSort.name.sorted(jobs).map(\.id) == ["a", "z"])
