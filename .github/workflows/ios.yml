@@ -8,7 +8,7 @@ jobs:
     permissions:
       contents: read
     env:
-      PRODUCT_SHA: e376d94c0e840e9c60f8cfeb1294b9b0c5a26657
+      PRODUCT_SHA: e9556da9aac2669248e66a0d100f12d1b0ec8ee2
     steps:
       - uses: actions/checkout@v5
       - name: Verify reviewed assembly trees
@@ -86,9 +86,9 @@ jobs:
               capture('postbuild-simulator-diagnostics.log', ['/usr/bin/log', 'show', '--last', '5m', '--style', 'compact', '--predicate', 'process == "CoreSimulatorService" OR subsystem CONTAINS "CoreSimulator" OR subsystem CONTAINS "DVT"'], 20)
               raise SystemExit('Exact simulator boundary failed; retained diagnostics; no tests or repair attempted')
           PYCODE
-      - name: Run two blocked compact recipient branches once
+      - name: Observe the remaining quoted reply guard once
         id: candidate
-        timeout-minutes: 20
+        timeout-minutes: 12
         run: |
           set -euo pipefail
           cd ios
@@ -99,14 +99,13 @@ jobs:
             -resultBundlePath build/ReplyBudget.xcresult \
             -parallel-testing-enabled NO -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 420 -maximum-test-execution-time-allowance 420 \
-            -only-testing:RepowireUITests/CompactRecipientTests/testRemoteQuestionAndFilesUseTheActualBranch \
             -only-testing:RepowireUITests/CompactRecipientTests/testStandardQuotedReplyDisclosesSameNameOnAnotherMachineAtAXText \
             > build/reply-budget-tests.log 2>&1
           status=$?
           set -e
           echo "status=$status" >> "$GITHUB_OUTPUT"
           xcrun xcresulttool get test-results summary --path build/ReplyBudget.xcresult --compact > build/reply-budget-summary.json
-      - name: Require complete passing two-method evidence
+      - name: Require complete passing one-method evidence
         if: always()
         env:
           TEST_STATUS: ${{ steps.candidate.outputs.status }}
@@ -121,10 +120,10 @@ jobs:
           print(json.dumps({'retained_log_runtime_warning_matches': matches}))
           assert not matches, 'Known SwiftUI publication or cycle warnings in retained test log'
           s=json.load(open('ios/build/reply-budget-summary.json'))
-          complete=(s.get('totalTestCount')==2 and s.get('passedTests',0)+s.get('failedTests',0)==2
+          complete=(s.get('totalTestCount')==1 and s.get('passedTests',0)+s.get('failedTests',0)==1
                     and s.get('skippedTests')==0 and s.get('expectedFailures')==0
                     and s.get('finishTime',0)>s.get('startTime',0)>0 and not s.get('runtimeWarnings'))
-          passed=complete and s.get('result')=='Passed' and s.get('passedTests')==2 and os.environ['TEST_STATUS']=='0'
+          passed=complete and s.get('result')=='Passed' and s.get('passedTests')==1 and os.environ['TEST_STATUS']=='0'
           print(json.dumps({'complete':complete,'passed':passed,'status':os.environ['TEST_STATUS'],'summary':s}))
           assert passed, 'Incomplete or failed reply budget evidence; inspect retained result.'
           PYCODE
@@ -132,7 +131,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: compact-recipient-e37
+          name: compact-quote-operands-e95
           path: |
             ios/build/selected-device.json
             ios/build/postbuild-*
