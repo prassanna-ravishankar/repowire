@@ -18,7 +18,7 @@ func (b *Bridge) postToolObservation(params, item map[string]any, phase string, 
 		d.noteReason(diagStartTurnMismatch)
 		return
 	}
-	observation, ok := mapToolObservation(p.id, turn, item, phase)
+	observation, ok := mapToolResultObservation(p.id, turn, item, phase)
 	if !ok {
 		d.noteReason(diagInvalidTool)
 		return

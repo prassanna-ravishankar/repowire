@@ -19,6 +19,9 @@ import (
 )
 
 func toolAdmissionFixture(t *testing.T) (*Hub, *state.Store, string, proto.PeerID, *websocket.Conn, *commandAdmission) {
+	return toolAdmissionMachineFixture(t, "fixture")
+}
+func toolAdmissionMachineFixture(t *testing.T, machine string) (*Hub, *state.Store, string, proto.PeerID, *websocket.Conn, *commandAdmission) {
 	t.Helper()
 	ctx := context.Background()
 	h := newTestHub(t)
@@ -30,7 +33,7 @@ func toolAdmissionFixture(t *testing.T) (*Hub, *state.Store, string, proto.PeerI
 	t.Cleanup(func() { s.Close() })
 	h.store = s
 	cwd := t.TempDir()
-	id, _, err := h.reg.AllocateAndRegister(ctx, peer.AllocateParams{Circle: "fixture", Backend: proto.AgentCodex, Path: &cwd, Machine: "fixture", Role: proto.RoleAgent, Provenance: &proto.Provenance{Source: proto.SourceCodexAppServer, Addressable: true}})
+	id, _, err := h.reg.AllocateAndRegister(ctx, peer.AllocateParams{Circle: "fixture", Backend: proto.AgentCodex, Path: &cwd, Machine: machine, Role: proto.RoleAgent, Provenance: &proto.Provenance{Source: proto.SourceCodexAppServer, Addressable: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
