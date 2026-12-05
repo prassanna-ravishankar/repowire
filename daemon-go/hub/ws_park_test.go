@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -69,49 +67,6 @@ func parkedEvents(h *Hub) int {
 	return n
 }
 
-// connectAndCollect connects as the peer and returns the delivery ids
-// replayed to it: it reads until want notifies arrive (encoding an oversized
-// row first can take a while under -race on a slow runner), or, when want is
-// 0, until a quiet second passes.
-func connectAndCollect(t *testing.T, h *Hub, id proto.PeerID, want int) []string {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(h.HandleWS))
-	defer srv.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	c, _, err := websocket.Dial(ctx, "ws"+srv.URL[len("http"):], nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.CloseNow()
-	path := "/work/app"
-	accepting := proto.Provenance{Source: proto.SourceCodexAppServer, Addressable: true}
-	if err := wsjson.Write(ctx, c, proto.ConnectFrame{Type: proto.FrameConnect, DisplayName: "app-codex", Circle: "c", Backend: proto.AgentCodex, Role: proto.RoleAgent, Path: &path, PeerID: &id, Provenance: &accepting}); err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for want == 0 || len(got) < want {
-		readCtx := ctx
-		if want == 0 {
-			var cancelQuiet context.CancelFunc
-			readCtx, cancelQuiet = context.WithTimeout(ctx, time.Second)
-			defer cancelQuiet()
-		}
-		var frame map[string]any
-		if err := wsjson.Read(readCtx, c, &frame); err != nil {
-			if want > 0 {
-				// Short of want: name why the read ended (#825).
-				t.Logf("connectAndCollect: read ended after %v: %v", got, err)
-			}
-			return got
-		}
-		if frame["type"] == string(proto.FrameNotify) {
-			got = append(got, frame["delivery_id"].(string))
-		}
-	}
-	return got
-}
-
 // TestReplayParksAFrameNoPeerCouldRead: the rows before and after it are
 // delivered on the same reconnect; it is kept, journaled once, and never
 // tried again.
@@ -121,8 +76,18 @@ func TestReplayParksAFrameNoPeerCouldRead(t *testing.T) {
 	if got := connectAndCollect(t, h, id, 2); strings.Join(got, ",") != "d-1,d-3" {
 		t.Fatalf("replayed %v, want d-1,d-3", got)
 	}
-	if kept, err := store.DeliveryQueued(ctx, "d-huge", time.Now()); err != nil || !kept {
-		t.Fatalf("the parked row must be kept until its TTL: %v %v", kept, err)
+	// The helper joins this connection's handler before returning: these are
+	// physical-presence checks after replay/deletion, not an empty replay list
+	// mistaken for deletion (parked rows are omitted from that list).
+	now := time.Now()
+	for _, deliveryID := range []string{"d-1", "d-huge", "d-3"} {
+		kept, err := store.DeliveryQueued(ctx, deliveryID, now)
+		if err != nil || kept != (deliveryID == "d-huge") {
+			t.Fatalf("physical queue after handler joined: %s present=%v: %v", deliveryID, kept, err)
+		}
+	}
+	if eligible, err := store.ListDeliveries(ctx, string(id), 10, now); err != nil || len(eligible) != 0 {
+		t.Fatalf("unexpired huge row must remain parked, not replayable: %v %v", eligible, err)
 	}
 	if n := parkedEvents(h); n != 1 {
 		t.Fatalf("delivery_parked events = %d, want 1", n)
