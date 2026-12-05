@@ -84,7 +84,7 @@ final class ToolMetadataActivityTests: XCTestCase {
         let keyboards = app.keyboards.allElementsBoundByIndex.map { $0.frame }
         let assistants = app.otherElements.matching(identifier: "SystemInputAssistantView").allElementsBoundByIndex.map { $0.frame }
         let tabs = app.tabBars.allElementsBoundByIndex.map { $0.frame }
-        let zooms = app.buttons.matching(identifier: "conversation.zoom").allElementsBoundByIndex.map { $0.frame }
+        let zooms = app.segmentedControls.matching(identifier: "conversation.zoom").allElementsBoundByIndex.map { $0.frame }
         let top = (nav + zooms).map { $0.maxY }.max() ?? window.maxY
         let bottom =
             ([window.maxY] + fields.map { $0.minY } + keyboards.map { $0.minY } + assistants.map { $0.minY } + tabs.map { $0.minY }).min()

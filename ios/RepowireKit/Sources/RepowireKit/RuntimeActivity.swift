@@ -245,8 +245,10 @@ public struct ActivityWindow: Sendable {
         if let index = records.firstIndex(where: { $0.scope == scope && $0.eventId == event.id }) {
             // Bounded LOCAL evidence, never a fabricated daemon envelope/event.
             if records[index].activity != activity { records[index].localConflict = true }
-            records[index].sourceInconsistent =
-                records[index].sourceInconsistent || activity.observation?.toolValue?.sourceInconsistent == true
+            if NativeIdentity(records[index].activity).agrees(with: NativeIdentity(activity)) {
+                records[index].sourceInconsistent =
+                    records[index].sourceInconsistent || activity.observation?.toolValue?.sourceInconsistent == true
+            }
             return
         }
         guard let encoded = try? JSONEncoder().encode(activity) else { return }

@@ -297,4 +297,31 @@ import Testing
         }
     }
 
+    @Test func `same event ID with another native identity cannot attribute its source flag to the retained call`() throws {
+        let values = try roots()
+        let original = try decode(#require(values["dynamic-start"]))
+        for mismatch in ["item_id", "turn_id", "kind"] {
+            var other = try #require(values[mismatch == "kind" ? "mcp-start-null-error" : "dynamic-start-unexpected-success-inconsistent"])
+            var observation = try #require(other["observation"] as? [String: Any])
+            if mismatch == "kind" {
+                observation["error_present"] = true
+                observation["source_inconsistent"] = true
+            } else {
+                observation[mismatch] = "different-native-identity"
+                if mismatch == "turn_id" { other["turn_id"] = "different-native-identity" }
+            }
+            other["observation"] = observation
+            other["subject_id"] = original.runtimeActivity?.subjectId
+            other["id"] = original.id
+            let conflicting = try decode(other)
+            #expect(conflicting.runtimeActivity?.observation?.toolValue?.sourceInconsistent == true)
+            var window = ActivityWindow(observationLimit: 1)
+            window.ingest(original, scope: scope())
+            for _ in 0..<100 { window.ingest(conflicting, scope: scope()) }
+            let row = try #require(window.rows(for: scope()).first)
+            #expect(row.localConflict && row.state.outcome == "unknown" && !row.sourceInconsistent && !window.clipped)
+            #expect(row.observation == original.runtimeActivity?.observation)
+        }
+    }
+
 }
