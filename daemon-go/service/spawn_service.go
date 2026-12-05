@@ -321,11 +321,15 @@ func (s *SpawnService) CodexOnHooks(env map[string]string) bool {
 // pane would register but never receive a message (#567). source names where
 // the launch came from, for the hint.
 func (s *SpawnService) CheckCodexLaunch(command, source string) error {
+	return s.checkCodexLaunch(command, source, s.env)
+}
+
+func (s *SpawnService) checkCodexLaunch(command, source string, env map[string]string) error {
 	words, ok := splitShellWords(command)
 	if !ok {
 		return nil
 	}
-	env := codexLaunchEnv(words[:programIndex(words)], s.env)
+	env = codexLaunchEnv(words[:programIndex(words)], env)
 	reason := CodexEmbeddedReason(command, env)
 	if reason == "" || s.CodexOnHooks(env) {
 		return nil
@@ -483,7 +487,15 @@ func (s *SpawnService) Spawn(cfg SpawnConfig) (SpawnResult, error) {
 	}
 	cfg.Path = resolvedPath
 	cfg.Command = command
-	return s.Launch(s.withEnv(cfg))
+	cfg = s.withEnv(cfg)
+	// Callers may build a final command after ResolveCommand. Check that
+	// exact command and merged launch environment before any container launch.
+	if cfg.Backend == proto.AgentCodex {
+		if err := s.checkCodexLaunch(command, "final spawn command", cfg.Env); err != nil {
+			return SpawnResult{}, err
+		}
+	}
+	return s.Launch(cfg)
 }
 
 func (s *SpawnService) withEnv(cfg SpawnConfig) SpawnConfig {
