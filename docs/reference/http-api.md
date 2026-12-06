@@ -213,6 +213,47 @@ A JSON request body over 1 MiB, on any control route and on `/mcp`, is also a 41
 
 The design is in `rfcs/text-limits.md`.
 
+## Tool calls in a transcript turn
+
+`GET /peers/{peer}/transcript` and `GET /peers/{peer}/timeline` return an
+assistant turn's tool calls as a tree, grouped by the daemon so clients only
+render it. A turn's `tool_calls` are its own calls; a call that started a
+subagent carries that subagent's run under `subagent`, whose `tool_calls` have
+the same shape, to any depth.
+
+```json
+"tool_calls": [{
+  "id": "toolu_01F3…", "name": "Agent", "input": "{\"description\":\"run tests\"…",
+  "status": "done", "started_at": "2026-12-06T10:00:01Z", "ended_at": "2026-12-06T10:00:09Z",
+  "subagent": {
+    "id": "a9a887e26cee5ce7d", "type": "general-purpose", "description": "run tests",
+    "status": "done", "started_at": "…", "ended_at": "…", "text": "tests pass",
+    "tool_calls": [{"id": "toolu_…", "name": "Bash", "input": "{\"command\":\"go test\"}",
+                    "status": "failed", "error": "FAIL hub", "started_at": "…", "ended_at": "…"}]
+  }
+}]
+```
+
+- **`status`** is `running`, `done` or `failed`. It is absent on turns that only a
+  live event recorded; read absent as `done`. `error` is the first line of a
+  failed call's result, at most 200 characters.
+- **`input`** is at most 300 characters, as before. Older readers that treat
+  `tool_calls` as `{name, input}[]` keep working; every other field is optional.
+- **Turns with tool calls but no final text** are returned with `text: ""`.
+- **Claude Code:** status comes from each call's `tool_result` (`is_error` means
+  failed). Subagents are read from `<session>/subagents/agent-<id>.jsonl`, linked
+  to their call by the `toolUseId` in `agent-<id>.meta.json`. A background
+  subagent still at work shows `running`, and so does its call.
+- **Codex:** one assistant turn per Codex turn, with its final answer (its latest
+  commentary until there is one). Calls come from the rollout's `item_completed`
+  events; a model-level call still waiting for its output shows `running`. A
+  `spawn_agent` call nests the subagent thread's own rollout.
+- **Live updates:** the WebSocket `chat_turn` and `chat_turn_delta` events are a
+  signal, not the tree. On one for the peer, refetch the timeline. The daemon
+  reads the transcript as the runtime writes it, so running calls appear there
+  before the turn ends, and a live turn shows history's tree in place of the
+  names its event carried.
+
 ## Who wrote a transcript turn
 
 `GET /peers/{peer}/transcript`, `GET /peers/{peer}/timeline` and timeline search

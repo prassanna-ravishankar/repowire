@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,15 +26,17 @@ import (
 )
 
 type historyTurn struct {
-	Role       string              `json:"role"`
-	Text       string              `json:"text"`
-	Timestamp  string              `json:"timestamp"`
-	SessionID  string              `json:"session_id"`
-	TurnID     string              `json:"turn_id"`
-	ToolCalls  []map[string]string `json:"tool_calls"`
-	Provenance *Provenance         `json:"provenance,omitempty"` // user turns only
-	LineOffset int                 `json:"-"`
-	runtime    turnRuntime         // how the runtime recorded a user turn
+	Role       string      `json:"role"`
+	Text       string      `json:"text"`
+	Timestamp  string      `json:"timestamp"`
+	SessionID  string      `json:"session_id"`
+	TurnID     string      `json:"turn_id"`
+	ToolCalls  []toolCall  `json:"tool_calls"`
+	Provenance *Provenance `json:"provenance,omitempty"` // user turns only
+	LineOffset int         `json:"-"`
+	runtime    turnRuntime // how the runtime recorded a user turn
+	source     string      // the transcript it was read from
+	backend    string
 }
 type historyResult struct {
 	Turns                    []historyTurn
@@ -349,7 +352,8 @@ func toolSummary(value any) string {
 
 // claudeHistoryFiles bounds claudeHistoryCache: the transcripts read most
 // recently stay parsed; the rest are parsed again when next asked for.
-const claudeHistoryFiles = 16
+// Subagent transcripts share it with the sessions that started them.
+const claudeHistoryFiles = 64
 
 // claudeHistoryCache parses each Claude Code transcript once and then only
 // what was appended (#666): a long session's file reaches tens of MB, and
@@ -484,31 +488,58 @@ func parseClaudeHistory(path string) []historyTurn {
 // claudeHistoryParser turns transcript entries into history turns, one entry
 // at a time, so an append-only transcript can be parsed incrementally
 // (claudeHistoryCache). An assistant turn stays pending until the next user
-// turn; turns() includes it.
+// turn; turns() includes it. A tool call is running until its tool_result
+// arrives, which may be after its turn is done.
 type claudeHistoryParser struct {
 	sessionFallback string
-	offset          int // decoded entries fed so far
+	source          string
+	sidechain       bool // a subagent's transcript: every entry is a sidechain
+	offset          int  // decoded entries fed so far
 	done            []historyTurn
 	assistant       *historyTurn
+	calls           map[string]callRef
 }
 
+// callRef locates a tool call: turn indexes done, or is len(done) for the
+// pending assistant turn, which is the next one done.
+type callRef struct{ turn, call int }
+
 func newClaudeHistoryParser(path string) *claudeHistoryParser {
-	return &claudeHistoryParser{sessionFallback: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), done: []historyTurn{}}
+	return &claudeHistoryParser{sessionFallback: strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), source: path,
+		sidechain: filepath.Base(filepath.Dir(path)) == "subagents", done: []historyTurn{}, calls: map[string]callRef{}}
 }
 
 func (p *claudeHistoryParser) flush() {
-	if p.assistant != nil && p.assistant.Text != "" {
+	if p.assistant != nil && (p.assistant.Text != "" || len(p.assistant.ToolCalls) > 0) {
 		p.done = append(p.done, *p.assistant)
 	}
 	p.assistant = nil
 }
 
-// turns returns the parsed turns so far; the slice is the caller's.
+func (p *claudeHistoryParser) call(id string) *toolCall {
+	ref, ok := p.calls[id]
+	if !ok {
+		return nil
+	}
+	if ref.turn < len(p.done) {
+		return &p.done[ref.turn].ToolCalls[ref.call]
+	}
+	if p.assistant != nil && ref.call < len(p.assistant.ToolCalls) {
+		return &p.assistant.ToolCalls[ref.call]
+	}
+	return nil
+}
+
+// turns returns the parsed turns so far; the slice and their tool calls are
+// the caller's, since a later tool_result updates the parser's own.
 func (p *claudeHistoryParser) turns() []historyTurn {
 	out := make([]historyTurn, len(p.done), len(p.done)+1)
 	copy(out, p.done)
-	if p.assistant != nil && p.assistant.Text != "" {
+	if p.assistant != nil && (p.assistant.Text != "" || len(p.assistant.ToolCalls) > 0) {
 		out = append(out, *p.assistant)
+	}
+	for i := range out {
+		out[i].ToolCalls = cloneCalls(out[i].ToolCalls)
 	}
 	return out
 }
@@ -520,8 +551,12 @@ func (p *claudeHistoryParser) feed(entry map[string]any) {
 	if typ != "user" && typ != "assistant" {
 		return
 	}
+	if sidechain, _ := entry["isSidechain"].(bool); sidechain && !p.sidechain {
+		return // a subagent's entry written inline: read from its own transcript
+	}
 	message, _ := entry["message"].(map[string]any)
 	content := message["content"]
+	timestamp, _ := entry["timestamp"].(string)
 	if typ == "user" {
 		if values, ok := content.([]any); ok && len(values) > 0 {
 			allTools := true
@@ -529,6 +564,11 @@ func (p *claudeHistoryParser) feed(entry map[string]any) {
 				item, _ := raw.(map[string]any)
 				if item["type"] != "tool_result" {
 					allTools = false
+					continue
+				}
+				id, _ := item["tool_use_id"].(string)
+				if call := p.call(id); call != nil {
+					claudeToolResult(call, item, entry)
 				}
 			}
 			if allTools {
@@ -545,13 +585,12 @@ func (p *claudeHistoryParser) feed(entry map[string]any) {
 		if session == "" {
 			session = p.sessionFallback
 		}
-		timestamp, _ := entry["timestamp"].(string)
 		origin, _ := entry["origin"].(map[string]any)
 		originKind, _ := origin["kind"].(string)
 		isMeta, _ := entry["isMeta"].(bool)
 		compact, _ := entry["isCompactSummary"].(bool)
-		p.done = append(p.done, historyTurn{Role: "user", Text: text, Timestamp: timestamp, SessionID: session, TurnID: fmt.Sprintf("history:%s:%d", session, offset), ToolCalls: []map[string]string{}, LineOffset: offset,
-			runtime: turnRuntime{backend: "claude-code", raw: raw, originKind: originKind, isMeta: isMeta, compact: compact}})
+		p.done = append(p.done, historyTurn{Role: "user", Text: text, Timestamp: timestamp, SessionID: session, TurnID: fmt.Sprintf("history:%s:%d", session, offset), ToolCalls: []toolCall{}, LineOffset: offset,
+			runtime: turnRuntime{backend: "claude-code", raw: raw, originKind: originKind, isMeta: isMeta, compact: compact}, source: p.source, backend: "claude-code"})
 		return
 	}
 	session, _ := entry["sessionId"].(string)
@@ -569,7 +608,7 @@ func (p *claudeHistoryParser) feed(entry map[string]any) {
 		if id == "" {
 			id = fmt.Sprintf("history:%s:%d", session, offset)
 		}
-		p.assistant = &historyTurn{Role: "assistant", SessionID: session, TurnID: id, ToolCalls: []map[string]string{}}
+		p.assistant = &historyTurn{Role: "assistant", SessionID: session, TurnID: id, ToolCalls: []toolCall{}, Timestamp: timestamp, LineOffset: offset, source: p.source, backend: "claude-code"}
 	}
 	if values, ok := content.([]any); ok {
 		for _, raw := range values {
@@ -579,62 +618,153 @@ func (p *claudeHistoryParser) feed(entry map[string]any) {
 				if name == "" {
 					name = "unknown"
 				}
-				p.assistant.ToolCalls = append(p.assistant.ToolCalls, map[string]string{"name": name, "input": toolSummary(item["input"])})
+				id, _ := item["id"].(string)
+				p.assistant.ToolCalls = append(p.assistant.ToolCalls, toolCall{ID: id, Name: name, Input: toolSummary(item["input"]), Status: toolRunning, StartedAt: timestamp})
+				if id != "" {
+					p.calls[id] = callRef{turn: len(p.done), call: len(p.assistant.ToolCalls) - 1}
+				}
 			}
 		}
 	}
 	if text := contentText(content); text != "" {
 		p.assistant.Text = text
-		p.assistant.Timestamp, _ = entry["timestamp"].(string)
+		p.assistant.Timestamp = timestamp
 		p.assistant.LineOffset = offset
 	}
 }
+
 func parseCodexHistory(path string) []historyTurn {
+	return readCodexHistory(path).turns
+}
+
+// codexHistory is a rollout's turns, and the subagent role and task (its
+// agent path's name, else its nickname) its session_meta records when the
+// rollout is a subagent's.
+type codexHistory struct {
+	turns      []historyTurn
+	role, task string
+}
+
+// readCodexHistory reads a rollout into one user turn per user message and
+// one assistant turn per Codex turn: its tool calls, and its final answer
+// (its latest commentary until there is one). Tool calls come from the
+// item_completed events, which carry status and times; a model-level call
+// still waiting for its output shows as running. Rollouts without those
+// events fall back to the model-level calls alone.
+func readCodexHistory(path string) codexHistory {
 	entries := readJSONLines(path)
+	out := codexHistory{turns: []historyTurn{}}
 	session := strings.TrimPrefix(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), "rollout-")
-	turnID := ""
-	var pending *historyTurn
-	tools := []map[string]string{}
-	out := []historyTurn{}
+	items := slices.ContainsFunc(entries, func(entry map[string]any) bool {
+		payload, _ := entry["payload"].(map[string]any)
+		return entry["type"] == "event_msg" && payload["type"] == "item_completed"
+	})
+	turnID, segment := "", ""
+	assistants := map[string]int{} // turn id -> index in out.turns
+	final := map[string]bool{}     // the turn's text is a final answer
+	pending := map[string]callRef{}
+	threads := map[string]callRef{}
+	answered := map[string]bool{}
+	at := func(ref callRef) *toolCall { return &out.turns[ref.turn].ToolCalls[ref.call] }
+	assistant := func(offset int, timestamp string, explicit string) int {
+		id := firstNonEmptyString(explicit, turnID)
+		if id == "" {
+			if segment == "" {
+				segment = fmt.Sprintf("history:%s:%d", session, offset)
+			}
+			id = segment
+		}
+		if index, ok := assistants[id]; ok {
+			return index
+		}
+		out.turns = append(out.turns, historyTurn{Role: "assistant", SessionID: session, TurnID: id, Timestamp: timestamp, LineOffset: offset, ToolCalls: []toolCall{}, source: path, backend: "codex"})
+		assistants[id] = len(out.turns) - 1
+		return len(out.turns) - 1
+	}
+	add := func(index int, call toolCall) callRef {
+		out.turns[index].ToolCalls = append(out.turns[index].ToolCalls, call)
+		return callRef{turn: index, call: len(out.turns[index].ToolCalls) - 1}
+	}
 	for offset, entry := range entries {
 		typ, _ := entry["type"].(string)
 		payload, _ := entry["payload"].(map[string]any)
-		if typ == "session_meta" {
+		timestamp, _ := entry["timestamp"].(string)
+		switch typ {
+		case "session_meta":
 			if id, _ := payload["id"].(string); id != "" {
 				session = id
 			}
+			out.role, _ = payload["agent_role"].(string)
+			out.task = filepath.Base(stringField(payload, "agent_path"))
+			if out.task == "." || out.task == "/" {
+				out.task = ""
+			}
+			out.task = firstNonEmptyString(out.task, stringField(payload, "agent_nickname"))
 			continue
-		}
-		if typ == "turn_context" {
+		case "turn_context":
 			if id, _ := payload["turn_id"].(string); id != "" {
 				turnID = id
 			}
-			if pending != nil {
-				out = append(out, *pending)
-				pending = nil
+			continue
+		case "event_msg":
+			if payload["type"] != "item_completed" {
+				continue
+			}
+			item, _ := payload["item"].(map[string]any)
+			explicit, _ := payload["turn_id"].(string)
+			if item["type"] == "SubAgentActivity" && item["kind"] != "started" {
+				if ref, ok := threads[stringField(item, "agent_thread_id")]; ok {
+					switch item["kind"] {
+					case "completed":
+						at(ref).Status, at(ref).EndedAt = toolDone, msTime(payload["completed_at_ms"])
+					case "interrupted", "failed", "errored":
+						at(ref).Status, at(ref).EndedAt, at(ref).Error = toolFailed, msTime(payload["completed_at_ms"]), fmt.Sprint(item["kind"])
+					}
+				}
+				continue
+			}
+			call, ok := codexItemCall(payload)
+			if !ok {
+				continue
+			}
+			ref := add(assistant(offset, firstNonEmptyString(call.StartedAt, timestamp), explicit), call)
+			if call.thread != "" {
+				threads[call.thread] = ref
 			}
 			continue
-		}
-		if typ != "response_item" {
+		case "response_item":
+		default:
 			continue
 		}
 		payloadType, _ := payload["type"].(string)
-		if payloadType == "function_call" {
+		switch payloadType {
+		case "function_call", "custom_tool_call":
 			name, _ := payload["name"].(string)
 			if name == "" {
 				name = "unknown"
 			}
 			args := payload["arguments"]
+			if payloadType == "custom_tool_call" {
+				args = payload["input"]
+			}
 			if text, ok := args.(string); ok {
 				var parsed any
 				if json.Unmarshal([]byte(text), &parsed) == nil {
 					args = parsed
 				}
 			}
-			tools = append(tools, map[string]string{"name": name, "input": toolSummary(args)})
+			id, _ := payload["call_id"].(string)
+			pending[id] = add(assistant(offset, timestamp, ""), toolCall{ID: id, Name: name, Input: toolSummary(args), Status: toolRunning, StartedAt: timestamp})
 			continue
-		}
-		if payloadType != "message" {
+		case "function_call_output", "custom_tool_call_output":
+			id, _ := payload["call_id"].(string)
+			if ref, ok := pending[id]; ok {
+				answered[id] = true
+				at(ref).Status, at(ref).EndedAt = toolDone, timestamp
+			}
+			continue
+		case "message":
+		default:
 			continue
 		}
 		role, _ := payload["role"].(string)
@@ -649,28 +779,34 @@ func parseCodexHistory(path string) []historyTurn {
 		if text == "" {
 			continue
 		}
-		timestamp, _ := entry["timestamp"].(string)
 		if role == "user" {
-			// A steer can add several user items to one turn: keep each.
-			if pending != nil {
-				out = append(out, *pending)
-			}
-			pending = &historyTurn{Role: "user", Text: text, Timestamp: timestamp, SessionID: session, TurnID: fmt.Sprintf("history:%s:%d", session, offset), ToolCalls: []map[string]string{}, LineOffset: offset,
-				runtime: turnRuntime{backend: "codex", raw: raw}}
+			segment = ""
+			out.turns = append(out.turns, historyTurn{Role: "user", Text: text, Timestamp: timestamp, SessionID: session, TurnID: fmt.Sprintf("history:%s:%d", session, offset), ToolCalls: []toolCall{}, LineOffset: offset,
+				runtime: turnRuntime{backend: "codex", raw: raw}, source: path, backend: "codex"})
 			continue
 		}
-		id := turnID
-		if id == "" {
-			id = fmt.Sprintf("history:%s:%d", session, offset)
+		commentary := payload["phase"] == "commentary"
+		index := assistant(offset, timestamp, "")
+		turn := &out.turns[index]
+		if commentary && final[turn.TurnID] {
+			continue
 		}
-		out = append(out, historyTurn{Role: "assistant", Text: text, Timestamp: timestamp, SessionID: session, TurnID: id, ToolCalls: tools, LineOffset: offset})
-		tools = []map[string]string{}
+		final[turn.TurnID] = !commentary
+		turn.Text, turn.Timestamp, turn.LineOffset = text, timestamp, offset
 	}
-	if pending != nil {
-		out = append(out, *pending)
+	// With completed items recorded, a model-level call that got its output
+	// is shown by the items it ran; only one still running stays.
+	if items {
+		for i := range out.turns {
+			out.turns[i].ToolCalls = slices.DeleteFunc(out.turns[i].ToolCalls, func(call toolCall) bool {
+				_, model := pending[call.ID]
+				return model && call.thread == "" && answered[call.ID]
+			})
+		}
 	}
 	return out
 }
+
 func historyKey(turn historyTurn) string {
 	return turn.Timestamp + "|" + turn.SessionID + "|" + fmt.Sprintf("%012d", turn.LineOffset)
 }
@@ -685,6 +821,11 @@ func (h *Hub) handlePeerTranscript(w http.ResponseWriter, r *http.Request) {
 	limit := queryInt(r, "limit", 50, 1, 500)
 	turns, next := pageHistory(history.Turns, limit, r.URL.Query().Get("before"))
 	h.attachProvenance(r.Context(), turns)
+	for i := range turns {
+		if calls := withSubagents(&turns[i]); calls != nil {
+			turns[i].ToolCalls = calls
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"turns": turns, "next_before": next, "history_status": history.Status, "history_backend": history.Backend, "history_message": history.Message, "history_source": historySource(binding), "repowire_session_id": bindingField(binding, func(b *state.SessionBinding) any { return b.RepowireSessionID }), "binding_status": bindingField(binding, func(b *state.SessionBinding) any { return b.Status }), "runtime_session_id": firstHistorySession(binding, sessionID)})
 }
 func pageHistory(turns []historyTurn, limit int, before string) ([]historyTurn, any) {
@@ -711,20 +852,20 @@ func pageHistory(turns []historyTurn, limit int, before string) ([]historyTurn, 
 }
 
 type timelineItem struct {
-	ID         string              `json:"id"`
-	Kind       string              `json:"kind"`
-	Source     string              `json:"source"`
-	Timestamp  string              `json:"timestamp"`
-	SessionID  string              `json:"session_id"`
-	TurnID     string              `json:"turn_id"`
-	Role       string              `json:"role"`
-	Text       string              `json:"text"`
-	ToolCalls  []map[string]string `json:"tool_calls"`
-	PeerID     any                 `json:"peer_id"`
-	Peer       any                 `json:"peer"`
-	EventIDs   []string            `json:"event_ids"`
-	Provenance *Provenance         `json:"provenance,omitempty"` // user items only
-	turn       *historyTurn        // the history entry behind a history item
+	ID         string       `json:"id"`
+	Kind       string       `json:"kind"`
+	Source     string       `json:"source"`
+	Timestamp  string       `json:"timestamp"`
+	SessionID  string       `json:"session_id"`
+	TurnID     string       `json:"turn_id"`
+	Role       string       `json:"role"`
+	Text       string       `json:"text"`
+	ToolCalls  []toolCall   `json:"tool_calls"`
+	PeerID     any          `json:"peer_id"`
+	Peer       any          `json:"peer"`
+	EventIDs   []string     `json:"event_ids"`
+	Provenance *Provenance  `json:"provenance,omitempty"` // user items only
+	turn       *historyTurn // the history entry behind the item, when there is one
 }
 
 // withProvenance sets provenance on the user items among items: computed from
@@ -757,6 +898,17 @@ func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string
 	// identity: with a missing counterpart event or a delayed post it can pair
 	// the wrong occurrence. Stable user item ids would make it exact.
 	claim := newHistoryClaims(history.Turns)
+	// An assistant turn's tool calls are read from history, which has the
+	// whole tree (ids, status, subagents); a live event has only names. The
+	// live hooks and history share the turn id, so history's copy is found
+	// by it, and while a turn is still being written its history copy is
+	// shown in place of the streamed deltas.
+	assistants := map[string]*historyTurn{}
+	for i := range history.Turns {
+		if turn := &history.Turns[i]; turn.Role == "assistant" {
+			assistants[turn.SessionID+":"+turn.TurnID] = turn
+		}
+	}
 	for _, event := range h.reg.GetEvents() {
 		typ, _ := event["type"].(string)
 		if typ != "chat_turn" {
@@ -789,6 +941,8 @@ func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string
 		item := timelineEvent(event, sid, turnID)
 		if role == "user" {
 			item.Provenance = unknownProvenance(item.Text)
+		} else if turn := assistants[key]; turn != nil {
+			item.ToolCalls, item.turn = turn.ToolCalls, turn
 		}
 		items = append(items, item)
 	}
@@ -802,7 +956,11 @@ func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string
 		}
 		items = append(items, timelineItem{ID: "history:" + turn.SessionID + ":" + turn.TurnID, Kind: "turn", Source: "history", Timestamp: turn.Timestamp, SessionID: turn.SessionID, TurnID: turn.TurnID, Role: turn.Role, Text: turn.Text, ToolCalls: turn.ToolCalls, EventIDs: []string{}, turn: turn})
 	}
-	items = append(items, h.deltaGroups(peer, sessionID, final)...)
+	hidden := maps.Clone(final)
+	for key := range assistants {
+		hidden[key] = true
+	}
+	items = append(items, h.deltaGroups(peer, sessionID, hidden)...)
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].Timestamp+items[i].SessionID+items[i].TurnID < items[j].Timestamp+items[j].SessionID+items[j].TurnID
 	})
@@ -816,11 +974,11 @@ func eventForPeer(event map[string]any, peer *proto.Peer) bool {
 	return name == string(peer.DisplayName) || name == string(peer.PeerID)
 }
 func timelineEvent(event map[string]any, sid, turnID string) timelineItem {
-	tools := []map[string]string{}
+	tools := []toolCall{}
 	if values, ok := event["tool_calls"].([]any); ok {
 		for _, raw := range values {
 			item, _ := raw.(map[string]any)
-			tools = append(tools, map[string]string{"name": fmt.Sprint(item["name"]), "input": fmt.Sprint(item["input"])})
+			tools = append(tools, toolCall{Name: fmt.Sprint(item["name"]), Input: fmt.Sprint(item["input"])})
 		}
 	}
 	id, _ := event["id"].(string)
@@ -849,7 +1007,7 @@ func (h *Hub) deltaGroups(peer *proto.Peer, sessionID string, hidden map[string]
 		}
 		item := groups[key]
 		if item == nil {
-			item = &timelineItem{ID: "delta:" + key, Kind: "delta_group", Source: "realtime", SessionID: sid, TurnID: turnID, Role: "assistant", ToolCalls: []map[string]string{}, EventIDs: []string{}, PeerID: event["peer_id"], Peer: event["peer"]}
+			item = &timelineItem{ID: "delta:" + key, Kind: "delta_group", Source: "realtime", SessionID: sid, TurnID: turnID, Role: "assistant", ToolCalls: []toolCall{}, EventIDs: []string{}, PeerID: event["peer_id"], Peer: event["peer"]}
 			groups[key] = item
 		}
 		if timestamp, _ := event["timestamp"].(string); timestamp > item.Timestamp {
@@ -860,7 +1018,7 @@ func (h *Hub) deltaGroups(peer *proto.Peer, sessionID string, hidden map[string]
 		}
 		if kind, _ := event["kind"].(string); kind == "tool_use" {
 			if call, ok := event["tool_call"].(map[string]any); ok {
-				item.ToolCalls = append(item.ToolCalls, map[string]string{"name": fmt.Sprint(call["name"]), "input": fmt.Sprint(call["input"])})
+				item.ToolCalls = append(item.ToolCalls, toolCall{Name: fmt.Sprint(call["name"]), Input: fmt.Sprint(call["input"])})
 			}
 		} else if text, _ := event["text"].(string); text != "" {
 			if item.Text != "" {
@@ -890,6 +1048,11 @@ func (h *Hub) handlePeerTimeline(w http.ResponseWriter, r *http.Request) {
 		items = items[len(items)-limit:]
 	}
 	h.withProvenance(r.Context(), items)
+	for i := range items {
+		if calls := withSubagents(items[i].turn); calls != nil {
+			items[i].ToolCalls = calls
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"peer_id": peer.PeerID, "peer_name": peer.DisplayName, "session_id": nilIfEmpty(sid), "history_status": history.Status, "history_backend": history.Backend, "history_message": history.Message, "history_source": historySource(binding), "repowire_session_id": bindingField(binding, func(b *state.SessionBinding) any { return b.RepowireSessionID }), "binding_status": bindingField(binding, func(b *state.SessionBinding) any { return b.Status }), "runtime_session_id": firstHistorySession(binding, sid), "items": items})
 }
 func (h *Hub) handleSearchPeerTimeline(w http.ResponseWriter, r *http.Request) {
