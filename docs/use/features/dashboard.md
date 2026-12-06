@@ -97,6 +97,7 @@ Opening an agent shows its work as a tree, newest at the bottom, read from `GET 
 - **Tool calls.** Each call shows its state (running, done or failed), its tool (an MCP tool as `server.tool`), what it acted on (the command, file, pattern or description from its input), how long it ran (still counting while it runs), and the first line of its error when it failed.
 - **Subagents.** A call that started a subagent (Claude's Agent tool, Codex's spawn_agent) carries it beneath: its type and task, its state, its own tool calls and its reply. A running subagent is open; a finished one folds to its line.
 - The agent's reply ends the turn.
+- **Older work.** The tree opens on the newest 100 items. **Load older** above them reads the 100 before (`before`/`next_before` on the timeline), keeps the row you were reading in place, and stays loaded while new work arrives.
 
 The header shows the agent's status, backend and folder, and **Message**, which opens it in Chat. For an agent on this machine it also has **Restart** (`POST /peers/{id}/restart`, with its progress) and **Unregister** (`DELETE /peers/{id}`). Esc goes back to the list.
 

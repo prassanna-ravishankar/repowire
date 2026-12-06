@@ -3,6 +3,21 @@ export { cn } from "../../ui/cn";
 /** The dashboard's name as an inbox surface. */
 export const DASHBOARD_SURFACE = "dashboard";
 
+/**
+ * Sorts wire times newest first. Compare times, not their spellings: Go
+ * writes RFC3339Nano without trailing zeros, so as strings ".1234Z" sorted
+ * after ".12345Z", and the store's fixed milliseconds mix with both. A
+ * missing or unreadable time sorts last.
+ */
+export function newerFirst(a?: string | null, b?: string | null): number {
+  const at = (s?: string | null) => {
+    const t = s ? Date.parse(s) : NaN;
+    return Number.isNaN(t) ? -Infinity : t;
+  };
+  const x = at(a), y = at(b);
+  return x === y ? 0 : y > x ? 1 : -1;
+}
+
 export function timeAgo(dateStr?: string | null): string | null {
   if (!dateStr) return null;
   const diffMs = Date.now() - new Date(dateStr).getTime();
