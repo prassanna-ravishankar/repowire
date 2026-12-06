@@ -33,6 +33,8 @@ export interface MachinesState {
   others: string[];
   /** False until a daemon with GET /machines answers: an older one shows no machine UI. */
   available: boolean;
+  /** True once the first read has answered, whatever it said: who self and home are is known. */
+  settled: boolean;
   error: string | null;
   reload: () => void;
 }
@@ -43,6 +45,7 @@ export function useMachines(apiBase: string, signal: number): MachinesState {
   const [homeOffline, setHomeOffline] = useState<HomeOffline | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  const [settled, setSettled] = useState(false);
   const gen = useRef(0);
   useEffect(() => {
     const mine = ++gen.current;
@@ -78,6 +81,8 @@ export function useMachines(apiBase: string, signal: number): MachinesState {
         setError(null);
       } catch (e) {
         if (mine === gen.current) setError(e instanceof Error ? e.message : "Request failed");
+      } finally {
+        if (mine === gen.current) setSettled(true);
       }
     })();
   }, [apiBase, signal, tick]);
@@ -94,6 +99,7 @@ export function useMachines(apiBase: string, signal: number): MachinesState {
     homeOffline,
     others,
     available: data !== null,
+    settled,
     error,
     reload,
   };

@@ -13,6 +13,18 @@ export function gapToEnd(el: HTMLElement): number {
   return el.scrollHeight - el.scrollTop - el.clientHeight;
 }
 
+/**
+ * The ids `next` added below what `prev` showed: those after the last id of
+ * `prev` still present. Items paged in above it are not arrivals. With none
+ * of `prev` left (a different list), every new id is.
+ */
+export function arrivals(prev: string[], next: string[]): string[] {
+  const before = new Set(prev);
+  let at = -1;
+  for (let i = prev.length - 1; i >= 0 && at < 0; i--) at = next.lastIndexOf(prev[i]);
+  return next.slice(at + 1).filter((id) => !before.has(id));
+}
+
 export interface Sticky<S extends HTMLElement, C extends HTMLElement> {
   /** The element that scrolls. */
   scroller: React.RefObject<S | null>;
@@ -24,20 +36,33 @@ export interface Sticky<S extends HTMLElement, C extends HTMLElement> {
   unseen: number;
   /** Scroll to the newest item and follow from there. */
   jump: () => void;
+  /**
+   * Call before older items are loaded above: the row first in view stays
+   * where it is when they land. Rows are found by `data-item-id`.
+   */
+  keep: () => void;
   onScroll: () => void;
 }
 
 /**
- * `ids` are the list's item ids, oldest first. A change that adds ids after
- * the newest one shown is an arrival; one that adds them before it (older
- * items paged in) is not, and never moves the reader.
+ * `ids` are the list's item ids, oldest first. `uncounted` names arrivals
+ * that never count as unseen (the reader's own: sending one jumps instead).
  */
-export function useSticky<S extends HTMLElement = HTMLDivElement, C extends HTMLElement = HTMLOListElement>(ids: string[]): Sticky<S, C> {
+export function useSticky<S extends HTMLElement = HTMLDivElement, C extends HTMLElement = HTMLOListElement>(
+  ids: string[],
+  uncounted?: (id: string) => boolean,
+): Sticky<S, C> {
   const scroller = useRef<S>(null);
   const content = useRef<C>(null);
   const pinned = useRef(true);
   const lastTop = useRef(0);
-  const newest = useRef<string | null>(null);
+  const shown = useRef<string[]>([]);
+  const kept = useRef<{ id: string; offset: number } | null>(null);
+  const skip = useRef(uncounted);
+  // Before the arrivals below read it.
+  useLayoutEffect(() => {
+    skip.current = uncounted;
+  });
   const [atEnd, setAtEnd] = useState(true);
   const [unseen, setUnseen] = useState(0);
 
@@ -55,25 +80,53 @@ export function useSticky<S extends HTMLElement = HTMLDivElement, C extends HTML
     if (end) setUnseen(0);
   }, []);
 
+  const rowTop = (el: HTMLElement, id: string): number | null => {
+    const row = el.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(id)}"]`);
+    return row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
+  };
+
+  const keep = useCallback(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const top = el.getBoundingClientRect().top;
+    const first = Array.from(el.querySelectorAll<HTMLElement>("[data-item-id]")).find((row) => row.getBoundingClientRect().bottom >= top);
+    if (!first?.dataset.itemId) return;
+    kept.current = { id: first.dataset.itemId, offset: first.getBoundingClientRect().top - top };
+    pinned.current = false;
+  }, []);
+
   // New items: follow them at the end, count them away from it.
   const key = ids.join("\n");
   useLayoutEffect(() => {
-    const last = ids.length > 0 ? ids[ids.length - 1] : null;
-    const previous = newest.current;
-    newest.current = last;
-    if (last === previous) return;
-    if (pinned.current || previous === null) {
+    const prev = shown.current;
+    shown.current = ids;
+    const el = scroller.current;
+    const hold = kept.current;
+    if (hold && el) {
+      kept.current = null;
+      const now = rowTop(el, hold.id);
+      if (now !== null) el.scrollTop += now - hold.offset;
+      lastTop.current = el.scrollTop;
+      settle(gapToEnd(el) < AT_END);
+      return;
+    }
+    if (prev.length === 0) {
       toEnd();
       return;
     }
-    const at = ids.lastIndexOf(previous);
-    const arrived = at >= 0 ? ids.length - 1 - at : 1;
-    if (arrived > 0) setUnseen((n) => n + arrived);
+    const added = arrivals(prev, ids);
+    if (added.length === 0) return;
+    if (pinned.current) {
+      toEnd();
+      return;
+    }
+    const counted = added.filter((id) => !skip.current?.(id)).length;
+    if (counted > 0) setUnseen((n) => n + counted);
     // key stands for ids.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, toEnd]);
+  }, [key, toEnd, settle]);
 
-  const shown = ids.length > 0;
+  const any = ids.length > 0;
   // Rows that grow after the first paint (an image, a font, an expanded
   // subagent at the end) keep a reader at the end there.
   useEffect(() => {
@@ -85,7 +138,7 @@ export function useSticky<S extends HTMLElement = HTMLDivElement, C extends HTML
     observer.observe(el);
     if (content.current) observer.observe(content.current);
     return () => observer.disconnect();
-  }, [toEnd, shown]);
+  }, [toEnd, any]);
 
   // Only the reader's direction counts: moving up leaves the end, reaching
   // it rejoins. A scroll the browser makes on a resize moves nothing up.
@@ -103,5 +156,5 @@ export function useSticky<S extends HTMLElement = HTMLDivElement, C extends HTML
     toEnd(true);
   }, [settle, toEnd]);
 
-  return { scroller, content, atEnd, unseen, jump, onScroll };
+  return { scroller, content, atEnd, unseen, jump, keep, onScroll };
 }

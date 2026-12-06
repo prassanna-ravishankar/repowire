@@ -89,4 +89,16 @@ describe("AgentView", () => {
     expect(shortName("mcp__repowire__ack")).toBe("repowire.ack");
     expect(shortName("Bash")).toBe("Bash");
   });
+
+  it("leaves m and Esc to a dialog open over it", async () => {
+    stub();
+    const onMessage = vi.fn();
+    const onBack = vi.fn();
+    render(<AgentView peer={PEER} apiBase="" signal={0} onBack={onBack} onMessage={onMessage} onChanged={() => {}} keys={false} />);
+    await screen.findByTestId("assistant-turn");
+    fireEvent.keyDown(window, { key: "m" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled();
+  });
 });

@@ -233,7 +233,7 @@ repowire setup --relay
   <img src="images/repowire-hosted-2.png" alt="Repowire dashboard peer overview" width="700" />
 </p>
 
-The dashboard has two places, **Chat | Agents**. Chat is one agent at a time (the orchestrator by default) with a switcher that carries each agent's needs-you and unread counts; questions and approvals are answered inline. Agents lists every agent, and opening one shows its work as a tree: each turn's tool calls with their state and timing, and the subagents they started with their own calls. Counts and read state are the daemon's, the same as the iOS app's. It is keyboard-first (`c`, `a`, `t`, Cmd-J, Cmd-K); see [Dashboard](docs/use/features/dashboard.md).
+The dashboard has two places, **Chat | Agents**. Chat is one agent at a time (the orchestrator by default) with a switcher that carries each agent's needs-you and unread counts; questions and approvals are answered inline. Agents lists every agent, and opening one shows its work as a tree: each turn's tool calls with their state and timing, and the subagents they started with their own calls. Counts and read state are the daemon's, the same as the iOS app's. It is keyboard-first (`c`, `a`, `t`, Cmd-., Cmd-K); see [Dashboard](docs/use/features/dashboard.md).
 
 <p align="center">
   <img src="images/dashboard-chat.png" alt="Dashboard Chat with an agent: an open ask answered inline and the needs-you counts" width="700" />

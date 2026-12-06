@@ -18,7 +18,7 @@ Swipe-reply to a message to answer it, or with `/fwd @name` to pass it on. Agent
 
 ## Dashboard
 
-If you have the relay enabled, open `https://repowire.io/dashboard` on your phone browser. It has the app's tabs at the bottom, **Inbox | Conversation | Agents**, and opens on Conversation; the Inbox badge counts the asks waiting on you. See [Dashboard](../features/dashboard.md).
+If you have the relay enabled, open `https://repowire.io/dashboard` on your phone browser. It has two tabs at the bottom, **Chat | Agents**, and opens on Chat with the orchestrator; the Chat badge counts the asks waiting on you. See [Dashboard](../features/dashboard.md).
 
 ## The orchestrator hop
 

@@ -39,11 +39,13 @@ Agents are named by their label, the name the daemon gives for people to read ("
 
 ## Chat
 
+Chat opens on the orchestrator (else the first agent in the Agents list's order) once agents and conversations are read, and stays on it until you switch: counts that change never move Chat to another agent.
+
 Chat is your conversation with one agent, read from the daemon's [conversation projection](../../reference/http-api.md) at the Direct zoom (`GET /conversation?peer=<id>&zoom=direct`): your asks, answers and messages with that agent, and its asks, approvals and notes to you. The agent's turns and tool calls are in its work (**Work** in the header, or the Agents place), not here.
 
-- **The switcher** (the agent's name in the header) lists every agent you have a conversation with and every live agent, each with its open asks (**N need you**) and unread count. Agents that need you come first, then those with unread items, then the orchestrator, then the rest in the Agents list's order. Type to filter; the arrow keys and Enter pick one.
-- **N elsewhere** beside the name counts the open asks waiting on you from the other agents.
-- **Questions and approvals are answered in place.** An open ask is a card marked **Needs you** with its quick answers as chips, the same set the app shows: an approval offers **Deny** and its options, a choice its options, and any other ask **Got it** (which replies "Got it." and closes it). Deny goes through `POST /answer`; the other chips through `POST /inbox/{id}/reply`. A choice or approval is answered only by its chips.
+- **The switcher** (the agent's name in the header) lists every agent you have a conversation with and every live agent, each with its open asks and unread count as bare badges, as on the app. Agents that need you come first, then those with unread items, then the orchestrator, then the rest in the Agents list's order. Type to filter; the arrow keys and Enter pick one.
+- **N need you elsewhere** beside the name counts the open asks waiting on you from the other agents. When none do, **N unread elsewhere** counts their unread items.
+- **Questions and approvals are answered in place.** An open ask is a card marked **Needs you** with its quick answers as chips, the same set the app shows: an approval offers **Deny** and its options, a choice its options, and any other ask **Got it** (which replies "Got it." and closes it). Deny goes through `POST /answer`; the other chips through `POST /inbox/{id}/reply`. A choice or approval is answered only by its chips. An open ask older than the loaded page is read whole (`GET /conversation?around=<id>`) and shown above the composer under **Earlier question** (or **N earlier questions**), answerable there; it leaves once the page holds it or it closes.
 - **The composer** reads **Message <name>**. While the agent has an open ask that takes a written answer, it reads **Reply to <name>** and **Replying to** shows the question your next message answers (`POST /inbox/{id}/reply`); dismiss it to send a new message instead. **Reply** on a message (shown on hover or focus) answers that message. Other sends go through `POST /conversation` with `surface: "dashboard"` and an idempotency key, so a retry after a dropped connection sends once. Attach files with the paperclip, or paste or drop them (up to 10 files of 10 MB each).
 - Answers fold under their ask (a Deny reads **Denied**). An item the agent or the daemon closed is labelled (withdrawn, expired, closed, lost). Your own messages say where they stand: **waiting for a reply**, **answered**, **declined**, **queued**, **not delivered** and so on.
 - A run of plain messages from the same sender within five minutes shares one header. An unread message carries an accent bar until it is read.
@@ -54,11 +56,11 @@ When the agent is offline, a line under the header says messages wait until it i
 
 ### Staying at the newest message
 
-A thread opens at its newest item and follows new ones while you are at the end. Rows that grow after they first show keep you at the end. Scroll up and the thread stays where you are; new items that arrive meanwhile are counted on a **N new** button at the bottom, which takes you back to the end and follows again. Older items loaded above you are not counted. The same holds in an agent's work.
+A thread opens at its newest item and follows new ones while you are at the end. Rows that grow after they first show keep you at the end. Scroll up and the thread stays where you are; new items that arrive meanwhile are counted on a **N new** button at the bottom, which takes you back to the end and follows again. Your own messages are never counted: sending one takes you to the end. **Load older** keeps the row you were reading where it was, and older items are not counted. The same holds in an agent's work.
 
 ### Counts and read state
 
-The counts are the daemon's, from `GET /conversations`, as on the app: open asks are `open_asks_count` and unread is `unread_count` per agent, with the totals from the every-agent row (`peer: "*"`). An item is marked read on every surface once at least half of it has been on screen while the tab is in front (`POST /inbox/{id}/read`, per item). The counts are read again on inbox and conversation events, and after the dashboard reconnects to the daemon, so reads and answers made on Telegram, Slack, the app or the CLI show up here.
+The counts are the daemon's, from `GET /conversations`, as on the app: open asks are `open_asks_count` and unread is `unread_count` per agent, with the totals from the every-agent row (`peer: "*"`). An item is marked read on every surface once at least half of it (or, for one taller than the window, most of the window) has been on screen while the tab is in front (`POST /inbox/{id}/read`, per item). The counts are read again on inbox and conversation events, and after the dashboard reconnects to the daemon, so reads and answers made on Telegram, Slack, the app or the CLI show up here.
 
 ## Agents
 
@@ -109,7 +111,7 @@ See [Tool calls in a transcript turn](../../reference/http-api.md#tool-calls-in-
 | `c` | Chat |
 | `a` | Agents |
 | `t` | Switch agent (in Chat) |
-| Cmd-J / Ctrl-J | Switch agent, from anywhere, the composer included |
+| Cmd-. (Mac) / Ctrl-. | Switch agent, from anywhere, the composer included |
 | `/` | Write (focus the composer) |
 | Esc | In the composer: clear the reply target, then leave the composer |
 | `m` | In an agent's work: message it in Chat |

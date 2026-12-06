@@ -15,7 +15,7 @@ import { MobileTabs } from "./components/MobileTabs";
 import { TopBar, type Place } from "./components/TopBar";
 import type { Event, Peer } from "./types";
 import { isConversationEvent, isInboxEvent, isLifecycleEvent, peerLabel } from "./types";
-import { CommandPalette, useCommandShortcut, type Command } from "./components/CommandPalette";
+import { CommandPalette, isMac, useCommandShortcut, type Command } from "./components/CommandPalette";
 import { markRead, useConversations } from "./lib/conversation";
 import { peerEventEffect } from "./lib/peerEvents";
 
@@ -252,9 +252,16 @@ function DashboardInner() {
   // dialog counts those, not the agents read from other machines.
   const localPeers = useMemo(() => peers.filter((peer) => !targetOf(peer)), [peers]);
 
-  const { rows: conversationRows } = useConversations(API_BASE, convSignal + refreshSignal);
+  const { rows: conversationRows, loaded: conversationsLoaded } = useConversations(API_BASE, convSignal + refreshSignal);
   const agents = useMemo(() => chatAgents(conversationRows, visiblePeers), [conversationRows, visiblePeers]);
-  const talkingTo = chatPeer ?? defaultAgent(agents);
+  // The default agent is chosen once, when the agents and conversations are
+  // both read, and kept: counts that move never swap the agent (and its
+  // draft and place) under the reader.
+  const fallback = peersLoaded && conversationsLoaded ? defaultAgent(agents) : null;
+  if (chatPeer === null && fallback !== null) setChatPeer(fallback);
+  const talkingTo = chatPeer ?? fallback;
+  // Who self and home are scopes what is read; unknown until /machines answers.
+  const scopeKey = machines.settled ? JSON.stringify([API_BASE, machines.selfId, machines.homeId]) : null;
   const needsYou = totals(conversationRows).asks;
   const onMarkRead = useCallback((id: string) => markRead(API_BASE, id), []);
   useEffect(() => {
@@ -303,7 +310,7 @@ function DashboardInner() {
   }, [reloadMachines]);
 
   // Keys, outside a field: c Chat, a Agents, t switch agent, / write.
-  // Anywhere, the composer included: ⌘J (Ctrl+J) switch agent.
+  // Anywhere, the composer included: Cmd-. (Ctrl-.) switch agent.
   const anyDialog = showSpawn || showBroadcast || showSettings || showPalette;
   useEffect(() => {
     if (anyDialog) return;
@@ -312,7 +319,8 @@ function DashboardInner() {
       setSwitcherSignal((n) => n + 1);
     };
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "j") {
+      // Cmd-. on a Mac, Ctrl-. elsewhere: no browser binds it (Cmd/Ctrl-J opens downloads).
+      if ((isMac() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && !e.repeat && e.key === ".") {
         e.preventDefault();
         switchAgent();
         return;
@@ -336,7 +344,7 @@ function DashboardInner() {
     const list: Command[] = [
       { id: "chat", label: "Go to chat", hint: needsYou ? `${needsYou} need${needsYou === 1 ? "s" : ""} you` : "C" },
       { id: "agents", label: "Go to agents", hint: "A" },
-      { id: "switch", label: "Switch agent…", hint: "T · ⌘J" },
+      { id: "switch", label: "Switch agent…", hint: `T · ${isMac() ? "⌘." : "Ctrl+."}` },
       ...(machines.available ? [{ id: "machines", label: "Go to machines" }] : []),
       { id: "settings", label: "Settings…" },
       { id: "spawn", label: "Spawn an agent…" },
@@ -401,7 +409,7 @@ function DashboardInner() {
           {mainView === "chat" ? (
             <ChatView
               apiBase={API_BASE}
-              scopeKey={JSON.stringify([API_BASE, machines.selfId, machines.homeId])}
+              scopeKey={scopeKey}
               signal={convSignal + refreshSignal}
               agents={agents}
               rows={conversationRows}
@@ -418,6 +426,7 @@ function DashboardInner() {
               apiBase={API_BASE}
               target={targetOf(selectedPeer)}
               signal={agentSignal + refreshSignal}
+              keys={!anyDialog}
               onBack={() => setSelectedPeerId(null)}
               onMessage={() => talkTo(selectedPeer.peer_id)}
               onChanged={() => {

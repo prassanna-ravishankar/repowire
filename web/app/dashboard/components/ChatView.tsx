@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronDown, CornerDownRight, Loader2, MessageSquare, Paperclip, Search, Send, X } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
-import { fromHuman, HOME_OFFLINE, isCut, itemBody, sendConversation, stateLabel, useConversation, type ConvItem, type ConvParty, type ConversationRow, type OpenAsk } from "../lib/conversation";
+import { fromHuman, HOME_OFFLINE, isCut, itemBody, sendConversation, stateLabel, useConversation, useEarlierAsks, type ConvItem, type ConvParty, type ConversationRow, type OpenAsk } from "../lib/conversation";
 import { noAddressText, sendAddress } from "../lib/machines";
 import { useHandleOf, useNameOf, type Party } from "../lib/names";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
@@ -19,6 +19,7 @@ import { plainPreview } from "../lib/plain";
 import { Dot, EmptyState } from "../../ui";
 import { AskAnswers } from "./AskAnswers";
 import { JumpToEnd } from "./JumpToEnd";
+import { isMac } from "./CommandPalette";
 import { MessageBody } from "./MessageBody";
 import { peerTone } from "./AgentView";
 import type { Peer } from "../types";
@@ -76,10 +77,14 @@ export function chatAgents(rows: ConversationRow[], peers: Peer[]): ChatAgent[] 
   );
 }
 
-/** The agent Chat opens on: an orchestrator, the likeliest first; else the first listed. */
+/**
+ * The agent Chat opens on: an orchestrator, the likeliest first; else the
+ * first in roster order (never by counts, which move). The page latches it.
+ */
 export function defaultAgent(agents: ChatAgent[]): string | null {
-  const orchestrators = agents.filter(isOrchestrator).sort((a, b) => rosterRank(a.live) - rosterRank(b.live) || (b.live?.last_seen ?? "").localeCompare(a.live?.last_seen ?? ""));
-  return orchestrators[0]?.peer ?? agents[0]?.peer ?? null;
+  const byRoster = (a: ChatAgent, b: ChatAgent) => rosterRank(a.live) - rosterRank(b.live) || (b.live?.last_seen ?? "").localeCompare(a.live?.last_seen ?? "") || displayName(a).localeCompare(displayName(b));
+  const orchestrators = agents.filter(isOrchestrator).sort(byRoster);
+  return orchestrators[0]?.peer ?? [...agents].sort(byRoster)[0]?.peer ?? null;
 }
 
 /** Needs-you and unread across every agent: the daemon's "*" row, else the sum. */
@@ -120,14 +125,18 @@ export function ChatView({
   /** Open the agent's work (the Agent view). */
   onOpenAgent?: (peer: string) => void;
   notice?: string | null;
-  scopeKey?: string;
+  /** What the conversation is read in (the machines); null until known, and nothing is read. */
+  scopeKey?: string | null;
   /** Bumped to open the switcher from elsewhere (a shortcut). */
   switcherSignal?: number;
 }) {
   const current = agents.find((a) => a.peer === peer);
   const all = totals(rows);
-  const here = current?.row?.open_asks_count ?? 0;
-  const elsewhere = Math.max(0, all.asks - here);
+  // What waits in the other agents: their asks, else (nothing needing you) their unread.
+  const elsewhere = {
+    asks: Math.max(0, all.asks - (current?.row?.open_asks_count ?? 0)),
+    unread: Math.max(0, all.unread - (current?.row?.unread_count ?? 0)),
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="chat-view">
@@ -144,7 +153,11 @@ export function ChatView({
           {notice}
         </p>
       )}
-      {peer ? (
+      {scopeKey === null ? (
+        <div className="flex-1">
+          <EmptyState icon={<Loader2 className="h-5 w-5 animate-spin" />} title="Loading">Reading the conversation</EmptyState>
+        </div>
+      ) : peer ? (
         <Conversation key={`${scopeKey}|${peer}`} apiBase={apiBase} peer={peer} agent={current} signal={signal} onMarkRead={onMarkRead} scopeKey={scopeKey} />
       ) : (
         <div className="flex-1">
@@ -160,13 +173,16 @@ export function ChatView({
 function Conversation({ apiBase, peer, agent, signal, onMarkRead, scopeKey }: { apiBase: string; peer: string; agent?: ChatAgent; signal: number; onMarkRead: (id: string) => void; scopeKey: string }) {
   const nameOf = useNameOf();
   const handleOf = useHandleOf();
-  const noop = useCallback(() => {}, []);
-  const conv = useConversation(apiBase, peer, "direct", [], signal, null, noop, scopeKey);
+  const conv = useConversation(apiBase, peer, signal, scopeKey);
+  const earlier = useEarlierAsks(apiBase, peer, conv.openAsks, conv.items, scopeKey);
   const [replyTo, setReplyTo] = useState<ConvItem | null>(null);
+  // Bumped on each send: the thread goes to the end and follows it there.
+  const [sent, setSent] = useState(0);
   const party = rowParty(agent, peer);
   return (
     <>
-      <Thread apiBase={apiBase} items={conv.items} loading={conv.loading} error={conv.error} hasOlder={conv.hasOlder} loadingOlder={conv.loadingOlder} onLoadOlder={conv.loadOlder} onMarkRead={onMarkRead} onReply={setReplyTo} />
+      <Thread apiBase={apiBase} items={conv.items} loading={conv.loading} error={conv.error} hasOlder={conv.hasOlder} loadingOlder={conv.loadingOlder} onLoadOlder={conv.loadOlder} onMarkRead={onMarkRead} onReply={setReplyTo} followSignal={sent} />
+      {earlier.length > 0 && <EarlierAsks items={earlier} apiBase={apiBase} onReply={setReplyTo} />}
       <Composer
         apiBase={apiBase}
         peer={peer}
@@ -176,8 +192,36 @@ function Conversation({ apiBase, peer, agent, signal, onMarkRead, scopeKey }: { 
         openAsk={newestOpenAsk(conv.openAsks, peer)}
         replyTo={replyTo}
         onClearReply={() => setReplyTo(null)}
+        onSent={() => setSent((n) => n + 1)}
       />
     </>
+  );
+}
+
+/**
+ * Open asks older than the loaded page, whole and answerable, above the
+ * composer, as on the app. One leaves once the page holds it or it closes.
+ */
+function EarlierAsks({ items, apiBase, onReply }: { items: ConvItem[]; apiBase: string; onReply: (item: ConvItem) => void }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <section aria-label="Earlier questions" data-testid="earlier-asks" className="border-t border-border-faint bg-page px-4 pt-2 md:px-6">
+      <div className="mx-auto max-w-3xl">
+        <button onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex items-center gap-1 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-warning hover:text-fg">
+          <ChevronDown className={cn("h-3 w-3 transition-transform", !open && "-rotate-90")} />
+          {items.length === 1 ? "Earlier question" : `${items.length} earlier questions`}
+        </button>
+        {open && (
+          <ol className="mt-1.5 max-h-[40vh] space-y-1.5 overflow-y-auto pb-1">
+            {items.map((item) => (
+              <li key={item.id}>
+                <MessageRow item={item} apiBase={apiBase} onReply={onReply} />
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -195,7 +239,7 @@ export function newestOpenAsk(asks: OpenAsk[], peer: string): OpenAsk | null {
  * Who the human talks to. Opens on click or the `t` key (and the page's
  * shortcut); filters as you type; arrows and Enter pick.
  */
-function Switcher({ agents, peer, onPick, openSignal, elsewhere }: { agents: ChatAgent[]; peer: string | null; onPick: (peer: string) => void; openSignal: number; elsewhere: number }) {
+function Switcher({ agents, peer, onPick, openSignal, elsewhere }: { agents: ChatAgent[]; peer: string | null; onPick: (peer: string) => void; openSignal: number; elsewhere: { asks: number; unread: number } }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
@@ -257,18 +301,22 @@ function Switcher({ agents, peer, onPick, openSignal, elsewhere }: { agents: Cha
         onClick={() => (open ? setOpen(false) : show())}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title="Switch agent (T, ⌘J)"
+        title={`Switch agent (T, ${isMac() ? "⌘." : "Ctrl+."})`}
         data-testid="talking-to"
         className="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left hover:bg-raised"
       >
         {current?.live ? <Dot tone={peerTone(current.live)} /> : <Dot tone="neutral" />}
         <span className="truncate text-[15px] font-semibold text-fg">{current ? displayName(current) : "Pick an agent"}</span>
         <ChevronDown className="h-4 w-4 shrink-0 text-fg-subtle" />
-        {elsewhere > 0 && (
-          <span className="shrink-0 rounded-full bg-warning px-2 py-0.5 font-mono text-[10px] font-bold text-on-warning" data-testid="needs-you-elsewhere" title={`${elsewhere} need${elsewhere === 1 ? "s" : ""} you in other agents`}>
-            {elsewhere} elsewhere
+        {elsewhere.asks > 0 ? (
+          <span className="shrink-0 rounded-full bg-warning px-2 py-0.5 font-mono text-[10px] font-bold text-on-warning" data-testid="needs-you-elsewhere">
+            {elsewhere.asks} need{elsewhere.asks === 1 ? "s" : ""} you elsewhere
           </span>
-        )}
+        ) : elsewhere.unread > 0 ? (
+          <span className="shrink-0 rounded-full border border-accent/40 px-2 py-0.5 font-mono text-[10px] font-bold text-accent" data-testid="unread-elsewhere">
+            {elsewhere.unread} unread elsewhere
+          </span>
+        ) : null}
       </button>
       {open && (
         <div className="absolute left-0 z-30 mt-1.5 w-[min(420px,calc(100vw-2rem))] overflow-hidden rounded-lg border border-border bg-overlay shadow-lg">
@@ -304,7 +352,7 @@ function Switcher({ agents, peer, onPick, openSignal, elsewhere }: { agents: Cha
                       {[isOrchestrator(agent) ? "orchestrator" : null, agent.row?.description || agent.live?.description].filter(Boolean).join(" · ") || (agent.row?.last_item_at ? `last message ${timeAgo(agent.row.last_item_at)}` : "")}
                     </span>
                   </span>
-                  <Counts asks={agent.row?.open_asks_count ?? 0} unread={agent.row?.unread_count ?? 0} />
+                  <Counts bare asks={agent.row?.open_asks_count ?? 0} unread={agent.row?.unread_count ?? 0} />
                 </button>
               </li>
             ))}
@@ -316,12 +364,13 @@ function Switcher({ agents, peer, onPick, openSignal, elsewhere }: { agents: Cha
   );
 }
 
-export function Counts({ asks, unread }: { asks: number; unread: number }) {
+/** An agent's open asks and unread; bare reads as the app's badges, numbers alone. */
+export function Counts({ asks, unread, bare = false }: { asks: number; unread: number; bare?: boolean }) {
   return (
     <span className="flex shrink-0 items-center gap-1 font-mono text-[10px] font-bold tabular-nums">
       {asks > 0 && (
         <span className="rounded-full bg-warning px-1.5 py-0.5 text-on-warning" title={`${asks} need${asks === 1 ? "s" : ""} you`} data-testid="count-asks">
-          {asks} need{asks === 1 ? "s" : ""} you
+          {bare ? asks : `${asks} need${asks === 1 ? "s" : ""} you`}
         </span>
       )}
       {unread > 0 && (
@@ -343,6 +392,7 @@ function Thread({
   onLoadOlder,
   onMarkRead,
   onReply,
+  followSignal,
 }: {
   apiBase: string;
   items: ConvItem[];
@@ -353,10 +403,23 @@ function Thread({
   onLoadOlder: () => Promise<void>;
   onMarkRead: (id: string) => void;
   onReply: (item: ConvItem) => void;
+  followSignal: number;
 }) {
   const shown = useMemo(() => items.filter((item) => item.kind !== "activity"), [items]);
   const ids = useMemo(() => shown.map((item) => item.id), [shown]);
-  const { scroller, content, atEnd, unseen, jump, onScroll } = useSticky(ids);
+  // The human's own items never count as new: sending one jumps instead.
+  const mine = useMemo(() => new Set(shown.filter(fromHuman).map((item) => item.id)), [shown]);
+  const { scroller, content, atEnd, unseen, jump, keep, onScroll } = useSticky(ids, (id) => mine.has(id));
+  const followed = useRef(followSignal);
+  useEffect(() => {
+    if (followSignal === followed.current) return;
+    followed.current = followSignal;
+    jump();
+  }, [followSignal, jump]);
+  const loadOlder = () => {
+    keep();
+    void onLoadOlder();
+  };
 
   // Reading on any surface clears it everywhere: an item is read once half of
   // it has been on screen in a tab in front, never just for being loaded.
@@ -380,7 +443,7 @@ function Thread({
       <>
         {hasOlder && (
           <div className="mb-3 flex justify-center">
-            <button onClick={() => void onLoadOlder()} disabled={loadingOlder} className="rounded border border-border px-3 py-1 font-mono text-[10px] uppercase tracking-[0.16em] text-fg-subtle hover:text-fg disabled:opacity-50">
+            <button onClick={loadOlder} disabled={loadingOlder} className="rounded border border-border px-3 py-1 font-mono text-[10px] uppercase tracking-[0.16em] text-fg-subtle hover:text-fg disabled:opacity-50">
               {loadingOlder ? "Loading" : "Load older"}
             </button>
           </div>
@@ -426,12 +489,15 @@ function SeenItem({ id, onSeen, className, children }: { id: string; onSeen?: (i
       onSeen(id);
       stop();
     };
+    // Half of it, or as much of a tall one as the window can show.
+    const height = el.getBoundingClientRect().height;
+    const threshold = height > 0 ? Math.min(0.5, (0.9 * window.innerHeight) / height) : 0.5;
     const observer = new IntersectionObserver(
       (entries) => {
-        showing = entries.some((e) => e.isIntersecting);
+        showing = entries.some((e) => e.isIntersecting && e.intersectionRatio >= threshold - 0.01);
         report();
       },
-      { threshold: 0.5 },
+      { threshold },
     );
     const stop = () => {
       observer.disconnect();
@@ -593,6 +659,7 @@ function Composer({
   openAsk,
   replyTo,
   onClearReply,
+  onSent,
 }: {
   apiBase: string;
   peer: string;
@@ -603,6 +670,7 @@ function Composer({
   openAsk: OpenAsk | null;
   replyTo: ConvItem | null;
   onClearReply: () => void;
+  onSent: () => void;
 }) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
@@ -686,6 +754,7 @@ function Composer({
     setFiles([]);
     setLocked(undefined);
     onClearReply();
+    onSent();
     setStatus({ ok: true, message: result.answered ? "Answered" : "Sent" });
   };
 

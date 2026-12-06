@@ -37,6 +37,7 @@ export function AgentView({
   onBack,
   onMessage,
   onChanged,
+  keys = true,
 }: {
   peer: Peer;
   apiBase: string;
@@ -48,6 +49,8 @@ export function AgentView({
   onMessage: () => void;
   /** The agent was restarted or unregistered. */
   onChanged: () => void;
+  /** Its keys (m, Esc) are live: false under a dialog. */
+  keys?: boolean;
 }) {
   const timeline = useTimeline(apiBase, peer.peer_id, target, signal);
   const items = useMemo(() => timeline.items.filter((item) => item.role === "user" || item.text || item.tool_calls.length > 0), [timeline.items]);
@@ -56,8 +59,9 @@ export function AgentView({
   const running = useMemo(() => items.some((item) => tally(item.tool_calls).running > 0), [items]);
   const now = useNow(running);
 
-  // Keyboard: m messages the agent, Escape goes back to the list.
+  // Keyboard: m messages the agent, Escape goes back to the list; not under a dialog.
   useEffect(() => {
+    if (!keys) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
       if (e.key === "m") {
@@ -69,7 +73,7 @@ export function AgentView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onMessage, onBack]);
+  }, [keys, onMessage, onBack]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-view">

@@ -29,9 +29,11 @@ describe("chatAgents", () => {
     expect(agents.map((a) => a.peer)).toEqual(["p-gone", "p-builder", "p-orch", "p-fresh", "p-idle"]);
   });
 
-  it("opens on the orchestrator, else the first listed", () => {
+  it("opens on the orchestrator, else the first in roster order, never by counts", () => {
     expect(defaultAgent(chatAgents([], [IDLE, ORCH]))).toBe("p-orch");
     expect(defaultAgent(chatAgents([], [IDLE]))).toBe("p-idle");
+    // idle needs you, builder works: the roster puts builder first.
+    expect(defaultAgent(chatAgents([row("p-idle", 4, 4)], [IDLE, BUILDER]))).toBe("p-builder");
     expect(defaultAgent([])).toBeNull();
   });
 
@@ -72,7 +74,7 @@ describe("ChatView", () => {
     expect(within(approval).getByRole("button", { name: /Allow/ })).toBeInTheDocument();
     expect(within(approval).getByRole("button", { name: /Deny/ })).toBeInTheDocument();
     expect(within(screen.getByTestId("open-ask")).getByRole("button", { name: "Merge" })).toBeInTheDocument();
-    expect(screen.getByTestId("needs-you-elsewhere").textContent).toBe("3 elsewhere");
+    expect(screen.getByTestId("needs-you-elsewhere").textContent).toBe("3 need you elsewhere");
     fireEvent.click(within(approval).getByRole("button", { name: /Allow/ }));
     await waitFor(() => expect(calls.find((c) => c.url === "/inbox/inb-1/reply")?.body).toMatchObject({ option_id: "allow" }));
   });
@@ -85,7 +87,8 @@ describe("ChatView", () => {
     await screen.findByText("Nothing here yet");
     fireEvent.click(screen.getByTestId("talking-to"));
     const list = screen.getByRole("listbox", { name: "Agents" });
-    expect(within(list).getAllByRole("option")[0].textContent).toContain("2 need you");
+    // Bare badges, as the app's: the number alone.
+    expect(within(within(list).getAllByRole("option")[0]).getByTestId("count-asks").textContent).toBe("2");
     fireEvent.change(screen.getByLabelText("Find an agent"), { target: { value: "build" } });
     fireEvent.keyDown(screen.getByLabelText("Find an agent"), { key: "Enter" });
     expect(onPeer).toHaveBeenCalledWith("p-builder");
@@ -101,5 +104,43 @@ describe("ChatView", () => {
     fireEvent.keyDown(composer, { key: "Enter" });
     await waitFor(() => expect(calls.find((c) => c.url === "/conversation")?.body).toMatchObject({ text: "ship it", to: "p-orch" }));
     expect(await screen.findByText("Sent")).toBeTruthy();
+  });
+
+  it("says unread elsewhere when nothing elsewhere needs you", async () => {
+    stub([]);
+    const rows = [row("*", 0, 3), row("p-orch", 0, 1, { role: "orchestrator" }), row("p-builder", 0, 2)];
+    render(<ChatView apiBase="" signal={0} agents={chatAgents(rows, [ORCH, BUILDER])} rows={rows} peer="p-orch" onPeer={() => {}} onMarkRead={() => {}} />);
+    await screen.findByText("Nothing here yet");
+    expect(screen.queryByTestId("needs-you-elsewhere")).toBeNull();
+    expect(screen.getByTestId("unread-elsewhere").textContent).toBe("2 unread elsewhere");
+  });
+
+  it("shows open asks older than the page above the composer, answerable, read by around", async () => {
+    const old = { ...QUESTION, id: "inb-old", correlation_id: "ask-old", created_at: "2026-12-01T10:00:00Z", excerpt: "Ship #900?", text: "Ship #900?" };
+    const NOTE = { ...APPROVAL, id: "inb-n", kind: "message", type: "message", state: undefined, question_scope: undefined, options: undefined, excerpt: "hi", text: "hi" };
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        urls.push(url);
+        if (url.includes("around=inb-old")) return new Response(JSON.stringify({ items: [old], older: null, newer: null, open_asks: [] }));
+        if (url.startsWith("/conversation?")) return new Response(JSON.stringify({ items: [NOTE], older: "c1", newer: null, open_asks: [{ id: "inb-old", peer: "p-orch", correlation_id: "ask-old", excerpt: "Ship #900?", created_at: old.created_at, question_kind: "choice" }] }));
+        return new Response(JSON.stringify({ ok: true }));
+      }),
+    );
+    const rows = [row("p-orch", 1, 0, { role: "orchestrator" })];
+    render(<ChatView apiBase="" signal={0} agents={chatAgents(rows, [ORCH])} rows={rows} peer="p-orch" onPeer={() => {}} onMarkRead={() => {}} />);
+    const earlier = await screen.findByTestId("earlier-asks");
+    expect(earlier.textContent).toContain("Earlier question");
+    expect(within(earlier).getByRole("button", { name: "Merge" })).toBeTruthy();
+    expect(urls.some((u) => u.includes("around=inb-old") && u.includes("zoom=direct"))).toBe(true);
+  });
+
+  it("reads nothing until the machines are known", async () => {
+    const calls = stub([]);
+    const rows = [row("p-orch", 0, 0, { role: "orchestrator" })];
+    render(<ChatView apiBase="" signal={0} agents={chatAgents(rows, [ORCH])} rows={rows} peer="p-orch" onPeer={() => {}} onMarkRead={() => {}} scopeKey={null} />);
+    expect(screen.getByText("Reading the conversation")).toBeTruthy();
+    expect(calls).toHaveLength(0);
   });
 });

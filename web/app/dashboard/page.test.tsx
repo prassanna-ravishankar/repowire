@@ -414,6 +414,18 @@ describe("Dashboard conversations ownership", () => {
     await listed("latest-remote");
   });
 
+  it("latches the default agent: one that turns up later never takes Chat over", async () => {
+    stubConversations((n) => jsonResponse({ conversations: n === 1
+      ? [{ peer: "p1", display_name: "alpha", unread_count: 0, open_asks_count: 0 }]
+      : [{ peer: "p1", display_name: "alpha", unread_count: 0, open_asks_count: 0 },
+         { peer: "o1", display_name: "orchestrator", role: "orchestrator", unread_count: 3, open_asks_count: 3 }] }));
+    render(<Dashboard />);
+    await waitFor(() => expect(screen.getByTestId("talking-to").textContent).toContain("alpha"));
+    act(() => event("refresh-1"));
+    await listed("orchestrator");
+    expect(screen.getByTestId("talking-to").textContent).toContain("alpha");
+  });
+
   it("reconnect refreshes once and a failed read keeps the last good rows", async () => {
     const reads = stubConversations((n) => n === 1 ? response("last-good", true)
       : new Response("unavailable", { status: 503 }));

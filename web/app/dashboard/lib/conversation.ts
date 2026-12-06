@@ -6,30 +6,9 @@
 // holds; the dashboard only renders, pages and sends.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { attachmentPage, mergeAttachmentProjection, type AttachmentProjection, type AttachmentEvidence } from "./attachmentEvidence";
 import { homeOfflineText } from "./machines";
 import type { RemoteRef } from "../types";
 import { DASHBOARD_SURFACE } from "./utils";
-
-export type Zoom = "direct" | "chatter" | "all";
-export const ZOOMS: { id: Zoom; label: string }[] = [
-  { id: "direct", label: "Direct" },
-  { id: "chatter", label: "Chatter" },
-  { id: "all", label: "All" },
-];
-
-/** The type filters at All, as the app labels them. */
-export const ACTIVITY_TYPES: { id: string; label: string }[] = [
-  { id: "message", label: "Messages" },
-  { id: "ask_flow", label: "Asks" },
-  { id: "delivery", label: "Delivery" },
-  { id: "peer", label: "Peers" },
-  { id: "system", label: "System" },
-  { id: "turn", label: "Turns" },
-];
-
-/** The Every agent view. */
-export const ALL_PEERS = "*";
 
 export interface ConvParty {
   peer_id?: string;
@@ -42,7 +21,6 @@ export interface ConvParty {
 }
 
 export interface ConvItem {
-  attachment_evidence?: AttachmentEvidence;
   id: string;
   source: "inbox" | "message" | "event" | "turn";
   kind: "message" | "ask" | "notice" | "activity" | "answer";
@@ -73,7 +51,6 @@ export interface ConvItem {
   answer?: { text?: string; option_id?: string | null; surface?: string; at?: string };
   resolution?: { state: string; by?: string; by_name?: string; reason?: string; at?: string };
   surface?: string;
-  direct_anchor?: string;
 }
 
 export interface OpenAsk {
@@ -88,9 +65,7 @@ export interface OpenAsk {
 }
 
 export interface ConversationPage {
-  attachment_projection?: AttachmentProjection;
   peer: string;
-  zoom: Zoom;
   items: ConvItem[];
   older: string | null;
   newer: string | null;
@@ -133,26 +108,6 @@ export function stateLabel(state: string, mine: boolean): string {
   return mine && state === "open" ? "waiting for a reply" : STATE_LABEL[state] ?? state;
 }
 
-/**
- * Where one of the human's sends stands, as the daemon records it (#767): the
- * send's own item in its agent's Direct conversation. By item id when the send
- * returned one (`around` names it, however old); else by correlation id in
- * the newest page, which a just-made send is in. null when it can't be read.
- */
-export async function sendState(apiBase: string, peer: string, send: { id?: string; correlation_id: string }): Promise<ConvItem | null> {
-  const base = `${apiBase}/conversation?peer=${encodeURIComponent(peer)}&zoom=direct`;
-  try {
-    const res = await fetch(send.id ? `${base}&around=${encodeURIComponent(send.id)}&limit=1` : `${base}&limit=${PAGE}`);
-    if (!res.ok) return null;
-    const data = (await res.json()) as { items?: ConvItem[] };
-    const items = data.items ?? [];
-    return send.id
-      ? items.find((item) => item.id === send.id) ?? null
-      : items.find((item) => fromHuman(item) && item.correlation_id === send.correlation_id) ?? null;
-  } catch {
-    return null;
-  }
-}
 
 export function fromHuman(item: ConvItem): boolean {
   return item.from?.role === "human";
@@ -206,14 +161,13 @@ async function getJSON<T>(url: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-function pageURL(apiBase: string, peer: string, zoom: Zoom, types: string[], extra: Record<string, string>): string {
-  const q = new URLSearchParams({ peer, zoom, ...extra });
-  if (zoom === "all" && types.length > 0) q.set("types", types.join(","));
+/** The conversation with one agent at Direct: the human's own items with it. */
+function pageURL(apiBase: string, peer: string, extra: Record<string, string>): string {
+  const q = new URLSearchParams({ peer, zoom: "direct", ...extra });
   return `${apiBase}/conversation?${q.toString()}`;
 }
 
 export interface ConversationState {
-  attachmentProjection?: AttachmentProjection;
   items: ConvItem[];
   openAsks: OpenAsk[];
   hasOlder: boolean;
@@ -221,55 +175,26 @@ export interface ConversationState {
   loadingOlder: boolean;
   error: string | null;
   loadOlder: () => Promise<void>;
-  /** The anchor the shown page was read around, once it landed. */
-  centred: Anchor | null;
-}
-
-/** An item the view is held at (an Inbox jump), with the jump's sequence. */
-export interface Anchor {
-  id: string;
-  seq: number;
 }
 
 /**
- * One conversation at one zoom. Without an anchor it reads the newest page;
- * with one it reads the page around that item, and keeps reading around it on
- * every reload, so live events never swap the page out under the reader. It
- * reads again whenever `signal` changes (the page bumps it on conversation
- * events). A reload reads as many items as are loaded, so paging back is kept.
- * When the anchor is not in this conversation at this zoom, `onAnchorMiss`
- * is called and the newest page is shown.
+ * The conversation with one agent: the newest page, read again whenever
+ * `signal` changes (the page bumps it on conversation events). A reload reads
+ * as many items as are loaded, so paging back is kept.
  */
-export function useConversation(
-  apiBase: string,
-  peer: string,
-  zoom: Zoom,
-  types: string[],
-  signal: number,
-  anchor: Anchor | null,
-  onAnchorMiss: () => void,
-  scopeKey: string = apiBase,
-): ConversationState {
-  type Page = { attachmentProjection?: AttachmentProjection; items: ConvItem[]; older: string | null; openAsks: OpenAsk[]; centred: Anchor | null };
-  const empty: Page = { items: [], older: null, openAsks: [], centred: null };
+export function useConversation(apiBase: string, peer: string, signal: number, scopeKey: string = apiBase): ConversationState {
+  type Page = { items: ConvItem[]; older: string | null; openAsks: OpenAsk[] };
+  const empty: Page = { items: [], older: null, openAsks: [] };
   const [page, setPage] = useState<Page>(empty);
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const genRef = useRef(0);
   const depthRef = useRef(PAGE);
-  // How many loaded items are older than the anchor: an anchored reload is
-  // centred on it, so it reads enough to keep every one of them.
-  const olderThanAnchorRef = useRef(0);
-  const missRef = useRef(onAnchorMiss);
-  useEffect(() => {
-    missRef.current = onAnchorMiss;
-  }, [onAnchorMiss]);
-  const typeKey = types.join(",");
 
-  // A new view (conversation, zoom, filters or anchor) starts empty, at one
-  // page: the previous view's items are never shown under the new header.
-  const viewKey = `${scopeKey}|${apiBase}|${peer}|${zoom}|${typeKey}|${anchor ? `${anchor.id}#${anchor.seq}` : ""}`;
+  // A new conversation starts empty, at one page: the previous one's items
+  // are never shown under the new header.
+  const viewKey = `${scopeKey}|${apiBase}|${peer}`;
   const [shownKey, setShownKey] = useState(viewKey);
   if (shownKey !== viewKey) {
     setShownKey(viewKey);
@@ -280,7 +205,6 @@ export function useConversation(
 
   useEffect(() => {
     depthRef.current = PAGE;
-    olderThanAnchorRef.current = 0;
   }, [viewKey]);
 
   useEffect(() => {
@@ -288,28 +212,11 @@ export function useConversation(
     let active = true;
     const load = async () => {
       setLoading(true);
-      const typeList = typeKey ? typeKey.split(",") : [];
-      const depth = anchor ? Math.max(depthRef.current, 2 * olderThanAnchorRef.current + 1) : depthRef.current;
-      const limit = String(Math.min(Math.max(depth, PAGE), RELOAD_MAX));
+      const limit = String(Math.min(Math.max(depthRef.current, PAGE), RELOAD_MAX));
       try {
-        let data: ConversationPage;
-        let centred: Anchor | null = null;
-        if (anchor) {
-          try {
-            data = await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { around: anchor.id, limit }));
-            centred = anchor;
-          } catch (err) {
-            // Not at this zoom (or gone): the newest page, and the view lets go.
-            if (!(err instanceof HttpError) || err.status !== 404) throw err;
-            data = await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { limit }));
-            if (active && gen === genRef.current) missRef.current();
-          }
-        } else {
-          data = await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { limit }));
-        }
+        const data = await getJSON<ConversationPage>(pageURL(apiBase, peer, { limit }));
         if (!active || gen !== genRef.current) return;
-        data = attachmentPage(data);
-        setPage({ attachmentProjection: data.attachment_projection, items: data.items ?? [], older: data.older ?? null, openAsks: data.open_asks ?? [], centred });
+        setPage({ items: data.items ?? [], older: data.older ?? null, openAsks: data.open_asks ?? [] });
         setError(null);
       } catch (err) {
         if (!active || gen !== genRef.current) return;
@@ -319,8 +226,10 @@ export function useConversation(
       }
     };
     void load();
-    return () => { active = false; };
-    // anchor is part of viewKey.
+    return () => {
+      active = false;
+    };
+    // peer and scopeKey are part of viewKey.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiBase, viewKey, signal]);
 
@@ -330,16 +239,13 @@ export function useConversation(
     const gen = ++genRef.current;
     setLoadingOlder(true);
     try {
-      const typeList = typeKey ? typeKey.split(",") : [];
-      const data = attachmentPage(await getJSON<ConversationPage>(pageURL(apiBase, peer, zoom, typeList, { before: page.older, limit: String(PAGE) })));
+      const data = await getJSON<ConversationPage>(pageURL(apiBase, peer, { before: page.older, limit: String(PAGE) }));
       if (gen !== genRef.current) return;
       setPage((prev) => {
         const seen = new Set(prev.items.map((it) => it.id));
-        const older = (data.items ?? []).filter((it) => !seen.has(it.id));
-        const items = [...older, ...prev.items];
+        const items = [...(data.items ?? []).filter((it) => !seen.has(it.id)), ...prev.items];
         depthRef.current = items.length;
-        if (anchor) olderThanAnchorRef.current = Math.max(0, items.findIndex((it) => it.id === anchor.id));
-        return { ...prev, attachmentProjection: mergeAttachmentProjection(prev.attachmentProjection, data.attachment_projection), items, older: data.older ?? null };
+        return { ...prev, items, older: data.older ?? null };
       });
     } catch (err) {
       if (gen === genRef.current) setError(readError(err, "failed to load older items"));
@@ -347,36 +253,68 @@ export function useConversation(
       setLoadingOlder(false);
       setLoading(false);
     }
-  }, [apiBase, peer, zoom, typeKey, anchor, page.older, loadingOlder]);
+  }, [apiBase, peer, page.older, loadingOlder]);
 
-  return {
-    attachmentProjection: page.attachmentProjection,
-    items: page.items,
-    openAsks: page.openAsks,
-    hasOlder: Boolean(page.older),
-    loading,
-    loadingOlder,
-    error,
-    loadOlder,
-    centred: page.centred,
-  };
+  return { items: page.items, openAsks: page.openAsks, hasOlder: Boolean(page.older), loading, loadingOlder, error, loadOlder };
 }
 
-/** The "Talking to" rows: Every agent first, then each peer with its counts.
- *  With them, whether this daemon forwards (`capabilities.forward`: POST
- *  /conversation takes `forward`; a daemon without it would send the note as
- *  a plain message). False until the daemon has said. */
-export function useConversations(apiBase: string, signal: number): { rows: ConversationRow[]; error: string | null; canForward: boolean } {
+/**
+ * The open asks of this conversation that the loaded page does not hold, each
+ * read whole by `?around=<id>` so it can be answered where it shows. One drops
+ * out once the page holds it or it is no longer open.
+ */
+export function useEarlierAsks(apiBase: string, peer: string, openAsks: OpenAsk[], loaded: ConvItem[], scopeKey: string = apiBase): ConvItem[] {
+  const [read, setRead] = useState<Record<string, ConvItem>>({});
+  const [shownKey, setShownKey] = useState(`${scopeKey}|${peer}`);
+  if (shownKey !== `${scopeKey}|${peer}`) {
+    setShownKey(`${scopeKey}|${peer}`);
+    setRead({});
+  }
+  const loadedIds = new Set(loaded.map((it) => it.id));
+  const missing = openAsks.filter((a) => a.peer === peer && !loadedIds.has(a.id)).map((a) => a.id);
+  const missingKey = missing.join(",");
+  useEffect(() => {
+    if (!missingKey) return;
+    let live = true;
+    for (const id of missingKey.split(",")) {
+      if (read[id]) continue;
+      getJSON<ConversationPage>(pageURL(apiBase, peer, { around: id, limit: "1" }))
+        .then((data) => {
+          const item = (data.items ?? []).find((it) => it.id === id);
+          if (live && item) setRead((prev) => ({ ...prev, [id]: item }));
+        })
+        .catch(() => {
+          // Not shown above the composer; the counts still say it needs you.
+        });
+    }
+    return () => {
+      live = false;
+    };
+    // read is consulted, not followed: an item read once is kept.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiBase, peer, missingKey]);
+  return missing
+    .map((id) => read[id])
+    .filter((it): it is ConvItem => Boolean(it))
+    .sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+/**
+ * One row per conversation with its counts, and the every-agent row (`*`)
+ * with the totals. `loaded` once the daemon has answered; a failed read keeps
+ * the last rows.
+ */
+export function useConversations(apiBase: string, signal: number): { rows: ConversationRow[]; error: string | null; loaded: boolean } {
   const [rows, setRows] = useState<ConversationRow[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [canForward, setCanForward] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     let live = true;
-    getJSON<{ conversations: ConversationRow[]; capabilities?: Record<string, boolean> }>(`${apiBase}/conversations`)
+    getJSON<{ conversations: ConversationRow[] }>(`${apiBase}/conversations`)
       .then((data) => {
         if (!live) return;
         setRows(data.conversations ?? []);
-        setCanForward(data.capabilities?.forward === true);
+        setLoaded(true);
         setError(null);
       })
       .catch((err) => {
@@ -386,17 +324,15 @@ export function useConversations(apiBase: string, signal: number): { rows: Conve
       live = false;
     };
   }, [apiBase, signal]);
-  return { rows, error, canForward };
+  return { rows, error, loaded };
 }
 
 export interface SendBody {
   text: string;
-  /** The viewed peer; left out in the Every agent view and on a reply. */
+  /** The agent talked to. */
   to?: string;
   in_reply_to?: string;
   attachments?: Record<string, unknown>[];
-  /** Forward this item (inb- or msg-) to `to`; text is the note. */
-  forward?: string;
 }
 
 export interface SendResult {
@@ -406,10 +342,6 @@ export interface SendResult {
   answered?: string;
   /** The ask the send opened (or the one it answered). */
   correlation_id?: string;
-  /** How a forward went: "delegated" (an open ask moved) or "sent". */
-  forwarded?: string;
-  /** An open ask the human holds, forwarded to another machine: a copy went, the ask stays theirs. */
-  kept_ask?: string;
   error?: string;
 }
 
@@ -464,8 +396,6 @@ export async function sendConversation(apiBase: string, body: SendBody): Promise
       peer: typeof data.peer === "string" ? data.peer : undefined,
       answered: typeof data.answered === "string" ? data.answered : undefined,
       correlation_id: typeof data.correlation_id === "string" ? data.correlation_id : undefined,
-      forwarded: typeof data.forwarded === "string" ? data.forwarded : undefined,
-      kept_ask: typeof data.kept_ask === "string" ? data.kept_ask : undefined,
     };
   }
   return { ok: false, error: "send failed" };
