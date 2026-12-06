@@ -5,9 +5,11 @@
 #   3. taste        ScreenshotTour -> build/design-review/index.html, scored
 #                   against the rubric in docs/contributing/ios-app.md
 # Usage: ios/scripts/check.sh --fast | --smoke | --full
-#   --fast   package tests and lint only
-#   --smoke  plus the app build and one UI smoke test: CI's PR check (~5 min)
-#   --full   plus every UI flow, the accessibility audit and the screenshot
+#   --fast   package tests (on the Mac) and lint only
+#   --smoke  lint, then one xcodebuild on the simulator: the app, the package
+#            tests and one UI smoke test, the package compiled once: CI's PR
+#            check (~5 min)
+#   --full   lint, then the app, the package tests, every UI flow, the accessibility audit and the screenshot
 #            tour with its design review sheet: run locally before merging a
 #            PR that changes screens, and before any TestFlight build
 set -euo pipefail
@@ -22,16 +24,6 @@ RESULT=build/TestResults.xcresult
 
 step() { printf '\n== %s\n' "$1"; }
 
-step "RepowireKit unit tests"
-# The summary, and any failing test with its issue (tail alone hid which).
-kit_log=$(mktemp)
-status=0
-(cd RepowireKit && swift test >"$kit_log" 2>&1) || status=$?
-grep -E "✘|recorded an issue|Expectation failed|error:" "$kit_log" | grep -v "^✘ Test run" || true
-tail -1 "$kit_log"
-rm -f "$kit_log"
-[ "$status" -eq 0 ] || exit "$status"
-
 step "swift-format lint"
 swift format lint --strict -r Repowire RepowireKit/Sources RepowireKit/Tests RepowireUITests
 echo "swift-format: clean"
@@ -40,18 +32,27 @@ step "Design lint"
 ./scripts/design-lint.py
 
 if [[ "${1:-}" == "--fast" ]]; then
-  echo "fast mode: skipped build, UI tests, and screenshots"
-  exit 0
+  step "RepowireKit unit tests"
+  # The summary, and any failing test with its issue (tail alone hid which).
+  kit_log=$(mktemp)
+  status=0
+  (cd RepowireKit && swift test >"$kit_log" 2>&1) || status=$?
+  grep -E "✘|recorded an issue|Expectation failed|error:" "$kit_log" | grep -v "^✘ Test run" || true
+  tail -1 "$kit_log"
+  rm -f "$kit_log"
+  exit "$status"
 fi
 
-# Which UI tests: the smoke test (the PR check), or all of them.
+# The scheme runs the package tests (the RepowireKitUnitTests target, built
+# from RepowireKit/Tests) beside the UI tests, so the package compiles once
+# for both. Which UI tests: the smoke test (the PR check), or all of them.
 SELECT=()
 case "${1:-}" in
   --smoke)
-    SELECT=(-only-testing:RepowireUITests/SmokeTests)
-    step "Build and UI smoke test on $DEVICE, iOS ${OS_SPEC#,OS=}" ;;
+    SELECT=(-only-testing:RepowireKitUnitTests -only-testing:RepowireUITests/SmokeTests)
+    step "Build, package tests and UI smoke test on $DEVICE, iOS ${OS_SPEC#,OS=}" ;;
   --full)
-    step "UI flows, accessibility audit, and screenshot tour on $DEVICE, iOS ${OS_SPEC#,OS=}" ;;
+    step "Build, package tests, UI flows, accessibility audit, and screenshot tour on $DEVICE, iOS ${OS_SPEC#,OS=}" ;;
   *)
     echo "usage: scripts/check.sh --fast | --smoke | --full" >&2
     exit 2 ;;
@@ -65,7 +66,7 @@ xcodebuild test -project Repowire.xcodeproj -scheme Repowire \
   -derivedDataPath build/DerivedData -resultBundlePath "$RESULT" \
   ${SELECT[@]+"${SELECT[@]}"} \
   -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 1200 \
-  2>&1 | grep --line-buffered -E "Test Case|Test Suite .* started|Testing started|Testing failed|error:|\*\* (TEST|BUILD)" || true
+  2>&1 | grep --line-buffered -E "Test Case|Test run with|✘|Test Suite .* started|Testing started|Testing failed|error:|\*\* (TEST|BUILD)" || true
 xcrun xcresulttool get test-results summary --path "$RESULT" --compact > build/summary.json
 # The sheet is built even when a test fails: the screens are the evidence.
 tests_ok=0

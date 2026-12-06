@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		412075F9ABAB57E02FC2FD77 /* RepowireKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9A8338CED6C1457ADE6EF606 /* RepowireKit */; };
+		C0DE7E57000000000000A00B /* RepowireKit in Frameworks */ = {isa = PBXBuildFile; productRef = C0DE7E57000000000000A00A /* RepowireKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -25,6 +26,7 @@
 		1F621FF867323C311B86E06F /* RepowireUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RepowireUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		5482E0D56B0F234B61D53975 /* Repowire.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Repowire.entitlements; sourceTree = "<group>"; };
 		E8291EBDD202B534E3A8E96D /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Base.xcconfig; sourceTree = "<group>"; };
+		C0DE7E57000000000000A002 /* RepowireKitUnitTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RepowireKitUnitTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -36,6 +38,12 @@
 		59F6CF8C5257B2DF8A912F82 /* RepowireUITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = RepowireUITests;
+			sourceTree = "<group>";
+		};
+		C0DE7E57000000000000A003 /* RepowireKitTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			name = RepowireKitTests;
+			path = RepowireKit/Tests/RepowireKitTests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -56,6 +64,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C0DE7E57000000000000A005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C0DE7E57000000000000A00B /* RepowireKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -66,6 +82,7 @@
 				7173545D75AC56744F55E81B /* Config */,
 				CE882751F8B3EE4485706ED4 /* Repowire */,
 				59F6CF8C5257B2DF8A912F82 /* RepowireUITests */,
+				C0DE7E57000000000000A003 /* RepowireKitTests */,
 				1BADDC1D73C1A20F347483E1 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -75,6 +92,7 @@
 			children = (
 				81918909E83595C8F4212CCC /* Repowire.app */,
 				1F621FF867323C311B86E06F /* RepowireUITests.xctest */,
+				C0DE7E57000000000000A002 /* RepowireKitUnitTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -134,6 +152,29 @@
 			productReference = 1F621FF867323C311B86E06F /* RepowireUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		C0DE7E57000000000000A001 /* RepowireKitUnitTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C0DE7E57000000000000A007 /* Build configuration list for PBXNativeTarget "RepowireKitUnitTests" */;
+			buildPhases = (
+				C0DE7E57000000000000A004 /* Sources */,
+				C0DE7E57000000000000A005 /* Frameworks */,
+				C0DE7E57000000000000A006 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				C0DE7E57000000000000A003 /* RepowireKitTests */,
+			);
+			name = RepowireKitUnitTests;
+			packageProductDependencies = (
+				C0DE7E57000000000000A00A /* RepowireKit */,
+			);
+			productName = RepowireKitUnitTests;
+			productReference = C0DE7E57000000000000A002 /* RepowireKitUnitTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -150,6 +191,9 @@
 					A5EF87AEB050962628FA95F1 = {
 						CreatedOnToolsVersion = 27.0;
 						TestTargetID = 3D4C91345015A4DD0A099400;
+					};
+					C0DE7E57000000000000A001 = {
+						CreatedOnToolsVersion = 27.0;
 					};
 				};
 			};
@@ -172,6 +216,7 @@
 			targets = (
 				3D4C91345015A4DD0A099400 /* Repowire */,
 				A5EF87AEB050962628FA95F1 /* RepowireUITests */,
+				C0DE7E57000000000000A001 /* RepowireKitUnitTests */,
 			);
 		};
 /* End PBXProject section */
@@ -191,6 +236,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C0DE7E57000000000000A006 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -202,6 +254,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		9AFC4F17F051A7F45D9735D8 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C0DE7E57000000000000A004 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -341,6 +400,28 @@
 			};
 			name = Release;
 		};
+		C0DE7E57000000000000A008 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = io.repowire.kit.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		C0DE7E57000000000000A009 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = io.repowire.kit.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -371,6 +452,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		C0DE7E57000000000000A007 /* Build configuration list for PBXNativeTarget "RepowireKitUnitTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C0DE7E57000000000000A008 /* Debug */,
+				C0DE7E57000000000000A009 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -382,6 +472,10 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		9A8338CED6C1457ADE6EF606 /* RepowireKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RepowireKit;
+		};
+		C0DE7E57000000000000A00A /* RepowireKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = RepowireKit;
 		};

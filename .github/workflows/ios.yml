@@ -1,7 +1,8 @@
 name: iOS
 
-# The PR check for the iOS app, about five minutes: RepowireKit tests, lint,
-# the app build and one UI smoke test (launch, Chat, Agents) on an iPhone
+# The PR check for the iOS app, about five minutes: lint, then one xcodebuild
+# that compiles the app and RepowireKit once and runs the package tests and one
+# UI smoke test (launch, Chat, Agents) on an iPhone
 # pinned to iOS 26.5, the newest release of the deployment target's line and
 # what scripts/check.sh uses locally. The deep suite (every UI flow, the
 # accessibility audit and the screenshot tour) runs locally with
@@ -29,14 +30,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # No build cache: a fresh checkout's new file times and inodes make the
+      # build system recompile everything anyway, and the restore cost ~2 min.
       - name: Select the newest Xcode and start booting the simulator
-        id: xcode
         run: |
           set -euo pipefail
           xcode=$(ls -d /Applications/Xcode_2[6-9]*.app 2>/dev/null | sort -V | tail -1)
           sudo xcode-select -s "$xcode"
           xcodebuild -version
-          echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
           udid=$(xcrun simctl list devices available -j | python3 -c '
           import json, os, sys
           name, version = os.environ["IOS_SIM_DEVICE"], os.environ["IOS_SIM_OS"]
@@ -49,15 +50,6 @@ jobs:
           # Boots alongside the package tests and build; xcodebuild waits for it.
           xcrun simctl boot "$udid"
 
-      - name: Restore the package and app builds
-        uses: actions/cache@v4
-        with:
-          path: |
-            ios/RepowireKit/.build
-            ios/build/DerivedData
-            ~/Library/Caches/org.swift.swiftpm
-          key: ios-build-${{ steps.xcode.outputs.build }}-${{ hashFiles('ios/**/*.swift', 'ios/**/Package.resolved', 'ios/Repowire.xcodeproj/project.pbxproj') }}
-          restore-keys: ios-build-${{ steps.xcode.outputs.build }}-
 
       - name: Package tests, lint, build and UI smoke test
         run: cd ios && ./scripts/check.sh --smoke
