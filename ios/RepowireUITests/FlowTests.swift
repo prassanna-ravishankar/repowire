@@ -275,6 +275,27 @@ final class FlowTests: XCTestCase {
         app.assertRowsShown(above: field, "with the keyboard up")
     }
 
+    /// At the largest text, a thread whose last row is an approval opens at
+    /// its end: the card's actions are in view above the composer. Scrolled
+    /// up, the jump button sits clear of the composer, never on it.
+    func testAtTheLargestTextAnApprovalOpensWithItsActionsInView() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        app.chat(with: "backend")
+        let field = app.textViews["composer.text"].waitToAppear()
+        let allow = app.buttons["question.allow"].waitToAppear()
+        let more = app.buttons["question.more"]
+        let inView = NSPredicate { _, _ in
+            allow.isHittable && allow.frame.maxY <= field.frame.minY && more.exists && more.frame.maxY <= field.frame.minY
+        }
+        wait(for: [XCTNSPredicateExpectation(predicate: inView, object: nil)], timeout: 10)
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "Opened at its end")
+
+        app.swipeDown()
+        let jump = app.buttons["conversation.jump"].waitToAppear()
+        XCTAssertLessThanOrEqual(jump.frame.maxY, field.frame.minY - 4, "The jump button sits clear above the composer")
+    }
+
     private func threadStaysOnScreen(agent: String?) {
         let app = XCUIApplication.fixtures()
         app.launch()
