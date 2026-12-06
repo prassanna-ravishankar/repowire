@@ -14,6 +14,11 @@ import RepowireKit
     private(set) var loadingOlder = false
     private(set) var error: MeshError?
     private(set) var unsupported = false
+    /// This agent's open asks older than the loaded pages, read one by one:
+    /// the counts include them, so they pin above the composer.
+    private(set) var pinned: [ConversationItem] = []
+    /// Every ask waiting on the human, from the newest read.
+    private var openAsks: [OpenAsk] = []
     /// Full texts pulled for items the daemon cut, by item id.
     private(set) var bodies: [String: String] = [:]
     /// Bumps per read, so an older answer never replaces a newer one.
@@ -28,6 +33,8 @@ import RepowireKit
         error = nil
         unsupported = false
         bodies = [:]
+        pinned = []
+        openAsks = []
         generation += 1
     }
 
@@ -51,7 +58,9 @@ import RepowireKit
                 items = page.items
                 older = page.older
             }
+            openAsks = page.openAsks
             model.settle(shown: Set(items.map(\.id)))
+            await pin(model, key: key, read: read)
         } catch is ConversationUnsupported {
             guard read == generation else { return }
             unsupported = true
@@ -72,9 +81,31 @@ import RepowireKit
             let known = Set(items.map(\.id))
             items = page.items.filter { !known.contains($0.id) } + items
             older = page.older
+            let loaded = Set(items.map(\.id))
+            pinned.removeAll { loaded.contains($0.id) }
         } catch {
             self.error = error as? MeshError ?? .server(status: 0, message: error.localizedDescription)
         }
+    }
+
+    /// Reads each unloaded open ask by its id (`around`), keeping those read before.
+    private func pin(_ model: AppModel, key: String, read: Int) async {
+        let missing = OpenAsk.unloaded(openAsks, peer: key, loaded: Set(items.map(\.id)))
+        var next: [ConversationItem] = []
+        for ask in missing {
+            if let known = pinned.first(where: { $0.id == ask.id }) {
+                next.append(known)
+            } else if let page = try? await model.conversationPage(key, cursor: .around(ask.id)),
+                var item = page.items.first(where: { $0.id == ask.id })
+            {
+                item.state = item.state ?? "open"
+                next.append(item)
+            }
+        }
+        guard read == generation, key == self.key else { return }
+        // Still open by the newest read: an ask answered meanwhile leaves.
+        let open = Set(openAsks.map(\.id))
+        pinned = next.filter { open.contains($0.id) && $0.isOpenAsk }
     }
 
     /// What a bubble shows: the full text once pulled, else the body the

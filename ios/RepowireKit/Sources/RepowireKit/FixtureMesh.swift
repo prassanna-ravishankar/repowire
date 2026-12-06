@@ -58,7 +58,8 @@ public actor FixtureMesh: MeshService {
         now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
         commandActivityFixture: CommandActivityFixture? = nil,
-        filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil, trickle: Bool = false
+        filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil, trickle: Bool = false,
+        oldAsk: Bool = false
     ) {
         self.trickle = trickle
         self.filesMetadataFixture = filesMetadataFixture
@@ -270,6 +271,23 @@ public actor FixtureMesh: MeshService {
                     tag the release, post the notes, and switch the hosted daemon. Nothing else is blocked.
                     """,
                 createdAt: stamp(20), read: true, fromPeerId: "p-orch"))
+        if oldAsk {
+            // An open ask older than the newest page: sixty notes came after it.
+            var ask = InboxItem(
+                id: "inb-old-ask", kind: "ask", from: "orchestrator", text: "Can I rotate the relay key tonight?",
+                createdAt: stamp(900), correlationId: "ask-orch-old", answerable: true, fromPeerId: "p-orch")
+            ask.question = AskQuestion(
+                kind: "choice", prompt: "Can I rotate the relay key tonight?",
+                options: [QuestionOption(id: "yes", title: "Yes"), QuestionOption(id: "later", title: "Wait a day")], blocking: false,
+                scope: "mesh_ask")
+            inboxItems.append(ask)
+            for index in 1...60 {
+                inboxItems.append(
+                    InboxItem(
+                        id: "inb-old-note-\(index)", kind: "notify", from: "orchestrator", text: "Routine note \(index).",
+                        createdAt: stamp(Double(800 - index * 10)), read: true, fromPeerId: "p-orch"))
+            }
+        }
         if nameless {
             // A record home holds no name for (daemon #829): its naming items
             // aged out. Only remote{} says who: an agent on spare-box.
@@ -779,6 +797,8 @@ public actor FixtureMesh: MeshService {
         let end: Int
         switch cursor {
         case .before(let id): end = all.firstIndex { $0.id == id } ?? all.count
+        // The page ending at the item (the daemon centres it; either holds it).
+        case .around(let id): end = (all.firstIndex { $0.id == id } ?? all.count - 1) + 1
         default: end = all.count
         }
         let start = max(0, end - limit)

@@ -16,7 +16,7 @@ import Testing
         -> ConversationPage
     {
         .init(
-            peer: key.peer, zoom: Zoom(rawValue: key.zoom)!, items: [], older: older, newer: newer, openAsks: [],
+            peer: key.peer, zoom: Zoom(rawValue: key.zoom) ?? .direct, items: [], older: older, newer: newer, openAsks: [],
             attachmentProjection: projection)
     }
 

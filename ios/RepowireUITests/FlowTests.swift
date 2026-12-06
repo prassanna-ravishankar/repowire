@@ -111,6 +111,17 @@ final class FlowTests: XCTestCase {
         app.bubble("Which relay host").waitToAppear()
     }
 
+    /// An open question older than the loaded page still shows, pinned above
+    /// the composer and answerable there: the counts never point at nothing.
+    func testAnOldOpenQuestionIsPinnedAndAnswerable() {
+        let app = XCUIApplication.fixtures(extra: ["-oldAsk"])
+        app.launch()
+        let pinned = app.element("chat.pinned").waitToAppear(10)
+        let card = app.element("question.ask-orch-old").waitToAppear()
+        card.buttons["question.option.yes"].tap()
+        pinned.waitToDisappear(10)
+    }
+
     /// A question without options takes a written answer: the composer
     /// replies to it until you say otherwise.
     func testTheComposerAnswersAnOpenQuestion() {

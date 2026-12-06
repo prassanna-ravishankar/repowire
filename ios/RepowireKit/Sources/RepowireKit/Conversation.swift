@@ -218,6 +218,14 @@ public struct OpenAsk: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+extension OpenAsk {
+    /// This conversation's open asks that no loaded item shows: older than
+    /// the pages read so far. The counts include them, so the screen must too.
+    public static func unloaded(_ asks: [OpenAsk], peer: String, loaded: Set<String>) -> [OpenAsk] {
+        asks.filter { $0.peer == peer && !loaded.contains($0.id) }.sorted { $0.createdAt < $1.createdAt }
+    }
+}
+
 /// A page of a conversation: oldest first, `older` the cursor before it.
 public struct ConversationPage: Sendable {
     public var attachmentProjection: AttachmentProjection?

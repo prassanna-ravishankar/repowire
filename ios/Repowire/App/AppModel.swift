@@ -53,16 +53,12 @@ final class AppModel {
     private(set) var peersError: String?
     /// Agents has had an answer: before it, the list says it is reading.
     private(set) var hasReadPeers = false
-    /// The daemon's inbox: kept for notification actions (answer, open).
-    private(set) var inboxItems: [InboxItem] = []
     /// Each conversation with its open asks and unread, Every agent first.
     private(set) var conversations: [ConversationSummary] = []
     /// When the screens last matched the daemon. Failures keep the old data and this date.
     private(set) var lastUpdated: Date?
     /// Bumps when a conversation may have changed; the open thread reloads on it.
     private(set) var conversationSignal = 0
-    /// Bumps when an agent's activity may have changed (a turn, a status).
-    private(set) var activity: [String: Int] = [:]
     /// Messages on their way out, oldest first.
     private(set) var outbox: [Outgoing] = []
     /// Asks being answered right now.
@@ -145,7 +141,7 @@ final class AppModel {
 
     /// Open asks waiting on the human outside the conversation shown.
     func needsYouElsewhere(than key: String?) -> Int {
-        needsYouCount - (key.flatMap(conversation)?.openAsksCount ?? 0)
+        max(0, needsYouCount - (key.flatMap(conversation)?.openAsksCount ?? 0))
     }
 
     /// Unread outside the conversation shown.
@@ -296,7 +292,8 @@ final class AppModel {
         let arguments = ProcessInfo.processInfo.arguments
         return FixtureMesh(
             registry: !arguments.contains("-noMachines"), nameless: arguments.contains("-namelessAgent"),
-            excerptOnly: arguments.contains("-excerptOnly"), trickle: arguments.contains("-trickle"))
+            excerptOnly: arguments.contains("-excerptOnly"), trickle: arguments.contains("-trickle"),
+            oldAsk: arguments.contains("-oldAsk"))
     }
 
     /// Validates credentials against the relay before keeping them.
@@ -322,7 +319,6 @@ final class AppModel {
         service = nil
         peers = []
         peersError = nil
-        inboxItems = []
         conversations = []
         outbox = []
         lastUpdated = nil
@@ -441,7 +437,6 @@ final class AppModel {
             failure = failure ?? error
         }
         await reloadConversations()
-        await reloadInbox()
         if let failure {
             lastError = failure.localizedDescription
             if case MeshError.unauthorized = failure { connection = .failed(failure.localizedDescription) }
@@ -450,7 +445,6 @@ final class AppModel {
             lastUpdated = .now
         }
         conversationSignal += 1
-        for peer in self.peers { activity[peer.peerId, default: 0] += 1 }
     }
 
     private func merge(_ batch: [MeshEvent]) {
@@ -458,11 +452,6 @@ final class AppModel {
         eventCursor = last.id
         lastUpdated = .now
         learn(batch.flatMap { [($0.peerId, $0.remote), ($0.fromPeerId, $0.fromRemote), ($0.toPeerId, $0.toRemote)] })
-        for event in batch {
-            for id in [event.peerId, event.fromPeerId, event.toPeerId].compactMap(\.self) {
-                activity[remoteKeys[id]?.peerId ?? id, default: 0] += 1
-            }
-        }
         // A status change patches its row; only a roster change reads the list again.
         let lifecycle = batch.filter(\.isLifecycle)
         if lifecycle.map(patchRoster).contains(true) {
@@ -474,10 +463,7 @@ final class AppModel {
         let projection: Set<String> = ["ack", "conversation_item", "activity_item"]
         if batch.contains(where: { $0.type.hasPrefix("inbox_") || projection.contains($0.type) }) {
             conversationSignal += 1
-            Task {
-                await reloadConversations()
-                await reloadInbox()
-            }
+            Task { await reloadConversations() }
         }
     }
 
@@ -486,12 +472,6 @@ final class AppModel {
         learn(list.conversations.map { ($0.peer, $0.remote) })
         // Only on a change: an @Observable set redraws its readers even when equal.
         if conversations != list.conversations { conversations = list.conversations }
-    }
-
-    func reloadInbox() async {
-        guard let items = try? await service?.inbox() else { return }
-        learn(items.map { ($0.fromPeerId, $0.fromRemote) })
-        if inboxItems != items { inboxItems = items }
     }
 
     /// A page of one conversation, Direct: asks, answers and messages with you.
@@ -639,7 +619,6 @@ final class AppModel {
                     guard generation == connectionGeneration else { return }
                     cursor = event.id
                     if [event.peerId, event.fromPeerId, event.toPeerId].contains(peer.peerId) {
-                        activity[peer.peerId, default: 0] += 1
                         conversationSignal += 1
                     }
                     backoff = 1
@@ -675,8 +654,10 @@ final class AppModel {
     // MARK: Navigation
 
     /// Opens the Chat on a conversation (an agent's Message button, a notification).
+    /// The current orchestrator is the default (nil), so a change of
+    /// orchestrator in Settings still moves the Chat.
     func showChat(_ key: String?) {
-        chatPeerId = key
+        chatPeerId = key.flatMap { peer(id: $0)?.peerId == orchestrator?.peerId ? nil : $0 }
         showChatRequest += 1
     }
 
@@ -692,19 +673,15 @@ final class AppModel {
             try await service.answer(correlationId: correlationId, optionId: optionId, outcome: outcome, text: text)
             conversationSignal += 1
             await reloadConversations()
-            await reloadInbox()
         } catch {
             lastError = (error as? MeshError)?.said ?? error.localizedDescription
         }
     }
 
-    /// Marks an item read on every surface, at once here.
+    /// Marks an item read on every surface. The counts move when the daemon
+    /// says so (`inbox_updated`), never by local arithmetic.
     func markRead(_ item: ConversationItem) async {
         guard let service, item.isUnreadForHuman else { return }
-        for index in conversations.indices
-        where conversations[index].peer == item.peer || conversations[index].isEveryAgent {
-            conversations[index].unreadCount = max(0, conversations[index].unreadCount - 1)
-        }
         do {
             try await service.markRead(itemId: item.id)
         } catch {
@@ -717,7 +694,6 @@ final class AppModel {
         guard let service else { return }
         do {
             try await service.reply(itemId: itemId, text: text, optionId: nil)
-            await reloadInbox()
             await reloadConversations()
         } catch {
             lastError = error.localizedDescription
@@ -726,8 +702,7 @@ final class AppModel {
 
     /// A notification was opened: mark it read and show its conversation.
     func open(itemId: String) async {
-        if !inboxItems.contains(where: { $0.id == itemId }) { await reloadInbox() }
-        let item = inboxItems.first { $0.id == itemId }
+        let item = try? await service?.inbox().first { $0.id == itemId }
         if let item, !item.read, let service {
             try? await service.markRead(itemId: item.id)
             await reloadConversations()
@@ -752,8 +727,7 @@ final class AppModel {
 
     func discard(_ id: String) { outbox.removeAll { $0.id == id } }
 
-    /// Bumps on each delivered and each failed send, for haptics.
-    private(set) var sentCount = 0
+    /// Bumps on each failed send, for haptics.
     private(set) var failedSends = 0
 
     private func update(_ id: String, _ change: (inout Outgoing) -> Void) {
@@ -781,7 +755,6 @@ final class AppModel {
             let post = ConversationPost(text: text, to: to, inReplyTo: pending.inReplyTo, idempotencyKey: id, attachments: refs)
             let sent = try await Blip.ride { try await service.postConversation(post) }
             update(id) { $0.state = .accepted(itemId: sent.id) }
-            sentCount += 1
             // The thread reads the daemon's record of it, then lets this go.
             conversationSignal += 1
             await reloadConversations()

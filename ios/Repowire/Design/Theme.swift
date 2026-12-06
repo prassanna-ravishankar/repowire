@@ -78,6 +78,8 @@ nonisolated enum Theme {
 
     enum Size {
         static let statusDot: CGFloat = 8
+        /// The most the pinned earlier questions take above the composer.
+        static let pinnedAsks: CGFloat = 260
         static let avatar: CGFloat = 36
         /// A monogram beside a card's header.
         static let avatarSmall: CGFloat = 24

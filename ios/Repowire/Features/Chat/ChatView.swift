@@ -18,6 +18,9 @@ struct ChatView: View {
     @State private var marked: Set<String> = []
     /// The rows on screen now, top first, for keeping place over older pages.
     @State private var visible: [String] = []
+    /// The first page has landed at its newest message: until then nothing
+    /// pages older or counts as seen (the lazy stack shows rows on its way down).
+    @State private var landed = false
 
     private var key: String? { model.chatKey }
     private var peer: Peer? { key.flatMap(model.peer(id:)) }
@@ -50,6 +53,7 @@ struct ChatView: View {
         .task(id: "\(model.connectionGeneration)|\(key ?? "")") {
             feed.open(key)
             follow.reset()
+            landed = false
             marked = []
             chat.replyTo = nil
             chat.dismissedAsk = nil
@@ -57,7 +61,10 @@ struct ChatView: View {
         }
         .onChange(of: model.conversationSignal) { Task { await feed.reload(model) } }
         // An agent on another machine: its chat is on that machine's stream.
-        .task(id: key) { if let key { await model.follow(remote: key) } }
+        // Its machine is known once the roster loads, so that restarts it.
+        .task(id: "\(key ?? "")|\(peer?.machineId ?? "")") { if let key { await model.follow(remote: key) } }
+        // Back in front: what is on screen now counts as seen.
+        .onChange(of: scenePhase) { _, phase in if phase == .active { markVisible() } }
     }
 
     // MARK: Thread
@@ -65,7 +72,7 @@ struct ChatView: View {
     private var thread: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.Space.s) {
-                if feed.older != nil {
+                if feed.older != nil, landed {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
                         .onAppear { loadOlder() }
@@ -73,7 +80,7 @@ struct ChatView: View {
                 placeholder
                 ForEach(rows) { row in
                     ThreadRowView(row: row, feed: feed)
-                        .modifier(ReadWhenSeen(row: row, marked: $marked, active: scenePhase == .active))
+                        .modifier(ReadWhenSeen(row: row, marked: $marked, active: scenePhase == .active && landed))
                 }
             }
             .padding(.vertical, Theme.Space.s)
@@ -128,16 +135,38 @@ struct ChatView: View {
 
     /// New rows at the end: follow them, or count them as unseen.
     private func arrived(old: [String], new: [String]) {
-        guard let last = old.last, let index = new.firstIndex(of: last) else {
+        guard let ids = ThreadFollow.added(old: old, new: new) else {
             // A first page or a different thread: land on its newest message.
-            if old.isEmpty, !new.isEmpty { scrollToBottom(animated: false) }
+            if !new.isEmpty, !landed { land() }
             return
         }
-        let added = rows.filter { new[(index + 1)...].contains($0.id) && $0.isMessage }
+        let fresh = Set(ids)
+        let added = rows.filter { fresh.contains($0.id) && $0.isMessage }
         guard !added.isEmpty else { return }
         let fromReader = added.contains(where: \.isYours)
         if follow.arrived(added.filter { !$0.isYours }.count + (fromReader ? 1 : 0), fromReader: fromReader) {
             scrollToBottom(animated: true)
+        }
+    }
+
+    /// The first landing at the newest message, then reading starts.
+    private func land() {
+        scrollToBottom(animated: false)
+        Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            landed = true
+            markVisible()
+        }
+    }
+
+    /// Unread rows on screen now, marked once each (the app came to the
+    /// front, or the thread landed under them).
+    private func markVisible() {
+        guard scenePhase == .active, landed else { return }
+        let shown = Set(visible)
+        for item in feed.items where shown.contains(item.id) && item.isUnreadForHuman && !marked.contains(item.id) {
+            marked.insert(item.id)
+            Task { await model.markRead(item) }
         }
     }
 
@@ -164,6 +193,7 @@ struct ChatView: View {
 
     private var bottomBar: some View {
         VStack(spacing: Theme.Space.xs) {
+            if !feed.pinned.isEmpty { PinnedAsks(items: feed.pinned, feed: feed) }
             if follow.showsJump {
                 JumpButton(unseen: follow.unseen) {
                     follow.jumped()
@@ -211,6 +241,33 @@ struct ChatView: View {
             atBottom = visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget
             fits = geometry.contentSize.height <= geometry.containerSize.height
         }
+    }
+}
+
+/// This agent's open asks older than the loaded pages, pinned above the
+/// composer and answerable there: the counts say they need you, so they are
+/// never off screen. Paging up to one moves it into the thread.
+private struct PinnedAsks: View {
+    let items: [ConversationItem]
+    let feed: ChatFeed
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            Text(items.count == 1 ? "Earlier question" : "\(items.count) earlier questions")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.Palette.muted)
+                .padding(.horizontal, Theme.Space.xs)
+            ScrollView {
+                VStack(spacing: Theme.Space.s) {
+                    ForEach(items) { AskCard(item: $0, text: feed.body(of: $0)) }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: Theme.Size.pinnedAsks)
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat.pinned")
     }
 }
 
