@@ -644,11 +644,12 @@ func TestHumanInboxDashboardReplyClosesTheAsk(t *testing.T) {
 
 	notified := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(agent.id), "to_peer": "prass", "text": "fyi"}))
 	back := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+notified["inbox_item_id"].(string)+"/reply", map[string]any{"surface": "dashboard", "text": "why?"}))
-	if back["action"] != "asked" {
+	if back["action"] != "replied" || back["correlation_id"] != nil {
 		t.Fatalf("reply to a notify = %+v", back)
 	}
+	// Mail on the note's thread (#994): a message, no ask opened.
 	agent.waitFrame(func(f map[string]any) bool {
-		return f["type"] == "ask" && f["correlation_id"] == back["correlation_id"] && f["from_role"] == "human"
+		return f["type"] == "notify" && strings.Contains(fmt.Sprint(f["text"]), "why?") && f["from_role"] == "human"
 	})
 }
 
@@ -896,18 +897,11 @@ func TestInReplyToIsStoredAndReturned(t *testing.T) {
 	}
 
 	back := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+itemID+"/reply", map[string]any{"surface": "ios", "text": "why?"}))
-	if back["action"] != "asked" {
+	if back["action"] != "replied" {
 		t.Fatalf("reply = %+v", back)
 	}
-	got, _ := s.store.ListPeerMessages(ctx, state.PeerMessageFilter{PeerID: string(alpha.id)})
-	var ask *state.PeerMessage
-	for i := range got {
-		if got[i].CorrelationID == back["correlation_id"] {
-			ask = &got[i]
-		}
-	}
-	if ask == nil || ask.InReplyTo != itemID {
-		t.Fatalf("the human's ask does not link back to the item: %+v", ask)
+	if reply := mustMessage(t, s.store, back["message_id"].(string)); reply.InReplyTo != itemID || reply.CorrelationID != "" {
+		t.Fatalf("the human's reply does not link back to the item: %+v", reply)
 	}
 
 	// A hand-off keeps the link: the copy the new holder answers carries it.
@@ -1106,16 +1100,9 @@ func TestHumanMessagesRecordTheirSurface(t *testing.T) {
 
 	toHuman := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "done"}))
 	back := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+toHuman["inbox_item_id"].(string)+"/reply", map[string]any{"surface": "ios", "text": "why?"}))
-	got, _ := s.store.ListPeerMessages(ctx, state.PeerMessageFilter{PeerID: string(alpha.id)})
-	for i := range got {
-		if got[i].CorrelationID == back["correlation_id"] {
-			if got[i].Surface != "ios" {
-				t.Fatalf("the human's ask from the app has surface %q", got[i].Surface)
-			}
-			return
-		}
+	if got := surfaceOf(back["message_id"].(string)); got != "ios" {
+		t.Fatalf("the human's reply from the app has surface %q", got)
 	}
-	t.Fatal("the human's ask was not recorded")
 }
 
 func mustMessage(t *testing.T, store *state.Store, id string) *state.PeerMessage {
@@ -1165,9 +1152,13 @@ func TestHumanInboxReplyRetryIsHandledOnce(t *testing.T) {
 			t.Fatalf("retry (answer_only=%v) = %+v, want the first outcome marked duplicate", answerOnly, again)
 		}
 	}
-	// A new human message under the closed ask is a new reply, as before.
+	// A new human message under the closed ask is a new reply: mail on its
+	// thread (#994), and its retry is handled once as well.
 	next := decodeBody(t, reply("602", false))
-	if next["action"] != "asked" || next["duplicate"] != nil {
-		t.Fatalf("a new message = %+v, want a new ask", next)
+	if next["action"] != "replied" || next["duplicate"] != nil {
+		t.Fatalf("a new message = %+v, want a reply", next)
+	}
+	if again := decodeBody(t, reply("602", false)); again["action"] != "replied" || again["message_id"] != next["message_id"] || again["duplicate"] != true {
+		t.Fatalf("retry of a reply = %+v, want the first outcome marked duplicate", again)
 	}
 }

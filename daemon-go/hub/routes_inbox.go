@@ -399,21 +399,25 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 		return nil, routeErr(http.StatusUnprocessableEntity, "item "+item.ID+" has no sender to reply to")
 	}
 	human, _ := h.inbox.Human()
-	opened, err := h.openAsk(ctx, AskRequest{
-		FromPeer: string(human), ToPeer: to, Text: req.Text, Attachments: req.Attachments,
-		Origin: &AskOrigin{Surface: surface, Ref: req.Ref}, asHuman: true,
-		// The human answered this item: the new ask links back to it.
-		InReplyTo: item.ID,
-	})
+	if opened := h.askAnsweredBy(ctx, item.ID); opened != nil && opened.ID != item.ID {
+		// The item points at an open ask the human holds (#734).
+		return h.replyToInboxItem(ctx, opened, req)
+	}
+	// Anything else is a reply on the item's thread (#994): mail, linked
+	// back to the item, opening nothing.
+	sent, err := h.humanReply(ctx, human, to, req.Text, req.Attachments, item.ID, surface, req.Ref)
 	if err != nil {
 		return nil, err
 	}
-	result["action"] = "asked"
-	if opened.Answered != "" {
-		// The reply answered the open ask this item points at (#734).
-		result["action"] = opened.Answered
+	result["action"] = "replied"
+	if sent.MessageID != "" {
+		result["message_id"] = sent.MessageID
 	}
-	result["correlation_id"] = opened.CorrelationID
+	if !sent.Replied {
+		// An agent on another machine still gets an ask.
+		result["action"] = "asked"
+		result["correlation_id"] = sent.CorrelationID
+	}
 	h.markInboxReplied(ctx, item, state.InboxReply{Surface: surface, Text: req.Text})
 	return result, nil
 }

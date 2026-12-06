@@ -262,6 +262,9 @@ type NotifyParams struct {
 	// It stays a notify: it never answers, acks or closes the ask. Only a
 	// notify to the human may carry one (ErrThreadNotHuman).
 	ThreadID string
+	// SurfaceRef is the surface's own id for the human's message, so an
+	// agent's reply to it can anchor there (a Telegram swipe-reply).
+	SurfaceRef string
 	// SenderID names an unregistered sender in the inbox: a peer on another
 	// machine (proto.RemotePeerID), so the human can reply to its item and
 	// it joins that peer's conversation (rfcs/machines.md).
@@ -403,9 +406,12 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	if d.inbox != nil && kind == state.MessageNotify && from != nil {
 		if human, _ := d.inbox.Human(); human != "" && from.PeerID == human {
 			surface := d.humanSurface(from, params.FromPeer, params.Surface)
+			// What the human wrote, before the wire text below adds the
+			// agent's "(replying to …)" line.
+			sent := params
 			defer func() {
 				if err == nil {
-					d.inbox.RecordOutboundNotify(ctx, params.DeliveryID, target, params.Text, surface, params.InReplyTo)
+					d.inbox.RecordOutboundNotify(ctx, sent.DeliveryID, target, sent.Text, surface, sent.SurfaceRef, sent.InReplyTo)
 				}
 			}()
 		}

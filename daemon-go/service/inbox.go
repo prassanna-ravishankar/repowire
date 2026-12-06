@@ -741,8 +741,9 @@ func (i *Inbox) recordedOutbound(itemID string) {
 }
 
 // RecordOutboundNotify records a notify the human sent (#740), so their side
-// of a conversation holds their notifies as well as their asks.
-func (i *Inbox) RecordOutboundNotify(ctx context.Context, deliveryID string, to *proto.Peer, text, surface, inReplyTo string) {
+// of a conversation holds their notifies as well as their asks. ref is the
+// surface's own message id, when it has one.
+func (i *Inbox) RecordOutboundNotify(ctx context.Context, deliveryID string, to *proto.Peer, text, surface, ref, inReplyTo string) {
 	human, humanName := i.Human()
 	if human == "" || to == nil {
 		return
@@ -759,7 +760,7 @@ func (i *Inbox) RecordOutboundNotify(ctx context.Context, deliveryID string, to 
 	}
 	defer i.recordedOutbound(item.ID)
 	if surface != "" {
-		if err := i.store.RecordInboxPush(ctx, item.ID, state.InboxPush{Surface: surface, Status: state.PushPushed}); err != nil {
+		if err := i.store.RecordInboxPush(ctx, item.ID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref}); err != nil {
 			log.Printf("inbox: record outbound notify surface %s: %v", deliveryID, err)
 		}
 	}

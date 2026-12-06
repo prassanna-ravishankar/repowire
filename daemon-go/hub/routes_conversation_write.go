@@ -14,6 +14,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sort"
 	"strings"
@@ -63,7 +64,12 @@ type ConversationPostResponse struct {
 	// still yours to answer".
 	KeptAsk       string `json:"kept_ask,omitempty"`
 	CorrelationID string `json:"correlation_id,omitempty"`
-	Duplicate     bool   `json:"duplicate"`
+	// Replied says the message went out as a reply on the thread of the
+	// item it answers, with nothing opened (#994).
+	Replied bool `json:"replied,omitempty"`
+	// MessageID is the agent's copy of a reply (msg-…), when Replied.
+	MessageID string `json:"message_id,omitempty"`
+	Duplicate bool   `json:"duplicate"`
 	// Warning says a send was accepted with an outcome not yet known.
 	Warning string `json:"warning,omitempty"`
 }
@@ -275,7 +281,40 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 	if err != nil {
 		return ConversationPostResponse{}, err
 	}
-	return h.humanSend(ctx, human, to, req.Text, req.Attachments, req.InReplyTo, req.Surface, req.Ref)
+	if req.InReplyTo != "" {
+		return h.humanReply(ctx, human, to, req.Text, req.Attachments, req.InReplyTo, req.Surface, req.Ref)
+	}
+	return h.humanSend(ctx, human, to, req.Text, req.Attachments, "", req.Surface, req.Ref)
+}
+
+// humanReply sends the human's reply to an item that holds no open ask for
+// them (an agent's answer or message, or their own earlier send) as mail on
+// that item's thread (#994): a message to the agent with in_reply_to the
+// item, which places it under the item and quotes it to the agent. It opens
+// nothing: no ask, no ack, no Stop reminder. An agent on another machine
+// still gets an ask; that path does not carry a plain message reply yet.
+func (h *Hub) humanReply(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
+	if _, _, err := h.remoteAddress(ctx, to); err == nil || proto.IsRemotePeerID(proto.PeerID(to)) || h.messaging == nil {
+		return h.humanSend(ctx, human, to, text, attachments, inReplyTo, surface, ref)
+	}
+	result, deliveryID, err := h.messaging.notifyTraced(ctx, service.NotifyParams{
+		FromPeer: string(human), ToPeer: to, Text: text, Attachments: attachments,
+		InReplyTo: inReplyTo, BypassCircle: true, Surface: surface, SurfaceRef: ref,
+	})
+	switch {
+	case err == nil:
+	case isTransportUnavailable(err):
+		return ConversationPostResponse{}, routeErr(http.StatusServiceUnavailable, "@"+to+" has no live connection")
+	case errors.As(err, new(*proto.NotAddressableError)):
+		return ConversationPostResponse{}, routeErr(http.StatusConflict, err.Error())
+	default:
+		return ConversationPostResponse{}, routeErr(http.StatusUnprocessableEntity, err.Error())
+	}
+	resp := ConversationPostResponse{OK: true, Peer: to, Replied: true, MessageID: result.MessageID}
+	if id, peer := h.sentItem(ctx, deliveryIfEmpty(result.DeliveryID, deliveryID)); id != "" {
+		resp.ID, resp.Peer = id, peer
+	}
+	return resp, nil
 }
 
 // humanSend sends the human's message to an agent as an ask: tracked until
