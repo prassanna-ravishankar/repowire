@@ -455,6 +455,7 @@ private struct CallRow: View {
 /// Running, done or failed, at a glance.
 private struct CallState: View {
     let call: TranscriptTurn.ToolCall
+    @ScaledMetric(relativeTo: .footnote) private var width = Theme.Space.l
 
     var body: some View {
         Group {
@@ -469,7 +470,8 @@ private struct CallState: View {
             }
         }
         .font(.footnote)
-        .frame(width: Theme.Space.l)
+        // Grows with the text, so a large symbol never touches the title.
+        .frame(width: width)
         .accessibilityHidden(true)
     }
 }
