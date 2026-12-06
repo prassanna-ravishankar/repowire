@@ -106,6 +106,19 @@ describe("ChatView", () => {
     expect(await screen.findByText("Sent")).toBeTruthy();
   });
 
+  it("is the Simplified view; Expanded opens the agent's work", async () => {
+    stub([]);
+    const rows = [row("p-orch", 0, 0, { role: "orchestrator" })];
+    const onOpenAgent = vi.fn();
+    render(<ChatView apiBase="" signal={0} agents={chatAgents(rows, [ORCH])} rows={rows} peer="p-orch" onPeer={() => {}} onMarkRead={() => {}} onOpenAgent={onOpenAgent} />);
+    await screen.findByText("Nothing here yet");
+    expect(screen.getByRole("radio", { name: "Simplified" }).getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(screen.getByRole("radio", { name: "Simplified" }));
+    expect(onOpenAgent).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("radio", { name: "Expanded" }));
+    expect(onOpenAgent).toHaveBeenCalledWith("p-orch");
+  });
+
   it("says unread elsewhere when nothing elsewhere needs you", async () => {
     stub([]);
     const rows = [row("*", 0, 3), row("p-orch", 0, 1, { role: "orchestrator" }), row("p-builder", 0, 2)];

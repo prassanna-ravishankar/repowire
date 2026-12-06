@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronDown, CornerDownRight, Loader2, MessageSquare, Paperclip, Search, Send, X } from "lucide-react";
+import { ViewSwitch } from "./ViewSwitch";
 import { cn, newerFirst, timeAgo } from "../lib/utils";
 import { fromHuman, HOME_OFFLINE, isCut, itemBody, sendConversation, stateLabel, useConversation, useEarlierAsks, type ConvItem, type ConvParty, type ConversationRow, type OpenAsk } from "../lib/conversation";
 import { noAddressText, sendAddress } from "../lib/machines";
@@ -142,11 +143,7 @@ export function ChatView({
     <div className="flex min-h-0 flex-1 flex-col" data-testid="chat-view">
       <header className="flex items-center gap-3 border-b border-border-faint bg-page px-4 py-2.5 md:px-6">
         <Switcher agents={agents} peer={peer} onPick={onPeer} openSignal={switcherSignal} elsewhere={elsewhere} />
-        {peer && current?.live && onOpenAgent && (
-          <button onClick={() => onOpenAgent(peer)} className="ml-auto font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-fg-subtle hover:text-accent" title="Its work as a tree">
-            Work
-          </button>
-        )}
+        {peer && current?.live && onOpenAgent && <ViewSwitch view="simplified" onChange={() => onOpenAgent(peer)} className="ml-auto" />}
       </header>
       {notice && (
         <p role="status" data-testid="conversation-notice" className="border-b border-border-faint bg-warning-soft px-4 py-1.5 font-mono text-[11px] text-warning md:px-6">

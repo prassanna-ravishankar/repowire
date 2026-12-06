@@ -207,7 +207,7 @@ func TestCodexTurnsGroupItemsAndNestSubagents(t *testing.T) {
 	if run == nil || run.ID != "child" || run.Type != "default" || run.Description != "fix_tests" || run.Status != toolDone || run.Text != "fixed" {
 		t.Fatalf("subagent = %+v", run)
 	}
-	if len(run.ToolCalls) != 1 || run.ToolCalls[0].Name != "repowire__ack" {
+	if len(run.ToolCalls) != 1 || run.ToolCalls[0].Name != "repowire__ack" || run.ToolCalls[0].Server != "repowire" || run.ToolCalls[0].Tool != "ack" {
 		t.Fatalf("subagent calls = %+v", run.ToolCalls)
 	}
 }
@@ -272,5 +272,24 @@ func TestTimelineOrdersLiveTurnsByTheirHistoryTime(t *testing.T) {
 	}
 	if s := strings.Join(got, " "); s != "history:go realtime:Fixed. history:queued history:Done." {
 		t.Fatalf("order = %s", s)
+	}
+}
+
+// Claude names an MCP call mcp__<server>__<tool>; the call carries the two
+// parts, and a built-in tool or a malformed name carries neither.
+func TestClaudeCallSplitsMCPNames(t *testing.T) {
+	for name, want := range map[string][2]string{
+		"mcp__repowire__notify_peer":                                {"repowire", "notify_peer"},
+		"mcp__plugin_repowire-remote_repowire-remote__authenticate": {"plugin_repowire-remote_repowire-remote", "authenticate"},
+		"mcp__claude-artifacts__read_artifact":                      {"claude-artifacts", "read_artifact"},
+		"mcp__srv__ns__tool":                                        {"srv", "ns__tool"},
+		"Bash":                                                      {"", ""},
+		"mcp__broken":                                               {"", ""},
+		"mcp____tool":                                               {"", ""},
+	} {
+		call := claudeCall(name)
+		if call.Name != name || call.Server != want[0] || call.Tool != want[1] {
+			t.Errorf("%s: server %q tool %q, want %q %q", name, call.Server, call.Tool, want[0], want[1])
+		}
 	}
 }

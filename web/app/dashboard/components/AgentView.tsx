@@ -6,16 +6,18 @@
 // events. "Message" talks to the agent in Chat.
 
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Check, ChevronRight, Loader2, MessageSquare, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronRight, Loader2, MessageSquare, Wrench, X } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
 import { Dot, EmptyState, InlineError, type Tone } from "../../ui";
 import { peerName, type Peer } from "../types";
 import { activityLabel } from "./AgentsView";
 import { RestartPeerControl, UnregisterPeerControl } from "./AgentActions";
 import { JumpToEnd } from "./JumpToEnd";
+import { ViewSwitch } from "./ViewSwitch";
 import { MessageBody } from "./MessageBody";
 import { useSticky } from "../lib/sticky";
 import { userTurnView } from "../lib/provenance";
+import { serverSlot, toolLabel } from "../lib/toolName";
 import { callSummary, duration, elapsed, statusOf, tally, useTimeline, walk, type CallStatus, type Subagent, type TimelineItem, type ToolCall } from "../lib/agentTree";
 
 /** A long turn shows its first and last calls; the middle opens on request. */
@@ -82,7 +84,7 @@ export function AgentView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-view">
-      <header className="flex items-start gap-3 border-b border-border-faint bg-page px-4 py-3 md:px-6">
+      <header className="flex flex-wrap items-start gap-x-3 gap-y-2 border-b border-border-faint bg-page px-4 py-3 md:px-6">
         <button onClick={onBack} aria-label="Back to agents" title="Back (Esc)" className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded text-fg-subtle hover:bg-raised hover:text-fg">
           <ArrowLeft className="h-4 w-4" />
         </button>
@@ -97,17 +99,11 @@ export function AgentView({
           </p>
           {peer.description ? <p className="mt-1 line-clamp-2 text-[13px] text-fg-muted">{peer.description}</p> : null}
         </div>
+        {/* On a phone the switch takes its own row, so the name keeps its room. */}
+        <div className="order-last basis-full pl-10 sm:order-none sm:basis-auto sm:pl-0 sm:pt-1">
+          <ViewSwitch view="expanded" onChange={onMessage} />
+        </div>
         <div className="flex shrink-0 items-start gap-2">
-          <button
-            onClick={onMessage}
-            title="Message (M)"
-            aria-label="Message"
-            className="inline-flex h-8 items-center gap-1.5 rounded bg-accent px-2.5 font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-on-accent hover:bg-accent-hover sm:px-3"
-            data-testid="agent-message"
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Message</span>
-          </button>
           {!target && <RestartPeerControl key={`restart:${peer.peer_id}`} peer={peer} apiBase={apiBase} onRestarted={onChanged} />}
           {!target && <UnregisterPeerControl key={`unregister:${peer.peer_id}`} peer={peer} apiBase={apiBase} onUnregistered={onChanged} />}
         </div>
@@ -267,7 +263,7 @@ function CallRow({ call, now }: { call: ToolCall; now: number }) {
     <div data-testid="tool-call" data-status={status}>
       <div className="group flex min-w-0 items-center gap-2 rounded px-1 py-0.5 font-mono text-[12px] hover:bg-raised" title={call.input}>
         <StatusGlyph status={status} />
-        <span className={cn("shrink-0 font-semibold", status === "failed" ? "text-danger" : "text-fg")}>{shortName(call.name)}</span>
+        <ToolName call={call} failed={status === "failed"} />
         <span className="min-w-0 flex-1 truncate text-fg-muted">{summary}</span>
         {time && <span className="shrink-0 tabular-nums text-fg-subtle">{time}</span>}
       </div>
@@ -276,10 +272,30 @@ function CallRow({ call, now }: { call: ToolCall; now: number }) {
   );
 }
 
-/** mcp__server__tool reads as server.tool. */
-export function shortName(name: string): string {
-  const parts = name.split("__");
-  return parts.length >= 3 && parts[0] === "mcp" ? `${parts[1]}.${parts.slice(2).join("__")}` : name;
+/**
+ * A tool by its name in words: a plain spanner for a built-in tool; an MCP
+ * tool's spanner is tinted by its server (the same colour on every screen and
+ * on iOS), with the server named beside it. Never the raw mcp__server__tool.
+ */
+function ToolName({ call, failed }: { call: ToolCall; failed: boolean }) {
+  const { name, server } = toolLabel(call);
+  return (
+    <>
+      <Wrench
+        aria-hidden
+        data-testid="tool-icon"
+        data-server-slot={server ? serverSlot(server) : undefined}
+        className={cn("h-3 w-3 shrink-0", !server && "text-fg-subtle")}
+        style={server ? { color: `var(--server-${serverSlot(server)})` } : undefined}
+      />
+      <span className={cn("shrink-0 font-semibold", failed ? "text-danger" : "text-fg")}>{name}</span>
+      {server && (
+        <span className="shrink-0 rounded-sm bg-sunken px-1 text-[10px] text-fg-subtle" data-testid="tool-server">
+          {server}
+        </span>
+      )}
+    </>
+  );
 }
 
 function SubagentRow({ call, run, now, time }: { call: ToolCall; run: Subagent; now: number; time: string }) {
@@ -300,7 +316,7 @@ function SubagentRow({ call, run, now, time }: { call: ToolCall; run: Subagent; 
       >
         <StatusGlyph status={status} />
         <ChevronRight className={cn("-ml-1 h-3 w-3 shrink-0 text-fg-subtle transition-transform", open && "rotate-90")} />
-        <span className="shrink-0 font-semibold text-accent">{shortName(call.name)}</span>
+        <span className="shrink-0 font-semibold text-accent">{toolLabel(call).name}</span>
         <span className="min-w-0 flex-1 truncate text-fg">{title}</span>
         <span className="shrink-0 text-fg-subtle">
           {run.type ? `${run.type} · ` : ""}

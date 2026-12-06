@@ -237,6 +237,7 @@ the same shape, to any depth.
 - **`status`** is `running`, `done` or `failed`. It is absent on turns that only a
   live event recorded; read absent as `done`. `error` is the first line of a
   failed call's result, at most 200 characters.
+- **`server`** and **`tool`** split an MCP call's name, for both runtimes (Claude's `mcp__<server>__<tool>`, Codex's recorded server and tool); absent for a built-in tool. See [Tool names and colours](server-colours.md).
 - **`input`** is at most 300 characters, as before. Older readers that treat
   `tool_calls` as `{name, input}[]` keep working; every other field is optional.
 - **Turns with tool calls but no final text** are returned with `text: ""`.

@@ -24,8 +24,13 @@ const (
 )
 
 type toolCall struct {
-	ID        string       `json:"id,omitempty"`
-	Name      string       `json:"name"`
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name"`
+	// Server and Tool split an MCP call's name, for both runtimes: Claude
+	// names it mcp__<server>__<tool>, Codex records server and tool. Empty
+	// for a built-in tool.
+	Server    string       `json:"server,omitempty"`
+	Tool      string       `json:"tool,omitempty"`
 	Input     string       `json:"input"`
 	Status    string       `json:"status,omitempty"`
 	Error     string       `json:"error,omitempty"` // first line of a failed call's result
@@ -36,6 +41,18 @@ type toolCall struct {
 	agentID string // Claude: the subagent its result names
 	async   bool   // Claude: the call returned before its subagent finished
 	thread  string // Codex: the subagent thread it started
+}
+
+// claudeCall is a Claude Code tool call by its name, its MCP server and
+// tool split out of mcp__<server>__<tool>.
+func claudeCall(name string) toolCall {
+	call := toolCall{Name: name}
+	if rest, ok := strings.CutPrefix(name, "mcp__"); ok {
+		if server, tool, ok := strings.Cut(rest, "__"); ok && server != "" && tool != "" {
+			call.Server, call.Tool = server, tool
+		}
+	}
+	return call
 }
 
 type subagentRun struct {
@@ -276,7 +293,8 @@ func codexItemCall(payload map[string]any) (toolCall, bool) {
 			}
 		}
 	case "McpToolCall":
-		call.Name = strings.Trim(stringField(item, "server")+"__"+stringField(item, "tool"), "_")
+		call.Server, call.Tool = stringField(item, "server"), stringField(item, "tool")
+		call.Name = strings.Trim(call.Server+"__"+call.Tool, "_")
 		call.Input = toolSummary(item["arguments"])
 	case "FileChange":
 		call.Name = "apply_patch"
