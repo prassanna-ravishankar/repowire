@@ -2,30 +2,34 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEventStream } from "./lib/useEventStream";
-import { useInbox } from "./lib/useInbox";
 import { BroadcastDialog } from "./components/BroadcastDialog";
-import { ConversationView, INITIAL_TALK, talkAt, type TalkState } from "./components/ConversationView";
+import { ChatView, chatAgents, defaultAgent, totals } from "./components/ChatView";
 import { SettingsDialog, SpawnDialog } from "./components/DashboardDialogs";
 import { AgentsView } from "./components/AgentsView";
-import { InboxView } from "./components/InboxView";
-import { JobsView } from "./components/JobsView";
+import { AgentView } from "./components/AgentView";
 import { MachinesView } from "./components/MachinesView";
-import { keepUnread, mergePeers, peersEverywhere, peersOn, sendAddress, targetOf, useMachines } from "./lib/machines";
+import { keepUnread, mergePeers, peersEverywhere, peersOn, targetOf, useMachines } from "./lib/machines";
 import { LoadedAgents } from "./lib/names";
 import { HomeOfflineBanner, UnreadMachinesNotice } from "./components/HomeOfflineBanner";
-import { MobileTabs, type MobileTab } from "./components/MobileTabs";
-import { PeerView } from "./components/PeerView";
-import { TopBar } from "./components/TopBar";
+import { MobileTabs } from "./components/MobileTabs";
+import { TopBar, type Place } from "./components/TopBar";
 import type { Event, Peer } from "./types";
-import { isConversationEvent, isInboxEvent, isLifecycleEvent, labelOf, peerLabel } from "./types";
-import { CommandPalette, useCommandShortcut, type Command } from "./components/CommandPalette";
-import { useConversations } from "./lib/conversation";
+import { isConversationEvent, isInboxEvent, isLifecycleEvent, peerLabel } from "./types";
+import { CommandPalette, isMac, useCommandShortcut, type Command } from "./components/CommandPalette";
+import { markRead, useConversations } from "./lib/conversation";
 import { peerEventEffect } from "./lib/peerEvents";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
 
-/** The three places, as in the app; Agents holds Jobs and each agent's thread. */
-type MainView = "talk" | "inbox" | "agents";
+/** The two places: Chat (one agent at a time) and Agents (each agent's work). */
+type MainView = Place;
+
+/** Is the key for the page, not for a field being typed in? */
+function pageKey(e: KeyboardEvent): boolean {
+  const el = e.target as HTMLElement | null;
+  const typing = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+  return !typing && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing;
+}
 
 const RELAY_DASHBOARD_URL = "https://relay.repowire.io/dashboard";
 
@@ -47,11 +51,16 @@ export default function Dashboard() {
 function DashboardInner() {
   const [peers, setPeers] = useState<Peer[]>([]);
   const [peersLoaded, setPeersLoaded] = useState(false);
-  const [events, setEvents] = useState<Event[]>([]);
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
-  const [mainView, setMainView] = useState<MainView>("talk");
-  // Inside Agents: the list, or Jobs (an agent's thread is selectedPeerId).
-  const [agentsPage, setAgentsPage] = useState<"list" | "jobs" | "machines">("list");
+  const [mainView, setMainView] = useState<MainView>("chat");
+  // Inside Agents: the list, or Machines (an agent's work is selectedPeerId).
+  const [agentsPage, setAgentsPage] = useState<"list" | "machines">("list");
+  // The agent Chat talks to: picked, else the default (an orchestrator).
+  const [chatPeer, setChatPeer] = useState<string | null>(null);
+  const [switcherSignal, setSwitcherSignal] = useState(0);
+  // The shown agent's chat events, counted: its work is read again on each.
+  const [agentSignal, setAgentSignal] = useState(0);
+  const selectedRef = useRef<string | null>(null);
   // Conversation signals, coalesced: a burst (an answer, its read, its
   // resolution) rereads the conversation once.
   const [convSignal, setConvSignal] = useState(0);
@@ -63,12 +72,7 @@ function DashboardInner() {
       setConvSignal((value) => value + 1);
     }, 250);
   }, []);
-  // The Talk view (conversation, zoom, filters, anchor), kept across tabs.
-  const [talk, setTalk] = useState<TalkState>(INITIAL_TALK);
-  const [inboxNeedsYou, setInboxNeedsYou] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
-  const [inboxSignal, setInboxSignal] = useState(0);
-  const inbox = useInbox(API_BASE, inboxSignal + refreshSignal);
   // The owner's machines: read with each refresh, and again when the page opens.
   const machines = useMachines(API_BASE, refreshSignal);
   const reloadMachines = machines.reload;
@@ -76,7 +80,6 @@ function DashboardInner() {
   const [showBroadcast, setShowBroadcast] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showPalette, setShowPalette] = useState(false);
-  const [descriptionSignal, setDescriptionSignal] = useState(0);
   // Not over another dialog: running "spawn" from there would stack two.
   useCommandShortcut(setShowPalette, !showSpawn && !showBroadcast && !showSettings);
   const eventIdsRef = useRef<Set<string>>(new Set());
@@ -170,8 +173,6 @@ function DashboardInner() {
         const data: Event[] = await res.json();
         eventIdsRef.current = new Set(data.map((event) => event.id));
         if (data.length > 0) lastSeenIdRef.current = data[data.length - 1].id;
-        // As in ingestEvent: conversation signals stay out of the feed's window.
-        setEvents(data.filter((event) => !isConversationEvent(event)));
       }
     } catch (error) {
       console.error("Failed to fetch events:", error);
@@ -183,16 +184,16 @@ function DashboardInner() {
       if (eventIdsRef.current.has(event.id)) return;
       eventIdsRef.current.add(event.id);
       lastSeenIdRef.current = event.id;
+      // The shown agent's turns: its work is read again (a burst reads once).
+      if ((event.type === "chat_turn" || event.type === "chat_turn_delta") && selectedRef.current && (event.peer_id === selectedRef.current || event.peer === selectedRef.current)) {
+        setAgentSignal((value) => value + 1);
+      }
       // Conversation signals (#740) say an item changed: the conversation
-      // view rereads. They must not crowd the feed's window.
+      // view rereads.
       if (isConversationEvent(event)) {
         bumpConversation();
         return;
       }
-      setEvents((prev) => {
-        const next = [...prev, event];
-        return next.length > 500 ? next.slice(-500) : next;
-      });
       if (isLifecycleEvent(event)) {
         // A status event patches its row; a roster event (or a status event
         // for an agent not listed) reads the list again; a notice does neither.
@@ -207,7 +208,8 @@ function DashboardInner() {
         }
         bumpConversation();
       }
-      if (isInboxEvent(event)) setInboxSignal((value) => value + 1);
+      // Reads and answers change the counts: the conversations are read again.
+      if (isInboxEvent(event)) bumpConversation();
     },
     [requestPeers, bumpConversation],
   );
@@ -219,8 +221,8 @@ function DashboardInner() {
     // another surface during the outage may have fallen out of it, so the
     // inbox is always reread after a reconnect.
     onReconnected: useCallback(() => {
-      setInboxSignal((value) => value + 1);
       setConvSignal((value) => value + 1);
+      setAgentSignal((value) => value + 1);
     }, []),
     getLastSeenId: useCallback(() => lastSeenIdRef.current, []),
   });
@@ -250,65 +252,55 @@ function DashboardInner() {
   // dialog counts those, not the agents read from other machines.
   const localPeers = useMemo(() => peers.filter((peer) => !targetOf(peer)), [peers]);
 
-  // Whether this daemon forwards: until it has said so, no item offers Forward.
-  const { rows: conversationRows, canForward } = useConversations(API_BASE, convSignal + refreshSignal);
-  // Who an item can be forwarded to: every agent that takes input, when this
-  // daemon forwards. No targets, no Forward, in every view.
-  const forwardTargets = useMemo(
-    // A forward goes to the address the agent's daemon gives, through home's
-    // /conversation (#804); an agent on another machine is already named
-    // name@machine by its daemon.
-    () =>
-      !canForward ? [] : visiblePeers
-        .filter((peer) => peer.addressable !== false)
-        .map((peer) => {
-          const far = targetOf(peer);
-          return {
-            peer_id: peer.peer_id,
-            name: peerLabel(peer),
-            label: labelOf(peer),
-            to: sendAddress(peer.peer_id, { address: peer.address, elsewhere: Boolean(far) }),
-          };
-        }),
-    [visiblePeers, canForward],
-  );
+  const { rows: conversationRows, loaded: conversationsLoaded } = useConversations(API_BASE, convSignal + refreshSignal);
+  const agents = useMemo(() => chatAgents(conversationRows, visiblePeers), [conversationRows, visiblePeers]);
+  // The default agent is chosen once, when the agents and conversations are
+  // both read, and kept: counts that move never swap the agent (and its
+  // draft and place) under the reader.
+  const fallback = peersLoaded && conversationsLoaded ? defaultAgent(agents) : null;
+  if (chatPeer === null && fallback !== null) setChatPeer(fallback);
+  const talkingTo = chatPeer ?? fallback;
+  // Who self and home are scopes what is read; unknown until /machines answers.
+  const scopeKey = machines.settled ? JSON.stringify([API_BASE, machines.selfId, machines.homeId]) : null;
+  const needsYou = totals(conversationRows).asks;
+  const onMarkRead = useCallback((id: string) => markRead(API_BASE, id), []);
+  useEffect(() => {
+    selectedRef.current = mainView === "agents" ? selectedPeerId : null;
+  }, [mainView, selectedPeerId]);
 
-  // Every agent sends to an orchestrator: a live one, else a known one (the
-  // message waits for it), else none at all (the send is refused). Say so
-  // only when none is live.
+  // Chat opens on the orchestrator. Say so when none is live: a message to an
+  // offline one waits for it.
   const orchestratorNotice = useMemo(() => {
     if (!peersLoaded) return null; // not before the first read
     const known = peers.filter((peer) => peer.role === "orchestrator");
     if (known.some((peer) => peer.status === "online" || peer.status === "busy")) return null;
+    if (talkingTo && !known.some((peer) => peer.peer_id === talkingTo)) return null;
     return known.length > 0
-      ? "The orchestrator is offline: messages to Every agent wait until it is back."
+      ? "The orchestrator is offline: messages wait until it is back."
       : "No orchestrator is running: start one with repowire orchestrator start, or pick an agent.";
-  }, [peers, peersLoaded]);
+  }, [peers, peersLoaded, talkingTo]);
 
-  // Each place keeps where it was, as the app's tabs do; choosing Agents
-  // again while on it goes back to the list.
+  // Each place keeps where it was; choosing Agents again while on it goes
+  // back to the list.
   const go = useCallback(
     (view: MainView) => {
       if (view === "agents" && mainView === "agents") {
         setSelectedPeerId(null);
         setAgentsPage("list");
       }
-      if (view === "inbox") setInboxNeedsYou(false);
       setMainView(view);
     },
     [mainView],
   );
 
-  const openAgent = useCallback((peer: Peer) => {
-    setSelectedPeerId(peer.peer_id);
+  const openAgent = useCallback((peer: Peer | string) => {
+    setSelectedPeerId(typeof peer === "string" ? peer : peer.peer_id);
     setAgentsPage("list");
     setMainView("agents");
   }, []);
-
-  const openJobs = useCallback(() => {
-    setSelectedPeerId(null);
-    setAgentsPage("jobs");
-    setMainView("agents");
+  const talkTo = useCallback((peerId: string) => {
+    setChatPeer(peerId);
+    setMainView("chat");
   }, []);
   const openMachines = useCallback(() => {
     setSelectedPeerId(null);
@@ -317,54 +309,73 @@ function DashboardInner() {
     reloadMachines();
   }, [reloadMachines]);
 
-  // The pill: the Inbox at what needs the human.
-  const openNeedsYou = useCallback(() => {
-    setInboxNeedsYou(true);
-    setMainView("inbox");
-  }, []);
+  // Keys, outside a field: c Chat, a Agents, t switch agent, / write.
+  // Anywhere, the composer included: Cmd-. (Ctrl-.) switch agent.
+  const anyDialog = showSpawn || showBroadcast || showSettings || showPalette;
+  useEffect(() => {
+    if (anyDialog) return;
+    const switchAgent = () => {
+      setMainView("chat");
+      setSwitcherSignal((n) => n + 1);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      // Cmd-. on a Mac, Ctrl-. elsewhere: no browser binds it (Cmd/Ctrl-J opens downloads).
+      if ((isMac() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey && !e.repeat && e.key === ".") {
+        e.preventDefault();
+        switchAgent();
+        return;
+      }
+      if (!pageKey(e)) return;
+      if (e.key === "c") go("chat");
+      else if (e.key === "a" && mainView !== "agents") go("agents");
+      else if (e.key === "t") switchAgent();
+      else if (e.key === "/" && mainView === "chat") {
+        document.querySelector<HTMLTextAreaElement>("[data-testid=composer]")?.focus();
+      } else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [anyDialog, go, mainView]);
 
-  // An Inbox item's home: the Every agent view, held at it.
-  const openInConversation = useCallback((id: string) => {
-    setTalk((prev) => talkAt(prev, id));
-    setMainView("talk");
-  }, []);
-
-  // The palette's commands: the three places, what the Agents header holds,
-  // and one per agent.
+  // The palette's commands: the two places, what the Agents header holds, and
+  // two per agent (talk to it, open its work).
   const commands = useMemo<Command[]>(() => {
     const list: Command[] = [
-      { id: "talk", label: "Go to conversation" },
-      { id: "inbox", label: "Go to inbox", hint: inbox.needsYou.length ? `${inbox.needsYou.length} need${inbox.needsYou.length === 1 ? "s" : ""} you` : undefined },
-      { id: "agents", label: "Go to agents" },
-      { id: "jobs", label: "Go to jobs" },
+      { id: "chat", label: "Go to chat", hint: needsYou ? `${needsYou} need${needsYou === 1 ? "s" : ""} you` : "C" },
+      { id: "agents", label: "Go to agents", hint: "A" },
+      { id: "switch", label: "Switch agent…", hint: `T · ${isMac() ? "⌘." : "Ctrl+."}` },
       ...(machines.available ? [{ id: "machines", label: "Go to machines" }] : []),
       { id: "settings", label: "Settings…" },
       { id: "spawn", label: "Spawn an agent…" },
       { id: "broadcast", label: "Broadcast to the mesh…" },
       { id: "refresh", label: "Refresh" },
     ];
-    if (selectedPeer && mainView === "agents") list.unshift({ id: "describe", label: `Set description of @${peerLabel(selectedPeer)}…` });
     for (const peer of visiblePeers) {
-      list.push({ id: "peer:" + peer.peer_id, label: `Open @${peerLabel(peer)}`, hint: `${peer.circle || "default"} · ${peer.status}` });
+      list.push({ id: "talk:" + peer.peer_id, label: `Talk to @${peerLabel(peer)}`, hint: peer.status });
+      list.push({ id: "peer:" + peer.peer_id, label: `Open @${peerLabel(peer)}'s work`, hint: `${peer.circle || "default"} · ${peer.status}` });
     }
     return list;
-  }, [selectedPeer, mainView, visiblePeers, inbox.needsYou.length, machines.available]);
+  }, [visiblePeers, needsYou, machines.available]);
 
   const runCommand = useCallback(
     (id: string) => {
       if (id.startsWith("peer:")) {
-        const peer = visiblePeers.find((p) => p.peer_id === id.slice("peer:".length));
-        if (peer) openAgent(peer);
+        openAgent(id.slice("peer:".length));
+        return;
+      }
+      if (id.startsWith("talk:")) {
+        talkTo(id.slice("talk:".length));
         return;
       }
       switch (id) {
-        case "talk":
-        case "inbox":
+        case "chat":
         case "agents":
           go(id);
           break;
-        case "jobs":
-          openJobs();
+        case "switch":
+          setMainView("chat");
+          setSwitcherSignal((n) => n + 1);
           break;
         case "machines":
           openMachines();
@@ -381,79 +392,60 @@ function DashboardInner() {
         case "refresh":
           void refreshData();
           break;
-        case "describe":
-          setDescriptionSignal((n) => n + 1);
-          break;
       }
     },
-    [visiblePeers, openAgent, go, openJobs, openMachines, refreshData],
+    [openAgent, talkTo, go, openMachines, refreshData],
   );
 
   return (
     <LoadedAgents.Provider value={peers}>
-    <div className="bg-surface text-on-surface font-body mesh-bg md:h-dvh md:overflow-hidden">
-      <div className="flex min-h-dvh flex-col md:h-full md:min-h-0">
-        <TopBar connection={connection} activeView={mainView} needsYou={inbox.needsYou.length} onChange={(view) => go(view as MainView)} />
+    <div className="h-dvh overflow-hidden bg-page font-body text-fg">
+      <div className="flex h-full min-h-0 flex-col">
+        <TopBar connection={connection} activeView={mainView} needsYou={needsYou} onChange={go} />
         {machines.homeOffline && <HomeOfflineBanner offline={machines.homeOffline} />}
         {unread.length > 0 && <UnreadMachinesNotice machines={unread} />}
 
-        <main className="relative flex min-h-0 flex-1 flex-col bg-surface-dim md:overflow-hidden">
-          {mainView === "talk" ? (
-            <ConversationView
-                apiBase={API_BASE}
-                scopeKey={JSON.stringify([API_BASE, machines.selfId, machines.homeId])}
-                signal={convSignal + refreshSignal}
-                rows={conversationRows}
-                talk={talk}
-                onTalk={setTalk}
-                onNeedsYou={openNeedsYou}
-                onMarkRead={inbox.markRead}
-                notice={orchestratorNotice}
-                agents={forwardTargets}
-              />
-          ) : mainView === "inbox" ? (
-            <InboxView
-              key={inboxNeedsYou ? "needs-you" : "all"}
-              inbox={inbox}
+        <main className="relative flex min-h-0 flex-1 flex-col bg-page">
+          {mainView === "chat" ? (
+            <ChatView
               apiBase={API_BASE}
-              needsYou={inboxNeedsYou}
-              onOpenConversation={openInConversation}
-              agents={forwardTargets}
+              scopeKey={scopeKey}
+              signal={convSignal + refreshSignal}
+              agents={agents}
+              rows={conversationRows}
+              peer={talkingTo}
+              onPeer={setChatPeer}
+              onMarkRead={onMarkRead}
+              onOpenAgent={openAgent}
+              notice={orchestratorNotice}
+              switcherSignal={switcherSignal}
             />
-          ) : mainView === "agents" && selectedPeer ? (
-            <PeerView
+          ) : selectedPeer ? (
+            <AgentView
               peer={selectedPeer}
-              events={events}
               apiBase={API_BASE}
-              onClose={() => setSelectedPeerId(null)}
-              onSent={refreshData}
-              editDescriptionSignal={descriptionSignal}
-              inboxItems={inbox.items}
-              onInboxReply={inbox.reply}
-              forwardTargets={forwardTargets}
-              humanPeerId={inbox.humanPeerId}
-              conversationSignal={convSignal}
-              machines={machines.machines}
               target={targetOf(selectedPeer)}
+              signal={agentSignal + refreshSignal}
+              keys={!anyDialog}
+              onBack={() => setSelectedPeerId(null)}
+              onMessage={() => talkTo(selectedPeer.peer_id)}
+              onChanged={() => {
+                setSelectedPeerId(null);
+                void refreshData();
+              }}
             />
           ) : agentsPage === "machines" && machines.available ? (
             <>
               <BackBar label="Agents" onBack={() => setAgentsPage("list")} />
               <MachinesView apiBase={API_BASE} state={machines} />
             </>
-          ) : agentsPage === "jobs" ? (
-            <>
-              <BackBar label="Agents" onBack={() => setAgentsPage("list")} />
-              <JobsView apiBase={API_BASE} refreshSignal={refreshSignal} />
-            </>
           ) : (
             <AgentsView
               peers={visiblePeers}
               loaded={peersLoaded}
               selfId={machines.selfId}
-              inboxItems={inbox.needsYou}
+              rows={conversationRows}
               onOpen={openAgent}
-              onJobs={openJobs}
               onMachines={machines.available ? openMachines : undefined}
               onSettings={() => setShowSettings(true)}
               onSpawn={() => setShowSpawn(true)}
@@ -462,7 +454,7 @@ function DashboardInner() {
           )}
         </main>
 
-        <MobileTabs activeTab={mainView as MobileTab} needsYou={inbox.needsYou.length} onChange={(tab) => go(tab as MainView)} />
+        <MobileTabs activeTab={mainView} needsYou={needsYou} onChange={go} />
       </div>
 
       {showPalette && <CommandPalette commands={commands} onRun={runCommand} onClose={() => setShowPalette(false)} />}

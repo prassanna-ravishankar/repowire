@@ -8,7 +8,7 @@ The Telegram bot is a surface of your [human inbox](../../concepts/human-inbox.m
 
 Use Telegram when you want phone-side mesh control, agent status updates, or image/document uploads from your phone.
 
-Use the dashboard when you need a richer timeline or Jobs view. Use Slack when a team channel should drive the mesh.
+Use the dashboard when you want to see an agent's work as a tree (its turns, tool calls and subagents) on a wide screen. Use Slack when a team channel should drive the mesh.
 
 ## Setup
 

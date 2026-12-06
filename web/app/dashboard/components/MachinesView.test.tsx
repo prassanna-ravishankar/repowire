@@ -17,6 +17,7 @@ function state(over: Partial<MachinesState> = {}): MachinesState {
     homeOffline: null,
     others: ["zz-desk", "old"],
     available: true,
+    settled: true,
     error: null,
     reload: vi.fn(),
     ...over,

@@ -233,10 +233,10 @@ repowire setup --relay
   <img src="images/repowire-hosted-2.png" alt="Repowire dashboard peer overview" width="700" />
 </p>
 
-The dashboard has the app's three places, **Inbox | Conversation | Agents**: your conversations with the mesh (Send, Reply, Forward, and quick answers such as Deny on an approval), the Inbox of what agents sent you, and every agent with its own thread. It shows peers, status, descriptions, chat turns, tool calls, attachments, durable jobs, and the selected peer/session timeline. Its non-destructive `Fork to…` control can start a sibling backend in the same project and circle without stopping the current peer; backend-native conversation history is not copied. For Claude Code peers, the timeline can merge transcript history with realtime events; other backends contribute realtime events as their transports report them.
+The dashboard has two places, **Chat | Agents**. Chat is one agent at a time (the orchestrator by default) with a switcher that carries each agent's needs-you and unread counts; questions and approvals are answered inline. Agents lists every agent, and opening one shows its work as a tree: each turn's tool calls with their state and timing, and the subagents they started with their own calls. Counts and read state are the daemon's, the same as the iOS app's. It is keyboard-first (`c`, `a`, `t`, Cmd-., Cmd-K); see [Dashboard](docs/use/features/dashboard.md).
 
 <p align="center">
-  <img src="images/dashboard-fork-backend.png" alt="Dashboard peer header with the non-destructive Fork to backend control" width="700" />
+  <img src="images/dashboard-chat.png" alt="Dashboard Chat with an agent: an open ask answered inline and the needs-you counts" width="700" />
 </p>
 
 Run it locally at:

@@ -31,14 +31,6 @@ describe("nameOf: one rule for every sender and party (names bare; handleOf adds
   });
 });
 
-describe("a closer named by the same rule", () => {
-  it("an ask withdrawn by a nameless agent on another machine reads by an agent on its machine", async () => {
-    const { resolutionLabel } = await import("./peerAsks");
-    const item = { id: "inb-1", direction: "in", kind: "ask", from: "", from_peer_id: "remote:desk:peer-9", from_remote: desk, text: "x", created_at: "2026-12-02T10:00:00Z", read: false, replied: false, resolution: "withdrawn", resolved_by: "remote:desk:peer-9" } as Parameters<typeof resolutionLabel>[0];
-    expect(resolutionLabel(item)).toBe("Withdrawn by an agent on desk");
-  });
-});
-
 describe("labels (#832): the name a person reads, the handle kept for addresses", () => {
   it("the daemon's label first, the loaded agent's before the record's", () => {
     const loaded = [agent({ peer_id: "orch-1", display_name: "orchestrator-claude-code", label: "Orchestrator" })];

@@ -3,16 +3,18 @@
 // The Agents tab, as the app has it (ios PeersView): the orchestrator pinned
 // on top, then one collapsible section per circle (or per machine, once the
 // mesh spans several: rfcs/machines.md); each row a monogram with
-// its state, the name, one status line and the backend. The header carries
-// Jobs and Settings, and a "⋯" menu with what only the web can do (spawn,
-// broadcast). Tapping a row opens that agent's own thread.
+// its state, the name, one status line and its needs-you and unread counts
+// (the daemon's, as Chat's switcher shows them). The header carries Machines
+// and Settings, and a "⋯" menu with what only the web can do (spawn,
+// broadcast). Opening a row shows the agent's work; j/k and the arrows move.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, ListChecks, MoreHorizontal, Search, Server, Settings } from "lucide-react";
+import { ChevronDown, ChevronRight, MoreHorizontal, Search, Server, Settings } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
-import { isApproval, isOpenAsk } from "../lib/peerAsks";
-import type { InboxItem, Peer } from "../types";
+import type { Peer } from "../types";
+import type { ConversationRow } from "../lib/conversation";
 import { isAgent, targetOf } from "../lib/machines";
+import { Counts } from "./ChatView";
 import { peerName } from "../types";
 import { EmptyState } from "../../ui";
 
@@ -118,9 +120,8 @@ function readGroupBy(): GroupBy {
 
 export function AgentsView({
   peers,
-  inboxItems,
+  rows = [],
   onOpen,
-  onJobs,
   onMachines,
   onSettings,
   onSpawn,
@@ -134,9 +135,9 @@ export function AgentsView({
   loaded?: boolean;
   /** The machine answering (GET /machines self): home's agents run there. "" without /machines. */
   selfId?: string;
-  inboxItems: InboxItem[];
+  /** The conversation rows: each agent's needs-you and unread counts. */
+  rows?: ConversationRow[];
   onOpen: (peer: Peer) => void;
-  onJobs: () => void;
   /** Opens the Machines page; absent on a daemon without GET /machines. */
   onMachines?: () => void;
   onSettings: () => void;
@@ -155,21 +156,31 @@ export function AgentsView({
     }
   };
 
-  // Each agent's newest open ask to the human, for its status line and badge
-  // (an agent on another machine matched by its parts, never an id).
-  const waiting = useMemo(() => {
-    const open = inboxItems.filter((item) => isOpenAsk(item) && item.from_peer_id);
-    const map = new Map<string, InboxItem>();
+  // Each agent's counts (an agent on another machine matched by its parts,
+  // never an id).
+  const counts = useMemo(() => {
+    const map = new Map<string, { asks: number; unread: number }>();
     for (const peer of peers) {
       const elsewhere = targetOf(peer);
-      for (const item of open) {
-        if (!isAgent(item.from_peer_id, item.from_remote, peer.peer_id, elsewhere)) continue;
-        const prev = map.get(peer.peer_id);
-        if (!prev || prev.created_at < item.created_at) map.set(peer.peer_id, item);
-      }
+      const row = rows.find((r) => r.peer !== "*" && isAgent(r.peer, r.remote, peer.peer_id, elsewhere));
+      if (row) map.set(peer.peer_id, { asks: row.open_asks_count, unread: row.unread_count });
     }
     return map;
-  }, [inboxItems, peers]);
+  }, [rows, peers]);
+  const list = useRef<HTMLDivElement>(null);
+  const move = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const down = e.key === "j" || e.key === "ArrowDown";
+    const up = e.key === "k" || e.key === "ArrowUp";
+    if (!down && !up) return;
+    const tag = (e.target as HTMLElement).tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    const rowsEls = Array.from(list.current?.querySelectorAll<HTMLButtonElement>("[data-agent-row]") ?? []);
+    if (rowsEls.length === 0) return;
+    e.preventDefault();
+    const at = rowsEls.indexOf(document.activeElement as HTMLButtonElement);
+    const next = at < 0 ? 0 : Math.max(0, Math.min(rowsEls.length - 1, at + (down ? 1 : -1)));
+    rowsEls[next].focus();
+  };
 
   const shown = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -212,9 +223,6 @@ export function AgentsView({
       <div className="sticky top-[var(--topbar-offset)] z-10 space-y-2 border-b border-border-faint bg-surface-dim px-4 py-3 md:static md:px-6">
         <div className="flex items-center gap-2">
           <h1 className="flex-1 font-headline text-2xl font-semibold text-on-surface">Agents</h1>
-          <HeaderButton label="Jobs" onClick={onJobs}>
-            <ListChecks className="h-4 w-4" />
-          </HeaderButton>
           {onMachines && (
             <HeaderButton label="Machines" onClick={onMachines}>
               <Server className="h-4 w-4" />
@@ -252,7 +260,7 @@ export function AgentsView({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={list} onKeyDown={move} className="min-h-0 flex-1 overflow-y-auto">
         {sections.length === 0 && !loaded && !query ? (
           <EmptyState icon={<Search className="h-5 w-5" />} title="reading agents">
             the list appears once the daemon answers
@@ -287,7 +295,7 @@ export function AgentsView({
                       <li key={peer.peer_id}>
                         <AgentRow
                           peer={peer}
-                          waiting={waiting.get(peer.peer_id) ?? null}
+                          counts={counts.get(peer.peer_id) ?? null}
                           // Several orchestrators look alike: name their circle.
                           circle={section.key === "orchestrator" && section.peers.length > 1 ? circleTitle(peer.circle) : null}
                           onOpen={() => onOpen(peer)}
@@ -372,12 +380,12 @@ function initials(name: string): string {
 
 function AgentRow({
   peer,
-  waiting,
+  counts,
   circle,
   onOpen,
 }: {
   peer: Peer;
-  waiting: InboxItem | null;
+  counts: { asks: number; unread: number } | null;
   circle: string | null;
   onOpen: () => void;
 }) {
@@ -386,13 +394,10 @@ function AgentRow({
   const name = peerName(peer);
   const offline = peer.status === "offline";
   const working = !offline && peer.turn_state === "working";
-  const asking = Boolean(waiting) || (!offline && peer.turn_state === "awaiting_input");
+  const asks = counts?.asks ?? 0;
+  const asking = asks > 0 || (!offline && peer.turn_state === "awaiting_input");
   let line: string;
-  let accent = false;
-  if (waiting) {
-    line = `Needs you: ${waiting.text.replace(/\s+/g, " ").trim()}`;
-    accent = true;
-  } else if (peer.addressable === false) {
+  if (peer.addressable === false) {
     line = `Can't take messages${peer.addressable_reason ? `: ${peer.addressable_reason}` : ""}`;
   } else if (working || (!offline && peer.turn_state === "awaiting_input")) {
     line = [activityLabel(peer), peer.description].filter(Boolean).join(" · ");
@@ -405,7 +410,8 @@ function AgentRow({
   return (
     <button
       onClick={onOpen}
-      aria-label={`Open ${name}: ${line}`}
+      data-agent-row
+      aria-label={`Open ${name}: ${line}${asks > 0 ? `, ${asks} need${asks === 1 ? "s" : ""} you` : ""}`}
       className="flex w-full items-center gap-3 border-b border-border-faint px-4 py-2.5 text-left transition-colors hover:bg-surface-container-high md:px-6"
     >
       <span className="relative shrink-0">
@@ -416,7 +422,7 @@ function AgentRow({
           <span data-testid="badge-working" className="absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 animate-pulse rounded-full bg-primary ring-2 ring-surface" title="Working" />
         ) : asking ? (
           <span data-testid="badge-asking" className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-warning text-[9px] font-bold text-surface ring-2 ring-surface" title="Needs you">
-            {waiting && isApproval(waiting) ? "✋" : "?"}
+            ?
           </span>
         ) : !offline ? (
           <span data-testid="badge-online" className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full bg-success ring-2 ring-surface" title="Online" />
@@ -426,8 +432,9 @@ function AgentRow({
         <span className={cn("block truncate text-sm font-semibold", offline ? "text-outline" : "text-on-surface")}>
           {name}
         </span>
-        <span className={cn("line-clamp-2 text-xs", accent ? "text-warning" : "text-outline")}>{line}</span>
+        <span className="line-clamp-2 text-xs text-outline">{line}</span>
       </span>
+      {counts && <Counts asks={counts.asks} unread={counts.unread} />}
       {peer.backend && (
         <span className="shrink-0 rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-outline">{peer.backend}</span>
       )}

@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { AgentsView, agentSections, circleTitle, machinesOf } from "./AgentsView";
-import type { InboxItem, Peer } from "../types";
+import type { Peer } from "../types";
+import type { ConversationRow } from "../lib/conversation";
 
 const peer = (over: Partial<Peer>): Peer => ({
   peer_id: `repow-${over.name}`,
@@ -21,26 +22,15 @@ const IDLE = peer({ name: "idle", description: "standing by" });
 const GONE = peer({ name: "gone", status: "offline", last_seen: "2026-12-01T00:00:00Z" });
 const ASKER = peer({ name: "asker" });
 
-const ASK: InboxItem = {
-  id: "inb-1",
-  direction: "in",
-  kind: "ask",
-  from: "asker",
-  from_peer_id: ASKER.peer_id,
-  text: "merge #12?",
-  created_at: "2026-12-02T03:00:00Z",
-  read: false,
-  replied: false,
-  correlation_id: "ask-1",
-};
+const ROW = (peer: string, asks: number, unread = 0, over: Partial<ConversationRow> = {}): ConversationRow => ({ peer, display_name: peer, open_asks_count: asks, unread_count: unread, ...over });
+const ASKING = ROW(ASKER.peer_id, 1, 2);
 
-function view(peers: Peer[], items: InboxItem[] = [], handlers: Partial<Record<"onOpen" | "onJobs" | "onSettings" | "onSpawn" | "onBroadcast", () => void>> = {}) {
+function view(peers: Peer[], rows: ConversationRow[] = [], handlers: Partial<Record<"onOpen" | "onSettings" | "onSpawn" | "onBroadcast", () => void>> = {}) {
   return render(
     <AgentsView
       peers={peers}
-      inboxItems={items}
+      rows={rows}
       onOpen={handlers.onOpen ?? (() => {})}
-      onJobs={handlers.onJobs ?? (() => {})}
       onSettings={handlers.onSettings ?? (() => {})}
       onSpawn={handlers.onSpawn ?? (() => {})}
       onBroadcast={handlers.onBroadcast ?? (() => {})}
@@ -66,15 +56,14 @@ describe("agentSections", () => {
 });
 
 describe("AgentsView: an agent on another machine that needs you", () => {
-  it("shows its open ask, matched by from_remote (the id is opaque)", () => {
+  it("shows its needs-you count, matched by its remote parts (the id is opaque)", () => {
     // Remote because it was read from desk, not because its host's name differs.
     const far = peer({ name: "far@desk", machine: "desk", readOn: "desk" });
     const near = peer({ name: "near", machine: "laptop.local" });
-    const ask: InboxItem = { ...ASK, id: "inb-far", from: "far", from_peer_id: "opaque-7f3", from_remote: { machine: "desk", peer_id: far.peer_id }, text: "ship desk?" };
-    view([far, near], [ask]);
+    view([far, near], [ROW("opaque-7f3", 1, 0, { remote: { machine: "desk", peer_id: far.peer_id } })]);
     const row = (name: string) => screen.getByRole("button", { name: new RegExp(`^Open ${name}:`) });
-    expect(row("far@desk").textContent).toContain("Needs you: ship desk?");
-    expect(row("near").textContent).not.toContain("Needs you");
+    expect(row("far@desk").textContent).toContain("1 needs you");
+    expect(row("near").textContent).not.toContain("needs you");
   });
 });
 
@@ -100,7 +89,7 @@ describe("agentSections by machine", () => {
 describe("AgentsView without /machines (an older daemon)", () => {
   it("names no machine, not even the host's: no grouping choice, no row machine", () => {
     window.localStorage.setItem("repowire.agents.groupBy", "machine");
-    render(<AgentsView peers={[peer({ name: "a", machine: "my-laptop.local" }), peer({ name: "b", machine: "3f9c2a1b7d0e" })]} inboxItems={[]} onOpen={() => {}} onJobs={() => {}} onSettings={() => {}} onSpawn={() => {}} onBroadcast={() => {}} />);
+    render(<AgentsView peers={[peer({ name: "a", machine: "my-laptop.local" }), peer({ name: "b", machine: "3f9c2a1b7d0e" })]} onOpen={() => {}} onSettings={() => {}} onSpawn={() => {}} onBroadcast={() => {}} />);
     expect(screen.queryByRole("radiogroup", { name: "Group agents by" })).toBeNull();
     expect(screen.queryByTestId("row-machine")).toBeNull();
     expect(document.body.textContent).not.toMatch(/my-laptop\.local|3f9c2a1b7d0e/);
@@ -157,7 +146,7 @@ describe("AgentsView across machines", () => {
   });
 
   it("a machine search finds home's agents once /machines names home", () => {
-    const props = { inboxItems: [], onOpen: () => {}, onJobs: () => {}, onSettings: () => {}, onSpawn: () => {}, onBroadcast: () => {} };
+    const props = { onOpen: () => {}, onSettings: () => {}, onSpawn: () => {}, onBroadcast: () => {} };
     // The same peers throughout: only the machine answering becomes known.
     const peers = [LAPTOP, DESK];
     const { rerender } = render(<AgentsView {...props} peers={peers} />);
@@ -194,9 +183,7 @@ describe("local only", () => {
     render(
       <AgentsView
         peers={[peer({ name: "a", circle: "1", circle_shared: false }), peer({ name: "b", circle: "team", circle_shared: true })]}
-        inboxItems={[]}
         onOpen={() => {}}
-        onJobs={() => {}}
         onMachines={onMachines}
         onSettings={() => {}}
         onSpawn={() => {}}
@@ -216,13 +203,14 @@ describe("local only", () => {
 });
 
 describe("AgentsView", () => {
-  it("shows each agent's state and status line, the waiting ask first", () => {
-    view([ORCH, BUSY, IDLE, GONE, ASKER], [ASK]);
+  it("shows each agent's state, status line and counts", () => {
+    view([ORCH, BUSY, IDLE, GONE, ASKER], [ASKING]);
     const row = (name: string) => screen.getByRole("button", { name: new RegExp(`^Open ${name}:`) });
     expect(within(row("builder")).getByTestId("badge-working")).toBeTruthy();
     expect(row("builder").textContent).toContain("Working · rebasing #749");
     expect(within(row("asker")).getByTestId("badge-asking")).toBeTruthy();
-    expect(row("asker").textContent).toContain("Needs you: merge #12?");
+    expect(within(row("asker")).getByTestId("count-asks").textContent).toBe("1 needs you");
+    expect(within(row("asker")).getByTestId("count-unread").textContent).toBe("2");
     expect(within(row("idle")).getByTestId("badge-online")).toBeTruthy();
     expect(row("idle").textContent).toContain("standing by");
     expect(row("gone").textContent).toContain("Last seen");
@@ -238,16 +226,15 @@ describe("AgentsView", () => {
     expect(onOpen).toHaveBeenCalledWith(BUSY);
   });
 
-  it("carries Jobs and Settings in its header, and spawn and broadcast in More", () => {
-    const handlers = { onJobs: vi.fn(), onSettings: vi.fn(), onSpawn: vi.fn(), onBroadcast: vi.fn() };
+  it("carries Settings in its header (Jobs is hidden for now), and spawn and broadcast in More", () => {
+    const handlers = { onSettings: vi.fn(), onSpawn: vi.fn(), onBroadcast: vi.fn() };
     view([IDLE], [], handlers);
-    fireEvent.click(screen.getByRole("button", { name: "Jobs" }));
+    expect(screen.queryByRole("button", { name: "Jobs" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     fireEvent.click(screen.getByRole("button", { name: "More" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Spawn/ }));
     fireEvent.click(screen.getByRole("button", { name: "More" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Broadcast/ }));
-    expect(handlers.onJobs).toHaveBeenCalled();
     expect(handlers.onSettings).toHaveBeenCalled();
     expect(handlers.onSpawn).toHaveBeenCalled();
     expect(handlers.onBroadcast).toHaveBeenCalled();
