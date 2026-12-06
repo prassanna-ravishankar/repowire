@@ -126,4 +126,12 @@ import Testing
         #expect(ThreadFollow.added(old: [], new: ["a"]) == nil)
         #expect(ThreadFollow.added(old: ["x"], new: ["a"]) == nil)
     }
+
+    @Test func `half of a message reads it, unless it is taller than two screens`() {
+        #expect(ThreadFollow.readThreshold(viewport: 800, height: 300) == 0.5)
+        #expect(ThreadFollow.readThreshold(viewport: 800, height: 1600) == 0.475)
+        let tall = ThreadFollow.readThreshold(viewport: 800, height: 4000)
+        #expect(tall < 0.2, "one screen of a five-screen message is enough")
+        #expect(ThreadFollow.readThreshold(viewport: 0, height: 0) == 0.5, "before layout: the web's rule")
+    }
 }

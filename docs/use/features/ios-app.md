@@ -14,7 +14,7 @@ The title names the agent and its state, and opens the switcher. The switcher li
 
 An agent's question shows in the thread where it was asked, marked **Needs you**, with its answers as chips under it; an approval (a tool permission) shows **Approval needed** with **Deny** and **Allow**. A question without options takes a written answer: while it is open, a **Replying to** chip sits above the composer and what you send answers it (`in_reply_to`, daemons with #734); dismiss the chip to send a new message instead. A settled question stays in place, marked **Answered**, **Withdrawn by** its sender, **Expired**, **Lost** or **Closed**, with your answer under it.
 
-A message from an agent counts as unread until at least half of it has been on screen with the app in front, the dashboard's rule; then the app marks it read (`POST /inbox/{id}/read`) and every surface's count drops.
+A message from an agent counts as unread until at least half of it has been on screen with the app in front, the dashboard's rule (a message taller than two screens counts once it fills the screen); then the app marks it read (`POST /inbox/{id}/read`) and every surface's count drops.
 
 The thread follows new messages while you are at the newest one. Scrolled up, it keeps your place, and a button above the composer jumps back to the newest message, counting what arrived meanwhile (**3 new**). It never moves the thread while your finger is on it or while it is still coasting, and a thread shorter than the screen does not move at all.
 
