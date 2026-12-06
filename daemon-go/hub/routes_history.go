@@ -619,7 +619,9 @@ func (p *claudeHistoryParser) feed(entry map[string]any) {
 					name = "unknown"
 				}
 				id, _ := item["id"].(string)
-				p.assistant.ToolCalls = append(p.assistant.ToolCalls, toolCall{ID: id, Name: name, Input: toolSummary(item["input"]), Status: toolRunning, StartedAt: timestamp})
+				call := claudeCall(name)
+				call.ID, call.Input, call.Status, call.StartedAt = id, toolSummary(item["input"]), toolRunning, timestamp
+				p.assistant.ToolCalls = append(p.assistant.ToolCalls, call)
 				if id != "" {
 					p.calls[id] = callRef{turn: len(p.done), call: len(p.assistant.ToolCalls) - 1}
 				}
@@ -1017,7 +1019,9 @@ func timelineEvent(event map[string]any, sid, turnID string) timelineItem {
 	if values, ok := event["tool_calls"].([]any); ok {
 		for _, raw := range values {
 			item, _ := raw.(map[string]any)
-			tools = append(tools, toolCall{Name: fmt.Sprint(item["name"]), Input: fmt.Sprint(item["input"])})
+			call := claudeCall(fmt.Sprint(item["name"]))
+			call.Input = fmt.Sprint(item["input"])
+			tools = append(tools, call)
 		}
 	}
 	id, _ := event["id"].(string)

@@ -24,6 +24,9 @@ export interface Subagent {
 export interface ToolCall {
   id?: string;
   name: string;
+  /** An MCP call's server and tool (absent for a built-in tool, and from older daemons). */
+  server?: string;
+  tool?: string;
   input: string;
   /** Absent on a turn only a live event recorded: read as done. */
   status?: CallStatus;

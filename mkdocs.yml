@@ -157,6 +157,7 @@ nav:
       - HTTP API: reference/http-api.md
       - WebSocket events: reference/websocket-events.md
       - Hook payloads: reference/hook-payloads.md
+      - Tool names and colours: reference/server-colours.md
   - Operate:
       - operate/index.md
       - Architecture: operate/architecture.md

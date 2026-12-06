@@ -232,6 +232,14 @@
 [data-theme="light"] {
   --page:             var(--n-25);
   --surface:          var(--n-0);
+  /* MCP server tints (docs/reference/server-colours.md; iOS matches) */
+  --server-0:          #1d5fbf; /* blue */
+  --server-1:          #0f766e; /* teal */
+  --server-2:          #3f7a1c; /* green */
+  --server-3:          #9a5b00; /* amber */
+  --server-4:          #b0237a; /* pink */
+  --server-5:          #6b3fc4; /* violet */
+  --server-6:          #4a5868; /* slate */
   --surface-sunken:   var(--n-50);
   --surface-raised:   var(--n-0);
   --surface-overlay:  var(--n-0);
@@ -274,6 +282,14 @@
 /* RDS semantic tokens — warm dark */
 [data-theme="dark"] {
   --page:           #0e0e0d;
+  /* MCP server tints (docs/reference/server-colours.md; iOS matches) */
+  --server-0:        #6ea8ff; /* blue */
+  --server-1:        #3cc6b4; /* teal */
+  --server-2:        #86c94f; /* green */
+  --server-3:        #e0a33a; /* amber */
+  --server-4:        #f17ac4; /* pink */
+  --server-5:        #b294ff; /* violet */
+  --server-6:        #a3b1c2; /* slate */
   --surface:        #161614;
   --surface-sunken: #0a0a09;
   --surface-raised: #1c1c1a;

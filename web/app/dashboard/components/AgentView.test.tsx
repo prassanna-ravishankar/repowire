@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentView, shortName } from "./AgentView";
+import { AgentView } from "./AgentView";
 import type { Peer } from "../types";
 
 const PEER: Peer = { peer_id: "p-1", name: "builder", display_name: "builder", status: "online", turn_state: "working", machine: "m", path: "/w", circle: "1", backend: "claude-code" };
@@ -52,7 +52,13 @@ describe("AgentView", () => {
     const calls = within(turn).getAllByTestId("tool-call");
     expect(calls.map((c) => c.getAttribute("data-status"))).toEqual(["done", "done", "running"]);
     expect(calls[0].textContent).toContain("routes_work.go");
-    expect(calls[1].textContent).toContain("repowire.notify_peer");
+    // An MCP call reads as its tool in words with its server; its spanner is
+    // tinted by the server. A built-in tool's spanner is plain.
+    expect(calls[1].textContent).toContain("Notify peer");
+    expect(calls[1].textContent).not.toContain("mcp__");
+    expect(within(calls[1]).getByTestId("tool-server").textContent).toBe("repowire");
+    expect(within(calls[1]).getByTestId("tool-icon").getAttribute("data-server-slot")).toBe("0");
+    expect(within(calls[0]).getByTestId("tool-icon").getAttribute("data-server-slot")).toBeNull();
     // A finished subagent is folded to its line; opening shows its calls and reply.
     const sub = within(turn).getByTestId("subagent");
     expect(sub.textContent).toContain("run tests");
@@ -62,6 +68,8 @@ describe("AgentView", () => {
     expect(inner.map((c) => c.getAttribute("data-status"))).toEqual(["done", "failed"]);
     expect(inner[1].textContent).toContain("1 test failed");
     expect(sub.textContent).toContain("go passes; npm fails");
+    // It is the Expanded view; Simplified goes to the conversation.
+    expect(screen.getByRole("radio", { name: "Expanded" }).getAttribute("aria-checked")).toBe("true");
     // The user turn names its sender.
     expect(screen.getByTestId("user-turn").textContent).toContain("orchestrator");
   });
@@ -81,15 +89,12 @@ describe("AgentView", () => {
       await act(async () => vi.advanceTimersByTimeAsync(500));
       expect(urls).toHaveLength(2);
       fireEvent.keyDown(window, { key: "m" });
-      expect(onMessage).toHaveBeenCalled();
+      expect(onMessage).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole("radio", { name: "Simplified" }));
+      expect(onMessage).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("names MCP tools by server and tool", () => {
-    expect(shortName("mcp__repowire__ack")).toBe("repowire.ack");
-    expect(shortName("Bash")).toBe("Bash");
   });
 
   it("leaves m and Esc to a dialog open over it", async () => {

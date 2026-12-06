@@ -41,7 +41,7 @@ Agents are named by their label, the name the daemon gives for people to read ("
 
 Chat opens on the orchestrator (else the first agent in the Agents list's order) once agents and conversations are read, and stays on it until you switch: counts that change never move Chat to another agent.
 
-Chat is your conversation with one agent, read from the daemon's [conversation projection](../../reference/http-api.md) at the Direct zoom (`GET /conversation?peer=<id>&zoom=direct`): your asks, answers and messages with that agent, and its asks, approvals and notes to you. The agent's turns and tool calls are in its work (**Work** in the header, or the Agents place), not here.
+Chat is your conversation with one agent, read from the daemon's [conversation projection](../../reference/http-api.md) at the Direct zoom (`GET /conversation?peer=<id>&zoom=direct`): your asks, answers and messages with that agent, and its asks, approvals and notes to you. The agent's turns and tool calls are in its work, not here. Chat is an agent's **Simplified** view; **Expanded** in the header switches to its work, and **Simplified** there comes back.
 
 - **The switcher** (the agent's name in the header) lists every agent you have a conversation with and every live agent, each with its open asks and unread count as bare badges, as on the app. Agents that need you come first, then those with unread items, then the orchestrator, then the rest in the Agents list's order. Type to filter; the arrow keys and Enter pick one.
 - **N need you elsewhere** beside the name counts the open asks waiting on you from the other agents. When none do, **N unread elsewhere** counts their unread items.
@@ -94,12 +94,12 @@ Search filters by name, description, circle and machine. `j`/`k` or the arrow ke
 Opening an agent shows its work as a tree, newest at the bottom, read from `GET /peers/{id}/timeline` and read again on its `chat_turn` and `chat_turn_delta` events. Claude Code streams a delta per text or tool block, so these reads are throttled: at most about one a second per agent, and always one after the last event, so the tree ends on the turn's final state:
 
 - **Turns.** A message to the agent shows who sent it (you, another agent, or the system). Each of the agent's turns lists its tool calls, with a header counting calls, running and failed ones and subagents, and how long the turn ran. A long turn shows its first and last calls and folds the middle.
-- **Tool calls.** Each call shows its state (running, done or failed), its tool (an MCP tool as `server.tool`), what it acted on (the command, file, pattern or description from its input), how long it ran (still counting while it runs), and the first line of its error when it failed.
+- **Tool calls.** Each call shows its state (running, done or failed), its tool in words with a spanner (an MCP tool shows its server beside it, and its spanner takes the server's colour, the same on the app; see [Tool names and colours](../../reference/server-colours.md)), what it acted on (the command, file, pattern or description from its input), how long it ran (still counting while it runs), and the first line of its error when it failed.
 - **Subagents.** A call that started a subagent (Claude's Agent tool, Codex's spawn_agent) carries it beneath: its type and task, its state, its own tool calls and its reply. A running subagent is open; a finished one folds to its line.
 - The agent's reply ends the turn.
 - **Older work.** The tree opens on the newest 100 items. **Load older** above them reads the 100 before (`before`/`next_before` on the timeline), keeps the row you were reading in place, and stays loaded while new work arrives.
 
-The header shows the agent's status, backend and folder, and **Message**, which opens it in Chat. For an agent on this machine it also has **Restart** (`POST /peers/{id}/restart`, with its progress) and **Unregister** (`DELETE /peers/{id}`). Esc goes back to the list.
+Opening an agent from the Agents list shows this, its **Expanded** view. The header shows the agent's status, backend and folder, and the **Simplified** | **Expanded** switch: **Simplified** (or `m`) opens it in Chat. For an agent on this machine it also has **Restart** (`POST /peers/{id}/restart`, with its progress) and **Unregister** (`DELETE /peers/{id}`). Esc goes back to the list.
 
 See [Tool calls in a transcript turn](../../reference/http-api.md#tool-calls-in-a-transcript-turn) for the shape.
 
