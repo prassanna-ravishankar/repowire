@@ -49,7 +49,7 @@ final class AccessibilityAuditTests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
         app.buttons["agents.settings"].waitToAppear().tap()
-        app.buttons["settings.disconnect"].waitToAppear()
+        app.element("settings.machine.studio").waitToAppear()
         try audit(app, "settings")
     }
 

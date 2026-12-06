@@ -195,22 +195,32 @@ final class AppModel {
 
     /// By id: an agent's own, or home's key for one on another machine.
     func peer(id: String) -> Peer? {
-        if let ref = remoteKeys[id] { return peers.first { $0.peerId == ref.peerId && $0.machineId == ref.machine } }
+        if let ref = remoteRef(id) { return peers.first { $0.peerId == ref.peerId && $0.machineId == ref.machine } }
         return peers.first { $0.peerId == id }
+    }
+
+    /// Home's `remote:<machine>:<peer_id>` key, as learned from a record or
+    /// as the key reads (docs/reference/http-api.md).
+    private func remoteRef(_ id: String) -> (machine: String, peerId: String)? {
+        if let ref = remoteKeys[id] { return (ref.machine, ref.peerId) }
+        let parts = id.split(separator: ":", maxSplits: 2).map(String.init)
+        guard parts.count == 3, parts[0] == "remote" else { return nil }
+        return (parts[1], parts[2])
     }
 
     /// Whether an id in home's records names this agent.
     func names(_ id: String?, _ peer: Peer) -> Bool {
         guard let id else { return false }
-        if let ref = remoteKeys[id] { return ref.peerId == peer.peerId && ref.machine == peer.machineId }
+        if let ref = remoteRef(id) { return ref.peerId == peer.peerId && ref.machine == peer.machineId }
         return id == peer.peerId && !isRemote(peer)
     }
 
     /// The key home files an agent's conversation under: its id at home, the
     /// `remote:` key it learned for one on another machine.
     func conversationKey(_ peer: Peer) -> String {
-        guard isRemote(peer) else { return peer.peerId }
-        return remoteKeys.first { $0.value.peerId == peer.peerId && $0.value.machine == peer.machineId }?.key ?? peer.peerId
+        guard isRemote(peer), let machine = peer.machineId else { return peer.peerId }
+        return remoteKeys.first { $0.value.peerId == peer.peerId && $0.value.machine == machine }?.key
+            ?? "remote:\(machine):\(peer.peerId)"
     }
 
     /// What to call an agent: the friendly label the daemon computes (#857),

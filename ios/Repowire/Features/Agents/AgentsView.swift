@@ -54,6 +54,16 @@ struct AgentsView: View {
         }
     }
 
+    /// Offline agents, last seen first: a message to one waits until it is back.
+    private var offline: [Peer] {
+        model.listedPeers.filter { $0.status == .offline }.filter { peer in
+            query.isEmpty
+                || [peer.wireName, model.name(peer), peer.description ?? "", peer.circle ?? ""].contains {
+                    $0.localizedCaseInsensitiveContains(query)
+                }
+        }
+    }
+
     @State private var showSettings = false
     @State private var spawning = false
 
@@ -93,6 +103,13 @@ struct AgentsView: View {
                         } header: {
                             CircleHeader(group: circle.group, title: circle.group.title, peers: circle.peers)
                         }
+                    }
+                }
+                if !offline.isEmpty {
+                    Section(isExpanded: expanded("offline")) {
+                        rows(offline)
+                    } header: {
+                        Text("Offline")
                     }
                 }
                 if let error = model.peersError {

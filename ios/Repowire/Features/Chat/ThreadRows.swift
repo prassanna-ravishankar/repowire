@@ -191,7 +191,7 @@ struct Bubble: View {
                 .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
                 .contextMenu { MessageMenu(text: text, date: date, item: item) }
                 if let caption {
-                    Text(caption).font(.caption2).foregroundStyle(Theme.Palette.muted)
+                    Text(caption).font(.caption).foregroundStyle(Theme.Palette.muted)
                 }
             }
             if !mine { Spacer(minLength: Theme.Space.xxl) }
@@ -218,7 +218,7 @@ struct AskCard: View {
                 item.isApproval ? "Approval needed" : "Needs you",
                 systemImage: item.isApproval ? "hand.raised.fill" : "questionmark.bubble.fill"
             )
-            .font(.caption.weight(.semibold))
+            .font(.subheadline.weight(.semibold))
             .foregroundStyle(item.isApproval ? Theme.Palette.warning : Theme.Palette.accent)
             MarkdownBody(text)
                 .font(.body)
@@ -355,7 +355,7 @@ private struct PauseLine: View {
             date,
             format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.weekday().day().month().hour().minute()
         )
-        .font(.caption2.weight(.medium))
+        .font(.footnote.weight(.medium))
         .foregroundStyle(Theme.Palette.muted)
         .frame(maxWidth: .infinity)
         .padding(.top, Theme.Space.s)
