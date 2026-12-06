@@ -1633,7 +1633,10 @@ function HistoryTurn({
           <ReplyButton label={`${peerName(peer)}: ${excerpt(turn.text)}`} onClick={() => onPickReply(replyTargetFromTurn(turn))} />
         )}
       </div>
+      {/* A turn that only ran tools (no final text) shows just its calls. */}
+      {view || turn.text ? (
       <div
+        data-testid="turn-bubble"
         className={cn(
           "max-w-[82%] min-w-0 rounded p-3 font-mono text-[13px] leading-6 text-on-surface [overflow-wrap:anywhere]",
           isUser && !inbound
@@ -1653,6 +1656,7 @@ function HistoryTurn({
           <MessageBody text={turn.text} />
         )}
       </div>
+      ) : null}
       {!isUser && turn.tool_calls.length > 0 && <ToolCallBlock toolCalls={turn.tool_calls} />}
     </div>
   );

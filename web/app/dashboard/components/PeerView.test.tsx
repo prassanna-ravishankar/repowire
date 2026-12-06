@@ -446,6 +446,36 @@ describe("PeerView session protection", () => {
     await waitFor(() => expect(screen.queryByText("persisted duplicate")).not.toBeInTheDocument());
   });
 
+  it("shows a tools-only assistant turn as its calls, without an empty bubble", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/spawn/config")) return new Promise<Response>(() => {});
+        return new Response(
+          JSON.stringify({
+            turns: [
+              {
+                role: "assistant",
+                text: "",
+                timestamp: "2025-01-01T00:00:00Z",
+                session_id: "session-a",
+                turn_id: "turn-tools",
+                tool_calls: [{ id: "t1", name: "Bash", input: "go test", status: "running" }],
+              },
+            ],
+            next_before: null,
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+    render(
+      <PeerView peer={{ ...PEER, metadata: { hook_session_id: "session-a" } }} events={[]} apiBase="" onClose={() => {}} onSent={() => {}} />,
+    );
+    expect(await screen.findByText("1 tool call")).toBeInTheDocument();
+    expect(screen.queryAllByTestId("turn-bubble")).toHaveLength(0);
+  });
+
   it("renders streaming deltas only for the active session", async () => {
     const deltaActive: Event = {
       id: "delta-active",
