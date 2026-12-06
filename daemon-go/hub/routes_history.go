@@ -967,10 +967,43 @@ func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string
 		hidden[key] = true
 	}
 	items = append(items, h.deltaGroups(peer, sessionID, hidden)...)
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].Timestamp+items[i].SessionID+items[i].TurnID < items[j].Timestamp+items[j].SessionID+items[j].TurnID
-	})
+	sort.Slice(items, func(i, j int) bool { return timelineKey(items[i]) < timelineKey(items[j]) })
 	return items
+}
+
+// timelineKey is the timeline's sort order, and what its paging cursor names.
+func timelineKey(item timelineItem) string {
+	return sortableTime(item.Timestamp) + item.SessionID + item.TurnID
+}
+
+// sortableTime spells a wire time as fixed-width UTC, so times compare as
+// strings. Live events carry RFC3339Nano, which drops trailing zeros: as
+// written, ".1234Z" sorted after ".12345Z". A value that does not parse is
+// returned as it is.
+func sortableTime(at string) string {
+	if t, err := time.Parse(time.RFC3339Nano, at); err == nil {
+		return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
+	}
+	return at
+}
+
+// pageTimeline returns the newest limit items of the sorted timeline that
+// sort before the cursor (all of them without one), and the cursor of the
+// next older page, or nil when nothing older is left.
+func pageTimeline(items []timelineItem, limit int, before string) ([]timelineItem, any, error) {
+	if before != "" {
+		raw, err := base64.RawURLEncoding.DecodeString(before)
+		if err != nil {
+			return nil, nil, err
+		}
+		cut := sort.Search(len(items), func(i int) bool { return timelineKey(items[i]) >= string(raw) })
+		items = items[:cut]
+	}
+	if len(items) <= limit {
+		return items, nil, nil
+	}
+	items = items[len(items)-limit:]
+	return items, base64.RawURLEncoding.EncodeToString([]byte(timelineKey(items[0]))), nil
 }
 func eventForPeer(event map[string]any, peer *proto.Peer) bool {
 	if id, _ := event["peer_id"].(string); id != "" {
@@ -1016,7 +1049,7 @@ func (h *Hub) deltaGroups(peer *proto.Peer, sessionID string, hidden map[string]
 			item = &timelineItem{ID: "delta:" + key, Kind: "delta_group", Source: "realtime", SessionID: sid, TurnID: turnID, Role: "assistant", ToolCalls: []toolCall{}, EventIDs: []string{}, PeerID: event["peer_id"], Peer: event["peer"]}
 			groups[key] = item
 		}
-		if timestamp, _ := event["timestamp"].(string); timestamp > item.Timestamp {
+		if timestamp, _ := event["timestamp"].(string); sortableTime(timestamp) > sortableTime(item.Timestamp) {
 			item.Timestamp = timestamp
 		}
 		if id, _ := event["id"].(string); id != "" {
@@ -1048,10 +1081,11 @@ func (h *Hub) handlePeerTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	sid := r.URL.Query().Get("session_id")
 	history := loadHistory(peer, binding, sid)
-	items := h.timeline(peer, history, sid)
 	limit := queryInt(r, "limit", 100, 1, 500)
-	if len(items) > limit {
-		items = items[len(items)-limit:]
+	items, next, err := pageTimeline(h.timeline(peer, history, sid), limit, r.URL.Query().Get("before"))
+	if err != nil {
+		writeJSONError(w, http.StatusUnprocessableEntity, "before is not a timeline cursor")
+		return
 	}
 	h.withProvenance(r.Context(), items)
 	for i := range items {
@@ -1059,7 +1093,7 @@ func (h *Hub) handlePeerTimeline(w http.ResponseWriter, r *http.Request) {
 			items[i].ToolCalls = calls
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"peer_id": peer.PeerID, "peer_name": peer.DisplayName, "session_id": nilIfEmpty(sid), "history_status": history.Status, "history_backend": history.Backend, "history_message": history.Message, "history_source": historySource(binding), "repowire_session_id": bindingField(binding, func(b *state.SessionBinding) any { return b.RepowireSessionID }), "binding_status": bindingField(binding, func(b *state.SessionBinding) any { return b.Status }), "runtime_session_id": firstHistorySession(binding, sid), "items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"peer_id": peer.PeerID, "peer_name": peer.DisplayName, "session_id": nilIfEmpty(sid), "history_status": history.Status, "history_backend": history.Backend, "history_message": history.Message, "history_source": historySource(binding), "repowire_session_id": bindingField(binding, func(b *state.SessionBinding) any { return b.RepowireSessionID }), "binding_status": bindingField(binding, func(b *state.SessionBinding) any { return b.Status }), "runtime_session_id": firstHistorySession(binding, sid), "items": items, "next_before": next})
 }
 func (h *Hub) handleSearchPeerTimeline(w http.ResponseWriter, r *http.Request) {
 	query := strings.TrimSpace(r.URL.Query().Get("q"))

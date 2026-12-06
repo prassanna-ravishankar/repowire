@@ -55,7 +55,12 @@ export function AgentView({
   const timeline = useTimeline(apiBase, peer.peer_id, target, signal);
   const items = useMemo(() => timeline.items.filter((item) => item.role === "user" || item.text || item.tool_calls.length > 0), [timeline.items]);
   const ids = useMemo(() => items.map((item) => item.id), [items]);
-  const { scroller, content, atEnd, unseen, jump, onScroll } = useSticky(ids);
+  const { scroller, content, atEnd, unseen, jump, keep, onScroll } = useSticky(ids);
+  // Older work lands above; the row first in view stays where it is.
+  const loadOlder = () => {
+    keep();
+    void timeline.loadOlder();
+  };
   const running = useMemo(() => items.some((item) => tally(item.tool_calls).running > 0), [items]);
   const now = useNow(running);
 
@@ -117,11 +122,27 @@ export function AgentView({
           ) : items.length === 0 ? (
             <EmptyState icon={<MessageSquare className="h-5 w-5" />} title="No work yet">{timeline.message || "Its turns and tool calls show here as it works."}</EmptyState>
           ) : (
-            <ol ref={content} className="mx-auto max-w-4xl space-y-4" aria-label="Turns">
-              {items.map((item) => (
-                <li key={item.id}>{item.role === "user" ? <UserTurn item={item} /> : <AssistantTurn item={item} now={now} />}</li>
-              ))}
-            </ol>
+            <>
+              {timeline.hasOlder && (
+                <div className="mb-3 flex justify-center">
+                  <button
+                    onClick={loadOlder}
+                    disabled={timeline.loadingOlder}
+                    className="rounded border border-border px-3 py-1 font-mono text-[10px] uppercase tracking-[0.16em] text-fg-subtle hover:text-fg disabled:opacity-50"
+                    data-testid="agent-load-older"
+                  >
+                    {timeline.loadingOlder ? "Loading" : "Load older"}
+                  </button>
+                </div>
+              )}
+              <ol ref={content} className="mx-auto max-w-4xl space-y-4" aria-label="Turns">
+                {items.map((item) => (
+                  <li key={item.id} data-item-id={item.id}>
+                    {item.role === "user" ? <UserTurn item={item} /> : <AssistantTurn item={item} now={now} />}
+                  </li>
+                ))}
+              </ol>
+            </>
           )}
         </div>
         {!atEnd && <JumpToEnd unseen={unseen} onJump={jump} />}

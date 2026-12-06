@@ -52,6 +52,8 @@ export interface Timeline {
   message: string | null;
   loading: boolean;
   error: string | null;
+  /** The cursor of the next older page (the daemon's next_before), or null. */
+  older: string | null;
 }
 
 export function statusOf(call: { status?: CallStatus }): CallStatus {
@@ -150,6 +152,8 @@ export function tally(calls: ToolCall[]): { calls: number; running: number; fail
 export const REFETCH_DELAY = 300;
 /** Reads a chat event asks for are at least this far apart (per agent). */
 export const REFETCH_GAP = 1000;
+/** A re-read asks for at most this many items: the daemon's limit. */
+export const TIMELINE_MAX = 500;
 
 /**
  * An agent's timeline. It is read at once for a new agent, a new target or a
@@ -159,11 +163,24 @@ export const REFETCH_GAP = 1000;
  * least `REFETCH_GAP` apart, and one always follows the last event, so a
  * streaming turn reads about once a second and ends on its final state.
  * A new agent starts empty; a reload keeps what is shown until it lands.
+ *
+ * Older work pages in with `loadOlder`, `page` items at a time, as Chat does.
+ * A re-read then asks for as many items as are loaded (up to TIMELINE_MAX),
+ * so paging back is kept while new work arrives.
  */
-export function useTimeline(apiBase: string, peerId: string, target: string | undefined, signal: number, limit = 100): Timeline & { reload: () => void } {
-  const [state, setState] = useState<Timeline>({ items: [], status: null, message: null, loading: true, error: null });
+export function useTimeline(
+  apiBase: string,
+  peerId: string,
+  target: string | undefined,
+  signal: number,
+  page = 100,
+): Timeline & { reload: () => void; hasOlder: boolean; loadingOlder: boolean; loadOlder: () => Promise<void> } {
+  const empty: Timeline = { items: [], status: null, message: null, loading: true, error: null, older: null };
+  const [state, setState] = useState<Timeline>(empty);
   const [shown, setShown] = useState(peerId);
   const [nonce, setNonce] = useState(0);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const depth = useRef(page);
   const gen = useRef(0);
   const lastRead = useRef(0);
   const pending = useRef<number | null>(null);
@@ -171,14 +188,18 @@ export function useTimeline(apiBase: string, peerId: string, target: string | un
   const latestRead = useRef<() => void>(() => {});
   if (shown !== peerId) {
     setShown(peerId);
-    setState({ items: [], status: null, message: null, loading: true, error: null });
+    setState(empty);
   }
+  useEffect(() => {
+    depth.current = page;
+  }, [peerId, page]);
 
   const read = useCallback(() => {
     const mine = ++gen.current;
     lastRead.current = Date.now();
     void (async () => {
       try {
+        const limit = Math.min(Math.max(depth.current, page), TIMELINE_MAX);
         const res = await fetchOn(`${apiBase}/peers/${encodeURIComponent(peerId)}/timeline?limit=${limit}`, target, { credentials: "include" });
         if (mine !== gen.current) return;
         if (!res.ok) {
@@ -192,15 +213,27 @@ export function useTimeline(apiBase: string, peerId: string, target: string | un
           setState((prev) => ({ ...prev, loading: false, error: detail }));
           return;
         }
-        const body = (await res.json()) as { items?: TimelineItem[]; history_status?: string; history_message?: string };
+        const body = (await res.json()) as TimelineBody;
         if (mine !== gen.current) return;
-        setState({ items: body.items ?? [], status: body.history_status ?? null, message: body.history_message ?? null, loading: false, error: null });
+        setState((prev) => {
+          let items = body.items ?? [];
+          let older = body.next_before ?? null;
+          // New work pushed the read's window forward: rows paged in before
+          // it stay, and so does their cursor, so nothing loaded drops off.
+          const at = older && items.length > 0 ? prev.items.findIndex((item) => item.id === items[0].id) : -1;
+          if (at > 0) {
+            items = [...prev.items.slice(0, at), ...items];
+            older = prev.older;
+          }
+          depth.current = Math.max(depth.current, items.length);
+          return { items, status: body.history_status ?? null, message: body.history_message ?? null, loading: false, error: null, older };
+        });
       } catch (err) {
         if (mine !== gen.current) return;
         setState((prev) => ({ ...prev, loading: false, error: err instanceof Error ? err.message : "failed to read the agent's work" }));
       }
     })();
-  }, [apiBase, peerId, target, limit]);
+  }, [apiBase, peerId, target, page]);
   useLayoutEffect(() => {
     latestRead.current = read;
   });
@@ -229,5 +262,37 @@ export function useTimeline(apiBase: string, peerId: string, target: string | un
     }, wait);
   }, [signal]);
 
-  return { ...state, reload: () => setNonce((n) => n + 1) };
+  const older = state.older;
+  const loadOlder = useCallback(async () => {
+    if (!older || loadingOlder) return;
+    // An older page supersedes a read in flight, which asked for fewer items.
+    const mine = ++gen.current;
+    setLoadingOlder(true);
+    try {
+      const url = `${apiBase}/peers/${encodeURIComponent(peerId)}/timeline?limit=${page}&before=${encodeURIComponent(older)}`;
+      const res = await fetchOn(url, target, { credentials: "include" });
+      if (!res.ok) throw new Error(`Error ${res.status}`);
+      const body = (await res.json()) as TimelineBody;
+      if (mine !== gen.current) return;
+      setState((prev) => {
+        const seen = new Set(prev.items.map((item) => item.id));
+        const items = [...(body.items ?? []).filter((item) => !seen.has(item.id)), ...prev.items];
+        depth.current = items.length;
+        return { ...prev, items, older: body.next_before ?? null };
+      });
+    } catch (err) {
+      if (mine === gen.current) setState((prev) => ({ ...prev, error: err instanceof Error ? err.message : "failed to load older work" }));
+    } finally {
+      setLoadingOlder(false);
+    }
+  }, [apiBase, peerId, target, page, older, loadingOlder]);
+
+  return { ...state, reload: () => setNonce((n) => n + 1), hasOlder: Boolean(older), loadingOlder, loadOlder };
+}
+
+interface TimelineBody {
+  items?: TimelineItem[];
+  history_status?: string;
+  history_message?: string;
+  next_before?: string | null;
 }

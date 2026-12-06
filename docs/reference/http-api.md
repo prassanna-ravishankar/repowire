@@ -240,9 +240,19 @@ the same shape, to any depth.
 - **`input`** is at most 300 characters, as before. Older readers that treat
   `tool_calls` as `{name, input}[]` keep working; every other field is optional.
 - **Turns with tool calls but no final text** are returned with `text: ""`.
-- **Order:** the timeline is sorted by `timestamp`. A live turn that history also
+- **Order:** the timeline is sorted by `timestamp`, compared as times (not as
+  strings: live times are RFC3339 with up to nine fractional digits and no
+  trailing zeros, history's carry milliseconds). A live turn that history also
   has takes history's `timestamp` (the transcript's time); a live-only turn keeps
   the time the daemon received it.
+- **Paging:** `GET /peers/{peer}/timeline?limit=N` returns the newest `N` items
+  (default 100, at most 500), oldest first, and `next_before`: an opaque cursor
+  when older items exist, else `null`. Pass it back as `before` to read the `N`
+  items just older than that page: `?limit=N&before=<next_before>`. Pages
+  neither overlap nor skip; the oldest page's `next_before` is `null`. A
+  `before` that is not a cursor gets 422. To keep paged-in items while new work
+  arrives, re-read with `limit` set to the number loaded (as the dashboard
+  does), and keep loaded items older than the new page's first item.
 - **Claude Code:** status comes from each call's `tool_result` (`is_error` means
   failed). Subagents are read from `<session>/subagents/agent-<id>.jsonl`, linked
   to their call by the `toolUseId` in `agent-<id>.meta.json`. A background

@@ -10,7 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, MoreHorizontal, Search, Server, Settings } from "lucide-react";
-import { cn, timeAgo } from "../lib/utils";
+import { cn, newerFirst, timeAgo } from "../lib/utils";
 import type { Peer } from "../types";
 import type { ConversationRow } from "../lib/conversation";
 import { isAgent, targetOf } from "../lib/machines";
@@ -41,7 +41,7 @@ function rank(peer: Peer): number {
 }
 
 function byRank(a: Peer, b: Peer): number {
-  return rank(a) - rank(b) || (b.last_seen ?? "").localeCompare(a.last_seen ?? "") || peerName(a).localeCompare(peerName(b));
+  return rank(a) - rank(b) || newerFirst(a.last_seen, b.last_seen) || peerName(a).localeCompare(peerName(b));
 }
 
 /** A circle's name for a person: a bare number is a tmux session. */

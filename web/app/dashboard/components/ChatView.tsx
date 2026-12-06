@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronDown, CornerDownRight, Loader2, MessageSquare, Paperclip, Search, Send, X } from "lucide-react";
-import { cn, timeAgo } from "../lib/utils";
+import { cn, newerFirst, timeAgo } from "../lib/utils";
 import { fromHuman, HOME_OFFLINE, isCut, itemBody, sendConversation, stateLabel, useConversation, useEarlierAsks, type ConvItem, type ConvParty, type ConversationRow, type OpenAsk } from "../lib/conversation";
 import { noAddressText, sendAddress } from "../lib/machines";
 import { useHandleOf, useNameOf, type Party } from "../lib/names";
@@ -72,7 +72,7 @@ export function chatAgents(rows: ConversationRow[], peers: Peer[]): ChatAgent[] 
       unread(b) - unread(a) ||
       Number(isOrchestrator(b)) - Number(isOrchestrator(a)) ||
       rosterRank(a.live) - rosterRank(b.live) ||
-      seen(b).localeCompare(seen(a)) ||
+      newerFirst(seen(a), seen(b)) ||
       displayName(a).localeCompare(displayName(b)),
   );
 }
@@ -82,7 +82,7 @@ export function chatAgents(rows: ConversationRow[], peers: Peer[]): ChatAgent[] 
  * first in roster order (never by counts, which move). The page latches it.
  */
 export function defaultAgent(agents: ChatAgent[]): string | null {
-  const byRoster = (a: ChatAgent, b: ChatAgent) => rosterRank(a.live) - rosterRank(b.live) || (b.live?.last_seen ?? "").localeCompare(a.live?.last_seen ?? "") || displayName(a).localeCompare(displayName(b));
+  const byRoster = (a: ChatAgent, b: ChatAgent) => rosterRank(a.live) - rosterRank(b.live) || newerFirst(a.live?.last_seen, b.live?.last_seen) || displayName(a).localeCompare(displayName(b));
   const orchestrators = agents.filter(isOrchestrator).sort(byRoster);
   return orchestrators[0]?.peer ?? [...agents].sort(byRoster)[0]?.peer ?? null;
 }
