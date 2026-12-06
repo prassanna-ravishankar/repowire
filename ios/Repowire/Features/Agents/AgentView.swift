@@ -21,6 +21,7 @@ struct AgentView: View {
     @State private var position = ScrollPosition(edge: .bottom)
     /// The rows on screen, top first, to keep place over an older page.
     @State private var visible: [String] = []
+    @State private var refetch = TimelineRefetch()
 
     private var peer: Peer? { model.peer(id: peerId) }
 
@@ -68,7 +69,10 @@ struct AgentView: View {
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
         .onScrollTargetVisibilityChange(idType: String.self) { visible = $0 }
-        .refreshable { await reload(peer) }
+        .refreshable {
+            refetch.read(at: .now)
+            await reload(peer)
+        }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
@@ -96,11 +100,19 @@ struct AgentView: View {
             }
         }
         .sheet(isPresented: $info) { AgentInfo(peer: peer) }
-        // Each chat turn event reads it again; a burst settles first (~300 ms).
-        .task(id: model.turnSignal[peer.peerId] ?? 0) {
-            if loaded { try? await Task.sleep(for: .milliseconds(300)) }
-            guard !Task.isCancelled else { return }
+        .task {
+            refetch.read(at: .now)
             await reload(peer)
+        }
+        // Each chat turn event reads it again, coalesced as the web does
+        // (TimelineRefetch): trailing, a second apart, never starved by a burst.
+        .onChange(of: model.turnSignal[peer.peerId] ?? 0) {
+            guard let wait = refetch.event(at: .now) else { return }
+            Task {
+                try? await Task.sleep(for: .seconds(wait))
+                refetch.read(at: .now)
+                await reload(peer)
+            }
         }
         // An agent on another machine: its turns are on that machine's stream.
         .task { await model.follow(remote: model.conversationKey(peer)) }
