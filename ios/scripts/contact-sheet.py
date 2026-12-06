@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds the design review sheet from exported ScreenshotTour attachments.
 
-Rows are screens, columns are variants (light, dark, largetext), so drift in
+Rows are screens, columns are variants (light, dark, and each at the largest text size), so drift in
 one variant is visible at a glance. Usage: contact-sheet.py <attachments-dir> <out.html>
 """
 import html

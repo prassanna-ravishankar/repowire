@@ -27,11 +27,13 @@ final class ComposerDraftTests: XCTestCase {
         expectDraft(app, "Docs saved draft edited B", viewing: "docs")
     }
 
+    /// Rewrites the draft with the suffix added: where a tap puts the caret
+    /// varies by runtime, and the test is about whose draft it is.
     private func append(_ suffix: String, in app: XCUIApplication) {
         let field = app.textViews["composer.text"]
-        // A one-line seeded draft: tap its trailing space so typing appends.
-        field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-        field.typeText(suffix)
+        let current = field.value as? String ?? ""
+        if (field.value(forKey: "hasKeyboardFocus") as? Bool) != true { field.tap() }
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: current.count + 2) + current + suffix)
     }
 
     private func expectDraft(_ app: XCUIApplication, _ expected: String, viewing: String) {
