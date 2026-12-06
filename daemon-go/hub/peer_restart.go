@@ -1040,8 +1040,7 @@ func (h *Hub) restartBinding(ctx context.Context, p *proto.Peer) *state.SessionB
 
 // resumeInputs is what a relaunch knows about a peer's resumable session:
 // its binding's cwd, resume capability and runtime session id, falling back
-// to the peer's own path and metadata. Restart and swarm snapshot (#505)
-// both read it here.
+// to the peer's own path and metadata. Restart reads it here.
 type resumeInputs struct {
 	binding     *state.SessionBinding
 	cwd         string
@@ -1083,7 +1082,7 @@ type permissionChoice struct {
 // launchPermission reads the observed argv when there is one, falling back
 // to the hook-recorded permission_mode when ps lost an unmodeled argv's
 // quoting, and to the backend's default when nothing was observed or
-// recorded. Restart and swarm snapshot share it.
+// recorded.
 func launchPermission(p *proto.Peer, binding *state.SessionBinding, argv []string, exact bool) permissionChoice {
 	hookMode := ""
 	for _, meta := range []map[string]any{p.Metadata, bindingMeta(binding)} {
