@@ -383,10 +383,9 @@ func handlePrompt(raw map[string]any, backend string) int {
 	if pane != "" && !updated {
 		errf("prompt: failed to update status for pane %s", pane)
 	}
+	// Block-level chat_turn_delta events: the work tree is live during a turn.
 	if backend == "claude-code" && pane != "" && payload.TranscriptPath != "" {
-		if cfg, err := config.Load(); err == nil && cfg.Experiments.ChatTurnStreaming {
-			startChatStreamer(payload.TranscriptPath, getDisplayName(), pane, payload.SessionID)
-		}
+		startChatStreamer(payload.TranscriptPath, getDisplayName(), pane, payload.SessionID)
 	}
 	description := ""
 	if pane != "" {

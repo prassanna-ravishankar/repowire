@@ -184,7 +184,7 @@ function DashboardInner() {
       if (eventIdsRef.current.has(event.id)) return;
       eventIdsRef.current.add(event.id);
       lastSeenIdRef.current = event.id;
-      // The shown agent's turns: its work is read again (a burst reads once).
+      // The shown agent's turns: its work is read again (throttled in useTimeline).
       if ((event.type === "chat_turn" || event.type === "chat_turn_delta") && selectedRef.current && (event.peer_id === selectedRef.current || event.peer === selectedRef.current)) {
         setAgentSignal((value) => value + 1);
       }

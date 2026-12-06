@@ -4,7 +4,7 @@
 // daemon's timeline (GET /peers/{id}/timeline). The daemon groups the tree;
 // this only reads, refetches on the agent's chat events, and summarises.
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fetchOn } from "./machines";
 import type { Provenance } from "./provenance";
 
@@ -146,28 +146,38 @@ export function tally(calls: ToolCall[]): { calls: number; running: number; fail
   return out;
 }
 
-/** How long after a chat event the timeline is read again: a burst reads once. */
+/** A chat event's read waits this long, so a burst's first few land in one read. */
 export const REFETCH_DELAY = 300;
+/** Reads a chat event asks for are at least this far apart (per agent). */
+export const REFETCH_GAP = 1000;
 
 /**
- * An agent's timeline, read again `REFETCH_DELAY` after `signal` changes (the
- * page bumps it on the agent's chat_turn and chat_turn_delta events). A new
- * agent starts empty; a reload keeps what is shown until it lands.
+ * An agent's timeline. It is read at once for a new agent, a new target or a
+ * reload, and again after `signal` changes (the page bumps it on the agent's
+ * chat_turn and chat_turn_delta events). Those reads are throttled on the
+ * trailing edge: a read already pending is not pushed back, reads are at
+ * least `REFETCH_GAP` apart, and one always follows the last event, so a
+ * streaming turn reads about once a second and ends on its final state.
+ * A new agent starts empty; a reload keeps what is shown until it lands.
  */
 export function useTimeline(apiBase: string, peerId: string, target: string | undefined, signal: number, limit = 100): Timeline & { reload: () => void } {
   const [state, setState] = useState<Timeline>({ items: [], status: null, message: null, loading: true, error: null });
   const [shown, setShown] = useState(peerId);
   const [nonce, setNonce] = useState(0);
   const gen = useRef(0);
-  const first = useRef(true);
+  const lastRead = useRef(0);
+  const pending = useRef<number | null>(null);
+  const seenSignal = useRef(signal);
+  const latestRead = useRef<() => void>(() => {});
   if (shown !== peerId) {
     setShown(peerId);
     setState({ items: [], status: null, message: null, loading: true, error: null });
-    first.current = true;
   }
-  useEffect(() => {
+
+  const read = useCallback(() => {
     const mine = ++gen.current;
-    const read = async () => {
+    lastRead.current = Date.now();
+    void (async () => {
       try {
         const res = await fetchOn(`${apiBase}/peers/${encodeURIComponent(peerId)}/timeline?limit=${limit}`, target, { credentials: "include" });
         if (mine !== gen.current) return;
@@ -189,12 +199,35 @@ export function useTimeline(apiBase: string, peerId: string, target: string | un
         if (mine !== gen.current) return;
         setState((prev) => ({ ...prev, loading: false, error: err instanceof Error ? err.message : "failed to read the agent's work" }));
       }
-    };
-    // The first read is at once; one a chat event asked for waits out the burst.
-    const delay = first.current ? 0 : REFETCH_DELAY;
-    first.current = false;
-    const timer = window.setTimeout(() => void read(), delay);
-    return () => window.clearTimeout(timer);
-  }, [apiBase, peerId, target, signal, limit, nonce]);
+    })();
+  }, [apiBase, peerId, target, limit]);
+  useLayoutEffect(() => {
+    latestRead.current = read;
+  });
+
+  const cancel = () => {
+    if (pending.current !== null) window.clearTimeout(pending.current);
+    pending.current = null;
+  };
+
+  // A new agent, target or limit, or a reload: read at once.
+  useEffect(() => {
+    cancel();
+    read();
+    return cancel;
+  }, [read, nonce]);
+
+  // A chat event: one trailing read, not before REFETCH_GAP since the last.
+  useEffect(() => {
+    if (seenSignal.current === signal) return;
+    seenSignal.current = signal;
+    if (pending.current !== null) return;
+    const wait = Math.max(REFETCH_DELAY, lastRead.current + REFETCH_GAP - Date.now());
+    pending.current = window.setTimeout(() => {
+      pending.current = null;
+      latestRead.current();
+    }, wait);
+  }, [signal]);
+
   return { ...state, reload: () => setNonce((n) => n + 1) };
 }
