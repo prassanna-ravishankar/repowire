@@ -118,6 +118,17 @@ func (h *Hub) observeMessages() {
 	h.messages.OnRecord(func(m state.PeerMessage) {
 		a.enqueue(func(ctx context.Context) { h.announceMessage(ctx, m) })
 	})
+	// The human's mail is read once its agent has it: the read receipt.
+	h.messages.OnRead(func(m state.PeerMessage) {
+		if m.TraceID == "" {
+			return
+		}
+		a.enqueue(func(ctx context.Context) {
+			if h.lookup().IsHuman(m.FromPeerID) {
+				h.inbox.MarkSentRead(ctx, m.TraceID)
+			}
+		})
+	})
 }
 
 // announceItem emits conversation_item for one of the human's items, placed

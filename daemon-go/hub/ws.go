@@ -473,7 +473,18 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 		if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
 			log.Printf("ws: flush-on-connect delete after replay to %s failed (%s): %v", id, d.DeliveryID, err)
 		}
+		h.queuedDelivered(ctx, d)
 	}
+}
+
+// queuedDelivered records that a queued delivery's body reached its peer
+// (replayed on connect, or handed to its Stop hook): its message is read,
+// which is the read receipt of the human's mail. A queued nudge is not.
+func (h *Hub) queuedDelivered(ctx context.Context, d state.QueuedDelivery) {
+	if nudge, _ := d.Metadata[service.QueuedNudgeKey].(bool); nudge {
+		return
+	}
+	h.messages.MarkReadByID(ctx, queuedMessageID(d))
 }
 
 // parkQueued parks a queued delivery whose frame cannot be encoded for the

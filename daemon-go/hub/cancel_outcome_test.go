@@ -105,8 +105,7 @@ func TestClaimedEvictionWinsOverCancellationIntent(t *testing.T) {
 	s := newInboxStack(t)
 	ctx := context.Background()
 	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
-	sent := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"text": "review it", "to": string(alpha.id), "idempotency_key": "evict-cancel"}))
-	cid, id := sent["correlation_id"].(string), sent["id"].(string)
+	cid, id := humanAsk(t, s, string(alpha.id), "review it")
 	_, err := s.asks.Claim(cid)
 	if err != nil {
 		t.Fatal(err)
@@ -137,8 +136,7 @@ func TestClaimedEvictionWinsOverCancellationIntent(t *testing.T) {
 		t.Fatal("claimed evicted ID was reused")
 	}
 
-	barrier := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"text": "drainer barrier", "to": string(alpha.id), "idempotency_key": "evict-barrier"}))
-	barrierCID, barrierID := barrier["correlation_id"].(string), barrier["id"].(string)
+	barrierCID, barrierID := humanAsk(t, s, string(alpha.id), "drainer barrier")
 	if _, closed := s.asks.Close(ctx, barrierCID, "ack"); !closed {
 		t.Fatal("barrier close failed")
 	}
@@ -175,4 +173,21 @@ func TestClaimedEvictionWinsOverCancellationIntent(t *testing.T) {
 	if _, exists := s.asks.Get(cid); exists {
 		t.Fatal("evicted ID remained after Release")
 	}
+}
+
+// humanAsk opens an ask from the human to peer (POST /ask: the human's sends
+// on POST /conversation are mail) and returns its correlation id and the
+// human's own item for it.
+func humanAsk(t *testing.T, s *inboxStack, peer, text string) (cid, id string) {
+	t.Helper()
+	result := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": "prass", "to_peer": peer, "text": text}))
+	cid, _ = result["correlation_id"].(string)
+	if cid == "" {
+		t.Fatalf("ask: %+v", result)
+	}
+	id, _ = s.h.sentItem(context.Background(), cid)
+	if id == "" {
+		t.Fatalf("no item for the human's ask %s", cid)
+	}
+	return cid, id
 }

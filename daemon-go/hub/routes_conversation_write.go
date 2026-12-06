@@ -3,10 +3,10 @@ package hub
 // POST /conversation (#740 step 2, chat-activity-gateway section 2a): the
 // human's front door, which works like email: Send, Reply and Forward, as often
 // as they like, with no ask/notify choice (Prass, ask-69a8c432).
-//   - Send: a message to the viewed peer (or, in the Every agent view, the
-//     orchestrator), tracked as an ask: open until the agent replies or acks.
+//   - Send: mail to the viewed peer (or, in the Every agent view, the
+//     orchestrator). It opens nothing; it reads sent, then read.
 //   - Reply: in_reply_to. A reply to an open ask the human holds answers it
-//     (the #734 rule); any other reply is a new send that links back.
+//     (the #734 rule); any other reply is mail on the item's thread.
 //   - Forward: forward names an item and to an agent. An open ask the human
 //     holds is delegated (its answer still goes to its asker, and the human
 //     gets a copy, Inbox.ccForwarded); anything else is sent on, quoted.
@@ -67,7 +67,7 @@ type ConversationPostResponse struct {
 	// Replied says the message went out as a reply on the thread of the
 	// item it answers, with nothing opened (#994).
 	Replied bool `json:"replied,omitempty"`
-	// MessageID is the agent's copy of a reply (msg-…), when Replied.
+	// MessageID is the agent's copy of the message (msg-…).
 	MessageID string `json:"message_id,omitempty"`
 	Duplicate bool   `json:"duplicate"`
 	// Warning says a send was accepted with an outcome not yet known.
@@ -261,6 +261,16 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 			}
 			action, _ := result["action"].(string)
 			cid, _ := result["correlation_id"].(string)
+			if action == "replied" {
+				// The ask closed meanwhile: the reply went out as mail on
+				// its thread.
+				mid, _ := result["message_id"].(string)
+				peer := ix.place[item.ID]
+				if peer == "" {
+					peer = item.FromPeerID
+				}
+				return ConversationPostResponse{OK: true, ID: item.ID, Peer: peer, Replied: true, MessageID: mid}, nil
+			}
 			if action == "asked" {
 				// The ask closed meanwhile: the reply went out as a new ask.
 				resp := ConversationPostResponse{OK: true, Peer: item.FromPeerID, CorrelationID: cid}
@@ -281,21 +291,19 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 	if err != nil {
 		return ConversationPostResponse{}, err
 	}
-	if req.InReplyTo != "" {
-		return h.humanReply(ctx, human, to, req.Text, req.Attachments, req.InReplyTo, req.Surface, req.Ref)
-	}
-	return h.humanSend(ctx, human, to, req.Text, req.Attachments, "", req.Surface, req.Ref)
+	return h.humanSend(ctx, human, to, req.Text, req.Attachments, req.InReplyTo, req.Surface, req.Ref)
 }
 
-// humanReply sends the human's reply to an item that holds no open ask for
-// them (an agent's answer or message, or their own earlier send) as mail on
-// that item's thread (#994): a message to the agent with in_reply_to the
-// item, which places it under the item and quotes it to the agent. It opens
-// nothing: no ask, no ack, no Stop reminder. An agent on another machine
-// still gets an ask; that path does not carry a plain message reply yet.
-func (h *Hub) humanReply(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
+// humanSend sends the human's message to an agent as mail: a message,
+// linked to the item it replies to (in_reply_to) when it is a reply, which
+// places it on that item's thread and quotes it to the agent (#994). It opens
+// nothing: no ask, no ack, no Stop reminder. Its state is sent, then read
+// once the agent has it. An agent with no live connection gets it when it is
+// back (queued). An agent on another machine still gets an ask: that path
+// does not carry plain mail yet.
+func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
 	if _, _, err := h.remoteAddress(ctx, to); err == nil || proto.IsRemotePeerID(proto.PeerID(to)) || h.messaging == nil {
-		return h.humanSend(ctx, human, to, text, attachments, inReplyTo, surface, ref)
+		return h.humanAsk(ctx, human, to, text, attachments, inReplyTo, surface, ref)
 	}
 	result, deliveryID, err := h.messaging.notifyTraced(ctx, service.NotifyParams{
 		FromPeer: string(human), ToPeer: to, Text: text, Attachments: attachments,
@@ -307,21 +315,23 @@ func (h *Hub) humanReply(ctx context.Context, human proto.PeerID, to, text strin
 		return ConversationPostResponse{}, routeErr(http.StatusServiceUnavailable, "@"+to+" has no live connection")
 	case errors.As(err, new(*proto.NotAddressableError)):
 		return ConversationPostResponse{}, routeErr(http.StatusConflict, err.Error())
+	case strings.HasPrefix(err.Error(), "Unknown peer"):
+		return ConversationPostResponse{}, routeErr(http.StatusNotFound, err.Error())
+	case strings.HasPrefix(err.Error(), "Ambiguous peer name"):
+		return ConversationPostResponse{}, routeErr(http.StatusConflict, err.Error())
 	default:
 		return ConversationPostResponse{}, routeErr(http.StatusUnprocessableEntity, err.Error())
 	}
-	resp := ConversationPostResponse{OK: true, Peer: to, Replied: true, MessageID: result.MessageID}
+	resp := ConversationPostResponse{OK: true, Peer: to, Replied: inReplyTo != "", MessageID: result.MessageID}
 	if id, peer := h.sentItem(ctx, deliveryIfEmpty(result.DeliveryID, deliveryID)); id != "" {
 		resp.ID, resp.Peer = id, peer
 	}
 	return resp, nil
 }
 
-// humanSend sends the human's message to an agent as an ask: tracked until
-// the agent replies or acks, which is what "needs a reply" means to it. An
-// agent with no live connection gets it when it is back (deferred), as the
-// queued notify it replaces did.
-func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
+// humanAsk sends the human's message to an agent on another machine as an
+// ask, tracked until the agent replies or acks.
+func (h *Hub) humanAsk(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
 	opened, err := h.openAsk(ctx, AskRequest{
 		FromPeer: string(human), ToPeer: to, Text: text, Attachments: attachments,
 		InReplyTo: inReplyTo, BypassCircle: true, Origin: &AskOrigin{Surface: surface, Ref: ref}, asHuman: true,

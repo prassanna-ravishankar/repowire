@@ -432,20 +432,44 @@ func (h *Hub) loadDirect(ctx context.Context, rows []state.InboxIndexRow, ix con
 
 // attachSentMessageIDs gives each send of the human's the msg- id it became,
 // so a client ties it to the agent's transcript turn exactly rather than by
-// text (#876). Matched on correlation id, sender and recipient as the inbox
-// item records them; omitted unless exactly one message matches.
+// text (#876). An ask is matched on correlation id, sender and recipient as
+// the inbox item records them, omitted unless exactly one message matches;
+// mail on its delivery (trace) id, with the same sender and recipient.
 func (h *Hub) attachSentMessageIDs(ctx context.Context, items []conversation.Item, byID map[string]state.InboxItem) error {
 	keys := map[int]state.SendKey{}
 	var sends []state.SendKey
+	mail := map[int]state.InboxItem{}
+	var traces []string
 	for i := range items {
 		it := &items[i]
 		rec, ok := byID[it.ID]
-		if !ok || it.From.Role != "human" || rec.CorrelationID == "" || rec.FromPeerID == "" || rec.ToPeerID == "" {
+		if !ok || it.From.Role != "human" || rec.FromPeerID == "" || rec.ToPeerID == "" {
+			continue
+		}
+		if rec.CorrelationID == "" || rec.Kind != "ask" {
+			if rec.TraceID != "" && rec.TraceKind == "notify" {
+				mail[i] = rec
+				traces = append(traces, rec.TraceID)
+			}
 			continue
 		}
 		k := state.SendKey{CorrelationID: rec.CorrelationID, From: rec.FromPeerID, To: rec.ToPeerID}
 		keys[i] = k
 		sends = append(sends, k)
+	}
+	if len(traces) > 0 {
+		msgs, err := h.store.PeerMessagesByTrace(ctx, traces)
+		if err != nil {
+			return err
+		}
+		for i, rec := range mail {
+			for _, m := range msgs {
+				if m.TraceID == rec.TraceID && m.FromPeerID == rec.FromPeerID && m.PeerID == rec.ToPeerID {
+					items[i].MessageID = m.ID
+					break
+				}
+			}
+		}
 	}
 	if len(sends) == 0 {
 		return nil
@@ -680,7 +704,9 @@ func (r ConversationRow) MarshalJSON() ([]byte, error) {
 // itself, so this list is where they learn it. A key appears once supported.
 //   - forward: POST /conversation takes forward (#753).
 //   - outbound_state: the human's own sends carry state (#762 item 5).
-var conversationCapabilities = map[string]bool{"forward": true, "outbound_state": true}
+//   - mail: the human's sends are mail: they open nothing, and read sent,
+//     then read (state, read_at). Needs-you is the agents' questions only.
+var conversationCapabilities = map[string]bool{"forward": true, "outbound_state": true, "mail": true}
 
 func (h *Hub) handleConversations(w http.ResponseWriter, r *http.Request) {
 	if !h.inboxReady(w) {

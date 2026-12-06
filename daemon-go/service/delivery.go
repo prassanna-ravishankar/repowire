@@ -412,6 +412,11 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 			defer func() {
 				if err == nil {
 					d.inbox.RecordOutboundNotify(ctx, sent.DeliveryID, target, sent.Text, surface, sent.SurfaceRef, sent.InReplyTo)
+					// Pushed into the agent's context before the item existed:
+					// its read receipt is recorded now.
+					if msg != nil && msg.ReadAt != "" {
+						d.inbox.MarkSentRead(ctx, sent.DeliveryID)
+					}
 				}
 			}()
 		}
@@ -455,7 +460,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	}
 	if wsRecipientBusy(target) {
 		return d.queueNotify(ctx, params, fromID, fromName, target, msg,
-			fmt.Errorf("peer %s is busy and durable queue is unavailable", target.DisplayName), true)
+			fmt.Errorf("peer %s is busy and durable queue is unavailable", target.DisplayName), true, pull)
 	}
 
 	hookDelivery, err := d.router.SendNotification(
@@ -464,7 +469,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	)
 	if err != nil {
 		if errors.Is(err, ErrNotConnected) || (!params.NoFallbackQueue && errors.Is(err, ErrTransportUnavailable)) {
-			return d.queueNotify(ctx, params, fromID, fromName, target, msg, err, false)
+			return d.queueNotify(ctx, params, fromID, fromName, target, msg, err, false, pull)
 		}
 		return NotifyResult{}, err
 	}
@@ -543,7 +548,7 @@ func inboxHookDelivery(receipt InboxReceipt) map[string]any {
 // queueAsk puts a deferred ask in the durable queue for its recipient, as
 // queueNotify does a notify. Best effort: the open ask still reaches the
 // recipient through its Stop hook if nothing could be queued.
-func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, from *proto.Peer, target *proto.Peer, msg *state.PeerMessage) {
+func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, from *proto.Peer, target *proto.Peer, msg *state.PeerMessage, pull bool) {
 	if d.store == nil {
 		return
 	}
@@ -568,7 +573,7 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, fr
 		CorrelationID:     &cid,
 		Text:              params.Text,
 		Attachments:       attachments,
-		Metadata:          messageMetadata(msg),
+		Metadata:          messageMetadata(msg, pull),
 	}, d.queueTTLSeconds, d.queueMax, time.Time{}); err != nil {
 		log.Printf("delivery: queue deferred ask %s for %s: %v", cid, target.PeerID, err)
 	}
@@ -587,6 +592,7 @@ func (d *PeerDelivery) queueNotify(
 	msg *state.PeerMessage,
 	transportErr error,
 	recipientBusy bool,
+	pull bool,
 ) (NotifyResult, error) {
 	if !recipientBusy {
 		d.markTransportUnreachable(ctx, target, "notify", transportErr)
@@ -614,7 +620,7 @@ func (d *PeerDelivery) queueNotify(
 		ToPeerName:        string(target.DisplayName),
 		Text:              params.Text,
 		Attachments:       attachments,
-		Metadata:          messageMetadata(msg),
+		Metadata:          messageMetadata(msg, pull),
 	}, d.queueTTLSeconds, d.queueMax, time.Time{})
 	if err != nil {
 		return NotifyResult{}, err
@@ -684,13 +690,21 @@ func messageID(msg *state.PeerMessage) string {
 }
 
 // messageMetadata carries msg's id on a queued delivery, so the replayed frame
-// names it too.
-func messageMetadata(msg *state.PeerMessage) map[string]any {
+// names it too, and whether the queued text is only a nudge (pull), so its
+// replay does not count as the message read.
+func messageMetadata(msg *state.PeerMessage, pull bool) map[string]any {
 	if msg == nil {
 		return nil
 	}
-	return map[string]any{"message_id": msg.ID}
+	meta := map[string]any{"message_id": msg.ID}
+	if pull {
+		meta[QueuedNudgeKey] = true
+	}
+	return meta
 }
+
+// QueuedNudgeKey marks a queued delivery whose text is a nudge, not the body.
+const QueuedNudgeKey = "nudge"
 
 // ----------------------------------------------------------------------------
 // DeliverAsk
@@ -814,7 +828,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 				// The open ask waits, and a copy waits in the durable queue,
 				// replayed in full (text, attachments, message id) when the
 				// recipient reconnects; closing the ask drops it.
-				d.queueAsk(ctx, params, from, target, msg)
+				d.queueAsk(ctx, params, from, target, msg, pull)
 				return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil
 			}
 		}

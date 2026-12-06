@@ -20,7 +20,7 @@ The thread follows new messages while you are at the newest one. Scrolled up, it
 
 Message bodies render GitHub-flavoured markdown, as the web does. Images show as links and are never loaded, raw HTML shows as its source, and only http, https and mailto links open. A message longer than the daemon sends, or one from an older daemon that sends only an excerpt, offers **Show all**, which loads the rest in place. Time shows between bursts of messages, not under each one. Long-press a message to copy it, select its text, reply to it (your message is linked by `in_reply_to`) or share its text.
 
-Everything you send goes through `POST /conversation` as an ask. You can message an offline agent: the daemon holds it until the agent is back, and the composer says **Waits until** the agent **is back**. The **+** attaches photos (each sent as a JPEG, at most 2048 px) or files, up to the daemon's 10 MB limit each and 10 in one message; you can also paste or drop them. A draft is kept per agent, across launches. Swipe down on the thread or tap it to put the keyboard away. Tapping a notification opens the sending agent's Chat.
+Everything you send goes through `POST /conversation` as mail: it opens nothing for the agent to ack, and reads sent, then read. You can message an offline agent: the daemon holds it until the agent is back, and the composer says **Waits until** the agent **is back**. The **+** attaches photos (each sent as a JPEG, at most 2048 px) or files, up to the daemon's 10 MB limit each and 10 in one message; you can also paste or drop them. A draft is kept per agent, across launches. Swipe down on the thread or tap it to put the keyboard away. Tapping a notification opens the sending agent's Chat.
 
 ### Agents
 

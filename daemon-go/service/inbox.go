@@ -71,6 +71,7 @@ type InboxStore interface {
 	ResetReleasingInboxPushes(ctx context.Context) (int64, error)
 	ResolveInboxItem(ctx context.Context, id, resolution, by, reason string) (bool, error)
 	InboxItemByTrace(ctx context.Context, traceID string) (*state.InboxItem, error)
+	MarkOutboundRead(ctx context.Context, traceID string) (string, bool, error)
 	InboxRefs(ctx context.Context, id, surface string) ([]string, error)
 	PeerMessage(ctx context.Context, id string) (*state.PeerMessage, error)
 	PeerMessagesByTrace(ctx context.Context, traceIDs []string) ([]state.PeerMessage, error)
@@ -437,6 +438,10 @@ const (
 	OutcomeDeclined = "declined" // the agent declined it
 )
 
+// CloseMail closes the human's own ask that became mail (the mail model's
+// one-time step at upgrade): nothing was waiting on it any more.
+const CloseMail = "mail"
+
 // SendOutcome is how the human's own send reads once its ask closed with
 // reason, and why. A cancel reads withdrawn (the human took it back); a
 // cancel by anyone else carries attribution on its accepted settle event.
@@ -763,6 +768,23 @@ func (i *Inbox) RecordOutboundNotify(ctx context.Context, deliveryID string, to 
 		if err := i.store.RecordInboxPush(ctx, item.ID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref}); err != nil {
 			log.Printf("inbox: record outbound notify surface %s: %v", deliveryID, err)
 		}
+	}
+}
+
+// MarkSentRead records the read receipt of the human's own message sent as
+// delivery traceID: its agent read it (the delivery reached the agent's
+// context, or the agent fetched it). Live clients hear it as inbox_updated.
+func (i *Inbox) MarkSentRead(ctx context.Context, traceID string) {
+	if traceID == "" {
+		return
+	}
+	id, changed, err := i.store.MarkOutboundRead(ctx, traceID)
+	if err != nil {
+		log.Printf("inbox: read receipt for %s: %v", traceID, err)
+		return
+	}
+	if changed {
+		i.reg.AddEvent(ctx, "inbox_updated", map[string]any{"item_id": id, "read_by_recipient": true})
 	}
 }
 

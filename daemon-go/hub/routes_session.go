@@ -323,6 +323,7 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 	out := PendingDeliveriesResponse{Deliveries: make([]PendingDelivery, 0, len(drained))}
 	for _, d := range drained {
 		out.Deliveries = append(out.Deliveries, h.pendingDelivery(d))
+		h.queuedDelivered(r.Context(), d)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

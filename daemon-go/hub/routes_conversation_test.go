@@ -372,10 +372,11 @@ func TestConversationChatterFollowsDeliveredID(t *testing.T) {
 func TestHumanSendsCarryTheirState(t *testing.T) {
 	s := newInboxStack(t)
 	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
-	send := func(key, text string) (cid, item string) {
+	// The human's asks (POST /ask, or a send to another machine); a send on
+	// POST /conversation is mail (TestHumanSendIsMail).
+	send := func(_, text string) (cid, item string) {
 		t.Helper()
-		body := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"text": text, "to": string(alpha.id), "idempotency_key": key}))
-		return body["correlation_id"].(string), body["id"].(string)
+		return humanAsk(t, s, string(alpha.id), text)
 	}
 	stateOf := func(id string) map[string]any {
 		t.Helper()
@@ -429,7 +430,7 @@ func TestHumanSendsCarryTheirState(t *testing.T) {
 	waitState(withdrawnItem, "withdrawn")
 
 	caps, _ := decodeBody(t, httpGet(t, s.srv.URL+"/conversations"))["capabilities"].(map[string]any)
-	if caps["forward"] != true || caps["outbound_state"] != true {
+	if caps["forward"] != true || caps["outbound_state"] != true || caps["mail"] != true {
 		t.Fatalf("capabilities = %+v", caps)
 	}
 
