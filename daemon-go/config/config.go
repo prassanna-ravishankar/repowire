@@ -228,7 +228,9 @@ func Defaults() Config {
 			Spawn: SpawnConfig{
 				Commands: map[string]string{},
 			},
+			// On, as setup installs it; with no auth_token, /mcp refuses every caller.
 			MCPHTTP: MCPHTTPConfig{
+				Enabled:     true,
 				Bind:        "localhost-only",
 				RequireAuth: true,
 			},
