@@ -27,8 +27,12 @@ type Config struct {
 	Slack       SlackConfig       `yaml:"slack"`
 	Human       HumanConfig       `yaml:"human"`
 	Experiments ExperimentsConfig `yaml:"experiments"`
+	Approvals   ApprovalsConfig   `yaml:"approvals"`
 	Retention   RetentionConfig   `yaml:"retention"`
 	Wire        WireConfig        `yaml:"wire"`
+	// approvalsSet: the file or the environment set approvals, so the
+	// deprecated experiments.remote_tool_approval does not apply.
+	approvalsSet bool
 	// Routing is how asks find their target; see RouterConfig. It is decoded
 	// on its own (loadRouting), so a mistyped routing key can never fail
 	// the load.
@@ -198,9 +202,25 @@ type SlackConfig struct {
 }
 
 type ExperimentsConfig struct {
-	ACPBrokerClient    bool                     `yaml:"acp_broker_client"`
+	ACPBrokerClient bool `yaml:"acp_broker_client"`
+	// RemoteToolApproval is the deprecated spelling of Approvals: read only,
+	// to migrate it in memory (settleApprovals).
 	RemoteToolApproval RemoteToolApprovalConfig `yaml:"remote_tool_approval"`
 }
+
+// ApprovalsConfig holds tools for a person's Allow or Deny before they run:
+// Claude Code's PreToolUse hook asks the daemon, which shows the question on
+// every surface (Chat, the app, Telegram, Slack) and denies on timeout. No
+// tools, the default, means nothing is held. Setup registers the hook only
+// for the tools listed.
+type ApprovalsConfig struct {
+	Tools          []string `yaml:"tools"`
+	TimeoutSeconds float64  `yaml:"timeout_seconds"`
+}
+
+// DefaultApprovalTools are the tools held when approval is on but which
+// tools could not be read: a security control fails closed.
+var DefaultApprovalTools = []string{"Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 type RemoteToolApprovalConfig struct {
 	Enabled        bool     `yaml:"enabled"`
@@ -232,11 +252,8 @@ func Defaults() Config {
 		Retention: RetentionConfig{ContentDays: 7, RecordsDays: 180, Copies: 3},
 		Wire:      WireConfig{Stuck: WireStuckConfig{IgnoredTurns: 3, SlowMinutes: 30, AskerGoneMinutes: 60, UndeliveredMinutes: 10}},
 		Human:     HumanConfig{Name: "human"},
-		Experiments: ExperimentsConfig{RemoteToolApproval: RemoteToolApprovalConfig{
-			GatedTools:     []string{"Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"},
-			TimeoutSeconds: 45,
-		}},
-		Routing: defaultRouting(),
+		Approvals: ApprovalsConfig{TimeoutSeconds: 45},
+		Routing:   defaultRouting(),
 	}
 }
 
@@ -284,6 +301,7 @@ func LoadFile(path string) (Config, error) {
 		return cfg, err
 	}
 	applyEnv(&cfg)
+	settleApprovals(&cfg)
 	normalize(&cfg)
 	if !cfg.Daemon.CircleBoundary.Valid() {
 		return cfg, fmt.Errorf("daemon.circle_boundary must be session or window, got %q", cfg.Daemon.CircleBoundary)
@@ -342,6 +360,7 @@ func decodeFile(raw []byte, cfg *Config) error {
 		Slack       yaml.Node `yaml:"slack"`
 		Human       yaml.Node `yaml:"human"`
 		Experiments yaml.Node `yaml:"experiments"`
+		Approvals   yaml.Node `yaml:"approvals"`
 		Retention   yaml.Node `yaml:"retention"`
 		Wire        yaml.Node `yaml:"wire"`
 	}
@@ -377,6 +396,17 @@ func decodeFile(raw []byte, cfg *Config) error {
 			return w
 		},
 	}, "experiments"))
+	if n := &file.Approvals; n.Kind != 0 && !(n.Kind == yaml.ScalarNode && n.Tag == "!!null") {
+		cfg.approvalsSet = true
+		w, f := decodeSection(n, &cfg.Approvals, "approvals")
+		// Fails closed like the old key: tools that cannot be read are the
+		// default set, not none.
+		if slices.Contains(f, "") || slices.Contains(f, "tools") {
+			cfg.Approvals.Tools = slices.Clone(DefaultApprovalTools)
+			w = append(w, "config: approvals.tools holds the default tools because its setting could not be read")
+		}
+		warn(w)
+	}
 	// Blocks that carry credentials are read whole or not at all: a relay
 	// whose url did not decode must not send its key to the default relay,
 	// and a bridge with a token but no readable channel stays off.
@@ -665,17 +695,44 @@ func applyEnv(cfg *Config) {
 	setStringEnv(&cfg.Human.Name, "REPOWIRE_HUMAN__NAME")
 	setBoolEnv(&cfg.Human.Broadcast, "REPOWIRE_HUMAN__BROADCAST")
 	setBoolEnv(&cfg.Experiments.ACPBrokerClient, "REPOWIRE_EXPERIMENTS__ACP_BROKER_CLIENT")
+	if v, ok := os.LookupEnv("REPOWIRE_APPROVALS__TOOLS"); ok {
+		cfg.approvalsSet = true
+		cfg.Approvals.Tools = envList(v)
+	}
+	setFloatEnv(&cfg.Approvals.TimeoutSeconds, "REPOWIRE_APPROVALS__TIMEOUT_SECONDS")
 	setBoolEnv(&cfg.Experiments.RemoteToolApproval.Enabled, "REPOWIRE_EXPERIMENTS__REMOTE_TOOL_APPROVAL__ENABLED")
 	setFloatEnv(&cfg.Experiments.RemoteToolApproval.TimeoutSeconds, "REPOWIRE_EXPERIMENTS__REMOTE_TOOL_APPROVAL__TIMEOUT_SECONDS")
 	applyRoutingEnv(cfg)
 	if v := os.Getenv("REPOWIRE_EXPERIMENTS__REMOTE_TOOL_APPROVAL__GATED_TOOLS"); v != "" {
-		var tools []string
-		if json.Unmarshal([]byte(v), &tools) == nil {
-			cfg.Experiments.RemoteToolApproval.GatedTools = tools
-		} else {
-			cfg.Experiments.RemoteToolApproval.GatedTools = SplitCSV(v)
-		}
+		cfg.Experiments.RemoteToolApproval.GatedTools = envList(v)
 	}
+}
+
+// envList reads a list from the environment as JSON or comma-separated.
+func envList(v string) []string {
+	var items []string
+	if json.Unmarshal([]byte(v), &items) == nil {
+		return items
+	}
+	return SplitCSV(v)
+}
+
+// settleApprovals migrates the deprecated experiments.remote_tool_approval
+// in memory when approvals itself is not set: enabled, it holds its
+// gated_tools (the default set when none), with its timeout.
+func settleApprovals(cfg *Config) {
+	legacy := cfg.Experiments.RemoteToolApproval
+	if cfg.approvalsSet || !legacy.Enabled {
+		return
+	}
+	cfg.Approvals.Tools = slices.Clone(legacy.GatedTools)
+	if len(cfg.Approvals.Tools) == 0 {
+		cfg.Approvals.Tools = slices.Clone(DefaultApprovalTools)
+	}
+	if legacy.TimeoutSeconds > 0 {
+		cfg.Approvals.TimeoutSeconds = legacy.TimeoutSeconds
+	}
+	cfg.Warnings = append(cfg.Warnings, "config: experiments.remote_tool_approval is deprecated and was migrated in memory; write approvals: {tools: ["+strings.Join(cfg.Approvals.Tools, ", ")+"]} instead")
 }
 
 func normalize(cfg *Config) {
@@ -742,9 +799,6 @@ func normalize(cfg *Config) {
 			*m.value = m.fallback
 		}
 	}
-	if len(cfg.Experiments.RemoteToolApproval.GatedTools) == 0 {
-		cfg.Experiments.RemoteToolApproval.GatedTools = []string{"Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"}
-	}
 	if cfg.Routing.Strategy == "" {
 		cfg.Routing.Strategy = StrategyStatic
 	}
@@ -754,8 +808,8 @@ func normalize(cfg *Config) {
 	if cfg.Routing.Frontier.KeyedScoresMaxCandidates <= 0 {
 		cfg.Routing.Frontier.KeyedScoresMaxCandidates = 69
 	}
-	if cfg.Experiments.RemoteToolApproval.TimeoutSeconds <= 0 {
-		cfg.Experiments.RemoteToolApproval.TimeoutSeconds = 45
+	if cfg.Approvals.TimeoutSeconds <= 0 {
+		cfg.Approvals.TimeoutSeconds = 45
 	}
 }
 

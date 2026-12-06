@@ -957,11 +957,11 @@ func TestPreToolUseMatcherOnlyHandlesApproval(t *testing.T) {
 	if got := preToolUseMatcher(cfg); got != "" {
 		t.Fatalf("trailers must not install PreToolUse: %q", got)
 	}
-	cfg.Experiments.RemoteToolApproval.Enabled = true
+	cfg.Approvals.Tools = config.DefaultApprovalTools
 	if got := preToolUseMatcher(cfg); got != "Bash|Edit|Write|MultiEdit|NotebookEdit" {
 		t.Fatalf("both on: matcher = %q, want gated tools once with Bash", got)
 	}
-	cfg.Experiments.RemoteToolApproval.GatedTools = []string{"Edit"}
+	cfg.Approvals.Tools = []string{"Edit"}
 	if got := preToolUseMatcher(cfg); got != "Edit" {
 		t.Fatalf("gated without Bash: matcher = %q, want Edit", got)
 	}

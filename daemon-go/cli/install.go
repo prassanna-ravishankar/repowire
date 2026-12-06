@@ -257,12 +257,9 @@ func homebrewCellarPath(path string) bool {
 }
 func hookCommand(args string) string { return strconv.Quote(executable()) + " " + args }
 
-// PreToolUse only handles remote approval; Git owns commit-message hooks.
+// PreToolUse only handles approvals; Git owns commit-message hooks.
 func preToolUseMatcher(cfg config.Config) string {
-	if cfg.Experiments.RemoteToolApproval.Enabled {
-		return strings.Join(cfg.Experiments.RemoteToolApproval.GatedTools, "|")
-	}
-	return ""
+	return strings.Join(cfg.Approvals.Tools, "|")
 }
 
 func installRuntime(name string) error {

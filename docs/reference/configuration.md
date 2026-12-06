@@ -2,7 +2,7 @@
 
 Config lives at `~/.repowire/config.yaml`. `repowire setup` creates the file with `0600` permissions.
 
-**A mistyped setting does not stop the daemon.** The daemon runs as a KeepAlive service, so a refused config is a crash loop. A key whose value has the wrong type (`relay.enabled: definitely`, `daemon.spawn.commands: [codex]`) keeps its default, and the daemon logs a startup warning naming it and its line (never its value, which may be a credential). `repowire config check` prints the same warnings without starting anything. Inside a nested block (`daemon.spawn`, `daemon.mcp_http`, `daemon.orchestrator_recall`, `experiments.remote_tool_approval`) only the mistyped keys are dropped. Blocks that carry credentials (`relay`, `telegram`, `slack`) are read whole or not at all: if any key in one cannot be read, the whole block reverts to its defaults (off), so a key is never sent to a default endpoint. A security control fails closed instead: when `experiments.remote_tool_approval.enabled` (or the whole block) cannot be read, approval is on with the default gated tools. The load still fails for a file that is not valid YAML, a `daemon:` that is not a mapping, and a mistyped `daemon.host`, `daemon.port`, `daemon.auth_token` or `daemon.circle_boundary`, since starting on another address, without the auth token, or with another circle boundary would be worse than not starting. `routing:` has its own recovery rules, [below](#routing).
+**A mistyped setting does not stop the daemon.** The daemon runs as a KeepAlive service, so a refused config is a crash loop. A key whose value has the wrong type (`relay.enabled: definitely`, `daemon.spawn.commands: [codex]`) keeps its default, and the daemon logs a startup warning naming it and its line (never its value, which may be a credential). `repowire config check` prints the same warnings without starting anything. Inside a nested block (`daemon.spawn`, `daemon.mcp_http`, `daemon.orchestrator_recall`, `approvals`) only the mistyped keys are dropped. Blocks that carry credentials (`relay`, `telegram`, `slack`) are read whole or not at all: if any key in one cannot be read, the whole block reverts to its defaults (off), so a key is never sent to a default endpoint. A security control fails closed instead: when `approvals.tools` (or the whole block) cannot be read, the default tools are held for approval. The load still fails for a file that is not valid YAML, a `daemon:` that is not a mapping, and a mistyped `daemon.host`, `daemon.port`, `daemon.auth_token` or `daemon.circle_boundary`, since starting on another address, without the auth token, or with another circle boundary would be worse than not starting. `routing:` has its own recovery rules, [below](#routing).
 
 ```yaml
 daemon:
@@ -258,6 +258,20 @@ Opt-in release availability checks for `repowire status` and `repowire doctor`. 
 
 When enabled, those commands may query GitHub Releases and report that a newer Repowire release is available. They never install binaries, rewrite hooks, restart services, or mutate daemon routing. `repowire update` remains the explicit upgrade path.
 
+## `approvals`
+
+Tools that wait for your Allow or Deny before they run (Claude Code). None by default.
+
+```yaml
+approvals:
+  tools: [Bash, Edit, Write, MultiEdit, NotebookEdit]
+  timeout_seconds: 45           # unanswered: denied
+```
+
+Before a listed tool runs, a `PreToolUse` hook asks the daemon, which shows the request as an approval in Chat, the app, Telegram and Slack (**Allow** or **Deny**), and waits. No answer within `timeout_seconds`, or no daemon, denies. `repowire setup` registers the hook only for the tools listed, so after changing `tools` re-run `repowire setup`; with none, setup removes the hook. List mutating tools: every listed call waits for a person, so an agent working unattended stops at each one. See [Structured questions](../concepts/message-types.md#pretooluse-tool-approval-claude-code). Env: `REPOWIRE_APPROVALS__TOOLS` (JSON or comma-separated; empty holds none) and `REPOWIRE_APPROVALS__TIMEOUT_SECONDS`.
+
+`experiments.remote_tool_approval`, the old spelling, still works for one release: when `approvals` is not set and it is `enabled`, its `gated_tools` (or the default tools) and `timeout_seconds` apply, and the daemon logs a warning with the `approvals:` block to write instead. Its environment variables work the same way.
+
 ## `experiments`
 
 Off-by-default feature flags for code paths not yet ready to be default-on:
@@ -265,17 +279,13 @@ Off-by-default feature flags for code paths not yet ready to be default-on:
 ```yaml
 experiments:
   acp_broker_client: true       # route asks to ACP peers through a broker-side ACP client
-  remote_tool_approval:
-    enabled: true               # PreToolUse hooks-path remote tool approval (Claude Code)
-    gated_tools: [Bash, Edit, Write, MultiEdit, NotebookEdit]
-    timeout_seconds: 45
 ```
 
 `chat_turn_streaming` has graduated: Claude Code sessions always stream block-level `chat_turn_delta` events, so the dashboard's work tree is live during a turn. A config that still sets the key loads without a warning, and the value is ignored.
 
 `swarm_snapshot` and `repowire swarm` (snapshot and restore of the tmux layout) were removed: tmux disaster recovery is not part of the core. A config that still sets the key loads without a warning, and the value is ignored.
 
-`remote_tool_approval` gates `gated_tools` behind a blocking approval question: before a gated tool runs, a `PreToolUse` hook posts the question to the daemon and waits for an allow/deny from a human surface or peer, denying on timeout. The installer only registers the `PreToolUse` hook when `enabled` is set; toggling it off and re-running `repowire setup` removes the hook. Read-only tools are never gated. See [Structured questions](../concepts/message-types.md#pretooluse-tool-approval-claude-code).
+`remote_tool_approval` has moved to [`approvals`](#approvals).
 
 `git_trailers` has graduated: commit trailers are on wherever `repowire setup --git-hooks` installed the Git hook (or an existing `prepare-commit-msg` hook calls it), and removing the hook turns them off. The hook never rewrites shell input and never blocks Git: without a registered pane or daemon history it leaves the message unchanged. A config that still sets the key loads without a warning, and the value is ignored. See [`repowire why`](cli.md#repowire-why).
 
