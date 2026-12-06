@@ -60,7 +60,7 @@ A thread opens at its newest item and follows new ones while you are at the end.
 
 ### Counts and read state
 
-The counts are the daemon's, from `GET /conversations`, as on the app: open asks are `open_asks_count` and unread is `unread_count` per agent, with the totals from the every-agent row (`peer: "*"`). An item is marked read on every surface once at least half of it (or, for one taller than the window, most of the window) has been on screen while the tab is in front (`POST /inbox/{id}/read`, per item). The counts are read again on inbox and conversation events, and after the dashboard reconnects to the daemon, so reads and answers made on Telegram, Slack, the app or the CLI show up here.
+The counts are the daemon's, from `GET /conversations`, as on the app: open asks are `open_asks_count` and unread is `unread_count` per agent, with the totals from the every-agent row (`peer: "*"`). An item is marked read on every surface once at least half of it (or, for one taller than the window, most of the window) has been on screen while the tab is in front (`POST /inbox/{id}/read`, per item). The counts are read again on inbox and conversation events, and after the dashboard reconnects to the daemon, so reads and answers made on Telegram, Slack, the app or the CLI show up here. A read that fails is read again until it lands: after a short backoff (2s, doubling, at most 30s), and at once when the browser is back online or the tab comes to the front.
 
 ## Agents
 

@@ -167,6 +167,45 @@ function pageURL(apiBase: string, peer: string, extra: Record<string, string>): 
   return `${apiBase}/conversation?${q.toString()}`;
 }
 
+/** Backoff between retries of a failed read: 2s, doubling, at most 30s. */
+export const RETRY_MS = [2000, 4000, 8000, 16000, 30000];
+
+/**
+ * A read that failed is read again until it lands: after a backoff, and at
+ * once when the browser is back online or the tab comes to the front. The
+ * event stream can outlive the outage (its events then ask for reads that
+ * fail), so its reconnect alone cannot be relied on. Nothing runs while the
+ * last read succeeded. Returns a number to add to the read's signal.
+ */
+export function useRetry(failed: boolean): number {
+  const [nonce, setNonce] = useState(0);
+  const tries = useRef(0);
+  useEffect(() => {
+    if (!failed) {
+      tries.current = 0;
+      return;
+    }
+    const again = () => setNonce((n) => n + 1);
+    const delay = RETRY_MS[Math.min(tries.current, RETRY_MS.length - 1)];
+    tries.current++;
+    const timer = window.setTimeout(again, delay);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") again();
+    };
+    window.addEventListener("online", again);
+    window.addEventListener("focus", again);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("online", again);
+      window.removeEventListener("focus", again);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+    // nonce: each failed retry arms the next.
+  }, [failed, nonce]);
+  return nonce;
+}
+
 export interface ConversationState {
   items: ConvItem[];
   openAsks: OpenAsk[];
@@ -191,6 +230,7 @@ export function useConversation(apiBase: string, peer: string, signal: number, s
   const [error, setError] = useState<string | null>(null);
   const genRef = useRef(0);
   const depthRef = useRef(PAGE);
+  const retry = useRetry(error !== null);
 
   // A new conversation starts empty, at one page: the previous one's items
   // are never shown under the new header.
@@ -231,7 +271,7 @@ export function useConversation(apiBase: string, peer: string, signal: number, s
     };
     // peer and scopeKey are part of viewKey.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiBase, viewKey, signal]);
+  }, [apiBase, viewKey, signal, retry]);
 
   const loadOlder = useCallback(async () => {
     if (!page.older || loadingOlder) return;
@@ -308,6 +348,7 @@ export function useConversations(apiBase: string, signal: number): { rows: Conve
   const [rows, setRows] = useState<ConversationRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const retry = useRetry(error !== null);
   useEffect(() => {
     let live = true;
     getJSON<{ conversations: ConversationRow[] }>(`${apiBase}/conversations`)
@@ -323,7 +364,7 @@ export function useConversations(apiBase: string, signal: number): { rows: Conve
     return () => {
       live = false;
     };
-  }, [apiBase, signal]);
+  }, [apiBase, signal, retry]);
   return { rows, error, loaded };
 }
 
