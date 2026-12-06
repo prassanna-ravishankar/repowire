@@ -23,7 +23,9 @@ permissions:
 jobs:
   pr:
     runs-on: macos-26
-    timeout-minutes: 12
+    # A slow hosted runner takes ~12 min for this; a fast one ~6. Each test has
+    # its own 300 s allowance (scripts/check.sh), so a stall still fails early.
+    timeout-minutes: 20
     env:
       IOS_SIM_DEVICE: iPhone 17 Pro
       IOS_SIM_OS: "26.5"

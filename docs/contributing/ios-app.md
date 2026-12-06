@@ -141,7 +141,7 @@ Point it at a disposable echo peer: spawn a session told to `ack` every ask that
 
 ### CI and the full run
 
-CI checks a PR in about five minutes: `.github/workflows/ios.yml` runs `check.sh --smoke` (lint, the app build, the RepowireKit tests and `SmokeTests`: launch, Chat, Agents) on every PR that touches `ios/`. The package tests run on the simulator through the `RepowireKitUnitTests` target, which builds `RepowireKit/Tests` in the app's project, so RepowireKit compiles once for the app and its tests. There is no build cache: a fresh checkout recompiles everything regardless, and restoring one cost minutes. A new push cancels the stale run, and nothing reruns on main, since safe-merge requires a green run on the PR's head.
+CI checks a PR in about five minutes: `.github/workflows/ios.yml` runs `check.sh --smoke` (lint, the app build, the RepowireKit tests and `SmokeTests`: launch, Chat, Agents) on every PR that touches `ios/`. The package tests run on the simulator through the `RepowireKitUnitTests` target, which builds `RepowireKit/Tests` in the app's project, so RepowireKit compiles once for the app and its tests. There is no build cache: a fresh checkout recompiles everything regardless, and restoring one cost minutes. The hosted macOS runner varies about twofold, so the check takes 6 to 12 minutes and the job stops at 20. A new push cancels the stale run, and nothing reruns on main, since safe-merge requires a green run on the PR's head.
 
 The UI flows, the accessibility audit and the screenshot tour are not CI. Run `check.sh --full` locally:
 
