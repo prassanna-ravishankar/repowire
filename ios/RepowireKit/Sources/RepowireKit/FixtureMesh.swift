@@ -114,7 +114,7 @@ public actor FixtureMesh: MeshService {
         inboxItems = [
             InboxItem(
                 id: "inb-1", kind: "notify", from: "infra", text: "Relay staging is up. Health check passes on all three regions.",
-                createdAt: stamp(42)),
+                createdAt: stamp(42), fromPeerId: "p-infra"),
             InboxItem(
                 id: "inb-2", kind: "ask", from: "docs", text: "Which relay host should the push guide use in examples?",
                 createdAt: stamp(9), correlationId: "ask-docs-1", answerable: true, fromPeerId: "p-docs"),
@@ -709,12 +709,19 @@ public actor FixtureMesh: MeshService {
         query.toPeerId = remoteId
         query.toRemote = ref
         append(query)
+        // Home's record of the send, filed under the remote id.
+        let itemId = "inb-h-\(nextID())"
+        humanItems.append(
+            Self.humanItem(
+                id: itemId, to: remoteId, name: peer.name, text: text, at: FixtureMesh.iso(.now), state: "open", correlationId: cid,
+                inReplyTo: nil))
+        append(MeshEvent(id: nextID(), type: "conversation_item", timestamp: FixtureMesh.iso(.now)))
         Task {
             await self.answerLater(cid, from: peer, as: (remoteId, ref))
             try? await Task.sleep(for: .milliseconds(1500))
             self.chat(peer, "assistant", "Benchmarks done: relay p50 is 41 ms.")
         }
-        return ConversationSent(peer: remoteId, correlationId: cid)
+        return ConversationSent(id: itemId, peer: remoteId, correlationId: cid)
     }
 
     /// A turn in a build-box agent's transcript, and its `chat_turn` on that
@@ -743,7 +750,10 @@ public actor FixtureMesh: MeshService {
     }
 
     public func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws {
-        settle(correlationId: correlationId, text: text ?? optionId ?? outcome)
+        // The daemon keeps the answer's words: the option's title, as chosen.
+        let asked = inboxItems.first { $0.correlationId == correlationId }
+        let title = asked?.question?.options.flatMap { $0.first { $0.id == optionId }?.title }
+        settle(correlationId: correlationId, text: text ?? title ?? optionId ?? outcome)
     }
 
     public func inbox() async throws -> [InboxItem] { inboxItems.reversed() }
@@ -895,6 +905,9 @@ public actor FixtureMesh: MeshService {
             MeshEvent(
                 id: nextID(), type: "ack", timestamp: FixtureMesh.iso(.now), from: RelayAPI.senderName, text: text,
                 correlationId: correlationId))
+        for index in inboxItems.indices where inboxItems[index].correlationId == correlationId && inboxItems[index].kind == "ask" {
+            inboxItems[index].replyText = text
+        }
         for item in inboxItems where item.correlationId == correlationId { markReplied(item.id) }
     }
 

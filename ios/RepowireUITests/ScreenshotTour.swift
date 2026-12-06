@@ -29,7 +29,10 @@ final class ScreenshotTour: XCTestCase {
             app.textViews["composer.text"].tap()
             app.keyboards.firstMatch.waitToAppear()
             capture(app, variant.name, "3-chat-keyboard")
-            app.bubble("Slice 2 is the conversation view").tap()
+            // A drag down the thread puts the keyboard away.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97)))
+            app.keyboards.firstMatch.waitToDisappear()
 
             app.buttons["chat.switcher"].tap()
             app.buttons["switcher.docs"].waitToAppear()
@@ -55,7 +58,7 @@ final class ScreenshotTour: XCTestCase {
             app.navigationBars.buttons.element(boundBy: 0).tap()
 
             app.buttons["agents.settings"].waitToAppear().tap()
-            app.buttons["settings.disconnect"].waitToAppear()
+            app.element("settings.machine.studio").waitToAppear()
             capture(app, variant.name, "10-settings")
             app.terminate()
         }
