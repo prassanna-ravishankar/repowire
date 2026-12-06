@@ -1,14 +1,16 @@
 import XCTest
 
 /// Captures every screen in each design variant for the design review sheet
-/// (`scripts/ios-check.sh` exports these attachments). Names sort by variant,
+/// (`scripts/check.sh` exports these attachments). Names sort by variant,
 /// then by screen, so the sheet lines variants up side by side.
 @MainActor
 final class ScreenshotTour: XCTestCase {
+    private static let largest = "UICTContentSizeCategoryAccessibilityXXXL"
     private static let variants: [(name: String, appearance: String, textSize: String?)] = [
         ("light", "light", nil),
         ("dark", "dark", nil),
-        ("largetext", "light", "UICTContentSizeCategoryAccessibilityL"),
+        ("light-largest", "light", largest),
+        ("dark-largest", "dark", largest),
     ]
 
     func testTour() {
@@ -21,65 +23,40 @@ final class ScreenshotTour: XCTestCase {
 
             let app = XCUIApplication.fixtures(appearance: variant.appearance, textSize: variant.textSize)
             app.launch()
-            app.buttons["conversation.talkingTo"].waitToAppear()
-            capture(app, variant.name, "2-home")
+            app.textViews["composer.text"].waitToAppear()
+            capture(app, variant.name, "2-chat")
 
-            app.tab("Inbox")
+            app.textViews["composer.text"].tap()
+            app.keyboards.firstMatch.waitToAppear()
+            capture(app, variant.name, "3-chat-keyboard")
+            app.bubble("Slice 2 is the conversation view").tap()
+
+            app.buttons["chat.switcher"].tap()
+            app.buttons["switcher.docs"].waitToAppear()
+            capture(app, variant.name, "4-switcher")
+            app.buttons["switcher.docs"].tap()
+            app.element("question.ask-docs-1").waitToAppear()
+            capture(app, variant.name, "5-chat-question")
+
+            app.chat(with: "backend")
             app.element("question.ask-backend-1").waitToAppear()
-            capture(app, variant.name, "3-inbox")
+            capture(app, variant.name, "6-chat-approval")
+
+            app.swipeDown()
+            app.swipeDown()
+            if app.buttons["conversation.jump"].waitForExistence(timeout: 3) { capture(app, variant.name, "7-chat-jump") }
 
             app.tab("Agents")
             app.reveal(app.buttons["peer.backend"])
-            capture(app, variant.name, "4-agents")
-
+            capture(app, variant.name, "8-agents")
             app.buttons["peer.backend"].tap()
-            app.textViews["composer.text"].waitToAppear()
-            capture(app, variant.name, "5-conversation")
-            app.textViews["composer.text"].tap()
-            capture(app, variant.name, "6-conversation-keyboard")
-            // Back puts the keyboard away. (Swiping the thread first minimizes the
-            // tab bar, which then shows only the current tab.)
+            app.buttons["agent.message"].waitToAppear()
+            capture(app, variant.name, "9-agent")
             app.navigationBars.buttons.element(boundBy: 0).tap()
-            app.tab("Agents")
-            app.reveal(app.staticTexts["Dependency audit"]).waitToAppear()
-            capture(app, variant.name, "7-jobs")
 
-            app.tab("Agents")
             app.buttons["agents.settings"].waitToAppear().tap()
-            // Below the fold at large text sizes.
-            app.reveal(app.buttons["settings.disconnect"], in: app)
-            capture(app, variant.name, "8-settings")
-            app.terminate()
-        }
-    }
-
-    /// The new Jobs surfaces get their own tour, independent of conversation scrolling.
-    func testJobDetails() {
-        for variant in Self.variants {
-            let app = XCUIApplication.fixtures(appearance: variant.appearance, textSize: variant.textSize)
-            app.launch()
-            app.tab("Agents")
-            app.reveal(app.staticTexts["Dependency audit"]).waitToAppear()
-            capture(app, variant.name, "7-jobs")
-            app.buttons["jobs.recurring.cal-audit"].waitToAppear().tap()
-            app.staticTexts["Schedule active"].waitToAppear()
-            app.staticTexts["No final report yet."].waitToAppear()
-            capture(app, variant.name, "7a-recurring-job")
-            app.reveal(app.buttons["jobs.latest"]).tap()
-            app.navigationBars["Run details"].waitToAppear()
-            app.staticTexts["No final report yet."].waitToAppear()
-            capture(app, variant.name, "7b-active-run")
-            app.navigationBars.buttons.firstMatch.tap()
-            app.navigationBars.buttons.firstMatch.tap()
-            app.reveal(app.buttons["jobs.recurring.cal-first"]).tap()
-            app.staticTexts["No run recorded yet."].waitToAppear()
-            capture(app, variant.name, "7c-first-run")
-            app.navigationBars.buttons.firstMatch.tap()
-            app.reveal(app.buttons["agents.history"]).tap()
-            app.reveal(app.buttons["jobs.past"]).tap()
-            app.staticTexts["Flaky test triage"].waitToAppear().tap()
-            app.staticTexts["Fixed a race in the demotion test."].waitToAppear()
-            capture(app, variant.name, "7d-completed-run")
+            app.buttons["settings.disconnect"].waitToAppear()
+            capture(app, variant.name, "10-settings")
             app.terminate()
         }
     }

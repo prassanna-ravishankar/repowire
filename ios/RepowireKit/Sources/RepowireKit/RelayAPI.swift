@@ -169,14 +169,6 @@ public struct RelayAPI: MeshService {
         try await on(machine).transcript(peerId: peerId, limit: limit, before: before)
     }
 
-    public func pane(peerId: String, machine: String?) async throws -> PaneSnapshot {
-        try await on(machine).pane(peerId: peerId)
-    }
-
-    public func paneStream(peerId: String, machine: String?) -> AsyncThrowingStream<PaneSnapshot, Error> {
-        on(machine).paneStream(peerId: peerId)
-    }
-
     /// Through the tunnel with the header: the app's stream is URLSession, not
     /// EventSource, so it never needs `?machine=`.
     public func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error> {
@@ -272,7 +264,7 @@ public struct RelayAPI: MeshService {
     }
 
     public func send(
-        _ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef], inReplyTo: String?
+        _ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef], inReplyTo: String? = nil
     ) async throws -> SendResult {
         var body: [String: Any] = ["from_peer": Self.senderName, "to_peer": peerId, "text": text, "bypass_circle": true]
         if !attachments.isEmpty { body["attachments"] = attachments.map(\.payload) }
@@ -335,53 +327,6 @@ public struct RelayAPI: MeshService {
 
     public func thread(correlationId: String) async throws -> AskThread {
         try await boundedAskThread(correlationId: correlationId)
-    }
-
-    public func pane(peerId: String) async throws -> PaneSnapshot {
-        let (data, response) = try await session.data(for: request("peers/\(peerId)/pane"))
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode),
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let code = object["error"] as? String, object["hint"] != nil || code.contains("_")
-        {
-            throw PaneUnavailable(code: code, hint: object["hint"] as? String ?? "The terminal could not be read.")
-        }
-        // A daemon from before the pane view (#701) has no such route: its
-        // peer router answers "Peer route not found" (any other router, plain
-        // text), not an error about the agent.
-        if let http = response as? HTTPURLResponse, http.statusCode == 404 {
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            if object == nil || Self.errorSentence(data) == "Peer route not found" { throw PaneUnavailable.unsupported }
-        }
-        try Self.check(response, data: data)
-        return try Self.decoder.decode(PaneSnapshot.self, from: data)
-    }
-
-    public func paneStream(peerId: String) -> AsyncThrowingStream<PaneSnapshot, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    var request = try request("peers/\(peerId)/pane/stream")
-                    request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-                    request.timeoutInterval = .infinity
-                    let (bytes, response) = try await session.bytes(for: request)
-                    try Self.check(response, data: Data())
-                    for try await line in bytes.lines {
-                        guard let payload = ServerSentEvents.payload(line) else { continue }
-                        let data = Data(payload.utf8)
-                        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                            let code = object["error"] as? String
-                        {
-                            throw PaneUnavailable(code: code, hint: object["hint"] as? String ?? "The terminal could not be read.")
-                        }
-                        if let snapshot = try? Self.decoder.decode(PaneSnapshot.self, from: data) { continuation.yield(snapshot) }
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
     }
 
     public func nudge(correlationId: String) async throws {

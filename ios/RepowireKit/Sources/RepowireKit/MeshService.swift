@@ -22,10 +22,6 @@ public protocol MeshService: Sendable {
     /// Sends, replies or forwards as the human through `POST /conversation`;
     /// throws `ConversationUnsupported` on a daemon that predates it.
     func postConversation(_ post: ConversationPost) async throws -> ConversationSent
-    /// Sends as the human the old way (`/ask`, `/notify`), for a daemon
-    /// without `POST /conversation` and for the app's own crash reports.
-    func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef], inReplyTo: String?) async throws
-        -> SendResult
     /// Messages the peer received, newest first, without bodies. Empty from a
     /// daemon or relay that does not expose `/messages`.
     func messages(to peerId: String, limit: Int) async throws -> [PeerMessage]
@@ -40,12 +36,6 @@ public protocol MeshService: Sendable {
     func thread(correlationId: String) async throws -> AskThread
     /// Exact owner-machine read; older implementations refuse non-home routing.
     func thread(correlationId: String, machine: String?) async throws -> AskThread
-    /// The visible screen of a peer's pane; throws `PaneUnavailable` when the
-    /// daemon cannot show one.
-    func pane(peerId: String) async throws -> PaneSnapshot
-    /// The pane as it changes: a frame at once, then one per change of the
-    /// screen. Ends with `PaneUnavailable` when the daemon cannot show it.
-    func paneStream(peerId: String) -> AsyncThrowingStream<PaneSnapshot, Error>
     /// Reminds the ask's holder; the daemon allows one per 10 minutes per ask.
     func nudge(correlationId: String) async throws
     /// A read-only share link to an agent's conversation (`POST /shares`).
@@ -88,8 +78,6 @@ public protocol MeshService: Sendable {
     /// nil from a daemon before it, which lists only its own.
     func everyPeer() async throws -> EveryPeer?
     func transcript(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TranscriptPage
-    func pane(peerId: String, machine: String?) async throws -> PaneSnapshot
-    func paneStream(peerId: String, machine: String?) -> AsyncThrowingStream<PaneSnapshot, Error>
     /// That machine's own event stream. Home's stream does not carry another
     /// machine's chat, so an open thread with an agent there follows this.
     func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error>
@@ -177,11 +165,6 @@ extension MeshService {
     public func searchPeerTimeline(peerId: String, query: String, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage
     {
         throw RecallFailure.unavailable
-    }
-
-    /// A message that answers nothing in particular.
-    public func send(_ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef]) async throws -> SendResult {
-        try await send(text, to: peerId, mode: mode, attachments: attachments, inReplyTo: nil)
     }
 }
 

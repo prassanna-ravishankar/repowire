@@ -32,19 +32,6 @@ struct StatusDot: View {
     }
 }
 
-/// Uppercase mono label for section eyebrows and badges.
-struct Eyebrow: View {
-    let text: String
-    var color: Color = Theme.Palette.muted
-
-    var body: some View {
-        Text(text.uppercased())
-            .font(Theme.Typeface.eyebrow)
-            .tracking(0.8)
-            .foregroundStyle(color)
-    }
-}
-
 struct Badge: View {
     let text: String
     var tint: Color = Theme.Palette.muted

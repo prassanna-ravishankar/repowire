@@ -1,9 +1,9 @@
 import RepowireKit
 import SwiftUI
 
-/// Agents grouped by circle (the project context), busy first, then online,
-/// then offline. The orchestrator is pinned above them.
-struct PeersView: View {
+/// Agents grouped by circle (the project context), busy first, then online.
+/// The orchestrator is pinned above them. A tap opens the agent's work.
+struct AgentsView: View {
     @Environment(AppModel.self) private var model
     @Binding var path: NavigationPath
     @State private var query = ""
@@ -59,7 +59,7 @@ struct PeersView: View {
 
     private func rows(_ peers: [Peer]) -> some View {
         ForEach(peers) { peer in
-            NavigationLink(value: ConversationLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
+            NavigationLink(value: AgentLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
                 .listRowBackground(Theme.Palette.surface)
                 .accessibilityIdentifier("peer.\(peer.name)")
         }
@@ -71,12 +71,12 @@ struct PeersView: View {
                 if !liveOrchestrators.isEmpty {
                     Section {
                         ForEach(liveOrchestrators) { peer in
-                            NavigationLink(value: ConversationLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
+                            NavigationLink(value: AgentLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
                                 .listRowBackground(Theme.Palette.surface)
                                 .accessibilityIdentifier("peer.\(peer.name)")
                         }
                     } header: {
-                        SectionTitle(text: "Live · Orchestrator", count: nil)
+                        Text("Orchestrator")
                     }
                 }
                 // One circle is the whole mesh: no grouping to name or fold.
@@ -84,14 +84,14 @@ struct PeersView: View {
                     Section {
                         rows(circle.peers)
                     } header: {
-                        CircleHeader(group: circle.group, title: "Live · All agents", peers: circle.peers)
+                        CircleHeader(group: circle.group, title: "Agents", peers: circle.peers)
                     }
                 } else {
                     ForEach(circles, id: \.group) { circle in
                         Section(isExpanded: expanded(circle.group.key)) {
                             rows(circle.peers)
                         } header: {
-                            CircleHeader(group: circle.group, title: "Live · \(circle.group.title)", peers: circle.peers)
+                            CircleHeader(group: circle.group, title: circle.group.title, peers: circle.peers)
                         }
                     }
                 }
@@ -105,16 +105,14 @@ struct PeersView: View {
                 } else if circles.isEmpty, liveOrchestrators.isEmpty {
                     Section { Text(query.isEmpty ? "No live agents." : "No matching live agents.").foregroundStyle(Theme.Palette.muted) }
                 }
-                AgentWorkSections(query: query)
-                Section {
-                    NavigationLink("History") { AgentsHistoryView() }
-                        .accessibilityIdentifier("agents.history")
+                if let unread = model.unreadMachinesText {
+                    Section { Text(unread).font(.footnote).foregroundStyle(Theme.Palette.muted) }
                 }
             }
             .listStyle(.sidebar)
             .sensoryFeedback(.selection, trigger: collapsedStorage)
             .pageBackground()
-            .searchable(text: $query, prompt: "Agents, circles, schedules")
+            .searchable(text: $query, prompt: "Agents and circles")
             .refreshable { await model.refresh() }
             .navigationTitle("Agents")
             .toolbar {
@@ -132,7 +130,7 @@ struct PeersView: View {
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
             .sheet(isPresented: $spawning) { SpawnSheet() }
-            .navigationDestination(for: ConversationLink.self) { ConversationView(peerId: $0.peerId) }
+            .navigationDestination(for: AgentLink.self) { AgentView(peerId: $0.peerId) }
         }
     }
 }
@@ -224,23 +222,20 @@ struct PeerRow: View {
         .accessibilityValue([peer.activityLabel, peer.backend].compactMap(\.self).joined(separator: ", "))
     }
 
-    /// Its newest open question for you, so a thread with one is findable
-    /// from the list (Prass, build 18).
-    private var question: AppModel.NeedsYou? { model.needsYou(from: peer).first }
+    /// Its open questions for you, from the daemon's conversation row.
+    private var asks: Int { model.conversation(model.conversationKey(peer))?.openAsksCount ?? 0 }
 
-    private var waitsOnYou: Bool { question != nil || peer.turnState == "awaiting_input" }
+    private var waitsOnYou: Bool { asks > 0 || peer.turnState == "awaiting_input" }
 
     private var preview: String? {
-        if let question { return MarkdownBlocks.plainLine(question.text) }
-        if peer.isWorking || peer.turnState == "awaiting_input" { return peer.description }
-        if peer.status == .offline, peer.lastSeenDate != nil { return nil }
+        if peer.status == .offline, peer.lastSeenDate != nil, !peer.isWorking { return nil }
         return peer.description
     }
 
     private var context: String {
         let state: String
-        if question != nil {
-            state = "Needs you"
+        if asks > 0 {
+            state = asks == 1 ? "Needs you" : "\(asks) need you"
         } else if peer.isWorking || peer.turnState == "awaiting_input" {
             state = peer.activityLabel
         } else if peer.status == .offline, let seen = peer.lastSeenDate {
@@ -258,8 +253,8 @@ struct PeerRow: View {
                 .frame(width: Theme.Size.avatarBadge, height: Theme.Size.avatarBadge)
                 .background(Theme.Palette.accentFill, in: .circle)
                 .background { Circle().fill(Theme.Palette.surface).padding(-2) }
-        } else if question != nil || peer.turnState == "awaiting_input" {
-            AvatarBadge(symbol: question?.isApproval == false ? "questionmark" : "hand.raised.fill", tint: Theme.Palette.accentFill)
+        } else if asks > 0 || peer.turnState == "awaiting_input" {
+            AvatarBadge(symbol: asks > 0 ? "questionmark" : "hand.raised.fill", tint: Theme.Palette.accentFill)
         } else if peer.status != .offline {
             Circle()
                 .fill(Theme.Palette.success)

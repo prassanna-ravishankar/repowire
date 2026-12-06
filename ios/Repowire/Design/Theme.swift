@@ -44,41 +44,9 @@ nonisolated enum Theme {
         static let danger = dynamic(light: 0xB83528, dark: 0xE57368)
         /// Text and icons on a solid accent fill (`--on-accent`).
         static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x0E0E0D)
-        static let onAccentMuted = onAccent.opacity(0.9)
 
         private static func dynamic(light: UInt32, dark: UInt32) -> Color {
             Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
-        }
-    }
-
-    /// A terminal is dark in both themes, as one is on the computer: ANSI
-    /// colours are chosen against a dark background.
-    enum Terminal {
-        static let background = Color(uiColor: UIColor(hex: 0x0E0F12))
-        static let foreground = Color(uiColor: UIColor(hex: 0xD7DAE0))
-        /// The 16 named colours (normal, then bright).
-        static let named: [Color] = [
-            0x1C1E24, 0xE06C6C, 0x7FBF7F, 0xE0B14A, 0x6E9BF5, 0xC28AE0, 0x5FBFBF, 0xC8CCD4,
-            0x5A606B, 0xF08A8A, 0x9FDF9F, 0xF0CB6A, 0x93B5FF, 0xD7A6F0, 0x7FDADA, 0xF3F4F6,
-        ].map { Color(uiColor: UIColor(hex: $0)) }
-        static let fontSize: CGFloat = 11
-        static let fontRange: ClosedRange<CGFloat> = 6...22
-
-        /// 0 to 15 from the palette; 16 to 231 the 6×6×6 cube; 232 to 255 greys.
-        static func colour(_ colour: TerminalRun.Colour) -> Color {
-            switch colour {
-            case .rgb(let r, let g, let b):
-                return Color(red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255)
-            case .indexed(let index) where index < 16:
-                return Theme.Terminal.named[index]
-            case .indexed(let index) where index < 232:
-                let cube = index - 16
-                let level = { (step: Int) in step == 0 ? 0.0 : (Double(step) * 40 + 55) / 255 }
-                return Color(red: level(cube / 36), green: level(cube / 6 % 6), blue: level(cube % 6))
-            case .indexed(let index):
-                let grey = (Double(index - 232) * 10 + 8) / 255
-                return Color(red: grey, green: grey, blue: grey)
-            }
         }
     }
 
@@ -119,8 +87,6 @@ nonisolated enum Theme {
         static let roundButton: CGFloat = 36
         /// Attachment thumbnails in the composer.
         static let thumbnail: CGFloat = 56
-        /// Leading status symbol column in list rows.
-        static let statusIcon: CGFloat = 24
         static let tapTarget: CGFloat = 44
         /// The working dot sits in a box this size so rows line up with status dots.
         static let orbCompact: CGFloat = 16
@@ -141,12 +107,10 @@ nonisolated enum Theme {
     }
 
     enum Typeface {
-        /// Technical chrome: peer names, ids, paths, timestamps, eyebrows.
+        /// Technical chrome: peer names, ids, paths, timestamps.
         static func mono(_ style: Font.TextStyle, weight: Font.Weight = .regular) -> Font {
             .system(style, design: .monospaced, weight: weight)
         }
-
-        static let eyebrow = Font.system(.caption2, design: .monospaced, weight: .semibold)
 
         /// A markdown heading in a body, as the web sizes it: h1 1.25x the body
         /// size, h2 1.15x, h3 1.05x, h4 to h6 the body size; all semibold.

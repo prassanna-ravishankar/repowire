@@ -66,70 +66,49 @@ nonisolated struct PendingAttachment: Equatable, Identifiable {
     }
 }
 
-/// The bar under a conversation, modelled on Messages: attach on the left, a
-/// growing field with send inside it, floating on glass. Ask expects a reply,
-/// notify does not; the field says which, and the send button's menu switches.
+/// The bar under the thread: attach on the left, a growing field with send
+/// inside it, floating on glass. What you send replies to the message chosen
+/// (or the agent's open question) until you dismiss it.
 struct Composer: View {
     @Environment(AppModel.self) private var model
-    let peer: Peer
+    /// The conversation the message goes to.
+    let key: String
     @Binding var focused: Bool
     @Binding var attachments: [PendingAttachment]
-    /// The agent's newest open ask: what you type answers it, until dismissed.
-    var replyTo: AppModel.NeedsYou?
-    /// A message quoted at the top of what you send (the reply sheet), and
-    /// its id for the daemon's in_reply_to.
-    var quote: String?
-    var quoteId: String?
+    /// The message this one answers or replies to.
+    var replyTo: ConversationItem?
     var dismissReply: () -> Void = {}
     let didSend: () -> Void
-    @State private var draft: Draft?
     @State private var error: String?
     @State private var sent = 0
     @State private var failed = 0
     @State private var pickingPhoto = false
     @State private var pickingFile = false
     @State private var photos: [PhotosPickerItem] = []
-    @State private var recipientInfo: ReadText?
-    #if DEBUG
-        @State private var compactFileSeeded = false
-    #endif
+    /// Bumps on every edit, so the field redraws from the stored draft.
+    @State private var edits = 0
 
-    private struct Draft {
-        let peerId: String
-        let text: String
-    }
-
-    private var text: String {
-        get { draftText(for: peer.peerId) }
-        nonmutating set { saveDraft(newValue, for: peer.peerId) }
-    }
-
-    /// Capture the owner when the field receives its binding, rather than
-    /// attributing a later text-change observer to whatever peer is now shown.
+    /// Each conversation keeps its own draft, across launches.
     private var textBinding: Binding<String> {
-        let owner = peer.peerId
-        return Binding(get: { draftText(for: owner) }, set: { saveDraft($0, for: owner) })
+        let owner = key
+        return Binding(
+            get: {
+                _ = edits
+                return UserDefaults.standard.string(forKey: "draft.\(owner)") ?? ""
+            },
+            set: { value in
+                UserDefaults.standard.set(value, forKey: "draft.\(owner)")
+                error = nil
+                edits += 1
+            })
     }
 
-    private func draftText(for owner: String) -> String {
-        if let draft, draft.peerId == owner { return draft.text }
-        return UserDefaults.standard.string(forKey: "draft.\(owner)") ?? ""
-    }
-
-    private func saveDraft(_ value: String, for owner: String) {
-        let changed = draftText(for: owner) != value
-        draft = Draft(peerId: owner, text: value)
-        UserDefaults.standard.set(value, forKey: "draft.\(owner)")
-        if changed { error = nil }
-    }
-
-    private var hasContent: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
-    /// An offline agent gets the message when it is back: the daemon holds
-    /// every human send (re-audit N1), so there is nothing to refuse here.
-    private var canSend: Bool { hasContent }
+    private var text: String { textBinding.wrappedValue }
+    private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
+    private var peer: Peer? { model.peer(id: key) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s) {
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
             if let error {
                 Label(error, systemImage: "exclamationmark.circle")
                     .font(.footnote)
@@ -137,8 +116,7 @@ struct Composer: View {
                     .padding(.horizontal, Theme.Space.s)
                     .accessibilityIdentifier("composer.error")
             }
-            recipientCue
-            // One pill, as ChatGPT draws it: + on the left, what you write, send on the right.
+            if let replyTo { replyChip(replyTo) }
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 if !attachments.isEmpty {
                     AttachmentStrip(attachments: attachments) { removed in
@@ -168,7 +146,7 @@ struct Composer: View {
             .padding(.horizontal, Theme.Space.xs)
             .padding(.vertical, Theme.Space.xxs)
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.pill, style: .continuous))
-            if peer.status == .offline {
+            if let peer, peer.status == .offline {
                 Text("Waits until \(model.name(peer)) is back")
                     .font(.footnote)
                     .foregroundStyle(Theme.Palette.muted)
@@ -177,22 +155,7 @@ struct Composer: View {
             }
         }
         .padding(.horizontal, Theme.Space.m)
-        .padding(.vertical, Theme.Space.s)
-        #if DEBUG
-            .onAppear {
-                let arguments = ProcessInfo.processInfo.arguments
-                if arguments.contains("-fixtures"), CompactRecipientEntry.requested == .conversation,
-                    arguments.contains("-compactRecipientSampleFile"), peer.peerId == "p-gpu", !compactFileSeeded
-                {
-                    compactFileSeeded = true
-                    attachments = [
-                        PendingAttachment(
-                            data: Data("compact recipient fixture".utf8), filename: "compact-recipient.txt", contentType: "text/plain")
-                    ]
-                }
-            }
-        #endif
-        .sheet(item: $recipientInfo) { ReadTextSheet(item: $0) }
+        .padding(.bottom, Theme.Space.s)
         .photosPicker(
             isPresented: $pickingPhoto, selection: $photos, maxSelectionCount: max(1, PendingAttachment.maxCount - attachments.count),
             selectionBehavior: .ordered, matching: .images
@@ -211,18 +174,39 @@ struct Composer: View {
                 }
             }
         }
-        // Haptics only for your own acts (Happy's rule): a light tap on send.
+        // Haptics only for your own acts: a light tap on send.
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         .sensoryFeedback(.error, trigger: failed)
         .sensoryFeedback(.error, trigger: model.failedSends)
     }
 
-    /// Accent when there is something to send, quiet grey when not.
+    /// "Replying to …": the message you answer, one tap to send a new one instead.
+    private func replyChip(_ item: ConversationItem) -> some View {
+        HStack(spacing: Theme.Space.s) {
+            Image(systemName: item.isOpenAsk ? "questionmark.bubble" : "arrowshape.turn.up.left")
+                .foregroundStyle(Theme.Palette.accent)
+            Text(MarkdownBlocks.plainLine(item.text ?? item.excerpt))
+                .foregroundStyle(Theme.Palette.muted)
+                .lineLimit(1)
+            Spacer(minLength: Theme.Space.xs)
+            Button("Send a new message instead", systemImage: "xmark", action: dismissReply)
+                .labelStyle(.iconOnly)
+                .fontWeight(.semibold)
+                .foregroundStyle(Theme.Palette.muted)
+                .frame(width: Theme.Size.tapTarget, height: Theme.Size.roundButton)
+                .contentShape(.rect)
+                .accessibilityIdentifier("composer.reply.dismiss")
+        }
+        .font(.footnote)
+        .padding(.leading, Theme.Space.m)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("composer.replyTo")
+    }
+
     private var sendButton: some View {
         Button(action: send) {
             Image(systemName: "arrow.up")
                 .font(.body.weight(.bold))
-                .contentTransition(.symbolEffect(.replace))
                 .foregroundStyle(canSend ? Theme.Palette.onBubble : Theme.Palette.muted)
                 .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
                 .background(canSend ? Theme.Palette.bubble : Theme.Palette.sunken, in: .circle)
@@ -230,104 +214,14 @@ struct Composer: View {
         }
         .buttonStyle(.plain)
         .disabled(!canSend)
-        .accessibilityLabel(replying ? "Send reply" : "Send")
+        .accessibilityLabel(replyTo != nil ? "Send reply" : "Send")
         .accessibilityIdentifier("composer.send")
     }
 
-    /// A written answer to the open ask; attachments go as a message of their own.
-    private var replying: Bool { replyTo != nil && quote == nil && attachments.isEmpty }
-
-    /// Read-only presentation of the exact branch used by send().
-    private var recipient: Peer? {
-        if replying, let replyTo { return replyTo.fromPeerId.flatMap(model.peer(id:)) }
-        return peer
-    }
-
-    private var recipientName: String {
-        if replying, let replyTo { return model.name(id: replyTo.fromPeerId, fallback: replyTo.from) }
-        return model.name(peer)
-    }
-
-    private var recipientMachine: String? { recipient.flatMap(model.machineName) }
-    private var recipientAction: String { replying ? "Reply to" : "To" }
-    private var recipientLabel: String {
-        "\(recipientAction) \(recipientName). Machine: \(recipientMachine ?? "Unknown")"
-    }
-
-    /// A display-only snapshot at opening, never a destination selection or lock.
-    private var recipientDetails: String {
-        let address = recipient.flatMap(model.address) ?? "Unknown"
-        let id = recipient?.peerId ?? "Unknown"
-        let reference = replying ? replyTo?.fromPeerId : nil
-        let source = reference.flatMap { $0 == id ? nil : "\nSource reference ID: \($0)" } ?? ""
-        return """
-            Destination at opening
-
-            Name: \(recipientName)
-            Machine: \(recipientMachine ?? "Unknown")
-            Address: \(address)
-            Peer ID: \(id)\(source)
-            """
-    }
-
-    private var recipientCue: some View {
-        HStack(spacing: Theme.Space.s) {
-            HStack(spacing: Theme.Space.xs) {
-                Text(recipientAction)
-                    .foregroundStyle(Theme.Palette.muted)
-                    .fixedSize()
-                Text(recipientName)
-                    .fontWeight(.semibold)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text("·")
-                    .foregroundStyle(Theme.Palette.muted)
-                Text(recipientMachine ?? "Machine unknown")
-                    .foregroundStyle(Theme.Palette.muted)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-            .font(.footnote)
-            // A single noninteractive cue leaf; never mark the composer's ancestor.
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(recipientLabel)
-            .accessibilityIdentifier("composer.destination")
-            Spacer(minLength: 0)
-            Button("Recipient details", systemImage: "info.circle") {
-                recipientInfo = ReadText(title: "Recipient at opening", text: recipientDetails)
-            }
-            .labelStyle(.iconOnly)
-            .font(.footnote)
-            .foregroundStyle(Theme.Palette.muted)
-            .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-            .contentShape(.rect)
-            .accessibilityValue(recipientLabel)
-            .accessibilityIdentifier("composer.recipient.info")
-            if replyTo != nil, quote == nil {
-                Button("Send a new message instead", systemImage: "xmark", action: dismissReply)
-                    .labelStyle(.iconOnly)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(Theme.Palette.muted)
-                    .frame(width: Theme.Size.tapTarget, height: Theme.Size.tapTarget)
-                    .contentShape(.rect)
-                    .accessibilityIdentifier("composer.reply.dismiss")
-            }
-        }
-        .padding(.leading, Theme.Space.m)
-        .accessibilityElement(children: .contain)
-    }
-
-    /// The quote as markdown at the top of the message, cut to a few lines.
-    static func quoting(_ quote: String, _ message: String) -> String {
-        let cut = quote.count > 280 ? quote.prefix(280) + "…" : Substring(quote)
-        let lines = cut.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }
-        return lines.joined(separator: "\n") + "\n\n" + message
-    }
-
     private var placeholder: String {
-        if replying { return "Reply to \(model.name(peer))" }
-        if quote != nil { return "Reply" }
-        return "Message \(model.name(peer))"
+        if replyTo?.isOpenAsk == true { return "Answer \(model.name(key: key))" }
+        if replyTo != nil { return "Reply" }
+        return "Message \(model.name(key: key))"
     }
 
     /// The picked photos, in the order they were picked.
@@ -367,25 +261,14 @@ struct Composer: View {
         attachments.append(picked)
     }
 
-    /// The message goes into the thread at once and the field clears; the
-    /// model delivers it, retrying through a relay blip.
+    /// The message shows in the thread at once and the field clears; the
+    /// model delivers it, riding through a relay blip. A reply links by id:
+    /// to an open ask, the daemon records it as the answer (#734).
     private func send() {
-        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard canSend else { return }
-        if replying, let replyTo {
-            Task { await model.answer(replyTo, text: message) }
-        } else {
-            // A reply linked by id (in_reply_to) carries just your words: the
-            // daemon records them as the answer when it answers an ask (#734),
-            // so a quoted prefix would land in the answer. The quote is only
-            // spelled out when there is no id to link by.
-            // Only an item the daemon knows (inb- or msg-) links; a transcript
-            // turn's own id names nothing there, so its text is quoted instead.
-            let link = quoteId.flatMap { $0.hasPrefix("inb-") || $0.hasPrefix("msg-") ? $0 : nil }
-            let words = link == nil ? quote.map { Self.quoting($0, message) } ?? message : message
-            model.send(words, to: peer, attachments: attachments, inReplyTo: link)
-        }
-        text = ""
+        let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        model.send(message, to: key, attachments: attachments, inReplyTo: replyTo?.id)
+        textBinding.wrappedValue = ""
         attachments = []
         error = nil
         sent += 1
