@@ -42,7 +42,6 @@ struct MessageMenu: View {
             if let item {
                 Button("Reply", systemImage: "arrowshape.turn.up.left") { chat?.reply(to: item) }
             }
-            ShareLink(item: text) { Label("Share text", systemImage: "square.and.arrow.up") }
         }
         if let date { Text(date, format: .dateTime.weekday().day().month().hour().minute()) }
     }

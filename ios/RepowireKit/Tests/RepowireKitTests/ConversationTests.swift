@@ -65,3 +65,23 @@ import Testing
         #expect(everyone.items.map(\.createdAt) == everyone.items.map(\.createdAt).sorted())
     }
 }
+
+@Suite struct UnloadedAsksTests {
+    private func ask(_ id: String, _ peer: String, _ at: String) -> OpenAsk {
+        OpenAsk(id: id, peer: peer, peerName: nil, correlationId: "c-\(id)", excerpt: id, createdAt: at, questionKind: nil)
+    }
+
+    @Test func `an open ask older than the loaded page is still shown`() {
+        let asks = [
+            ask("inb-9", "p-a", "2026-12-06T10:00:00Z"), ask("inb-1", "p-a", "2026-12-01T10:00:00Z"),
+            ask("inb-5", "p-b", "2026-12-02T10:00:00Z"),
+        ]
+        let unloaded = OpenAsk.unloaded(asks, peer: "p-a", loaded: ["inb-9"])
+        #expect(unloaded.map(\.id) == ["inb-1"], "loaded asks show in the thread, other agents' in theirs")
+    }
+
+    @Test func `oldest first`() {
+        let asks = [ask("b", "p", "2026-12-02T00:00:00Z"), ask("a", "p", "2026-12-01T00:00:00Z")]
+        #expect(OpenAsk.unloaded(asks, peer: "p", loaded: []).map(\.id) == ["a", "b"])
+    }
+}

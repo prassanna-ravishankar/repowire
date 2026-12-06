@@ -55,14 +55,31 @@ import Testing
         #expect(scrolled5)
     }
 
-    @Test func `content that fits is never scrolled and offers no jump`() {
+    @Test func `content that fits offers no jump and counts nothing unseen`() {
         var follow = ThreadFollow()
         follow.measured(atBottom: false, fits: true)
-        let scrolled6 = follow.arrived(1)
-        #expect(!scrolled6)
-        let scrolled7 = follow.arrived(1, fromReader: true)
-        #expect(!scrolled7)
+        _ = follow.arrived(1)
+        _ = follow.arrived(1, fromReader: true)
         #expect(!follow.showsJump)
+        #expect(follow.unseen == 0)
+    }
+
+    /// The decision is made before the new message is laid out: a thread that
+    /// fits now and does not with the new message must still follow it.
+    @Test func `a message that pushes a short thread past the screen is followed`() {
+        var follow = ThreadFollow()
+        follow.measured(atBottom: true, fits: true)
+        let scrolled = follow.arrived(1)
+        #expect(scrolled)
+        #expect(follow.follows, "the size-change anchor stays on while it fits")
+    }
+
+    @Test func `a short thread under the reader's hand is not moved`() {
+        var follow = ThreadFollow()
+        follow.measured(atBottom: true, fits: true)
+        follow.reader(moving: true)
+        let scrolled = follow.arrived(1)
+        #expect(!scrolled)
         #expect(follow.unseen == 0)
     }
 
@@ -93,5 +110,20 @@ import Testing
         follow.measured(atBottom: true, fits: true)
         follow.measured(atBottom: true, fits: false)
         #expect(follow.follows)
+    }
+
+    @Test func `a reply in the same read that settles your send still counts`() {
+        // Your pending send ("out-1") is replaced by the daemon's item and the reply.
+        let added = ThreadFollow.added(old: ["a", "b", "out-1"], new: ["a", "b", "mine", "reply"])
+        #expect(added == ["mine", "reply"])
+    }
+
+    @Test func `an older page above is not an arrival`() {
+        #expect(ThreadFollow.added(old: ["c", "d"], new: ["a", "b", "c", "d"]) == [])
+    }
+
+    @Test func `a first page or another thread has no anchor`() {
+        #expect(ThreadFollow.added(old: [], new: ["a"]) == nil)
+        #expect(ThreadFollow.added(old: ["x"], new: ["a"]) == nil)
     }
 }

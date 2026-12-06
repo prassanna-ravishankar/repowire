@@ -204,7 +204,7 @@ struct Bubble: View {
 
 /// An open ask, inline where it was asked: the question, and its answers as
 /// chips. A written answer goes through the composer, which replies to it.
-private struct AskCard: View {
+struct AskCard: View {
     @Environment(AppModel.self) private var model
     @Environment(ChatContext.self) private var chat: ChatContext?
     let item: ConversationItem

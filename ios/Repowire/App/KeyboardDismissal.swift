@@ -2,8 +2,8 @@ import SwiftUI
 import UIKit
 
 /// A tap outside the field you are typing in puts the keyboard away, on every
-/// screen: the Inbox's reply field, a conversation's composer, the Reply sheet
-/// (Prass, build 20). Taps in the field's own row (its Send and + buttons) and
+/// screen: the Chat's composer and the spawn sheet's fields
+/// (build 20). Taps in the field's own row (its Send and + buttons) and
 /// on other text inputs are left alone, so sending keeps the keyboard up; the
 /// tap still reaches whatever was tapped. Lists also let a drag pull it down
 /// (`scrollDismissesKeyboard(.interactively)` on each).
