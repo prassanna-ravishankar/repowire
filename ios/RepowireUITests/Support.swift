@@ -40,12 +40,13 @@ extension XCUIApplication {
     /// the composer: the thread has not scrolled away from its rows.
     func assertRowsShown(above field: XCUIElement, _ moment: String, file: StaticString = #filePath, line: UInt = #line) {
         let top = navigationBars.firstMatch.frame.maxY
-        let bottom = field.frame.minY
-        let width = frame.width
+        let room = CGRect(x: 0, y: top, width: frame.width, height: field.frame.minY - top)
+        // A row may be taller than the room (the largest text): a real slice
+        // of it in view counts. The composer's own text does not.
         let shown = staticTexts.allElementsBoundByIndex.contains { text in
-            let frame = text.frame
-            return frame.height > 0 && frame.minX >= 0 && frame.maxX <= width && frame.minY >= top && frame.maxY <= bottom
-                && !field.frame.intersects(frame)
+            let slice = text.frame.intersection(room)
+            return !slice.isNull && slice.height >= 20 && slice.width >= 20 && !field.frame.contains(text.frame)
+                && text.frame.minX >= 0 && text.frame.maxX <= frame.width
         }
         XCTAssertTrue(shown, "The thread showed no rows \(moment)", file: file, line: line)
     }

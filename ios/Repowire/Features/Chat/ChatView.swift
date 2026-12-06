@@ -107,10 +107,8 @@ struct ChatView: View {
         // the end of the thread on each change to the composer, and the
         // screen showed nothing until the next scroll (TestFlight 37).
         .onScrollGeometryChange(for: Room.self, of: Room.init) { old, new in
-            guard new.size != old.size, old.atBottom, !follow.holding, !follow.moving, !prepending, landed,
-                let last = rows.last?.id
-            else { return }
-            position.scrollTo(id: last, anchor: .bottom)
+            guard new.size != old.size, old.atBottom, !follow.holding, !follow.moving, !prepending, landed else { return }
+            scrollToBottom(animated: false)
         }
         .onScrollGeometryChange(for: CGFloat.self, of: \.containerSize.height) { _, height in viewport = height }
         .onScrollGeometryChange(for: Edge.self, of: Edge.init) { _, edge in
@@ -192,10 +190,11 @@ struct ChatView: View {
         guard let last = rows.last?.id else { return }
         withAnimation(animated ? Theme.Motion.standard : nil) { position.scrollTo(id: last, anchor: .bottom) }
         // A lazy stack estimates heights it has not drawn: once they settle,
-        // land on the true end.
+        // land on the true end, even a few points off it (the at-bottom
+        // slack would let a row end under the composer).
         Task {
             try? await Task.sleep(for: .milliseconds(80))
-            if !follow.atBottom, !follow.moving { position.scrollTo(id: last, anchor: .bottom) }
+            if !follow.moving, !follow.holding { position.scrollTo(id: last, anchor: .bottom) }
         }
     }
 
@@ -216,13 +215,6 @@ struct ChatView: View {
     private var bottomBar: some View {
         VStack(spacing: Theme.Space.xs) {
             if !feed.pinned.isEmpty { PinnedAsks(items: feed.pinned, feed: feed) }
-            if follow.showsJump {
-                JumpButton(unseen: follow.unseen) {
-                    follow.jumped()
-                    scrollToBottom(animated: true)
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.8)))
-            }
             if let key {
                 Composer(
                     key: key, focused: $chat.composing, attachments: $attachments, replyTo: replyTarget,
@@ -232,6 +224,19 @@ struct ChatView: View {
                 ) {
                     chat.replyTo = nil
                 }
+            }
+        }
+        // Floats above the bar rather than in it: in it, showing the button
+        // took room from the thread, which moved it off its end, which
+        // showed the button again, round and round.
+        .overlay(alignment: .top) {
+            if follow.showsJump {
+                JumpButton(unseen: follow.unseen) {
+                    follow.jumped()
+                    scrollToBottom(animated: true)
+                }
+                .alignmentGuide(.top) { $0[.bottom] + Theme.Space.xs }
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
         }
         .animation(Theme.Motion.quick, value: follow.showsJump)

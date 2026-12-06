@@ -258,6 +258,23 @@ final class FlowTests: XCTestCase {
         threadStaysOnScreen(agent: "web")
     }
 
+    /// At the largest text, the newest message is taller than the room the
+    /// keyboard leaves: the thread still follows to its end. The jump button
+    /// once took room from the bar and moved the thread off its end, round
+    /// and round.
+    func testAtTheLargestTextTheKeyboardKeepsTheThreadAtItsEnd() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        let field = app.textViews["composer.text"].waitToAppear()
+        app.bubble("Slice 2 is the conversation view").waitToAppear()
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "Opens at its end")
+        field.tap()
+        app.keyboards.firstMatch.waitToAppear()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "Still at its end with the keyboard up")
+        app.assertRowsShown(above: field, "with the keyboard up")
+    }
+
     private func threadStaysOnScreen(agent: String?) {
         let app = XCUIApplication.fixtures()
         app.launch()
