@@ -21,6 +21,11 @@ struct ChatView: View {
     /// The first page has landed at its newest message: until then nothing
     /// pages older or counts as seen (the lazy stack shows rows on its way down).
     @State private var landed = false
+    /// The scroll view's visible height, for reading a message taller than it.
+    @State private var viewport: CGFloat = 0
+    /// An older page is going in above: the size-change anchor lets go, so
+    /// the rows on screen stay where they are, even on a thread that fits.
+    @State private var prepending = false
 
     private var key: String? { model.chatKey }
     private var peer: Peer? { key.flatMap(model.peer(id:)) }
@@ -80,7 +85,7 @@ struct ChatView: View {
                 placeholder
                 ForEach(rows) { row in
                     ThreadRowView(row: row, feed: feed)
-                        .modifier(ReadWhenSeen(row: row, marked: $marked, active: scenePhase == .active && landed))
+                        .modifier(ReadWhenSeen(row: row, marked: $marked, active: scenePhase == .active && landed, viewport: viewport))
                 }
             }
             .padding(.vertical, Theme.Space.s)
@@ -94,7 +99,8 @@ struct ChatView: View {
         .defaultScrollAnchor(.top, for: .alignment)
         // A message growing at the bottom keeps the bottom in view, but only
         // while the thread follows (not under the reader's hand, not scrolled up).
-        .defaultScrollAnchor(follow.follows ? .bottom : nil, for: .sizeChanges)
+        .defaultScrollAnchor(follow.follows && !prepending ? .bottom : nil, for: .sizeChanges)
+        .onScrollGeometryChange(for: CGFloat.self, of: \.containerSize.height) { _, height in viewport = height }
         .onScrollGeometryChange(for: Edge.self, of: Edge.init) { _, edge in
             follow.measured(atBottom: edge.atBottom, fits: edge.fits)
         }
@@ -182,8 +188,11 @@ struct ChatView: View {
 
     /// The page above, keeping the reader's place on the row they were reading.
     private func loadOlder() {
-        let anchor = visible.first
+        // The first row on screen, else the first row there is: never nothing.
+        let anchor = visible.first ?? rows.first?.id
+        prepending = true
         Task {
+            defer { prepending = false }
             await feed.loadOlder(model)
             if let anchor { position.scrollTo(id: anchor, anchor: .top) }
         }
@@ -272,20 +281,25 @@ private struct PinnedAsks: View {
 }
 
 /// Marks an unread item read once at least half of it has been on screen
-/// with the app in front: the web's rule, so counts agree everywhere.
+/// with the app in front: the web's rule, so counts agree everywhere. A
+/// message taller than two screens counts once it fills the screen.
 private struct ReadWhenSeen: ViewModifier {
     @Environment(AppModel.self) private var model
     let row: ThreadRow
     @Binding var marked: Set<String>
     let active: Bool
+    let viewport: CGFloat
+    @State private var height: CGFloat = 0
 
     func body(content: Content) -> some View {
         if case .item(let item) = row, item.isUnreadForHuman, !marked.contains(item.id) {
-            content.onScrollVisibilityChange(threshold: 0.5) { shown in
-                guard shown, active, !marked.contains(item.id) else { return }
-                marked.insert(item.id)
-                Task { await model.markRead(item) }
-            }
+            content
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+                .onScrollVisibilityChange(threshold: ThreadFollow.readThreshold(viewport: viewport, height: height)) { shown in
+                    guard shown, active, !marked.contains(item.id) else { return }
+                    marked.insert(item.id)
+                    Task { await model.markRead(item) }
+                }
         } else {
             content
         }

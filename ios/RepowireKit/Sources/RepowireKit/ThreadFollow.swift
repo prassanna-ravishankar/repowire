@@ -86,6 +86,14 @@ public struct ThreadFollow: Equatable, Sendable {
         return new[(index + 1)...].filter { !before.contains($0) }
     }
 
+    /// How much of a message must be on screen to count as read: half, the
+    /// web's rule, or for a message taller than two screens, the share one
+    /// screen can show (a little under, so a full screen reaches it).
+    public static func readThreshold(viewport: Double, height: Double) -> Double {
+        guard viewport > 0, height > 0 else { return 0.5 }
+        return min(0.5, viewport / height * 0.95)
+    }
+
     /// A different thread opened: start over at its bottom.
     public mutating func reset() { self = ThreadFollow() }
 }
