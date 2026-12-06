@@ -98,6 +98,24 @@ final class AccessibilityAuditTests: XCTestCase {
         XCTAssertTrue(over.isEmpty, "Past the screen's edge at the largest text size:\n" + over.prefix(12).joined(separator: "\n"))
     }
 
+    /// At the largest text size the floating tab bar never hides the end of
+    /// Agents: scrolled to the bottom, the last row sits clear above it.
+    func testTheLastAgentScrollsClearOfTheTabBar() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        app.tab("Agents")
+        let list = app.collectionViews.firstMatch.waitToAppear()
+        for _ in 0..<14 { list.swipeUp() }
+        Thread.sleep(forTimeInterval: 1)  // Let the list come to rest.
+        let cells = list.cells.allElementsBoundByIndex.filter { $0.exists && !$0.frame.isEmpty }
+        guard let last = cells.max(by: { $0.frame.maxY < $1.frame.maxY }) else { return XCTFail("No rows") }
+        let bar = app.tabBars.firstMatch
+        XCTAssertTrue(bar.exists, "The tab bar is there")
+        XCTAssertLessThanOrEqual(
+            last.frame.maxY, bar.frame.minY + 1, "The last row '\(last.label.prefix(40))' \(last.frame) sits under the tab bar \(bar.frame)"
+        )
+    }
+
     private func audit(_ app: XCUIApplication, _ screen: String) throws {
         // The audit measures pixels: a screen mid-transition failed contrast
         // on every text (12-02, 12-03). Under -stillMotion nothing animates,

@@ -259,6 +259,8 @@ struct ChatView: View {
 private struct PinnedAsks: View {
     let items: [ConversationItem]
     let feed: ChatFeed
+    /// Grows with the text size, so a pinned card is not clipped to a line.
+    @ScaledMetric(relativeTo: .body) private var maxHeight = Theme.Size.pinnedAsks
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
@@ -272,7 +274,7 @@ private struct PinnedAsks: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: Theme.Size.pinnedAsks)
+            .frame(maxHeight: min(maxHeight, Theme.Size.pinnedAsksMax))
         }
         .padding(.horizontal, Theme.Space.m)
         .accessibilityElement(children: .contain)
