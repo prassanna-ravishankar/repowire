@@ -71,6 +71,11 @@ type InboxStore interface {
 	ResetReleasingInboxPushes(ctx context.Context) (int64, error)
 	ResolveInboxItem(ctx context.Context, id, resolution, by, reason string) (bool, error)
 	InboxItemByTrace(ctx context.Context, traceID string) (*state.InboxItem, error)
+	MarkOutboundRead(ctx context.Context, traceID string) (string, bool, error)
+	OutboundAskToMail(ctx context.Context, cid string) (int, error)
+	QueuedAskToNotify(ctx context.Context, cid string) (int, error)
+	OnceDone(ctx context.Context, key string) (bool, error)
+	MarkOnceDone(ctx context.Context, key string) error
 	InboxRefs(ctx context.Context, id, surface string) ([]string, error)
 	PeerMessage(ctx context.Context, id string) (*state.PeerMessage, error)
 	PeerMessagesByTrace(ctx context.Context, traceIDs []string) ([]state.PeerMessage, error)
@@ -437,6 +442,10 @@ const (
 	OutcomeDeclined = "declined" // the agent declined it
 )
 
+// CloseMail closes the human's own ask that became mail (the mail model's
+// one-time step at upgrade): nothing was waiting on it any more.
+const CloseMail = "mail"
+
 // SendOutcome is how the human's own send reads once its ask closed with
 // reason, and why. A cancel reads withdrawn (the human took it back); a
 // cancel by anyone else carries attribution on its accepted settle event.
@@ -641,6 +650,13 @@ func (i *Inbox) ccForwarded(ctx context.Context, ask *Ask, forwarded *state.Inbo
 // survived a restart (#718). Run once at startup, after asks are restored
 // and rehydrated. Surfaces are not told: these are old items.
 func (i *Inbox) SweepLost(ctx context.Context) (int, error) {
+	// First, the human's open sends become mail: they are no longer asks,
+	// so the sweep below must not read them as lost.
+	if n, err := i.HumanSendsToMail(ctx); err != nil {
+		return 0, err
+	} else if n > 0 {
+		log.Printf("inbox: %d open sends of the human's became mail", n)
+	}
 	items, err := i.store.AllUnrepliedInboxAsks(ctx)
 	if err != nil {
 		return 0, err
@@ -695,6 +711,48 @@ func (i *Inbox) SweepLost(ctx context.Context) (int, error) {
 	}
 	return lost, nil
 }
+
+// HumanSendsToMail is the mail model's one-time step at upgrade, run by
+// SweepLost at startup: the human's own asks to agents on this machine that
+// are still open become mail. Each is closed (CloseMail) so no agent is
+// reminded of it, its item in the human's conversation reads as mail, and a
+// copy still queued for an agent that is away is kept as a plain message. An
+// agent that acks one with a message still reaches the human on its thread
+// (the hub's ack). The agents' questions to the human and asks to agents on
+// other machines are left as they are. Later starts find none: the human's
+// sends no longer open asks. It runs once per store (daemon_meta): an ask
+// the human opens later (POST /ask) stays an ask across restarts.
+func (i *Inbox) HumanSendsToMail(ctx context.Context) (int, error) {
+	human, _ := i.Human()
+	if human == "" || i.asks == nil {
+		return 0, nil
+	}
+	if done, err := i.store.OnceDone(ctx, humanSendsToMailStep); err != nil || done {
+		return 0, err
+	}
+	n := 0
+	for _, ask := range i.asks.OpenAsks() {
+		if ask.FromPeerID != human || ask.ToPeerID == human || proto.IsRemotePeerID(ask.ToPeerID) {
+			continue
+		}
+		cid := ask.CorrelationID
+		if _, err := i.store.QueuedAskToNotify(ctx, cid); err != nil {
+			return n, err
+		}
+		if _, err := i.store.OutboundAskToMail(ctx, cid); err != nil {
+			return n, err
+		}
+		if _, ok := i.asks.Close(ctx, cid, CloseMail); ok {
+			n++
+		} else {
+			log.Printf("inbox: %s became mail but its ask did not close", cid)
+		}
+	}
+	return n, i.store.MarkOnceDone(ctx, humanSendsToMailStep)
+}
+
+// humanSendsToMailStep names HumanSendsToMail's run in daemon_meta.
+const humanSendsToMailStep = "human_sends_to_mail"
 
 // WithdrawAsk resolves the human's unanswered items for ask cid as withdrawn
 // (the ask was cancelled, so nothing is left to answer) and reports how many
@@ -763,6 +821,23 @@ func (i *Inbox) RecordOutboundNotify(ctx context.Context, deliveryID string, to 
 		if err := i.store.RecordInboxPush(ctx, item.ID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref}); err != nil {
 			log.Printf("inbox: record outbound notify surface %s: %v", deliveryID, err)
 		}
+	}
+}
+
+// MarkSentRead records the read receipt of the human's own message sent as
+// delivery traceID: its agent read it (the delivery reached the agent's
+// context, or the agent fetched it). Live clients hear it as inbox_updated.
+func (i *Inbox) MarkSentRead(ctx context.Context, traceID string) {
+	if traceID == "" {
+		return
+	}
+	id, changed, err := i.store.MarkOutboundRead(ctx, traceID)
+	if err != nil {
+		log.Printf("inbox: read receipt for %s: %v", traceID, err)
+		return
+	}
+	if changed {
+		i.reg.AddEvent(ctx, "inbox_updated", map[string]any{"item_id": id, "read_by_recipient": true})
 	}
 }
 

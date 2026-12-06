@@ -167,11 +167,7 @@ func TestHumanReplyToAnAnswerStaysOnItsThread(t *testing.T) {
 	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
 	ctx := context.Background()
 
-	sent := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"to": string(alpha.id), "text": "check the release notes", "idempotency_key": "s1"}))
-	cid, _ := sent["correlation_id"].(string)
-	if cid == "" {
-		t.Fatalf("send = %+v", sent)
-	}
+	cid, _ := humanAsk(t, s, string(alpha.id), "check the release notes")
 	postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": cid, "from_peer": string(alpha.id), "message": "notes check out"}).Body.Close()
 	var answer string
 	for deadline := time.Now().Add(3 * time.Second); answer == "" && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {

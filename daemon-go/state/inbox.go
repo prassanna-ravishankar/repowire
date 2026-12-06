@@ -541,6 +541,41 @@ func (s *Store) MarkInboxRead(ctx context.Context, id, surface string) (changed 
 	return n > 0, nil
 }
 
+// ReadByRecipient is the read_surface of the human's own message once its
+// agent read it: the read receipt of mail.
+const ReadByRecipient = "recipient"
+
+// MarkOutboundRead records that the agent read the human's own message sent
+// as delivery traceID: its read receipt. It returns the item's id; changed is
+// false when it was already read by its agent or there is no such item. A
+// read the human's own surface recorded on it is replaced: that is not the
+// receipt.
+func (s *Store) MarkOutboundRead(ctx context.Context, traceID string) (id string, changed bool, err error) {
+	err = s.db.QueryRowContext(ctx, `UPDATE inbox_items SET read_at = ?, read_surface = ?
+		WHERE trace_id = ? AND direction = ? AND COALESCE(read_surface, '') != ? RETURNING id`,
+		time.Now().UTC().Format(tsLayout), ReadByRecipient, traceID, InboxOut, ReadByRecipient).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("mark outbound %s read: %w", traceID, err)
+	}
+	return id, true, nil
+}
+
+// OutboundAskToMail turns the human's own unresolved send of ask cid into
+// mail (the mail model's one-time step): it stays on its thread, and reads
+// as sent or read instead of waiting for a reply.
+func (s *Store) OutboundAskToMail(ctx context.Context, cid string) (int, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE inbox_items SET kind = 'notify', trace_kind = 'notify'
+		WHERE direction = ? AND kind = 'ask' AND correlation_id = ? AND resolved_at IS NULL`, InboxOut, cid)
+	if err != nil {
+		return 0, fmt.Errorf("outbound ask %s to mail: %w", cid, err)
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
 // InboxReply is what the human answered an item with: where, their words (or
 // the chosen option's title) and the option's id. Text and OptionID may be
 // empty.
@@ -766,4 +801,23 @@ func (s *Store) RemoteNames(ctx context.Context) (map[string]string, error) {
 		}
 	}
 	return out, rows.Err()
+}
+
+// OnceDone reports whether the one-time step key has run on this store
+// (daemon_meta, key "once:"+key).
+func (s *Store) OnceDone(ctx context.Context, key string) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM daemon_meta WHERE key = ?`, "once:"+key).Scan(&n); err != nil {
+		return false, fmt.Errorf("one-time step %s: %w", key, err)
+	}
+	return n > 0, nil
+}
+
+// MarkOnceDone records that the one-time step key has run, when it finished.
+func (s *Store) MarkOnceDone(ctx context.Context, key string) error {
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO daemon_meta(key, value) VALUES (?, ?)`,
+		"once:"+key, time.Now().UTC().Format(tsLayout)); err != nil {
+		return fmt.Errorf("mark one-time step %s: %w", key, err)
+	}
+	return nil
 }

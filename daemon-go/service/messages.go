@@ -62,6 +62,7 @@ type Messages struct {
 	// recordedMu, since a hook can be added while messages already flow.
 	recordedMu sync.RWMutex
 	recorded   []func(state.PeerMessage)
+	read       []func(state.PeerMessage)
 }
 
 // OnRecord calls f with each message once it is recorded; f must hand the
@@ -69,6 +70,14 @@ type Messages struct {
 func (m *Messages) OnRecord(f func(state.PeerMessage)) {
 	m.recordedMu.Lock()
 	m.recorded = append(m.recorded, f)
+	m.recordedMu.Unlock()
+}
+
+// OnRead calls f with each message the first time it is marked read (its
+// body reached its recipient); f must hand the message to its own worker.
+func (m *Messages) OnRead(f func(state.PeerMessage)) {
+	m.recordedMu.Lock()
+	m.read = append(m.read, f)
 	m.recordedMu.Unlock()
 }
 
@@ -194,15 +203,41 @@ func (m *Messages) List(ctx context.Context, filter state.PeerMessageFilter) ([]
 	return m.store.ListPeerMessages(ctx, filter)
 }
 
-// MarkRead records that the body reached its recipient. Nil-safe and
-// idempotent.
+// MarkRead records that the body reached its recipient, on the record and
+// on msg. Nil-safe and idempotent: OnRead hooks hear only the first time.
 func (m *Messages) MarkRead(ctx context.Context, msg *state.PeerMessage) {
 	if m == nil || msg == nil {
 		return
 	}
-	if _, err := m.store.MarkPeerMessageRead(ctx, msg.ID); err != nil {
+	changed, err := m.store.MarkPeerMessageRead(ctx, msg.ID)
+	if err != nil {
 		log.Printf("messages: mark %s read: %v", msg.ID, err)
+		return
 	}
+	if msg.ReadAt == "" {
+		msg.ReadAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	if !changed {
+		return
+	}
+	m.recordedMu.RLock()
+	hooks := append([]func(state.PeerMessage){}, m.read...)
+	m.recordedMu.RUnlock()
+	for _, f := range hooks {
+		f(*msg)
+	}
+}
+
+// MarkReadByID is MarkRead for a message known by its id.
+func (m *Messages) MarkReadByID(ctx context.Context, id string) {
+	if m == nil || id == "" {
+		return
+	}
+	msg, err := m.store.PeerMessage(ctx, id)
+	if err != nil || msg == nil {
+		return
+	}
+	m.MarkRead(ctx, msg)
 }
 
 // Discard drops the record of a message whose send failed outright, so the

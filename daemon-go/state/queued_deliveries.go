@@ -547,3 +547,17 @@ func (s *Store) DropQueuedForAsk(ctx context.Context, correlationID, peerID, rea
 	}
 	return n, nil
 }
+
+// QueuedAskToNotify turns the queued copies of ask cid into plain
+// deliveries, so a recipient that is away still gets the message once the
+// ask itself is closed (the mail model's one-time step for the human's own
+// sends). Returns how many it changed.
+func (s *Store) QueuedAskToNotify(ctx context.Context, cid string) (int, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE queued_deliveries SET kind = ?, correlation_id = NULL
+		WHERE kind = ? AND correlation_id = ?`, DeliveryNotify, DeliveryAsk, cid)
+	if err != nil {
+		return 0, fmt.Errorf("queued ask %s to notify: %w", cid, err)
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}

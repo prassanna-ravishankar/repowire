@@ -405,7 +405,7 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 	}
 	// Anything else is a reply on the item's thread (#994): mail, linked
 	// back to the item, opening nothing.
-	sent, err := h.humanReply(ctx, human, to, req.Text, req.Attachments, item.ID, surface, req.Ref)
+	sent, err := h.humanSend(ctx, human, to, req.Text, req.Attachments, item.ID, surface, req.Ref)
 	if err != nil {
 		return nil, err
 	}

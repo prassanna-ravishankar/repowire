@@ -964,6 +964,20 @@ func (h *Hub) ackDirect(ctx context.Context, req AckRequest) (AckResponse, error
 		return AckResponse{OK: true}, nil
 	}
 
+	// The human's message that became mail (the mail model's one-time
+	// step): a reply still reaches them, on its thread.
+	if existing.Closed && existing.CloseReason == service.CloseMail && hasBody {
+		holder := string(existing.ToPeerID)
+		body := ""
+		if req.Message != nil {
+			body = *req.Message
+		}
+		if !h.ask.delivery.PushClosedReply(ctx, existing, holder, existing.ReplyFrame("ack")+" "+body, body, req.Attachments) {
+			return AckResponse{}, routeErr(http.StatusServiceUnavailable, "the reply to "+req.CorrelationID+" could not be delivered; it was kept")
+		}
+		return AckResponse{OK: true}, nil
+	}
+
 	// Already closed: a reply can no longer be delivered.
 	if existing.Closed {
 		if hasBody {
@@ -1736,6 +1750,16 @@ type PendingAsk struct {
 	Delegations   []DelegationView `json:"delegations,omitempty"`
 }
 
+// sentByHuman reports whether ask came from the human, here or on the
+// owner's home machine.
+func (h *Hub) sentByHuman(ask *service.Ask) bool {
+	if (convLookup{h: h}).IsHuman(string(ask.FromPeerID)) {
+		return true
+	}
+	name, _, _ := strings.Cut(string(ask.FromPeerName), "@")
+	return proto.IsRemotePeerID(ask.FromPeerID) && name == remoteHumanName
+}
+
 // DelegationView is one hop of an ask's delegation chain on the wire.
 type DelegationView struct {
 	From string `json:"from"`
@@ -1827,6 +1851,10 @@ func (h *Hub) handlePendingAsks(w http.ResponseWriter, r *http.Request) {
 		dir := "outbound"
 		if ask.ToPeerID == resolved {
 			dir = "inbound"
+		}
+		if dir == "inbound" && h.sentByHuman(ask) {
+			// The human's messages are mail: nothing to remind about.
+			continue
 		}
 		out.Asks = append(out.Asks, PendingAsk{
 			CorrelationID: ask.CorrelationID,

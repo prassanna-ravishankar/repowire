@@ -239,15 +239,17 @@ func TestConversationSendForward(t *testing.T) {
 		return resp.StatusCode, out
 	}
 
-	// Send: an ask, so the agent sees it as needing a reply.
+	// Send: mail. It opens nothing.
 	code, sent := post(map[string]any{"text": "status?", "to": string(alpha.id), "idempotency_key": "s1"})
-	cid, _ := sent["correlation_id"].(string)
-	if code != 200 || !strings.HasPrefix(cid, "ask-") || sent["peer"] != string(alpha.id) {
+	mid, _ := sent["message_id"].(string)
+	if code != 200 || !strings.HasPrefix(mid, "msg-") || sent["correlation_id"] != nil || sent["peer"] != string(alpha.id) {
 		t.Fatalf("send = %d %+v", code, sent)
 	}
-	alpha.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid && f["from_role"] == "human" })
-	if _, ok := s.asks.Get(cid); !ok {
-		t.Fatalf("the send is not a tracked ask")
+	if f := alpha.waitFrame(func(f map[string]any) bool { return f["message_id"] == mid }); f["type"] != "notify" || f["from_role"] != "human" {
+		t.Fatalf("the send's frame = %+v", f)
+	}
+	if n := s.asks.OpenCount(); n != 0 {
+		t.Fatalf("the send opened %d asks", n)
 	}
 
 	// Forward an open ask the human holds: delegated, answered, copied.
@@ -295,7 +297,7 @@ func TestConversationSendForward(t *testing.T) {
 	if quoted["peer"] != string(beta.id) {
 		t.Fatalf("a forward starts a thread with its recipient, got peer %v", quoted["peer"])
 	}
-	frame := beta.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == quoted["correlation_id"] })
+	frame := beta.waitFrame(func(f map[string]any) bool { return f["message_id"] == quoted["message_id"] })
 	if text := fmt.Sprint(frame["text"]); !strings.Contains(text, "Forwarded from @alpha") || !strings.Contains(text, "> build is red\n> on main") {
 		t.Fatalf("the forwarded text = %q", text)
 	}
@@ -335,37 +337,27 @@ func TestConversationSendForwardEdges(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	// No connection: accepted, open, and nothing failed.
+	// No connection: accepted, queued, and nothing failed.
 	_ = gone.conn.Close(websocket.StatusNormalClosure, "")
 	deadline := time.Now().Add(3 * time.Second)
 	for s.h.transport.IsConnected(gone.id) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	code, sent := post(map[string]any{"text": "when you are back: rebase", "to": string(gone.id), "idempotency_key": "g1"})
-	cid, _ := sent["correlation_id"].(string)
-	if code != 200 || cid == "" {
+	mid, _ := sent["message_id"].(string)
+	if code != 200 || mid == "" || sent["correlation_id"] != nil {
 		t.Fatalf("a send to an agent with no connection = %d %+v", code, sent)
 	}
-	if ask, ok := s.asks.Get(cid); !ok || ask.Closed {
-		t.Fatalf("the send to an unreachable agent is not open: %+v", ask)
+	if state := s.conversationItem(t, string(gone.id), sent["id"].(string))["state"]; state != "sent" {
+		t.Fatalf("the queued send reads %v, want sent", state)
 	}
-	// A second deferred send closes before the agent is back (expired): its
-	// queued copy goes with it.
-	_, stale := post(map[string]any{"text": "never mind this one", "to": string(gone.id), "idempotency_key": "g2"})
-	staleCID, _ := stale["correlation_id"].(string)
-	if _, closed := s.asks.Close(ctx, staleCID, "evicted"); !closed {
-		t.Fatalf("could not close %s", staleCID)
-	}
-	// Back: the open send is replayed in full; the closed one is not.
+	// Back: the send is replayed in full, and is then read.
 	back := s.connect(t, map[string]any{"display_name": "gone", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/gone", "peer_id": string(gone.id)}, nil)
-	replayed := back.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
+	replayed := back.waitFrame(func(f map[string]any) bool { return f["message_id"] == mid })
 	if replayed["text"] != "when you are back: rebase" || replayed["from_role"] != "human" {
 		t.Fatalf("the replayed send = %+v", replayed)
 	}
-	time.Sleep(100 * time.Millisecond)
-	if n := len(back.framesWhere(func(f map[string]any) bool { return f["correlation_id"] == staleCID })); n != 0 {
-		t.Fatalf("a closed ask was replayed to its holder (%d frames)", n)
-	}
+	s.waitItemState(t, string(gone.id), sent["id"].(string), "read")
 
 	// A reassign (operator) is no forward: no copy for the human.
 	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "human", "text": "port?"}))
@@ -550,14 +542,15 @@ func TestUnansweredSendIsAnnouncedToItsSurface(t *testing.T) {
 	for s.h.transport.IsConnected(gone.id) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
+	// The human's asks (a send to an agent on another machine is one; a send
+	// here is mail, which never expires).
 	send := func(to proto.PeerID, ref string) string {
 		t.Helper()
-		body := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"text": "status?", "to": string(to), "surface": "telegram", "ref": ref, "idempotency_key": "telegram:" + ref}))
-		cid, _ := body["correlation_id"].(string)
-		if cid == "" {
-			t.Fatalf("send = %+v", body)
+		body, err := s.h.humanAsk(context.Background(), s.human, string(to), "status?", nil, "", "telegram", ref)
+		if err != nil || body.CorrelationID == "" {
+			t.Fatalf("send = %+v, %v", body, err)
 		}
-		return cid
+		return body.CorrelationID
 	}
 	answered := send(alpha.id, "700")
 	decodeBody(t, postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": answered, "from_peer": string(alpha.id), "message": "green"}))

@@ -84,11 +84,13 @@ type Item struct {
 	// Text is a Direct item's whole body, up to TextCap bytes; TextCut is
 	// true when even that was cut. Chatter and All items carry only the
 	// excerpt.
-	Text          string `json:"text,omitempty"`
-	TextCut       bool   `json:"text_cut,omitempty"`
-	CreatedAt     string `json:"created_at"`
-	Unread        bool   `json:"unread"`
-	State         string `json:"state,omitempty"`
+	Text      string `json:"text,omitempty"`
+	TextCut   bool   `json:"text_cut,omitempty"`
+	CreatedAt string `json:"created_at"`
+	Unread    bool   `json:"unread"`
+	State     string `json:"state,omitempty"`
+	// ReadAt is when the agent read the human's own mail (state read).
+	ReadAt        string `json:"read_at,omitempty"`
 	CorrelationID string `json:"correlation_id,omitempty"`
 	ThreadID      string `json:"thread_id,omitempty"`
 	InReplyTo     string `json:"in_reply_to,omitempty"`
@@ -331,6 +333,12 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 		if item.Kind == "ask" && item.CorrelationID != "" {
 			// A send is tracked until its agent answers (#762 item 5).
 			out.State = sendState(item, look)
+		} else {
+			// Mail: sent, then read once its agent has it.
+			out.State = MailSent
+			if item.ReadSurface == state.ReadByRecipient {
+				out.State, out.ReadAt = MailRead, item.ReadAt
+			}
 		}
 		if item.Resolution != "" {
 			out.Resolution = &Resolution{
@@ -376,6 +384,12 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 	}
 	return out
 }
+
+// The human's own mail's states: it went out, then its agent read it.
+const (
+	MailSent = "sent"
+	MailRead = "read"
+)
 
 // sendState is the human's own send's state: its recorded outcome (answered,
 // declined, withdrawn, expired, closed, lost), else what the tracker says
