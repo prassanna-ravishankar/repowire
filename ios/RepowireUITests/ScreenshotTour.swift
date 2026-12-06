@@ -14,6 +14,8 @@ final class ScreenshotTour: XCTestCase {
     ]
 
     func testTour() {
+        // Four variants of every screen: past the suite's 300 s per-test allowance.
+        executionTimeAllowance = 1200
         for variant in Self.variants {
             let onboarding = XCUIApplication.fixtures(onboarding: true, appearance: variant.appearance, textSize: variant.textSize)
             onboarding.launch()

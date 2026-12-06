@@ -42,10 +42,10 @@ Open `ios/Repowire.xcodeproj` and run the `Repowire` scheme. To work without a r
 From a terminal:
 
 ```bash
-ios/scripts/check.sh
+ios/scripts/check.sh --full
 ```
 
-`--fast` runs only the package tests and the lint. `IOS_SIM_DEVICE` picks the simulator (default `iPhone 18 Pro`).
+`--fast` runs only the package tests and the lint; `--smoke` adds the app build and the one UI smoke test, as CI's PR check does; `--full` adds every UI flow, the accessibility audit and the screenshot tour. `IOS_SIM_DEVICE` and `IOS_SIM_OS` pick the simulator (default `iPhone 17 Pro` on iOS 26.5, as CI pins).
 
 ## How it talks to the mesh
 
@@ -105,7 +105,7 @@ The app's code runs on the main actor by default. Types that SwiftUI uses for id
 
 Tokens live in `ios/Repowire/Design/Theme.swift` and mirror [Design system](design-system.md): warm-paper neutrals, one cobalt accent, a 4pt grid, 10pt control and 14pt card radii, monospaced type for technical chrome (peer names, ids, timestamps, eyebrows). Add a token instead of a literal.
 
-`ScreenshotTour` also checks consistency across variants: it captures every screen in light, dark, and accessibility-large text, and `contact-sheet.py` lays them out as `ios/build/design-review/index.html` with screens as rows and variants as columns, so a screen that drifts in one variant stands out.
+`ScreenshotTour` (in `--full`) also checks consistency across variants: it captures every screen in light, dark, and accessibility-large text, and `contact-sheet.py` lays them out as `ios/build/design-review/index.html` with screens as rows and variants as columns, so a screen that drifts in one variant stands out.
 
 Agent threads use `EndScrollPosition` to select an explicit newest-message target before writing the scroll position. Measured content that fits targets its inset-adjusted origin; overflowing or unmeasured content keeps the bottom edge. Geometry publishes these facts without rewriting requests. The existing reading, following, initial-load lifecycle, and question-ID navigation remain unchanged.
 
@@ -138,9 +138,16 @@ Debug builds take `-fixtures -tourScreen <screen> -tourOut <name>` (`home`, `inb
 
 Point it at a disposable echo peer: spawn a session told to `ack` every ask that starts with `[e2e]`, run the check, then retire the peer. With `E2E_SELF_ACK=1` the check acks on the target's behalf, for a target that is your own session. Before a daemon switch, it can run straight at a rehearsal daemon instead of the relay: `E2E_URL=http://127.0.0.1:<port> E2E_BEARER_FILE=<that daemon's auth token file>` sends the token as `Authorization: Bearer`. Anything that sends as the human or answers the human belongs on a rehearsal daemon: against the live daemon, the human's real inbox and Telegram receive it, so run only read checks there. On a rehearsal daemon the target `standin` registers an agent of the check's own and holds it online for the run. Run `images notify roundtrip nudge stream since messages reply` against it with `E2E_SELF_ACK=1` (`image` waits for a delivery receipt, which only a real agent's hook sends); `ask` and `resync` need a real agent, `provenance`, `dump`, `order` and `paging` its transcript, and `share` the relay.
 
-### Simulator screenshots in CI
+### CI and the full run
 
-`.github/workflows/ios.yml` runs `ios/scripts/check.sh` on a GitHub macOS runner with the newest iPhone simulator: the RepowireKit tests, lint, the UI flows, the accessibility audit, and the screenshot tour in light and dark, each at the default and the largest accessibility text size. The `ios-screens` artifact holds the contact sheet; judge the look from it, since a "Designed for iPad" render on a Mac is not what an iPhone draws.
+CI checks a PR in about five minutes: `.github/workflows/ios.yml` runs `check.sh --smoke` (the RepowireKit tests, lint, the app build and `SmokeTests`: launch, Chat, Agents) on every PR that touches `ios/`, with the package and app builds cached. A new push cancels the stale run, and nothing reruns on main, since safe-merge requires a green run on the PR's head.
+
+The UI flows, the accessibility audit and the screenshot tour are not CI. Run `check.sh --full` locally:
+
+- before merging a PR that changes screens, with its result line (`N passed, N failed, N skipped`) and the contact sheet's path in the PR body;
+- before any TestFlight build.
+
+Both run on an iPhone 17 Pro simulator on iOS 26.5, the newest release of the deployment target's line, so a local run and CI see the same iOS. Each test has a 300-second allowance (the tour asks for 1200) and the log prints every test as it starts and ends, so a stall fails within minutes. Judge the look from `ios/build/design-review/index.html`, since a "Designed for iPad" render on a Mac is not what an iPhone draws.
 
 ### Taste
 
