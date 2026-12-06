@@ -1,0 +1,200 @@
+"use client";
+
+// An agent's work as a tree (turn → tool calls → subagents), read from the
+// daemon's timeline (GET /peers/{id}/timeline). The daemon groups the tree;
+// this only reads, refetches on the agent's chat events, and summarises.
+
+import { useEffect, useRef, useState } from "react";
+import { fetchOn } from "./machines";
+import type { Provenance } from "./provenance";
+
+export type CallStatus = "running" | "done" | "failed";
+
+export interface Subagent {
+  id: string;
+  type?: string;
+  description?: string;
+  status: CallStatus;
+  started_at?: string;
+  ended_at?: string;
+  text: string;
+  tool_calls: ToolCall[];
+}
+
+export interface ToolCall {
+  id?: string;
+  name: string;
+  input: string;
+  /** Absent on a turn only a live event recorded: read as done. */
+  status?: CallStatus;
+  error?: string;
+  started_at?: string;
+  ended_at?: string;
+  subagent?: Subagent;
+}
+
+export interface TimelineItem {
+  id: string;
+  kind: "turn" | "delta_group";
+  source: "history" | "realtime";
+  timestamp: string;
+  session_id: string;
+  turn_id: string;
+  role: "user" | "assistant";
+  text: string;
+  tool_calls: ToolCall[];
+  provenance?: Provenance;
+}
+
+export interface Timeline {
+  items: TimelineItem[];
+  status: string | null;
+  message: string | null;
+  loading: boolean;
+  error: string | null;
+}
+
+export function statusOf(call: { status?: CallStatus }): CallStatus {
+  return call.status ?? "done";
+}
+
+/** Milliseconds between two times; to now while running. null if unknown. */
+export function elapsed(started?: string, ended?: string, now: number = Date.now()): number | null {
+  if (!started) return null;
+  const start = Date.parse(started);
+  const end = ended ? Date.parse(ended) : now;
+  if (Number.isNaN(start) || Number.isNaN(end)) return null;
+  return Math.max(0, end - start);
+}
+
+/** "0.4s", "12s", "3m 05s", "1h 02m". */
+export function duration(ms: number | null): string {
+  if (ms === null) return "";
+  if (ms < 100) return "<0.1s";
+  if (ms < 1000) return `${(ms / 1000).toFixed(1)}s`;
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+const SUMMARY_KEYS = ["command", "cmd", "file_path", "path", "pattern", "description", "url", "query", "prompt", "peer_name", "skill"];
+
+/**
+ * What a call was about, in one line: the input's telling field (a command,
+ * a file's name, a pattern, a description), else the input itself. The daemon
+ * caps input at 300 characters, so it may be cut JSON: fields are read by
+ * pattern when it does not parse.
+ */
+export function callSummary(input: string): string {
+  const text = input.trim();
+  if (!text.startsWith("{")) return text;
+  let fields: Record<string, unknown> | null = null;
+  try {
+    fields = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    fields = null;
+  }
+  for (const key of SUMMARY_KEYS) {
+    let value: string | undefined;
+    if (fields) {
+      const raw = fields[key];
+      if (typeof raw === "string") value = raw;
+    } else {
+      const match = text.match(new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`));
+      if (match) value = unescapeJSON(match[1]);
+    }
+    if (value) {
+      value = value.replace(/\s+/g, " ").trim();
+      return key === "file_path" || key === "path" ? value.split("/").pop() || value : value;
+    }
+  }
+  // Input the daemon cut before any telling field: its raw JSON says less
+  // than the tool's name alone.
+  return "";
+}
+
+/** A JSON string body, possibly cut mid-escape, as its text. */
+function unescapeJSON(body: string): string {
+  const whole = body.replace(/\\(u[0-9a-fA-F]{0,3})?$/, "");
+  try {
+    return JSON.parse(`"${whole}"`) as string;
+  } catch {
+    return whole.replace(/\\n/g, " ").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+  }
+}
+
+/** Every call in a tree, depth first, subagents' calls included. */
+export function walk(calls: ToolCall[], visit: (call: ToolCall, depth: number) => void, depth = 0) {
+  for (const call of calls) {
+    visit(call, depth);
+    if (call.subagent) walk(call.subagent.tool_calls, visit, depth + 1);
+  }
+}
+
+/** Counts across a turn's tree. */
+export function tally(calls: ToolCall[]): { calls: number; running: number; failed: number; subagents: number } {
+  const out = { calls: 0, running: 0, failed: 0, subagents: 0 };
+  walk(calls, (call) => {
+    out.calls++;
+    if (call.subagent) out.subagents++;
+    const status = statusOf(call);
+    if (status === "running") out.running++;
+    if (status === "failed") out.failed++;
+  });
+  return out;
+}
+
+/** How long after a chat event the timeline is read again: a burst reads once. */
+export const REFETCH_DELAY = 300;
+
+/**
+ * An agent's timeline, read again `REFETCH_DELAY` after `signal` changes (the
+ * page bumps it on the agent's chat_turn and chat_turn_delta events). A new
+ * agent starts empty; a reload keeps what is shown until it lands.
+ */
+export function useTimeline(apiBase: string, peerId: string, target: string | undefined, signal: number, limit = 100): Timeline & { reload: () => void } {
+  const [state, setState] = useState<Timeline>({ items: [], status: null, message: null, loading: true, error: null });
+  const [shown, setShown] = useState(peerId);
+  const [nonce, setNonce] = useState(0);
+  const gen = useRef(0);
+  const first = useRef(true);
+  if (shown !== peerId) {
+    setShown(peerId);
+    setState({ items: [], status: null, message: null, loading: true, error: null });
+    first.current = true;
+  }
+  useEffect(() => {
+    const mine = ++gen.current;
+    const read = async () => {
+      try {
+        const res = await fetchOn(`${apiBase}/peers/${encodeURIComponent(peerId)}/timeline?limit=${limit}`, target, { credentials: "include" });
+        if (mine !== gen.current) return;
+        if (!res.ok) {
+          let detail = `Error ${res.status}`;
+          try {
+            const body = await res.json();
+            if (typeof body?.detail === "string") detail = body.detail;
+          } catch {
+            // keep the status
+          }
+          setState((prev) => ({ ...prev, loading: false, error: detail }));
+          return;
+        }
+        const body = (await res.json()) as { items?: TimelineItem[]; history_status?: string; history_message?: string };
+        if (mine !== gen.current) return;
+        setState({ items: body.items ?? [], status: body.history_status ?? null, message: body.history_message ?? null, loading: false, error: null });
+      } catch (err) {
+        if (mine !== gen.current) return;
+        setState((prev) => ({ ...prev, loading: false, error: err instanceof Error ? err.message : "failed to read the agent's work" }));
+      }
+    };
+    // The first read is at once; one a chat event asked for waits out the burst.
+    const delay = first.current ? 0 : REFETCH_DELAY;
+    first.current = false;
+    const timer = window.setTimeout(() => void read(), delay);
+    return () => window.clearTimeout(timer);
+  }, [apiBase, peerId, target, signal, limit, nonce]);
+  return { ...state, reload: () => setNonce((n) => n + 1) };
+}

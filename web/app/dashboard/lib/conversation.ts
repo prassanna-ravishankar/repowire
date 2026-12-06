@@ -500,3 +500,15 @@ export function isCut(item: ConvItem): boolean {
   if (item.text !== undefined) return item.text_cut === true;
   return item.excerpt.endsWith("…");
 }
+
+/**
+ * Marks an inbox item read, as iOS does (POST /inbox/{id}/read). The daemon
+ * announces the change, and the counts are read again from /conversations.
+ */
+export function markRead(apiBase: string, id: string): void {
+  void fetch(`${apiBase}/inbox/${encodeURIComponent(id)}/read`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ surface: DASHBOARD_SURFACE }),
+  }).catch((err) => console.error("Failed to mark inbox item read:", err));
+}

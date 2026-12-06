@@ -10,7 +10,7 @@ Use spawning when an orchestrator, dashboard, CLI command, or MCP tool should la
 
 Use restart to stop a peer and relaunch it with backend resume in a new pane of the same window, keeping its `peer_id`, circle, and role. Restart reconstructs the launch from the backend template, cwd, permission mode, and resume id, defaults whatever is missing (listed in the result), and fails with a typed stage and the exact command to run by hand. A peer can restart itself.
 
-Use dashboard `Fork to…` when you want a second backend to join the same project and circle without stopping the source peer. A fork shares the working tree, not the source runtime's private conversation history, so coordinate before both peers edit overlapping files.
+Use a fork (`POST /peers/{name}/fork-backend`) when you want a second backend to join the same project and circle without stopping the source peer. A fork shares the working tree, not the source runtime's private conversation history, so coordinate before both peers edit overlapping files.
 
 ## Setup
 
@@ -80,7 +80,7 @@ Dashboard spawn and backend controls use the same spawn configuration as CLI and
 - CLI: `repowire peer new`, `repowire peer restart`.
 - MCP: `spawn_peer`, `kill_peer`, `restart_peer`.
 - HTTP: `POST /spawn`, `POST /peers/{peer_id}/fork-backend`, and session-control routes exposed by the daemon.
-- Dashboard: spawn dialog, backend/profile controls, non-destructive `Fork to…`, and **Restart peer** and **Unregister peer** under an agent's **i** → Advanced.
+- Dashboard: spawn dialog and backend/profile controls, and **Restart** and **Unregister** in an agent's work header. The dashboard has no fork control; use the HTTP route.
 
 ## Limits
 

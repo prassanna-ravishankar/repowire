@@ -19,29 +19,32 @@ function jsonResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 }
 
-describe("Dashboard inbox", () => {
+describe("Dashboard counts", () => {
   afterEach(() => {
     FakeEventSource.instances = [];
     vi.unstubAllGlobals();
   });
 
-  it("rereads the inbox after a reconnect even when no inbox event is replayed", async () => {
+  it("shows the daemon's needs-you total on Chat, and reads it again after a reconnect", async () => {
     // The ask is answered on another surface while the dashboard is
     // disconnected, and the answer's event is outside the replay window.
     Element.prototype.scrollIntoView = () => {}; // jsdom has no layout
-    let readElsewhere = false;
-    const inboxFetches: string[] = [];
+    let answered = false;
+    const reads: string[] = [];
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
-        if (url.startsWith("/inbox?")) {
-          inboxFetches.push(url);
-          const ask = { id: "inb-1", direction: "in", kind: "ask", from: "orchestrator", text: "deploy?", correlation_id: "ask-1",
-            created_at: "2026-10-13T10:00:00Z", read: readElsewhere, replied: readElsewhere };
-          return jsonResponse({ items: url.includes("needs_reply=1") && readElsewhere ? [] : [ask] });
+        if (url === "/conversations") {
+          reads.push(url);
+          const asks = answered ? 0 : 1;
+          return jsonResponse({ conversations: [
+            { peer: "*", display_name: "Every agent", unread_count: asks, open_asks_count: asks },
+            { peer: "orch-1", display_name: "orchestrator", role: "orchestrator", unread_count: asks, open_asks_count: asks },
+          ] });
         }
-        if (url.startsWith("/peers")) return jsonResponse({ peers: [] });
+        if (url.startsWith("/conversation?")) return jsonResponse({ items: [], older: null, newer: null, open_asks: [] });
+        if (url.startsWith("/peers")) return jsonResponse({ peers: [{ peer_id: "orch-1", name: "orchestrator", display_name: "orchestrator", role: "orchestrator", status: "online", circle: "1" }] });
         if (url.startsWith("/events")) return jsonResponse([{ id: "ev-1", type: "peer_online", timestamp: "2026-10-13T10:00:00Z" }]);
         return jsonResponse({});
       }),
@@ -49,22 +52,22 @@ describe("Dashboard inbox", () => {
 
     render(<Dashboard />);
     // The badge is the needs-you count, as on every surface.
-    expect(await screen.findByRole("button", { name: "Inbox, 1 needs you" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Chat, 1 needs you" })).toBeInTheDocument();
     act(() => FakeEventSource.instances[0].onopen?.());
-    const before = inboxFetches.length;
+    const before = reads.length;
 
     act(() => FakeEventSource.instances[0].onerror?.());
-    readElsewhere = true;
+    answered = true;
     await waitFor(() => expect(FakeEventSource.instances).toHaveLength(2), { timeout: 3000 });
     act(() => FakeEventSource.instances[1].onopen?.());
 
-    await waitFor(() => expect(inboxFetches.length).toBeGreaterThan(before));
-    // The top bar's places (the phone's tab bar repeats them).
+    await waitFor(() => expect(reads.length).toBeGreaterThan(before));
     const places = (await screen.findAllByRole("navigation", { name: "Places" }))[0];
-    expect(await within(places).findByRole("button", { name: "Inbox" })).toBeInTheDocument();
-    // Inbox | Conversation | Agents, and the dashboard opens on Conversation.
-    expect(within(places).getAllByRole("button").map((b) => b.textContent)).toEqual(["Inbox", "Conversation", "Agents"]);
-    expect(within(places).getByRole("button", { name: "Conversation" })).toHaveAttribute("aria-current", "page");
+    expect(await within(places).findByRole("button", { name: "Chat" })).toBeInTheDocument();
+    // Chat | Agents, and the dashboard opens on Chat, talking to the orchestrator.
+    expect(within(places).getAllByRole("button").map((b) => b.textContent)).toEqual(["Chat", "Agents"]);
+    expect(within(places).getByRole("button", { name: "Chat" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByTestId("talking-to").textContent).toContain("orchestrator");
   });
 });
 
@@ -191,79 +194,6 @@ describe("Dashboard across machines", () => {
   });
 });
 
-
-describe("Dashboard forward", () => {
-  afterEach(() => {
-    FakeEventSource.instances = [];
-    vi.unstubAllGlobals();
-  });
-
-  const NOTE = { id: "inb-9", source: "inbox", kind: "message", type: "message", peer: "orch-1", peer_name: "orchestrator",
-    from: { peer_id: "orch-1", name: "orchestrator", role: "agent" }, to: { name: "human", role: "human" },
-    excerpt: "the release is tagged", text: "the release is tagged", created_at: "2026-12-03T10:00:00Z", unread: false };
-
-  function stubDaemon(capabilities: Record<string, boolean> | undefined) {
-    Element.prototype.scrollIntoView = () => {};
-    vi.stubGlobal("EventSource", FakeEventSource);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (url.startsWith("/peers")) return jsonResponse({ peers: [
-          { peer_id: "orch-1", name: "orchestrator", display_name: "orchestrator", status: "online", role: "agent", circle: "default" },
-          { peer_id: "rev-1", name: "reviewer", display_name: "reviewer", status: "online", role: "agent", circle: "default" },
-        ] });
-        if (url === "/conversations") return jsonResponse({ conversations: [], ...(capabilities ? { capabilities } : {}) });
-        if (url.startsWith("/conversation?")) return jsonResponse({ items: [NOTE], older: null, newer: null, open_asks: [] });
-        if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
-        if (url.startsWith("/events")) return jsonResponse([]);
-        return jsonResponse({});
-      }),
-    );
-  }
-
-  it("offers Forward when the daemon says it forwards", async () => {
-    stubDaemon({ forward: true, outbound_state: true });
-    render(<Dashboard />);
-    expect(await screen.findByText("the release is tagged")).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
-  });
-
-  it("lists another machine's agent in Forward as its daemon names it, the machine once", async () => {
-    Element.prototype.scrollIntoView = () => {};
-    vi.stubGlobal("EventSource", FakeEventSource);
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      if (url === "/peers?machines=all") return jsonResponse({ self: "laptop", peers: [
-        { peer_id: "orch-1", name: "orchestrator", display_name: "orchestrator", status: "online", role: "agent", circle: "default", machine: "laptop" },
-        { peer_id: "bob-1", name: "bob@desk", display_name: "bob@desk", status: "online", role: "agent", circle: "default", machine: "desk", address: "bob-1@desk" },
-      ] });
-      if (url === "/conversations") return jsonResponse({ conversations: [], capabilities: { forward: true, outbound_state: true } });
-      if (url.startsWith("/conversation?")) return jsonResponse({ items: [NOTE], older: null, newer: null, open_asks: [] });
-      if (url.startsWith("/inbox")) return jsonResponse({ items: [] });
-      if (url.startsWith("/events")) return jsonResponse([]);
-      return jsonResponse({});
-    }));
-    render(<Dashboard />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Forward:/ }));
-    const options = Array.from((await screen.findByLabelText("Forward to") as HTMLSelectElement).options).map((o) => o.textContent ?? "");
-    // A list names it (bob@desk, its daemon's display name), the machine once.
-    expect(options.some((o) => o === "bob@desk")).toBe(true);
-    expect(options.some((o) => o.includes("@desk@desk"))).toBe(false);
-  });
-
-  it("offers no Forward when the daemon does not forward (forward false, or no capabilities: an older daemon)", async () => {
-    for (const caps of [{ forward: false, outbound_state: true }, undefined]) {
-      stubDaemon(caps);
-      const { unmount } = render(<Dashboard />);
-      expect(await screen.findByText("the release is tagged")).toBeInTheDocument();
-      // The daemon has answered /conversations: the item is in, Forward stays out.
-      await waitFor(() => expect((globalThis.fetch as unknown as { mock: { calls: string[][] } }).mock.calls.some(([u]) => u === "/conversations")).toBe(true));
-      await new Promise((r) => setTimeout(r, 20));
-      expect(screen.queryByRole("button", { name: /^Forward:/ })).toBeNull();
-      unmount();
-      vi.unstubAllGlobals();
-    }
-  });
-});
 
 describe("Dashboard reads of the agents (#865)", () => {
   afterEach(() => {
@@ -445,27 +375,28 @@ describe("Dashboard conversations ownership", () => {
   }
 
   async function picker() {
-    if (!screen.queryByRole("listbox", { name: "Talking to" })) fireEvent.click(screen.getByTestId("talking-to"));
-    return screen.findByRole("listbox", { name: "Talking to" });
+    if (!screen.queryByRole("listbox", { name: "Agents" })) fireEvent.click(await screen.findByTestId("talking-to"));
+    return screen.findByRole("listbox", { name: "Agents" });
   }
+  // The switcher's rows once the conversations read has landed.
+  const listed = (name: string) => waitFor(async () => expect((await picker()).textContent).toContain(name));
   const event = (id: string) => FakeEventSource.instances[0].onmessage?.({ data: JSON.stringify({
     id, type: "conversation_item", timestamp: "2026-12-04T10:00:00Z",
   }) });
 
-  it("reads once for picker and capability, keeping its owner across tab switches", async () => {
+  it("reads once for the switcher, keeping its owner across tab switches", async () => {
     const reads = stubConversations(() => response("remote-alpha", true));
     render(<Dashboard />);
-    expect(await screen.findByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
-    expect((await picker()).textContent).toContain("remote-alpha");
+    await listed("remote-alpha");
     expect(reads.count).toBe(1);
     const places = screen.getAllByRole("navigation", { name: "Places" })[0];
     fireEvent.click(within(places).getByRole("button", { name: "Agents" }));
-    fireEvent.click(within(places).getByRole("button", { name: "Conversation" }));
+    fireEvent.click(within(places).getByRole("button", { name: "Chat" }));
     expect((await picker()).textContent).toContain("remote-alpha");
     expect(reads.count).toBe(1);
   });
 
-  it("rereads once per conversation refresh and fences an older response for both consumers", async () => {
+  it("rereads once per conversation refresh and fences an older response", async () => {
     const pending: ((r: Response) => void)[] = [];
     const reads = stubConversations(() => new Promise<Response>((resolve) => pending.push(resolve)));
     render(<Dashboard />);
@@ -473,31 +404,26 @@ describe("Dashboard conversations ownership", () => {
     act(() => event("refresh-1"));
     await waitFor(() => expect(reads.count).toBe(2));
     await act(async () => pending[1](response("new-remote", true)));
-    expect(await screen.findByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
-    expect((await picker()).textContent).toContain("new-remote");
+    await listed("new-remote");
     await act(async () => pending[0](response("old-remote", false)));
     expect((await picker()).textContent).not.toContain("old-remote");
-    expect(screen.getByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
     expect(reads.count).toBe(2);
     act(() => event("refresh-2"));
     await waitFor(() => expect(reads.count).toBe(3));
     await act(async () => pending[2](response("latest-remote", false)));
-    expect((await picker()).textContent).toContain("latest-remote");
-    expect(screen.queryByRole("button", { name: /^Forward:/ })).toBeNull();
+    await listed("latest-remote");
   });
 
-  it("reconnect refreshes once and failed reads retain last successful rows and capability", async () => {
+  it("reconnect refreshes once and a failed read keeps the last good rows", async () => {
     const reads = stubConversations((n) => n === 1 ? response("last-good", true)
       : new Response("unavailable", { status: 503 }));
     render(<Dashboard />);
-    expect(await screen.findByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
-    expect((await picker()).textContent).toContain("last-good");
+    await listed("last-good");
     act(() => FakeEventSource.instances[0].onopen?.());
     act(() => FakeEventSource.instances[0].onerror?.());
     await waitFor(() => expect(FakeEventSource.instances).toHaveLength(2), { timeout: 3000 });
     await act(async () => FakeEventSource.instances[1].onopen?.());
     await waitFor(() => expect(reads.count).toBe(2));
     expect((await picker()).textContent).toContain("last-good");
-    expect(screen.getByRole("button", { name: /^Forward:/ })).toBeInTheDocument();
   });
 });

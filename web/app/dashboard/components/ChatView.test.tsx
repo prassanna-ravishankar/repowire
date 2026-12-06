@@ -1,0 +1,105 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ChatView, chatAgents, defaultAgent, totals } from "./ChatView";
+import type { ConversationRow } from "../lib/conversation";
+import type { Peer } from "../types";
+
+const peer = (over: Partial<Peer>): Peer => ({
+  peer_id: `p-${over.name}`,
+  name: over.name ?? "x",
+  display_name: over.name ?? "x",
+  status: "online",
+  machine: "m",
+  path: "/w",
+  circle: "1",
+  ...over,
+});
+const row = (p: string, asks: number, unread: number, over: Partial<ConversationRow> = {}): ConversationRow => ({ peer: p, display_name: p.replace(/^p-/, ""), open_asks_count: asks, unread_count: unread, ...over });
+
+const ORCH = peer({ name: "orch", role: "orchestrator", last_seen: "2026-12-06T10:00:00Z" });
+const BUILDER = peer({ name: "builder", turn_state: "working" });
+const IDLE = peer({ name: "idle" });
+const FRESH = peer({ name: "fresh" }); // live, no conversation yet
+const GONE = peer({ name: "gone", status: "offline" });
+
+describe("chatAgents", () => {
+  it("orders by needs-you, then unread, the orchestrator first, then roster order; lists live agents without a row", () => {
+    const rows = [row("*", 3, 4), row("p-idle", 0, 0), row("p-builder", 0, 2), row("p-orch", 0, 0, { role: "orchestrator" }), row("p-gone", 3, 1)];
+    const agents = chatAgents(rows, [ORCH, BUILDER, IDLE, FRESH, GONE]);
+    expect(agents.map((a) => a.peer)).toEqual(["p-gone", "p-builder", "p-orch", "p-fresh", "p-idle"]);
+  });
+
+  it("opens on the orchestrator, else the first listed", () => {
+    expect(defaultAgent(chatAgents([], [IDLE, ORCH]))).toBe("p-orch");
+    expect(defaultAgent(chatAgents([], [IDLE]))).toBe("p-idle");
+    expect(defaultAgent([])).toBeNull();
+  });
+
+  it("takes totals from the daemon's every-agent row, else the sum", () => {
+    expect(totals([row("*", 5, 7), row("p-a", 1, 1)])).toEqual({ asks: 5, unread: 7 });
+    expect(totals([row("p-a", 1, 2), row("p-b", 2, 0)])).toEqual({ asks: 3, unread: 2 });
+  });
+});
+
+describe("ChatView", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const APPROVAL = {
+    id: "inb-1", source: "inbox", kind: "ask", type: "ask", peer: "p-orch", state: "open", correlation_id: "ask-1",
+    question_scope: "tool_permission", options: [{ id: "allow", title: "Allow Bash" }], from: { peer_id: "p-orch", name: "orch", role: "agent" }, to: { name: "human", role: "human" },
+    excerpt: "Allow Bash? go test", text: "Allow Bash? go test", created_at: "2026-12-06T10:00:00Z", unread: true,
+  };
+  const QUESTION = { ...APPROVAL, id: "inb-2", correlation_id: "ask-2", question_scope: undefined, question_kind: "choice", options: [{ id: "merge", title: "Merge" }, { id: "wait", title: "Wait" }], excerpt: "Merge #905?", text: "Merge #905?" };
+
+  function stub(items: unknown[]) {
+    const calls: { url: string; body?: unknown }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+        if (url.startsWith("/conversation?")) return new Response(JSON.stringify({ items, older: null, newer: null, open_asks: [] }));
+        return new Response(JSON.stringify({ ok: true }));
+      }),
+    );
+    return calls;
+  }
+
+  it("shows questions and approvals inline, answerable there, and needs-you elsewhere in the title", async () => {
+    const calls = stub([QUESTION, APPROVAL]);
+    const rows = [row("*", 5, 1), row("p-orch", 2, 1, { role: "orchestrator" }), row("p-builder", 3, 0)];
+    render(<ChatView apiBase="" signal={0} agents={chatAgents(rows, [ORCH, BUILDER])} rows={rows} peer="p-orch" onPeer={() => {}} onMarkRead={() => {}} />);
+    const approval = await screen.findByTestId("open-approval");
+    expect(within(approval).getByRole("button", { name: /Allow/ })).toBeInTheDocument();
+    expect(within(approval).getByRole("button", { name: /Deny/ })).toBeInTheDocument();
+    expect(within(screen.getByTestId("open-ask")).getByRole("button", { name: "Merge" })).toBeInTheDocument();
+    expect(screen.getByTestId("needs-you-elsewhere").textContent).toBe("3 elsewhere");
+    fireEvent.click(within(approval).getByRole("button", { name: /Allow/ }));
+    await waitFor(() => expect(calls.find((c) => c.url === "/inbox/inb-1/reply")?.body).toMatchObject({ option_id: "allow" }));
+  });
+
+  it("switches agent from the switcher by typing and Enter, with each agent's counts", async () => {
+    stub([]);
+    const rows = [row("p-orch", 0, 0, { role: "orchestrator" }), row("p-builder", 2, 1)];
+    const onPeer = vi.fn();
+    render(<ChatView apiBase="" signal={0} agents={chatAgents(rows, [ORCH, BUILDER])} rows={rows} peer="p-orch" onPeer={onPeer} onMarkRead={() => {}} />);
+    await screen.findByText("Nothing here yet");
+    fireEvent.click(screen.getByTestId("talking-to"));
+    const list = screen.getByRole("listbox", { name: "Agents" });
+    expect(within(list).getAllByRole("option")[0].textContent).toContain("2 need you");
+    fireEvent.change(screen.getByLabelText("Find an agent"), { target: { value: "build" } });
+    fireEvent.keyDown(screen.getByLabelText("Find an agent"), { key: "Enter" });
+    expect(onPeer).toHaveBeenCalledWith("p-builder");
+  });
+
+  it("sends to the agent talked to; Enter sends, the open ask is answered by default", async () => {
+    const calls = stub([]);
+    const rows = [row("p-orch", 0, 0, { role: "orchestrator" })];
+    render(<ChatView apiBase="" signal={0} agents={chatAgents(rows, [ORCH])} rows={rows} peer="p-orch" onPeer={() => {}} onMarkRead={() => {}} />);
+    await screen.findByText("Nothing here yet");
+    const composer = screen.getByLabelText("Message orch");
+    fireEvent.change(composer, { target: { value: "ship it" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() => expect(calls.find((c) => c.url === "/conversation")?.body).toMatchObject({ text: "ship it", to: "p-orch" }));
+    expect(await screen.findByText("Sent")).toBeTruthy();
+  });
+});

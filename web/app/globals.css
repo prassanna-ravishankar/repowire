@@ -468,6 +468,15 @@ button:disabled {
   margin-bottom: 0.25rem;
 }
 
+/* Spacing between a body's blocks, none around them: what holds it spaces it. */
+.prose > :first-child {
+  margin-top: 0;
+}
+
+.prose > :last-child {
+  margin-bottom: 0;
+}
+
 .prose ul {
   list-style-type: disc;
   padding-left: 1.25rem;
