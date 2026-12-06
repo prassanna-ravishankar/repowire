@@ -154,14 +154,14 @@ Transport notes:
 - Codex uses an App Server bridge plus MCP; daemon-minted thread certificates preserve identity across soft retirement, while tmux remains optional lifecycle/placement support.
 - OpenCode uses a TypeScript plugin plus WebSocket; its per-session identity and certificate survive plugin reconnects.
 - Pi uses the Repowire extension path when detected by setup, with the same per-session reconnect protection.
-- Claude Code's Channel bridge / ACP delivery is experimental and opt-in.
+- Claude Code's Channel bridge delivery is experimental and opt-in.
 - Relay is optional remote access, not a requirement for local routing.
 
 ## Supported Agents and Surfaces
 
 | Agent runtime | Connection path |
 | --- | --- |
-| Claude Code | Hooks + MCP + native session inbox; optional experimental channel/ACP |
+| Claude Code | Hooks + MCP + native session inbox; optional experimental channel |
 | Codex | App Server threads + MCP |
 | OpenCode | Plugin + WebSocket |
 | Pi | Native Repowire extension + WebSocket |
@@ -328,7 +328,7 @@ Security defaults:
 - WebSocket and local HTTP auth are available through `daemon.auth_token`.
 - MCP tools are implemented by the Go daemon at a localhost-only, bearer-authenticated `/mcp`; agent runtimes reach it through a thin stdio identity shim, and the relay tunnel rejects that local endpoint. The relay has its own scoped [remote MCP endpoint](docs/reference/relay-mcp.md) with OAuth.
 - Spawn requires explicit command and path allowlists.
-- Experimental channel/ACP transport is opt-in.
+- Experimental channel transport is opt-in.
 
 ## Developing From Source
 

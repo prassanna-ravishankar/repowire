@@ -697,11 +697,10 @@ func (h *Hub) jobCancel(ctx context.Context, workID string, req workCancelReques
 		return nil, routeErr(http.StatusNotFound, "No work: "+workID)
 	}
 	// In-flight (non-terminal, past-queued) cancel: best-effort terminal release.
-	// ponytail: the ACP protocol-cancel branch (work.py _attempt_protocol_cancel)
-	// is dead until the ACP transport lands — no daemon-owned live session handle
-	// exists for WS/hook peers — so we go straight to the terminal release path
-	// that the release_handle (per-fire spawn) drives. Wire protocol-cancel in
-	// alongside the ACP transport.
+	// There is no protocol cancel (work.py _attempt_protocol_cancel): no
+	// daemon-owned live session handle exists for WS/hook peers, so cancel goes
+	// straight to the terminal release path the release_handle (per-fire spawn)
+	// drives.
 	if existing != nil && !existing.Terminal() && existing.State != "queued" {
 		current := h.currentAttemptID(work)
 		if current != "" || hasReleaseHandle(work) {

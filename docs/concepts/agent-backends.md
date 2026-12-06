@@ -6,7 +6,7 @@ An agent backend is the runtime family Repowire knows how to install, spawn, res
 
 | Backend | Runtime | Connection path |
 | --- | --- | --- |
-| `claude-code` | Claude Code 2.1.224+ | Hooks + MCP + authenticated native session inbox; optional experimental channel/ACP |
+| `claude-code` | Claude Code 2.1.224+ | Hooks + MCP + authenticated native session inbox; optional experimental channel |
 | `codex` | Codex | App Server threads + MCP |
 | `opencode` | OpenCode | TypeScript plugin + WebSocket |
 | `pi` | Pi | Native Repowire extension + WebSocket |

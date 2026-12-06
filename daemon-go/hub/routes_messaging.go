@@ -25,7 +25,7 @@ import (
 //   ambiguous peer       -> 409   unknown peer            -> 404
 //   forbidden (circle)   -> 403   no-live-transport (503) -> records no_connection
 //
-// Transport CHOICE (ACP-before-WS) and the seed gate live in service.PeerDelivery; this
+// The seed gate lives in service.PeerDelivery; this
 // layer is HTTP plumbing + truthful tracing.
 // ============================================================================
 
@@ -344,8 +344,7 @@ func (mr *MessagingRoutes) handleBroadcast(w http.ResponseWriter, r *http.Reques
 	mr.reg.LazyRepairAsync(context.Background())
 
 	// Best-effort per-recipient: service.PeerDelivery.Broadcast never aborts the fanout
-	// on a single failure, splits ACP recipients off the WS fanout (when the ACP
-	// route is live), and defers pending_first_turn WS peers behind the seed gate.
+	// on a single failure, and defers pending_first_turn WS peers behind the seed gate.
 	sent, failed := mr.delivery.Broadcast(ctx, req.FromPeer, req.Text, req.Exclude, req.BypassCircle)
 
 	sentTo := make([]string, 0, len(sent))

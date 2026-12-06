@@ -77,8 +77,6 @@ func (f *fakeTransport) Ping(ctx context.Context, id proto.PeerID, timeout time.
 	return nil, nil
 }
 
-func (f *fakeTransport) ACPRoute(target *proto.Peer) (*ACPRouteDecision, bool) { return nil, false }
-
 func newRouterWithFake(f *fakeTransport) *MessageRouter {
 	// reg is unused by the send paths under test; nil is fine for unit coverage.
 	return NewMessageRouter(f, nil)

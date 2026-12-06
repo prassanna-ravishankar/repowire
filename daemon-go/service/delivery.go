@@ -16,16 +16,11 @@ import (
 
 // ============================================================================
 // PeerDelivery — application service that composes registry access-check +
-// transport choice (ACP-before-WS) + ask/notify lifecycle + queued-delivery
-// fallback. Port of repowire/daemon/peer_delivery.py (PeerDeliveryService).
+// ask/notify lifecycle + queued-delivery fallback over the WS transport. Port of
+// repowire/daemon/peer_delivery.py (PeerDeliveryService).
 //
-// The WS path and experiment-gated ACP subprocess path are both live. ACP is
-// selected only when Transport.ACPRoute validates a target's route metadata;
-// every other target falls through to WS.
-//
-// The router (*MessageRouter) speaks only WS; transport CHOICE lives here. The
-// AskTracker owns ask lifecycle; PeerDelivery delivers an already-registered ask
-// and, for ACP completion, stashes/redelivers replies.
+// The router (*MessageRouter) speaks only WS. The AskTracker owns ask
+// lifecycle; PeerDelivery delivers an already-registered ask.
 // ============================================================================
 
 // defaultQueueTTLSeconds / defaultQueueMax mirror the Python QueuedDelivery
@@ -70,7 +65,7 @@ type queuedDeliveryStore interface {
 	EnqueueDelivery(ctx context.Context, d state.QueuedDelivery, ttlSeconds float64, maxPerPeer int, now time.Time) (*state.QueuedDelivery, error)
 }
 
-// PeerDelivery coordinates peer-to-peer delivery across WS and ACP. Mirrors
+// PeerDelivery coordinates peer-to-peer delivery. Mirrors
 // PeerDeliveryService.
 type PeerDelivery struct {
 	reg       accessRegistry
@@ -128,14 +123,9 @@ func (d *PeerDelivery) WithMessages(messages *Messages) *PeerDelivery {
 	return d
 }
 
-// MessageMode is how messages reach p: its Messages mode, except that a peer
-// whose transport gives it no read_message is always pushed. An ACP session
-// is started without MCP tools, so it could not fetch a nudged body.
+// MessageMode is how messages reach p: its Messages mode.
 func (d *PeerDelivery) MessageMode(ctx context.Context, p *proto.Peer) string {
 	if p == nil {
-		return MessageDeliveryPush
-	}
-	if decision, ok := d.transport.ACPRoute(p); ok && decision != nil {
 		return MessageDeliveryPush
 	}
 	return d.messages.Mode(ctx, p)
@@ -172,9 +162,8 @@ func (d *PeerDelivery) WithQueueConfig(ttlSeconds float64, maxPerPeer int) *Peer
 	return d
 }
 
-// WithOperationStore enables durable ACP-ask recovery. The state store is already
-// the daemon's operation and queued-delivery owner, so no second persistence seam
-// is needed.
+// WithOperationStore gives delivery the session bindings, so frames and
+// results name the peers' repowire sessions.
 func (d *PeerDelivery) WithOperationStore(store *state.Store) *PeerDelivery {
 	d.ops = store
 	return d
@@ -186,12 +175,12 @@ func (d *PeerDelivery) WithOperationStore(store *state.Store) *PeerDelivery {
 
 // NotifyResult is the explicit fire-and-forget notify outcome
 // (NotifyDeliveryResult). Reason is honest about what was proven:
-// transport_delivered (live WS write), broker_accepted (ACP prompt dispatched),
-// recipient_busy, or queued_delivery (no live transport → durable queue).
+// transport_delivered (live WS write), recipient_busy, or queued_delivery (no
+// live transport → durable queue).
 type NotifyResult struct {
 	Status        string // "sent" | "queued"
 	DeliveryState string // "delivered" | "queued"
-	Reason        string // transport_delivered | broker_accepted | recipient_busy | queued_delivery
+	Reason        string // transport_delivered | recipient_busy | queued_delivery
 	FromPeerID    *proto.PeerID
 	FromPeerName  proto.DisplayName
 	ToPeerID      proto.PeerID
@@ -201,7 +190,7 @@ type NotifyResult struct {
 	// MessageID names the recipient's message record ("" for the human, or
 	// when no store is wired).
 	MessageID string
-	Transport string // "ws" | "acp" | "inbox"
+	Transport string // "ws" | "inbox"
 	// Inbox is set when the recipient is the human peer: the stored item and
 	// the surfaces a push was started on.
 	Inbox                 *InboxReceipt
@@ -220,7 +209,7 @@ func (r NotifyResult) Queued() bool { return r.DeliveryState == "queued" }
 // callers write truthful delivery-trace stages (pane_injected vs
 // injection_failed).
 type AskResult struct {
-	Transport    string // "ws" | "acp" | "deferred" | "inbox"
+	Transport    string // "ws" | "deferred" | "inbox"
 	HookDelivery map[string]any
 	Inbox        *InboxReceipt
 	MessageID    string
@@ -300,9 +289,6 @@ type DeliverAskParams struct {
 	// Surface is where the human typed it, when the sender says; see
 	// humanSurface.
 	Surface string
-	// OnACPComplete is the ACP reply callback; nil → default (notify the asker /
-	// stash on offline). Relevant only when ACPRoute returns a decision.
-	OnACPComplete func(ctx context.Context, cid string, reply, errMsg *string)
 	// Scheduled marks an ask a schedule or job fired: no orchestrator recall.
 	Scheduled bool
 	// DeferUnreachable keeps the ask open when its recipient has no live
@@ -316,22 +302,6 @@ type DeliverAskParams struct {
 // ----------------------------------------------------------------------------
 // Notify
 // ----------------------------------------------------------------------------
-
-// acpPrompt renders a delivery for an ACP session the way the hooks and the
-// codex bridge render theirs (proto.FormatInbound, with attachment lines and
-// the recall block after), so the agent sees who wrote it and its transcript
-// turn can be verified (#692). text is the wire text: an ask over ACP has no
-// ack hint, because the prompt's reply answers it.
-func (d *PeerDelivery) acpPrompt(from *proto.Peer, fromName proto.DisplayName, target *proto.Peer, typ proto.FrameType, correlationID, messageID, text string, attachments []map[string]any, recall string) string {
-	role := ""
-	if from != nil && d.router != nil && d.router.human != nil {
-		if id, _ := d.router.human.Human(); id == from.PeerID {
-			role = string(proto.RoleHuman)
-		}
-	}
-	body := text + proto.FormatAttachments(attachments)
-	return proto.FormatInbound(string(fromName), role, string(target.DisplayName), string(typ), correlationID, messageID, body) + proto.RecallBlock(recall)
-}
 
 // Notify resolves+authorizes the target via reg.CheckAccess, seed-gates a
 // pending_first_turn WS target, records the message for an agent recipient,
@@ -431,33 +401,6 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	fromSessionID := d.sessionIDForPeer(ctx, fromID)
 	toSessionID := d.sessionIDForPeer(ctx, &target.PeerID)
 
-	if decision, ok := d.transport.ACPRoute(target); ok && decision != nil {
-		prompt := d.acpPrompt(from, fromName, target, proto.FrameNotify, "", messageID(msg), params.Text, params.Attachments, recall.Text)
-		if err := decision.Prompt(prompt, func(_ ACPPromptResult, err error) {
-			if err != nil {
-				log.Printf("delivery: ACP notify to %s failed: %v", target.PeerID, err)
-			}
-		}); err != nil {
-			return NotifyResult{}, err
-		}
-		d.markPushed(ctx, msg, pull)
-		recall.Shown()
-		return NotifyResult{
-			Status:                "sent",
-			DeliveryState:         "delivered",
-			Reason:                "broker_accepted",
-			FromPeerID:            fromID,
-			FromPeerName:          fromName,
-			ToPeerID:              target.PeerID,
-			ToPeerName:            target.DisplayName,
-			DeliveryID:            params.DeliveryID,
-			MessageID:             messageID(msg),
-			Transport:             "acp",
-			RepowireSessionID:     toSessionID,
-			FromRepowireSessionID: fromSessionID,
-			ToRepowireSessionID:   toSessionID,
-		}, nil
-	}
 	if wsRecipientBusy(target) {
 		return d.queueNotify(ctx, params, fromID, fromName, target, msg,
 			fmt.Errorf("peer %s is busy and durable queue is unavailable", target.DisplayName), true, pull)
@@ -764,48 +707,6 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		params.Attachments = nil
 	}
 
-	if decision, ok := d.transport.ACPRoute(target); ok && decision != nil {
-		generation := 0 // this assignment's; a delegation hop has already moved the ask
-		if d.asks != nil {
-			if ask, ok := d.asks.Get(params.CorrelationID); ok {
-				generation = ask.Generation
-			}
-		}
-		opID, err := d.recordACPAsk(ctx, params.CorrelationID, params.FromPeer, from, target)
-		if err != nil {
-			return AskResult{}, err
-		}
-		callback := params.OnACPComplete
-		if callback == nil {
-			callback = d.completeACPAsk
-		}
-		prompt := d.acpPrompt(from, fromName, target, proto.FrameAsk, params.CorrelationID, messageID(msg), params.Text, params.Attachments, recall.Text)
-		err = decision.Prompt(prompt, func(result ACPPromptResult, promptErr error) {
-			var reply, errText *string
-			if promptErr != nil {
-				text := promptErr.Error()
-				errText = &text
-			} else {
-				text := result.Text
-				if text == "" {
-					text = fmt.Sprintf("[acp stop_reason=%s, no text]", result.StopReason)
-				}
-				reply = &text
-			}
-			d.completeAsHolder(params.CorrelationID, target.PeerID, generation, func() {
-				callback(context.Background(), params.CorrelationID, reply, errText)
-			})
-			d.settleACPAsk(context.Background(), opID, errText)
-		})
-		if err != nil {
-			detail := err.Error()
-			d.settleACPAsk(ctx, opID, &detail)
-			return AskResult{}, err
-		}
-		d.markPushed(ctx, msg, pull)
-		recall.Shown()
-		return AskResult{Transport: "acp", MessageID: messageID(msg)}, nil
-	}
 	// The open AskTracker row is the queue: Stop surfaces it after the active
 	// turn, avoiding tmux input that interrupts Codex and similar runtimes.
 	if wsRecipientBusy(target) {
@@ -884,82 +785,6 @@ func stringValuePeer(value *proto.Peer) string {
 		return ""
 	}
 	return string(value.PeerID)
-}
-
-// completeAsHolder runs a runtime's completion of ask cid under the ask's
-// Claim, once any reply or hand-off holding it is done, and only if holder
-// still holds it then. A completion from a peer the ask was delegated away
-// from is dropped: the new holder answers. One from a peer a failed hand-off
-// returned the ask to lands.
-func (d *PeerDelivery) completeAsHolder(cid string, holder proto.PeerID, generation int, complete func()) {
-	if d.asks == nil {
-		complete()
-		return
-	}
-	d.asks.RunClaimed(cid, func(ask *Ask) {
-		if ask.ToPeerID != holder || ask.Generation != generation {
-			log.Printf("delivery: completion of ask %s from %s (assignment %d) dropped: the ask is with %s (assignment %d)", cid, holder, generation, ask.ToPeerID, ask.Generation)
-			return
-		}
-		complete()
-	})
-}
-
-func (d *PeerDelivery) completeACPAsk(ctx context.Context, cid string, reply, errText *string) {
-	d.completeRuntimeAsk(ctx, cid, reply, errText, "ACP error: ")
-}
-
-// completeRuntimeAsk closes an ask a runtime answered on the daemon's side
-// (ACP): it notifies the asker with the framed reply, or stashes it when the
-// asker cannot take it now.
-func (d *PeerDelivery) completeRuntimeAsk(ctx context.Context, cid string, reply, errText *string, errPrefix string) {
-	if d.asks == nil {
-		return
-	}
-	ask, ok := d.asks.Get(cid)
-	if !ok || ask.Closed {
-		return
-	}
-	isError := errText != nil
-	body := ""
-	if reply != nil {
-		body = *reply
-	}
-	if isError {
-		body = errPrefix + *errText
-	}
-	reason := "ack_with_msg"
-	if isError {
-		reason = "send_failed"
-	}
-	framed := ask.ReplyFrame("ack") + " " + body
-	// A pull asker (relay MCP, jobs, a waiter) retrieves the reply from the
-	// ask itself, exactly as an ack would leave it; it has no socket to push
-	// to. A waiter that left before the close handed the ask back to push.
-	if ask.ReplyDelivery == "pull" {
-		closed, ok := d.asks.Resolve(ctx, cid, reason, &body, nil)
-		delivered := !isError
-		if ok && closed.ReplyDelivery != "pull" {
-			delivered = d.PushClosedReply(ctx, closed, string(closed.ToPeerID), framed, body, nil) && !isError
-		}
-		d.reportClosed(ctx, closed, ok, reason, body, delivered)
-		return
-	}
-	result, err := d.Notify(ctx, NotifyParams{FromPeer: string(ask.ToPeerID), ToPeer: string(ask.FromPeerID), Text: framed, BypassCircle: true, CorrelationID: cid, ThreadText: body})
-	delivered := err == nil && result.Delivered()
-	if !delivered && !isError && !(err == nil && result.Queued()) {
-		var identity *AskerIdentity
-		if asker, found := d.reg.GetPeer(ask.FromPeerID); found && asker.Machine != "" && asker.Machine != "unknown" && asker.Path != "" {
-			identity = &AskerIdentity{DisplayName: asker.DisplayName, Circle: asker.Circle, Backend: asker.Backend, Path: asker.Path, Machine: asker.Machine}
-		}
-		d.asks.SetPendingReply(ctx, cid, framed, identity, false)
-		return
-	}
-	if !isError && reply != nil {
-		d.asks.CaptureReply(ctx, cid, *reply, nil)
-	}
-	closed, ok := d.asks.Close(ctx, cid, reason)
-	d.reportClosed(ctx, closed, ok, reason, body, delivered)
 }
 
 // RecordReply stores an ask's reply as an unread reply message to the asker
@@ -1083,7 +908,7 @@ func (d *PeerDelivery) OpenScheduledAsk(ctx context.Context, fromPeer, toPeer, t
 
 // Broadcast fans out best-effort to all eligible connected peers (circle-gated
 // unless the sender bypasses), deferring pending_first_turn WS peers behind the
-// seed gate and (when ACPRoute is live) routing ACP peers separately. Returns
+// seed gate. Returns
 // the delivered display-names and per-recipient failures. Mirrors
 // PeerDeliveryService.broadcast.
 func (d *PeerDelivery) Broadcast(ctx context.Context, fromPeer, text string, exclude []string, bypassCircle bool) (sent []proto.DisplayName, failed []BroadcastFailure) {
@@ -1168,33 +993,6 @@ func (d *PeerDelivery) Broadcast(ctx context.Context, fromPeer, text string, exc
 		})
 	}
 
-	// ACP-routed recipients have no WS session, so route them separately before
-	// the WebSocket fanout. Broadcast replies are intentionally discarded.
-	for _, p := range peers {
-		if _, ex := excludeIDs[p.PeerID]; ex {
-			continue
-		}
-		if p.Status == proto.StatusOffline {
-			continue
-		}
-		if decision, ok := d.transport.ACPRoute(p); ok && decision != nil {
-			excludeIDs[p.PeerID] = struct{}{}
-			msg := record(p.PeerID)
-			prompt := d.acpPrompt(fromObj, sender.Name, p, proto.FrameBroadcast, "", messageID(msg), text, nil, "")
-			if err := decision.Prompt(prompt, func(_ ACPPromptResult, err error) {
-				if err != nil {
-					log.Printf("delivery: ACP broadcast to %s failed: %v", p.PeerID, err)
-				}
-			}); err != nil {
-				d.messages.Discard(ctx, msg)
-				failed = append(failed, BroadcastFailure{PeerID: p.PeerID, Error: err.Error()})
-			} else {
-				d.messages.MarkRead(ctx, msg) // an ACP session is always pushed
-				sent = append(sent, p.DisplayName)
-			}
-		}
-	}
-
 	// WS recipients still seeding (pending_first_turn) would have the broadcast
 	// interleaved with their in-flight spawn seed: deliver each via a background
 	// goroutine that awaits the seed gate first. One pending peer never blocks
@@ -1273,15 +1071,11 @@ func (d *PeerDelivery) broadcastToInbox(ctx context.Context, from *proto.Peer, f
 // ----------------------------------------------------------------------------
 
 // gateOnSeedSettled holds a WS pane injection while target's spawn seed is in
-// flight (target is pending_first_turn). Only WS-routed targets inject into a
-// pane — ACP-routed targets prompt the broker (which serializes turns itself) —
-// so this is a no-op for ACP. Bounded wait; proceeds anyway on timeout rather
-// than re-queueing (there is no flush trigger to re-arm a live delivery).
+// flight (target is pending_first_turn). Bounded wait; proceeds anyway on
+// timeout rather than re-queueing (there is no flush trigger to re-arm a live
+// delivery).
 func (d *PeerDelivery) gateOnSeedSettled(ctx context.Context, target *proto.Peer) {
 	if target == nil || target.TurnState != proto.TurnPendingFirstTurn {
-		return
-	}
-	if decision, ok := d.transport.ACPRoute(target); ok && decision != nil {
 		return
 	}
 	d.awaitSeedSettled(ctx, target.PeerID)

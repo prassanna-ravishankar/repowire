@@ -196,8 +196,8 @@ func (h *Hub) messagePeer(identifier string) (*proto.Peer, error) {
 	return p, nil
 }
 
-// messageMode is p's delivery mode as delivery applies it (ACP sessions are
-// pushed), or the recorded mode when delivery is not wired.
+// messageMode is p's delivery mode as delivery applies it, or the recorded
+// mode when delivery is not wired.
 func (h *Hub) messageMode(ctx context.Context, p *proto.Peer) string {
 	if h.ask != nil && h.ask.delivery != nil {
 		return h.ask.delivery.MessageMode(ctx, p)

@@ -367,13 +367,7 @@ export function SettingsDialog({ apiBase, isConnected, peers, onClose }: { apiBa
             <Metric label="Version" value={health?.version || "-"} />
             <Metric label="Relay mode" value={health ? (health.relay_mode ? "Enabled" : "Disabled") : "-"} />
             <Metric label="Channel" value={health?.channel?.status || "-"} />
-            <Metric label="ACP broker" value={health?.acp_broker?.status || "-"} />
-            <Metric label="ACP clients" value={String(health?.acp_broker?.active_clients ?? "-")} />
-            <Metric label="Approvals pending" value={String(health?.acp_broker?.permissions?.pending ?? "-")} />
           </div>
-          {health?.acp_broker?.last_error && (
-            <p className="mt-3 break-words font-mono text-xs text-error">{health.acp_broker.last_error}</p>
-          )}
           {health?.channel?.last_error && (
             <p className="mt-3 break-words font-mono text-xs text-error">{health.channel.last_error}</p>
           )}

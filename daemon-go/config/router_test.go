@@ -117,14 +117,16 @@ func TestLegacyRouterBlockMigratesInMemory(t *testing.T) {
 			if !reflect.DeepEqual(cfg.Routing, c.want) {
 				t.Fatalf("routing = %+v\nwant      %+v", cfg.Routing, c.want)
 			}
-			if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "experiments.router is deprecated and was migrated in memory") ||
+			if len(cfg.Warnings) != 2 || !strings.Contains(cfg.Warnings[0], "experiments.router is deprecated and was migrated in memory") ||
 				!strings.Contains(cfg.Warnings[0], "strategy: "+c.want.Strategy) {
 				t.Fatalf("warnings = %v", cfg.Warnings)
 			}
 			if strings.Contains(cfg.Warnings[0], "secret-key") {
 				t.Fatalf("migration warning leaked an API key: %s", cfg.Warnings[0])
 			}
-			if !cfg.Experiments.ACPBrokerClient {
+			// The retired ACP flag warns only when the rest of experiments:
+			// loaded beside the router block.
+			if !strings.Contains(cfg.Warnings[1], "acp_broker_client") {
 				t.Fatal("the rest of experiments: must still load")
 			}
 		})

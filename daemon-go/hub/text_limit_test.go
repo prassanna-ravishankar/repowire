@@ -227,27 +227,3 @@ func TestJSONBodyIsOneValueWithinTheLimit(t *testing.T) {
 		t.Fatalf("one value and a newline must decode: %d", resp.StatusCode)
 	}
 }
-
-// A permission decision whose message is too long is refused, and the
-// permission ask stays open for a decision that fits.
-func TestACPPermissionDecisionRefusesALongMessage(t *testing.T) {
-	h := newTestHub(t)
-	asks := service.NewAskTracker(time.Hour)
-	h.asks = asks
-	cid := "ask-acp-1"
-	if _, err := asks.Register(context.Background(), service.RegisterAskParams{
-		FromPeerID: "repow-acp", FromPeerName: "acp", ToPeerID: "__repowire_control__", ToPeerName: "__repowire_control__",
-		Text: "Allow Write?", CorrelationID: cid, ReplyDelivery: "pull",
-		Question: map[string]any{"kind": "choice", "prompt": "Allow Write?", "scope": "tool_permission", "options": []any{map[string]any{"id": "allow_once", "title": "Allow once"}}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	mux := http.NewServeMux()
-	h.registerACPPermissionRoutes(mux)
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	expect413(t, "ACP decision", postJSON(t, srv.URL+"/acp/permissions/"+cid+"/decision", map[string]any{"outcome": "denied", "message": overLimit}))
-	if ask, ok := asks.Get(cid); !ok || ask.Closed {
-		t.Fatal("a refused decision closed the permission ask")
-	}
-}

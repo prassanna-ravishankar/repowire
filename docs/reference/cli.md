@@ -28,7 +28,7 @@ files.
 
 - `--git-hooks` installs only the current repository’s `prepare-commit-msg` hook; it does not configure runtimes or restart services. Run ordinary setup separately. Existing hooks and custom `core.hooksPath` are left unchanged with instructions for manual integration.
 - `--relay` opts in to the hosted relay at `repowire.io`.
-- `--experimental-channels` enables the experimental MCP channel / ACP transport for Claude Code (v2.1.80+, claude.ai login, bun).
+- `--experimental-channels` enables the experimental MCP channel transport for Claude Code (v2.1.80+, claude.ai login, bun).
 - `--http-mcp` is accepted for older setup scripts. Normal setup already enables the localhost `/mcp` implementation and generates `daemon.auth_token` if needed.
 - `--update-checks` lets `repowire status` and `repowire doctor` check GitHub Releases for newer Repowire versions and suggest `repowire update`. Checks are disabled by default and updates are never auto-applied. Use `--no-update-checks` to turn the check off again.
 - `--no-service` skips daemon service installation; run `repowire serve` manually.

@@ -7,7 +7,7 @@ The v0.14 architecture train is moving toward a **session-native mesh**. This is
 ## Direction
 
 - **Session-first mesh.** Sessions become the durable unit of work, with peers acting as live runtime executors.
-- **Transport-neutral routing.** Ask/notify delivery now goes through a transport router. WebSocket hooks, experimental ACP, relay, and future transports continue moving toward the same message/control boundary.
+- **Transport-neutral routing.** Ask/notify delivery now goes through a transport router. WebSocket hooks, the experimental channel, relay, and future transports continue moving toward the same message/control boundary.
 - **Timeline-centered dashboard.** Persisted history and realtime events converge into one session timeline instead of separate live/history views.
 - **Shared command surface.** Controls such as send message, fork work to another backend/model, resume, schedule, and approvals target sessions and can be reused from dashboard, MCP, Telegram, and other surfaces.
 - **Search as large recall.** SQLite-backed session/timeline search should carry detailed historical recall, while orchestrator markdown memory remains a small curated procedure layer.
@@ -44,7 +44,7 @@ Today, the stable surface is still peer and message based:
 
 - Do not describe seamless model switching, conversation cloning, approval brokering, or backend changes as completed functionality. Today's dashboard fork shares a workspace and circle while preserving the source peer; it does not transfer backend-native conversation history.
 - Do not imply every route/control path is transport-neutral yet.
-- Do not call ACP production-ready; treat ACP as experimental.
+- Do not describe an ACP transport as present: the experimental ACP broker was removed.
 - Do not claim reliable delivery across all transports.
 - Do not describe the roadmap items as fully shipped; v0.14.0 marks the session-native train boundary, not the end of the work.
 

@@ -175,8 +175,7 @@ func (p *askPersister) close() {
 func (t *AskTracker) openRecordsLocked() map[string]string {
 	open := make(map[string]string, len(t.asks))
 	for cid, ask := range t.asks {
-		// A blocking question (a tool permission, an ACP permission, a
-		// /query) is answered by a waiter inside the daemon within a minute,
+		// A blocking question (a tool permission, a /query) is answered by a waiter inside the daemon within a minute,
 		// or by its default answer; neither outlives the process, so it is
 		// not kept.
 		if ask.Closed || ask.evicted || isBlockingQuestion(ask.Question) {

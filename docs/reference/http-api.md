@@ -15,7 +15,7 @@ An error body is flat: `detail` is the sentence to show a person, and a structur
 - `POST /ack` from the **sender** rather than the holder closes what it sent (#732): its own open ask's `correlation_id` (cancelled on the asker's authority; `message` is the reason) or its own notice to the human by `delivery_id` or inbox item id (resolved). The reply is `{ok, closed: "withdrawn"|"resolved"}`. Acking someone else's notice is a 403; a notice already answered or closed is a 409. The human's item then carries `resolution`, `resolved_at`, `resolved_by` and `resolution_reason`, reads `read: true` (`read_surface: sender`, or `daemon` for the daemon's own closes, #733: `resolution` `expired`, `closed` or `lost` with `resolved_by: daemon`) and `answerable: false`, and `inbox_updated` names the `resolution`; each inbox surface that rendered it gets an `inbox_resolved` frame with its own message refs.
 - `POST /asks/{correlation_id}/delegate` (`{to_peer, note, from_peer, circle}`) hands an open ask to another peer, keeping its correlation id and asker. A `from_peer` that resolves to a registered peer must be the current recipient (403 `not_the_recipient`). Refusals: unknown target 404, the asker or current recipient 422, a circle or addressability rejection 403/409, a cross-machine ask or target 422, a live job's dispatch ask 409 `job_ask`, a closed ask 410, 8 hops 422. A delivery that fails (503) returns the ask to the delegator. The response is `{correlation_id, delegated_to, transport, message_id, delegations: [{from, to, note, at}]}`; `/asks/pending` and `/asks/{cid}/wait` include the same `delegations`. After delegation, `/ack`, `/decline`, and `/answer` from a former recipient return 409 `ask_delegated`, and two racing replies on one ask deliver once (the other gets 409 or 410).
 - `POST /asks/{correlation_id}/wait` blocks (bounded, ~50s per call) until the ask is answered or acked, returning a resolution snapshot `{status, reply, outcome, close_reason, ...}` or `{status: "pending"}` on timeout with nothing recorded. While a wait is in progress the ask is in pull reply delivery, so a reply is returned to the waiter instead of injected at the asker. When the last wait ends with the ask still open, the ask returns to the delivery it was opened with, and a later reply is pushed to the asker like any message (#719). Backs the MCP `wait_on_ack` tool.
-- `/answer` records a typed answer to a structured question (an optional `surface`, such as `dashboard` or `ios`, is recorded as the human's reply surface; a denial reads `Denied` in the human's thread); `POST /questions/ask-blocking` registers a blocking structured question (tool permission) and holds the connection open until it is answered or the daemon's wait cap elapses, then returns the typed answer (fail-closed: a tool-permission question denies on timeout). Used by blocking transports such as the ACP broker and the Claude Code `PreToolUse` approval hook.
+- `/answer` records a typed answer to a structured question (an optional `surface`, such as `dashboard` or `ios`, is recorded as the human's reply surface; a denial reads `Denied` in the human's thread); `POST /questions/ask-blocking` registers a blocking structured question (tool permission) and holds the connection open until it is answered or the daemon's wait cap elapses, then returns the typed answer (fail-closed: a tool-permission question denies on timeout). Used by blocking transports such as the Claude Code `PreToolUse` approval hook and the OpenCode plugin, which withdraws a question answered at its own prompt with `/answer` and `outcome: "cancelled"`.
 - `/query` is a legacy blocking compatibility route. It opens a structured text ask through the ask lifecycle, waits for the recipient's answer/ack, and returns the old `{text, error, status}` response shape for existing clients.
 - `/inbox` routes read and answer the [human inbox](#human-inbox).
 - `/traces/{trace_id}` returns the recorded delivery stages for an ask (`correlation_id`) or notify (`delivery_id`) from the local delivery trace ledger.
@@ -305,12 +305,10 @@ The design is in `rfcs/transcript-provenance.md`.
 text says. For Claude Code these are `origin.kind`, `isMeta` and
 `isCompactSummary`; for Codex, whether the item carries the daemon's envelope.
 Every transport delivers the same envelope: the hooks (Claude Code's inbox,
-`origin.kind: peer`), the codex bridge, ACP prompts and the experimental channel (`origin.kind: channel`, inside the
+`origin.kind: peer`), the codex bridge and the experimental channel (`origin.kind: channel`, inside the
 runtime's `<channel>` element). Claude Code marks a prompt that starts with
-a peer envelope `peer` by reading its text, which is how an ACP delivery
-appears; that label is not authentication. A turn is bound to its sender only
-by the record check below. An ask over ACP carries no `ack(…)` line, since
-the prompt's reply answers it, and verifies without it.
+a peer envelope `peer` by reading its text; that label is not authentication.
+A turn is bound to its sender only by the record check below.
 
 **`verified: true`** means the envelope's message id names a stored message, and
 the envelope carries exactly that message's wire body:
@@ -471,9 +469,7 @@ A message from the human also records where it was sent from, as `surface` on `G
 
 `POST /ask` accepts optional `reply_delivery: "pull"` (default `"push"`). Pull
 mode is set before delivery so an immediate recipient reply is retained for
-`POST /asks/{correlation_id}/wait`, whether the recipient acks or an ACP
-runtime answers on the daemon's side (a runtime failure closes the ask as
-`send_failed` with the error as its reply). Callers without a registered peer may list
+`POST /asks/{correlation_id}/wait` when the recipient acks. Callers without a registered peer may list
 their outstanding asks with `GET /asks/pending?peer_id=<sender>&direction=outbound`.
 The wait endpoint still requires the original sender identity.
 The reply is also recorded as a `reply` message to the asker, unread and never pushed, so an asker that stopped waiting reads it in full with `GET /messages/{id}` (or `read_message`); it carries the ask's `correlation_id`. A `reply` message's text is the reply body (a decline reads `Declined: <reason>`). The `[ack #cid from @x]` frame is only on the wire, and its facts are the message's `kind`, `correlation_id` and `from`. For a cross-machine ask it is recorded on the asker's machine when the result settles there.

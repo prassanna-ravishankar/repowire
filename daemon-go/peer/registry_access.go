@@ -23,7 +23,7 @@ import (
 // subscriber set it wakes. Both are deliberately not redeclared here.
 
 // CheckAccess resolves sender/target and enforces circle access for a non-WS
-// dispatch (the ACP-broker / delivery path). Mirrors peer_registry.check_access:
+// dispatch (the delivery path). Mirrors peer_registry.check_access:
 // the target must resolve (unknown/ambiguous → non-nil err); from is best-effort
 // (nil for an unknown sender — notify proceeds, matching Python). A circle
 // boundary violation is a non-nil err. Roles that bypass circles

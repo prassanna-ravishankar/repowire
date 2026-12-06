@@ -68,9 +68,6 @@ func (r *recordingTransport) ConnectionPaneID(proto.PeerID) (string, bool) { ret
 func (r *recordingTransport) Ping(context.Context, proto.PeerID, time.Duration) (map[string]any, error) {
 	return nil, nil
 }
-func (r *recordingTransport) ACPRoute(*proto.Peer) (*service.ACPRouteDecision, bool) {
-	return nil, false
-}
 
 func (r *recordingTransport) received(id proto.PeerID) []map[string]any {
 	r.mu.Lock()

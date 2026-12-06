@@ -201,14 +201,14 @@ delegate("ask-c1a1c7dd", "parser-owner", note="owns the tokenizer")
 answer(correlation_id: str, option_id: str | None = None, text: str | None = None) -> str
 ```
 
-Answer a structured question carried on an ask. Pass `option_id` to select a choice, or `text` for a free-text answer. A bare `answer(cid)` records an acknowledged answer. Tool-permission questions also accept a denied outcome (**Deny** on the app, the dashboard, Telegram and Slack); ACP permission prompts deny by default on timeout.
+Answer a structured question carried on an ask. Pass `option_id` to select a choice, or `text` for a free-text answer. A bare `answer(cid)` records an acknowledged answer. Tool-permission questions also accept a denied outcome (**Deny** on the app, the dashboard, Telegram and Slack), and deny by default on timeout.
 
 When the asker is the human, the answer (like any `ack` reply) is stored in the human inbox as an `answer` item and shows under the human's message on every surface (threaded under it on Telegram).
 
 This is the typed counterpart to `ack` for questions such as tool approvals and future AskUserQuestion-style prompts. Plain asks still use `ack`; `/answer` rejects a plain ask so the existing `ack` retry semantics are not bypassed. If the asking peer is offline after a structured answer is recorded, the readable reply is stashed and redelivered on reconnect.
 
 ```text
-answer("acpperm-8b9c1f42", option_id="allow")
+answer("oc-perm-8b9c1f42", option_id="once")
 answer("ask-c1a1c7dd", text="Use the staging database")
 ```
 
@@ -231,8 +231,6 @@ responses and hook receipts may include nullable `repowire_session_id`,
 `from_repowire_session_id`, and `to_repowire_session_id` fields for grouping.
 
 If a hook-backed recipient without native active-delivery support is busy, `/notify` returns `delivery_state="queued"` and `reason="recipient_busy"`. Claude inbox and Codex App Server peers accept delivery while busy. An unavailable live transport similarly queues with `reason="queued_delivery"`. The notification is stored in SQLite and delivered once through the recipient's Stop hook or `repowire peer deliveries`, subject to the configured TTL and per-peer cap.
-
-For an ACP-brokered peer (experimental), a fire-and-forget `/notify` returns `delivery_state="delivered"` with `reason="broker_accepted"` rather than `transport_delivered`. The broker accepted the prompt task, but the ACP reply is discarded for notify, so this is *not* a runtime receipt — the daemon never learns whether the runtime completed it. Clients that need a real receipt must not treat `broker_accepted` as one.
 
 Peer resolution mirrors `ask`: ordinary peers remain in their own circle even when a foreign `circle=` is supplied, while circle-bypassing roles may target another circle explicitly.
 
@@ -272,8 +270,6 @@ The human peer and its surfaces are left out unless the user opted in with `huma
 ```text
 broadcast("rebasing main, hold pushes for ~5 min")
 ```
-
-ACP-brokered peers (experimental) are included in the fan-out: each receives the broadcast text as a fire-and-forget prompt through the broker (reply discarded), the same broker-accepted semantics as an ACP `notify_peer`. They appear in the response's `sent_to` on broker handoff, not on runtime completion.
 
 ### `ask_many` / `ask_many_result`
 
@@ -532,7 +528,7 @@ Return terminal result JSON for a job, or `result_state="not_ready"` with the cu
 job_cancel(job_id: str, reason: str = "cancel_requested") -> str
 ```
 
-Request cancellation for a tracked work job. Returns status JSON. Queued jobs move directly to `cancelled`; running, delivered, awaiting-input, or blocked jobs record `cancel_requested` and remain pending until an executor reports a terminal state. When the daemon already owns a live ACP session for the job's assigned peer, it attempts a bounded protocol `session/cancel` and reports the result in `status.protocol_cancel`. If there is no live session/execution link, `protocol_cancel` reports `unavailable` rather than claiming runtime cancellation.
+Request cancellation for a tracked work job. Returns status JSON. Queued jobs move directly to `cancelled`; running, delivered, awaiting-input, or blocked jobs record `cancel_requested` and remain pending until an executor reports a terminal state. There is no protocol-level cancel of a running runtime turn, so `status.protocol_cancel` is null; a per-fire spawned executor is released instead.
 
 ### `spawn_peer`
 

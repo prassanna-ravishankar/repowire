@@ -157,20 +157,6 @@ export interface DaemonHealth {
     runtime_available?: boolean;
     last_error?: string | null;
   };
-  acp_broker?: {
-    status?: string;
-    enabled?: boolean;
-    sdk_available?: boolean;
-    manager_initialized?: boolean;
-    configured_peers?: number;
-    active_clients?: number;
-    in_flight?: number;
-    last_error?: string | null;
-    permissions?: {
-      pending?: number;
-      last_error?: string | null;
-    };
-  };
 }
 
 export interface AttachmentRef {

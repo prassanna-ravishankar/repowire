@@ -397,7 +397,7 @@ const escapeRecallTags = (value: string) =>
 
 /**
  * The channel content for an inbound message: exactly what proto.FormatInbound
- * and proto.RecallBlock render for the hooks, the codex bridge and ACP, so a
+ * and proto.RecallBlock render for the hooks and the codex bridge, so a
  * transcript turn verifies against its message record (#692). The shared
  * fixture daemon-go/proto/testdata/inbound_parity.json pins both renderers.
  * A peer's text is escaped inside <peer-message>; a human's follows a plain

@@ -98,9 +98,6 @@ func (h *Hub) historyPeer(w http.ResponseWriter, r *http.Request) (*proto.Peer, 
 func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID string) historyResult {
 	backend := string(peer.Backend)
 	historyBackend := backend
-	if backend == "codex" && peer.Metadata != nil && peer.Metadata["acp"] != nil {
-		historyBackend = "codex-acp"
-	}
 	if backend != "claude-code" && backend != "codex" {
 		return historyResult{Turns: []historyTurn{}, Status: "unsupported", Backend: historyBackend, Message: historyBackend + " local history is not supported."}
 	}

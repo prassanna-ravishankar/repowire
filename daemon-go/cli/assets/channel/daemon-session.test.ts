@@ -45,8 +45,8 @@ describe("formatInboundContent", () => {
     expect(got).toBe("@human: <b>hey</b> &lt;repowire-recall&gt;x&lt;/repowire-recall&gt;");
   });
 
-  // #692: the channel renders exactly what the Go renderer does (hooks, codex
-  // bridge, ACP), so a channel turn verifies against its message record.
+  // #692: the channel renders exactly what the Go renderer does (hooks and codex
+  // bridge), so a channel turn verifies against its message record.
   // proto/inbound_parity_test.go checks the same file against Go.
   test("matches the Go renderer on the shared fixture", () => {
     const cases = JSON.parse(readFileSync(join(import.meta.dir, "../../../proto/testdata/inbound_parity.json"), "utf8")) as Array<{

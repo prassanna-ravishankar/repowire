@@ -304,33 +304,6 @@ func TestPullDefaultPushesTheSeedAndPeersThatCannotPull(t *testing.T) {
 	}
 }
 
-// acpTransport routes every peer over ACP.
-type acpTransport struct{ *fakeTransport }
-
-func (acpTransport) ACPRoute(p *proto.Peer) (*ACPRouteDecision, bool) {
-	return &ACPRouteDecision{PeerID: p.PeerID}, true
-}
-
-// An ACP session is started without MCP tools, so it has no read_message:
-// it is pushed whatever the default or its recorded mode.
-func TestACPRecipientIsAlwaysPushed(t *testing.T) {
-	ctx := context.Background()
-	beta := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
-	messages := NewMessages(newMessageStore(t)).WithDefaultMode(MessageDeliveryPull)
-	if err := messages.SetMode(ctx, beta.PeerID, MessageDeliveryPull); err != nil {
-		t.Fatal(err)
-	}
-	f := &fakeTransport{}
-	acp := NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{beta}}, newRouterWithFake(f), acpTransport{f}, NewAskTracker(0), nil).WithMessages(messages)
-	if got := acp.MessageMode(ctx, beta); got != MessageDeliveryPush {
-		t.Fatalf("ACP recipient's mode = %q", got)
-	}
-	ws := NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{beta}}, newRouterWithFake(f), f, NewAskTracker(0), nil).WithMessages(messages)
-	if got := ws.MessageMode(ctx, beta); got != MessageDeliveryPull {
-		t.Fatalf("WS recipient's mode = %q", got)
-	}
-}
-
 // A broadcast is recorded once per recipient: each frame carries its own
 // message_id, a pull recipient gets a nudge, and a push recipient's copy is
 // read on send.
@@ -395,24 +368,6 @@ func TestFailedBroadcastSendDiscardsTheCopy(t *testing.T) {
 	}
 	if list, err := messages.List(ctx, state.PeerMessageFilter{PeerID: string(beta.PeerID)}); err != nil || len(list) != 0 {
 		t.Fatalf("beta's messages after a failed send = %+v (%v)", list, err)
-	}
-}
-
-// An ACP recipient whose prompt is refused is reported as failed, with the
-// fanout's own failures, and its copy is discarded.
-func TestFailedACPBroadcastIsReported(t *testing.T) {
-	ctx := context.Background()
-	alpha := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
-	beta := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
-	messages := NewMessages(newMessageStore(t))
-	f := &fakeTransport{}
-	d := NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{alpha, beta}}, newRouterWithFake(f), acpTransport{f}, NewAskTracker(0), nil).WithMessages(messages)
-	sent, failed := d.Broadcast(ctx, "alpha", "deploy at noon", nil, false)
-	if len(sent) != 0 || len(failed) != 1 || failed[0].PeerID != beta.PeerID {
-		t.Fatalf("sent = %v, failed = %v", sent, failed)
-	}
-	if list, err := messages.List(ctx, state.PeerMessageFilter{PeerID: string(beta.PeerID)}); err != nil || len(list) != 0 {
-		t.Fatalf("beta's messages after a refused prompt = %+v (%v)", list, err)
 	}
 }
 
