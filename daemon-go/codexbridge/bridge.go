@@ -1134,7 +1134,22 @@ func (p *threadPeer) restoreIdentity(ctx context.Context) error {
 	return nil
 }
 
+// acceptsDirectInput is false once the runtime said, or a refusal showed, that
+// this thread takes no direct App Server input (a multi-agent v2 sub-agent).
+// Injecting into it again only gets the same refusal, on every reconnect.
+func (p *threadPeer) acceptsDirectInput() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.provenance.Addressable || p.provenance.AddressableReason != reasonDirectInputDenied
+}
+
+// ensureContext injects the mesh context once. A thread that refuses direct
+// input is skipped without marking it done, so it gets the context if the
+// runtime later reports it accepts input.
 func (p *threadPeer) ensureContext(ctx context.Context) error {
+	if !p.acceptsDirectInput() {
+		return nil
+	}
 	state := hooks.ReadRuntimeIdentity("codex", p.id)
 	if injected, _ := state["mesh_context_injected"].(bool); injected {
 		return nil
@@ -1166,6 +1181,9 @@ func (p *threadPeer) ensureContext(ctx context.Context) error {
 }
 
 func (p *threadPeer) injectDescriptionReminder(ctx context.Context) error {
+	if !p.acceptsDirectInput() {
+		return nil
+	}
 	p.mu.Lock()
 	peerID := p.peerID
 	p.mu.Unlock()

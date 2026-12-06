@@ -1081,3 +1081,73 @@ func TestResumeDuringTeardownWaitsForIt(t *testing.T) {
 		t.Fatal("the old teardown's closed marker outlived the resumed registration")
 	}
 }
+
+// A multi-agent v2 sub-agent refuses direct input. Once refused, the bridge
+// stops injecting into it: a reconnect sends nothing (#981), and a later
+// explicit runtime verdict that it accepts input lets the context through.
+func TestMeshContextSkipsThreadsThatRefuseDirectInput(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	requests := make(chan map[string]any, 4)
+	var deny atomic.Bool
+	deny.Store(true)
+	appServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _ := websocket.Accept(w, r, nil)
+		defer conn.CloseNow()
+		for {
+			var request map[string]any
+			if wsjson.Read(ctx, conn, &request) != nil {
+				return
+			}
+			requests <- request
+			if deny.Load() {
+				_ = wsjson.Write(ctx, conn, map[string]any{"id": request["id"], "error": map[string]any{"code": -32600, "message": directInputDenied}})
+				continue
+			}
+			_ = wsjson.Write(ctx, conn, map[string]any{"id": request["id"], "result": map[string]any{}})
+		}
+	}))
+	defer appServer.Close()
+	appConn, _, _ := websocket.Dial(ctx, "ws"+strings.TrimPrefix(appServer.URL, "http"), nil)
+	peerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"peers": []any{map[string]any{"peer_id": "repow-sub", "display_name": "sub", "status": "online"}}})
+	}))
+	defer peerServer.Close()
+	b := &Bridge{ctx: ctx, app: appConn, pending: map[int64]chan rpcReply{}, threads: map[string]*threadPeer{}, daemonHTTP: peerServer.URL}
+	go b.readApp(appConn)
+	p := &threadPeer{bridge: b, id: "thread-sub", cwd: "/work/repo", circle: "mesh", circleSrc: "fallback", role: "agent", peerID: "repow-sub", displayName: "sub"}
+
+	// First connect: the runtime refuses, and the thread is demoted.
+	err := p.ensureContext(ctx)
+	if err == nil || !strings.Contains(err.Error(), directInputDenied) {
+		t.Fatalf("first inject err = %v", err)
+	}
+	<-requests
+	p.demoteIfDenied(ctx, err)
+
+	// Reconnects and finished turns: nothing is sent to a refusing thread.
+	for i := 0; i < 3; i++ {
+		if err := p.ensureContext(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.injectDescriptionReminder(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case again := <-requests:
+		t.Fatalf("injected into a refusing thread: %#v", again)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// The runtime later says it accepts input: the context goes in once.
+	deny.Store(false)
+	p.reclassify(map[string]any{"canAcceptDirectInput": true})
+	if err := p.ensureContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if request := <-requests; stringValue(request, "method") != "thread/inject_items" {
+		t.Fatalf("method = %q", stringValue(request, "method"))
+	}
+}
