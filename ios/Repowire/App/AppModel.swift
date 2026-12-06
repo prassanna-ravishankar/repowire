@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import OSLog
 import Observation
 import RepowireKit
@@ -75,6 +76,9 @@ final class AppModel {
     }
 
     private(set) var connectionGeneration: UInt64 = 0
+    private var readRetry = ReadRetry()
+    private var retryTask: Task<Void, Never>?
+    private let network = NWPathMonitor()
     private var eventCursor: String?
     private var service: (any MeshService)?
     private var streamTask: Task<Void, Never>?
@@ -95,6 +99,12 @@ final class AppModel {
         self.fixtures = fixtures
         chosenOrchestratorId = UserDefaults.standard.string(forKey: Keys.orchestrator)
         chatPeerId = fixtures ? nil : UserDefaults.standard.string(forKey: Keys.chatPeer)
+        // The network back: an owed read retries at once.
+        network.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in self?.retryNow() }
+        }
+        network.start(queue: .main)
         if onboarding { return }
         #if DEBUG
             // `-relayURL <url> -relayKey <key>`: live end-to-end runs without the Keychain.
@@ -420,8 +430,43 @@ final class AppModel {
         }
     }
 
+    // MARK: Read retry
+
+    /// A counts or thread read failed with the stream still up: read again
+    /// with backoff until one lands (ReadRetry). The thread rereads on the
+    /// signal a landed retry bumps.
+    func readFailed() {
+        let wait = readRetry.failed()
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled else { return }
+            await self?.retryReads()
+        }
+    }
+
+    private func readLanded() {
+        guard readRetry.pending else { return }
+        readRetry.landed()
+        retryTask?.cancel()
+        retryTask = nil
+    }
+
+    /// The foreground or the network is back: an owed retry runs at once.
+    func retryNow() {
+        guard readRetry.pending else { return }
+        retryTask?.cancel()
+        retryTask = Task { await retryReads() }
+    }
+
+    private func retryReads() async {
+        conversationSignal += 1
+        await reloadConversations()
+    }
+
     /// Back in the foreground after a while: reconnect, which also resyncs.
     func resume(after away: TimeInterval) {
+        retryNow()
         guard let service, case .connected = phase, away > 10 else { return }
         streamTask?.cancel()
         streamTask = Task { await run(service) }
@@ -478,7 +523,15 @@ final class AppModel {
     }
 
     func reloadConversations() async {
-        guard let list = try? await service?.conversations() else { return }
+        guard let service else { return }
+        let list: ConversationList
+        do {
+            list = try await service.conversations()
+        } catch {
+            readFailed()
+            return
+        }
+        readLanded()
         learn(list.conversations.map { ($0.peer, $0.remote) })
         // Only on a change: an @Observable set redraws its readers even when equal.
         if conversations != list.conversations { conversations = list.conversations }

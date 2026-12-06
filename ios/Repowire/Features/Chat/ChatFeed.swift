@@ -67,6 +67,8 @@ import RepowireKit
         } catch {
             guard read == generation, !Task.isCancelled else { return }
             self.error = error as? MeshError ?? .server(status: 0, message: error.localizedDescription)
+            // The stream may still be up: nothing else would read again.
+            model.readFailed()
         }
     }
 

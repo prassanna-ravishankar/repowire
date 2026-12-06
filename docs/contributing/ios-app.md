@@ -63,6 +63,8 @@ All traffic goes through the relay tunnel with `Authorization: Bearer <relay key
 
 Chat renders only what the Direct projection returns, plus your sends until the daemon's item for each arrives (matched by the `id` that `POST /conversation` returns). Open questions are the projection's items with `kind: ask` and `state: open`; `question_scope: tool_permission` marks an approval. Counts are the daemon's: `open_asks_count` and `unread_count` per row of `GET /conversations`, and the `*` row for totals. An item is marked read when `unread` is set, `source` is `inbox`, it is not from the human, and at least half of it has been on screen with the app active, which is the web's rule.
 
+A failed counts or thread read while the event stream stays up is retried with backoff (2 s doubling to 30 s) until one lands, and at once when the app comes to the front or the network comes back (`RepowireKit/ReadRetry.swift`). Nothing is scheduled while reads succeed.
+
 The scroll rules live in `RepowireKit/ThreadFollow.swift` and are unit tested: follow arrivals only at the bottom, never while the reader's finger or momentum is moving the list, never for content that fits on screen; count arrivals while scrolled up for the jump button; and always follow your own send.
 
 Jobs, history search, file metadata, share links and forward keep their `RelayAPI` routes and Kit tests but have no screen in the app.
