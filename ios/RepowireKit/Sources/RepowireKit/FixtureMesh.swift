@@ -25,6 +25,12 @@ public actor FixtureMesh: MeshService {
     private var recurringList: [RecurringJob]
     private var recordedRuns: [RecordedJobRun]
     private var inboxItems: [InboxItem]
+    /// The human's own sends, as the Direct view projects them.
+    private var humanItems: [ConversationItem] = []
+    /// `trickle`: the orchestrator posts a few notes once its thread is read,
+    /// for checking how the thread follows new messages.
+    private let trickle: Bool
+    private var trickling = false
     /// Each stream and the machine it follows (nil: home).
     private var continuations: [UUID: (machine: String?, continuation: AsyncThrowingStream<MeshEvent, Error>.Continuation)] = [:]
     private var sequence = 0
@@ -52,8 +58,10 @@ public actor FixtureMesh: MeshService {
         now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
         commandActivityFixture: CommandActivityFixture? = nil,
-        filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil
+        filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil, trickle: Bool = false,
+        oldAsk: Bool = false
     ) {
+        self.trickle = trickle
         self.filesMetadataFixture = filesMetadataFixture
         self.commandReadFailures = commandActivityFixture == .readUnavailable ? 1 : 0
         self.commandActivityFixture = commandActivityFixture
@@ -106,7 +114,7 @@ public actor FixtureMesh: MeshService {
         inboxItems = [
             InboxItem(
                 id: "inb-1", kind: "notify", from: "infra", text: "Relay staging is up. Health check passes on all three regions.",
-                createdAt: stamp(42)),
+                createdAt: stamp(42), fromPeerId: "p-infra"),
             InboxItem(
                 id: "inb-2", kind: "ask", from: "docs", text: "Which relay host should the push guide use in examples?",
                 createdAt: stamp(9), correlationId: "ask-docs-1", answerable: true, fromPeerId: "p-docs"),
@@ -132,6 +140,39 @@ public actor FixtureMesh: MeshService {
                 text: "Slice 2 is the conversation view; the iOS agent is building it now. Build 4 follows when it lands.",
                 createdAt: stamp(1), correlationId: "ask-dash-1", fromPeerId: "p-orch"),
         ]
+        // The structured questions behind the two asks, as the daemon's inbox carries them.
+        let questions = log.filter { $0.question != nil }
+        for index in inboxItems.indices {
+            let cid = inboxItems[index].correlationId
+            if let event = questions.first(where: { $0.correlationId == cid }) { inboxItems[index].question = event.question }
+        }
+        // A working history with the orchestrator, long enough to scroll.
+        let history: [(Bool, String)] = [
+            (true, "Morning. What's the plan for the relay fix?"),
+            (false, "Backend has the migration; I'll stage the relay fix behind it and run the soak overnight."),
+            (true, "Keep the soak to one region first."),
+            (false, "Done: eu-west only. Health checks are green after 40 minutes."),
+            (true, "Good. Roll it to the other two."),
+            (false, "Rolling. us-east is green; ap-south is draining connections now."),
+            (true, "Any errors on the drain?"),
+            (false, "Two reconnect storms, both under 3 s. Within budget; no user-visible drops."),
+            (true, "Ship the notes when ap-south settles."),
+            (false, "Notes are drafted. Docs is waiting on one question from you before the push guide goes out."),
+            (true, "I'll answer it now."),
+            (false, "Thanks. Web has the empty states up for review; I'll ping you when it's ready."),
+        ]
+        for (offset, line) in history.enumerated() {
+            let at = stamp(Double(200 - offset * 12))
+            if line.0 {
+                humanItems.append(
+                    Self.humanItem(id: "inb-h-hist-\(offset)", to: "p-orch", name: "orchestrator", text: line.1, at: at, state: "answered"))
+            } else {
+                inboxItems.append(
+                    InboxItem(
+                        id: "inb-o-hist-\(offset)", kind: "notify", from: "orchestrator", text: line.1, createdAt: at, read: true,
+                        fromPeerId: "p-orch"))
+            }
+        }
         transcripts = [
             "orchestrator": [
                 FixtureMesh.turn(
@@ -230,6 +271,23 @@ public actor FixtureMesh: MeshService {
                     tag the release, post the notes, and switch the hosted daemon. Nothing else is blocked.
                     """,
                 createdAt: stamp(20), read: true, fromPeerId: "p-orch"))
+        if oldAsk {
+            // An open ask older than the newest page: sixty notes came after it.
+            var ask = InboxItem(
+                id: "inb-old-ask", kind: "ask", from: "orchestrator", text: "Can I rotate the relay key tonight?",
+                createdAt: stamp(900), correlationId: "ask-orch-old", answerable: true, fromPeerId: "p-orch")
+            ask.question = AskQuestion(
+                kind: "choice", prompt: "Can I rotate the relay key tonight?",
+                options: [QuestionOption(id: "yes", title: "Yes"), QuestionOption(id: "later", title: "Wait a day")], blocking: false,
+                scope: "mesh_ask")
+            inboxItems.append(ask)
+            for index in 1...60 {
+                inboxItems.append(
+                    InboxItem(
+                        id: "inb-old-note-\(index)", kind: "notify", from: "orchestrator", text: "Routine note \(index).",
+                        createdAt: stamp(Double(800 - index * 10)), read: true, fromPeerId: "p-orch"))
+            }
+        }
         if nameless {
             // A record home holds no name for (daemon #829): its naming items
             // aged out. Only remote{} says who: an agent on spare-box.
@@ -535,55 +593,31 @@ public actor FixtureMesh: MeshService {
 
     public func revokeShare(id: String) async throws {}
 
-    /// One frame, then held open, as a quiet pane is.
-    public nonisolated func paneStream(peerId: String) -> AsyncThrowingStream<PaneSnapshot, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    continuation.yield(try await self.pane(peerId: peerId))
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-
-    /// The backend's pane mid-test run, in colour; every other agent has none.
-    public func pane(peerId: String) async throws -> PaneSnapshot {
-        guard peerList.first(where: { $0.peerId == peerId })?.name == "backend" else {
-            throw PaneUnavailable(code: "missing_pane", hint: "This agent runs without a terminal pane (an app-server session).")
-        }
-        let esc = "\u{1B}["
-        let lines = [
-            "\(esc)1m\(esc)38;5;75m●\(esc)0m Running the race tests next",
-            "",
-            "\(esc)2m$\(esc)22m go test -race ./...",
-            "\(esc)32mok  \(esc)0m  repowire/daemon-go/peer      2.114s",
-            "\(esc)32mok  \(esc)0m  repowire/daemon-go/service   6.882s",
-            "\(esc)31mFAIL\(esc)0m  repowire/daemon-go/state     0.913s",
-            "\(esc)31m    --- FAIL: TestSessionBindingsImport (0.02s)\(esc)0m",
-            "        bindings_test.go:48: legacy import ran twice",
-            "",
-            "\(esc)7m approve? \(esc)27m rm testdata/*.db  \(esc)38;2;224;177;74m[waiting for you]\(esc)0m",
-        ]
-        return PaneSnapshot(
-            paneId: "%3", cols: 80, rows: lines.count, capturedAt: FixtureMesh.iso(.now), text: lines.joined(separator: "\n"))
-    }
-
     public func upload(_ data: Data, filename: String, contentType: String) async throws -> AttachmentRef {
         guard data.count <= AttachmentRef.maxBytes else { throw MeshError.attachmentTooLarge(bytes: data.count) }
         return AttachmentRef(
             id: nextID(), path: "~/.repowire/attachments/\(filename)", filename: filename, size: data.count, contentType: contentType)
     }
 
-    public func send(
-        _ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef], inReplyTo: String?
+    private func send(
+        _ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef], inReplyTo: String? = nil
     ) async throws -> SendResult {
         guard let peer = peerList.first(where: { $0.peerId == peerId }) else {
             throw MeshError.server(status: 404, message: "Unknown peer")
         }
         let cid = mode == .ask ? "ask-\(nextID())" : nil
+        // A reply to one of its open asks answers it (daemon #734).
+        if let inReplyTo, let asked = inboxItems.first(where: { $0.id == inReplyTo && $0.needsReply }),
+            let answered = asked.correlationId
+        {
+            settle(correlationId: answered, text: text)
+            return SendResult(correlationId: answered, answered: "answered")
+        }
+        humanItems.append(
+            Self.humanItem(
+                id: "inb-h-\(nextID())", to: peer.peerId, name: peer.name, text: text, at: FixtureMesh.iso(.now),
+                state: peer.status == .offline ? "queued" : "open", correlationId: cid, inReplyTo: inReplyTo))
+        append(MeshEvent(id: nextID(), type: "conversation_item", timestamp: FixtureMesh.iso(.now)))
         var turns = transcripts[peer.name] ?? []
         // The daemon's envelope for a human sender (formatInboundMessage).
         var turn = FixtureMesh.turn(
@@ -675,12 +709,19 @@ public actor FixtureMesh: MeshService {
         query.toPeerId = remoteId
         query.toRemote = ref
         append(query)
+        // Home's record of the send, filed under the remote id.
+        let itemId = "inb-h-\(nextID())"
+        humanItems.append(
+            Self.humanItem(
+                id: itemId, to: remoteId, name: peer.name, text: text, at: FixtureMesh.iso(.now), state: "open", correlationId: cid,
+                inReplyTo: nil))
+        append(MeshEvent(id: nextID(), type: "conversation_item", timestamp: FixtureMesh.iso(.now)))
         Task {
             await self.answerLater(cid, from: peer, as: (remoteId, ref))
             try? await Task.sleep(for: .milliseconds(1500))
             self.chat(peer, "assistant", "Benchmarks done: relay p50 is 41 ms.")
         }
-        return ConversationSent(peer: remoteId, correlationId: cid)
+        return ConversationSent(id: itemId, peer: remoteId, correlationId: cid)
     }
 
     /// A turn in a build-box agent's transcript, and its `chat_turn` on that
@@ -703,12 +744,16 @@ public actor FixtureMesh: MeshService {
             createdAt: FixtureMesh.iso(.now), correlationId: cid, fromPeerId: remote?.id ?? peer.peerId)
         item.fromRemote = remote?.ref
         inboxItems.append(item)
+        for index in humanItems.indices where humanItems[index].correlationId == cid { humanItems[index].state = "answered" }
         append(MeshEvent(id: nextID(), type: "ack", timestamp: FixtureMesh.iso(.now), from: peer.name, correlationId: cid))
         append(MeshEvent(id: nextID(), type: "inbox_item", timestamp: FixtureMesh.iso(.now)))
     }
 
     public func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws {
-        settle(correlationId: correlationId, text: text ?? optionId ?? outcome)
+        // The daemon keeps the answer's words: the option's title, as chosen.
+        let asked = inboxItems.first { $0.correlationId == correlationId }
+        let title = asked?.question?.options.flatMap { $0.first { $0.id == optionId }?.title }
+        settle(correlationId: correlationId, text: text ?? title ?? optionId ?? outcome)
     }
 
     public func inbox() async throws -> [InboxItem] { inboxItems.reversed() }
@@ -722,7 +767,7 @@ public actor FixtureMesh: MeshService {
             return try filesMetadataPage(mode: filesMetadataFixture, peer: peer, zoom: zoom)
         }
         let human = Party(peerId: "p-human", name: "human", role: "human")
-        let items = inboxItems.compactMap { item -> ConversationItem? in
+        let items: [ConversationItem] = inboxItems.compactMap { item -> ConversationItem? in
             guard let peerId = item.fromPeerId, peer == ConversationSummary.everyAgent || peer == peerId else { return nil }
             let state: String? =
                 switch item.askState {
@@ -743,6 +788,7 @@ public actor FixtureMesh: MeshService {
                 questionKind: item.question.map { $0.kind },
                 options: item.question?.options.map { $0.map { ItemOption(id: $0.id, title: $0.title) } },
                 answer: item.replyText.map { ItemAnswer(text: $0) })
+            projected.questionScope = item.question?.scope
             projected.remote = item.fromRemote
             // The full body up to 8 KB, as the daemon sends it from v0.22.0.
             if !excerptOnly {
@@ -751,8 +797,23 @@ public actor FixtureMesh: MeshService {
             }
             return projected
         }
-        .sorted { $0.createdAt < $1.createdAt }
-        return ConversationPage(peer: peer, zoom: zoom, items: Array(items.suffix(limit)), older: nil, openAsks: openAsks())
+        let mine = humanItems.filter { peer == ConversationSummary.everyAgent || $0.peer == peer }
+        if trickle, peer == "p-orch", !trickling {
+            trickling = true
+            Task { await self.trickleNotes() }
+        }
+        let all = (items + mine).sorted { $0.createdAt < $1.createdAt }
+        // Pages the way the daemon does: newest `limit`, `older` to go back.
+        let end: Int
+        switch cursor {
+        case .before(let id): end = all.firstIndex { $0.id == id } ?? all.count
+        // The page ending at the item (the daemon centres it; either holds it).
+        case .around(let id): end = (all.firstIndex { $0.id == id } ?? all.count - 1) + 1
+        default: end = all.count
+        }
+        let start = max(0, end - limit)
+        return ConversationPage(
+            peer: peer, zoom: zoom, items: Array(all[start..<end]), older: start > 0 ? all[start].id : nil, openAsks: openAsks())
     }
 
     private func filesMetadataPage(mode: FilesMetadataFixture, peer: String, zoom: Zoom) throws -> ConversationPage {
@@ -832,7 +893,7 @@ public actor FixtureMesh: MeshService {
         if let cid = item.correlationId {
             settle(correlationId: cid, text: optionId ?? text)
         } else {
-            _ = try await send(text, to: item.fromPeerId ?? "p-\(item.from)", mode: .ask, attachments: [])
+            _ = try await send(text, to: item.fromPeerId ?? "p-\(item.from)", mode: .ask, attachments: [], inReplyTo: nil)
         }
         markReplied(itemId)
     }
@@ -844,6 +905,9 @@ public actor FixtureMesh: MeshService {
             MeshEvent(
                 id: nextID(), type: "ack", timestamp: FixtureMesh.iso(.now), from: RelayAPI.senderName, text: text,
                 correlationId: correlationId))
+        for index in inboxItems.indices where inboxItems[index].correlationId == correlationId && inboxItems[index].kind == "ask" {
+            inboxItems[index].replyText = text
+        }
         for item in inboxItems where item.correlationId == correlationId { markReplied(item.id) }
     }
 
@@ -1044,12 +1108,6 @@ public actor FixtureMesh: MeshService {
         try await transcript(peerId: peerId, limit: limit, before: before)
     }
 
-    public func pane(peerId: String, machine: String?) async throws -> PaneSnapshot { try await pane(peerId: peerId) }
-
-    public nonisolated func paneStream(peerId: String, machine: String?) -> AsyncThrowingStream<PaneSnapshot, Error> {
-        paneStream(peerId: peerId)
-    }
-
     public func spawnConfig(machine: String?) async throws -> SpawnConfig {
         let backends = Self.machineList.first { $0.id == (machine ?? "studio") }?.backends ?? []
         return SpawnConfig(
@@ -1075,6 +1133,32 @@ public actor FixtureMesh: MeshService {
         // What the daemon emits when an agent registers (no status yet: a roster change).
         append(MeshEvent(id: nextID(), type: "peer_online", timestamp: FixtureMesh.iso(.now), from: name))
         return name
+    }
+
+    /// The human's send as the Direct view shows it.
+    static func humanItem(
+        id: String, to peerId: String, name: String, text: String, at: String, state: String, correlationId: String? = nil,
+        inReplyTo: String? = nil
+    ) -> ConversationItem {
+        var item = ConversationItem(
+            id: id, source: "inbox", kind: .message, peer: peerId, peerName: name,
+            from: Party(peerId: "p-human", name: "human", role: "human"), to: Party(peerId: peerId, name: name, role: "agent"),
+            excerpt: excerpt(text), createdAt: at, unread: false, state: state, correlationId: correlationId, inReplyTo: inReplyTo,
+            surface: "ios")
+        item.text = text
+        return item
+    }
+
+    /// Notes from the orchestrator, a second and a half apart.
+    private func trickleNotes() async {
+        for index in 1...6 {
+            try? await Task.sleep(for: .milliseconds(1500))
+            inboxItems.append(
+                InboxItem(
+                    id: "inb-trickle-\(index)", kind: "notify", from: "orchestrator", text: "Progress note \(index) of 6.",
+                    createdAt: FixtureMesh.iso(.now), fromPeerId: "p-orch"))
+            append(MeshEvent(id: nextID(), type: "conversation_item", timestamp: FixtureMesh.iso(.now)))
+        }
     }
 
     static func peer(

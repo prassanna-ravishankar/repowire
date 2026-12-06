@@ -1,0 +1,408 @@
+import RepowireKit
+import SwiftUI
+
+/// What a thread shows, in order: the daemon's items, a time line where the
+/// conversation paused, and your sends still on their way.
+nonisolated enum ThreadRow: Identifiable, Equatable {
+    case pause(id: String, date: Date)
+    case item(ConversationItem)
+    case outgoing(AppModel.Outgoing)
+
+    var id: String {
+        switch self {
+        case .pause(let id, _): id
+        case .item(let item): item.id
+        case .outgoing(let outgoing): "out-\(outgoing.id)"
+        }
+    }
+
+    /// Yours: your messages and sends. The thread always shows them.
+    var isYours: Bool {
+        switch self {
+        case .pause: false
+        case .item(let item): item.isFromHuman
+        case .outgoing: true
+        }
+    }
+
+    /// Only rows a person reads count as new; a time line does not.
+    var isMessage: Bool { if case .pause = self { false } else { true } }
+
+    static let pause: TimeInterval = 10 * 60
+
+    static func build(_ items: [ConversationItem], outgoing: [AppModel.Outgoing]) -> [ThreadRow] {
+        var rows: [ThreadRow] = []
+        var previous: Date?
+        func add(_ row: ThreadRow, at date: Date?) {
+            if let date, previous.map({ date.timeIntervalSince($0) > pause }) ?? true {
+                rows.append(.pause(id: "pause-\(row.id)", date: date))
+            }
+            previous = date ?? previous
+            rows.append(row)
+        }
+        for item in items where item.kind != .activity { add(.item(item), at: item.date) }
+        for send in outgoing { add(.outgoing(send), at: send.sentAt) }
+        return rows
+    }
+}
+
+/// One row of the thread.
+struct ThreadRowView: View {
+    @Environment(AppModel.self) private var model
+    let row: ThreadRow
+    let feed: ChatFeed
+
+    var body: some View {
+        switch row {
+        case .pause(_, let date): PauseLine(date: date)
+        case .outgoing(let outgoing): OutgoingBubble(outgoing: outgoing)
+        case .item(let item):
+            switch item.kind {
+            case .ask where item.isOpenAsk: AskCard(item: item, text: feed.body(of: item))
+            case .notice:
+                Label(MarkdownBlocks.plainLine(item.excerpt), systemImage: "megaphone")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.Palette.muted)
+                    .frame(maxWidth: .infinity)
+            default: MessageRow(item: item, feed: feed)
+            }
+        }
+    }
+}
+
+/// A message, yours or the agent's, with its reply link and its state.
+private struct MessageRow: View {
+    @Environment(AppModel.self) private var model
+    let item: ConversationItem
+    let feed: ChatFeed
+
+    var body: some View {
+        VStack(alignment: item.isFromHuman ? .trailing : .leading, spacing: Theme.Space.xxs) {
+            Bubble(
+                text: feed.body(of: item), mine: item.isFromHuman, caption: caption, tag: tag, date: item.date,
+                quoted: quoted, item: item)
+            ShowAll(item: item, feed: feed)
+            // Your answer folds under the ask it answers.
+            if item.kind == .ask, let answer = item.answer?.text, !answer.isEmpty {
+                Bubble(text: answer, mine: true, caption: "Your answer", date: nil, quoted: nil, item: nil)
+            }
+        }
+    }
+
+    /// The start of the message this one replies to, when it is loaded.
+    private var quoted: String? {
+        let link = item.inReplyTo ?? (item.isFromHuman ? nil : item.correlationId)
+        guard let link, link != item.id else { return nil }
+        let original = feed.items.first { $0.id == link || ($0.correlationId == link && $0.isFromHuman) }
+        return original.map { MarkdownBlocks.plainLine(feed.body(of: $0)) }
+    }
+
+    /// Where your own send stands, in the daemon's words (#767).
+    private var caption: String? {
+        guard item.isFromHuman else { return nil }
+        return switch item.state {
+        case "failed": "Not delivered"
+        case "queued": "Queued until \(model.name(key: item.peer)) is back"
+        case "open": "Waiting for a reply"
+        case "declined": "Declined"
+        case "withdrawn": "Withdrawn"
+        case "expired": "Expired"
+        case "lost": "Lost"
+        default: nil
+        }
+    }
+
+    /// A settled ask: answered, withdrawn, expired.
+    private var tag: Bubble.Tag? {
+        guard item.kind == .ask else { return nil }
+        if let resolution = item.resolution {
+            let by = resolution.byName?.nilIfEmpty ?? (resolution.by == "daemon" ? "the daemon" : "its sender")
+            let text: String =
+                switch resolution.state {
+                case "withdrawn": "Withdrawn by \(by)"
+                case "resolved": "Resolved by \(by)"
+                case "expired": "Expired"
+                case "lost": "Lost"
+                default: "Closed"
+                }
+            return Bubble.Tag(text: text, symbol: "minus.circle", tint: Theme.Palette.muted)
+        }
+        return switch item.state {
+        case "answered": Bubble.Tag(text: "Answered", symbol: "checkmark", tint: Theme.Palette.muted)
+        case "expired": Bubble.Tag(text: "Expired", symbol: "clock", tint: Theme.Palette.muted)
+        case "lost", "closed": Bubble.Tag(text: item.state == "lost" ? "Lost" : "Closed", symbol: "minus.circle", tint: Theme.Palette.muted)
+        default: nil
+        }
+    }
+}
+
+/// A bubble: yours on the right in the accent, the agent's on the left in grey.
+struct Bubble: View {
+    struct Tag {
+        var text: String
+        var symbol: String
+        var tint: Color
+    }
+
+    let text: String
+    let mine: Bool
+    var caption: String?
+    var tag: Tag?
+    let date: Date?
+    var quoted: String?
+    /// The daemon's item, when a reply can link to it.
+    var item: ConversationItem?
+
+    var body: some View {
+        let parts = Attachments.split(QuotedReply.split(text).body)
+        HStack(spacing: 0) {
+            if mine { Spacer(minLength: Theme.Space.xxl) }
+            VStack(alignment: mine ? .trailing : .leading, spacing: Theme.Space.xxs) {
+                if let quoted {
+                    Label("\u{201C}\(quoted)\u{201D}", systemImage: "arrowshape.turn.up.left")
+                        .font(.caption)
+                        .foregroundStyle(Theme.Palette.muted)
+                        .lineLimit(1)
+                        .accessibilityLabel("In reply to: \(quoted)")
+                }
+                if let tag {
+                    Label(tag.text, systemImage: tag.symbol)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(tag.tint)
+                }
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    if !parts.text.isEmpty {
+                        MarkdownBody(parts.text)
+                            .font(.body)
+                            .foregroundStyle(mine ? Theme.Palette.onBubble : Theme.Palette.foreground)
+                    }
+                    ForEach(parts.files, id: \.self) { file in
+                        Label((file as NSString).lastPathComponent, systemImage: "paperclip")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(mine ? Theme.Palette.onBubble : Theme.Palette.foreground)
+                    }
+                }
+                .padding(.horizontal, Theme.Space.m)
+                .padding(.vertical, Theme.Space.s)
+                .background(
+                    mine ? Theme.Palette.bubble : Theme.Palette.agentBubble,
+                    in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous)
+                )
+                .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
+                .contextMenu { MessageMenu(text: text, date: date, item: item) }
+                if let caption {
+                    Text(caption).font(.caption).foregroundStyle(Theme.Palette.muted)
+                }
+            }
+            if !mine { Spacer(minLength: Theme.Space.xxl) }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(mine ? "You" : "Agent")\(tag.map { ", \($0.text)" } ?? ""): \(text)")
+        .accessibilityValue(date.map { $0.formatted(.relative(presentation: .named)) } ?? "")
+    }
+}
+
+/// An open ask, inline where it was asked: the question, and its answers as
+/// chips. A written answer goes through the composer, which replies to it.
+struct AskCard: View {
+    @Environment(AppModel.self) private var model
+    @Environment(ChatContext.self) private var chat: ChatContext?
+    let item: ConversationItem
+    let text: String
+
+    private var busy: Bool { item.correlationId.map(model.answering.contains) ?? false }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            Label(
+                item.isApproval ? "Approval needed" : "Needs you",
+                systemImage: item.isApproval ? "hand.raised.fill" : "questionmark.bubble.fill"
+            )
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(item.isApproval ? Theme.Palette.warning : Theme.Palette.accent)
+            MarkdownBody(text)
+                .font(.body)
+                .foregroundStyle(Theme.Palette.foreground)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Theme.Space.s) { chips }
+                VStack(alignment: .leading, spacing: Theme.Space.s) { chips }
+            }
+            .disabled(busy)
+            .opacity(busy ? 0.5 : 1)
+        }
+        .padding(Theme.Space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
+                .strokeBorder(item.isApproval ? Theme.Palette.warning : Theme.Palette.accent, lineWidth: Theme.Stroke.hairline)
+        }
+        .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+        .contextMenu { MessageMenu(text: text, date: item.date, item: item.isApproval ? nil : item) }
+        .sensoryFeedback(.impact(weight: .light), trigger: busy) { _, now in now }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("question.\(item.correlationId ?? item.id)")
+    }
+
+    @ViewBuilder private var chips: some View {
+        let answers = AskAnswer.all(for: item)
+        let shown = item.isApproval ? Array(answers.prefix(2)) : Array(answers.prefix(3))
+        ForEach(shown) { answer in
+            Button(answer.title) { self.answer(answer) }
+                .buttonStyle(ChipStyle(tint: tint(answer), filled: item.isApproval && !answer.destructive))
+                .accessibilityIdentifier(identifier(answer))
+        }
+        let rest = Array(answers.dropFirst(shown.count))
+        if !rest.isEmpty {
+            Menu("More") {
+                ForEach(rest) { answer in Button(answer.title) { self.answer(answer) } }
+            }
+            .buttonStyle(ChipStyle(tint: Theme.Palette.foreground))
+            .accessibilityIdentifier("question.more")
+        }
+        if !item.isApproval {
+            Button("Reply") { chat?.reply(to: item) }
+                .buttonStyle(ChipStyle(tint: Theme.Palette.muted))
+                .accessibilityIdentifier("question.reply")
+        }
+    }
+
+    private func tint(_ answer: AskAnswer) -> Color {
+        if answer.destructive { return Theme.Palette.danger }
+        return item.isApproval ? Theme.Palette.accent : Theme.Palette.foreground
+    }
+
+    private func identifier(_ answer: AskAnswer) -> String {
+        if answer.destructive { return "question.deny" }
+        if item.isApproval { return "question.allow" }
+        if let id = answer.optionId { return "question.option.\(id)" }
+        return "question.ack"
+    }
+
+    private func answer(_ answer: AskAnswer) {
+        guard let cid = item.correlationId else { return }
+        Task { await model.answer(correlationId: cid, optionId: answer.optionId, outcome: answer.outcome, text: answer.text) }
+    }
+}
+
+/// A quick answer under an ask: small to the eye, a full tap target to the finger.
+struct ChipStyle: ButtonStyle {
+    let tint: Color
+    var filled = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(filled ? Theme.Palette.onAccent : tint)
+            .padding(.horizontal, Theme.Space.m)
+            .padding(.vertical, Theme.Space.s - Theme.Space.xxs)
+            .background {
+                if filled {
+                    Capsule().fill(tint)
+                } else {
+                    Capsule().strokeBorder(tint.opacity(0.5), lineWidth: Theme.Stroke.hairline)
+                }
+            }
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .frame(minHeight: Theme.Size.tapTarget)
+            .contentShape(.rect)
+    }
+}
+
+/// Your send before the daemon has it: what it is doing, or why it failed.
+private struct OutgoingBubble: View {
+    @Environment(AppModel.self) private var model
+    let outgoing: AppModel.Outgoing
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: Theme.Space.xxs) {
+            Bubble(text: outgoing.shown, mine: true, caption: caption, date: outgoing.sentAt)
+                .opacity(failed == nil ? 0.75 : 1)
+            if failed != nil {
+                HStack(spacing: Theme.Space.m) {
+                    Button("Discard", role: .destructive) { model.discard(outgoing.id) }
+                    Button("Try again", systemImage: "arrow.clockwise") { model.retry(outgoing.id) }
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("conversation.retry")
+                }
+                .font(.caption)
+                .frame(minHeight: Theme.Size.tapTarget)
+            }
+        }
+        .accessibilityIdentifier("outgoing")
+    }
+
+    private var failed: String? {
+        if case .failed(let reason) = outgoing.state { return reason }
+        return nil
+    }
+
+    private var caption: String {
+        switch outgoing.state {
+        case .sending(let step): step ?? "Sending…"
+        case .accepted: "Sent"
+        case .failed(let reason): "Not sent: \(reason)"
+        }
+    }
+}
+
+/// Where the conversation paused: the time, centred and quiet.
+private struct PauseLine: View {
+    let date: Date
+
+    var body: some View {
+        Text(
+            date,
+            format: Calendar.current.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.weekday().day().month().hour().minute()
+        )
+        .font(.footnote.weight(.medium))
+        .foregroundStyle(Theme.Palette.muted)
+        .frame(maxWidth: .infinity)
+        .padding(.top, Theme.Space.s)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Under a bubble the daemon cut to its excerpt: pulls the full text by id.
+private struct ShowAll: View {
+    @Environment(AppModel.self) private var model
+    let item: ConversationItem
+    let feed: ChatFeed
+    @State private var loading = false
+    @State private var failed = false
+
+    var body: some View {
+        if feed.isCut(item) {
+            Button(loading ? "Loading…" : failed ? "Couldn't load it. Try again" : "Show all") {
+                Task {
+                    loading = true
+                    defer { loading = false }
+                    do {
+                        try await feed.expand(item, model)
+                        failed = false
+                    } catch {
+                        failed = true
+                    }
+                }
+            }
+            .font(.footnote.weight(.medium))
+            .disabled(loading)
+            .accessibilityIdentifier("item.showAll")
+        }
+    }
+}
+
+/// `[Attachment: <path>]` lines, the daemon's convention for a file sent with
+/// a message, become paperclip rows instead of raw paths.
+enum Attachments {
+    static func split(_ text: String) -> (text: String, files: [String]) {
+        var files: [String] = []
+        let kept = text.components(separatedBy: "\n").filter { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("[Attachment: "), trimmed.hasSuffix("]") else { return true }
+            files.append(String(trimmed.dropFirst("[Attachment: ".count).dropLast()))
+            return false
+        }
+        return (kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), files)
+    }
+}

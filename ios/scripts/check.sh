@@ -57,8 +57,8 @@ step "Design review sheet"
 mkdir -p "$OUT/raw"
 xcrun xcresulttool export attachments --path "$RESULT" --output-path "$OUT/raw" >/dev/null
 ./scripts/contact-sheet.py "$OUT/raw" "$OUT/index.html"
-for variant in light dark largetext; do
+for variant in light dark light-largest dark-largest; do
   ls "$OUT"/screens/"$variant"--*.png >/dev/null 2>&1 && swift scripts/montage.swift "$OUT/$variant.png" "$OUT"/screens/"$variant"--*.png
 done
-echo "montages: $OUT/{light,dark,largetext}.png"
+echo "montages: $OUT/{light,dark,light-largest,dark-largest}.png"
 exit $tests_ok

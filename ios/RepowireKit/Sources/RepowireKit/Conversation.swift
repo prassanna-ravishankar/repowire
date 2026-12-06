@@ -138,6 +138,9 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
     public var threadId: String?
     public var inReplyTo: String?
     public var questionKind: String?
+    /// The question's scope as its asker set it: `tool_permission` is an
+    /// approval a waiting tool call blocks on.
+    public var questionScope: String?
     public var options: [ItemOption]?
     public var answer: ItemAnswer?
     public var resolution: ItemResolution?
@@ -149,7 +152,11 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
     public var date: Date? { MeshEvent.parseDate(createdAt) }
     public var isFromHuman: Bool { from.isHuman }
     /// An ask still waiting on the human.
-    public var isOpenAsk: Bool { kind == .ask && state == "open" }
+    public var isOpenAsk: Bool { kind == .ask && state == "open" && !isFromHuman }
+    /// An open ask that approves or denies a waiting tool call.
+    public var isApproval: Bool { questionScope == "tool_permission" }
+    /// Unread, and the human's to read: the web marks these read once seen.
+    public var isUnreadForHuman: Bool { unread == true && source == "inbox" && !isFromHuman }
 
     public init(
         id: String, source: String, kind: Kind, type: ActivityType = .message, peer: String, peerName: String?, from: Party,
@@ -208,6 +215,14 @@ public struct OpenAsk: Codable, Hashable, Sendable, Identifiable {
         self.excerpt = excerpt
         self.createdAt = createdAt
         self.questionKind = questionKind
+    }
+}
+
+extension OpenAsk {
+    /// This conversation's open asks that no loaded item shows: older than
+    /// the pages read so far. The counts include them, so the screen must too.
+    public static func unloaded(_ asks: [OpenAsk], peer: String, loaded: Set<String>) -> [OpenAsk] {
+        asks.filter { $0.peer == peer && !loaded.contains($0.id) }.sorted { $0.createdAt < $1.createdAt }
     }
 }
 

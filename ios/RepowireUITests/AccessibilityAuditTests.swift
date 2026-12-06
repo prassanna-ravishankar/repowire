@@ -16,32 +16,6 @@ final class AccessibilityAuditTests: XCTestCase {
         try auditAllScreens(appearance: "dark")
     }
 
-    /// Exercise Jobs without depending on the separate conversation scroll lane.
-    func testJobDetails() throws {
-        for appearance in ["light", "dark"] {
-            let app = XCUIApplication.fixtures(appearance: appearance)
-            app.launch()
-            app.tab("Agents")
-            app.staticTexts["Dependency audit"].waitToAppear()
-            try audit(app, "jobs")
-            app.buttons["jobs.recurring.cal-audit"].waitToAppear().tap()
-            app.staticTexts["Schedule active"].waitToAppear()
-            try audit(app, "recurring job")
-            app.reveal(app.buttons["jobs.latest"]).tap()
-            app.navigationBars["Run details"].waitToAppear()
-            app.staticTexts["No final report yet."].waitToAppear()
-            try audit(app, "run details")
-            app.navigationBars.buttons.firstMatch.tap()
-            app.navigationBars.buttons.firstMatch.tap()
-            app.reveal(app.buttons["agents.history"]).tap()
-            app.reveal(app.buttons["jobs.past"]).tap()
-            app.staticTexts["Flaky test triage"].waitToAppear().tap()
-            app.staticTexts["Fixed a race in the demotion test."].waitToAppear()
-            try audit(app, "completed run")
-            app.terminate()
-        }
-    }
-
     private func auditAllScreens(appearance: String) throws {
         let onboarding = XCUIApplication.fixtures(onboarding: true, appearance: appearance)
         onboarding.launch()
@@ -51,30 +25,31 @@ final class AccessibilityAuditTests: XCTestCase {
 
         let app = XCUIApplication.fixtures(appearance: appearance)
         app.launch()
-        app.buttons["conversation.talkingTo"].waitToAppear()
-        try audit(app, "home")
+        app.textViews["composer.text"].waitToAppear()
+        try audit(app, "chat")
 
-        app.tab("Inbox")
+        app.chat(with: "backend")
         app.element("question.ask-backend-1").waitToAppear()
-        try audit(app, "inbox")
+        try audit(app, "chat approval")
+
+        app.buttons["chat.switcher"].tap()
+        app.buttons["switcher.docs"].waitToAppear()
+        try audit(app, "switcher")
+        app.buttons["switcher.docs"].tap()
+        app.element("question.ask-docs-1").waitToAppear()
+        try audit(app, "chat question")
 
         app.tab("Agents")
         app.buttons["peer.backend"].waitToAppear()
-        try audit(app, "peers")
+        try audit(app, "agents")
 
         app.buttons["peer.backend"].tap()
-        app.textViews["composer.text"].waitToAppear()
-        try audit(app, "peer detail")
-        // A pushed conversation hides the tab bar: put the keyboard away and go back.
+        app.buttons["agent.message"].waitToAppear()
+        try audit(app, "agent")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        app.tab("Agents")
-        app.staticTexts["Dependency audit"].waitToAppear()
-        try audit(app, "jobs")
-
-        app.tab("Agents")
         app.buttons["agents.settings"].waitToAppear().tap()
-        app.buttons["settings.disconnect"].waitToAppear()
+        app.navigationBars["Settings"].waitToAppear()
         try audit(app, "settings")
     }
 
@@ -84,7 +59,6 @@ final class AccessibilityAuditTests: XCTestCase {
     func testALongThreadGoesIdle() {
         let app = XCUIApplication.fixtures()
         app.launch()
-        app.openOrchestrator()
         app.textViews["composer.text"].waitToAppear()
         let options = XCTMeasureOptions()
         options.iterationCount = 3
@@ -100,9 +74,8 @@ final class AccessibilityAuditTests: XCTestCase {
     func testTheLargestTextStaysInTheColumn() {
         let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
         app.launch()
-        app.tab("Agents")
-        app.reveal(app.buttons["peer.backend"]).tap()
-        app.textViews["composer.text"].waitToAppear()
+        app.chat(with: "backend")
+        app.element("question.ask-backend-1").waitToAppear()
         // One snapshot, walked here: a query per element took the job past its
         // hour at this text size.
         guard let window = try? app.windows.firstMatch.snapshot() else { return XCTFail("No window snapshot") }
@@ -128,12 +101,8 @@ final class AccessibilityAuditTests: XCTestCase {
         let tabs = app.tabBars.firstMatch
         // iOS 26 fades content for a short distance below the bar (the soft
         // scroll edge effect), so that band is chrome too.
-        // Home's "needs you" pill floats on glass under the bar, so it is chrome too.
-        // Only what is on this screen: other tabs stay alive off screen.
-        let pill = app.buttons["conversation.needPill"]
         var top = app.frame.minY
         if nav.exists { top = nav.frame.maxY + Self.scrollEdgeEffect }
-        if pill.exists && pill.isHittable { top = max(top, pill.frame.maxY + Self.scrollEdgeEffect) }
         // A search field under the bar (Agents) is glass too, with the same fade below it.
         let search = app.searchFields.firstMatch
         if search.exists && search.isHittable { top = max(top, search.frame.maxY + Self.scrollEdgeEffect) }
@@ -145,19 +114,7 @@ final class AccessibilityAuditTests: XCTestCase {
             // The tab bar fades content above it the same way.
             : tabs.exists ? tabs.frame.minY - Self.scrollEdgeEffect : app.frame.maxY
         let readable = CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: bottom - top)
-        let sideways = app.descendants(matching: .any)["conversation.sideways"]
         let handle = { (issue: XCUIAccessibilityAuditIssue) -> Bool in
-            // The audit's own scroll-to-visible sometimes leaves a thread 16 pt
-            // sideways (#846, #872, #888): laid out correctly before the audit
-            // (recording at 77.5 s), moved only during it, no element past the
-            // edge at any text size (testTheLargestTextStaysInTheColumn), and
-            // intermittent across identical code. Contrast measured on content
-            // the audit itself moved is not the app's; with the thread in its
-            // column contrast is still enforced.
-            if issue.auditType == .contrast, screen == "peer detail", let x = sideways.value as? String, !["", "0"].contains(x) {
-                XCTContext.runActivity(named: "ignored [\(screen)] contrast while the audit held the thread at x \(x)") { _ in }
-                return true
-            }
             if let reason = Self.knownFalsePositive(issue, readable: readable, screen: screen) {
                 XCTContext.runActivity(named: "ignored [\(screen)] \(issue.compactDescription): \(reason)") { _ in }
                 return true
@@ -191,8 +148,9 @@ final class AccessibilityAuditTests: XCTestCase {
     /// antialiased pixels, and a thin letter ("I") reads as fill on page colour.
     private static func isMonogram(_ element: XCUIElement) -> Bool {
         let frame = element.frame
-        return element.elementType == .staticText && frame.width <= 44 && abs(frame.width - frame.height) < 1
-            && element.label.count <= 2 && element.label.allSatisfy(\.isUppercase)
+        // Some runtimes report the square, some the glyphs inside it.
+        return element.elementType == .staticText && frame.width <= 44 && frame.height <= 44
+            && (1...2).contains(element.label.count) && element.label.allSatisfy(\.isUppercase)
     }
 
     /// The audit measures elements where they are, so a few results describe
@@ -213,15 +171,15 @@ final class AccessibilityAuditTests: XCTestCase {
             // shows it whole; a wrapped line taller than one line still counts.
             // A list row's preview stops at two lines by design, as Mail's do;
             // VoiceOver reads it whole and the row opens it in full.
-            if issue.auditType == .textClipped, ["peers", "inbox"].contains(screen), frame.height < 44 {
+            if issue.auditType == .textClipped, ["agents", "switcher"].contains(screen), frame.height < 44 {
                 return "a row preview cut at two lines by design"
             }
-            if issue.auditType == .textClipped, ["jobs", "settings"].contains(screen), frame.height < 24 {
+            if issue.auditType == .textClipped, ["agent", "settings"].contains(screen), frame.height < 24 {
                 return "single-line system list text, whole in the screenshot tour"
             }
             // A reply's hint quotes on one line, as Messages does; the screenshot
             // tour shows the fixture's quote whole and its label reads it in full.
-            if issue.auditType == .textClipped, screen == "home", frame.height < 24, element?.label.hasPrefix("\u{201C}") == true {
+            if issue.auditType == .textClipped, screen.hasPrefix("chat"), frame.height < 24, element?.label.hasPrefix("\u{201C}") == true {
                 return "a one-line reply quote, whole in the screenshot tour"
             }
             if issue.auditType == .textClipped, element?.elementType == .textField, element?.label.isEmpty == true {

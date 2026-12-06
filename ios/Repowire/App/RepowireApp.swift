@@ -13,6 +13,11 @@ struct RepowireApp: App {
         if arguments.contains("-fixtures") {
             // Fixture runs start from a clean slate so UI tests stay independent.
             UserDefaults.standard.removeObject(forKey: "peers.collapsedCircles")
+            // Each test starts with empty drafts, unless it checks they last.
+            for key in UserDefaults.standard.dictionaryRepresentation().keys
+            where key.hasPrefix("draft.") && !arguments.contains("-keepDrafts") {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
             if arguments.contains("-draftOwnershipSeed") {
                 UserDefaults.standard.set("Orchestrator saved draft", forKey: "draft.p-orch")
                 UserDefaults.standard.set("Docs saved draft", forKey: "draft.p-docs")
@@ -72,15 +77,7 @@ struct RootView: View {
                 OnboardingView()
                     .transition(.opacity)
             case .connected:
-                #if DEBUG
-                    if let entry = CompactRecipientEntry.requested {
-                        CompactRecipientFixture(entry: entry)
-                    } else {
-                        MainView().transition(.opacity)
-                    }
-                #else
-                    MainView().transition(.opacity)
-                #endif
+                MainView().transition(.opacity)
             }
         }
         .animation(Theme.Motion.standard, value: model.phase)
@@ -88,147 +85,50 @@ struct RootView: View {
     }
 }
 
-#if DEBUG
-    enum CompactRecipientEntry: String {
-        case conversation, quote, invalid
-        static var requested: Self? {
-            let arguments = ProcessInfo.processInfo.arguments
-            guard arguments.contains("-fixtures"), let index = arguments.firstIndex(of: "-compactRecipientEntry") else { return nil }
-            guard arguments.indices.contains(index + 1) else { return .invalid }
-            return Self(rawValue: arguments[index + 1]) ?? .invalid
-        }
-    }
-
-    private struct CompactRecipientFixture: View {
-        @Environment(AppModel.self) private var model
-        let entry: CompactRecipientEntry
-        @State private var attempted = false
-        @State private var peerKey: String?
-        @State private var target: ReplyTarget?
-        @State private var failure: String?
-
-        var body: some View {
-            Group {
-                if let failure {
-                    Text(failure).accessibilityIdentifier("compact.fixture.error")
-                } else if entry == .quote {
-                    MainView()
-                } else if let peerKey {
-                    NavigationStack { ConversationView(peerId: peerKey) }
-                } else {
-                    Text("Loading compact recipient fixture")
-                }
-            }
-            .onChange(of: model.lastUpdated, initial: true) { _, date in
-                guard date != nil, !attempted else { return }
-                attempted = true
-                let id = entry == .conversation ? "inb-compact-question" : "inb-compact-quote"
-                let items = model.inboxItems.filter { $0.id == id }
-                guard entry != .invalid, items.count == 1, let item = items.first,
-                    let remote = item.fromRemote, remote.machine == "build-box", remote.peerId == "p-gpu",
-                    item.fromPeerId == "remote:build-box:p-gpu", let peer = model.peer(for: item),
-                    peer.peerId == remote.peerId, peer.machineId == remote.machine,
-                    model.peers.filter({ $0.peerId == remote.peerId && $0.machineId == remote.machine }).count == 1
-                else {
-                    failure = "Missing or ambiguous canonical compact recipient fixture"
-                    return
-                }
-                if entry == .conversation {
-                    guard item.needsReply, model.needsYou(from: peer).contains(where: { $0.correlationId == item.correlationId }) else {
-                        failure = "Remote fixture question is not an actual open question"
-                        return
-                    }
-                    peerKey = item.fromPeerId
-                } else {
-                    guard item.kind == "notify", !item.needsReply else {
-                        failure = "Quote fixture is not an ordinary message"
-                        return
-                    }
-                    target = ReplyTarget(text: item.text, messageId: item.id, date: item.date)
-                }
-            }
-            .onChange(of: model.lastError, initial: true) { _, error in
-                if !attempted, let error {
-                    attempted = true
-                    failure = error
-                }
-            }
-            .sheet(item: $target) { target in
-                if let peer = model.peer(id: "remote:build-box:p-gpu") { ReplySheet(peer: peer, target: target) }
-            }
-        }
-    }
-#endif
-
+/// Two screens: Chat, where you talk to one agent at a time, and Agents,
+/// where you see what each one is doing.
 struct MainView: View {
     @Environment(AppModel.self) private var model
     @State private var tab: Tab = MainView.initialTab
     @State private var agentsPath = NavigationPath()
-    @State private var inboxFilter: InboxView.Filter = .all
 
-    /// The human inbox, conversations, durable work, and its runtime executors.
-    nonisolated enum Tab: Hashable { case inbox, conversation, agents }
+    nonisolated enum Tab: Hashable { case chat, agents }
 
     var body: some View {
         TabView(selection: $tab) {
-            SwiftUI.Tab("Inbox", systemImage: "tray", value: .inbox) {
-                InboxView(filter: $inboxFilter)
+            SwiftUI.Tab("Chat", systemImage: "bubble.left.and.bubble.right", value: .chat) {
+                ChatView()
             }
             // What needs you, across every conversation.
-            .badge(model.needsYou.count)
-
-            SwiftUI.Tab("Conversation", systemImage: "bubble.left.and.bubble.right", value: .conversation) {
-                ConversationTab(tab: $tab, inboxFilter: $inboxFilter)
-            }
+            .badge(model.needsYouCount)
 
             SwiftUI.Tab("Agents", systemImage: "point.3.connected.trianglepath.dotted", value: .agents) {
-                PeersView(path: $agentsPath)
+                AgentsView(path: $agentsPath)
             }
         }
         .minimizingTabBarOnScroll()
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
-        .onChange(of: tab, initial: true) { _, value in model.jobsVisible = value == .agents }
-        .onChange(of: model.route) { _, route in follow(route) }
-        .onAppear { follow(model.route) }
-        // An item shown in its conversation (an Inbox tap) brings that tab up.
-        .onChange(of: model.focusRequest) { _, request in if request != nil { tab = .conversation } }
+        // A notification tap, or Message on an agent, brings the Chat up.
+        .onChange(of: model.showChatRequest) { tab = .chat }
         #if DEBUG
             .task {
-                guard DesignTour.screen == .peer || DesignTour.screen == .terminal else { return }
+                guard DesignTour.screen == .agent else { return }
                 try? await Task.sleep(for: .milliseconds(600))
                 if let peer = model.peers.first(where: { $0.name == DesignTour.peerName }) {
-                    tab = .agents
-                    agentsPath.append(ConversationLink(peerId: peer.peerId))
+                    agentsPath.append(AgentLink(peerId: peer.peerId))
                 }
             }
         #endif
     }
 
-    /// Notification taps and in-app links land here.
-    private func follow(_ route: AppModel.Route?) {
-        guard let route else { return }
-        switch route {
-        case .inbox:
-            inboxFilter = .needsYou
-            tab = .inbox
-        case .conversation(let peerId):
-            model.focusRequest = .init(peer: peerId, itemId: nil)
-            tab = .conversation
-        }
-        model.route = nil
-    }
-
     private static var initialTab: Tab {
         #if DEBUG
             switch DesignTour.screen {
-            case .inbox: return .inbox
-            case .jobs: return .agents
-            case .peers, .peer, .terminal: return .agents
-            default: return .conversation
+            case .agents, .agent: return .agents
+            default: return .chat
             }
         #else
-            // The app opens on the conversation with every agent (Prass, v2).
-            return .conversation
+            return .chat
         #endif
     }
 }

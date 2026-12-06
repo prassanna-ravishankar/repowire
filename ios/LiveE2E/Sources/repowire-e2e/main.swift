@@ -7,7 +7,7 @@ import RepowireKit
 let args = CommandLine.arguments
 guard args.count >= 4, let relay = URL(string: args[1]) else {
     print(
-        "usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|images|ask|notify|roundtrip|nudge|resync|stream|since|provenance|order|messages|paging|pane|share|reply]"
+        "usage: repowire-e2e <relay-url> <key> <to-peer-id> [image|images|ask|notify|roundtrip|nudge|resync|stream|since|provenance|order|messages|paging|share|reply]"
     )
     exit(2)
 }
@@ -391,17 +391,6 @@ await check("paging") {
     return "\(pages) pages, \(turns) turns, each older than the last; \(mine) of the newest 50 are the human's own messages"
 }
 
-await check("pane") {
-    do {
-        let snapshot = try await api.pane(peerId: target)
-        return "snapshot of \(snapshot.cols)x\(snapshot.rows)"
-    } catch let error as PaneUnavailable where error.needsUpdate {
-        return "this daemon has no pane route (before #701): the app says \"Needs a laptop update\", not gone"
-    } catch let error as PaneUnavailable {
-        return "unavailable as \(error.code): \(error.hint)"
-    }
-}
-
 await check("reply") {
     // As the reply sheet sends it: the quoted opening and in_reply_to naming
     // the original; the daemon's record keeps the link (schema 22).
@@ -596,9 +585,6 @@ if wanted.contains("machines") {
             SpawnRequest(
                 path: config.allowedPaths?.first ?? "/tmp", backend: config.backends[0], circle: config.defaultCircle?.nilIfBlank ?? "e2e"),
             machine: other.id)
-        // A remote agent's pane is read on its machine: a reason, not machine_offline.
-        var pane = "read"
-        do { _ = try await api.pane(peerId: agent.peerId, machine: other.id) } catch let error as PaneUnavailable { pane = error.code }
         var offline = "accepted"
         do { _ = try await api.peers(machine: "nowhere") } catch MeshError.machineOffline(let machine) {
             offline = "machine_offline \(machine)"
@@ -628,7 +614,7 @@ if wanted.contains("machines") {
             guard !still.isEmpty else { throw Failure("\(other.id)'s agents went with home") }
         }
         return
-            "home \(home.id), \(other.id) can spawn \(config.backends); its agent \(agent.wireName) (circle \(agent.circle ?? "?"), shared \(agent.circleShared.map(String.init) ?? "nil")) only there; spawned \(started ?? "?") on \(other.id); its pane: \(pane); nowhere: \(offline); \(homeOff)"
+            "home \(home.id), \(other.id) can spawn \(config.backends); its agent \(agent.wireName) (circle \(agent.circle ?? "?"), shared \(agent.circleShared.map(String.init) ?? "nil")) only there; spawned \(started ?? "?") on \(other.id); nowhere: \(offline); \(homeOff)"
     }
 }
 

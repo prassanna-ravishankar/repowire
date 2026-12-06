@@ -80,6 +80,12 @@ struct MessageField: UIViewRepresentable {
         func textViewDidBeginEditing(_ textView: UITextView) {
             (textView as? PastingTextView)?.wantsFocus = false
             if !parent.focused { parent.focused = true }
+            // A saved draft picks up where it ends, as Messages does; the
+            // field's own focus otherwise leaves the caret before the first word.
+            DispatchQueue.main.async {
+                guard textView.selectedRange == NSRange(location: 0, length: 0), !textView.text.isEmpty else { return }
+                textView.selectedRange = NSRange(location: textView.text.utf16.count, length: 0)
+            }
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {

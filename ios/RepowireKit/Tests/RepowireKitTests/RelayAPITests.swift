@@ -104,7 +104,7 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
 
     @Test func `posts ask as the dashboard surface and returns the correlation id`() async throws {
         let api = StubProtocol.api("send.test") { _ in (200, json(#"{"correlation_id":"ask-9"}"#)) }
-        let sent = try await api.send("ship it", to: "p1", mode: .ask, attachments: [])
+        let sent = try await api.send("ship it", to: "p1", mode: .ask, attachments: [], inReplyTo: nil)
         #expect(sent == SendResult(correlationId: "ask-9"))
         let request = try #require(StubProtocol.requests("send.test").first)
         let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
@@ -161,7 +161,7 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         }
         let ref = try await api.upload(Data([1, 2, 3]), filename: "shot.png", contentType: "image/png")
         #expect(ref.path == "/home/u/.repowire/attachments/a1.png")
-        _ = try await api.send("see this", to: "p1", mode: .ask, attachments: [ref])
+        _ = try await api.send("see this", to: "p1", mode: .ask, attachments: [ref], inReplyTo: nil)
         let requests = StubProtocol.requests("upload.test")
         let upload = try #require(requests.first)
         #expect(upload.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)

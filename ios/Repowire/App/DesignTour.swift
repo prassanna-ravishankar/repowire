@@ -7,14 +7,14 @@
     /// Runs anywhere the app runs, including "Designed for iPad" on a Mac.
     enum DesignTour {
         enum Screen: String {
-            case home, inbox, peers, jobs, settings, peer, orchestrator, onboarding, terminal
+            case chat, agents, agent, settings, onboarding
         }
 
         static var screen: Screen? {
             UserDefaults.standard.string(forKey: "tourScreen").flatMap(Screen.init(rawValue:))
         }
 
-        /// The peer a `peer` screen opens, by name.
+        /// The agent an `agent` screen opens, by name.
         static var peerName: String { UserDefaults.standard.string(forKey: "tourPeer") ?? "backend" }
 
         private static var output: String { UserDefaults.standard.string(forKey: "tourOut") ?? screen?.rawValue ?? "screen" }

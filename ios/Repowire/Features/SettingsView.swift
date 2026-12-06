@@ -2,8 +2,9 @@ import RepowireKit
 import SwiftUI
 import UserNotifications
 
-/// A sheet from Home: the connection, notifications, which orchestrator is
-/// yours, and the version. Disconnecting asks first.
+/// The Settings sheet: pairing (the relay and its key), your machines,
+/// notifications, which orchestrator is yours, and the version.
+/// Disconnecting asks first.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -13,7 +14,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Connection") {
+                Section("Pairing") {
                     LabeledContent("Relay", value: host)
                     LabeledContent("Status") {
                         HStack(spacing: Theme.Space.s) {
@@ -27,6 +28,23 @@ struct SettingsView: View {
                     LabeledContent("Agents", value: "\(model.listedPeers.count)")
                 }
 
+                if !model.machines.isEmpty {
+                    Section {
+                        ForEach(model.machines, id: \.id) { machine in
+                            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                                Text(machine.isHome ? "\(machine.id) (home)" : machine.id)
+                                Text(details(machine)).font(.footnote).foregroundStyle(Theme.Palette.muted)
+                            }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("settings.machine.\(machine.id)")
+                        }
+                    } header: {
+                        Text("Machines")
+                    } footer: {
+                        if let unread = model.unreadMachinesText { Text(unread) }
+                    }
+                }
+
                 if model.orchestratorCandidates.count > 1 {
                     Section {
                         Picker(
@@ -38,7 +56,7 @@ struct SettingsView: View {
                             }
                         }
                     } footer: {
-                        Text("Home shows this orchestrator's conversation.")
+                        Text("Chat opens on this orchestrator.")
                     }
                 }
 
@@ -101,6 +119,14 @@ struct SettingsView: View {
         let short = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         return "\(short) (\(build))"
+    }
+
+    /// "daemon · v0.24.1 · spawns claude-code, codex"
+    private func details(_ machine: Machine) -> String {
+        let agents = model.peers.filter { model.machineName($0) == machine.id && $0.status != .offline }.count
+        let spawns = (machine.backends ?? []).isEmpty ? nil : "spawns \((machine.backends ?? []).joined(separator: ", "))"
+        return [machine.kind, machine.version.map { "v\($0)" }, "\(agents) \(agents == 1 ? "agent" : "agents")", spawns]
+            .compactMap(\.self).joined(separator: " · ")
     }
 
     private var host: String {

@@ -26,12 +26,15 @@ final class LiveRelayTests: XCTestCase {
         let peer = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'peer.'")).firstMatch
         XCTAssertTrue(peer.waitForExistence(timeout: 10), "The daemon's peer should list through the relay")
         print("live-e2e: peer listed")
-        app.tab("Inbox")
 
         let cid = "ask-e2e-\(Int.random(in: 1000...9999))"
         let (relay, key) = try XCTUnwrap(Self.target)
         // The blocking ask runs alongside the UI steps and is awaited at the end.
         async let chosen = Self.askBlocking(cid, relay: relay, key: key)
+        // The approval shows inline in the asking agent's chat.
+        app.tab("Chat")
+        app.buttons["chat.switcher"].waitToAppear().tap()
+        app.buttons["switcher.e2e-claude-code"].waitToAppear(15).tap()
         let card = app.element("question.\(cid)")
         XCTAssertTrue(card.waitForExistence(timeout: 15), "The question should stream to the app over SSE")
         print("live-e2e: card shown")
