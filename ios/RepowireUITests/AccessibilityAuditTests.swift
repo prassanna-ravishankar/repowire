@@ -45,6 +45,13 @@ final class AccessibilityAuditTests: XCTestCase {
 
         app.buttons["peer.backend"].tap()
         app.buttons["agent.message"].waitToAppear()
+        // Settled on the newest turn: an audit taken during the jump there
+        // measures text mid-move.
+        let newest = app.buttons["call.tc-race"].waitToAppear()
+        XCTAssertTrue(newest.isHittable, "The agent opens on its newest work")
+        // Audited from the top of its work: the audit's text-size pass
+        // re-lays the lazy tree out and lands it there, so start there.
+        for _ in 0..<4 { app.scrollViews.firstMatch.swipeDown() }
         try audit(app, "agent")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
@@ -185,6 +192,11 @@ final class AccessibilityAuditTests: XCTestCase {
             if issue.auditType == .textClipped, element?.elementType == .textField, element?.label.isEmpty == true {
                 return "empty system text field (its placeholder scrolls inside the field)"
             }
+        case .hitRegion where element?.elementType == .staticText:
+            // The agent tree's text is selectable, which iOS 26.5's audit reads
+            // as a small target. It is not a control: selection is a long press
+            // anywhere in the text, and WCAG's target size exempts inline text.
+            return "selectable text, not a control"
         case .dynamicType:
             // Text styles scale; ScreenshotTour's largetext variant is the check
             // that layouts hold at accessibility sizes.

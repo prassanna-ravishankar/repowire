@@ -299,6 +299,30 @@ final class FlowTests: XCTestCase {
 
     // MARK: Agents and machines
 
+    /// An agent's work as a tree: each call with its state, a failure with
+    /// its error, a running subagent open with its own calls, a finished one
+    /// folded until tapped.
+    func testAnAgentShowsItsWorkAsATree() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        let running = app.buttons["call.tc-race"].waitToAppear(10)
+        XCTAssertTrue(running.label.contains("running"), "A running subagent says so: \(running.label)")
+        // Running, it starts open, its own calls in view.
+        XCTAssertTrue(app.buttons["call.tc-race-2"].waitToAppear().label.contains("running"))
+        let failed = app.buttons["call.tc-test"]
+        XCTAssertTrue(app.reveal(failed, in: app, swipes: 0).label.contains("failed"), "\(failed.label)")
+        app.staticTexts["FAIL state 0.412s: TestImportTwice"].waitToAppear()
+        // Finished, it is folded; a tap opens its calls and its answer.
+        let review = app.buttons["call.tc-review"]
+        XCTAssertFalse(app.buttons["call.tc-r1"].exists)
+        review.tap()
+        app.buttons["call.tc-r1"].waitToAppear()
+        app.buttons["agent.info"].tap()
+        app.element("info.machine").waitToAppear()
+    }
+
     func testMessageOnAnAgentOpensItsChat() {
         let app = XCUIApplication.fixtures()
         app.launch()

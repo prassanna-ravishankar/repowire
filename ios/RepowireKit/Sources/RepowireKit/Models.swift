@@ -329,9 +329,81 @@ public struct PendingQuestion: Identifiable, Hashable, Sendable {
 }
 
 public struct TranscriptTurn: Codable, Hashable, Sendable, Identifiable {
+    /// One tool call in a turn, as the daemon groups them (#965): a call that
+    /// started a subagent carries that run, whose calls have the same shape,
+    /// to any depth. Everything past `name` and `input` is optional; an older
+    /// daemon sends only those two.
     public struct ToolCall: Codable, Hashable, Sendable {
+        public enum Status: String, Codable, Sendable {
+            case running, done, failed
+        }
+
+        public var id: String?
         public var name: String
+        /// At most 300 characters, often JSON.
         public var input: String
+        /// Absent on turns only a live event recorded: read as done.
+        public var status: Status?
+        public var startedAt: String?
+        public var endedAt: String?
+        /// The first line of a failed call's result.
+        public var error: String?
+        public var subagent: Subagent?
+
+        public init(
+            id: String? = nil, name: String, input: String, status: Status? = nil, startedAt: String? = nil, endedAt: String? = nil,
+            error: String? = nil, subagent: Subagent? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.input = input
+            self.status = status
+            self.startedAt = startedAt
+            self.endedAt = endedAt
+            self.error = error
+            self.subagent = subagent
+        }
+
+        public var state: Status { status ?? .done }
+
+        /// How long it ran, once it ended.
+        public var duration: TimeInterval? { Subagent.span(startedAt, endedAt) }
+
+        /// A call still running here or anywhere under it.
+        public var isRunning: Bool { state == .running || subagent?.toolCalls?.contains(where: \.isRunning) == true }
+    }
+
+    /// A subagent's run under the call that started it.
+    public struct Subagent: Codable, Hashable, Sendable {
+        public var id: String?
+        /// Its role: `general-purpose`, `web-fetch`, a Codex agent role.
+        public var type: String?
+        public var description: String?
+        public var status: ToolCall.Status?
+        public var startedAt: String?
+        public var endedAt: String?
+        /// Its final answer, or its latest words while running.
+        public var text: String?
+        public var toolCalls: [ToolCall]?
+
+        public init(
+            id: String? = nil, type: String? = nil, description: String? = nil, status: ToolCall.Status? = nil, startedAt: String? = nil,
+            endedAt: String? = nil, text: String? = nil, toolCalls: [ToolCall]? = nil
+        ) {
+            self.id = id
+            self.type = type
+            self.description = description
+            self.status = status
+            self.startedAt = startedAt
+            self.endedAt = endedAt
+            self.text = text
+            self.toolCalls = toolCalls
+        }
+
+        static func span(_ start: String?, _ end: String?) -> TimeInterval? {
+            guard let start = start.flatMap(MeshEvent.parseDate), let end = end.flatMap(MeshEvent.parseDate) else { return nil }
+            return max(0, end.timeIntervalSince(start))
+        }
     }
 
     public var role: String

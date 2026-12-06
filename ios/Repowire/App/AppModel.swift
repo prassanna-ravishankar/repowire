@@ -60,6 +60,8 @@ final class AppModel {
     private(set) var lastUpdated: Date?
     /// Bumps when a conversation may have changed; the open thread reloads on it.
     private(set) var conversationSignal = 0
+    /// Bumps per agent on each of its chat turn events, by peer_id.
+    private(set) var turnSignal: [String: Int] = [:]
     /// Messages on their way out, oldest first.
     private(set) var outbox: [Outgoing] = []
     /// Asks being answered right now.
@@ -507,6 +509,7 @@ final class AppModel {
         eventCursor = last.id
         lastUpdated = .now
         learn(batch.flatMap { [($0.peerId, $0.remote), ($0.fromPeerId, $0.fromRemote), ($0.toPeerId, $0.toRemote)] })
+        batch.forEach(noteTurn)
         // A status change patches its row; only a roster change reads the list again.
         let lifecycle = batch.filter(\.isLifecycle)
         if lifecycle.map(patchRoster).contains(true) {
@@ -520,6 +523,19 @@ final class AppModel {
             conversationSignal += 1
             Task { await reloadConversations() }
         }
+    }
+
+    /// A `chat_turn` or `chat_turn_delta` is a signal to read that agent's
+    /// timeline again (#965), not the tree itself.
+    private func noteTurn(_ event: MeshEvent) {
+        guard event.type == "chat_turn" || event.type == "chat_turn_delta", let id = event.peerId ?? event.fromPeerId else { return }
+        turnSignal[remoteKeys[id]?.peerId ?? id, default: 0] += 1
+    }
+
+    /// An agent's turns, newest page first from the daemon, on the machine it runs on.
+    func turns(of peer: Peer, before: String?) async throws -> TranscriptPage {
+        guard let service else { throw MeshError.noDaemon }
+        return try await service.transcript(peerId: peer.peerId, limit: 30, before: before, machine: isRemote(peer) ? peer.machineId : nil)
     }
 
     func reloadConversations() async {
@@ -683,6 +699,7 @@ final class AppModel {
                     cursor = event.id
                     if [event.peerId, event.fromPeerId, event.toPeerId].contains(peer.peerId) {
                         conversationSignal += 1
+                        noteTurn(event)
                     }
                     backoff = 1
                 }
