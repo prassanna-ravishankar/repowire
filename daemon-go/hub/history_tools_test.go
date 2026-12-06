@@ -229,16 +229,18 @@ func TestTimelineUsesHistoryTreeForLiveTurns(t *testing.T) {
 		toolTurnLine("a2", "2026-12-06T10:00:04Z", `{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"a.go"}}`),
 	)
 	items := r.h.timeline(peer, historyResult{Turns: parseClaudeHistory(path)}, "")
-	var assistants []timelineItem
+	// By turn id, not position: the live event is stamped with the real
+	// clock, so its place among history's fixed timestamps moves with it.
+	assistants := map[string]timelineItem{}
 	for _, item := range items {
 		if item.Role == "assistant" {
-			assistants = append(assistants, item)
+			assistants[item.TurnID] = item
 		}
 	}
 	if len(assistants) != 2 {
 		t.Fatalf("assistant items = %+v", assistants)
 	}
-	live, streaming := assistants[0], assistants[1]
+	live, streaming := assistants["a1"], assistants["a2"]
 	if live.Source != "realtime" || live.ToolCalls[0].ID != "t1" || live.ToolCalls[0].Status != toolDone {
 		t.Fatalf("live turn = %+v", live)
 	}
