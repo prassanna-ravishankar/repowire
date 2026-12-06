@@ -648,13 +648,6 @@ func runDaemon() {
 	// while it was down, or lost before #718) say so instead of waiting
 	// forever (#733). After restore and remote rehydration, before serving.
 	if inbox != nil {
-		// The human's open sends become mail (the mail model), before the
-		// sweep reads the human's sends.
-		if n, err := h.HumanSendsToMail(ctx); err != nil {
-			log.Printf("inbox: human sends to mail: %v", err)
-		} else if n > 0 {
-			log.Printf("inbox: %d open sends of the human's became mail", n)
-		}
 		if n, err := inbox.SweepLost(ctx); err != nil {
 			log.Printf("inbox: lost-ask sweep: %v", err)
 		} else if n > 0 {

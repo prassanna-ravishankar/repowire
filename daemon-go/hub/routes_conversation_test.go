@@ -476,6 +476,11 @@ func TestHumanSendsCarryTheirState(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The mail model's one-time step has run on this store: an ask the
+	// human opens after it stays an ask across restarts.
+	if _, err := s.h.inbox.HumanSendsToMail(ctx); err != nil {
+		t.Fatal(err)
+	}
 	_, stillOpen := send("s6", "still working on it?")
 	if _, err := s.h.inbox.SweepLost(ctx); err != nil {
 		t.Fatal(err)

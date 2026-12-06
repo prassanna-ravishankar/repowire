@@ -78,6 +78,11 @@ func TestSweepLostBareAckPreservesPriorityAndReadFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The mail model's one-time step ran before (an upgraded store):
+			// this is the lost sweep, over asks the human opened since.
+			if err := f.store.MarkOnceDone(ctx, humanSendsToMailStep); err != nil {
+				t.Fatal(err)
+			}
 			fail := &bareAckReadFailure{InboxStore: f.store}
 			f.inbox.store = fail
 			_, err = f.inbox.SweepLost(ctx)

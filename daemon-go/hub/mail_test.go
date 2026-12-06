@@ -110,7 +110,7 @@ func TestHumanSendsBecomeMail(t *testing.T) {
 	question := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "human", "text": "which region?"}))
 	questionCID := question["correlation_id"].(string)
 
-	n, err := s.h.HumanSendsToMail(ctx)
+	n, err := s.inbox.HumanSendsToMail(ctx)
 	if err != nil || n != 1 {
 		t.Fatalf("became mail: %d, %v", n, err)
 	}
@@ -124,7 +124,7 @@ func TestHumanSendsBecomeMail(t *testing.T) {
 	if st := s.conversationItem(t, string(alpha.id), openItem)["state"]; st != "read" {
 		t.Fatalf("the migrated send reads %v, want read", st)
 	}
-	if n, _ := s.h.HumanSendsToMail(ctx); n != 0 {
+	if n, _ := s.inbox.HumanSendsToMail(ctx); n != 0 {
 		t.Fatalf("a second run changed %d", n)
 	}
 
@@ -168,12 +168,66 @@ func TestQueuedHumanAskBecomesMail(t *testing.T) {
 	if err != nil || resp.CorrelationID == "" {
 		t.Fatalf("ask = %+v, %v", resp, err)
 	}
-	if n, err := s.h.HumanSendsToMail(ctx); err != nil || n != 1 {
+	if n, err := s.inbox.HumanSendsToMail(ctx); err != nil || n != 1 {
 		t.Fatalf("became mail: %d, %v", n, err)
 	}
 	back := s.connect(t, map[string]any{"display_name": "gone", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/gone", "peer_id": string(gone.id)}, nil)
 	f := back.waitFrame(func(f map[string]any) bool { return strings.Contains(fmt.Sprint(f["text"]), "when you are back") })
 	if f["type"] != "notify" || f["correlation_id"] != nil {
 		t.Fatalf("the replayed copy = %+v", f)
+	}
+}
+
+// Old clients against a mail send (TestFlight 37, and the web until PR 5):
+// they settle a send by its id (the human's own item, which GET /conversation
+// shows) and retry under the same idempotency key; neither needs a
+// correlation_id. The response keeps both, and a retry sends nothing again.
+func TestMailSendKeepsTheOldClientContract(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	body := map[string]any{"text": "deploy when green", "to": string(alpha.id), "idempotency_key": "ios-outgoing-1", "surface": "ios"}
+	sent := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", body))
+	id, _ := sent["id"].(string)
+	if sent["ok"] != true || !strings.HasPrefix(id, "inb-") || sent["peer"] != string(alpha.id) || sent["duplicate"] != false {
+		t.Fatalf("send = %+v", sent)
+	}
+	item := s.conversationItem(t, string(alpha.id), id)
+	if from, _ := item["from"].(map[string]any); from["role"] != "human" || item["state"] == "open" {
+		t.Fatalf("the send's item = %+v", item)
+	}
+	again := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", body))
+	if again["id"] != id || again["duplicate"] != true {
+		t.Fatalf("retry = %+v", again)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := len(alpha.framesWhere(func(f map[string]any) bool { return f["text"] == "deploy when green" })); n != 1 {
+		t.Fatalf("the agent got the send %d times", n)
+	}
+}
+
+// A Telegram reply to an agent's mail (a notify to the human) threads onto
+// it: a message to the agent, in_reply_to the item, opening nothing.
+func TestTelegramReplyToAgentMailThreads(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	note := decodeBody(t, postJSON(t, s.srv.URL+"/notify", map[string]any{"from_peer": string(alpha.id), "to_peer": "human", "text": "CI is green on main"}))
+	noteID, _ := note["inbox_item_id"].(string)
+	if noteID == "" {
+		t.Fatalf("notify = %+v", note)
+	}
+	reply := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+noteID+"/reply", map[string]any{"surface": "telegram", "text": "ship it"}))
+	mid, _ := reply["message_id"].(string)
+	if reply["action"] != "replied" || mid == "" || reply["correlation_id"] != nil || s.asks.OpenCount() != 0 {
+		t.Fatalf("reply = %+v", reply)
+	}
+	f := alpha.waitFrame(func(f map[string]any) bool { return f["message_id"] == mid })
+	if f["type"] != "notify" || !strings.Contains(fmt.Sprint(f["text"]), "ship it") {
+		t.Fatalf("frame = %+v", f)
+	}
+	if msg := mustMessage(t, s.store, mid); msg.InReplyTo != noteID || msg.Surface != "telegram" {
+		t.Fatalf("the reply = %+v", msg)
 	}
 }

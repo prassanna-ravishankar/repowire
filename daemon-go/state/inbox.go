@@ -802,3 +802,22 @@ func (s *Store) RemoteNames(ctx context.Context) (map[string]string, error) {
 	}
 	return out, rows.Err()
 }
+
+// OnceDone reports whether the one-time step key has run on this store
+// (daemon_meta, key "once:"+key).
+func (s *Store) OnceDone(ctx context.Context, key string) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM daemon_meta WHERE key = ?`, "once:"+key).Scan(&n); err != nil {
+		return false, fmt.Errorf("one-time step %s: %w", key, err)
+	}
+	return n > 0, nil
+}
+
+// MarkOnceDone records that the one-time step key has run, when it finished.
+func (s *Store) MarkOnceDone(ctx context.Context, key string) error {
+	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO daemon_meta(key, value) VALUES (?, ?)`,
+		"once:"+key, time.Now().UTC().Format(tsLayout)); err != nil {
+		return fmt.Errorf("mark one-time step %s: %w", key, err)
+	}
+	return nil
+}

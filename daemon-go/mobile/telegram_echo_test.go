@@ -138,3 +138,13 @@ func TestEchoWordsAndNamelessRecipient(t *testing.T) {
 		t.Fatalf("header = %q", got)
 	}
 }
+
+// The human's mail reads sent, then read, in the echo: never "waiting for a
+// reply", which only an ask to another machine still shows.
+func TestEchoOfMailReadsSentThenRead(t *testing.T) {
+	for state, want := range map[string]string{"sent": "You (from the app) → alpha · sent", "read": "You (from the app) → alpha · read"} {
+		if got := echoHeader(echoSend{Surface: "app", Label: "alpha", State: state}); got != want {
+			t.Fatalf("%s: header = %q, want %q", state, got, want)
+		}
+	}
+}
