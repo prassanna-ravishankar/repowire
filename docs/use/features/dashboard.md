@@ -95,7 +95,7 @@ Opening an agent shows its work as a tree, newest at the bottom, read from `GET 
 
 - **Turns.** A message to the agent shows who sent it (you, another agent, or the system). Each of the agent's turns lists its tool calls, with a header counting calls, running and failed ones and subagents, and how long the turn ran. A long turn shows its first and last calls and folds the middle.
 - **Tool calls.** Each call shows its state (running, done or failed), its tool (an MCP tool as `server.tool`), what it acted on (the command, file, pattern or description from its input), how long it ran (still counting while it runs), and the first line of its error when it failed.
-- **Subagents.** A call that started a subagent (Claude's Agent tool, Codex's spawn_agent) carries it beneath: its type and task, its state, its own tool calls and its reply. A running subagent is open; a finished one folds to its line.
+- **Subagents.** A call that started a subagent (Claude's Agent tool, Codex's spawn_agent) carries it beneath: its type and task, its state, its own tool calls and its reply. A running subagent is open; a finished one folds to its line. The tree is one ARIA tree, so a screen reader announces a subagent's calls one level below the call that started them.
 - The agent's reply ends the turn.
 - **Older work.** The tree opens on the newest 100 items. **Load older** above them reads the 100 before (`before`/`next_before` on the timeline), keeps the row you were reading in place, and stays loaded while new work arrives.
 
