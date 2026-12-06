@@ -207,7 +207,51 @@ public actor FixtureMesh: MeshService {
                 FixtureMesh.turn(
                     "backend", 4, "assistant",
                     "Done with the migration and the import. Running the race tests next; I need approval to clear old fixtures.", stamp(2),
-                    tools: [.init(name: "Edit", input: "state/session_bindings.go"), .init(name: "Bash", input: "go test ./state/")]),
+                    tools: [
+                        .init(
+                            id: "tc-edit", name: "Edit", input: #"{"file_path":"state/session_bindings.go"}"#, status: .done,
+                            startedAt: stamp(10), endedAt: stamp(10)),
+                        .init(
+                            id: "tc-test", name: "Bash", input: #"{"command":"go test ./state/"}"#, status: .failed,
+                            startedAt: stamp(9), endedAt: stamp(8), error: "FAIL state 0.412s: TestImportTwice"),
+                        .init(
+                            id: "tc-fix", name: "Edit", input: #"{"file_path":"state/import.go"}"#, status: .done, startedAt: stamp(7),
+                            endedAt: stamp(7)),
+                        .init(
+                            id: "tc-review", name: "Agent", input: #"{"description":"Review the migration"}"#, status: .done,
+                            startedAt: stamp(6), endedAt: stamp(3),
+                            subagent: .init(
+                                id: "sa-review", type: "code-reviewer", description: "Review the migration", status: .done,
+                                startedAt: stamp(6), endedAt: stamp(3),
+                                text: "The import is idempotent. One nit: the down migration drops the index before the table.",
+                                toolCalls: [
+                                    .init(
+                                        id: "tc-r1", name: "Read", input: #"{"file_path":"state/migrate.go"}"#, status: .done,
+                                        startedAt: stamp(6), endedAt: stamp(6)),
+                                    .init(
+                                        id: "tc-r2", name: "Grep", input: #"{"pattern":"session_bindings"}"#, status: .done,
+                                        startedAt: stamp(5), endedAt: stamp(5)),
+                                ])),
+                    ]),
+                // A turn still being written: calls and no words yet.
+                FixtureMesh.turn(
+                    "backend", 5, "assistant", "", stamp(1),
+                    tools: [
+                        .init(
+                            id: "tc-race", name: "Agent", input: #"{"description":"Run the race tests"}"#, status: .running,
+                            startedAt: stamp(1),
+                            subagent: .init(
+                                id: "sa-race", type: "general-purpose", description: "Run the race tests", status: .running,
+                                startedAt: stamp(1), text: "Building the state package with -race.",
+                                toolCalls: [
+                                    .init(
+                                        id: "tc-race-1", name: "Bash", input: #"{"command":"go vet ./state/"}"#, status: .done,
+                                        startedAt: stamp(1), endedAt: stamp(1)),
+                                    .init(
+                                        id: "tc-race-2", name: "Bash", input: #"{"command":"go test -race ./state/"}"#,
+                                        status: .running, startedAt: stamp(1)),
+                                ]))
+                    ]),
             ],
             "web": [
                 FixtureMesh.turn("web", 1, "user", "The peer roster looks broken when nothing is connected.", stamp(55)),

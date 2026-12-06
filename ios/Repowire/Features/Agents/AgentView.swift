@@ -6,17 +6,28 @@ nonisolated struct AgentLink: Hashable {
     let peerId: String
 }
 
-/// One agent: who it is and where it runs, and a way to message it.
+/// One agent's work: each turn's prompt, its tool calls with their state, and
+/// the subagents those calls started, as the daemon groups them (#965). Live:
+/// each chat turn event reads the timeline again. Message opens its Chat.
 struct AgentView: View {
     @Environment(AppModel.self) private var model
     let peerId: String
+    @State private var turns: [TranscriptTurn] = []
+    @State private var before: String?
+    @State private var loaded = false
+    @State private var loadingOlder = false
+    @State private var error: MeshError?
+    @State private var info = false
+    @State private var position = ScrollPosition(edge: .bottom)
+    /// The rows on screen, top first, to keep place over an older page.
+    @State private var visible: [String] = []
 
     private var peer: Peer? { model.peer(id: peerId) }
 
     var body: some View {
         Group {
             if let peer {
-                content(peer)
+                work(peer)
             } else {
                 ContentUnavailableView {
                     Label("Agent not connected", systemImage: "bolt.horizontal.circle")
@@ -25,50 +36,422 @@ struct AgentView: View {
                 }
             }
         }
-        .pageBackground()
+        .background(Theme.Palette.page)
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func content(_ peer: Peer) -> some View {
-        List {
-            Section {
-                LabeledContent("Status") {
+    private func work(_ peer: Peer) -> some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Theme.Space.l) {
+                if before != nil {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
+                        .onAppear { loadOlder(peer) }
+                }
+                if let error, turns.isEmpty {
+                    ErrorNote(error: error) { Task { await reload(peer) } }
+                } else if loaded, shown.isEmpty {
+                    CalmEmpty(title: "No turns yet", line: "What \(model.name(peer)) does shows here as it works.")
+                        .containerRelativeFrame(.vertical) { height, _ in height * 0.6 }
+                } else if !loaded {
+                    ProgressView().frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
+                }
+                ForEach(shown) { turn in
+                    TurnView(turn: turn)
+                }
+            }
+            .padding(.vertical, Theme.Space.m)
+            .scrollTargetLayout()
+        }
+        .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(.top, for: .alignment)
+        .onScrollTargetVisibilityChange(idType: String.self) { visible = $0 }
+        .refreshable { await reload(peer) }
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(model.name(peer)).font(.headline).lineLimit(1)
                     HStack(spacing: Theme.Space.xs) {
                         PeerActivity(peer: peer)
                         Text(peer.activityLabel)
                     }
+                    .font(.caption2)
+                    .foregroundStyle(Theme.Palette.muted)
+                    .lineLimit(1)
                 }
-                if let focus = peer.description {
-                    LabeledContent("Focus") { Text(focus).multilineTextAlignment(.trailing) }
-                }
+                .accessibilityElement(children: .combine)
             }
-            Section {
-                if let id = model.machineName(peer) {
-                    let machine = model.machines.first { $0.id == id }
-                    LabeledContent("Machine", value: machine?.isHome == true ? "\(id) (home)" : id)
-                        .accessibilityIdentifier("info.machine")
-                }
-                if let path = peer.path {
-                    LabeledContent("Folder") { Text(path).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
-                }
-                if let circle = peer.circle {
-                    LabeledContent(
-                        "Circle", value: peer.circleShared == false ? "\(CircleGroup(circle: circle).title), local only" : circle)
-                }
-                if let backend = peer.backend { LabeledContent("Runtime", value: backend) }
-                if let runtimeModel = peer.model { LabeledContent("Model", value: runtimeModel) }
-                LabeledContent("Address") {
-                    Text(peer.address ?? "@\(peer.wireName)").font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
-                }
-            }
-        }
-        .navigationTitle(model.name(peer))
-        .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Message", systemImage: "bubble.left") { model.showChat(model.conversationKey(peer)) }
+                Button("About", systemImage: "info.circle") { info = true }
+                    .accessibilityIdentifier("agent.info")
+            }
+            ToolbarItem(placement: .bottomBar) {
+                Button("Message", systemImage: "bubble.left.fill") { model.showChat(model.conversationKey(peer)) }
                     .labelStyle(.titleAndIcon)
+                    .fontWeight(.semibold)
+                    .accessibilityLabel("Message \(model.name(peer))")
                     .accessibilityIdentifier("agent.message")
             }
         }
+        .sheet(isPresented: $info) { AgentInfo(peer: peer) }
+        // Each chat turn event reads it again; a burst settles first (~300 ms).
+        .task(id: model.turnSignal[peer.peerId] ?? 0) {
+            if loaded { try? await Task.sleep(for: .milliseconds(300)) }
+            guard !Task.isCancelled else { return }
+            await reload(peer)
+        }
+        // An agent on another machine: its turns are on that machine's stream.
+        .task { await model.follow(remote: model.conversationKey(peer)) }
+    }
+
+    /// What reads as work: prompts and turns, not recalled memory or the
+    /// runtime's own notes, and not an empty turn with nothing to show.
+    private var shown: [TranscriptTurn] {
+        turns.filter { turn in
+            if turn.role == "user" {
+                let kind = turn.envelope?.kind
+                return kind != .recall && kind != .system
+            }
+            return !turn.text.isEmpty || !(turn.toolCalls ?? []).isEmpty
+        }
+    }
+
+    /// The newest page laid over what is loaded, by turn id.
+    private func reload(_ peer: Peer) async {
+        do {
+            let page = try await model.turns(of: peer, before: nil)
+            let fresh = TranscriptPage.oldestFirst(page.turns)
+            if let first = fresh.first, let joint = turns.firstIndex(where: { $0.id == first.id }) {
+                turns = Array(turns[..<joint]) + fresh
+            } else {
+                turns = fresh
+                before = page.nextBefore
+            }
+            error = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            self.error = error as? MeshError ?? .server(status: 0, message: error.localizedDescription)
+        }
+        loaded = true
+    }
+
+    private func loadOlder(_ peer: Peer) {
+        guard let cursor = before, !loadingOlder else { return }
+        loadingOlder = true
+        let anchor = visible.first
+        Task {
+            defer { loadingOlder = false }
+            guard let page = try? await model.turns(of: peer, before: cursor), before == cursor else { return }
+            let known = Set(turns.map(\.id))
+            turns = TranscriptPage.oldestFirst(page.turns).filter { !known.contains($0.id) } + turns
+            before = page.nextBefore
+            if let anchor { position.scrollTo(id: anchor, anchor: .top) }
+        }
+    }
+}
+
+/// One turn: what the agent was asked, or what it did and said.
+private struct TurnView: View {
+    let turn: TranscriptTurn
+
+    var body: some View {
+        if turn.role == "user" {
+            Prompt(turn: turn)
+        } else {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                if let calls = turn.toolCalls, !calls.isEmpty { CallList(calls: calls, depth: 0) }
+                if !turn.text.isEmpty {
+                    MarkdownBody(turn.text)
+                        .font(.body)
+                        .foregroundStyle(Theme.Palette.foreground)
+                        .textSelection(.enabled)
+                }
+                if let date = turn.date {
+                    Text(date, format: .dateTime.hour().minute())
+                        .font(.caption2)
+                        .foregroundStyle(Theme.Palette.muted)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("turn.\(turn.turnId)")
+        }
+    }
+}
+
+/// What the agent was asked: who asked, and the start of it.
+private struct Prompt: View {
+    let turn: TranscriptTurn
+    @State private var open = false
+
+    private var envelope: MessageEnvelope? { turn.envelope }
+
+    private var from: String {
+        switch envelope?.sender {
+        case .human: "You"
+        case .peer(let name): "@\(name)"
+        case .terminal: "Terminal"
+        default: "Prompt"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+            HStack(spacing: Theme.Space.xs) {
+                Image(systemName: "arrow.turn.down.right")
+                Text(from).fontWeight(.semibold)
+                if let date = turn.date {
+                    Text(date, format: .dateTime.hour().minute())
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(Theme.Palette.muted)
+            Text(envelope?.body ?? turn.text)
+                .font(.subheadline)
+                .foregroundStyle(Theme.Palette.foreground)
+                .lineLimit(open ? nil : 3)
+        }
+        .padding(Theme.Space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+        .contentShape(.rect)
+        .onTapGesture { withAnimation(Theme.Motion.quick) { open.toggle() } }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint(open ? "Shows less" : "Shows all of it")
+        .accessibilityIdentifier("turn.\(turn.turnId)")
+    }
+}
+
+/// A turn's calls, or a subagent's. A long run folds its earlier calls.
+private struct CallList: View {
+    let calls: [TranscriptTurn.ToolCall]
+    let depth: Int
+    @State private var all = false
+
+    private static let shown = 6
+
+    var body: some View {
+        let hidden = all ? 0 : max(0, calls.count - Self.shown)
+        VStack(alignment: .leading, spacing: 0) {
+            if hidden > 0 {
+                Button("\(hidden) earlier \(hidden == 1 ? "call" : "calls")") { withAnimation(Theme.Motion.quick) { all = true } }
+                    .font(.caption.weight(.medium))
+                    .frame(minHeight: Theme.Size.tapTarget)
+                    .accessibilityIdentifier("calls.earlier")
+            }
+            ForEach(Array(calls.dropFirst(hidden).enumerated()), id: \.offset) { _, call in
+                CallRow(call: call, depth: depth)
+            }
+        }
+    }
+}
+
+/// One tool call: its state, name and what it acted on, its time; a tap
+/// shows the input and any error. A subagent's run nests under it.
+private struct CallRow: View {
+    let call: TranscriptTurn.ToolCall
+    let depth: Int
+    @State private var open: Bool?
+
+    /// A running subagent starts open, so its work is in view.
+    private var expanded: Bool { open ?? (call.subagent != nil && call.isRunning) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+            Button {
+                withAnimation(Theme.Motion.quick) { open = !expanded }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                    CallState(call: call)
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.Palette.foreground)
+                    Text(summary)
+                        .font(Theme.Typeface.mono(.caption))
+                        .foregroundStyle(Theme.Palette.muted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: Theme.Space.xs)
+                    if let duration = call.duration {
+                        Text(Self.format(duration))
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.Palette.muted)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.Palette.muted)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                }
+                .frame(minHeight: Theme.Size.tapTarget)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(title), \(stateWord). \(summary)")
+            .accessibilityValue(call.duration.map(Self.format) ?? "")
+            .accessibilityHint(expanded ? "Hides details" : "Shows details")
+            .accessibilityIdentifier("call.\(call.id ?? call.name)")
+
+            if call.state == .failed, let error = call.error, !expanded {
+                Text(error)
+                    .font(Theme.Typeface.mono(.caption))
+                    .foregroundStyle(Theme.Palette.danger)
+                    .lineLimit(1)
+                    .padding(.leading, Theme.Space.l + Theme.Space.s)
+            }
+            if expanded { details }
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            if call.subagent == nil {
+                Text(call.input)
+                    .font(Theme.Typeface.mono(.caption))
+                    .foregroundStyle(Theme.Palette.muted)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Theme.Space.s)
+                    .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+            }
+            if let error = call.error {
+                Text(error)
+                    .font(Theme.Typeface.mono(.caption))
+                    .foregroundStyle(Theme.Palette.danger)
+                    .textSelection(.enabled)
+            }
+            if let subagent = call.subagent {
+                if let calls = subagent.toolCalls, !calls.isEmpty { CallList(calls: calls, depth: depth + 1) }
+                if let text = subagent.text, !text.isEmpty {
+                    MarkdownBody(text)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.Palette.foreground)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .padding(.leading, Theme.Space.l + Theme.Space.s)
+        .overlay(alignment: .leading) {
+            // The thread of a subagent's work: a hairline down from its call.
+            if call.subagent != nil {
+                Rectangle()
+                    .fill(Theme.Palette.border)
+                    .frame(width: Theme.Stroke.hairline)
+                    .padding(.leading, Theme.Space.s)
+            }
+        }
+    }
+
+    /// A subagent reads by its role; any other call by its tool.
+    private var title: String {
+        guard let subagent = call.subagent else { return call.name }
+        return subagent.type?.nilIfEmpty ?? "Subagent"
+    }
+
+    private var summary: String {
+        if let description = call.subagent?.description?.nilIfEmpty { return description }
+        return ToolInput.summary(call.input)
+    }
+
+    private var stateWord: String {
+        switch call.state {
+        case .running: "running"
+        case .failed: "failed"
+        case .done: "done"
+        }
+    }
+
+    static func format(_ seconds: TimeInterval) -> String {
+        if seconds < 1 { return "<1s" }
+        if seconds < 60 { return "\(Int(seconds))s" }
+        let minutes = Int(seconds / 60)
+        return minutes < 60 ? "\(minutes)m \(Int(seconds) % 60)s" : "\(minutes / 60)h \(minutes % 60)m"
+    }
+}
+
+/// Running, done or failed, at a glance.
+private struct CallState: View {
+    let call: TranscriptTurn.ToolCall
+
+    var body: some View {
+        Group {
+            switch call.state {
+            case .running: ProgressView().controlSize(.mini)
+            case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.Palette.danger)
+            case .done: Image(systemName: "checkmark.circle").foregroundStyle(Theme.Palette.muted)
+            }
+        }
+        .font(.footnote)
+        .frame(width: Theme.Space.l)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The one thing a call acted on, from its JSON input: the command, the
+/// file, the pattern, the address. Otherwise the input as it came.
+enum ToolInput {
+    static let keys = ["command", "cmd", "file_path", "path", "pattern", "url", "query", "description", "prompt", "peer_name"]
+
+    static func summary(_ input: String) -> String {
+        guard let data = input.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return MarkdownBlocks.plainLine(input) }
+        for key in keys {
+            if let value = object[key] as? String, !value.isEmpty { return MarkdownBlocks.plainLine(value) }
+        }
+        return MarkdownBlocks.plainLine(input)
+    }
+}
+
+/// Where an agent runs and how to address it.
+private struct AgentInfo: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let peer: Peer
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    LabeledContent("Status") {
+                        HStack(spacing: Theme.Space.xs) {
+                            PeerActivity(peer: peer)
+                            Text(peer.activityLabel)
+                        }
+                    }
+                    if let focus = peer.description {
+                        LabeledContent("Focus") { Text(focus).multilineTextAlignment(.trailing) }
+                    }
+                }
+                Section {
+                    if let id = model.machineName(peer) {
+                        let machine = model.machines.first { $0.id == id }
+                        LabeledContent("Machine", value: machine?.isHome == true ? "\(id) (home)" : id)
+                            .accessibilityIdentifier("info.machine")
+                    }
+                    if let path = peer.path {
+                        LabeledContent("Folder") { Text(path).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+                    }
+                    if let circle = peer.circle {
+                        LabeledContent(
+                            "Circle", value: peer.circleShared == false ? "\(CircleGroup(circle: circle).title), local only" : circle)
+                    }
+                    if let backend = peer.backend { LabeledContent("Runtime", value: backend) }
+                    if let runtimeModel = peer.model { LabeledContent("Model", value: runtimeModel) }
+                    LabeledContent("Address") {
+                        Text(peer.address ?? "@\(peer.wireName)").font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
+                    }
+                }
+            }
+            .pageBackground()
+            .navigationTitle(model.name(peer))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

@@ -54,6 +54,7 @@ All traffic goes through the relay tunnel with `Authorization: Bearer <relay key
 | Need | Route |
 | --- | --- |
 | Roster | `GET /peers` (`?machines=all` with a machine registry) |
+| Agent work | `GET /peers/{id}/transcript` (30 turns a page, `before` for older; with `X-Repowire-Machine` for another machine), refetched about 300 ms after a `chat_turn` or `chat_turn_delta` for that peer |
 | Live updates | `GET /events/stream` (SSE), with `GET /events?since=<id>` to recover gaps after a reconnect |
 | Send, reply | `POST /conversation` with `surface: "ios"`, an idempotency key, and `in_reply_to` for a reply. Crash reports go to the orchestrator the same way |
 | Chat | `GET /conversation?peer=…&zoom=direct` (newest page, then `before` pages), refetched on `conversation_item`, `inbox_*`, `ack` and `activity_item` events; per-agent counts from `GET /conversations` |
