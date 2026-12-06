@@ -171,7 +171,7 @@ private struct TurnView: View {
                 }
                 if let date = turn.date {
                     Text(date, format: .dateTime.hour().minute())
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundStyle(Theme.Palette.muted)
                 }
             }
@@ -277,7 +277,7 @@ private struct CallRow: View {
                     Spacer(minLength: Theme.Space.xs)
                     if let duration = call.duration {
                         Text(Self.format(duration))
-                            .font(.caption2)
+                            .font(.caption)
                             .monospacedDigit()
                             .foregroundStyle(Theme.Palette.muted)
                     }
