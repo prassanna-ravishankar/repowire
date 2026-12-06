@@ -492,3 +492,12 @@ func TestMessageDeliveryDefault(t *testing.T) {
 		t.Fatalf("unknown mode: %q, warnings %q", cfg.Daemon.MessageDelivery, cfg.Warnings)
 	}
 }
+
+// The code default matches what setup installs: /mcp on, bearer auth required,
+// loopback only, no dangerous tools.
+func TestDefaultsMountMCPHTTPWithAuth(t *testing.T) {
+	m := Defaults().Daemon.MCPHTTP
+	if !m.Enabled || !m.RequireAuth || m.AllowUnauthenticatedLocalhost || m.AllowDangerousTools || m.Bind != "localhost-only" {
+		t.Fatalf("mcp_http defaults = %+v", m)
+	}
+}

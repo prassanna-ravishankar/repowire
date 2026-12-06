@@ -401,6 +401,24 @@ func TestMCPRequireAuthMissingBearer(t *testing.T) {
 	}
 }
 
+// The default config mounts /mcp; with no auth_token it fails closed, even
+// for a loopback caller.
+func TestMCPDefaultConfigFailsClosedWithoutToken(t *testing.T) {
+	h, _ := newMCPTestHub(t, config.Defaults().Daemon.MCPHTTP)
+	h.authToken = ""
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	status, _ := mcpRPC(t, srv.URL+"/mcp", map[string]any{
+		"jsonrpc": "2.0", "id": 8, "method": "ping",
+	}, nil)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 (mounted, no token, fail closed)", status)
+	}
+}
+
 // TestMCPDisabledNotRegistered asserts Enabled:false leaves /mcp unregistered
 // (404, not routed into the SDK handler at all).
 func TestMCPDisabledNotRegistered(t *testing.T) {

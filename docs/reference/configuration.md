@@ -170,7 +170,7 @@ message are always pushed. An unknown value keeps
 Streamable HTTP MCP endpoint mounted at `http://127.0.0.1:8377/mcp`. The daemon
 owns all tool implementations here; `repowire mcp` is a per-agent stdio proxy.
 
-- `enabled`: mount `/mcp`. The model default is `false`; `repowire setup` enables it for normal installations.
+- `enabled`: mount `/mcp`. Default: `true`, as `repowire setup` installs it. With `require_auth` on and no `daemon.auth_token`, `/mcp` refuses every caller; setup generates the token.
 - `bind`: only `localhost-only` is supported. The handler rejects non-loopback callers even when the daemon itself listens on a wider interface.
 - `require_auth`: require `Authorization: Bearer <daemon.auth_token>`. Default: `true`.
 - `allow_unauthenticated_localhost`: development-only escape hatch that disables bearer auth when `require_auth` is also disabled. Do not use on shared machines.
