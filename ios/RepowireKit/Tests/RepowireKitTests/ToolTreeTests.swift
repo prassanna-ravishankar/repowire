@@ -52,4 +52,15 @@ import Testing
         #expect(call.state == .done)
         #expect(call.id == nil && call.subagent == nil)
     }
+
+    @Test func `a running call counts up from its start, an ended one keeps its span`() {
+        let start = "2026-11-27T03:25:00Z"
+        let now = MeshEvent.parseDate("2026-11-27T03:25:12Z") ?? .now
+        let running = TranscriptTurn.ToolCall(name: "Bash", input: "{}", status: .running, startedAt: start)
+        #expect(running.elapsed(at: now) == 12)
+        let ended = TranscriptTurn.ToolCall(name: "Bash", input: "{}", status: .done, startedAt: start, endedAt: "2026-11-27T03:25:04Z")
+        #expect(ended.elapsed(at: now) == 4)
+        // No start, no made-up time.
+        #expect(TranscriptTurn.ToolCall(name: "Bash", input: "{}", status: .running).elapsed(at: now) == nil)
+    }
 }

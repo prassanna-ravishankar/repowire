@@ -22,6 +22,7 @@ struct AgentView: View {
     /// The rows on screen, top first, to keep place over an older page.
     @State private var visible: [String] = []
     @State private var refetch = TimelineRefetch()
+    @State private var atBottom = true
 
     private var peer: Peer? { model.peer(id: peerId) }
 
@@ -68,6 +69,14 @@ struct AgentView: View {
         .scrollPosition($position)
         .defaultScrollAnchor(.bottomLeading, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
+        // At the bottom, stay there as the tree grows or the text size
+        // changes, following the work as Chat does; scrolled up, stay put.
+        .defaultScrollAnchor(atBottom ? .bottomLeading : nil, for: .sizeChanges)
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - Theme.Size.tapTarget
+        } action: { _, bottom in
+            atBottom = bottom
+        }
         .onScrollTargetVisibilityChange(idType: String.self) { visible = $0 }
         .refreshable {
             refetch.read(at: .now)
@@ -207,9 +216,15 @@ private struct Prompt: View {
         switch envelope?.sender {
         case .human: "You"
         case .peer(let name): "@\(name)"
-        case .terminal: "Terminal"
+        case .terminal: "You"
         default: "Prompt"
         }
+    }
+
+    /// Where your own words came from, when not this app or the web.
+    private var source: String? {
+        if case .terminal = envelope?.sender { return "typed in terminal" }
+        return nil
     }
 
     var body: some View {
@@ -217,6 +232,7 @@ private struct Prompt: View {
             HStack(spacing: Theme.Space.xs) {
                 Image(systemName: "arrow.turn.down.right")
                 Text(from).fontWeight(.semibold)
+                if let source { Text("· \(source)") }
                 if let date = turn.date {
                     Text(date, format: .dateTime.hour().minute())
                 }
@@ -267,9 +283,12 @@ private struct CallList: View {
 /// One tool call: its state, name and what it acted on, its time; a tap
 /// shows the input and any error. A subagent's run nests under it.
 private struct CallRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let call: TranscriptTurn.ToolCall
     let depth: Int
     @State private var open: Bool?
+    /// When the row appeared: a still screen (UI tests) shows the time then.
+    @State private var shownAt = Date.now
 
     /// A running subagent starts open, so its work is in view.
     private var expanded: Bool { open ?? (call.subagent != nil && call.isRunning) }
@@ -279,34 +298,40 @@ private struct CallRow: View {
             Button {
                 withAnimation(Theme.Motion.quick) { open = !expanded }
             } label: {
-                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                    CallState(call: call)
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Theme.Palette.foreground)
-                    Text(summary)
-                        .font(Theme.Typeface.mono(.caption))
-                        .foregroundStyle(Theme.Palette.muted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: Theme.Space.xs)
-                    if let duration = call.duration {
-                        Text(Self.format(duration))
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(Theme.Palette.muted)
+                // At accessibility sizes the summary and time take their own
+                // line, so a name is never broken a letter at a time.
+                Group {
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                                CallState(call: call)
+                                titleText
+                                Spacer(minLength: Theme.Space.xs)
+                                chevron
+                            }
+                            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                                summaryText.lineLimit(2)
+                                Spacer(minLength: Theme.Space.xs)
+                                durationText
+                            }
+                        }
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                            CallState(call: call)
+                            titleText
+                            summaryText.lineLimit(1)
+                            Spacer(minLength: Theme.Space.xs)
+                            durationText
+                            chevron
+                        }
                     }
-                    Image(systemName: "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Theme.Palette.muted)
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .frame(minHeight: Theme.Size.tapTarget)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(title), \(stateWord). \(summary)")
-            .accessibilityValue(call.duration.map(Self.format) ?? "")
+            .accessibilityValue(call.elapsed(at: .now).map(Self.format) ?? "")
             .accessibilityHint(expanded ? "Hides details" : "Shows details")
             .accessibilityIdentifier("call.\(call.id ?? call.name)")
 
@@ -360,6 +385,46 @@ private struct CallRow: View {
         }
     }
 
+    private var titleText: some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Theme.Palette.foreground)
+    }
+
+    private var summaryText: some View {
+        Text(summary)
+            .font(Theme.Typeface.mono(.caption))
+            .foregroundStyle(Theme.Palette.muted)
+            .truncationMode(.middle)
+    }
+
+    /// Its time; a running call's counts up once a second. The row is lazy,
+    /// so the clock only runs while it is on screen.
+    @ViewBuilder private var durationText: some View {
+        // UI tests keep the screen still for the audit and screenshots.
+        if call.duration == nil, call.elapsed(at: .now) != nil, !Theme.Motion.still {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                time(call.elapsed(at: context.date) ?? 0)
+            }
+        } else if let elapsed = call.elapsed(at: shownAt) {
+            time(elapsed)
+        }
+    }
+
+    private func time(_ seconds: TimeInterval) -> some View {
+        Text(Self.format(seconds))
+            .font(.caption)
+            .monospacedDigit()
+            .foregroundStyle(Theme.Palette.muted)
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(Theme.Palette.muted)
+            .rotationEffect(.degrees(expanded ? 90 : 0))
+    }
+
     /// A subagent reads by its role; any other call by its tool.
     private var title: String {
         guard let subagent = call.subagent else { return call.name }
@@ -390,17 +455,23 @@ private struct CallRow: View {
 /// Running, done or failed, at a glance.
 private struct CallState: View {
     let call: TranscriptTurn.ToolCall
+    @ScaledMetric(relativeTo: .footnote) private var width = Theme.Space.l
 
     var body: some View {
         Group {
             switch call.state {
-            case .running: ProgressView().controlSize(.mini)
+            // A ProgressView has no baseline: centre it on the title's first
+            // line, where the check marks sit.
+            case .running:
+                ProgressView().controlSize(.mini)
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + $0.height / 3 }
             case .failed: Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.Palette.danger)
             case .done: Image(systemName: "checkmark.circle").foregroundStyle(Theme.Palette.muted)
             }
         }
         .font(.footnote)
-        .frame(width: Theme.Space.l)
+        // Grows with the text, so a large symbol never touches the title.
+        .frame(width: width)
         .accessibilityHidden(true)
     }
 }

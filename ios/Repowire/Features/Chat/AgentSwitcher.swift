@@ -142,26 +142,31 @@ private struct SwitcherRow: View {
 }
 
 /// A count capsule: filled for what needs you, outlined for unread.
+/// Needs-you is the filled accent number, the one to act on; unread is a
+/// plain muted number beside it, so the two never read as the same thing.
 struct CountBadge: View {
     enum Style { case needsYou, unread }
     let count: Int
     let style: Style
 
     var body: some View {
-        Text("\(count)")
-            .font(.caption.weight(.bold))
-            .monospacedDigit()
-            .foregroundStyle(style == .needsYou ? Theme.Palette.onAccent : Theme.Palette.accent)
-            .padding(.horizontal, Theme.Space.s - Theme.Space.xxs)
-            .frame(minWidth: Theme.Size.avatarBadge + Theme.Space.xs, minHeight: Theme.Size.avatarBadge + Theme.Space.xs)
-            .background {
-                if style == .needsYou {
-                    Capsule().fill(Theme.Palette.accentFill)
-                } else {
-                    Capsule().strokeBorder(Theme.Palette.accent, lineWidth: Theme.Stroke.hairline)
-                }
+        Group {
+            switch style {
+            case .needsYou:
+                Text("\(count)")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Theme.Palette.onAccent)
+                    .padding(.horizontal, Theme.Space.s - Theme.Space.xxs)
+                    .frame(minWidth: Theme.Size.avatarBadge + Theme.Space.xs, minHeight: Theme.Size.avatarBadge + Theme.Space.xs)
+                    .background(Theme.Palette.accentFill, in: .capsule)
+            case .unread:
+                Text("\(count)")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.Palette.muted)
             }
-            .accessibilityLabel(style == .needsYou ? "\(count) need you" : "\(count) unread")
+        }
+        .monospacedDigit()
+        .accessibilityLabel(style == .needsYou ? "\(count) need you" : "\(count) unread")
     }
 }
 

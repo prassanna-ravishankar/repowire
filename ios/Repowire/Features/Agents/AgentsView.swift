@@ -5,6 +5,7 @@ import SwiftUI
 /// The orchestrator is pinned above them. A tap opens the agent's work.
 struct AgentsView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var path: NavigationPath
     @State private var query = ""
     /// Collapsed circle names, remembered across launches.
@@ -132,6 +133,8 @@ struct AgentsView: View {
             .searchable(text: $query, prompt: "Agents and circles")
             .refreshable { await model.refresh() }
             .navigationTitle("Agents")
+            // A large title at accessibility sizes crowds the first section.
+            .navigationBarTitleDisplayMode(typeSize.isAccessibilitySize ? .inline : .automatic)
             .toolbar {
                 // A machine that can spawn: start an agent there.
                 if !model.spawnMachines.isEmpty {
@@ -194,10 +197,11 @@ struct CircleHeader: View {
                 if localOnly { Text("· local only").foregroundStyle(Theme.Palette.muted).accessibilityIdentifier("circle.localOnly") }
             }
         } trailing: {
-            HStack(spacing: Theme.Space.s) {
-                if working > 0 { Text("\(working) working").foregroundStyle(Theme.Palette.muted) }
-                Text("\(peers.count)").foregroundStyle(Theme.Palette.muted).monospacedDigit()
-            }
+            // One quiet line: "1 working · 3", never a bare number after the words.
+            Text(working > 0 ? "\(working) working · \(peers.count)" : "\(peers.count)")
+                .font(.footnote)
+                .foregroundStyle(Theme.Palette.muted)
+                .monospacedDigit()
         }
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("circle.\(group.key)")

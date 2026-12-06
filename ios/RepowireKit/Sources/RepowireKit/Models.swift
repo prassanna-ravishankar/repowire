@@ -371,6 +371,14 @@ public struct TranscriptTurn: Codable, Hashable, Sendable, Identifiable {
 
         /// A call still running here or anywhere under it.
         public var isRunning: Bool { state == .running || subagent?.toolCalls?.contains(where: \.isRunning) == true }
+
+        /// Its time at `now`: how long it ran once ended, how long so far
+        /// while running, nil when the daemon gave no start.
+        public func elapsed(at now: Date) -> TimeInterval? {
+            if let duration { return duration }
+            guard state == .running, let start = (startedAt ?? subagent?.startedAt).flatMap(MeshEvent.parseDate) else { return nil }
+            return max(0, now.timeIntervalSince(start))
+        }
     }
 
     /// A subagent's run under the call that started it.
