@@ -45,7 +45,7 @@ From a terminal:
 ios/scripts/check.sh --full
 ```
 
-`--fast` runs only the package tests and the lint; `--smoke` adds the app build and the one UI smoke test, as CI's PR check does; `--full` adds every UI flow, the accessibility audit and the screenshot tour. `IOS_SIM_DEVICE` and `IOS_SIM_OS` pick the simulator (default `iPhone 17 Pro` on iOS 26.5, as CI pins).
+`--fast` runs only the package tests (on the Mac) and the lint; `--smoke` runs the lint and one xcodebuild on the simulator that builds the app and runs the package tests and the one UI smoke test, as CI's PR check does; `--full` adds every UI flow, the accessibility audit and the screenshot tour. `IOS_SIM_DEVICE` and `IOS_SIM_OS` pick the simulator (default `iPhone 17 Pro` on iOS 26.5, as CI pins).
 
 ## How it talks to the mesh
 
@@ -140,7 +140,7 @@ Point it at a disposable echo peer: spawn a session told to `ack` every ask that
 
 ### CI and the full run
 
-CI checks a PR in about five minutes: `.github/workflows/ios.yml` runs `check.sh --smoke` (the RepowireKit tests, lint, the app build and `SmokeTests`: launch, Chat, Agents) on every PR that touches `ios/`, with the package and app builds cached. A new push cancels the stale run, and nothing reruns on main, since safe-merge requires a green run on the PR's head.
+CI checks a PR in about five minutes: `.github/workflows/ios.yml` runs `check.sh --smoke` (lint, the app build, the RepowireKit tests and `SmokeTests`: launch, Chat, Agents) on every PR that touches `ios/`. The package tests run on the simulator through the `RepowireKitUnitTests` target, which builds `RepowireKit/Tests` in the app's project, so RepowireKit compiles once for the app and its tests. There is no build cache: a fresh checkout recompiles everything regardless, and restoring one cost minutes. A new push cancels the stale run, and nothing reruns on main, since safe-merge requires a green run on the PR's head.
 
 The UI flows, the accessibility audit and the screenshot tour are not CI. Run `check.sh --full` locally:
 
