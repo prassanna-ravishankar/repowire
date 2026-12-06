@@ -378,6 +378,7 @@ private struct CallRow: View {
                                 Spacer(minLength: Theme.Space.xs)
                                 chevron
                             }
+                            if let server = tool.server { serverText(server) }
                             HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
                                 summaryText.lineLimit(2)
                                 Spacer(minLength: Theme.Space.xs)
@@ -388,6 +389,7 @@ private struct CallRow: View {
                         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
                             CallState(call: call)
                             titleText
+                            if let server = tool.server { serverText(server) }
                             summaryText.lineLimit(1)
                             Spacer(minLength: Theme.Space.xs)
                             durationText
@@ -399,7 +401,7 @@ private struct CallRow: View {
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(title), \(stateWord). \(summary)")
+            .accessibilityLabel("\(title)\(tool.server.map { ", \($0)" } ?? ""), \(stateWord). \(summary)")
             .accessibilityValue(call.elapsed(at: .now).map(Self.format) ?? "")
             .accessibilityHint(expanded ? "Hides details" : "Shows details")
             .accessibilityIdentifier("call.\(call.id ?? call.name)")
@@ -454,11 +456,31 @@ private struct CallRow: View {
         }
     }
 
+    /// A tool's icon beside its name: a spanner, tinted by its MCP server,
+    /// plain for a built-in tool. A subagent's row has none.
     private var titleText: some View {
-        Text(title)
-            .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Theme.Palette.foreground)
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
+            if call.subagent == nil {
+                Image(systemName: "wrench.adjustable")
+                    .font(.caption)
+                    .foregroundStyle(tool.server.map(Theme.Palette.tool(server:)) ?? Theme.Palette.muted)
+                    .accessibilityHidden(true)
+            }
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.Palette.foreground)
+        }
     }
+
+    /// The MCP server a tool came from, small beside its name.
+    private func serverText(_ server: String) -> some View {
+        Text(server)
+            .font(Theme.Typeface.mono(.caption2))
+            .foregroundStyle(Theme.Palette.subtle)
+            .lineLimit(1)
+    }
+
+    private var tool: ToolName { ToolName(call.name) }
 
     private var summaryText: some View {
         Text(summary)
@@ -494,9 +516,9 @@ private struct CallRow: View {
             .rotationEffect(.degrees(expanded ? 90 : 0))
     }
 
-    /// A subagent reads by its role; any other call by its tool.
+    /// A subagent reads by its role; any other call by its tool, in words.
     private var title: String {
-        guard let subagent = call.subagent else { return call.name }
+        guard let subagent = call.subagent else { return tool.title }
         return subagent.type?.nilIfEmpty ?? "Subagent"
     }
 
