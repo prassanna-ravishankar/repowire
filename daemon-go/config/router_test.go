@@ -113,7 +113,7 @@ func TestLegacyRouterBlockMigratesInMemory(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			clearRouterEnv(t)
-			cfg := loadYAML(t, "experiments:\n  git_trailers: false\n  router:\n    "+c.yaml+"\n")
+			cfg := loadYAML(t, "experiments:\n  acp_broker_client: true\n  router:\n    "+c.yaml+"\n")
 			if !reflect.DeepEqual(cfg.Routing, c.want) {
 				t.Fatalf("routing = %+v\nwant      %+v", cfg.Routing, c.want)
 			}
@@ -124,7 +124,7 @@ func TestLegacyRouterBlockMigratesInMemory(t *testing.T) {
 			if strings.Contains(cfg.Warnings[0], "secret-key") {
 				t.Fatalf("migration warning leaked an API key: %s", cfg.Warnings[0])
 			}
-			if cfg.Experiments.GitTrailers {
+			if !cfg.Experiments.ACPBrokerClient {
 				t.Fatal("the rest of experiments: must still load")
 			}
 		})

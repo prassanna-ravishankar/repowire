@@ -27,7 +27,6 @@ func TestNativeGitTrailers(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
-	t.Setenv("REPOWIRE_EXPERIMENTS__GIT_TRAILERS", "true")
 	t.Setenv("TMUX_PANE", "%7")
 	t.Setenv("REPOWIRE_TEST_GIT_HOOK", "1")
 	requests := make(chan string, 20)
@@ -136,17 +135,6 @@ func TestNativeGitTrailers(t *testing.T) {
 	if got := git(initial, "log", "-1", "--format=%B"); !strings.Contains(got, "Repowire-Thread: ask-new") {
 		t.Fatal(got)
 	}
-	t.Setenv("REPOWIRE_EXPERIMENTS__GIT_TRAILERS", "false")
-	git(repo, "commit", "--allow-empty", "-m", "disabled")
-	if got := git(repo, "log", "-1", "--format=%B"); strings.Contains(got, "Repowire-") {
-		t.Fatal(got)
-	}
-	select {
-	case got := <-requests:
-		t.Fatalf("unexpected history query: %s", got)
-	default:
-	}
-	t.Setenv("REPOWIRE_EXPERIMENTS__GIT_TRAILERS", "true")
 	server.Close()
 	git(repo, "commit", "--allow-empty", "-m", "offline")
 	if got := git(repo, "log", "-1", "--format=%B"); got != "offline" {

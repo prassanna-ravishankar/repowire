@@ -7,8 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-
-	"github.com/repowire/repowire/daemon-go/config"
 )
 
 // Git supplies the repository cwd/environment and message file, never shell text.
@@ -23,13 +21,6 @@ func runPrepareCommitMsg(args []string) int {
 func prepareCommitMsg(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("missing commit message file")
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		return err
-	}
-	if !cfg.Experiments.GitTrailers {
-		return nil
 	}
 	if len(args) > 1 && args[1] != "" && args[1] != "message" && args[1] != "template" {
 		return nil
