@@ -403,7 +403,7 @@ func TestConversationSendForwardEdges(t *testing.T) {
 
 // #762 item 2: a human send waits for an agent with no live connection on
 // every path, not only POST /conversation: /ask from any human surface name
-// and a reply on an inbox item. An agent's ask to an offline agent still
+// and a reply on an inbox item (mail since #994, so it waits as a notify). An agent's ask to an offline agent still
 // fails loud.
 func TestEveryHumanSendWaitsForAnOfflineAgent(t *testing.T) {
 	s := newInboxStack(t)
@@ -446,7 +446,12 @@ func TestEveryHumanSendWaitsForAnOfflineAgent(t *testing.T) {
 	for _, from := range []string{"prass", "dashboard", "telegram"} {
 		cids = append(cids, open("/ask from "+from, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": from, "to_peer": string(gone.id), "text": "from " + from})))
 	}
-	cids = append(cids, open("/inbox/{id}/reply", postJSON(t, s.srv.URL+"/inbox/"+held.ID+"/reply", map[string]any{"surface": "telegram", "text": "main, when you are back"})))
+	// A reply on a closed item is mail on its thread (#994): it opens
+	// nothing, and it waits for the agent as a notify does.
+	replied := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+held.ID+"/reply", map[string]any{"surface": "telegram", "text": "main, when you are back"}))
+	if replied["action"] != "replied" || replied["correlation_id"] != nil {
+		t.Fatalf("/inbox/{id}/reply to an offline agent = %+v", replied)
+	}
 	// A schedule the human set fires while the agent is away: it waits too.
 	scheduled, err := s.mcpDel.OpenScheduledAsk(context.Background(), "prass", string(gone.id), "scheduled: rebase", nil, "push")
 	if err != nil {
@@ -479,6 +484,7 @@ func TestEveryHumanSendWaitsForAnOfflineAgent(t *testing.T) {
 	for _, cid := range cids {
 		back.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == cid })
 	}
+	back.waitFrame(func(f map[string]any) bool { return strings.Contains(fmt.Sprint(f["text"]), "main, when you are back") })
 }
 
 // #762 item 1: a surface forwards by its own message id (forward_ref with

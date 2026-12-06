@@ -2,13 +2,17 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // A human reply whose in_reply_to names the asker's note about its open ask,
@@ -147,5 +151,67 @@ func TestReplyRedirectNeedsTheHumanAndTheAsker(t *testing.T) {
 	}
 	if item := s.itemFor(t, a1); item.ReplySurface != "dashboard" || item.ReplyText != "see this" {
 		t.Fatalf("item = %+v", item)
+	}
+}
+
+// #994: the human replies to an agent's answer to their own message (the
+// "Great" under an ack-with-message). The answer's ask is the human's own
+// and already closed, so nothing is answered; the reply is mail on that
+// thread: a message linked to the answer, in the agent's conversation,
+// opening no ask. It used to open a new ask (ask-815f61fb).
+func TestHumanReplyToAnAnswerStaysOnItsThread(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	ctx := context.Background()
+
+	sent := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"to": string(alpha.id), "text": "check the release notes", "idempotency_key": "s1"}))
+	cid, _ := sent["correlation_id"].(string)
+	if cid == "" {
+		t.Fatalf("send = %+v", sent)
+	}
+	postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": cid, "from_peer": string(alpha.id), "message": "notes check out"}).Body.Close()
+	var answer string
+	for deadline := time.Now().Add(3 * time.Second); answer == "" && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		rows, err := s.store.InboxIndex(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.Direction == state.InboxIn && r.Kind == "answer" && r.CorrelationID == cid {
+				answer = r.ID
+			}
+		}
+	}
+	if answer == "" {
+		t.Fatal("the agent's answer was not filed")
+	}
+	open := s.asks.OpenCount()
+
+	great := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"text": "Great", "in_reply_to": answer, "idempotency_key": "g1"}))
+	if great["replied"] != true || great["correlation_id"] != nil || great["answered"] != nil || great["peer"] != string(alpha.id) {
+		t.Fatalf("reply to the answer = %+v", great)
+	}
+	if got := s.asks.OpenCount(); got != open {
+		t.Fatalf("the reply opened an ask: %d open, was %d", got, open)
+	}
+	f := alpha.waitFrame(func(f map[string]any) bool { return f["message_id"] == great["message_id"] })
+	if f["type"] != "notify" || !strings.Contains(fmt.Sprint(f["text"]), "(replying to") || !strings.Contains(fmt.Sprint(f["text"]), "Great") {
+		t.Fatalf("frame = %+v", f)
+	}
+	if msg := mustMessage(t, s.store, great["message_id"].(string)); msg.InReplyTo != answer {
+		t.Fatalf("the reply does not link to the answer: %+v", msg)
+	}
+	// The human's own copy is what they wrote, without the agent's context line.
+	if mine, err := s.store.InboxItem(ctx, great["id"].(string)); err != nil || mine == nil || mine.Text != "Great" || mine.InReplyTo != answer {
+		t.Fatalf("the human's item = %+v %v", mine, err)
+	}
+
+	// The inbox route (a Telegram swipe-reply) does the same.
+	thanks := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/"+answer+"/reply", map[string]any{"surface": "telegram", "text": "thanks"}))
+	if thanks["action"] != "replied" || thanks["correlation_id"] != nil || s.asks.OpenCount() != open {
+		t.Fatalf("inbox reply to the answer = %+v", thanks)
 	}
 }

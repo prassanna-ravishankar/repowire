@@ -38,10 +38,11 @@ func TestHumanSendEchoContract(t *testing.T) {
 		t.Fatalf("rendered = %d", resp.StatusCode)
 	}
 	resp.Body.Close()
-	// A swipe-reply to the echo continues the thread: a new message to carol,
-	// linked to the send (it arrives with the "replying to" context line).
+	// A swipe-reply to the echo continues the thread: mail to carol, linked
+	// to the send (it arrives with the "replying to" context line), opening
+	// nothing (#994).
 	out := decodeBody(t, postJSON(t, s.srv.URL+"/inbox/reply", map[string]any{"surface": "telegram", "surface_ref": "501", "ref": "502", "text": "and the docs"}))
-	if out["item_id"] != id || out["action"] != "asked" {
+	if out["item_id"] != id || out["action"] != "replied" {
 		t.Fatalf("reply to the echo = %v", out)
 	}
 	carol.waitFrame(func(f map[string]any) bool {
