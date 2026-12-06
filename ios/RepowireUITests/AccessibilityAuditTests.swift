@@ -185,6 +185,11 @@ final class AccessibilityAuditTests: XCTestCase {
             if issue.auditType == .textClipped, element?.elementType == .textField, element?.label.isEmpty == true {
                 return "empty system text field (its placeholder scrolls inside the field)"
             }
+        case .hitRegion where element?.elementType == .staticText:
+            // The agent tree's text is selectable, which iOS 26.5's audit reads
+            // as a small target. It is not a control: selection is a long press
+            // anywhere in the text, and WCAG's target size exempts inline text.
+            return "selectable text, not a control"
         case .dynamicType:
             // Text styles scale; ScreenshotTour's largetext variant is the check
             // that layouts hold at accessibility sizes.
