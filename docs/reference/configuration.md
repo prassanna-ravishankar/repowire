@@ -269,12 +269,11 @@ experiments:
     enabled: true               # PreToolUse hooks-path remote tool approval (Claude Code)
     gated_tools: [Bash, Edit, Write, MultiEdit, NotebookEdit]
     timeout_seconds: 45
-  swarm_snapshot: true          # repowire swarm snapshot and GET /swarm/snapshot (read-only)
 ```
 
 `chat_turn_streaming` has graduated: Claude Code sessions always stream block-level `chat_turn_delta` events, so the dashboard's work tree is live during a turn. A config that still sets the key loads without a warning, and the value is ignored.
 
-`swarm_snapshot` enables [`repowire swarm snapshot`](cli.md#repowire-swarm), a read-only record of the tmux layout and the agents running in it, for a later restore after tmux or the machine goes down. Env: `REPOWIRE_EXPERIMENTS__SWARM_SNAPSHOT`.
+`swarm_snapshot` and `repowire swarm` (snapshot and restore of the tmux layout) were removed: tmux disaster recovery is not part of the core. A config that still sets the key loads without a warning, and the value is ignored.
 
 `remote_tool_approval` gates `gated_tools` behind a blocking approval question: before a gated tool runs, a `PreToolUse` hook posts the question to the daemon and waits for an allow/deny from a human surface or peer, denying on timeout. The installer only registers the `PreToolUse` hook when `enabled` is set; toggling it off and re-running `repowire setup` removes the hook. Read-only tools are never gated. See [Structured questions](../concepts/message-types.md#pretooluse-tool-approval-claude-code).
 

@@ -513,14 +513,14 @@ func TestRetiredChatTurnStreamingKeyLoadsQuietly(t *testing.T) {
 	}
 }
 
-// experiments.git_trailers graduated: a config that still sets it loads
-// without a warning, and the key is ignored.
-func TestRetiredGitTrailersKeyStillLoads(t *testing.T) {
-	cfg := loadYAML(t, "experiments:\n  git_trailers: false\n  swarm_snapshot: true\n")
+// Retired experiments (git_trailers graduated, swarm_snapshot removed): a
+// config that still sets them loads without a warning, and they are ignored.
+func TestRetiredExperimentKeysStillLoad(t *testing.T) {
+	cfg := loadYAML(t, "experiments:\n  git_trailers: false\n  swarm_snapshot: true\n  acp_broker_client: true\n")
 	if len(cfg.Warnings) != 0 {
 		t.Fatalf("warnings = %v", cfg.Warnings)
 	}
-	if !cfg.Experiments.SwarmSnapshot {
+	if !cfg.Experiments.ACPBrokerClient {
 		t.Fatal("the rest of experiments: must still load")
 	}
 }

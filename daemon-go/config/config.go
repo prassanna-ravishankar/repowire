@@ -200,9 +200,6 @@ type SlackConfig struct {
 type ExperimentsConfig struct {
 	ACPBrokerClient    bool                     `yaml:"acp_broker_client"`
 	RemoteToolApproval RemoteToolApprovalConfig `yaml:"remote_tool_approval"`
-	// SwarmSnapshot enables `repowire swarm snapshot` and its route (#505):
-	// a read-only record of the tmux layout and the agents running in it.
-	SwarmSnapshot bool `yaml:"swarm_snapshot"`
 }
 
 type RemoteToolApprovalConfig struct {
@@ -668,7 +665,6 @@ func applyEnv(cfg *Config) {
 	setStringEnv(&cfg.Human.Name, "REPOWIRE_HUMAN__NAME")
 	setBoolEnv(&cfg.Human.Broadcast, "REPOWIRE_HUMAN__BROADCAST")
 	setBoolEnv(&cfg.Experiments.ACPBrokerClient, "REPOWIRE_EXPERIMENTS__ACP_BROKER_CLIENT")
-	setBoolEnv(&cfg.Experiments.SwarmSnapshot, "REPOWIRE_EXPERIMENTS__SWARM_SNAPSHOT")
 	setBoolEnv(&cfg.Experiments.RemoteToolApproval.Enabled, "REPOWIRE_EXPERIMENTS__REMOTE_TOOL_APPROVAL__ENABLED")
 	setFloatEnv(&cfg.Experiments.RemoteToolApproval.TimeoutSeconds, "REPOWIRE_EXPERIMENTS__REMOTE_TOOL_APPROVAL__TIMEOUT_SECONDS")
 	applyRoutingEnv(cfg)
