@@ -28,13 +28,19 @@ final class ScreenshotTour: XCTestCase {
             app.textViews["composer.text"].waitToAppear()
             capture(app, variant.name, "2-chat")
 
+            // The tour captures; FlowTests asserts the keyboard. A simulator that
+            // keeps its software keyboard down skips this one screen only.
             app.textViews["composer.text"].tap()
-            app.keyboards.firstMatch.waitToAppear()
-            capture(app, variant.name, "3-chat-keyboard")
-            // A drag down the thread puts the keyboard away.
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97)))
-            app.keyboards.firstMatch.waitToDisappear()
+            if app.keyboards.firstMatch.waitForExistence(timeout: 5) {
+                capture(app, variant.name, "3-chat-keyboard")
+                // A drag down the thread puts the keyboard away.
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97)))
+                app.keyboards.firstMatch.waitToDisappear()
+            } else {
+                // A tap on the thread ends editing (the nav bar's middle is the switcher).
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
 
             app.buttons["chat.switcher"].tap()
             app.buttons["switcher.docs"].waitToAppear()

@@ -18,7 +18,7 @@ struct AgentView: View {
     @State private var loadingOlder = false
     @State private var error: MeshError?
     @State private var info = false
-    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var position = ScrollPosition(idType: String.self)
     /// The rows on screen, top first, to keep place over an older page.
     @State private var visible: [String] = []
     @State private var refetch = TimelineRefetch()
@@ -62,13 +62,12 @@ struct AgentView: View {
                 }
             }
             .padding(.vertical, Theme.Space.m)
-            // On the stack itself: content margins left the tree flush to the edge.
-            .padding(.horizontal, Theme.Space.l)
             .scrollTargetLayout()
         }
+        .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
         .scrollPosition($position)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.top, for: .alignment)
+        .defaultScrollAnchor(.bottomLeading, for: .initialOffset)
+        .defaultScrollAnchor(.topLeading, for: .alignment)
         .onScrollTargetVisibilityChange(idType: String.self) { visible = $0 }
         .refreshable {
             refetch.read(at: .now)
@@ -104,6 +103,9 @@ struct AgentView: View {
         .task {
             refetch.read(at: .now)
             await reload(peer)
+            // Open on the newest work, by id and leading: an edge position
+            // left the tree 16 pt to the left.
+            if let last = shown.last { position.scrollTo(id: last.id, anchor: .bottomLeading) }
         }
         // Each chat turn event reads it again, coalesced as the web does
         // (TimelineRefetch): trailing, a second apart, never starved by a burst.
@@ -161,7 +163,7 @@ struct AgentView: View {
             let known = Set(turns.map(\.id))
             turns = TranscriptPage.oldestFirst(page.turns).filter { !known.contains($0.id) } + turns
             before = page.nextBefore
-            if let anchor { position.scrollTo(id: anchor, anchor: .top) }
+            if let anchor { position.scrollTo(id: anchor, anchor: .topLeading) }
         }
     }
 }
