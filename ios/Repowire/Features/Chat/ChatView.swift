@@ -1,0 +1,294 @@
+import RepowireKit
+import SwiftUI
+
+/// Home: one agent at a time, the orchestrator by default. Ask and reply,
+/// with questions and approvals answered where they were asked. The title
+/// switches agent and says who else needs you.
+struct ChatView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var feed = ChatFeed()
+    @State private var chat = ChatContext()
+    @State private var follow = ThreadFollow()
+    @State private var position = ScrollPosition(edge: .bottom)
+    @State private var attachments: [PendingAttachment] = []
+    @State private var switching = false
+    @State private var settings = false
+    /// Items marked read this session, so each is marked once.
+    @State private var marked: Set<String> = []
+    /// The rows on screen now, top first, for keeping place over older pages.
+    @State private var visible: [String] = []
+
+    private var key: String? { model.chatKey }
+    private var peer: Peer? { key.flatMap(model.peer(id:)) }
+    private var rows: [ThreadRow] { ThreadRow.build(feed.items, outgoing: key.map(model.outgoing(to:)) ?? []) }
+
+    /// The newest open ask from this agent that takes a written answer.
+    private var openAsk: ConversationItem? {
+        feed.items.last { $0.isOpenAsk && !$0.isApproval && $0.id != chat.dismissedAsk }
+    }
+
+    /// What the next send replies to: the message chosen, else the open ask.
+    private var replyTarget: ConversationItem? { chat.replyTo ?? openAsk }
+
+    var body: some View {
+        NavigationStack {
+            thread
+                .safeAreaBar(edge: .bottom) { bottomBar }
+                .toolbar { toolbar }
+                .navigationBarTitleDisplayMode(.inline)
+                .sheet(isPresented: $switching) {
+                    AgentSwitcher(selected: key) { picked in
+                        switching = false
+                        model.chatPeerId = picked
+                    }
+                }
+                .sheet(isPresented: $settings) { SettingsView() }
+                .sheet(item: $chat.reading) { ReadTextSheet(item: $0) }
+        }
+        .environment(chat)
+        .task(id: "\(model.connectionGeneration)|\(key ?? "")") {
+            feed.open(key)
+            follow.reset()
+            marked = []
+            chat.replyTo = nil
+            chat.dismissedAsk = nil
+            await feed.reload(model)
+        }
+        .onChange(of: model.conversationSignal) { Task { await feed.reload(model) } }
+        // An agent on another machine: its chat is on that machine's stream.
+        .task(id: key) { if let key { await model.follow(remote: key) } }
+    }
+
+    // MARK: Thread
+
+    private var thread: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Theme.Space.s) {
+                if feed.older != nil {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
+                        .onAppear { loadOlder() }
+                }
+                placeholder
+                ForEach(rows) { row in
+                    ThreadRowView(row: row, feed: feed)
+                        .modifier(ReadWhenSeen(row: row, marked: $marked, active: scenePhase == .active))
+                }
+            }
+            .padding(.vertical, Theme.Space.s)
+            .scrollTargetLayout()
+        }
+        .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
+        .scrollPosition($position)
+        // Opens at the newest message; a thread shorter than the screen sits
+        // at the top, and grows down from there.
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(.top, for: .alignment)
+        // A message growing at the bottom keeps the bottom in view, but only
+        // while the thread follows (not under the reader's hand, not scrolled up).
+        .defaultScrollAnchor(follow.follows ? .bottom : nil, for: .sizeChanges)
+        .onScrollGeometryChange(for: Edge.self, of: Edge.init) { _, edge in
+            follow.measured(atBottom: edge.atBottom, fits: edge.fits)
+        }
+        .onScrollPhaseChange { _, phase in
+            follow.reader(moving: phase == .tracking || phase == .interacting || phase == .decelerating)
+        }
+        .onScrollTargetVisibilityChange(idType: String.self) { visible = $0 }
+        .onChange(of: rows.map(\.id)) { old, new in arrived(old: old, new: new) }
+        .scrollDismissesKeyboard(.interactively)
+        .scrollEdgeEffectStyle(.hard, for: [.top, .bottom])
+        .background(Theme.Palette.page)
+        .tint(Theme.Palette.accent)
+        .attachmentDrop(into: $attachments)
+        .simultaneousGesture(TapGesture().onEnded { chat.composing = false })
+    }
+
+    @ViewBuilder private var placeholder: some View {
+        if feed.unsupported {
+            ContentUnavailableView {
+                Label("Needs a laptop update", systemImage: "arrow.down.circle")
+            } description: {
+                Text("Update the daemon on your computer to see conversations here.")
+            }
+            .accessibilityIdentifier("conversation.needsUpdate")
+        } else if let error = feed.error, feed.items.isEmpty {
+            ErrorNote(error: error) { Task { await feed.reload(model) } }
+        } else if feed.items.isEmpty, rows.isEmpty, !feed.loading {
+            CalmEmpty(title: key.map(model.name(key:)) ?? "No orchestrator", line: emptyLine)
+                .containerRelativeFrame(.vertical) { height, _ in height * 0.6 }
+                .accessibilityIdentifier("conversation.empty")
+        }
+    }
+
+    private var emptyLine: String {
+        guard let key else { return "Start an orchestrator, or pick an agent above." }
+        return "What should \(model.name(key: key)) do?"
+    }
+
+    /// New rows at the end: follow them, or count them as unseen.
+    private func arrived(old: [String], new: [String]) {
+        guard let last = old.last, let index = new.firstIndex(of: last) else {
+            // A first page or a different thread: land on its newest message.
+            if old.isEmpty, !new.isEmpty { scrollToBottom(animated: false) }
+            return
+        }
+        let added = rows.filter { new[(index + 1)...].contains($0.id) && $0.isMessage }
+        guard !added.isEmpty else { return }
+        let fromReader = added.contains(where: \.isYours)
+        if follow.arrived(added.filter { !$0.isYours }.count + (fromReader ? 1 : 0), fromReader: fromReader) {
+            scrollToBottom(animated: true)
+        }
+    }
+
+    private func scrollToBottom(animated: Bool) {
+        withAnimation(animated ? Theme.Motion.standard : nil) { position.scrollTo(edge: .bottom) }
+        // A lazy stack estimates heights it has not drawn: once they settle,
+        // land on the true end.
+        Task {
+            try? await Task.sleep(for: .milliseconds(80))
+            if !follow.atBottom, !follow.moving { position.scrollTo(edge: .bottom) }
+        }
+    }
+
+    /// The page above, keeping the reader's place on the row they were reading.
+    private func loadOlder() {
+        let anchor = visible.first
+        Task {
+            await feed.loadOlder(model)
+            if let anchor { position.scrollTo(id: anchor, anchor: .top) }
+        }
+    }
+
+    // MARK: Bottom bar
+
+    private var bottomBar: some View {
+        VStack(spacing: Theme.Space.xs) {
+            if follow.showsJump {
+                JumpButton(unseen: follow.unseen) {
+                    follow.jumped()
+                    scrollToBottom(animated: true)
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            }
+            if let key {
+                Composer(
+                    key: key, focused: $chat.composing, attachments: $attachments, replyTo: replyTarget,
+                    dismissReply: {
+                        if chat.replyTo != nil { chat.replyTo = nil } else { chat.dismissedAsk = openAsk?.id }
+                    }
+                ) {
+                    chat.replyTo = nil
+                }
+            }
+        }
+        .animation(Theme.Motion.quick, value: follow.showsJump)
+    }
+
+    // MARK: Toolbar
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            SwitcherTitle(key: key, elsewhere: model.needsYouElsewhere(than: key), unread: model.unreadElsewhere(than: key)) {
+                switching = true
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button("Settings", systemImage: "gearshape") { settings = true }
+                .accessibilityIdentifier("chat.settings")
+        }
+    }
+
+    /// The scroll view's facts the follow rules read.
+    nonisolated struct Edge: Equatable {
+        var atBottom: Bool
+        var fits: Bool
+
+        init(_ geometry: ScrollGeometry) {
+            // containerSize already leaves out the insets; the visible rect
+            // reaches under the composer, so its inset comes off the bottom.
+            let visibleBottom = geometry.visibleRect.maxY - geometry.contentInsets.bottom
+            atBottom = visibleBottom >= geometry.contentSize.height - Theme.Size.tapTarget
+            fits = geometry.contentSize.height <= geometry.containerSize.height
+        }
+    }
+}
+
+/// Marks an unread item read once at least half of it has been on screen
+/// with the app in front: the web's rule, so counts agree everywhere.
+private struct ReadWhenSeen: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let row: ThreadRow
+    @Binding var marked: Set<String>
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        if case .item(let item) = row, item.isUnreadForHuman, !marked.contains(item.id) {
+            content.onScrollVisibilityChange(threshold: 0.5) { shown in
+                guard shown, active, !marked.contains(item.id) else { return }
+                marked.insert(item.id)
+                Task { await model.markRead(item) }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Back to the newest message: a round glass chip, with how many arrived
+/// while you read.
+private struct JumpButton: View {
+    let unseen: Int
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: Theme.Space.xs) {
+                Image(systemName: "arrow.down")
+                    .font(.subheadline.weight(.semibold))
+                if unseen > 0 {
+                    Text("\(unseen) new")
+                        .font(.footnote.weight(.semibold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                }
+            }
+            .foregroundStyle(unseen > 0 ? Theme.Palette.onAccent : Theme.Palette.foreground)
+            .padding(.horizontal, unseen > 0 ? Theme.Space.m : 0)
+            .frame(minWidth: Theme.Size.roundButton, minHeight: Theme.Size.roundButton)
+            .background {
+                if unseen > 0 { Capsule().fill(Theme.Palette.accentFill) }
+            }
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .frame(minHeight: Theme.Size.tapTarget)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Jump to latest")
+        .accessibilityValue(unseen > 0 ? "\(unseen) new" : "")
+        .accessibilityIdentifier("conversation.jump")
+        .animation(Theme.Motion.quick, value: unseen)
+    }
+}
+
+/// A failure in plain words, with a retry.
+struct ErrorNote: View {
+    let error: MeshError
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            Label(error.errorDescription ?? "Something went wrong.", systemImage: "exclamationmark.triangle")
+                .font(.subheadline)
+                .foregroundStyle(Theme.Palette.danger)
+            Button("Try again", action: retry)
+                .font(.subheadline.weight(.medium))
+            if let detail = error.detail {
+                Text(detail).font(Theme.Typeface.mono(.caption)).foregroundStyle(Theme.Palette.muted).textSelection(.enabled)
+            }
+        }
+        .padding(Theme.Space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.Palette.danger.opacity(0.08), in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+    }
+}

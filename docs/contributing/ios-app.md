@@ -6,17 +6,11 @@ The native client lives in `ios/`. It is a SwiftUI app that reaches a daemon thr
 | --- | --- |
 | `ios/RepowireKit/` | Swift package: models, `RelayAPI`, the SSE event stream, Keychain credentials, and `FixtureMesh` |
 | `ios/Repowire/` | App target: `App/` (model, push), `Design/` (tokens and shared components), `Features/` (screens) |
-| `ios/RepowireUITests/` | `FlowTests` (functional) and `ScreenshotTour` (design review captures) |
+| `ios/RepowireUITests/` | `FlowTests` (functional), `ComposerDraftTests`, `AccessibilityAuditTests` and `ScreenshotTour` (design review captures) |
 | `ios/Config/` | `Base.xcconfig` (signing defaults) and your gitignored `Local.xcconfig` |
 | `ios/scripts/` | `check.sh`, `live-relay-e2e.sh`, `design-lint.py`, `contact-sheet.py`, `montage.swift`, `mark-dots.py`, `render-icon.swift` |
 
 Requirements: Xcode 26 or later with an iOS simulator runtime. The project uses folder-synchronized groups, so new Swift files under `ios/Repowire/` join the target without editing the project file.
-
-## Interrupted messages
-
-The app retains sent-message display records, not a persistent outgoing payload or attachment store. A failed message whose original in-memory payload is unavailable offers **Review saved message**, not a reconstructed Retry. Review and its explicit Copy action never send, upload, answer a question, or move text into the composer. The review warns that delivery is unconfirmed, files are not recovered, original destination details may be missing, and sending again could duplicate the instruction. Copy preserves the saved display text; attachment labels are not files.
-
-Existing explicit retries while the original payload remains in memory are separate. A failed request does not prove the daemon or agent never received it. The daemon's conversation idempotency cache is time-limited and in memory, so neither retry nor a restored record promises duplicate prevention across daemon restarts. Before manually composing another message, verify the recipient, machine, files and whether the composer is answering an open question. Recovery does not grant approval or automatically reuse a reply link.
 
 ## Install on your iPhone
 
@@ -59,17 +53,19 @@ All traffic goes through the relay tunnel with `Authorization: Bearer <relay key
 
 | Need | Route |
 | --- | --- |
-| Roster, transcript, jobs | `GET /peers`, `GET /peers/{name}/transcript`, `GET /jobs` |
+| Roster | `GET /peers` (`?machines=all` with a machine registry) |
 | Live updates | `GET /events/stream` (SSE), with `GET /events?since=<id>` to recover gaps after a reconnect |
-| Send, reply, forward | `POST /conversation` with `surface: "ios"` and an idempotency key (`forward` names the item; Forward shows only when `GET /conversations` has `capabilities.forward`); a daemon without the route gets `POST /ask`. Crash reports go to the orchestrator as `POST /notify` |
-| Conversation | `GET /conversation` and `GET /conversations` |
+| Send, reply | `POST /conversation` with `surface: "ios"`, an idempotency key, and `in_reply_to` for a reply. Crash reports go to the orchestrator the same way |
+| Chat | `GET /conversation?peer=…&zoom=direct` (newest page, then `before` pages), refetched on `conversation_item`, `inbox_*`, `ack` and `activity_item` events; per-agent counts from `GET /conversations` |
 | Answer a question | `POST /answer` with `option_id`, `outcome`, or `text` |
-| Inbox | `GET /inbox`, `POST /inbox/{id}/read` and `POST /inbox/{id}/reply` with `surface: "ios"`; reloaded on `inbox_item` and `inbox_updated` events |
+| Read state | `POST /inbox/{id}/read` with `surface: "ios"` |
 | Push registration | `POST /push/devices` (tunneled to the daemon), then `POST /push/devices/verify` (answered by the relay) with the nonce from the relay's background push |
 
-Open questions are derived from the event log with the same rule the web dashboard uses: an `ask` carrying a `question` opens one, an `ack` with the same correlation id closes it. The **Messages** list is the inbox minus those questions.
+Chat renders only what the Direct projection returns, plus your sends until the daemon's item for each arrives (matched by the `id` that `POST /conversation` returns). Open questions are the projection's items with `kind: ask` and `state: open`; `question_scope: tool_permission` marks an approval. Counts are the daemon's: `open_asks_count` and `unread_count` per row of `GET /conversations`, and the `*` row for totals. An item is marked read when `unread` is set, `source` is `inbox`, it is not from the human, and at least half of it has been on screen with the app active, which is the web's rule.
 
-Agents and Inbox message rows put the identity first, the recorded question or message next, and state, machine or time below. Normal-size previews use at most two lines; accessibility text sizes wrap naturally. Agent runtime details remain in About → Runtime and in the row's accessibility value. Unread styling, question priority, grouping and tap destinations are unchanged. The opt-in `-fixtures -rowSamples` data adds long friendly labels and an offline timestamp for focused row review without changing peer identities or questions.
+The scroll rules live in `RepowireKit/ThreadFollow.swift` and are unit tested: follow arrivals only at the bottom, never while the reader's finger or momentum is moving the list, never for content that fits on screen; count arrivals while scrolled up for the jump button; and always follow your own send.
+
+Jobs, history search, file metadata, share links and forward keep their `RelayAPI` routes and Kit tests but have no screen in the app.
 
 Push is the daemon's `ios` inbox surface (`daemon-go/push`). When an item is stored, the inbox calls the surface, which sends one frame through the relay with the alert and the registered tokens. The relay signs the APNs request with its key and answers with the outcome, which becomes the push's trace stage. The alert's `repowire` payload carries `item_id`, `kind`, `from`, and, for an ask, `correlation_id` and the question's `options`; the notification actions use them.
 
@@ -80,7 +76,7 @@ Push is the daemon's `ios` inbox surface (`daemon-go/push`). When an item is sto
 ### Function
 
 - `RepowireKit` tests (Swift Testing) cover the relay client against a `URLProtocol` stub: auth header, request bodies, error mapping, lossy event decoding, SSE framing, question derivation, and fixture behavior.
-- `FlowTests` drive the app on `FixtureMesh`: onboarding rejects a bad key and connects with a good one, Allow and Deny clear an approval, choosing an option answers a question, a sent message appears in the conversation, jobs list, and Disconnect returns to onboarding.
+- `FlowTests` drive the app on `FixtureMesh`: onboarding rejects a bad key and connects with a good one; Allow and Deny clear an approval; an option or a written reply answers a question; a send appears and is answered; the switcher shows each agent's counts and seeing a message marks it read; the thread follows new messages at the bottom and, scrolled up, counts them on the jump button (`-trickle` sends six notes 1.5 s apart); machines, spawn and Disconnect.
 
 - `LiveRelayTests` run the app against a real relay and daemon. `ios/scripts/live-relay-e2e.sh` starts both under a temporary `HOME` (your own daemon, config, and bots are untouched), raises a blocking tool-permission question on the daemon, and checks that it streams to the app, that tapping Allow resolves it on the daemon, and that the daemon's push frame reaches the relay. Outside that script the test skips.
 
@@ -133,17 +129,16 @@ Debug builds take `-fixtures -tourScreen <screen> -tourOut <name>` (`home`, `inb
 - `paging`: transcript pages are each older than the last.
 - `frontdoor` (rehearsal daemons only, named explicitly): `POST /conversation` refuses a send in the every agent view while there is no orchestrator (409), sends to an agent as the human's item with surface `app`, returns the first result marked `duplicate` for a retry with the same key, sends from the every agent view to the orchestrator, and answers an agent's open ask with a reply from that view;
 - `forward` (rehearsal daemons only, named explicitly): `GET /conversations` offers `capabilities.forward`; an agent's open ask is forwarded to a second agent and comes back `delegated`, out of the inbox's needs-reply; a message of the human's own is forwarded and comes back `sent`, quoted ("Forwarded from") in the second agent's conversation, with its outbound `state` where the daemon offers it;
-- `machines` (a rehearsal relay with two daemons only, never the hosted relay with a real key): the registry lists home first; another machine's agents load only through `X-Repowire-Machine`, with `circle_shared` false on a tmux session's circle; spawn config and `POST /spawn` reach that machine; its agent's pane is read there; an unknown machine is `machine_offline`; with `E2E_STOP_HOME` and `E2E_START_HOME` (commands that stop and restart home), home answers `home_offline` naming the online machines while the other machine's agents still load. Run it against a local relay (`repowire relay start` with `REPOWIRE_RELAY_STATE_DB`, a key from `POST /api/v1/register`) and two daemons with different hostnames, for example containers: `repowire-e2e <relay> <key> none machines`;
+- `machines` (a rehearsal relay with two daemons only, never the hosted relay with a real key): the registry lists home first; another machine's agents load only through `X-Repowire-Machine`, with `circle_shared` false on a tmux session's circle; spawn config and `POST /spawn` reach that machine; an unknown machine is `machine_offline`; with `E2E_STOP_HOME` and `E2E_START_HOME` (commands that stop and restart home), home answers `home_offline` naming the online machines while the other machine's agents still load. Run it against a local relay (`repowire relay start` with `REPOWIRE_RELAY_STATE_DB`, a key from `POST /api/v1/register`) and two daemons with different hostnames, for example containers: `repowire-e2e <relay> <key> none machines`;
 - `conversation` (rehearsal daemons only, named explicitly): registers an agent of its own and holds its socket, has it ask the human, sends the human's notify and ask, answers the ask by a reply with `in_reply_to`, then reads `GET /conversation` at every zoom, `around`, `peer=*` and `GET /conversations`, checking placement, the answer folded under its ask, and that `open_asks` matches the inbox's `needs_reply`.
-- `pane`: the target's terminal snapshot reads (`/peers/{id}/pane`), or the daemon answers why not; a daemon from before the pane view reports as needing an update, which the app shows as "Needs a laptop update".
 - `reply`: a notify that replies to the target's newest message carries `in_reply_to`, and the daemon's record keeps the link (schema 22).
 - `share`: a read-only share link to the target's conversation through the daemon's `/shares` (as the app's Share link makes it), with its expiry, then revoked.
 
-Point it at a disposable echo peer: spawn a session told to `ack` every ask that starts with `[e2e]`, run the check, then retire the peer. With `E2E_SELF_ACK=1` the check acks on the target's behalf, for a target that is your own session. Before a daemon switch, it can run straight at a rehearsal daemon instead of the relay: `E2E_URL=http://127.0.0.1:<port> E2E_BEARER_FILE=<that daemon's auth token file>` sends the token as `Authorization: Bearer`. Anything that sends as the human or answers the human belongs on a rehearsal daemon: against the live daemon, the human's real inbox and Telegram receive it, so run only read checks there. On a rehearsal daemon the target `standin` registers an agent of the check's own and holds it online for the run. Run `images notify roundtrip nudge stream since messages reply` against it with `E2E_SELF_ACK=1` (`image` waits for a delivery receipt, which only a real agent's hook sends); `ask` and `resync` need a real agent, `provenance`, `dump`, `order` and `paging` its transcript, `pane` tmux, and `share` the relay.
+Point it at a disposable echo peer: spawn a session told to `ack` every ask that starts with `[e2e]`, run the check, then retire the peer. With `E2E_SELF_ACK=1` the check acks on the target's behalf, for a target that is your own session. Before a daemon switch, it can run straight at a rehearsal daemon instead of the relay: `E2E_URL=http://127.0.0.1:<port> E2E_BEARER_FILE=<that daemon's auth token file>` sends the token as `Authorization: Bearer`. Anything that sends as the human or answers the human belongs on a rehearsal daemon: against the live daemon, the human's real inbox and Telegram receive it, so run only read checks there. On a rehearsal daemon the target `standin` registers an agent of the check's own and holds it online for the run. Run `images notify roundtrip nudge stream since messages reply` against it with `E2E_SELF_ACK=1` (`image` waits for a delivery receipt, which only a real agent's hook sends); `ask` and `resync` need a real agent, `provenance`, `dump`, `order` and `paging` its transcript, and `share` the relay.
 
 ### Simulator screenshots in CI
 
-`.github/workflows/ios.yml` runs `ios/scripts/check.sh` on a GitHub macOS runner with the newest iPhone simulator: the RepowireKit tests, lint, the UI flows, the accessibility audit, and the screenshot tour in light, dark and a large text size. The `ios-screens` artifact holds the contact sheet; judge the look from it, since a "Designed for iPad" render on a Mac is not what an iPhone draws.
+`.github/workflows/ios.yml` runs `ios/scripts/check.sh` on a GitHub macOS runner with the newest iPhone simulator: the RepowireKit tests, lint, the UI flows, the accessibility audit, and the screenshot tour in light and dark, each at the default and the largest accessibility text size. The `ios-screens` artifact holds the contact sheet; judge the look from it, since a "Designed for iPad" render on a Mac is not what an iPhone draws.
 
 ### Taste
 
@@ -151,7 +146,7 @@ Taste is reviewed against the contact sheet, not asserted in code. Score each sc
 
 | Criterion | 2 means |
 | --- | --- |
-| Purpose | The screen's main job is the most prominent thing on it. In the Inbox, what needs you comes first. |
+| Purpose | The screen's main job is the most prominent thing on it. In Chat, what needs you comes first. |
 | Hierarchy | Weight, size, and spacing make the reading order clear without help from color. |
 | Restraint | One accent, used only for primary actions, selection, and links. Status colors only for status. |
 | Rhythm | Spacing follows the 4pt grid. Related things are closer together than unrelated things. Edges line up. |
@@ -167,125 +162,3 @@ The onboarding screen shares the relay landing page's dotted R and its one-time 
 ## Push notifications
 
 The daemon decides what deserves a push and the relay sends it. See [Relay](../operate/relay.md#push-notifications) for relay configuration. In the app, notifications are requested from Settings, not at launch, and APPROVAL and QUESTION notifications can be answered from the lock screen.
-
-## Jobs on iOS
-
-The Agents destination includes the home machine's scheduled and delegated work. It keeps recurring templates separate from their individual runs, using `calendar_id` and a run's explicit `source_kind=calendar` / `source_id` relationship. A repeated title never merges work. Past runs retains the daemon's attention and closed groups; each group pages independently, without totals inferred from loaded pages. Calendar records in every page's `recurring` array are retained. Cancelled templates keep their recorded history under History.
-
-Opening a recurring job reads its existing `/jobs/{id}/status` and follows `last_occurrence_work_id` for its latest recorded run. The recurring title, schedule status and valid next-run local time share one orientation row before the latest outcome, with separate accessible status text. Raw cron/UTC semantics remain in Technical details. The history footer keeps a short newest-first, retained-only and non-time-spacing qualifier; the existing About run history disclosure explains occurrences, attempts and absent records. Partial-history limitations are in About run history. A recurring detail also keeps its loaded active runs reachable, including concurrent occurrences other than the latest pointer. Run detail lazily reads the existing status and result routes: the agent's report, recorded progress, attempts and output names, with missing reports and read failures stated explicitly. Acquired and finished timestamps are shown only when recorded; they are not presented as model execution duration. Completion means the daemon recorded structural completion, not an independent quality check. Recurring detail reads `/jobs/{calendar_id}/runs` in daemon order, preserving opaque cursors and one work ID per occurrence (including retries). Selectable recorded-run marks open the existing run detail; accessibility text sizes use vertical rows. Time follows the daemon’s scheduled/created basis, with invalid times labeled unknown. History includes retained records only, without inferred gaps, counts or missed-run claims. An unavailable history route (including older daemons) leaves latest-run detail available. Jobs does not currently create, pause or run recurring templates; `/schedules` message scheduling is a different model.
-
-The UI fixtures cover a recurring job with a latest run, one waiting for its first run, and completed one-off work. `JobsTests` cover stable source identity, same-title templates, recurring-only/older responses and the existing lazy detail routes. The screenshot and accessibility tours enter through Agents, with past runs under History.
-
-### Compact actual-recipient cue
-
-The composer displays its actual effective destination beside the draft, separately from the conversation's viewing scope. A written question answer names the question's sender; a quoted reply or message with files names the message recipient. This read-only presentation does not select or freeze routing. Existing per-agent draft persistence, attachment ownership and send rules are unchanged.
-
-The native footnote cue keeps action, name and machine in separate compact segments. Long names or machines may truncate, including at accessibility text sizes; simultaneous full visual disambiguation is not promised on a narrow canvas. The cue's accessibility name remains complete, and the directly accessible Recipient details button opens the existing selectable, untruncated text sheet with name, known machine/address and peer ID captured at opening. Unknown values remain explicit. Dismissing Info returns to the current cue; it is not a picker, send confirmation or authorization.
-
-This compact presentation explicitly replaces the held #929 requirement to show an unbounded full identity simultaneously with the keyboard and input. Historical full-caption/overflow results remain recorded as failures or scoped evidence, not reclassified as passing. The compact port preserves the standard Reply sheet and MessageField sizing and imports none of the experimental height-budget, keyboard-hosting or geometry-probe code. Send-label footprint investigation #936 is separate and has no fix in this change.
-
-Compact-cue native validation uses a default-off DEBUG `-fixtures -compactRecipientEntry conversation|quote` entrance. One entry owner waits for the existing model load, validates the unique alias-backed fixture item and canonical peer, then opens the actual conversation or standard Reply sheet once. It fails visibly on bad entry, load failure or missing/ambiguous identity. The quote entrance keeps the actual aggregate view underneath so same-friendly-name destinations on studio and build-box can be compared by their canonical details. Fixture labels and records are opt-in; `-compactRecipientSampleFile` seeds one bound throwaway file only for the remote question entrance. The test removes it with the normal control. These entrances prove component branches, not Agents/menu navigation reliability, send delivery, file-clear policy or cross-sheet live synchronization.
-
-### Job detail read states
-
-Schedule, latest-run status, report and retained history reads have separate failures. A confirmed missing latest run removes its link; an unavailable report preserves a valid run status and last-read data. Transient connection/machine failures are not interpreted as deleted records. Report `not_ready` is a valid state, not a read error.
-
-Reports show a three-line preview with the complete selectable Markdown under **Full agent report**. Recurring instructions and run history are collapsed by default. Opening **Run history** loads retained runs; an unavailable/error state remains named on its collapsed label, with details and retry inside. Only a successful empty history page says no retained runs. Existing exact identities, ordering, cursors and per-run attempts remain unchanged.
-
-### Unified Agents home
-
-Agents contains current **Live** sessions and **Scheduled · Home machine** responsibilities in one native list. Scheduled rows keep exact calendar IDs, with runs and attempts nested in their existing detail views. Cancelled schedules, terminal runs (including recent failed/unavailable records) and offline agents are under **History**. The old Jobs tab is removed; its debug tour entry selects Agents. Inbox and Conversation keep their destinations and behavior.
-
-An assigned worker is not exclusive ownership: peers remain visible, and no title/path-based worker or schedule merging occurs. Active work whose calendar is missing or cancelled stays in **Other work in progress**. A recent terminal failure is history, not an invented unresolved human task; actual open human asks still drive Inbox. Jobs remain scoped to the home machine, while the live roster keeps its existing machine/circle context.
-
-Agents owns job visibility/event refresh. Peer and jobs reads retain independent error presentation, so failed job reads do not hide a successfully loaded roster. Calendar records from later active/closed pages are retained alongside work, with independent cursors and refresh/source generation guards. Valid timestamps resolve newer calendar state; contradictory equal/unknown timestamps stay visible as uncertain rather than silently moving to cancelled History. Search covers loaded live peers and schedules; explicit load-more controls retain partial-page truth. Execution target/lifetime/session-policy values, when present on the existing wire, remain optional **Technical details** instead of agent types.
-
-Calendar conflicts conservatively remain marked until a full successful refresh; a later same-group page does not alone erase that uncertainty. This is a presentation warning to refresh, not a permanent lifecycle state or an unresolved human-action claim.
-
-### Schedule status and run context
-
-Agents distinguishes the current execution state from the schedule's active, paused or cancelled lifecycle and its last recorded outcome. Status uses the existing semantic symbol, color and text; a linked run with an unavailable state remains visible as unknown. Navigation chevrons lead to details without extra “Open for…” hint lines.
-
-The schedule sort menu offers **Name** and **Latest run created**. The latter uses the existing calendar `last_materialized_at` paired with `last_occurrence_work_id`, ordered by absolute timestamp and then calendar ID; missing or invalid dates sort last. This means occurrence creation/materialization, not completion time, schedule due time or the calendar's last edit. The current daemon sends the complete matching recurring set on the group's first work page; sorting adds no per-row requests. Cached/read-failure and old-daemon missing-field states remain explicit.
-
-Run context identifies the run's executor once. An attempt with that identical recorded executor refers to Run context; different or unknown attempt executors remain independently visible. Comparison uses recorded peer IDs within the same owning work record, never friendly names or live aliases. Technical details preserve each attempt's own ID and executor reference under its numbered attempt, along with the run executor ID.
-
-Command activity uses the same-root `ReceivedMeshEvent` wrapper: ordinary event
-and cursor decoding survives unsupported/malformed typed payloads. The scoped
-projection requires an unrequested active binding response, including empty-turn
-metadata; it never picks a session from an event or the first turn. Authenticated
-connection generation and owning-machine scope are captured at reads/streams.
-Typed observations advance replay cursors but do not enter transcript reload,
-read-mark or inbox reconciliation paths. The device window is capped at 512 KiB,
-500 observations and 256 subjects with whole-subject eviction and clipping state.
-No duplicate command preview is retained in the generic event array.
-
-`-fixtures -commandActivityFixture completed|running|conflict|readUnavailable` supplies synthetic
-source-contract examples on an empty transcript. They are not provider recordings
-or live execution proof. Pure tests cover event isolation, lifecycle/result order,
-conflict replay, scope separation, bound eviction, metadata and held-read account
-replacement. Dedicated renderer tests are prepared separately; a static fixture
-pass alone cannot claim intermediate-update pixels, native VoiceOver or complete
-history. No timers, provider calls, commands or human messages are generated.
-
-References-only daemon conflict markers require unknown lifecycle/outcome and a
-started/completed conflict phase. Inconsistent duplicate IDs are bounded local
-evidence, never fabricated daemon events. Once a retained window clips evidence,
-outcomes remain conservatively unknown; a fresh successful retained read can
-replace that uncertainty. Pending reconciliations do not publish rows, and
-per-scope read tokens reject older concurrent snapshots. Auth failures still
-clear all private typed data. Whole-subject eviction never leaves a known
-success while discarding its conflict marker.
-
-The transcript-to-activity handoff carries the generation captured before the
-transcript read across the existing landing suspension, and preparation validates
-that original token before binding installation. A stale completed-page test
-covers this later boundary separately from the in-read fence. A failed retained
-read removes pending private rows and shows an explicit read-only Retry; it does
-not poll, execute a command or silently remain loading.
-
-### Files from loaded conversation messages
-
-At Direct zoom, an agent’s About inspection offers Files in loaded messages; a message with supported file metadata also has a source-attached Files action. The list describes only the accepted loaded window, with explicit unsupported or limited metadata states. Recorded names, type and size do not verify storage origin or grant file access, so this slice offers no Open or Download action. Show source returns only to the exact original item still in the same authenticated connection and view scope.
-
-Conversation pages accept items, metadata capability and cursors together against the captured connection generation, peer, zoom and filters. Replacement reads invalidate older pagination; older/newer page reads are serialized and duplicate cursor completions cannot merge twice. A mixed-capability window remains limited until full replacement. Metadata from unsupported pages never contributes file references. Reconnect/account changes hide the prior scope rather than publishing its late response. Existing composer routing and draft/attachment ownership are unchanged.
-
-Peer recall uses the existing About sheet navigation, canonical machine/peer
-scope and existing read-only timeline/search routes. `-fixtures -recallFixture
-available|degraded|degradedEmpty|unavailable|offline|missing|sessionChanged` selects
-synthetic responses without live traffic. The same-friendly-name home/remote
-fixtures retain distinct machines; search includes an older item absent from the
-recent window. Session bindings are confirmed only by unrequested returned
-metadata, never an echoed requested session. Query/read generations are local;
-late or cancelled reads cannot publish after scope changes. No global index,
-raw history logs, live-thread scroll policy, send or resume behavior is added.
-
-Recall additionally fences reads by the authenticated connection generation,
-advanced on attach and sign-out. A deterministic held-read test completes after
-replacement with identical peer IDs and verifies rejection. Only returned
-`active` binding snapshots can pin a runtime; detached/resumable/archived/lost/
-superseded or unknown statuses are not current-session confirmation. Returned
-query metadata is checked where supplied. Canonical peer routes reject segment
-escape characters. No account history survives in the recall view after a
-connection-generation change.
-
-Metadata tool activity uses a sealed kind-first observation payload:
-`command/codex-command-0.172.0-v1` retains its existing schema and IDs;
-`mcp/codex-mcp-v1` and `dynamic/codex-dynamic-v1` validate the exact 17 metadata
-keys, explicit nullable facts, literal omission flags, bounded UTF-8 labels and
-recomputed per-observation state. There is no second raw JSON parser: duplicate
-member rejection is the authenticated daemon-admission boundary, followed by
-canonical typed-journal serialization; native keyed decoding does not claim
-independent byte-level duplicate rejection. Unsupported typed data still keeps
-its ordinary event and cursor.
-
-All families share the existing 512 KiB / 500 observation / 256 subject window,
-account/binding generation, read retry and whole-subject clipping uncertainty.
-Source inconsistency is sticky row evidence, distinct from journal conflict and
-local duplicate-ID or native-identity conflict. Same-subject records with different known native kind/turn/item preserve the first call instead of fusing previews; item-less markers do not invent an item mismatch. It forces outcome unknown without manufacturing a
-journal marker or persisting a second ledger. There are no new streams, polling,
-execution, parent/child inference, Files links or legacy-name deduplication.
-`-commandActivityFixture metadata` is an opt-in synthetic mixed renderer fixture;
-the canonical 30 decoder examples in `testdata/runtime-activity` are source-derived,
-not provider recordings or installed-capture proof. Command activity's existing
-fixture modes and wire encoding remain unchanged.

@@ -16,15 +16,18 @@ extension XCUIApplication {
         descendants(matching: .any)[identifier]
     }
 
-    /// Taps a tab. After scrolling, iOS 26 minimizes the tab bar to the current
-    /// tab only; scrolling back up brings the others back.
-    /// The orchestrator's own thread (the transcript view), from the Agents tab.
-    func openOrchestrator() {
-        tab("Agents")
-        reveal(buttons["peer.orchestrator"]).tap()
-        buttons["conversation.info"].waitToAppear()
+    /// Chat with an agent, picked in the title's switcher by name.
+    func chat(with name: String) {
+        buttons["chat.switcher"].waitToAppear().tap()
+        reveal(buttons["switcher.\(name)"]).tap()
+        let picked = NSPredicate(format: "label CONTAINS[c] %@", name)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: picked, object: buttons["chat.switcher"])], timeout: 5), .completed,
+            "Chat did not switch to \(name)")
     }
 
+    /// Taps a tab. After scrolling, iOS 26 minimizes the tab bar to the current
+    /// tab only; scrolling back up brings the others back.
     func tab(_ name: String) {
         let button = tabBars.buttons[name]
         if !button.waitForExistence(timeout: 1) { swipeDown() }
