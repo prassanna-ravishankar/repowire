@@ -135,21 +135,23 @@ private final class MeshHandlingProtocol: URLProtocol, @unchecked Sendable {
         let (api, _) = try fixture { _ in .init(status: 502, chunks: [Data(#"{"error":"No daemon"}"#.utf8)]) }
         await #expect(throws: MeshError.noDaemon) { try await api.thread(correlationId: "ask-a") }
     }
-    @Test func rejectsInvalidSourceIDsWithoutSendingAndCancelsWaitingRead() async throws {
-        let (api, host) = try fixture { _ in .init(finish: false) }
+    // The fixture says when the request starts: no wall-clock wait to lose on a slow runner.
+    @Test(.timeLimit(.minutes(1)))
+    func rejectsInvalidSourceIDsWithoutSendingAndCancelsWaitingRead() async throws {
+        let (started, signal) = AsyncStream.makeStream(of: Void.self)
+        let (api, host) = try fixture { _ in
+            signal.yield()
+            return .init(finish: false)
+        }
         for id in ["", "../other", "ask/a", "ask?x", "ask%2Fa"] {
             await #expect(throws: MeshHandlingReadError.invalidCorrelation) { try await api.thread(correlationId: id) }
         }
         #expect(seen(host).isEmpty)
         let operation = Task { try await api.thread(correlationId: "ask-a") }
-        // Synchronize on actual local fixture request, not provider activity.
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while seen(host).isEmpty && ContinuousClock.now < deadline { await Task.yield() }
-        guard !seen(host).isEmpty else {
-            operation.cancel()
-            Issue.record("Local fixture request did not start")
-            return
-        }
+        // Wait for the fixture to see the request itself, then cancel the waiting read.
+        var arrivals = started.makeAsyncIterator()
+        _ = await arrivals.next()
+        #expect(seen(host).count == 1)
         operation.cancel()
         await #expect(throws: (any Error).self) { try await operation.value }
     }
