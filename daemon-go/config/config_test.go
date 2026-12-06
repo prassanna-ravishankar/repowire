@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -205,7 +206,7 @@ experiments:
 		{cfg.Daemon.MCPHTTP.Enabled && cfg.Daemon.MCPHTTP.RequireAuth, "mcp_http.enabled kept, require_auth back to its default (true)"},
 		{cfg.Relay == Defaults().Relay, "relay is all or nothing: back to its defaults"},
 		{cfg.Telegram == (TelegramConfig{}), "telegram is all or nothing: unset"},
-		{cfg.Experiments.RemoteToolApproval.Enabled && cfg.Experiments.RemoteToolApproval.TimeoutSeconds == 45, "remote_tool_approval.timeout_seconds back to default, enabled kept"},
+		{len(cfg.Approvals.Tools) > 0 && cfg.Approvals.TimeoutSeconds == 45, "remote_tool_approval.timeout_seconds back to default, enabled kept (migrated to approvals)"},
 	}
 	for _, c := range checks {
 		if !c.ok {
@@ -261,8 +262,8 @@ func TestLoadMistypedApprovalFailsClosed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if !cfg.Experiments.RemoteToolApproval.Enabled || len(cfg.Experiments.RemoteToolApproval.GatedTools) == 0 {
-			t.Errorf("%s: approval %+v; want enabled with the default gated tools", name, cfg.Experiments.RemoteToolApproval)
+		if !slices.Equal(cfg.Approvals.Tools, DefaultApprovalTools) {
+			t.Errorf("%s: approvals %+v; want the default tools held", name, cfg.Approvals)
 		}
 		if !hasWarning(cfg, "remote_tool_approval") {
 			t.Errorf("%s: no warning: %q", name, cfg.Warnings)
@@ -319,8 +320,8 @@ func TestLoadMistypedApprovalFailsClosedThroughAnAlias(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Experiments.RemoteToolApproval.Enabled {
-		t.Fatalf("approval through an alias = %+v; want enabled", cfg.Experiments.RemoteToolApproval)
+	if len(cfg.Approvals.Tools) == 0 {
+		t.Fatalf("approval through an alias = %+v; want tools held", cfg.Approvals)
 	}
 }
 
@@ -335,8 +336,8 @@ func TestLoadMergedKeysFollowTheSameRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Experiments.RemoteToolApproval.Enabled {
-		t.Errorf("approval through a merge key = %+v; want enabled", cfg.Experiments.RemoteToolApproval)
+	if len(cfg.Approvals.Tools) == 0 {
+		t.Errorf("approval through a merge key = %+v; want tools held", cfg.Approvals)
 	}
 	if cfg.Daemon.Port != 9201 || !hasWarning(cfg, "daemon.heartbeat_interval") {
 		t.Errorf("port %d warnings %q; want the explicit 9201 and a warning naming the merged key", cfg.Daemon.Port, cfg.Warnings)
@@ -522,5 +523,64 @@ func TestRetiredExperimentKeysStillLoad(t *testing.T) {
 	}
 	if !cfg.Experiments.ACPBrokerClient {
 		t.Fatal("the rest of experiments: must still load")
+	}
+}
+
+// approvals is the first-class section: empty by default, read as written,
+// failing closed when its tools cannot be read, and set from the environment.
+func TestApprovalsSection(t *testing.T) {
+	clearApprovalEnv(t)
+	if cfg := loadYAML(t, ""); len(cfg.Approvals.Tools) != 0 || cfg.Approvals.TimeoutSeconds != 45 {
+		t.Fatalf("default approvals = %+v; want none held, 45s", cfg.Approvals)
+	}
+	cfg := loadYAML(t, "approvals:\n  tools: [Bash, Write]\n  timeout_seconds: 20\n")
+	if !slices.Equal(cfg.Approvals.Tools, []string{"Bash", "Write"}) || cfg.Approvals.TimeoutSeconds != 20 || len(cfg.Warnings) != 0 {
+		t.Fatalf("approvals = %+v warnings %q", cfg.Approvals, cfg.Warnings)
+	}
+	for name, body := range map[string]string{"tools mistyped": "approvals:\n  tools: {Bash: 1}\n", "block unreadable": "approvals: [Bash]\n"} {
+		cfg, err := tryLoadYAML(t, body)
+		if err != nil || !slices.Equal(cfg.Approvals.Tools, DefaultApprovalTools) || !hasWarning(cfg, "approvals") {
+			t.Errorf("%s: err %v approvals %+v warnings %q; want the default tools and a warning", name, err, cfg.Approvals, cfg.Warnings)
+		}
+	}
+	t.Setenv("REPOWIRE_APPROVALS__TOOLS", "Edit,Bash")
+	t.Setenv("REPOWIRE_APPROVALS__TIMEOUT_SECONDS", "30")
+	if cfg := loadYAML(t, ""); !slices.Equal(cfg.Approvals.Tools, []string{"Edit", "Bash"}) || cfg.Approvals.TimeoutSeconds != 30 {
+		t.Fatalf("env approvals = %+v", cfg.Approvals)
+	}
+}
+
+// The deprecated experiments.remote_tool_approval migrates in memory, with a
+// warning, unless approvals is set; disabled, it holds nothing.
+func TestLegacyRemoteToolApprovalMigrates(t *testing.T) {
+	clearApprovalEnv(t)
+	cfg := loadYAML(t, "experiments:\n  remote_tool_approval:\n    enabled: true\n    gated_tools: [Edit]\n    timeout_seconds: 60\n")
+	if !slices.Equal(cfg.Approvals.Tools, []string{"Edit"}) || cfg.Approvals.TimeoutSeconds != 60 || !hasWarning(cfg, "experiments.remote_tool_approval is deprecated") {
+		t.Fatalf("migrated = %+v warnings %q", cfg.Approvals, cfg.Warnings)
+	}
+	cfg = loadYAML(t, "experiments:\n  remote_tool_approval:\n    enabled: true\n")
+	if !slices.Equal(cfg.Approvals.Tools, DefaultApprovalTools) {
+		t.Fatalf("enabled without gated_tools = %+v; want the default tools", cfg.Approvals)
+	}
+	cfg = loadYAML(t, "experiments:\n  remote_tool_approval:\n    enabled: false\n    gated_tools: [Edit]\n")
+	if len(cfg.Approvals.Tools) != 0 || len(cfg.Warnings) != 0 {
+		t.Fatalf("disabled = %+v warnings %q; want nothing held, no warning", cfg.Approvals, cfg.Warnings)
+	}
+	cfg = loadYAML(t, "approvals:\n  tools: []\nexperiments:\n  remote_tool_approval:\n    enabled: true\n")
+	if len(cfg.Approvals.Tools) != 0 || len(cfg.Warnings) != 0 {
+		t.Fatalf("approvals set = %+v warnings %q; the new section wins", cfg.Approvals, cfg.Warnings)
+	}
+	t.Setenv("REPOWIRE_EXPERIMENTS__REMOTE_TOOL_APPROVAL__ENABLED", "true")
+	if cfg := loadYAML(t, ""); !slices.Equal(cfg.Approvals.Tools, DefaultApprovalTools) {
+		t.Fatalf("legacy env = %+v; want the default tools", cfg.Approvals)
+	}
+}
+
+func clearApprovalEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range []string{"REPOWIRE_APPROVALS__TOOLS", "REPOWIRE_APPROVALS__TIMEOUT_SECONDS", "REPOWIRE_EXPERIMENTS__REMOTE_TOOL_APPROVAL__ENABLED",
+		"REPOWIRE_EXPERIMENTS__REMOTE_TOOL_APPROVAL__TIMEOUT_SECONDS", "REPOWIRE_EXPERIMENTS__REMOTE_TOOL_APPROVAL__GATED_TOOLS"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
 	}
 }

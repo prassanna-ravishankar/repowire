@@ -68,7 +68,7 @@ Control-surface questions (tool permission) are stored against a virtual recipie
 
 ### PreToolUse tool approval (Claude Code)
 
-When `experiments.remote_tool_approval.enabled` is set, `repowire setup` registers a `PreToolUse` hook scoped to the configured `gated_tools` (mutating/shell tools — `Bash`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit` — never read-only tools). Before a gated tool runs, the hook posts a blocking question to the daemon and waits; an allow from a human surface or peer returns `permissionDecision=allow`, and a deny, timeout, or daemon-unavailable returns `permissionDecision=deny`. Because the decision rides the hook rather than Claude's native approval, it still gates under `--dangerously-skip-permissions`.
+When [`approvals.tools`](../reference/configuration.md#approvals) lists tools, `repowire setup` registers a `PreToolUse` hook scoped to them (list mutating or shell tools such as `Bash`, `Edit`, `Write`, `MultiEdit` and `NotebookEdit`, not read-only ones). Before a gated tool runs, the hook posts a blocking question to the daemon and waits; an allow from a human surface or peer returns `permissionDecision=allow`, and a deny, timeout, or daemon-unavailable returns `permissionDecision=deny`. Because the decision rides the hook rather than Claude's native approval, it still gates under `--dangerously-skip-permissions`.
 
 ### OpenCode and channel permission prompts
 

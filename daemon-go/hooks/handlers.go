@@ -426,10 +426,9 @@ func runPreToolUse(backend string) int {
 		printJSON(denyDecision("approval config unavailable"))
 		return 0
 	}
-	approval := cfg.Experiments.RemoteToolApproval
+	approval := cfg.Approvals
 	tool := stringValue(raw, "tool_name")
-	gated := approval.Enabled && contains(approval.GatedTools, tool)
-	if !gated {
+	if !contains(approval.Tools, tool) {
 		return 0
 	}
 	input := raw["tool_input"]
