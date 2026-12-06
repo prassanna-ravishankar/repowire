@@ -58,7 +58,7 @@ final class ScreenshotTour: XCTestCase {
             app.navigationBars.buttons.element(boundBy: 0).tap()
 
             app.buttons["agents.settings"].waitToAppear().tap()
-            app.element("settings.machine.studio").waitToAppear()
+            app.navigationBars["Settings"].waitToAppear()
             capture(app, variant.name, "10-settings")
             app.terminate()
         }

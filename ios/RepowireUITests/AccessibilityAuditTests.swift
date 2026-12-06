@@ -49,7 +49,7 @@ final class AccessibilityAuditTests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
         app.buttons["agents.settings"].waitToAppear().tap()
-        app.element("settings.machine.studio").waitToAppear()
+        app.navigationBars["Settings"].waitToAppear()
         try audit(app, "settings")
     }
 
@@ -148,8 +148,9 @@ final class AccessibilityAuditTests: XCTestCase {
     /// antialiased pixels, and a thin letter ("I") reads as fill on page colour.
     private static func isMonogram(_ element: XCUIElement) -> Bool {
         let frame = element.frame
-        return element.elementType == .staticText && frame.width <= 44 && abs(frame.width - frame.height) < 1
-            && element.label.count <= 2 && element.label.allSatisfy(\.isUppercase)
+        // Some runtimes report the square, some the glyphs inside it.
+        return element.elementType == .staticText && frame.width <= 44 && frame.height <= 44
+            && (1...2).contains(element.label.count) && element.label.allSatisfy(\.isUppercase)
     }
 
     /// The audit measures elements where they are, so a few results describe
