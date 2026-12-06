@@ -248,3 +248,29 @@ func TestTimelineUsesHistoryTreeForLiveTurns(t *testing.T) {
 		t.Fatalf("streaming turn = %+v", streaming)
 	}
 }
+
+// A live turn takes history's time when history has it: the daemon stamps the
+// event when Stop posts it, after a prompt queued in the meantime was already
+// written. The fixtures are in the past, so the receive clock is always later.
+func TestTimelineOrdersLiveTurnsByTheirHistoryTime(t *testing.T) {
+	r := newProvRig(t)
+	peer := &proto.Peer{PeerID: "repow-1-me", DisplayName: "me"}
+	r.h.reg.AddEvent(context.Background(), "chat_turn", map[string]any{"peer_id": "repow-1-me", "peer": "me", "role": "assistant", "text": "Fixed.", "session_id": "s1", "turn_id": "a1"})
+	path := filepath.Join(t.TempDir(), "s1.jsonl")
+	writeLines(t, path,
+		`{"type":"user","sessionId":"s1","timestamp":"2020-01-01T10:00:00.000Z","message":{"content":"go"}}`,
+		toolTurnLine("a1", "2020-01-01T10:00:01.000Z", `{"type":"text","text":"Fixed."}`),
+		`{"type":"user","sessionId":"s1","timestamp":"2020-01-01T10:00:02.000Z","message":{"content":"queued"}}`,
+		toolTurnLine("a2", "2020-01-01T10:00:03.000Z", `{"type":"text","text":"Done."}`),
+	)
+	var got []string
+	for _, item := range r.h.timeline(peer, historyResult{Turns: parseClaudeHistory(path)}, "") {
+		got = append(got, item.Source+":"+item.Text)
+		if item.TurnID == "a1" && item.Timestamp != "2020-01-01T10:00:01.000Z" {
+			t.Fatalf("a1 timestamp = %s", item.Timestamp)
+		}
+	}
+	if s := strings.Join(got, " "); s != "history:go realtime:Fixed. history:queued history:Done." {
+		t.Fatalf("order = %s", s)
+	}
+}
