@@ -512,3 +512,15 @@ func TestRetiredChatTurnStreamingKeyLoadsQuietly(t *testing.T) {
 		}
 	}
 }
+
+// experiments.git_trailers graduated: a config that still sets it loads
+// without a warning, and the key is ignored.
+func TestRetiredGitTrailersKeyStillLoads(t *testing.T) {
+	cfg := loadYAML(t, "experiments:\n  git_trailers: false\n  swarm_snapshot: true\n")
+	if len(cfg.Warnings) != 0 {
+		t.Fatalf("warnings = %v", cfg.Warnings)
+	}
+	if !cfg.Experiments.SwarmSnapshot {
+		t.Fatal("the rest of experiments: must still load")
+	}
+}
