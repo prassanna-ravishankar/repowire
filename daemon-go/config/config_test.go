@@ -205,7 +205,7 @@ experiments:
 		{cfg.Daemon.MCPHTTP.Enabled && cfg.Daemon.MCPHTTP.RequireAuth, "mcp_http.enabled kept, require_auth back to its default (true)"},
 		{cfg.Relay == Defaults().Relay, "relay is all or nothing: back to its defaults"},
 		{cfg.Telegram == (TelegramConfig{}), "telegram is all or nothing: unset"},
-		{cfg.Experiments.ChatTurnStreaming && cfg.Experiments.RemoteToolApproval.Enabled && cfg.Experiments.RemoteToolApproval.TimeoutSeconds == 45, "remote_tool_approval.timeout_seconds back to default, enabled kept"},
+		{cfg.Experiments.RemoteToolApproval.Enabled && cfg.Experiments.RemoteToolApproval.TimeoutSeconds == 45, "remote_tool_approval.timeout_seconds back to default, enabled kept"},
 	}
 	for _, c := range checks {
 		if !c.ok {
@@ -499,5 +499,16 @@ func TestDefaultsMountMCPHTTPWithAuth(t *testing.T) {
 	m := Defaults().Daemon.MCPHTTP
 	if !m.Enabled || !m.RequireAuth || m.AllowUnauthenticatedLocalhost || m.AllowDangerousTools || m.Bind != "localhost-only" {
 		t.Fatalf("mcp_http defaults = %+v", m)
+	}
+}
+
+// experiments.chat_turn_streaming graduated: streaming is always on, and a
+// config that still sets the key (either way) loads without a warning.
+func TestRetiredChatTurnStreamingKeyLoadsQuietly(t *testing.T) {
+	for _, v := range []string{"true", "false"} {
+		cfg, err := tryLoadYAML(t, "experiments:\n  chat_turn_streaming: "+v+"\n")
+		if err != nil || len(cfg.Warnings) != 0 {
+			t.Fatalf("chat_turn_streaming: %s: err %v, warnings %v", v, err, cfg.Warnings)
+		}
 	}
 }

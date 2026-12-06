@@ -249,7 +249,9 @@ the same shape, to any depth.
   events; a model-level call still waiting for its output shows `running`. A
   `spawn_agent` call nests the subagent thread's own rollout.
 - **Live updates:** the WebSocket `chat_turn` and `chat_turn_delta` events are a
-  signal, not the tree. On one for the peer, refetch the timeline. The daemon
+  signal, not the tree. On one for the peer, refetch the timeline, throttled to
+  about once a second per peer with a read after the last event: Claude Code
+  sends a delta per text or tool block, often several a second. The daemon
   reads the transcript as the runtime writes it, so running calls appear there
   before the turn ends, and a live turn shows history's tree in place of the
   names its event carried.

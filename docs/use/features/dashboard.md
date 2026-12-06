@@ -91,7 +91,7 @@ Search filters by name, description, circle and machine. `j`/`k` or the arrow ke
 
 ### An agent's work
 
-Opening an agent shows its work as a tree, newest at the bottom, read from `GET /peers/{id}/timeline` and read again on its `chat_turn` and `chat_turn_delta` events:
+Opening an agent shows its work as a tree, newest at the bottom, read from `GET /peers/{id}/timeline` and read again on its `chat_turn` and `chat_turn_delta` events. Claude Code streams a delta per text or tool block, so these reads are throttled: at most about one a second per agent, and always one after the last event, so the tree ends on the turn's final state:
 
 - **Turns.** A message to the agent shows who sent it (you, another agent, or the system). Each of the agent's turns lists its tool calls, with a header counting calls, running and failed ones and subagents, and how long the turn ran. A long turn shows its first and last calls and folds the middle.
 - **Tool calls.** Each call shows its state (running, done or failed), its tool (an MCP tool as `server.tool`), what it acted on (the command, file, pattern or description from its input), how long it ran (still counting while it runs), and the first line of its error when it failed.

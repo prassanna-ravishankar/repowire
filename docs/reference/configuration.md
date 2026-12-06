@@ -265,7 +265,6 @@ Off-by-default feature flags for code paths not yet ready to be default-on:
 ```yaml
 experiments:
   acp_broker_client: true       # route asks to ACP peers through a broker-side ACP client
-  chat_turn_streaming: true     # stream block-level chat_turn_delta events (Claude Code)
   remote_tool_approval:
     enabled: true               # PreToolUse hooks-path remote tool approval (Claude Code)
     gated_tools: [Bash, Edit, Write, MultiEdit, NotebookEdit]
@@ -273,6 +272,8 @@ experiments:
   git_trailers: true            # enables the Git hook installed with setup --git-hooks
   swarm_snapshot: true          # repowire swarm snapshot and GET /swarm/snapshot (read-only)
 ```
+
+`chat_turn_streaming` has graduated: Claude Code sessions always stream block-level `chat_turn_delta` events, so the dashboard's work tree is live during a turn. A config that still sets the key loads without a warning, and the value is ignored.
 
 `swarm_snapshot` enables [`repowire swarm snapshot`](cli.md#repowire-swarm), a read-only record of the tmux layout and the agents running in it, for a later restore after tmux or the machine goes down. Env: `REPOWIRE_EXPERIMENTS__SWARM_SNAPSHOT`.
 

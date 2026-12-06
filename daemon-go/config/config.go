@@ -199,7 +199,6 @@ type SlackConfig struct {
 
 type ExperimentsConfig struct {
 	ACPBrokerClient    bool                     `yaml:"acp_broker_client"`
-	ChatTurnStreaming  bool                     `yaml:"chat_turn_streaming"`
 	RemoteToolApproval RemoteToolApprovalConfig `yaml:"remote_tool_approval"`
 	// GitTrailers enables the repository prepare-commit-msg hook installed by
 	// setup --git-hooks to add Repowire-Thread / Repowire-Session trailers.
@@ -672,7 +671,6 @@ func applyEnv(cfg *Config) {
 	setStringEnv(&cfg.Human.Name, "REPOWIRE_HUMAN__NAME")
 	setBoolEnv(&cfg.Human.Broadcast, "REPOWIRE_HUMAN__BROADCAST")
 	setBoolEnv(&cfg.Experiments.ACPBrokerClient, "REPOWIRE_EXPERIMENTS__ACP_BROKER_CLIENT")
-	setBoolEnv(&cfg.Experiments.ChatTurnStreaming, "REPOWIRE_EXPERIMENTS__CHAT_TURN_STREAMING")
 	setBoolEnv(&cfg.Experiments.GitTrailers, "REPOWIRE_EXPERIMENTS__GIT_TRAILERS")
 	setBoolEnv(&cfg.Experiments.SwarmSnapshot, "REPOWIRE_EXPERIMENTS__SWARM_SNAPSHOT")
 	setBoolEnv(&cfg.Experiments.RemoteToolApproval.Enabled, "REPOWIRE_EXPERIMENTS__REMOTE_TOOL_APPROVAL__ENABLED")

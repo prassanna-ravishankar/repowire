@@ -66,7 +66,7 @@ describe("AgentView", () => {
     expect(screen.getByTestId("user-turn").textContent).toContain("orchestrator");
   });
 
-  it("reads the work again after a chat event, once per burst; m messages the agent", async () => {
+  it("reads the work again after a chat event, once per burst and at most once a second; m messages the agent", async () => {
     vi.useFakeTimers();
     try {
       const urls = stub();
@@ -76,7 +76,9 @@ describe("AgentView", () => {
       expect(urls).toEqual(["/peers/p-1/timeline?limit=100"]);
       rerender(<AgentView peer={PEER} apiBase="" signal={1} onBack={() => {}} onMessage={onMessage} onChanged={() => {}} />);
       rerender(<AgentView peer={PEER} apiBase="" signal={2} onBack={() => {}} onMessage={onMessage} onChanged={() => {}} />);
-      await act(async () => vi.advanceTimersByTimeAsync(350));
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(urls).toHaveLength(1);
+      await act(async () => vi.advanceTimersByTimeAsync(500));
       expect(urls).toHaveLength(2);
       fireEvent.keyDown(window, { key: "m" });
       expect(onMessage).toHaveBeenCalled();
