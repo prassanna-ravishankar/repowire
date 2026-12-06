@@ -315,7 +315,7 @@ final class AppModel {
         return FixtureMesh(
             registry: !arguments.contains("-noMachines"), nameless: arguments.contains("-namelessAgent"),
             excerptOnly: arguments.contains("-excerptOnly"), trickle: arguments.contains("-trickle"),
-            oldAsk: arguments.contains("-oldAsk"))
+            oldAsk: arguments.contains("-oldAsk"), longWork: arguments.contains("-longWork"))
     }
 
     /// Validates credentials against the relay before keeping them.
@@ -532,10 +532,11 @@ final class AppModel {
         turnSignal[remoteKeys[id]?.peerId ?? id, default: 0] += 1
     }
 
-    /// An agent's turns, newest page first from the daemon, on the machine it runs on.
-    func turns(of peer: Peer, before: String?) async throws -> TranscriptPage {
+    /// A page of an agent's timeline, on the machine it runs on: the newest
+    /// work without `before`.
+    func timeline(of peer: Peer, limit: Int, before: String?) async throws -> TimelinePage {
         guard let service else { throw MeshError.noDaemon }
-        return try await service.transcript(peerId: peer.peerId, limit: 30, before: before, machine: isRemote(peer) ? peer.machineId : nil)
+        return try await service.timeline(peerId: peer.peerId, limit: limit, before: before, machine: isRemote(peer) ? peer.machineId : nil)
     }
 
     func reloadConversations() async {

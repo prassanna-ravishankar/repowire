@@ -169,6 +169,15 @@ public struct RelayAPI: MeshService {
         try await on(machine).transcript(peerId: peerId, limit: limit, before: before)
     }
 
+    public func timeline(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TimelinePage {
+        guard Self.isPathSegment(peerId) else { throw MeshError.invalidURL }
+        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        if let before { query.append(URLQueryItem(name: "before", value: before)) }
+        let client = on(machine)
+        return try Self.decoder.decode(
+            TimelinePage.self, from: await client.data(for: client.request("peers/\(peerId)/timeline", query: query)))
+    }
+
     /// Through the tunnel with the header: the app's stream is URLSession, not
     /// EventSource, so it never needs `?machine=`.
     public func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error> {
@@ -251,10 +260,14 @@ public struct RelayAPI: MeshService {
         try await recall(peerId: peerId, query: query, sessionId: sessionId, machine: machine)
     }
 
+    /// A peer id that stays one path segment.
+    private static func isPathSegment(_ peerId: String) -> Bool {
+        !peerId.isEmpty && peerId != "." && peerId != ".."
+            && peerId.rangeOfCharacter(from: CharacterSet(charactersIn: "/%?#\\").union(.controlCharacters)) == nil
+    }
+
     private func recall(peerId: String, query: String?, sessionId: String?, machine: RecallMachine) async throws -> PeerRecallPage {
-        guard !peerId.isEmpty, peerId != ".", peerId != "..",
-            peerId.rangeOfCharacter(from: CharacterSet(charactersIn: "/%?#\\").union(.controlCharacters)) == nil
-        else { throw MeshError.invalidURL }
+        guard Self.isPathSegment(peerId) else { throw MeshError.invalidURL }
         var parameters = [URLQueryItem(name: "limit", value: query == nil ? "100" : "20")]
         if let query { parameters.append(URLQueryItem(name: "q", value: query)) }
         if let sessionId { parameters.append(URLQueryItem(name: "session_id", value: sessionId)) }

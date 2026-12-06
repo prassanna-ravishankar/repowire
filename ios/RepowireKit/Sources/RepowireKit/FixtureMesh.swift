@@ -59,7 +59,7 @@ public actor FixtureMesh: MeshService {
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
         commandActivityFixture: CommandActivityFixture? = nil,
         filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil, trickle: Bool = false,
-        oldAsk: Bool = false
+        oldAsk: Bool = false, longWork: Bool = false
     ) {
         self.trickle = trickle
         self.filesMetadataFixture = filesMetadataFixture
@@ -434,6 +434,14 @@ public actor FixtureMesh: MeshService {
                 createdAt: stamp(1), read: true, fromPeerId: "remote:build-box:p-gpu")
             note.fromRemote = question.fromRemote
             inboxItems += [question, note]
+        }
+        // A long-running agent: 130 earlier turns, more than one timeline page.
+        if longWork {
+            let earlier = (0..<130).map { index in
+                FixtureMesh.turn(
+                    "backend", 100 + index, index % 2 == 0 ? "user" : "assistant", "Earlier step \(index)", stamp(400 - Double(index)))
+            }
+            transcripts["backend"] = earlier + (transcripts["backend"] ?? [])
         }
         if let mode = commandActivityFixture {
             if let index = peerList.firstIndex(where: { $0.peerId == "p-orch" }) { peerList[index].backend = "codex" }
@@ -1150,6 +1158,27 @@ public actor FixtureMesh: MeshService {
 
     public func transcript(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TranscriptPage {
         try await transcript(peerId: peerId, limit: limit, before: before)
+    }
+
+    /// The agent's turns as timeline items, paged as the daemon pages them:
+    /// the newest `limit` before the cursor, which names the page's first item.
+    public func timeline(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TimelinePage {
+        let name = (peerList + remotePeers).first { $0.peerId == peerId }?.name ?? peerId
+        var items = (transcripts[name] ?? []).map { turn in
+            RecallItem(
+                id: "history:\(turn.sessionId):\(turn.turnId)", kind: "turn", source: "history", timestamp: turn.timestamp,
+                sessionId: turn.sessionId, turnId: turn.turnId, role: turn.role, text: turn.text, toolCalls: turn.toolCalls, eventIds: [],
+                provenance: turn.provenance)
+        }
+        if let before {
+            guard let cut = items.firstIndex(where: { $0.id == before }) else {
+                throw MeshError.server(status: 422, message: "before is not a timeline cursor")
+            }
+            items = Array(items[..<cut])
+        }
+        guard items.count > limit else { return TimelinePage(items: items, nextBefore: nil) }
+        let page = Array(items.suffix(limit))
+        return TimelinePage(items: page, nextBefore: page.first?.id)
     }
 
     public func spawnConfig(machine: String?) async throws -> SpawnConfig {
