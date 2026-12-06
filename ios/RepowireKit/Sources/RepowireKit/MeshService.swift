@@ -78,6 +78,9 @@ public protocol MeshService: Sendable {
     /// nil from a daemon before it, which lists only its own.
     func everyPeer() async throws -> EveryPeer?
     func transcript(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TranscriptPage
+    /// A page of an agent's timeline on the machine it runs on, newest work
+    /// without `before`; `before` is a page's `nextBefore`.
+    func timeline(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TimelinePage
     /// That machine's own event stream. Home's stream does not carry another
     /// machine's chat, so an open thread with an agent there follows this.
     func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error>

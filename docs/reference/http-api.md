@@ -251,8 +251,8 @@ the same shape, to any depth.
   items just older than that page: `?limit=N&before=<next_before>`. Pages
   neither overlap nor skip; the oldest page's `next_before` is `null`. A
   `before` that is not a cursor gets 422. To keep paged-in items while new work
-  arrives, re-read with `limit` set to the number loaded (as the dashboard
-  does), and keep loaded items older than the new page's first item.
+  arrives, re-read with `limit` set to the number loaded (as the dashboard and
+  the iOS app do), and keep loaded items older than the new page's first item.
 - **Claude Code:** status comes from each call's `tool_result` (`is_error` means
   failed). Subagents are read from `<session>/subagents/agent-<id>.jsonl`, linked
   to their call by the `toolUseId` in `agent-<id>.meta.json`. A background

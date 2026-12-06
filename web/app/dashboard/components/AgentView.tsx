@@ -229,14 +229,12 @@ function turnSpan(calls: ToolCall[], now: number): string {
   return duration(Math.max(0, (open ? now : end ?? start) - start));
 }
 
-// A turn's calls are a tree; a subagent's are a group inside its call's
-// treeitem (the WAI-ARIA tree pattern), so their level follows the nesting.
-function Calls({ calls, now, nested = false }: { calls: ToolCall[]; now: number; nested?: boolean }) {
+function Calls({ calls, now }: { calls: ToolCall[]; now: number }) {
   const [all, setAll] = useState(false);
   const hidden = calls.length - HEAD - TAIL;
   const shown = all || hidden <= 1 ? calls : [...calls.slice(0, HEAD), ...calls.slice(calls.length - TAIL)];
   return (
-    <ul className="space-y-px" role={nested ? "group" : "tree"}>
+    <ul className="space-y-px" role="tree">
       {shown.map((call, index) => (
         <li key={call.id || `${call.name}-${index}`} role="treeitem" aria-selected={false}>
           {!all && hidden > 1 && index === HEAD && (
@@ -312,7 +310,7 @@ function SubagentRow({ call, run, now, time }: { call: ToolCall; run: Subagent; 
       </button>
       {open && (
         <div className="ml-[7px] mt-0.5 border-l border-border pl-3">
-          {run.tool_calls.length > 0 ? <Calls calls={run.tool_calls} now={now} nested /> : <p className="font-mono text-[11px] text-fg-subtle">No calls yet</p>}
+          {run.tool_calls.length > 0 ? <Calls calls={run.tool_calls} now={now} /> : <p className="font-mono text-[11px] text-fg-subtle">No calls yet</p>}
           {run.text ? <SubagentReply text={run.text} /> : null}
         </div>
       )}

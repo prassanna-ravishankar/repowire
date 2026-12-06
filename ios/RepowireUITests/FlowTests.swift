@@ -171,6 +171,42 @@ final class FlowTests: XCTestCase {
             .completed, "Seen, it is read: \(app.buttons["switcher.infra"].label)")
     }
 
+    /// Older work loads above on request, and the row the reader was on stays
+    /// where it was (#986). The fixture's backend has 135 turns: 100 open.
+    func testLoadOlderKeepsTheRowInView() {
+        let app = XCUIApplication.fixtures(extra: ["-longWork"])
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        app.buttons["agent.message"].waitToAppear()
+        let older = app.buttons["agent.older"]
+        for _ in 0..<40 where !(older.exists && older.isHittable) { app.swipeDown(velocity: .fast) }
+        XCTAssertTrue(older.isHittable, "Load older is at the top of the tree")
+        // The oldest of the 100 loaded, the first row under the control.
+        let row = app.bubble("Earlier step 35").waitToAppear()
+        XCTAssertFalse(app.bubble("Earlier step 34").exists, "Only the newest 100 load first")
+        var still = row.frame
+        for _ in 0..<10 {
+            Thread.sleep(forTimeInterval: 0.3)
+            if row.frame == still { break }
+            still = row.frame
+        }
+        let top = row.frame.minY
+        older.tap()
+        // The last page: nothing older is left.
+        older.waitToDisappear()
+        // Let any settle finish before measuring.
+        var last = row.frame
+        for _ in 0..<10 {
+            Thread.sleep(forTimeInterval: 0.3)
+            if row.frame == last { break }
+            last = row.frame
+        }
+        XCTAssertEqual(row.frame.minY, top, accuracy: 2, "The row in view stays put when older work loads above it")
+        app.swipeDown()
+        app.bubble("Earlier step 34").waitToAppear()
+    }
+
     func testAnOfflineAgentGetsYourMessageWhenItIsBack() {
         let app = XCUIApplication.fixtures()
         app.launch()

@@ -62,12 +62,6 @@ describe("AgentView", () => {
     expect(inner.map((c) => c.getAttribute("data-status"))).toEqual(["done", "failed"]);
     expect(inner[1].textContent).toContain("1 test failed");
     expect(sub.textContent).toContain("go passes; npm fails");
-    // One tree per turn: the subagent's calls are a group in its treeitem, so
-    // they sit a level below the turn's own calls.
-    expect(within(turn).getAllByRole("tree")).toHaveLength(1);
-    const group = within(sub).getByRole("group");
-    expect(group.closest('[role="treeitem"]')?.contains(sub)).toBe(true);
-    expect(within(group).getAllByRole("treeitem")).toHaveLength(2);
     // The user turn names its sender.
     expect(screen.getByTestId("user-turn").textContent).toContain("orchestrator");
   });

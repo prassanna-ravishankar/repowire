@@ -8,19 +8,21 @@ nonisolated struct AgentLink: Hashable {
 
 /// One agent's work: each turn's prompt, its tool calls with their state, and
 /// the subagents those calls started, as the daemon groups them (#965). Live:
-/// each chat turn event reads the timeline again. Message opens its Chat.
+/// each chat turn event reads the timeline again, at the depth loaded, so
+/// older work paged in stays (TimelineWindow). Message opens its Chat.
 struct AgentView: View {
     @Environment(AppModel.self) private var model
     let peerId: String
-    @State private var turns: [TranscriptTurn] = []
-    @State private var before: String?
+    @State private var window = TimelineWindow()
     @State private var loaded = false
     @State private var loadingOlder = false
+    @State private var keep = Keep()
     @State private var error: MeshError?
+    @State private var olderError: MeshError?
     @State private var info = false
-    @State private var position = ScrollPosition(idType: String.self)
-    /// The rows on screen, top first, to keep place over an older page.
-    @State private var visible: [String] = []
+    // Not tracking ids: a tracked row is re-aligned on every content change,
+    // which fights keeping the reader's row in place.
+    @State private var position = ScrollPosition()
     @State private var refetch = TimelineRefetch()
     @State private var atBottom = true
 
@@ -45,12 +47,23 @@ struct AgentView: View {
     private func work(_ peer: Peer) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Theme.Space.l) {
-                if before != nil {
-                    ProgressView()
-                        .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
-                        .onAppear { loadOlder(peer) }
+                // Older work on request, as on the web: the row in view stays put.
+                if window.older != nil {
+                    VStack(spacing: Theme.Space.xxs) {
+                        Button(loadingOlder ? "Loading" : "Load older") { loadOlder(peer) }
+                            .font(.footnote.weight(.medium))
+                            .disabled(loadingOlder)
+                            .frame(minHeight: Theme.Size.tapTarget)
+                            .accessibilityIdentifier("agent.older")
+                        if let olderError {
+                            Text(olderError.localizedDescription)
+                                .font(.caption)
+                                .foregroundStyle(Theme.Palette.danger)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                if let error, turns.isEmpty {
+                if let error, window.items.isEmpty {
                     ErrorNote(error: error) { Task { await reload(peer) } }
                 } else if loaded, shown.isEmpty {
                     CalmEmpty(title: "No turns yet", line: "What \(model.name(peer)) does shows here as it works.")
@@ -58,8 +71,9 @@ struct AgentView: View {
                 } else if !loaded {
                     ProgressView().frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
                 }
-                ForEach(shown) { turn in
-                    TurnView(turn: turn)
+                ForEach(shown) { item in
+                    TurnView(turn: item.turn)
+                        .modifier(KeepPlace(id: item.id, first: item.id == shown.first?.id, keep: keep, position: $position))
                 }
             }
             .padding(.vertical, Theme.Space.m)
@@ -77,7 +91,11 @@ struct AgentView: View {
         } action: { _, bottom in
             atBottom = bottom
         }
-        .onScrollTargetVisibilityChange(idType: String.self) { visible = $0 }
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            geometry.contentOffset.y + geometry.contentInsets.top
+        } action: { _, offset in
+            keep.offset = offset
+        }
         .refreshable {
             refetch.read(at: .now)
             await reload(peer)
@@ -132,8 +150,9 @@ struct AgentView: View {
 
     /// What reads as work: prompts and turns, not recalled memory or the
     /// runtime's own notes, and not an empty turn with nothing to show.
-    private var shown: [TranscriptTurn] {
-        turns.filter { turn in
+    private var shown: [RecallItem] {
+        window.items.filter { item in
+            let turn = item.turn
             if turn.role == "user" {
                 let kind = turn.envelope?.kind
                 return kind != .recall && kind != .system
@@ -142,17 +161,11 @@ struct AgentView: View {
         }
     }
 
-    /// The newest page laid over what is loaded, by turn id.
+    /// The newest work, read at the depth loaded and laid over it.
     private func reload(_ peer: Peer) async {
         do {
-            let page = try await model.turns(of: peer, before: nil)
-            let fresh = TranscriptPage.oldestFirst(page.turns)
-            if let first = fresh.first, let joint = turns.firstIndex(where: { $0.id == first.id }) {
-                turns = Array(turns[..<joint]) + fresh
-            } else {
-                turns = fresh
-                before = page.nextBefore
-            }
+            // An older page landing meanwhile is kept: the read joins below it.
+            window.reread(try await model.timeline(of: peer, limit: window.readLimit, before: nil))
             error = nil
         } catch is CancellationError {
             return
@@ -162,17 +175,73 @@ struct AgentView: View {
         loaded = true
     }
 
+    /// The page before what is loaded goes above it; the rows in view stay
+    /// where they are.
     private func loadOlder(_ peer: Peer) {
-        guard let cursor = before, !loadingOlder else { return }
+        guard let cursor = window.older, !loadingOlder else { return }
         loadingOlder = true
-        let anchor = visible.first
         Task {
             defer { loadingOlder = false }
-            guard let page = try? await model.turns(of: peer, before: cursor), before == cursor else { return }
-            let known = Set(turns.map(\.id))
-            turns = TranscriptPage.oldestFirst(page.turns).filter { !known.contains($0.id) } + turns
-            before = page.nextBefore
-            if let anchor { position.scrollTo(id: anchor, anchor: .topLeading) }
+            olderError = nil
+            do {
+                let page = try await model.timeline(of: peer, limit: TimelineWindow.page, before: cursor)
+                guard window.older == cursor else { return }
+                // The row first loaded is the one under the control, where
+                // the reader is: it goes back to the top it had.
+                let held = keep.first
+                keep.held = held
+                window.prepend(page)
+                loadingOlder = false
+                // The row lets go once it is back (KeepPlace); this only
+                // covers a row that never reports again.
+                try? await Task.sleep(for: .seconds(2))
+                if keep.held?.id == held?.id { keep.held = nil }
+            } catch is CancellationError {
+                return
+            } catch {
+                olderError = error as? MeshError ?? .server(status: 0, message: error.localizedDescription)
+            }
+        }
+    }
+}
+
+/// Keeps the reader's row where it was while an older page lands above it,
+/// as the web's keep() does: by that row's own top on screen, since the
+/// content's height counts estimates for rows not yet drawn. Kept outside the
+/// view's state, so scrolling never redraws the screen.
+private final class Keep {
+    /// The scroll offset from the content's top.
+    var offset: CGFloat = 0
+    /// The first loaded row and its top on screen.
+    var first: (id: String, top: CGFloat)?
+    /// The row an older page keeps in place while it lands.
+    var held: (id: String, top: CGFloat)?
+}
+
+/// Reports the first row's top, and moves the scroll by however far the held
+/// row is from where it was.
+private struct KeepPlace: ViewModifier {
+    let id: String
+    let first: Bool
+    let keep: Keep
+    @Binding var position: ScrollPosition
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: CGFloat.self) {
+            $0.frame(in: .scrollView).minY
+        } action: { top in
+            if let held = keep.held, held.id == id {
+                // Rows above settle their heights over a few layouts, and a
+                // scroll lands a layout or more later: correct until it is
+                // back, then let go.
+                if abs(top - held.top) > 0.5 {
+                    position.scrollTo(y: keep.offset + top - held.top)
+                } else {
+                    keep.held = nil
+                }
+            } else if first, keep.held == nil {
+                keep.first = (id, top)
+            }
         }
     }
 }
