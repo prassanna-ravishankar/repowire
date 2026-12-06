@@ -154,8 +154,7 @@ func (h *Hub) actionNotice(ctx context.Context, a wireActor, to proto.PeerID, te
 }
 
 // dropQueuedCopies removes what the delivery queue still holds for a former
-// holder about cid. An ACP prompt already in flight cannot be withdrawn; its
-// completion carries an older generation and is dropped.
+// holder about cid.
 func (h *Hub) dropQueuedCopies(ctx context.Context, cid string, holder proto.PeerID, reason string) int {
 	if h.store == nil {
 		return 0

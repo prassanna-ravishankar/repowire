@@ -25,17 +25,6 @@ const HEALTH: DaemonHealth = {
     runtime_available: true,
     last_error: null,
   },
-  acp_broker: {
-    status: "degraded",
-    enabled: true,
-    sdk_available: false,
-    manager_initialized: false,
-    configured_peers: 0,
-    active_clients: 0,
-    in_flight: 0,
-    last_error: "agent-client-protocol SDK not installed",
-    permissions: { pending: 2, last_error: null },
-  },
 };
 
 describe("SettingsDialog", () => {
@@ -62,9 +51,7 @@ describe("SettingsDialog", () => {
     expect(await screen.findByText("0.14.3")).toBeInTheDocument();
     expect(screen.getByText("Enabled")).toBeInTheDocument();
     expect(screen.getByText("ready")).toBeInTheDocument();
-    expect(screen.getByText("degraded")).toBeInTheDocument();
-    expect(screen.getByText("agent-client-protocol SDK not installed")).toBeInTheDocument();
-    expect(screen.getByText("2")).toBeInTheDocument();
+    expect(screen.queryByText("ACP broker")).not.toBeInTheDocument();
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText("rw_...")).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith("http://daemon.test/health");

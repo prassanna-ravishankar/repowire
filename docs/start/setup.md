@@ -27,7 +27,7 @@ When setup finishes, the daemon is listening on `127.0.0.1:8377`. Open a new age
 
 ```bash
 repowire setup --relay                  # also connect to the hosted relay at repowire.io
-repowire setup --experimental-channels  # use the experimental channel/ACP transport (Claude Code v2.1.80+, claude.ai login, bun)
+repowire setup --experimental-channels  # use the experimental channel transport (Claude Code v2.1.80+, claude.ai login, bun)
 repowire setup --http-mcp               # accepted for compatibility; /mcp is configured by setup
 repowire setup --update-checks          # let status/doctor report new Repowire releases
 repowire setup --non-interactive        # take flag values only, no prompts
@@ -36,7 +36,7 @@ repowire setup --non-interactive        # take flag values only, no prompts
 `--relay` makes the dashboard available at `https://repowire.io/dashboard` over an outbound WebSocket. See [relay access](../use/features/relay-access.md).
 
 `--experimental-channels` replaces the default hook/native-inbox bridge with
-direct MCP-channel / ACP delivery for Claude Code only. For Repowire-managed
+direct MCP-channel delivery for Claude Code only. For Repowire-managed
 Claude spawns it also adds Claude's explicit development-channel opt-in to the
 configured default command. Without the flag, setup removes that Repowire-owned
 opt-in and Claude Code 2.1.224+ uses its authenticated native session inbox.

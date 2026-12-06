@@ -12,7 +12,8 @@ package service
 // PendingForPeer (the /asks/pending source), so an agent that hasn't acked is
 // reminded on every subsequent turn until they do. Reply delivery is handled by
 // the notification pipeline; the tracker only owns lifecycle + the pending-reply
-// stash for ACP-routed replies whose first delivery failed.
+// stash. The stash's only producer was the removed ACP broker; it and its
+// redelivery go with the next main.go change (#999).
 //
 // All mutating methods take the internal mutex; reads return snapshot copies so
 // callers never observe a half-mutated Ask.
@@ -101,8 +102,9 @@ type Answer struct {
 // Ask is one open ask thread.
 //
 // closeReason ∈ {ack, ack_with_msg, declined, reply_to, answered, evicted, send_failed}.
-// PendingReply is the durable home of an ACP-routed reply whose first delivery
-// failed (asker offline); AskerIdentity is captured alongside it for
+// PendingReply is the durable home of a daemon-completed reply whose first
+// delivery failed (asker offline; nothing sets it since the ACP broker was
+// removed, #999); AskerIdentity is captured alongside it for
 // identity-tuple rebind. ReplyDelivery ∈ {"push","pull"}.
 type Ask struct {
 	CorrelationID         string
@@ -966,7 +968,7 @@ func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout 
 	return leave(), nil
 }
 
-// SetPendingReply stashes a completed reply for later redelivery (ACP asker
+// SetPendingReply stashes a completed reply for later redelivery (asker
 // offline). Returns true if the ask exists and was open (or an already-answered
 // question when allowAnsweredQuestion). Captures the identity tuple for rebind.
 func (t *AskTracker) SetPendingReply(ctx context.Context, cid, framedReply string, identity *AskerIdentity, allowAnsweredQuestion bool) bool {

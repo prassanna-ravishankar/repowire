@@ -49,15 +49,13 @@ supported inbound-delivery path.
 
 OpenCode uses a TypeScript plugin with a persistent WebSocket connection and the plugin API's `dispose` lifecycle. Pi uses a native Repowire extension with Pi's session lifecycle and `sendUserMessage`/`steer` delivery APIs. Neither uses tmux for message delivery. Pane-less local sessions authenticate from Repowire's local config, pre-register over HTTP, and share a stable project-derived circle; tmux/spawn placement wins when present.
 
-## Claude Channel bridge / ACP transport
+## Claude Channel bridge
 
 Claude Code can opt into the embedded TypeScript Channel bridge with `repowire
 setup --experimental-channels`. Messages arrive through `<channel
 source="repowire">` tags; non-human content inside the channel is additionally
 wrapped in `<peer-message>`. The default Stop hook remains for dashboard chat
-turn extraction. Separately, the Go daemon's experiment-gated ACP subprocess
-client routes ACP-marked peers and sends tool permission requests through the
-same blocking-question path as the dashboard/human surfaces.
+turn extraction.
 
 ## Relay transport
 

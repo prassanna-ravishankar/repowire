@@ -1446,9 +1446,7 @@ func (r *Registry) updateStatus(ctx context.Context, id proto.PeerID, status pro
 	r.appendEvent(ctx, Event{Type: "peer_status", Timestamp: now, PeerID: id, PeerName: name, SessionID: id, Payload: statusPayload(string(status), turn)})
 
 	// OFFLINE->(ONLINE|BUSY) drains any stashed replies owed to this asker.
-	// Redelivery is NOT ACP-specific (it was wrongly gated on the experiment flag,
-	// which is off in production, so stashed replies never drained). Gate only on a
-	// tracker being wired; no-tracker path has zero overhead.
+	// Gate only on a tracker being wired; no-tracker path has zero overhead.
 	if old == StateOffline && (next == StateOnline || next == StateBusy) {
 		r.scheduleRedelivery(ctx, id)
 	}
@@ -1779,16 +1777,13 @@ func (r *Registry) LazyRepair(ctx context.Context) {
 // A recovery sweep runs first, clearing connection contradictions for any peer
 // the transport reports connected, so a future recurrence re-emits exactly once.
 //
-// ACP-brokered peers (metadata["acp"] != nil, flag on) and in-process @jobs
-// service peers (metadata["in_process"] != nil) are exempt from BOTH sub-passes:
-// their liveness is their subprocess / the daemon itself, not a WebSocket
+// In-process @jobs service peers (metadata["in_process"] != nil) are exempt
+// from BOTH sub-passes: their liveness is the daemon itself, not a WebSocket
 // (repowire#206).
 func (r *Registry) demoteDisconnected(ctx context.Context) {
 	if r.transport == nil {
 		return
 	}
-	rec := r.rec
-	acpFlag := rec.experiments.ACPBrokerClient
 
 	r.mu.Lock()
 	// Recovery: any peer with a live socket clears its connection contradictions.
@@ -1799,9 +1794,6 @@ func (r *Registry) demoteDisconnected(ctx context.Context) {
 		}
 	}
 	exempt := func(p *proto.Peer) bool {
-		if acpFlag && p.Metadata != nil && p.Metadata["acp"] != nil {
-			return true
-		}
 		return p.Metadata != nil && p.Metadata["in_process"] != nil
 	}
 	var candidates []proto.PeerID

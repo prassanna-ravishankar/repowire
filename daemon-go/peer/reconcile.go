@@ -14,7 +14,7 @@ import (
 // reconcile.go extends the Registry with the four Python-parity lazy_repair
 // passes (demote-unsafe-connected, repair-stale-busy, evict-stale, expired-stash
 // emission), the two-pass pending-reply redelivery on reconnect, and the
-// ACP/in-process demote exemptions. It also defines the three injected seams the
+// in-process demote exemption. It also defines the three injected seams the
 // passes need: a PaneProbe (runtime evidence for offline peers), an AskTracker
 // (the stash store), and a PeerDelivery (the notify path for stashed replies).
 //
@@ -132,7 +132,9 @@ type PeerDelivery interface {
 	Notify(ctx context.Context, from proto.PeerID, to proto.PeerID, text string, bypassCircle bool) error
 }
 
-// ExperimentsConfig carries the reconciliation-relevant experiment flags.
+// ExperimentsConfig is retired: its one flag was the removed ACP broker's.
+// WithReconciliation still takes it so main.go, a relay input, is unchanged
+// until its next change (#999); it is ignored.
 type ExperimentsConfig struct {
 	ACPBrokerClient bool
 }
@@ -159,11 +161,10 @@ const (
 // by the Registry mutex for the maps it shares; the contradiction set has its
 // own lock so emit-once works without holding the big lock.
 type reconcileState struct {
-	asks        AskTracker
-	delivery    PeerDelivery
-	queue       DeliveryQueue
-	paneProbe   PaneProbe
-	experiments ExperimentsConfig
+	asks      AskTracker
+	delivery  PeerDelivery
+	queue     DeliveryQueue
+	paneProbe PaneProbe
 
 	staleBusyTTL time.Duration
 	evictMaxAge  time.Duration
@@ -189,13 +190,12 @@ func (r *Registry) WithReconciliation(
 	asks AskTracker,
 	delivery PeerDelivery,
 	paneProbe PaneProbe,
-	exp ExperimentsConfig,
+	_ ExperimentsConfig,
 	staleBusyTTL, evictMaxAge time.Duration,
 ) {
 	r.rec.asks = asks
 	r.rec.delivery = delivery
 	r.rec.paneProbe = paneProbe
-	r.rec.experiments = exp
 	r.rec.staleBusyTTL = staleBusyTTL
 	r.rec.evictMaxAge = evictMaxAge
 }

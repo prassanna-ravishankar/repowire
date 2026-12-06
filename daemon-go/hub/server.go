@@ -280,7 +280,7 @@ func (h *Hub) Routes(mux *http.ServeMux) {
 	h.registerPaneRoutes(mux)
 	h.registerPeerMCPRoutes(mux)
 	h.registerHistoryRoutes(mux)
-	h.registerACPPermissionRoutes(mux)
+	h.registerACPPermissionAlias(mux) // deprecated, #999
 	h.registerShutdownRoute(mux)
 	h.registerOrchestratorRoutes(mux)
 	h.EventRoutes(mux)

@@ -1125,8 +1125,8 @@ ${me.peerId || ""}	${me.peerName}			not registered			`
         // question from the human's surfaces.
         const cid = "oc-perm-" + String(props?.permissionID ?? "")
         if (pendingPermissions.delete(cid)) {
-          daemon(`/acp/permissions/${encodeURIComponent(cid)}/decision`, {
-            outcome: "cancelled", message: "answered in OpenCode",
+          daemon("/answer", {
+            correlation_id: cid, outcome: "cancelled", message: "answered in OpenCode",
           }).catch(() => undefined)
         }
       } else if (typedEvent.type === "session.deleted") {

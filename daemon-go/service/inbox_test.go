@@ -74,7 +74,6 @@ func (t *surfaceTransport) ConnectionPaneID(proto.PeerID) (string, bool) { retur
 func (t *surfaceTransport) Ping(context.Context, proto.PeerID, time.Duration) (map[string]any, error) {
 	return nil, nil
 }
-func (t *surfaceTransport) ACPRoute(*proto.Peer) (*ACPRouteDecision, bool) { return nil, false }
 
 func (r *fakeRegistry) UpdateMetadataByName(_ context.Context, identifier string, metadata map[string]any) (bool, error) {
 	r.mu.Lock()

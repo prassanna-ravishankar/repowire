@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -363,87 +362,6 @@ func TestDeliverAskTransportFailurePreservesPaneRuntime(t *testing.T) {
 	}
 }
 
-func TestCompleteACPAskQueuedReplyClosesWithoutPendingDuplicate(t *testing.T) {
-	asker := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
-	responder := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
-	reg := &fakeRegistry{peers: []*proto.Peer{asker, responder}}
-	f := &fakeTransport{ackErr: ErrNotConnected}
-	queue := &fakeQueue{}
-	asks := NewAskTracker(0)
-	cid, err := asks.Register(context.Background(), RegisterAskParams{
-		FromPeerID: asker.PeerID, FromPeerName: asker.DisplayName,
-		ToPeerID: responder.PeerID, ToPeerName: responder.DisplayName,
-	})
-	if err != nil {
-		t.Fatalf("register ask: %v", err)
-	}
-	d := NewPeerDelivery(reg, newRouterWithFake(f), f, asks, queue)
-
-	reply := "done"
-	d.completeACPAsk(context.Background(), cid, &reply, nil)
-
-	if len(queue.enqueued) != 1 {
-		t.Fatalf("expected one durable reply, got %d", len(queue.enqueued))
-	}
-	ask, ok := asks.Get(cid)
-	if !ok || !ask.Closed || ask.CloseReason != "ack_with_msg" {
-		t.Fatalf("expected closed ack_with_msg ask, got %+v", ask)
-	}
-	if ask.ReplyText == nil || *ask.ReplyText != reply {
-		t.Fatalf("expected captured reply %q, got %+v", reply, ask.ReplyText)
-	}
-	if ask.PendingReply != nil {
-		t.Fatalf("queued reply must not also be stashed, got %q", *ask.PendingReply)
-	}
-}
-
-// TestCompleteACPAskPullKeepsReplyOnTheAsk: a pull asker (relay MCP, jobs) has
-// no socket, so an ACP answer or failure stays on the ask instead of being pushed.
-func TestCompleteACPAskPullKeepsReplyOnTheAsk(t *testing.T) {
-	for _, tc := range []struct {
-		name, reply, errText, wantReason, wantText string
-	}{
-		{name: "answer", reply: "done", wantReason: "ack_with_msg", wantText: "done"},
-		{name: "error", errText: "prompt crashed", wantReason: "send_failed", wantText: "ACP error: prompt crashed"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			asker := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
-			responder := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
-			reg := &fakeRegistry{peers: []*proto.Peer{asker, responder}}
-			f := &fakeTransport{}
-			asks := NewAskTracker(0)
-			cid, err := asks.Register(context.Background(), RegisterAskParams{
-				FromPeerID: asker.PeerID, FromPeerName: asker.DisplayName,
-				ToPeerID: responder.PeerID, ToPeerName: responder.DisplayName,
-				ReplyDelivery: "pull",
-			})
-			if err != nil {
-				t.Fatalf("register ask: %v", err)
-			}
-			d := NewPeerDelivery(reg, newRouterWithFake(f), f, asks, nil)
-
-			var reply, errText *string
-			if tc.errText != "" {
-				errText = &tc.errText
-			} else {
-				reply = &tc.reply
-			}
-			d.completeACPAsk(context.Background(), cid, reply, errText)
-
-			ask, ok := asks.Get(cid)
-			if !ok || !ask.Closed || ask.CloseReason != tc.wantReason {
-				t.Fatalf("expected closed %s ask, got %+v", tc.wantReason, ask)
-			}
-			if ask.ReplyText == nil || *ask.ReplyText != tc.wantText {
-				t.Fatalf("expected reply %q on the ask, got %+v", tc.wantText, ask.ReplyText)
-			}
-			if f.lastTarget != "" {
-				t.Fatalf("a pull reply must not be pushed, sent to %q", f.lastTarget)
-			}
-		})
-	}
-}
-
 // TestMarkOfflineSkipsCliFallback: a repowire_cli_fallback peer is never retired
 // on a failed push.
 func TestMarkOfflineSkipsCliFallback(t *testing.T) {
@@ -629,68 +547,5 @@ func TestNotifySkipSeedGateDeliversSeedImmediately(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("seed waited behind the seed gate: %s", elapsed)
-	}
-}
-
-// TestRuntimeCompletionReportsTheClose (#512): every way a runtime's answer
-// closes an ask reports it once through the close callback, with the reply,
-// so the hub can emit the same ack event and closed trace as an ack; an
-// answer stashed for an offline asker closes nothing and reports nothing.
-func TestRuntimeCompletionReportsTheClose(t *testing.T) {
-	type closed struct {
-		reason, reply string
-		delivered     bool
-	}
-	for _, tc := range []struct {
-		name          string
-		replyDelivery string
-		transport     *fakeTransport
-		queue         *fakeQueue
-		reply, err    string
-		want          []closed
-	}{
-		{name: "pull answer", replyDelivery: "pull", transport: &fakeTransport{}, reply: "done", want: []closed{{"ack_with_msg", "done", true}}},
-		{name: "pull error", replyDelivery: "pull", transport: &fakeTransport{}, err: "crashed", want: []closed{{"send_failed", "ACP error: crashed", false}}},
-		{name: "pushed answer", transport: &fakeTransport{}, reply: "done", want: []closed{{"ack_with_msg", "done", true}}},
-		{name: "queued answer", transport: &fakeTransport{ackErr: ErrNotConnected}, queue: &fakeQueue{}, reply: "done", want: []closed{{"ack_with_msg", "done", false}}},
-		{name: "stashed answer", transport: &fakeTransport{ackErr: ErrNotConnected}, reply: "done"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			asker := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
-			responder := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
-			reg := &fakeRegistry{peers: []*proto.Peer{asker, responder}}
-			asks := NewAskTracker(0)
-			cid, err := asks.Register(context.Background(), RegisterAskParams{
-				FromPeerID: asker.PeerID, FromPeerName: asker.DisplayName,
-				ToPeerID: responder.PeerID, ToPeerName: responder.DisplayName,
-				ReplyDelivery: tc.replyDelivery,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var queue queuedDeliveryStore
-			if tc.queue != nil {
-				queue = tc.queue
-			}
-			var got []closed
-			d := NewPeerDelivery(reg, newRouterWithFake(tc.transport), tc.transport, asks, queue).
-				OnAskClosed(func(_ context.Context, ask *Ask, reason, reply string, delivered bool) {
-					if ask.CorrelationID != cid || !ask.Closed {
-						t.Errorf("reported ask %+v, want closed %s", ask, cid)
-					}
-					got = append(got, closed{reason, reply, delivered})
-				})
-			var reply, errText *string
-			if tc.err != "" {
-				errText = &tc.err
-			} else {
-				reply = &tc.reply
-			}
-			d.completeACPAsk(context.Background(), cid, reply, errText)
-			d.completeACPAsk(context.Background(), cid, reply, errText) // a late duplicate reports nothing
-			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
-				t.Fatalf("reported %+v, want %+v", got, tc.want)
-			}
-		})
 	}
 }

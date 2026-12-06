@@ -514,15 +514,17 @@ func TestRetiredChatTurnStreamingKeyLoadsQuietly(t *testing.T) {
 	}
 }
 
-// Retired experiments (git_trailers graduated, swarm_snapshot removed): a
-// config that still sets them loads without a warning, and they are ignored.
+// Retired experiments (git_trailers graduated, swarm_snapshot and
+// acp_broker_client removed): a config that still sets them loads, and they
+// are ignored. Turning on the removed ACP broker says so.
 func TestRetiredExperimentKeysStillLoad(t *testing.T) {
-	cfg := loadYAML(t, "experiments:\n  git_trailers: false\n  swarm_snapshot: true\n  acp_broker_client: true\n")
+	cfg := loadYAML(t, "experiments:\n  git_trailers: false\n  swarm_snapshot: true\n  acp_broker_client: false\n")
 	if len(cfg.Warnings) != 0 {
 		t.Fatalf("warnings = %v", cfg.Warnings)
 	}
-	if !cfg.Experiments.ACPBrokerClient {
-		t.Fatal("the rest of experiments: must still load")
+	cfg = loadYAML(t, "experiments:\n  acp_broker_client: true\n")
+	if len(cfg.Warnings) != 1 || !hasWarning(cfg, "acp_broker_client") {
+		t.Fatalf("warnings = %v; want one about acp_broker_client", cfg.Warnings)
 	}
 }
 

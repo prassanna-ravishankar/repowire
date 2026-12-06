@@ -390,22 +390,18 @@ func channelText(content string) string {
 
 var channelOrigin = map[string]any{"origin": map[string]any{"kind": "channel", "server": "repowire"}, "isMeta": true}
 
-// TestProvenanceACPAndChannelDeliveries: a channel turn and an ACP prompt
-// (a bare envelope Claude Code marks peer) verify like inbox deliveries. An
-// ACP ask carries no ack hint, since the prompt's reply answers it.
-func TestProvenanceACPAndChannelDeliveries(t *testing.T) {
+// TestProvenanceChannelDeliveries: a channel turn verifies like an inbox
+// delivery.
+func TestProvenanceChannelDeliveries(t *testing.T) {
 	r := newProvRig(t)
 	notify := r.record(t, state.PeerMessage{Kind: state.MessageNotify, PeerID: "repow-1-me", FromPeerID: "repow-1-w", FromName: "worker", Text: "fyi <b>", Attachments: []map[string]any{{"id": "att-2", "filename": "log.txt"}}})
 	human := r.record(t, state.PeerMessage{Kind: state.MessageNotify, PeerID: "repow-1-me", FromPeerID: "repow-default-human", FromName: "human", Text: "ship it"})
-	acpAsk := r.record(t, state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-1-me", FromPeerID: "repow-1-orch", FromName: "orchestrator", CorrelationID: "ask-9", Text: "status?"})
 
 	peerForm := proto.FormatInbound("worker", "", "me", "notify", "", notify.ID, notify.Text+proto.FormatAttachments(attachmentsAny(notify.Attachments)))
 	humanForm := proto.FormatInbound("human", "human", "me", "notify", "", human.ID, human.Text)
-	acpForm := proto.FormatInbound("orchestrator", "", "me", "ask", "ask-9", acpAsk.ID, acpAsk.Text) + proto.RecallBlock("- memory/a.md: a")
 	got := r.provenanceOf(t, []map[string]any{
 		claudeUser(channelText(peerForm+proto.RecallBlock("- memory/b.md: b")), channelOrigin),
 		claudeUser(channelText(humanForm), channelOrigin),
-		claudeUser(acpForm, peerOrigin),
 		claudeUser(channelText("not an envelope"), channelOrigin),
 	})
 	wantSender(t, "channel peer notify", got[0], "peer", true)
@@ -413,11 +409,7 @@ func TestProvenanceACPAndChannelDeliveries(t *testing.T) {
 		t.Fatalf("channel peer: %+v", got[0])
 	}
 	wantSender(t, "channel human", got[1], "human", true)
-	wantSender(t, "ACP ask without its ack hint", got[2], "peer", true)
-	if got[2].CorrelationID != "ask-9" || got[2].DeliveredAs != "push" {
-		t.Fatalf("ACP ask: %+v", got[2])
-	}
-	wantSender(t, "another channel's message", got[3], "unknown", false)
+	wantSender(t, "another channel's message", got[2], "unknown", false)
 }
 
 // TestUnverifiedAskDropsTheRoutersHint: an unverified ask's body is the

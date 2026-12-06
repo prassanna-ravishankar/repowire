@@ -202,6 +202,8 @@ type SlackConfig struct {
 }
 
 type ExperimentsConfig struct {
+	// ACPBrokerClient is retired: the ACP broker was removed. It still loads,
+	// so an old config is read, and warns when on; nothing acts on it.
 	ACPBrokerClient bool `yaml:"acp_broker_client"`
 	// RemoteToolApproval is the deprecated spelling of Approvals: read only,
 	// to migrate it in memory (settleApprovals).
@@ -310,6 +312,9 @@ func LoadFile(path string) (Config, error) {
 		// Not a core key: an unknown mode keeps push and warns.
 		cfg.Warnings = append(cfg.Warnings, "config: daemon.message_delivery is ignored: it must be push or pull")
 		cfg.Daemon.MessageDelivery = "push"
+	}
+	if cfg.Experiments.ACPBrokerClient {
+		cfg.Warnings = append(cfg.Warnings, "config: experiments.acp_broker_client is ignored: the ACP broker was removed")
 	}
 	for name, surface := range cfg.Human.Surfaces {
 		if surface.QuietHours == nil {

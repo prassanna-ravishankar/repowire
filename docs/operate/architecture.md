@@ -8,14 +8,14 @@ Agent runtime
   ├─ App Server bridge + MCP (Codex)
   ├─ plugin + WebSocket (OpenCode)
   ├─ extension (Pi)
-  └─ Channel bridge / ACP transport (Claude Code experimental)
+  └─ Channel bridge (Claude Code experimental)
         ↓
 Go HTTP/WebSocket/MCP daemon on 127.0.0.1:8377
         ↓
 Dashboard, Telegram, Slack, orchestrator peers, relay, and other peers
 ```
 
-The daemon is the single routing hub. It does not care whether a peer arrived through hooks, an OpenCode plugin, the Pi extension path, a bot, relay traffic, or experimental channel/ACP delivery. Every peer is represented in the registry and routes messages through the same core message layer.
+The daemon is the single routing hub. It does not care whether a peer arrived through hooks, an OpenCode plugin, the Pi extension path, a bot, relay traffic, or experimental channel delivery. Every peer is represented in the registry and routes messages through the same core message layer.
 
 Runtime-side components that translate a native session API into this common
 protocol are called [bridges](../concepts/bridges.md). Their lifecycle follows
@@ -34,7 +34,7 @@ OpenCode, and Pi load their bridge inside the agent session.
 | Configuration | `daemon-go/config/` | YAML/default/environment loading for daemon, spawn, relay, MCP, and experiments |
 | Daemon routes | `daemon-go/hub/` | HTTP/WebSocket server, dashboard, history/timeline, daemon endpoints, and `/mcp` |
 | Peer state | `daemon-go/peer/` | Typed identity registry, lifecycle FSM, circles, roles, lazy repair, and contradictions |
-| Message routing | `daemon-go/service/delivery.go`, `daemon-go/service/router.go`, `daemon-go/service/transport.go`, `daemon-go/service/acp.go` | ACP-before-WebSocket delivery, receipts, queuing, and transport lifecycle |
+| Message routing | `daemon-go/service/delivery.go`, `daemon-go/service/router.go`, `daemon-go/service/transport.go` | WebSocket delivery, receipts, queuing, and transport lifecycle |
 | Ask lifecycle | `daemon-go/service/ask_tracker.go`, `daemon-go/hub/routes_ask_lifecycle.go` | Open asks, reminders, structured answers, and ack/reply delivery |
 | Sessions and spawn | `daemon-go/service/session_control.go`, `daemon-go/service/spawn_service.go` | Resume prevalidation, destructive pane proof, executor acquisition, and controls |
 | Schedules and jobs | `daemon-go/service/scheduler.go`, `daemon-go/service/job_runner.go`, `daemon-go/service/job_completion.go`, `daemon-go/state/` | Deadline-driven schedules, durable work, turn completion, executor-death failure, SQLite state |
@@ -76,14 +76,12 @@ If a hook-backed orchestrator reconnects after daemon restart or WebSocket churn
 
 OpenCode does not expose the same hook shape, so Repowire installs a TypeScript plugin. The plugin holds a WebSocket connection to the daemon and bridges OpenCode session events into the same peer/message model. Pi uses Repowire's extension path when setup detects the `pi` CLI or config.
 
-### Claude Channel bridge / ACP transport
+### Claude Channel bridge
 
 `repowire setup --experimental-channels` installs the embedded TypeScript Claude
 Channel bridge. Messages arrive as `<channel source="repowire">` tags. The
-HTTP-backed MCP identity shim remains installed for stable tools. The Go daemon
-also contains the experiment-gated ACP subprocess client and maps ACP permission
-requests onto the shared blocking-question path. Channel mode still requires
-Claude Code support, claude.ai login, and `bun`.
+HTTP-backed MCP identity shim remains installed for stable tools. Channel mode
+still requires Claude Code support, claude.ai login, and `bun`.
 
 ### Relay
 
@@ -101,9 +99,9 @@ The current stable surface is peer-oriented, but the v0.14 architecture train is
 
 - Sessions become the durable unit of work.
 - Peers remain runtime executors.
-- Ask/notify delivery now goes through a delivery service plus transport router; WebSocket hooks, experimental ACP, relay, and future transports continue moving toward transport-neutral routing.
+- Ask/notify delivery now goes through a delivery service plus transport router; WebSocket hooks, the experimental channel, relay, and future transports continue moving toward transport-neutral routing.
 - The dashboard currently shows a selected peer/session timeline, merging Claude Code or Codex local history where available with realtime events.
 - The first session-targeted control routes resolve `repowire_session_id` bindings to an active executor or explicit resume capability status.
 - Broader composer actions, scheduling, approval handling, and backend/model controls move toward the same shared session command surface.
 
-This is a roadmap. Current routes and tools still expose peers, circles, asks, notifications, and schedules. The ask/notify delivery-service and transport-router extraction has landed, but ACP remains experimental and not every route/control path is transport-neutral yet.
+This is a roadmap. Current routes and tools still expose peers, circles, asks, notifications, and schedules. The ask/notify delivery-service and transport-router extraction has landed, but not every route/control path is transport-neutral yet.

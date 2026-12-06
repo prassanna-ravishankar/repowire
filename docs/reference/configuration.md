@@ -161,8 +161,7 @@ peer's session, `pull` sends a one-line nudge naming the message instead. A
 peer's own choice, `push` included, always wins over this default, and changing
 the default applies to every peer that never chose. Service peers (bots and
 bridges, which cannot call `read_message`) are pushed unless they chose pull.
-ACP sessions, which have no `read_message`, and a spawned peer's opening
-message are always pushed. An unknown value keeps
+A spawned peer's opening message is always pushed. An unknown value keeps
 `push` and logs a warning. Environment: `REPOWIRE_DAEMON__MESSAGE_DELIVERY`.
 
 ## `daemon.mcp_http`
@@ -274,12 +273,9 @@ Before a listed tool runs, a `PreToolUse` hook asks the daemon, which shows the 
 
 ## `experiments`
 
-Off-by-default feature flags for code paths not yet ready to be default-on:
+Off-by-default feature flags for code paths not yet ready to be default-on. None is on offer at present; the keys below are retired and still load, so an older config keeps working.
 
-```yaml
-experiments:
-  acp_broker_client: true       # route asks to ACP peers through a broker-side ACP client
-```
+`acp_broker_client` and the experimental ACP broker (the daemon starting an ACP subprocess for peers whose metadata carried an `acp` block, and routing their asks, notifies, broadcasts and tool permissions through it) were removed: nobody used it. A config that still turns it on loads, logs `experiments.acp_broker_client is ignored: the ACP broker was removed`, and nothing acts on it. So does `REPOWIRE_EXPERIMENTS__ACP_BROKER_CLIENT`.
 
 `chat_turn_streaming` has graduated: Claude Code sessions always stream block-level `chat_turn_delta` events, so the dashboard's work tree is live during a turn. A config that still sets the key loads without a warning, and the value is ignored.
 

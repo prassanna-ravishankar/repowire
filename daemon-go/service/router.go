@@ -18,8 +18,7 @@ import (
 //
 // *WebSocketTransport (transport.go) implements this narrower interface plus the
 // full wire primitives. The router (and, one layer up, PeerDelivery) depend only
-// on Transport so they stay testable. ACPRoute is the only ACP-aware method;
-// transport choice remains above the wire-level router.
+// on Transport so they stay testable.
 // ----------------------------------------------------------------------------
 
 // Transport is the narrow seam the router/delivery layer routes against. The
@@ -31,26 +30,9 @@ type Transport interface {
 	GetAllSessions() []proto.PeerID
 	ConnectionPaneID(id proto.PeerID) (string, bool)
 	Ping(ctx context.Context, id proto.PeerID, timeout time.Duration) (map[string]any, error)
-	ACPRoute(target *proto.Peer) (decision *ACPRouteDecision, ok bool)
 }
 
 var _ Transport = (*WebSocketTransport)(nil)
-
-// ACPRouteDecision is a validated ACP routing decision for one peer.
-type ACPRouteDecision struct {
-	PeerID  proto.PeerID
-	Spec    ACPPeerSpec
-	manager *ACPManager
-}
-
-// Prompt schedules a persistent ACP session/prompt turn. Completion runs on a
-// broker goroutine; accepting the prompt is intentionally non-blocking.
-func (d *ACPRouteDecision) Prompt(text string, complete func(ACPPromptResult, error)) error {
-	if d == nil || d.manager == nil {
-		return errors.New("ACP route has no manager")
-	}
-	return d.manager.Prompt(d.Spec, text, complete)
-}
 
 // ----------------------------------------------------------------------------
 // DeliveryInjectionError — the typed fail-loud rejection.
@@ -83,9 +65,8 @@ func AsDeliveryInjection(err error) (*DeliveryInjectionError, bool) {
 // ----------------------------------------------------------------------------
 // MessageRouter — wire-level send + the blocking query future.
 //
-// The router speaks ONLY WS; transport CHOICE (ACP-before-WS) lives one layer up
-// in PeerDelivery via Transport.ACPRoute. It is given the Transport seam (not the
-// concrete *WebSocketTransport) so tests can fake it.
+// The router speaks only WS. It is given the Transport seam (not the concrete
+// *WebSocketTransport) so tests can fake it.
 // ----------------------------------------------------------------------------
 
 // MessageRouter turns a routing intent (send query/ask/notify to a PeerID) into

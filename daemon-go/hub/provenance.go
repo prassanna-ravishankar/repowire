@@ -81,8 +81,7 @@ func classifyTurn(turn historyTurn) (*Provenance, *proto.Inbound) {
 			return unknownProvenance(turn.Text), nil
 		case rt.originKind == "peer":
 			// The runtime inbox wraps the envelope. A prompt whose text is a
-			// bare envelope (an ACP delivery, #692) is marked peer by Claude
-			// Code itself.
+			// bare envelope (#692) is marked peer by Claude Code itself.
 			inner, ok := proto.UnwrapClaudeInbox(rt.raw)
 			if !ok {
 				inner = proto.StripRecall(rt.raw)
@@ -216,11 +215,6 @@ func matchWireText(in proto.Inbound, rec *state.PeerMessage, body string) (strin
 		return proto.WithAskHint(text, hint)
 	}
 	if body == encode(withHint(rec.Text)+proto.FormatAttachments(rec.Attachments)) {
-		return "push", true
-	}
-	// An ask over ACP is answered by the prompt's reply, so it carries no
-	// ack hint (service.acpPrompt).
-	if hint != "" && body == encode(rec.Text+proto.FormatAttachments(rec.Attachments)) {
 		return "push", true
 	}
 	if body == encode(withHint(service.Nudge(rec))) {
