@@ -101,14 +101,15 @@ struct ChatView: View {
         // at the top, and grows down from there.
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
-        // While the thread follows, the newest stays in view as the thread
-        // or the room for it changes: the keyboard, a growing draft, a
-        // message growing. Not a size-change anchor: it moved the offset past
-        // the end of the thread on each change to the composer, and the
-        // screen showed nothing until the next scroll (TestFlight 37).
-        .onScrollGeometryChange(for: Room.self, of: Room.init) { old, new in
-            guard new.size != old.size, old.atBottom, !follow.holding, !follow.moving, !prepending, landed else { return }
-            scrollToBottom(animated: false)
+        // Until the reader takes hold of the thread, its end stays in view
+        // as the thread or the room for it changes: the keyboard, a growing
+        // draft, a message growing. Re-pinned in each layout, never by a
+        // scroll after it (that moves text mid-read). Not a size-change
+        // anchor: it moved the offset past the end of the thread on each
+        // change to the composer, and the screen went blank (TestFlight 37).
+        .onScrollGeometryChange(for: [CGFloat].self, of: Self.room) { old, new in
+            guard new != old, !follow.holding, !follow.moving, !prepending, landed, let last = rows.last?.id else { return }
+            position.scrollTo(id: last, anchor: .bottom)
         }
         .onScrollGeometryChange(for: CGFloat.self, of: \.containerSize.height) { _, height in viewport = height }
         .onScrollGeometryChange(for: Edge.self, of: Edge.init) { _, edge in
@@ -256,16 +257,10 @@ struct ChatView: View {
         }
     }
 
-    /// The thread's size and the room it has, and whether its end was in
-    /// view: a change of size scrolls to the end only if it was.
-    nonisolated struct Room: Equatable {
-        var size: [CGFloat]
-        var atBottom: Bool
-
-        init(_ geometry: ScrollGeometry) {
-            size = [geometry.contentSize.height, geometry.containerSize.height, geometry.contentInsets.bottom]
-            atBottom = Edge(geometry).atBottom
-        }
+    /// The thread's height and the room it has: its view's height and the
+    /// bar's inset under it.
+    nonisolated static func room(_ geometry: ScrollGeometry) -> [CGFloat] {
+        [geometry.contentSize.height, geometry.containerSize.height, geometry.contentInsets.bottom]
     }
 
     /// The scroll view's facts the follow rules read.
