@@ -62,9 +62,10 @@ struct AgentView: View {
                 }
             }
             .padding(.vertical, Theme.Space.m)
+            // On the stack itself: content margins left the tree flush to the edge.
+            .padding(.horizontal, Theme.Space.l)
             .scrollTargetLayout()
         }
-        .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
@@ -87,16 +88,16 @@ struct AgentView: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            // Beside About, not in a bottom bar: under the tab bar a bottom
+            // toolbar item never shows.
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Message", systemImage: "bubble.left") { model.showChat(model.conversationKey(peer)) }
+                    .accessibilityLabel("Message \(model.name(peer))")
+                    .accessibilityIdentifier("agent.message")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("About", systemImage: "info.circle") { info = true }
                     .accessibilityIdentifier("agent.info")
-            }
-            ToolbarItem(placement: .bottomBar) {
-                Button("Message", systemImage: "bubble.left.fill") { model.showChat(model.conversationKey(peer)) }
-                    .labelStyle(.titleAndIcon)
-                    .fontWeight(.semibold)
-                    .accessibilityLabel("Message \(model.name(peer))")
-                    .accessibilityIdentifier("agent.message")
             }
         }
         .sheet(isPresented: $info) { AgentInfo(peer: peer) }
