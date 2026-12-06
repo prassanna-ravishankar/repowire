@@ -902,7 +902,10 @@ func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string
 	// whole tree (ids, status, subagents); a live event has only names. The
 	// live hooks and history share the turn id, so history's copy is found
 	// by it, and while a turn is still being written its history copy is
-	// shown in place of the streamed deltas.
+	// shown in place of the streamed deltas. The merged turn takes history's
+	// time too: a live event carries the daemon's receive time, and one clock
+	// per list keeps a prompt written while Stop was posting from sorting
+	// above the turn it followed.
 	assistants := map[string]*historyTurn{}
 	for i := range history.Turns {
 		if turn := &history.Turns[i]; turn.Role == "assistant" {
@@ -943,6 +946,9 @@ func (h *Hub) timeline(peer *proto.Peer, history historyResult, sessionID string
 			item.Provenance = unknownProvenance(item.Text)
 		} else if turn := assistants[key]; turn != nil {
 			item.ToolCalls, item.turn = turn.ToolCalls, turn
+			if turn.Timestamp != "" {
+				item.Timestamp = turn.Timestamp
+			}
 		}
 		items = append(items, item)
 	}

@@ -240,6 +240,9 @@ the same shape, to any depth.
 - **`input`** is at most 300 characters, as before. Older readers that treat
   `tool_calls` as `{name, input}[]` keep working; every other field is optional.
 - **Turns with tool calls but no final text** are returned with `text: ""`.
+- **Order:** the timeline is sorted by `timestamp`. A live turn that history also
+  has takes history's `timestamp` (the transcript's time); a live-only turn keeps
+  the time the daemon received it.
 - **Claude Code:** status comes from each call's `tool_result` (`is_error` means
   failed). Subagents are read from `<session>/subagents/agent-<id>.jsonl`, linked
   to their call by the `toolUseId` in `agent-<id>.meta.json`. A background
