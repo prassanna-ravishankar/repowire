@@ -4,12 +4,19 @@
 #   2. consistency  swift-format lint (style + safety rules) and design-lint
 #   3. taste        ScreenshotTour -> build/design-review/index.html, scored
 #                   against the rubric in docs/contributing/ios-app.md
-# Usage: ios/scripts/check.sh [--fast]   (--fast skips the simulator steps)
+# Usage: ios/scripts/check.sh --fast | --smoke | --full
+#   --fast   package tests and lint only
+#   --smoke  plus the app build and one UI smoke test: CI's PR check (~5 min)
+#   --full   plus every UI flow, the accessibility audit and the screenshot
+#            tour with its design review sheet: run locally before merging a
+#            PR that changes screens, and before any TestFlight build
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-DEVICE="${IOS_SIM_DEVICE:-iPhone 18 Pro}"
-OS_SPEC="${IOS_SIM_OS:+,OS=$IOS_SIM_OS}"
+# The runtime CI pins (.github/workflows/ios.yml): the deployment target's
+# line, so a local run and CI see the same iOS.
+DEVICE="${IOS_SIM_DEVICE:-iPhone 17 Pro}"
+OS_SPEC=",OS=${IOS_SIM_OS:-26.5}"
 OUT=build/design-review
 RESULT=build/TestResults.xcresult
 
@@ -37,12 +44,28 @@ if [[ "${1:-}" == "--fast" ]]; then
   exit 0
 fi
 
-step "UI tests, accessibility audit, and screenshot tour on $DEVICE"
+# Which UI tests: the smoke test (the PR check), or all of them.
+SELECT=()
+case "${1:-}" in
+  --smoke)
+    SELECT=(-only-testing:RepowireUITests/SmokeTests)
+    step "Build and UI smoke test on $DEVICE, iOS ${OS_SPEC#,OS=}" ;;
+  --full)
+    step "UI flows, accessibility audit, and screenshot tour on $DEVICE, iOS ${OS_SPEC#,OS=}" ;;
+  *)
+    echo "usage: scripts/check.sh --fast | --smoke | --full" >&2
+    exit 2 ;;
+esac
 rm -rf "$RESULT" "$OUT"
+# A stall shows within minutes: each test is killed past its allowance (the
+# tour asks for more itself), and every start, finish and build phase prints
+# as it happens. A run once sat silent for 54 minutes until the job was killed.
 xcodebuild test -project Repowire.xcodeproj -scheme Repowire \
   -destination "platform=iOS Simulator,name=$DEVICE$OS_SPEC" \
   -derivedDataPath build/DerivedData -resultBundlePath "$RESULT" \
-  2>&1 | grep -E "Test Case .*(passed|failed)|error:|\*\* TEST" || true
+  ${SELECT[@]+"${SELECT[@]}"} \
+  -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 1200 \
+  2>&1 | grep --line-buffered -E "Test Case|Test Suite .* started|Testing started|Testing failed|error:|\*\* (TEST|BUILD)" || true
 xcrun xcresulttool get test-results summary --path "$RESULT" --compact > build/summary.json
 # The sheet is built even when a test fails: the screens are the evidence.
 tests_ok=0
@@ -52,6 +75,8 @@ s = json.load(open(sys.argv[1]))
 print(f"{s['passedTests']} passed, {s['failedTests']} failed, {s['skippedTests']} skipped")
 sys.exit(1 if s["failedTests"] or s["result"] != "Passed" else 0)
 PY
+
+[[ "${1:-}" == "--full" ]] || exit $tests_ok
 
 step "Design review sheet"
 mkdir -p "$OUT/raw"
