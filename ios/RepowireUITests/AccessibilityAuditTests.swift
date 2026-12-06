@@ -45,6 +45,13 @@ final class AccessibilityAuditTests: XCTestCase {
 
         app.buttons["peer.backend"].tap()
         app.buttons["agent.message"].waitToAppear()
+        // Settled on the newest turn: an audit taken during the jump there
+        // measures text mid-move.
+        let newest = app.buttons["call.tc-race"].waitToAppear()
+        XCTAssertTrue(newest.isHittable, "The agent opens on its newest work")
+        // Audited from the top of its work: the audit's text-size pass
+        // re-lays the lazy tree out and lands it there, so start there.
+        for _ in 0..<4 { app.scrollViews.firstMatch.swipeDown() }
         try audit(app, "agent")
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
