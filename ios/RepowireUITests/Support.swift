@@ -36,6 +36,20 @@ extension XCUIApplication {
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed, "\(name) tab did not become selected after its tap")
     }
 
+    /// Some text of the thread is on screen, between the navigation bar and
+    /// the composer: the thread has not scrolled away from its rows.
+    func assertRowsShown(above field: XCUIElement, _ moment: String, file: StaticString = #filePath, line: UInt = #line) {
+        let top = navigationBars.firstMatch.frame.maxY
+        let bottom = field.frame.minY
+        let width = frame.width
+        let shown = staticTexts.allElementsBoundByIndex.contains { text in
+            let frame = text.frame
+            return frame.height > 0 && frame.minX >= 0 && frame.maxX <= width && frame.minY >= top && frame.maxY <= bottom
+                && !field.frame.intersects(frame)
+        }
+        XCTAssertTrue(shown, "The thread showed no rows \(moment)", file: file, line: line)
+    }
+
     /// A message bubble: VoiceOver reads it as "You: <text>", so match the text inside.
     func bubble(_ text: String) -> XCUIElement {
         staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch

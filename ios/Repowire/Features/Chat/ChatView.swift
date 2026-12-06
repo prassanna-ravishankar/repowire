@@ -10,7 +10,11 @@ struct ChatView: View {
     @State private var feed = ChatFeed()
     @State private var chat = ChatContext()
     @State private var follow = ThreadFollow()
-    @State private var position = ScrollPosition(edge: .bottom)
+    /// Scrolls to rows by id, never to an edge: an edge position is applied
+    /// again on every change of the room the composer leaves, and lands past
+    /// the end of the thread (TestFlight 37). The thread opens at its end by
+    /// its initial-offset anchor.
+    @State private var position = ScrollPosition()
     @State private var attachments: [PendingAttachment] = []
     @State private var switching = false
     @State private var settings = false
@@ -97,9 +101,17 @@ struct ChatView: View {
         // at the top, and grows down from there.
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
-        // A message growing at the bottom keeps the bottom in view, but only
-        // while the thread follows (not under the reader's hand, not scrolled up).
-        .defaultScrollAnchor(follow.follows && !prepending ? .bottom : nil, for: .sizeChanges)
+        // While the thread follows, the newest stays in view as the thread
+        // or the room for it changes: the keyboard, a growing draft, a
+        // message growing. Not a size-change anchor: it moved the offset past
+        // the end of the thread on each change to the composer, and the
+        // screen showed nothing until the next scroll (TestFlight 37).
+        .onScrollGeometryChange(for: Room.self, of: Room.init) { old, new in
+            guard new.size != old.size, old.atBottom, !follow.holding, !follow.moving, !prepending, landed,
+                let last = rows.last?.id
+            else { return }
+            position.scrollTo(id: last, anchor: .bottom)
+        }
         .onScrollGeometryChange(for: CGFloat.self, of: \.containerSize.height) { _, height in viewport = height }
         .onScrollGeometryChange(for: Edge.self, of: Edge.init) { _, edge in
             follow.measured(atBottom: edge.atBottom, fits: edge.fits)
@@ -177,12 +189,13 @@ struct ChatView: View {
     }
 
     private func scrollToBottom(animated: Bool) {
-        withAnimation(animated ? Theme.Motion.standard : nil) { position.scrollTo(edge: .bottom) }
+        guard let last = rows.last?.id else { return }
+        withAnimation(animated ? Theme.Motion.standard : nil) { position.scrollTo(id: last, anchor: .bottom) }
         // A lazy stack estimates heights it has not drawn: once they settle,
         // land on the true end.
         Task {
             try? await Task.sleep(for: .milliseconds(80))
-            if !follow.atBottom, !follow.moving { position.scrollTo(edge: .bottom) }
+            if !follow.atBottom, !follow.moving { position.scrollTo(id: last, anchor: .bottom) }
         }
     }
 
@@ -235,6 +248,18 @@ struct ChatView: View {
         ToolbarItem(placement: .topBarTrailing) {
             Button("Settings", systemImage: "gearshape") { settings = true }
                 .accessibilityIdentifier("chat.settings")
+        }
+    }
+
+    /// The thread's size and the room it has, and whether its end was in
+    /// view: a change of size scrolls to the end only if it was.
+    nonisolated struct Room: Equatable {
+        var size: [CGFloat]
+        var atBottom: Bool
+
+        init(_ geometry: ScrollGeometry) {
+            size = [geometry.contentSize.height, geometry.containerSize.height, geometry.contentInsets.bottom]
+            atBottom = Edge(geometry).atBottom
         }
     }
 

@@ -246,6 +246,48 @@ final class FlowTests: XCTestCase {
 
     // MARK: Stickiness and jump
 
+    /// The thread never leaves the screen while you write a long draft, send
+    /// it, and the reply lands: each grew the composer or the thread, and the
+    /// scroll went past the end of it, so the screen showed nothing (TestFlight 37).
+    func testTheThreadStaysOnScreenThroughADraftASendAndAReply() {
+        threadStaysOnScreen(agent: nil)
+    }
+
+    /// The same on a short thread, where the blank lasted until the next scroll.
+    func testAShortThreadStaysOnScreenThroughADraftASendAndAReply() {
+        threadStaysOnScreen(agent: "web")
+    }
+
+    private func threadStaysOnScreen(agent: String?) {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        if let agent { app.chat(with: agent) }
+        let field = app.textViews["composer.text"].waitToAppear()
+        let newest = app.bubble(agent == nil ? "Slice 2 is the conversation view" : "Yes, ship it.").waitToAppear()
+        let landed = NSPredicate { _, _ in newest.isHittable && newest.frame.maxY <= field.frame.minY }
+        wait(for: [XCTNSPredicateExpectation(predicate: landed, object: nil)], timeout: 10)
+        app.assertRowsShown(above: field, "on opening")
+
+        field.tap()
+        app.keyboards.firstMatch.waitToAppear()
+        app.assertRowsShown(above: field, "with the keyboard up")
+        let words = [
+            "Here is a long draft ", "that wraps onto ", "several lines, ", "so the composer grows ", "taller with each ",
+            "line I add to it",
+        ]
+        for (index, chunk) in words.enumerated() {
+            field.typeText(chunk)
+            app.assertRowsShown(above: field, "after draft chunk \(index + 1)")
+        }
+
+        app.buttons["composer.send"].tap()
+        let reply = app.bubble("Got it. Looking now")
+        let deadline = Date.now.addingTimeInterval(10)
+        while !reply.exists, Date.now < deadline { app.assertRowsShown(above: field, "while the send and its reply land") }
+        XCTAssertTrue(reply.exists, "The reply landed")
+        app.assertRowsShown(above: field, "with the reply in")
+    }
+
     func testALongThreadOpensAtItsNewestMessage() {
         let app = XCUIApplication.fixtures()
         app.launch()
