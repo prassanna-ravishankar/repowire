@@ -141,6 +141,40 @@ final class FlowTests: XCTestCase {
         app.element("composer.replyTo").waitToDisappear()
     }
 
+    /// Expanded's composer answers as Chat's does: the agent's open question
+    /// that takes a written answer, until you dismiss it to send a new
+    /// message; the answer settles it in Chat.
+    func testExpandedAnswersAnOpenQuestionAsChatDoes() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.infra"]).tap()
+        let field = app.visibleComposer()
+        func shown(_ id: String) -> XCUIElement {
+            let query = app.descendants(matching: .any).matching(identifier: id)
+            let found = NSPredicate { _, _ in query.allElementsBoundByIndex.contains { $0.isHittable } }
+            _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: found, object: nil)], timeout: 10)
+            return query.allElementsBoundByIndex.first { $0.isHittable } ?? query.firstMatch
+        }
+        XCTAssertTrue(shown("composer.replyTo").isHittable, "Expanded replies to the open question")
+        // Dismissed, the next send is a new message; back, it answers again.
+        shown("composer.reply.dismiss").tap()
+        let gone = NSPredicate { _, _ in
+            !app.descendants(matching: .any).matching(identifier: "composer.replyTo").allElementsBoundByIndex.contains { $0.isHittable }
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: nil)], timeout: 5), .completed)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.reveal(app.buttons["peer.infra"]).tap()
+        XCTAssertTrue(shown("composer.replyTo").isHittable, "A new visit replies to it again")
+        field.tap()
+        field.typeText("Yes, after nine")
+        shown("composer.send").tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: nil)], timeout: 10), .completed)
+        app.viewSwitch("Simplified").tap()
+        app.bubble("Yes, after nine").waitToAppear(10)
+        app.element("question.ask-infra-1").waitToDisappear(10)
+    }
+
     /// Long-press Reply links your next message to that one.
     func testReplyFromTheMenuLinksTheMessage() {
         let app = XCUIApplication.fixtures()

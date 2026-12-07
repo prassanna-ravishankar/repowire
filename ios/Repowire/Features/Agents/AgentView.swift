@@ -26,7 +26,9 @@ struct AgentView: View {
     @State private var refetch = TimelineRefetch()
     @State private var follow = ThreadFollow()
     @State private var end = ThreadEnd()
-    @State private var composing = false
+    /// Its conversation, read as Chat reads it, for the ask a send answers.
+    @State private var feed = ChatFeed()
+    @State private var chat = ChatContext()
     @State private var attachments: [PendingAttachment] = []
 
     private var peer: Peer? { model.peer(id: peerId) }
@@ -103,18 +105,22 @@ struct AgentView: View {
         .safeAreaBar(edge: .top) {
             ViewSwitch(current: .expanded) { _ in model.showChat(model.conversationKey(peer)) }
         }
-        // Plain sending to this agent, as Chat's composer; its questions and
-        // approvals are answered in Chat. A send brings the reader to the
-        // newest work, where it lands as a prompt.
+        // Chat's composer, answering as Chat does: the agent's newest open
+        // ask that takes a written answer, unless dismissed. A send brings
+        // the reader to the newest work, where it lands as a prompt.
         .safeAreaBar(edge: .bottom) {
-            Composer(key: model.conversationKey(peer), focused: $composing, attachments: $attachments) {
+            Composer(
+                key: model.conversationKey(peer), focused: $chat.composing, attachments: $attachments,
+                replyTo: chat.replyTarget(in: feed.items), dismissReply: { chat.dismissReply(in: feed.items) }
+            ) {
+                chat.replyTo = nil
                 follow.jumped()
                 position.scrollTo(y: end.y)
             }
         }
         .scrollDismissesKeyboard(.interactively)
         .attachmentDrop(into: $attachments)
-        .simultaneousGesture(TapGesture().onEnded { composing = false })
+        .simultaneousGesture(TapGesture().onEnded { chat.composing = false })
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
@@ -151,6 +157,12 @@ struct AgentView: View {
         }
         // An agent on another machine: its turns are on that machine's stream.
         .task { await model.follow(remote: model.conversationKey(peer)) }
+        .task(id: "\(model.connectionGeneration)|\(model.conversationKey(peer))") {
+            feed.open(model.conversationKey(peer))
+            chat.reset()
+            await feed.reload(model)
+        }
+        .onChange(of: model.conversationSignal) { Task { await feed.reload(model) } }
     }
 
     /// What reads as work: prompts and turns, not recalled memory or the
