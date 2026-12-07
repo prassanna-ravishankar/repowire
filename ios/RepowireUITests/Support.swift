@@ -52,17 +52,31 @@ extension XCUIApplication {
     }
 
     /// The thread comes to rest at its end: the newest row ends just above
-    /// the composer, with no blank band between them.
+    /// the composer, with no blank band between them. `slack` is the room
+    /// the screen's own padding leaves there (an agent's tree pads more).
     func assertRestsAtEnd(
-        _ newest: XCUIElement, above field: XCUIElement, _ moment: String, file: StaticString = #filePath, line: UInt = #line
+        _ newest: XCUIElement, above field: XCUIElement, _ moment: String, slack: CGFloat = 30, file: StaticString = #filePath,
+        line: UInt = #line
     ) {
         let atEnd = NSPredicate { _, _ in
             let gap = field.frame.minY - newest.frame.maxY
-            return gap >= 0 && gap <= 30
+            return gap >= 0 && gap <= slack
         }
         let waited = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: atEnd, object: nil)], timeout: 5)
         XCTAssertEqual(
             waited, .completed, "Not at its end \(moment): newest \(newest.frame), composer \(field.frame)", file: file, line: line)
+    }
+
+    /// The composer on screen: Chat and an agent's Expanded view each have
+    /// one, and the other tab stays alive off screen.
+    func visibleComposer(file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let shown = NSPredicate { _, _ in
+            self.textViews.matching(identifier: "composer.text").allElementsBoundByIndex.contains { $0.isHittable }
+        }
+        _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], timeout: 5)
+        let field = textViews.matching(identifier: "composer.text").allElementsBoundByIndex.first { $0.isHittable }
+        XCTAssertNotNil(field, "A composer on screen", file: file, line: line)
+        return field ?? textViews["composer.text"]
     }
 
     /// A side of an agent's Simplified | Expanded switch.

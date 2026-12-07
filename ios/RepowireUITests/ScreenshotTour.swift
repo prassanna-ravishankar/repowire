@@ -63,6 +63,13 @@ final class ScreenshotTour: XCTestCase {
             app.buttons["peer.backend"].tap()
             app.viewSwitch("Simplified").waitToAppear()
             capture(app, variant.name, "9-agent")
+            // Its composer, with the keyboard up.
+            app.visibleComposer().tap()
+            if app.keyboards.firstMatch.waitForExistence(timeout: 5) {
+                capture(app, variant.name, "9-agent-keyboard")
+                app.bubble("Building the state package").tap()
+                app.keyboards.firstMatch.waitToDisappear()
+            }
             app.navigationBars.buttons.element(boundBy: 0).tap()
 
             app.buttons["agents.settings"].waitToAppear().tap()

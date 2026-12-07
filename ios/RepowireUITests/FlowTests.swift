@@ -531,6 +531,62 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["chat.switcher"].waitToAppear().label.localizedCaseInsensitiveContains("backend"))
     }
 
+    /// Expanded has Chat's composer: a send goes to that agent, and shows
+    /// in its conversation.
+    func testExpandedSendsToTheAgent() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        let field = app.visibleComposer()
+        field.tap()
+        field.typeText("Run the race tests again")
+        app.buttons.matching(identifier: "composer.send").allElementsBoundByIndex.first { $0.isHittable }?.tap()
+        let cleared = NSPredicate(format: "value == '' OR value == nil OR placeholderValue == value")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: cleared, object: field)], timeout: 5), .completed)
+        app.viewSwitch("Simplified").tap()
+        XCTAssertTrue(app.buttons["chat.switcher"].waitToAppear().label.localizedCaseInsensitiveContains("backend"))
+        app.bubble("Run the race tests again").waitToAppear()
+    }
+
+    /// Expanded keeps its newest work in view above the composer as the
+    /// keyboard shows and hides, at either size: the gap under the newest
+    /// row is the one it has at its end.
+    func testExpandedKeepsItsNewestWorkInViewWithTheKeyboard() {
+        for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXXXL"] {
+            let app = XCUIApplication.fixtures(textSize: size)
+            app.launch()
+            app.tab("Agents")
+            app.reveal(app.buttons["peer.backend"]).tap()
+            let field = app.visibleComposer()
+            let newest = app.bubble("Building the state package").waitToAppear()
+            func gap() -> CGFloat { field.frame.minY - newest.frame.maxY }
+            func settled() -> CGFloat {
+                var last = gap()
+                for _ in 0..<10 {
+                    Thread.sleep(forTimeInterval: 0.3)
+                    if abs(gap() - last) < 0.5 { break }
+                    last = gap()
+                }
+                return last
+            }
+            let opening = settled()
+            // At its end: a flick toward newer has nowhere to go.
+            app.swipeUp(velocity: .fast)
+            XCTAssertEqual(settled(), opening, accuracy: 1, "Opens at its end at \(size)")
+            XCTAssertGreaterThanOrEqual(opening, 0, "The newest row clears the composer at \(size)")
+            field.tap()
+            app.keyboards.firstMatch.waitToAppear()
+            XCTAssertEqual(settled(), opening, accuracy: 1, "At its end with the keyboard up at \(size)")
+            // A tap on the work ends editing; the run's text is not a row's
+            // button, so nothing folds.
+            newest.tap()
+            app.keyboards.firstMatch.waitToDisappear()
+            XCTAssertEqual(settled(), opening, accuracy: 1, "At its end with the keyboard down at \(size)")
+            app.terminate()
+        }
+    }
+
     /// Tool rows by name in words: an MCP tool names its server, a built-in
     /// tool none, and no row shows a raw mcp__server__tool.
     func testToolRowsNameToolsInWords() {
