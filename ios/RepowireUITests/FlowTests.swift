@@ -246,6 +246,86 @@ final class FlowTests: XCTestCase {
 
     // MARK: Stickiness and jump
 
+    /// The thread never leaves the screen while you write a long draft, send
+    /// it, and the reply lands: each grew the composer or the thread, and the
+    /// scroll went past the end of it, so the screen showed nothing (TestFlight 37).
+    func testTheThreadStaysOnScreenThroughADraftASendAndAReply() {
+        threadStaysOnScreen(agent: nil)
+    }
+
+    /// The same on a short thread, where the blank lasted until the next scroll.
+    func testAShortThreadStaysOnScreenThroughADraftASendAndAReply() {
+        threadStaysOnScreen(agent: "web")
+    }
+
+    /// At the largest text, the newest message is taller than the room the
+    /// keyboard leaves: the thread still follows to its end. The jump button
+    /// once took room from the bar and moved the thread off its end, round
+    /// and round.
+    func testAtTheLargestTextTheKeyboardKeepsTheThreadAtItsEnd() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        let field = app.textViews["composer.text"].waitToAppear()
+        app.bubble("Slice 2 is the conversation view").waitToAppear()
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "Opens at its end")
+        field.tap()
+        app.keyboards.firstMatch.waitToAppear()
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "Still at its end with the keyboard up")
+        app.assertRowsShown(above: field, "with the keyboard up")
+    }
+
+    /// At the largest text, a thread whose last row is an approval opens at
+    /// its end: the card's actions are in view above the composer. Scrolled
+    /// up, the jump button sits clear of the composer, never on it.
+    func testAtTheLargestTextAnApprovalOpensWithItsActionsInView() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        app.chat(with: "backend")
+        let field = app.textViews["composer.text"].waitToAppear()
+        let allow = app.buttons["question.allow"].waitToAppear()
+        let more = app.buttons["question.more"]
+        let inView = NSPredicate { _, _ in
+            allow.isHittable && allow.frame.maxY <= field.frame.minY && more.exists && more.frame.maxY <= field.frame.minY
+        }
+        wait(for: [XCTNSPredicateExpectation(predicate: inView, object: nil)], timeout: 10)
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "Opened at its end")
+
+        app.swipeDown()
+        let jump = app.buttons["conversation.jump"].waitToAppear()
+        XCTAssertLessThanOrEqual(jump.frame.maxY, field.frame.minY - 4, "The jump button sits clear above the composer")
+    }
+
+    private func threadStaysOnScreen(agent: String?) {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        if let agent { app.chat(with: agent) }
+        let field = app.textViews["composer.text"].waitToAppear()
+        let newest = app.bubble(agent == nil ? "Slice 2 is the conversation view" : "Yes, ship it.").waitToAppear()
+        let landed = NSPredicate { _, _ in newest.isHittable && newest.frame.maxY <= field.frame.minY }
+        wait(for: [XCTNSPredicateExpectation(predicate: landed, object: nil)], timeout: 10)
+        app.assertRowsShown(above: field, "on opening")
+
+        field.tap()
+        app.keyboards.firstMatch.waitToAppear()
+        app.assertRowsShown(above: field, "with the keyboard up")
+        let words = [
+            "Here is a long draft ", "that wraps onto ", "several lines, ", "so the composer grows ", "taller with each ",
+            "line I add to it",
+        ]
+        for (index, chunk) in words.enumerated() {
+            field.typeText(chunk)
+            app.assertRowsShown(above: field, "after draft chunk \(index + 1)")
+        }
+
+        app.buttons["composer.send"].tap()
+        let reply = app.bubble("Got it. Looking now")
+        let deadline = Date.now.addingTimeInterval(10)
+        while !reply.exists, Date.now < deadline { app.assertRowsShown(above: field, "while the send and its reply land") }
+        XCTAssertTrue(reply.exists, "The reply landed")
+        app.assertRowsShown(above: field, "with the reply in")
+    }
+
     func testALongThreadOpensAtItsNewestMessage() {
         let app = XCUIApplication.fixtures()
         app.launch()
