@@ -87,6 +87,7 @@ func newInboxStackWith(t *testing.T, human config.HumanConfig) *inboxStack {
 	mux.HandleFunc("/ws", h.HandleWS)
 	h.messaging.Register(mux, h.requireAuth)
 	h.registerAskLifecycleRoutes(mux)
+	h.registerMailRoutes(mux)
 	h.registerInboxRoutes(mux)
 	h.registerConversationRoutes(mux)
 	h.registerSessionRoutes(mux)

@@ -1784,7 +1784,8 @@ type PendingAsksResponse struct {
 	Asks []PendingAsk `json:"asks"`
 }
 
-// handlePendingAsks returns open asks for a peer (newest first). Lookup is by
+// handlePendingAsks returns open asks for a peer (newest first): inbound,
+// only the structured questions it holds; outbound, every open ask it sent. Lookup is by
 // exactly one of pane_id or peer_id (400 otherwise); 404 if the peer is unknown.
 // direction ∈ {inbound(default),outbound,both}. Mirrors asks.py pending_asks.
 func (h *Hub) handlePendingAsks(w http.ResponseWriter, r *http.Request) {
@@ -1852,8 +1853,10 @@ func (h *Hub) handlePendingAsks(w http.ResponseWriter, r *http.Request) {
 		if ask.ToPeerID == resolved {
 			dir = "inbound"
 		}
-		if dir == "inbound" && h.sentByHuman(ask) {
-			// The human's messages are mail: nothing to remind about.
+		if dir == "inbound" && (h.sentByHuman(ask) || ask.Question == nil) {
+			// Mail is not a reminder: the human's messages and plain asks
+			// reached the recipient's context once (live, or from the queue).
+			// Only a structured question waits on its answer.
 			continue
 		}
 		out.Asks = append(out.Asks, PendingAsk{

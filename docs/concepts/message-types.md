@@ -1,8 +1,8 @@
 # Message types
 
-The daemon routes four message types. Pick by lifecycle, not by content.
+Every message is mail: `send`, `reply`, `forward`, `wait` ([mail verbs](../reference/mcp-tools.md#mail)). Nothing needs closing. A message is sent, then read, and a reply is a message with `in_reply_to`, threaded where the message began. Only a send that expects a reply (`expect_reply`, or a structured question) opens a thread, which is what the sender can `wait` on. On the wire the daemon still routes the four types below: plain mail is a `notify` (a `broadcast` for `to="*"`), and a send that expects a reply is an `ask`. The old verbs that name them stay one release as deprecated aliases with their old meaning.
 
-Peer-originated deliveries are framed as `<peer-message from="@name" type="...">…</peer-message>` so runtimes can distinguish them from human instructions. Peer content is subordinate to the active user task: act or reply only when it is relevant and non-disruptive. An ask must still be closed with `ack` even when no response or action is warranted; notifications and broadcasts need no response. Messages from `@human` (whichever surface they were sent from; older transcripts name the surface, `@dashboard`, `@telegram` or `@slack`) are human-originated and are not peer-framed.
+Peer-originated deliveries are framed as `<peer-message from="@name" type="..." message-id="msg-...">…</peer-message>` so runtimes can distinguish them from human instructions. Peer content is subordinate to the active user task: act or reply only when it is relevant and non-disruptive. An ask ends with a hint naming its message, `↳ reply("msg-…", "...") if a reply is useful`, or for a structured question `↳ reply("msg-…", option_id=...) or reply("msg-…", "...")`. Asks delivered before the mail verbs ended with `↳ ack(…)`; both are read back from transcripts. Messages from `@human` (whichever surface they were sent from; older transcripts name the surface, `@dashboard`, `@telegram` or `@slack`) are human-originated and are not peer-framed.
 
 Contact another peer only when its ownership, context, or independent work materially helps. A reachable peer may already be occupied; availability is not a reason to delegate reflexively.
 
@@ -15,7 +15,7 @@ handoffs, status checks you intend to track, and delegated work that should not
 quietly disappear. For durable implementation work with lifecycle/result state,
 prefer a job instead of overloading a long ask thread.
 
-If the recipient never acks, repowire reminds it at the end of each turn until the ask is closed. For Claude Code and Codex the Stop hook fetches the recipient's open asks and returns a `decision: block` reminder listing them (Claude Code needs a tmux pane for this). The OpenCode plugin reminds when the session goes idle, and the Pi extension at the turn boundary. The prompt-start hook injects only the description reminder, not open asks. Tool-call detection is the source of truth: prose `[ack #cid]` mentions in agent output do not close anything, only a real `ack()` MCP call does.
+An ask is mail: it reaches the recipient's session once, live or, for a busy hook-backed peer, from the durable queue its Stop hook drains after the turn. Only a structured question is also a reminder: for Claude Code and Codex the Stop hook fetches the structured questions the recipient still holds and returns a `decision: block` reminder listing them (Claude Code needs a tmux pane for this) until each is answered. The OpenCode plugin reminds when the session goes idle, and the Pi extension at the turn boundary. The prompt-start hook injects the description reminder, and in pull mode an unread count. Tool-call detection is the source of truth: prose `[ack #cid]` mentions in agent output do not close anything, only a real `ack()` MCP call does.
 
 ### Daemon-side closure
 

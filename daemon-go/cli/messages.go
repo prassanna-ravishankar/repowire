@@ -19,6 +19,7 @@ func runPeerMessages(c *client, a args) int {
 	if a.bool("unread") {
 		q.Set("unread", "1")
 	}
+	addQuery(q, "from", a.string("from", ""))
 	addQuery(q, "limit", a.string("limit", ""))
 	addQuery(q, "cursor", a.string("cursor", ""))
 	result, err := c.request(http.MethodGet, pathQuery("/messages", q), nil)

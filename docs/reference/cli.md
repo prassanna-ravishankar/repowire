@@ -147,7 +147,12 @@ repowire peer new PATH [--backend BACKEND] [--profile PROFILE] [--circle CIRCLE]
 repowire peer list [--show-offline] [--include-hidden] [--source S] [--all-machines]  # god-view list (all circles, includes caller)
 repowire peer describe NAME_OR_ID [--circle C]  # daemon state for one peer
 repowire peer unregister NAME_OR_ID         # explicitly close and retire this peer identity
-repowire peer ask NAME QUERY [--timeout SEC] [--circle C]  # blocking compatibility ask
+repowire peer send TO[,TO...] MESSAGE [--expect-reply | --wait [--timeout SEC]] [--cc NAME,...] [--in-reply-to ID] [--circle C] [--json]
+repowire peer reply MESSAGE_ID MESSAGE | peer reply MESSAGE_ID --option ID [MESSAGE]
+repowire peer forward MESSAGE_ID TO [--note TEXT]
+repowire peer wait THREAD_ID|MESSAGE_ID [--timeout SEC]
+repowire peer inbox [--peer NAME_OR_ID] [--unread] [--from NAME] [--limit N] [--cursor C] [--json]  # alias of peer messages
+repowire peer ask NAME QUERY [--timeout SEC] [--circle C]  # deprecated: peer send --wait
 repowire peer claim-role orchestrator [--peer NAME_OR_ID] [--circle C] [--force]
 repowire peer restart NAME_OR_ID [--circle C] [--fresh] [--dry-run] [--no-wait] [-m MESSAGE]
 repowire peer restart NAME_OR_ID --status | --cancel  # latest result / cancel an in-flight restart
@@ -160,7 +165,7 @@ repowire peer deliveries [--peer-id ID | --pane-id PANE | --peer NAME] [--json]
 repowire peer ack CORR_ID [-m MESSAGE] [--from-peer NAME]   # as the sender: closes your own ask, or your notice by delivery or inbox item id (#732)
 repowire peer decline CORR_ID --reason REASON [--from-peer NAME]
 repowire peer delegate CORR_ID PEER [--note TEXT] [--from-peer NAME]
-repowire peer messages [--peer NAME_OR_ID] [--unread] [--limit N] [--cursor C] [--json]
+repowire peer messages [--peer NAME_OR_ID] [--unread] [--from NAME] [--limit N] [--cursor C] [--json]
 repowire peer read MESSAGE_ID [--peek] [--json]
 repowire peer delivery push|pull [--peer NAME_OR_ID]
 ```
@@ -169,9 +174,11 @@ repowire peer delivery push|pull [--peer NAME_OR_ID]
 
 Commands that need a sender identity resolve `$TMUX_PANE` to its registered canonical `peer_id`; they fail with a registration hint instead of lazily creating another runtime identity. Outside tmux they use the explicit `repowire-cli` admin identity.
 
+`peer send`, `peer reply`, `peer forward` and `peer wait` are the [mail verbs](mcp-tools.md#mail); the sender is this pane's peer unless `--from-peer` names one. `peer send --wait` expects a reply and blocks for it. `peer ask`, `peer ack`, `peer decline` and `peer delegate` stay one release as deprecated aliases with their old meaning.
+
 `peer delegate` hands an open ask to another peer; the reply still reaches the original asker (see [delegation](../concepts/message-types.md#delegation)). `peer messages` lists the messages a peer received (default: this pane's peer); with `--limit` or `--cursor`, it and `inbox list` print `older: --cursor C` when there are older ones, `peer read` prints one (marking it read unless `--peek`), and `peer delivery` switches a peer between full messages (`push`) and one-line nudges (`pull`). See [Messages](mcp-tools.md#messages).
 
-`peer deliveries` drains one-shot queued deliveries for a peer. Draining deletes the queued rows to avoid duplicate paste/replay. For queued asks, `peer deliveries` shows the original ask text once, while `peer asks` continues to show the open ask until the agent closes it with `peer ack` or the MCP `ack` tool.
+`peer deliveries` drains one-shot queued deliveries for a peer. Draining deletes the queued rows to avoid duplicate paste/replay. For queued asks, `peer deliveries` shows the original ask text once, with the reply hint. `peer asks` lists, inbound, only the structured questions a peer holds until they are answered.
 
 `peer list` is god-view: it returns every peer regardless of circle and includes the calling shell. The MCP [`list_peers`](mcp-tools.md#list_peers) tool defaults to a peer-facing view (online only, caller hidden). Both hide peers nobody can send work to unless `--include-hidden` is given: peers that cannot receive direct input (Codex multi-agent sub-agent threads), runtime-internal `system` threads, and sub-agents whose parent is offline. Interactive output tags such rows, for example `[no-input sub-agent Pasteur]` or `[system]`, and redirected TSV appends `source`, `initiator`, `addressable`, and `parent_peer_id` columns. `--source hook|codex-app-server|unknown` narrows by origin. `--all-machines` lists every machine's agents through the relay, as the dashboard and the app do: a MACHINE column first, with the ids [`repowire machines`](#repowire-machines) prints, and another machine's agents by `name@machine`. A machine that went offline meanwhile is left out; one that is online but could not be read is named after the rows ("Could not read the agents on MACHINE just now; they're not listed.").
 

@@ -104,7 +104,7 @@ func ValidMessageDelivery(mode string) bool {
 func NewNotifyDeliveryID() string { return "notif-delivery-" + uuid.NewString()[:8] }
 
 // Mode is p's delivery mode: the one p chose, else the daemon default for a
-// peer that can follow a nudge (an agent or orchestrator calls read_message).
+// peer that can follow a nudge (an agent or orchestrator calls read).
 // A peer that cannot, such as a service bridge, is pushed unless it chose
 // pull itself.
 func (m *Messages) Mode(ctx context.Context, p *proto.Peer) string {
@@ -265,8 +265,9 @@ func wireText(msg *state.PeerMessage, body string, pull bool) (string, bool) {
 }
 
 // Nudge is the one-line pointer a pull recipient receives instead of msg's
-// body. An ask nudge carries no hint of its own: the ask frame adds the ack
-// hint after it, as it does after a body.
+// body. An ask nudge carries no hint of its own: the ask frame adds the reply
+// hint after it, as it does after a body. Before the mail verbs its last line
+// named read_message (LegacyNudge).
 func Nudge(msg *state.PeerMessage) string {
 	from := strings.TrimPrefix(firstNonEmpty(msg.FromName, msg.FromPeerID, "unknown"), "@")
 	head := fmt.Sprintf("[message %s: %s from @%s, %d chars", msg.ID, msg.Kind, from, utf8.RuneCountInString(msg.Text))
@@ -277,7 +278,13 @@ func Nudge(msg *state.PeerMessage) string {
 	if preview := MessagePreview(msg.Text); preview != "" {
 		head += " " + preview
 	}
-	return head + fmt.Sprintf("\n↳ read_message(%q)", msg.ID)
+	return head + fmt.Sprintf("\n↳ read(%q)", msg.ID)
+}
+
+// LegacyNudge is Nudge as delivered before the mail verbs, still read in
+// transcripts written then.
+func LegacyNudge(msg *state.PeerMessage) string {
+	return strings.TrimSuffix(Nudge(msg), fmt.Sprintf("\n↳ read(%q)", msg.ID)) + fmt.Sprintf("\n↳ read_message(%q)", msg.ID)
 }
 
 // MessagePreview is the body's first non-empty line, clipped.

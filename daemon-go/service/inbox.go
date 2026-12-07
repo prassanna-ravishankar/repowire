@@ -61,6 +61,8 @@ type InboxStore interface {
 	HasInboxAnswer(ctx context.Context, cid string) (bool, error)
 	HasBareAckForOutbound(ctx context.Context, cid, asker string) (bool, error)
 	InboxThreadRef(ctx context.Context, cid, surface string) (string, error)
+	InboxItemRef(ctx context.Context, id, surface string) (string, error)
+	OutboundItemByTrace(ctx context.Context, traceID string) (*state.InboxItem, error)
 	MarkInboxRead(ctx context.Context, id, surface string) (bool, error)
 	MarkInboxReplied(ctx context.Context, id string, reply state.InboxReply) (bool, error)
 	RecordTrace(ctx context.Context, traceID, kind, stage, status, deliveryID, peerID, fromPeerID string, detail map[string]any) error
@@ -237,6 +239,25 @@ func (i *Inbox) Human() (proto.PeerID, proto.DisplayName) {
 	return i.human, i.humanName
 }
 
+// humanItemRef is what an agent's in_reply_to names, in the human's terms:
+// the agent's copy of a message the human sent (msg-...) is the human's own
+// sent item (inb-...), so web, iOS and the chat surfaces thread the reply
+// under it. Anything else is kept as given.
+func (i *Inbox) humanItemRef(ctx context.Context, ref string) string {
+	if !strings.HasPrefix(ref, "msg-") {
+		return ref
+	}
+	human, _ := i.Human()
+	msg, err := i.store.PeerMessage(ctx, ref)
+	if err != nil || msg == nil || human == "" || msg.FromPeerID != string(human) || msg.TraceID == "" {
+		return ref
+	}
+	if sent, err := i.store.OutboundItemByTrace(ctx, msg.TraceID); err == nil && sent != nil {
+		return sent.ID
+	}
+	return ref
+}
+
 // Owns reports whether p is the human peer whose messages the inbox stores.
 func (i *Inbox) Owns(p *proto.Peer) bool {
 	id, _ := i.Human()
@@ -264,7 +285,7 @@ func (i *Inbox) Store(ctx context.Context, params InboxStoreParams) (InboxReceip
 		Text:          params.Text,
 		Attachments:   params.Attachments,
 		Question:      params.Question,
-		InReplyTo:     params.InReplyTo,
+		InReplyTo:     i.humanItemRef(ctx, params.InReplyTo),
 	}
 	if item.TraceID == "" {
 		item.TraceID = item.ID
@@ -1353,6 +1374,12 @@ func (i *Inbox) deliver(item *state.InboxItem, target surfaceTarget) pushOutcome
 		var err error
 		if ref, err = i.store.InboxThreadRef(ctx, item.CorrelationID, name); err != nil {
 			log.Printf("inbox: thread ref for %s on %s: %v", item.ID, name, err)
+		}
+	} else if strings.HasPrefix(item.InReplyTo, "inb-") {
+		// Mail opens no thread: a reply is anchored at the item it answers.
+		var err error
+		if ref, err = i.store.InboxItemRef(ctx, item.InReplyTo, name); err != nil {
+			log.Printf("inbox: reply ref for %s on %s: %v", item.ID, name, err)
 		}
 	}
 	frame := map[string]any{

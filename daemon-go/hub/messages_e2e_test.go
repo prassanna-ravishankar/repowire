@@ -147,7 +147,7 @@ func TestMessagesAndDelegationEndToEnd(t *testing.T) {
 	toGamma := gamma.waitFrame(t, "ask", func(f map[string]any) bool { return f["correlation_id"] == cid })
 	gammaMsg, _ := toGamma["message_id"].(string)
 	nudge, _ := toGamma["text"].(string)
-	if !strings.HasPrefix(nudge, "[message "+gammaMsg+": ask from @"+beta.name) || strings.Contains(nudge, "tokenizer.") || !strings.Contains(nudge, `ack("`+cid+`")`) {
+	if !strings.HasPrefix(nudge, "[message "+gammaMsg+": ask from @"+beta.name) || strings.Contains(nudge, "tokenizer.") || !strings.Contains(nudge, `reply("`+gammaMsg+`"`) {
 		t.Fatalf("gamma's pull frame = %v", toGamma)
 	}
 

@@ -184,7 +184,7 @@ func TestAskRecallRidesTheFrameNotTheMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	frame := f.lastFrame.(map[string]any)
-	if !strings.HasPrefix(frame["text"].(string), testflightReport+"\n↳ ack(") || !strings.Contains(frame["recall"].(string), "reference_ios_testflight_signing") {
+	if !strings.HasPrefix(frame["text"].(string), testflightReport+"\n↳ reply(\""+res.MessageID+"\"") || !strings.Contains(frame["recall"].(string), "reference_ios_testflight_signing") {
 		t.Fatalf("frame = %#v", frame)
 	}
 	if msg, _ := messages.Get(ctx, res.MessageID); msg == nil || msg.Kind != state.MessageAsk || msg.Text != testflightReport {

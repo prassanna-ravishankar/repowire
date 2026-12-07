@@ -167,7 +167,7 @@ func (m *MessageRouter) SendNotification(
 // to_peer, text(+close-hint), reply_to?, question?, attachments?, message_id?,
 // recall?}. A delivery_ack with status in {"failed","rejected"} is raised as a *DeliveryInjectionError
 // (FAIL LOUD); any other ack is returned as hookDelivery. The daemon does NOT
-// track pickup — open asks resurface via /asks/pending until acked. Mirrors
+// track pickup; a structured question resurfaces via /asks/pending until answered. Mirrors
 // MessageRouter.send_ask.
 func (m *MessageRouter) SendAsk(
 	ctx context.Context,
@@ -183,7 +183,7 @@ func (m *MessageRouter) SendAsk(
 	messageID string,
 	recall string,
 ) (hookDelivery map[string]any, err error) {
-	hintedText := proto.WithAskHint(text, proto.AskHint(correlationID, question != nil))
+	hintedText := proto.WithAskHint(text, proto.AskHint(firstNonEmpty(messageID, correlationID), question != nil))
 
 	frame := map[string]any{
 		"type":           string(proto.FrameAsk),

@@ -267,18 +267,19 @@ func registerMCPTools(srv *mcp.Server, h *Hub, delivery *service.PeerDelivery, c
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "notify_peer",
-		Description: "Send a necessary fire-and-forget update to one peer. Do not notify peers reflexively; they may be occupied.",
+		Description: "Deprecated: use send. Send a necessary fire-and-forget update to one peer. Do not notify peers reflexively; they may be occupied.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args mcpNotifyPeerArgs) (*mcp.CallToolResult, any, error) {
 		res, err := h.mcpNotifyPeer(ctx, delivery, args, callerIdentity(req))
 		return res, nil, err
 	})
 
 	registerMCPParityTools(srv, h, cfg)
+	registerMCPMailTools(srv, h, delivery)
 	registerWireTools(srv, h)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "broadcast",
-		Description: "Broadcast only an announcement that materially affects every eligible peer in the caller's circle.",
+		Description: "Deprecated: use send with to=\"*\". Broadcast only an announcement that materially affects every eligible peer in the caller's circle.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args mcpBroadcastArgs) (*mcp.CallToolResult, any, error) {
 		res, err := h.mcpBroadcast(ctx, delivery, args, callerIdentity(req))
 		return res, nil, err
@@ -402,24 +403,38 @@ func (h *Hub) mcpPeerTSV(peers []*proto.Peer) string {
 // return is auto-packed into an isError CallToolResult by the AddTool wrapper
 // (see toolForErr in the SDK) — no manual CallToolResult.SetError needed here.
 func (h *Hub) mcpNotifyPeer(ctx context.Context, delivery *service.PeerDelivery, args mcpNotifyPeerArgs, fromPeer string) (*mcp.CallToolResult, error) {
-	if err := service.CheckMessage(args.Message); err != nil {
+	sent, result, err := h.notifyOne(ctx, delivery, args, fromPeer)
+	if err != nil {
 		return nil, err
+	}
+	if sent.remote {
+		return textResult(fmt.Sprintf("%s delivery_state=%s", sent.DeliveryID, sent.State)), nil
+	}
+	return textResult(notifyToolResult(sent.DeliveryID, result, args.CorrelationID)), nil
+}
+
+// notifyOne sends one notify, to a peer here, on another machine, or the
+// human: notify_peer's operation, shared with the mail verbs.
+func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, args mcpNotifyPeerArgs, fromPeer string) (MailDelivery, service.NotifyResult, error) {
+	if err := service.CheckMessage(args.Message); err != nil {
+		return MailDelivery{}, service.NotifyResult{}, err
 	}
 	if args.PeerName == "" || args.Message == "" {
-		return nil, fmt.Errorf("peer_name and message are required")
+		return MailDelivery{}, service.NotifyResult{}, fmt.Errorf("peer_name and message are required")
 	}
+	to := args.PeerName
 	args.PeerName = h.localAddress(args.PeerName)
 	if err := service.CheckInReplyTo(args.InReplyTo); err != nil {
-		return nil, err
+		return MailDelivery{}, service.NotifyResult{}, err
 	}
 	if delivery == nil {
-		return nil, fmt.Errorf("notify_peer is not wired (no delivery service configured)")
+		return MailDelivery{}, service.NotifyResult{}, fmt.Errorf("notify_peer is not wired (no delivery service configured)")
 	}
 	if handled, id, state, err := h.notifyAddress(ctx, fromPeer, args.PeerName, args.Message, args.Attachments, args.CorrelationID); handled {
 		if err != nil {
-			return nil, err
+			return MailDelivery{}, service.NotifyResult{}, err
 		}
-		return textResult(fmt.Sprintf("%s delivery_state=%s", id, state)), nil
+		return MailDelivery{To: to, DeliveryID: id, State: state, remote: true}, service.NotifyResult{}, nil
 	}
 	params := service.NotifyParams{
 		FromPeer:    fromPeer,
@@ -443,9 +458,13 @@ func (h *Hub) mcpNotifyPeer(ctx context.Context, delivery *service.PeerDelivery,
 		result, err = delivery.Notify(ctx, params)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("notify failed: %w", err)
+		return MailDelivery{}, service.NotifyResult{}, fmt.Errorf("notify failed: %w", err)
 	}
-	return textResult(notifyToolResult(deliveryID, result, args.CorrelationID)), nil
+	sent := MailDelivery{To: to, DeliveryID: deliveryID, MessageID: result.MessageID, State: result.DeliveryState}
+	if result.Inbox != nil {
+		sent.InboxItem = result.Inbox.ItemID
+	}
+	return sent, result, nil
 }
 
 // notifyToolResult is the delivery id, plus the inbox receipt when the

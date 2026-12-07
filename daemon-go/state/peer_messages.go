@@ -52,7 +52,9 @@ type PeerMessage struct {
 type PeerMessageFilter struct {
 	PeerID     string
 	UnreadOnly bool
-	Limit      int
+	// From keeps only messages from this sender, by peer id or name.
+	From  string
+	Limit int
 	// Before keeps only messages older than this (created_at, id) position.
 	Before *PageCursor
 }
@@ -146,6 +148,10 @@ func (s *Store) ListPeerMessages(ctx context.Context, filter PeerMessageFilter) 
 	where, args := `peer_id = ?`, []any{filter.PeerID}
 	if filter.UnreadOnly {
 		where += ` AND read_at IS NULL`
+	}
+	if filter.From != "" {
+		where += ` AND (from_peer_id = ? OR from_name = ?)`
+		args = append(args, filter.From, filter.From)
 	}
 	if filter.Before != nil {
 		where += ` AND (created_at, id) < (?, ?)`

@@ -489,8 +489,9 @@ func inboxHookDelivery(receipt InboxReceipt) map[string]any {
 }
 
 // queueAsk puts a deferred ask in the durable queue for its recipient, as
-// queueNotify does a notify. Best effort: the open ask still reaches the
-// recipient through its Stop hook if nothing could be queued.
+// queueNotify does a notify. Best effort: the ask stays open whether or not it
+// could be queued, and a structured question still reaches the recipient
+// through its Stop reminder.
 func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, from *proto.Peer, target *proto.Peer, msg *state.PeerMessage, pull bool) {
 	if d.store == nil {
 		return
@@ -707,9 +708,12 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		params.Attachments = nil
 	}
 
-	// The open AskTracker row is the queue: Stop surfaces it after the active
-	// turn, avoiding tmux input that interrupts Codex and similar runtimes.
+	// A busy recipient gets it from the durable queue after its active turn
+	// (its Stop hook drains it), as a notify does: no input that interrupts
+	// Codex and similar runtimes, and no reliance on the Stop reminder, which
+	// lists structured questions only.
 	if wsRecipientBusy(target) {
+		d.queueAsk(ctx, params, from, target, msg, pull)
 		return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil
 	}
 
