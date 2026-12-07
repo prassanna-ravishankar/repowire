@@ -263,5 +263,5 @@ This contract describes current v0.13 behavior. It does not make every route tra
 - [Peers and circles](peers-and-circles.md)
 - [Message types](message-types.md)
 - [Lazy repair](lazy-repair.md)
-- [MCP tools: `list_peers`](../reference/mcp-tools.md#list_peers)
+- [MCP tools: `list_peers`](../reference/mcp-tools.md#peers)
 - [CLI: `repowire peer describe`](../reference/cli.md#repowire-peer)

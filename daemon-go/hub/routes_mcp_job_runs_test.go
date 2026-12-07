@@ -42,7 +42,7 @@ func TestMCPJobRunsSharesDaemonPaging(t *testing.T) {
 		return result
 	}
 	first := call(map[string]any{"calendar_id": template.CalendarID, "limit": 2})
-	if first.IsError || len(first.Content) != 1 {
+	if first.IsError || len(first.Content) == 0 {
 		t.Fatalf("first = %+v", first)
 	}
 	var page map[string]any
@@ -54,7 +54,7 @@ func TestMCPJobRunsSharesDaemonPaging(t *testing.T) {
 		t.Fatalf("page = %v", page)
 	}
 	last := call(map[string]any{"calendar_id": template.CalendarID, "limit": 2, "cursor": cursor})
-	if last.IsError || len(last.Content) != 1 {
+	if last.IsError || len(last.Content) == 0 {
 		t.Fatalf("last = %+v", last)
 	}
 	if err := json.Unmarshal([]byte(last.Content[0].Text), &page); err != nil {

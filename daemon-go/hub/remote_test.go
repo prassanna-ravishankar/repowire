@@ -510,7 +510,7 @@ func TestRemoteDiscoveryNotifyAndBroadcast(t *testing.T) {
 	bob := beta.agent(t, "bob", "proj", nil)
 	beta.agent(t, "carol", "1", nil)
 
-	body := mcpText(t, alpha.h.mcpListPeers(context.Background(), mcpListPeersArgs{}, string(asker.id)))
+	body := mcpText(t, textResult(alpha.h.mcpListPeersText(context.Background(), mcpListPeersArgs{}, string(asker.id))))
 	if !strings.Contains(body, bob.name+"@beta") || strings.Contains(body, "carol") || !strings.Contains(body, "# partial: gamma") {
 		t.Fatalf("listing:\n%s", body)
 	}

@@ -12,31 +12,26 @@ review is genuinely independent (not the same model checking itself).
 
 Pick the reviewer in this order:
 
-1. **Explicit argument** — if the user named a backend (e.g. "review with codex"), use it.
-2. **Configured default** — else read it:
+1. **Explicit argument**: if the user named a backend (e.g. "review with codex"), use it.
+2. **Configured default**: else read it:
    ```bash
    repowire config get skills.default_reviewer_backend
    ```
    (Prints the value, or nothing if unset. `--json` for the raw value.)
-3. **Safe fallback** — if still unset, pick any *online peer whose backend differs
+3. **Safe fallback**: if still unset, pick any *online peer whose backend differs
    from yours*, or ask the user which backend to use. **Never** default to your own
-   backend — that defeats the purpose. Never hardcode a specific backend.
+   backend; that defeats the purpose. Never hardcode a specific backend.
 
-You can see who is available and on which backend:
-- MCP: `list_peers()`
-- CLI: `repowire peer list`
+See who is available and on which backend: `peers()` (MCP) or `repowire peer list` (CLI).
 
 ## Run the review
 
 1. Find (or spawn) a peer on the chosen backend.
-2. Send it a review request with the concrete diff/PR/plan to review. Be specific
-   about what to check.
-   - MCP: `ask(peer_name, "Review this diff for correctness + bugs: <context>")`
-   - The tracked ask/ack lifecycle is MCP-only — there's no CLI equivalent for a
-     non-blocking ask (`repowire peer ask` is a synchronous test utility, not this).
-3. `ask` is non-blocking and returns a `correlation_id`. The reviewer closes the
-   thread with `ack(corr_id, <their review>)` — that reply comes back to you.
-4. Apply the review; iterate with `ask(reply_to=corr_id, ...)` for follow-ups.
+2. Send it the concrete diff, PR or plan to review, and say what to check:
+   `send(to=peer, message="Review this diff for correctness and bugs: <context>", expect_reply=true)`.
+3. `send` returns a `thread_id` at once. The review arrives as mail; `wait(thread_id)`
+   to block on it.
+4. Apply the review. Follow up with `reply(message_id, "...")` on the review's message.
 
 If no different-backend peer is available and the user wants one, spawn it
-(see the `delegate` skill) — but only with the user's go-ahead.
+(see the `delegate` skill), but only with the user's go-ahead.

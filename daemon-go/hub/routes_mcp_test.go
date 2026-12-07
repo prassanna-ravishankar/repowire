@@ -130,7 +130,8 @@ func TestMCPLocalhostBindingRejectsRemoteAddress(t *testing.T) {
 	}
 }
 
-// TestMCPToolsList asserts the full stdio-parity tool surface is advertised.
+// TestMCPToolsList asserts the agent tool surface: the ten tools, and no
+// legacy name (those stay callable for one release, unlisted).
 func TestMCPToolsList(t *testing.T) {
 	h, _ := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
 	mux := http.NewServeMux()
@@ -146,44 +147,69 @@ func TestMCPToolsList(t *testing.T) {
 	}
 	var result struct {
 		Tools []struct {
-			Name        string `json:"name"`
-			InputSchema struct {
-				Properties map[string]any `json:"properties"`
-			} `json:"inputSchema"`
+			Name string `json:"name"`
 		} `json:"tools"`
 	}
 	decodeResult(t, envelope, &result)
-
-	want := map[string]bool{}
-	for _, name := range []string{
-		"ack", "answer", "ask", "ask_many", "ask_many_result", "broadcast", "cancel_ask", "decline", "delegate",
-		"job_cancel", "job_create", "job_list", "job_runs",
-		"job_result", "job_show", "job_status", "job_update", "kill_peer",
-		"list_machines", "list_messages", "list_peers", "mark_reviewed", "notify_peer", "orchestrator_status",
-		"nudge", "read_message", "reassign", "restart_peer", "review_queue", "revoke_share", "schedule_create", "schedule_cron",
-		"schedule_delete", "schedule_list", "schedule_self", "set_description", "set_message_delivery", "set_wire_visibility",
-		"share_session", "spawn_peer", "wait_on_ack", "whoami", "wire_query", "wire_show",
-		"send", "reply", "forward", "wait", "inbox", "read",
-	} {
-		want[name] = false
-	}
-	if len(result.Tools) != len(want) {
-		t.Fatalf("tools = %v, want %d entries", result.Tools, len(want))
-	}
+	var got []string
 	for _, tl := range result.Tools {
-		if _, ok := want[tl.Name]; !ok {
-			t.Errorf("unexpected tool %q", tl.Name)
-		}
-		want[tl.Name] = true
-		if tl.Name == "ask_many_result" {
-			if len(tl.InputSchema.Properties) != 1 || tl.InputSchema.Properties["parent_id"] == nil {
-				t.Errorf("ask_many_result schema = %#v; want only parent_id", tl.InputSchema.Properties)
-			}
-		}
+		got = append(got, tl.Name)
 	}
-	for name, seen := range want {
-		if !seen {
-			t.Errorf("missing tool %q", name)
+	slices.Sort(got)
+	want := []string{"describe", "forward", "inbox", "peers", "read", "reply", "send", "spawn", "stop", "wait"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("tools = %v, want %v", got, want)
+	}
+}
+
+// A legacy name still runs its tool, and its result ends with a block of its
+// own naming the replacement; peers starts with the caller.
+func TestMCPLegacyNamesAndPeers(t *testing.T) {
+	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
+	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	h.store = store
+	path := "/work/alpha"
+	id, name, err := reg.AllocateAndRegister(context.Background(), peer.AllocateParams{Path: &path, Circle: "default", Backend: proto.AgentClaudeCode, Role: proto.RoleAgent, Metadata: map[string]any{"in_process": true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := store.MintBirthCertificate(context.Background(), string(id), string(name), "claude-code", &path, nil, nil, nil, nil, nil, time.Hour, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	call := func(tool string) mcpToolCallResult {
+		t.Helper()
+		_, envelope := mcpRPC(t, srv.URL+"/mcp", map[string]any{
+			"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+			"params": map[string]any{"name": tool, "arguments": map[string]any{}},
+		}, map[string]string{"X-Repowire-Peer": string(name), "X-Repowire-Identity-Proof": cert.Nonce})
+		var result mcpToolCallResult
+		decodeResult(t, envelope, &result)
+		return result
+	}
+	legacy := call("list_peers")
+	if len(legacy.Content) != 2 || !strings.HasPrefix(legacy.Content[0].Text, "peer_id\t") || legacy.Content[1].Text != "list_peers is now peers." {
+		t.Fatalf("list_peers = %+v", legacy.Content)
+	}
+	peers := call("peers")
+	if len(peers.Content) != 1 {
+		t.Fatalf("peers = %+v", peers.Content)
+	}
+	first, rest, _ := strings.Cut(peers.Content[0].Text, "\n")
+	if first != "# you: "+string(name)+" ("+string(id)+"), circle default" || !strings.HasPrefix(rest, "peer_id\t") {
+		t.Fatalf("peers = %q", peers.Content[0].Text)
+	}
+	for name := range legacyTools {
+		if slices.Contains([]string{"describe", "forward", "inbox", "peers", "read", "reply", "send", "spawn", "stop", "wait"}, name) {
+			t.Errorf("%s is both a tool and a legacy name", name)
 		}
 	}
 }
@@ -291,7 +317,7 @@ func TestMCPToolsCallListPeersEmpty(t *testing.T) {
 	if result.IsError {
 		t.Errorf("isError = true, want false: %+v", result.Content)
 	}
-	if len(result.Content) != 1 || result.Content[0].Type != "text" {
+	if len(result.Content) == 0 || result.Content[0].Type != "text" {
 		t.Fatalf("content = %+v, want one text block", result.Content)
 	}
 }
@@ -319,7 +345,7 @@ func TestMCPToolsCallWhoamiIdentity(t *testing.T) {
 		}, headers)
 		var result mcpToolCallResult
 		decodeResult(t, envelope, &result)
-		if len(result.Content) != 1 {
+		if len(result.Content) == 0 {
 			t.Fatalf("content = %+v, want 1 block", result.Content)
 		}
 		return result
@@ -449,29 +475,6 @@ func TestMCPAskPeerNameIsOptional(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	_, envelope := mcpRPC(t, srv.URL+"/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, nil)
-	var list struct {
-		Tools []struct {
-			Name        string `json:"name"`
-			InputSchema struct {
-				Required   []string                  `json:"required"`
-				Properties map[string]map[string]any `json:"properties"`
-			} `json:"inputSchema"`
-		} `json:"tools"`
-	}
-	decodeResult(t, envelope, &list)
-	for _, tl := range list.Tools {
-		if tl.Name != "ask" {
-			continue
-		}
-		if slices.Contains(tl.InputSchema.Required, "peer_name") || !slices.Contains(tl.InputSchema.Required, "query") {
-			t.Fatalf("ask required = %v; want query only", tl.InputSchema.Required)
-		}
-		if typ := tl.InputSchema.Properties["peer_name"]["type"]; typ != "string" {
-			t.Fatalf("peer_name schema type = %v; want string, not nullable", typ)
-		}
-	}
-
 	call := func(args map[string]any) string {
 		_, envelope := mcpRPC(t, srv.URL+"/mcp", map[string]any{
 			"jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -479,7 +482,7 @@ func TestMCPAskPeerNameIsOptional(t *testing.T) {
 		}, nil)
 		var result mcpToolCallResult
 		decodeResult(t, envelope, &result)
-		if !result.IsError || len(result.Content) != 1 {
+		if !result.IsError || len(result.Content) == 0 {
 			t.Fatalf("ask %v: want an error result, got %+v", args, result)
 		}
 		return result.Content[0].Text
@@ -568,7 +571,7 @@ func TestMCPRejectedIdentityProofFailsLoud(t *testing.T) {
 		_, env := rpc(headers, "tools/call", map[string]any{"name": tool, "arguments": args})
 		var r mcpToolCallResult
 		decodeResult(t, env, &r)
-		if len(r.Content) != 1 {
+		if len(r.Content) == 0 {
 			t.Fatalf("%s content = %+v", tool, r.Content)
 		}
 		return r
