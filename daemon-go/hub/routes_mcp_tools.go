@@ -485,15 +485,17 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		return jsonResult(result), err
 	})
 
-	addMCPTool(srv, "set_description", "Update the caller's dashboard task description.", func(ctx context.Context, caller string, a mcpDescriptionArgs) (string, error) {
+	describe := func(ctx context.Context, caller string, a mcpDescriptionArgs) (string, error) {
 		found, err := h.reg.UpdateDescription(ctx, caller, a.Description, nil)
 		if err == nil && !found {
 			err = fmt.Errorf("peer not found: %s", caller)
 		}
 		return "description updated: " + a.Description, err
-	})
-	addMCPTool(srv, "spawn_peer", "Spawn a local tmux-backed coding peer.", func(ctx context.Context, caller string, a mcpSpawnArgs) (string, error) {
-		if err := requireMCPAdmin(h, cfg, caller, "spawn_peer"); err != nil {
+	}
+	addMCPTool(srv, "describe", "Set the one line saying what you are working on, shown to the human and your peers.", describe)
+	addMCPTool(srv, "set_description", "Update the caller's dashboard task description.", describe)
+	spawn := func(ctx context.Context, caller string, a mcpSpawnArgs) (string, error) {
+		if err := requireMCPAdmin(h, cfg, caller, "spawn"); err != nil {
 			return "", err
 		}
 		if err := required("path", a.Path); err != nil {
@@ -520,7 +522,9 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 			out += "\nwarning: " + w
 		}
 		return out, nil
-	})
+	}
+	addMCPTool(srv, "spawn", "Start a new coding agent in a tmux pane at path (backend claude-code, codex, opencode or pi), optionally with an opening message.", spawn)
+	addMCPTool(srv, "spawn_peer", "Spawn a local tmux-backed coding peer.", spawn)
 	addMCPTool(srv, "orchestrator_status", "Check whether a live orchestrator is present in a circle.", func(ctx context.Context, caller string, a mcpCircleArgs) (string, error) {
 		circle := a.Circle
 		if circle == "" {
@@ -537,8 +541,8 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		}
 		return jsonResult(resp), nil
 	})
-	addMCPTool(srv, "kill_peer", "Deregister a peer and kill its pane only with destructive proof.", func(ctx context.Context, caller string, a mcpKillArgs) (string, error) {
-		if err := requireMCPAdmin(h, cfg, caller, "kill_peer"); err != nil {
+	stop := func(ctx context.Context, caller string, a mcpKillArgs) (string, error) {
+		if err := requireMCPAdmin(h, cfg, caller, "stop"); err != nil {
 			return "", err
 		}
 		if err := required("peer_identifier", a.PeerIdentifier); err != nil {
@@ -550,7 +554,9 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		}
 		result, err := h.killPeer(ctx, KillPeerRequest{PeerIdentifier: a.PeerIdentifier, Circle: circle, FromPeer: &caller})
 		return jsonResult(result), err
-	})
+	}
+	addMCPTool(srv, "stop", "Stop an agent: deregister it and close its pane, only with proof the pane is its own.", stop)
+	addMCPTool(srv, "kill_peer", "Deregister a peer and kill its pane only with destructive proof.", stop)
 	addMCPTool(srv, "restart_peer", "Stop a peer and relaunch it with backend resume in a new pane of the same tmux window. Returns a typed result; a caller restarting itself gets in_progress and a report after it re-registers.", func(ctx context.Context, caller string, a mcpRestartArgs) (string, error) {
 		if err := requireMCPAdmin(h, cfg, caller, "restart_peer"); err != nil {
 			return "", err

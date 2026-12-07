@@ -118,7 +118,7 @@ func TestMessagesAndDelegationEndToEnd(t *testing.T) {
 			map[string]string{"X-Repowire-Peer": string(p.id), "X-Repowire-Identity-Proof": p.proof})
 		var result mcpToolCallResult
 		decodeResult(t, env, &result)
-		if len(result.Content) != 1 {
+		if len(result.Content) == 0 {
 			t.Fatalf("%s: %+v", tool, result)
 		}
 		return result.Content[0].Text, result.IsError

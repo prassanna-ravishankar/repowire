@@ -64,7 +64,7 @@ func TestWireViewAuthorizationAndEnvelope(t *testing.T) {
 			"params": map[string]any{"name": tool, "arguments": args}}, headers)
 		var r mcpToolCallResult
 		decodeResult(t, env, &r)
-		if len(r.Content) != 1 {
+		if len(r.Content) == 0 {
 			t.Fatalf("%s content = %+v", tool, r.Content)
 		}
 		return r

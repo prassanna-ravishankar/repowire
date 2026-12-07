@@ -1,6 +1,36 @@
 # MCP tools
 
-Every agent in the mesh exposes the same set of MCP tools through the repowire server. Tool calls go to the local daemon over HTTP; the agent never sees daemon internals. Names and signatures are stable and used identically across Claude Code, Codex, OpenCode, and Pi.
+Every agent in the mesh gets the same ten MCP tools through the repowire server. Tool calls go to the local daemon over HTTP; the agent never sees daemon internals. The tools are the same across Claude Code, Codex, OpenCode, and Pi.
+
+| Tool | For |
+|---|---|
+| [`send`](#send), [`reply`](#reply), [`forward`](#forward), [`wait`](#wait), [`inbox` / `read`](#inbox-read) | Mail |
+| [`peers`](#peers) | Who is reachable, and who you are |
+| [`spawn`](#spawn), [`stop`](#stop) | Start and stop agents |
+| [`describe`](#describe) | Say what you are working on |
+
+Everything else a runtime and its user need (jobs, schedules, sharing, the wire) is the CLI's, or the runtime's own: Claude Code and Codex each have a scheduler.
+
+### Legacy names
+
+The tools before the cut to ten are served for one release so a session started before an update keeps working. `tools/list` does not list them, a call still runs them unchanged, and each result ends with a text block of its own naming the replacement (for example `notify_peer is now send.`). They are removed in the release after next. Their reference stays below, marked legacy, until then.
+
+| Legacy name | Use instead |
+|---|---|
+| `notify_peer`, `ask`, `broadcast`, `ask_many` | `send` |
+| `ack`, `answer`, `decline` | `reply` |
+| `delegate` | `forward` |
+| `wait_on_ack`, `ask_many_result` | `wait` |
+| `list_messages`, `read_message` | `inbox`, `read` |
+| `list_peers`, `whoami`, `orchestrator_status` | `peers` |
+| `spawn_peer`, `kill_peer`, `set_description` | `spawn`, `stop`, `describe` |
+| `list_machines` | `peers` (remote agents as `name@machine`); `repowire machines` |
+| `schedule_*` | the runtime's own scheduler, or `repowire schedule` |
+| `job_*` | `repowire jobs` |
+| `share_session`, `revoke_share` | `repowire share` |
+| `wire_query`, `wire_show`, `set_wire_visibility`, `cancel_ask`, `nudge`, `reassign` | `repowire wire` |
+| `restart_peer` | `repowire peer restart` |
+| `review_queue`, `mark_reviewed`, `set_message_delivery` | none: leaving the agent tools |
 
 ## Transport and identity
 
@@ -83,17 +113,8 @@ reply opens a thread: a structured question (choice or approval), or
 `expect_reply=true`. That thread is what `wait` blocks on, and a send to the
 human with it counts as needing them until they reply.
 
-| Verb | Replaces (deprecated aliases, one release) |
-|---|---|
-| `send` | `ask`, `notify_peer`, `broadcast`, `ask_many` |
-| `reply` | `ack`, `answer`, `decline` |
-| `forward` | `delegate` |
-| `wait` | `wait_on_ack`, `ask_many_result` |
-| `inbox` / `read` | `list_messages` / `read_message` |
-
-The aliases keep their old meaning exactly (a bare `ack` still closes an ask),
-and each description starts `Deprecated: use ...`. They are removed in the
-release after next (#999).
+The [legacy names](#legacy-names) these replace keep their old meaning
+exactly (a bare `ack` still closes an ask) until they are removed (#999).
 
 ### `send`
 
@@ -187,9 +208,9 @@ read(message_id: str, peek: bool = False) -> str
 `human`). `read` is `read_message`: it opens one message and marks it read,
 which is the sender's read receipt. See [Messages](#messages).
 
-## Routing
+## Routing (legacy)
 
-The verbs below are the deprecated aliases of the [mail verbs](#mail).
+The verbs below are [legacy names](#legacy-names) of the [mail verbs](#mail).
 
 ### `ask`
 
@@ -421,7 +442,9 @@ parent = ask_many(["reviewer-a", "reviewer-b"], "ready to merge #42?")
 ask_many_result(parent)  # shows who replied, who's still pending
 ```
 
-## Messages
+## Messages (legacy)
+
+Legacy names: use [`inbox` / `read`](#inbox-read).
 
 Every notify, ask, and ask reply delivered to an agent peer has a durable
 `message_id` (`msg-<hex8>`), carried on its `<peer-message message-id="...">`
@@ -491,15 +514,15 @@ on it. Kept per `peer_id` across daemon restarts, and dropped when the
 party the daemon no longer knows protects them. Only you, or the operator
 (`repowire wire visibility`), can change it.
 
-## Inspection
+## Peers
 
-### `list_peers`
+### `peers`
 
 ```text
-list_peers(show_offline: bool = False, include_self: bool = False, circle: str = "", include_hidden: bool = False, source: str = "") -> str
+peers(show_offline: bool = False, circle: str = "", include_hidden: bool = False) -> str
 ```
 
-Returns a TSV with columns: `peer_id`, `name`, `project`, `circle`, `role`, `status`, `path`, `machine`, `description`, `backend`, `last_seen`, `turn_state`, `model`, `source`, `initiator`, `addressable`, `parent_peer_id`, `nickname`. The five provenance columns are appended after the historical thirteen, so positional consumers keep their indices.
+The first line is the caller: `# you: <name> (<peer_id>), circle <circle>`, or `# you: <caller> (not registered on the mesh)`. Then a TSV with columns: `peer_id`, `name`, `project`, `circle`, `role`, `status`, `path`, `machine`, `description`, `backend`, `last_seen`, `turn_state`, `model`, `source`, `initiator`, `addressable`, `parent_peer_id`, `nickname`. The five provenance columns are appended after the historical thirteen, so positional consumers keep their indices.
 
 `source` is how the peer reached the mesh: `hook` (a runtime hook in a tmux pane), `codex-app-server` (a thread the codex bridge registered from the Codex App Server, whether ChatGPT desktop, VS Code, or codex CLI), or `unknown` (registered before provenance existed). `initiator` is who opened the session: `user`, `agent` (spawned by another agent, e.g. a Codex sub-agent), `system` (runtime machinery such as helper threads the desktop app spins up), or empty when the runtime did not say. `addressable` is the runtime's own verdict on whether the peer can receive direct input; Codex multi-agent v2 sub-agent threads report `false` (`addressable_reason=subagent_direct_input_denied` on the HTTP record). `parent_peer_id` is the registered parent of a sub-agent thread, empty when the parent is not on the mesh. `nickname` is the runtime's human-readable name for a sub-agent (for example `Pasteur`); it is the only handle such threads have beyond the generated display name.
 
@@ -514,9 +537,23 @@ The default view lists peers someone can send work to. Hidden are non-addressabl
 `model` is the last observed runtime model when the backend reports one. It is
 empty when unknown; Repowire does not infer it from spawn command strings.
 
-By default returns online + busy peers in the **caller's circle** and hides the caller. Peers whose role bypasses circles (`orchestrator`, `service`) are always visible regardless of the filter. The human's surfaces (Telegram, Slack) are never listed: address the human as `human`. Callers with `role=orchestrator` default to mesh-wide (`circle="*"`).
+By default returns online + busy peers in the **caller's circle**; the caller's own row is not in the table (the first line is). Peers whose role bypasses circles (`orchestrator`, `service`) are always visible regardless of the filter. The human's surfaces (Telegram, Slack) are never listed: address the human as `human`. Callers with `role=orchestrator` default to mesh-wide (`circle="*"`).
 
-Pass `circle="*"` to widen to the whole mesh, `circle="<name>"` to scope to a different circle, `show_offline=True` to include offline peers, or `include_self=True` to include the caller's own row.
+Pass `circle="*"` to widen to the whole mesh, `circle="<name>"` to scope to a different circle, or `show_offline=True` to include offline peers.
+
+The legacy `list_peers` returns the same table without the first line, and also takes `include_self` (the caller's row in the table) and `source` (`hook`, `codex-app-server` or `unknown`).
+
+### `describe`
+
+```text
+describe(description: str) -> str
+```
+
+Set the one line shown to the human and your peers (the `description` column) saying what you are working on.
+
+## Inspection (legacy)
+
+Legacy names: use [`peers`](#peers) and [`describe`](#describe), or the CLI.
 
 ### `list_machines`
 
@@ -536,15 +573,7 @@ Returns the caller's own TSV row. Useful when an agent needs to know which displ
 
 ### `set_description`
 
-```text
-set_description(description: str) -> str
-```
-
-Update the free-form description visible in `list_peers`. Call this at the start of a task so peers can see what you are working on without asking.
-
-```text
-set_description("rebuilding docs slice B")
-```
+Legacy name of [`describe`](#describe).
 
 ### `orchestrator_status`
 
@@ -610,6 +639,8 @@ The check runs under the ask's claim, so no hand-off can add a party between the
 
 ## Lifecycle
 
+`spawn` and `stop` are agent tools; the `job_*` tools and `restart_peer` are [legacy names](#legacy-names) (use `repowire jobs` and `repowire peer restart`).
+
 ### `job_create`
 
 ```text
@@ -669,10 +700,10 @@ job_cancel(job_id: str, reason: str = "cancel_requested") -> str
 
 Request cancellation for a tracked work job. Returns status JSON. Queued jobs move directly to `cancelled`; running, delivered, awaiting-input, or blocked jobs record `cancel_requested` and remain pending until an executor reports a terminal state. There is no protocol-level cancel of a running runtime turn, so `status.protocol_cancel` is null; a per-fire spawned executor is released instead.
 
-### `spawn_peer`
+### `spawn`
 
 ```text
-spawn_peer(path: str, backend: str, profile: str | None = None, circle: str | None = None, message: str | None = None) -> str
+spawn(path: str, backend: str, profile: str | None = None, circle: str | None = None, message: str | None = None) -> str
 ```
 
 Spawn a new agent session in a project directory. `backend` must have a launch profile in `daemon.spawn.commands` in `~/.repowire/config.yaml`; spawn is off by default until you configure at least one backend and one allowed path. Pass `profile` to append args from `daemon.spawn.profiles.<backend>.<profile>` for model/profile selection. If `circle` is omitted, the MCP tool uses the registered caller's current circle; anonymous HTTP MCP callers must provide one. In window-boundary mode it also inherits the caller's tmux window. Agents cannot override that scope, while orchestrators may target another circle. With the default session boundary, pass `circle="default"` explicitly to target the `default` tmux session. `command` remains accepted as a deprecated compatibility selector for one release and bypasses profile resolution.
@@ -685,13 +716,17 @@ Codex's per-call `_meta.threadId`, so tool calls from a shared App Server MCP
 process resolve to that same native-thread `peer_id`.
 The optional `message` is an opening prompt for every backend. The daemon launches the process and holds the message until the new peer connects on its pane; that connection delivers it as a normal notify from the spawner, bypassing the first-turn gate that holds other traffic until the seed lands. The result reports `opening_message=awaiting_registration`. A runtime can stop at a first-run prompt before it registers: Claude Code and Codex both ask whether to trust a folder they have not seen, such as a new worktree, and nothing registers until someone answers in the pane. If the peer is not on the mesh after 90 seconds, the spawner gets a notice from `repowire:spawn` naming the pane, and the message stays held for up to 30 minutes; after that it is dropped and the spawner is told. The message belongs to the runtime the spawn launched: another runtime (a different backend or project) that connects on the pane does not get it, and it stays held for the spawned one. It goes out before anything queued for the peer meanwhile. Outcomes are journaled as `spawn_seed_waiting`, `spawn_seed_delivered`, and `spawn_seed_failed` events.
 
-### `kill_peer`
+The legacy `spawn_peer` is the same tool.
+
+### `stop`
 
 ```text
-kill_peer(peer_identifier: str, circle: str | None = None) -> str
+stop(peer_identifier: str, circle: str | None = None) -> str
 ```
 
 Terminate a peer by name or `peer_id`. Ordinary registered peers may only target their own circle; orchestrator, service, and human roles may pass another `circle`. Anonymous HTTP MCP retains the configured admin behavior. The mesh registration is always removed once the peer resolves unambiguously. The tmux pane is killed only when the daemon can prove it belongs to that peer: current/durable Repowire spawn ownership, or live pane hook metadata whose `peer_id` matches the target peer. A spawn record that names no peer, and pane metadata, count only while the peer's agent process is still running in that pane; whenever the peer's agent pid is known and it is not running in the pane, the pane is left alone. Path match alone is not destructive proof. If the pane cannot be verified, the call succeeds with a skipped tmux-kill note so stale/manual peers can be retired from the mesh without touching tmux. If `tmux kill-pane` fails after verification, the call fails loudly and leaves the peer registered for inspection. Otherwise the `peer_id` is closed, the same as `DELETE /peers/{name}`. Its runtime cannot register it again; a Codex App Server thread is interrupted and stays off the mesh until it is resumed.
+
+The legacy `kill_peer` is the same tool.
 
 ### `restart_peer`
 
@@ -700,9 +735,9 @@ restart_peer(peer_identifier: str, circle: str | None = None, fresh: bool = Fals
              dry_run: bool = False, message: str | None = None) -> str
 ```
 
-Stop a peer and relaunch it with backend resume in a new pane of the same tmux window. Same authorization as `kill_peer` (own circle for ordinary peers; destructive pane proof for a live runtime). Returns the typed restart result described under [`repowire peer restart`](cli.md#repowire-peer): `outcome` `planned` / `in_progress` / `restarted` / `failed`, `would_run` (including the paste-ready `manual` line), `defaulted`, `warnings`, and `failed.stage` / `failed.reason` / `failed.last_known` on failure. A caller restarting itself gets `in_progress` immediately; once the resumed session registers, the daemon notifies it with the outcome (`[repowire] you were restarted ...`). `message` is delivered after re-registration.
+Stop a peer and relaunch it with backend resume in a new pane of the same tmux window. Same authorization as `stop` (own circle for ordinary peers; destructive pane proof for a live runtime). Returns the typed restart result described under [`repowire peer restart`](cli.md#repowire-peer): `outcome` `planned` / `in_progress` / `restarted` / `failed`, `would_run` (including the paste-ready `manual` line), `defaulted`, `warnings`, and `failed.stage` / `failed.reason` / `failed.last_known` on failure. A caller restarting itself gets `in_progress` immediately; once the resumed session registers, the daemon notifies it with the outcome (`[repowire] you were restarted ...`). `message` is delivered after re-registration.
 
-## Review queue
+## Review queue (legacy)
 
 ### `mark_reviewed`
 
@@ -730,7 +765,9 @@ List PRs awaiting your review (or another peer's). Defaults to the calling peer.
 
 A merged or closed PR stays listed for 7 days after your last review of it, then leaves the queue.
 
-## Scheduling
+## Scheduling (legacy)
+
+Schedules are leaving the agent tools: use the runtime's own scheduler, or `repowire schedule`.
 
 Schedule creation tools return a tool error when configuration, time/cron validation, target checks, or storage rejects creation. A failed creation returns no schedule ID; callers must not treat the error as an accepted schedule or automatically resend it.
 

@@ -150,7 +150,7 @@ func TestMCPListPeersHidesNonAddressableByDefault(t *testing.T) {
 		}, nil)
 		var result mcpToolCallResult
 		decodeResult(t, envelope, &result)
-		if result.IsError || len(result.Content) != 1 {
+		if result.IsError || len(result.Content) == 0 {
 			t.Fatalf("list_peers result = %+v", result)
 		}
 		return strings.Split(result.Content[0].Text, "\n")

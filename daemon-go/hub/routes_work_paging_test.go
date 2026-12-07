@@ -271,7 +271,7 @@ func TestMCPJobListLimitIsOptIn(t *testing.T) {
 		}
 		var result mcpToolCallResult
 		decodeResult(t, envelope, &result)
-		if result.IsError || len(result.Content) != 1 {
+		if result.IsError || len(result.Content) == 0 {
 			t.Fatalf("%v: %+v", args, result.Content)
 		}
 		var body map[string]any

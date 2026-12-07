@@ -70,7 +70,7 @@ type mcpDeps struct {
 func (h *Hub) WithMCP(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) *Hub {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "repowire", Version: "0.1"}, nil)
 	registerMCPTools(srv, h, delivery, cfg)
-	srv.AddReceivingMiddleware(h.rejectUnprovenToolCalls)
+	srv.AddReceivingMiddleware(h.rejectUnprovenToolCalls, legacyToolNames)
 
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return srv
@@ -233,6 +233,12 @@ type mcpListPeersArgs struct {
 	Source        string `json:"source,omitempty" jsonschema:"Only peers from this source: hook, codex-app-server, or unknown"`
 }
 
+type mcpPeersArgs struct {
+	ShowOffline   bool   `json:"show_offline,omitempty" jsonschema:"Include offline agents"`
+	Circle        string `json:"circle,omitempty" jsonschema:"Circle name, or * for every circle"`
+	IncludeHidden bool   `json:"include_hidden,omitempty" jsonschema:"Include agents hidden by default: ones that cannot take direct input, runtime-internal threads, and sub-agents whose parent is offline"`
+}
+
 type mcpNotifyPeerArgs struct {
 	PeerName    string           `json:"peer_name" jsonschema:"Target peer display_name or peer_id"`
 	Message     string           `json:"message" jsonschema:"Message text to deliver"`
@@ -259,10 +265,19 @@ func registerMCPTools(srv *mcp.Server, h *Hub, delivery *service.PeerDelivery, c
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "peers",
+		Description: "List the agents you can reach, one row each (name, role, status, path, description). The first line is you. Online agents in your circle by default.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, args mcpPeersArgs) (*mcp.CallToolResult, any, error) {
+		caller := callerIdentity(req)
+		list := h.mcpListPeersText(ctx, mcpListPeersArgs{ShowOffline: args.ShowOffline, Circle: args.Circle, IncludeHidden: args.IncludeHidden}, caller)
+		return textResult(h.youLine(caller) + "\n" + list), nil, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_peers",
 		Description: "List peers in the mesh, optionally filtered by status, circle, or backend.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args mcpListPeersArgs) (*mcp.CallToolResult, any, error) {
-		return h.mcpListPeers(ctx, args, callerIdentity(req)), nil, nil
+		return textResult(h.mcpListPeersText(ctx, args, callerIdentity(req))), nil, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -303,7 +318,7 @@ func (h *Hub) mcpWhoami(fromPeer string) *mcp.CallToolResult {
 // mcpListPeers mirrors h.listPeers' status/circle/backend filters (see
 // routes_peer_read.go), rendered as a compact one-line-per-peer text block
 // instead of the JSON PeersResponse.
-func (h *Hub) mcpListPeers(ctx context.Context, args mcpListPeersArgs, caller string) *mcp.CallToolResult {
+func (h *Hub) mcpListPeersText(ctx context.Context, args mcpListPeersArgs, caller string) string {
 	h.reg.LazyRepair(ctx)
 	peers := h.reg.GetAllPeers()
 	me, _ := h.reg.ResolvePeer(caller, nil)
@@ -344,7 +359,15 @@ func (h *Hub) mcpListPeers(ctx context.Context, args mcpListPeersArgs, caller st
 		text += remotePeerTSV(h.discoverRemote(ctx, from))
 	}
 	text += reservedCircleNote(h.remote != nil, effectiveCircle)
-	return textResult(text)
+	return text
+}
+
+// youLine is the first line of peers: who the caller is on the mesh.
+func (h *Hub) youLine(caller string) string {
+	if p, err := h.reg.ResolvePeer(caller, nil); err == nil && p != nil {
+		return fmt.Sprintf("# you: %s (%s), circle %s", p.DisplayName, p.PeerID, p.Circle)
+	}
+	return fmt.Sprintf("# you: %s (not registered on the mesh)", caller)
 }
 
 // reservedCircleNote says, under a listing of a reserved circle while
