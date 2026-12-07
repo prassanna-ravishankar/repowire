@@ -3,77 +3,82 @@ import Testing
 
 @testable import RepowireKit
 
-/// Tool rows never show a raw `mcp__server__tool`: the tool in words, and its server.
+/// Tool rows by the shared rules (docs/reference/server-colours.md): the tool
+/// in words, its MCP server beside it, never a raw `mcp__server__tool`.
 struct ToolNameTests {
-    @Test func claudeFormSplitsServerAndTool() {
-        let name = ToolName("mcp__repowire__notify_peer")
+    @Test func theDaemonsServerAndToolWin() {
+        let name = ToolName(name: "mcp__repowire__notify_peer", server: "repowire", tool: "notify_peer")
+        #expect(name == ToolName(name: "anything", server: "repowire", tool: "notify_peer"))
         #expect(name.server == "repowire")
-        #expect(name.tool == "notify_peer")
-        #expect(name.title == "notify peer")
-        #expect(ToolName("mcp__context7__query-docs") == ToolName("context7__query-docs"))
-        #expect(ToolName("mcp__context7__query-docs").title == "query docs")
+        #expect(name.title == "Notify peer")
     }
 
-    @Test func codexFormSplitsServerAndTool() {
-        // The Codex bridge joins the item's server and tool with `__` (#959).
-        let name = ToolName("github__create_pull_request")
+    @Test func codexCarriesServerAndToolBesideItsName() {
+        // Codex's name stays `<server>__<tool>`; its fields say which is which.
+        let name = ToolName(name: "github__create_pull_request", server: "github", tool: "create_pull_request")
         #expect(name.server == "github")
-        #expect(name.title == "create pull request")
+        #expect(name.title == "Create pull request")
     }
 
-    @Test func aPlainToolHasNoServer() {
-        #expect(parts("Bash") == [nil, "Bash"])
-        #expect(ToolName("Bash").title == "bash")
-        #expect(ToolName("WebFetch").title == "web fetch")
-        #expect(ToolName("exec_command").title == "exec command")
-        #expect(ToolName("apply_patch").server == nil)
+    @Test func anOlderDaemonsClaudeNameIsSplitHere() {
+        #expect(ToolName(name: "mcp__repowire__notify_peer") == ToolName(name: "", server: "repowire", tool: "notify_peer"))
+        #expect(ToolName(name: "mcp__context7__query-docs").title == "Query docs")
+        // At the first `__` after `mcp__`.
+        let nested = ToolName(name: "mcp__srv__ns__tool")
+        #expect(nested.server == "srv")
+        #expect(nested.title == "Ns tool")
+        // No tool after the server: not an MCP name.
+        #expect(ToolName(name: "mcp__srv__").server == nil)
     }
 
-    @Test func oddNamesStillRead() {
-        // A server's own name keeps its single underscores and dashes.
-        let plugin = ToolName("mcp__plugin_repowire-remote_repowire-remote__authenticate")
-        #expect(plugin.server == "plugin_repowire-remote_repowire-remote")
-        #expect(plugin.title == "authenticate")
-        // Only the first `__` after the server splits.
-        #expect(parts("mcp__a__b__c") == ["a", "b__c"])
-        #expect(ToolName("mcp__a__b__c").title == "b c")
-        // No tool, or no server: a plain name.
-        #expect(parts("mcp__repowire") == [nil, "repowire"])
-        #expect(ToolName("mcp__").title == "mcp")
-        #expect(parts("__tool") == [nil, "__tool"])
-        #expect(ToolName("__tool").title == "tool")
-        #expect(ToolName("server__").server == nil)
-        #expect(ToolName("").title == "")
-        #expect(ToolName("HTMLParser").title == "html parser")
-        #expect(ToolName("readFile2Now").title == "read file2 now")
-        #expect(ToolName("___").title == "___")
+    @Test func aBuiltInToolHasNoServer() {
+        #expect(ToolName(name: "Bash") == ToolName(name: "Bash", server: "", tool: nil))
+        #expect(ToolName(name: "Bash").server == nil)
+        #expect(ToolName(name: "exec_command").title == "Exec command")
+        // Without the daemon's fields, a Codex-style name is not split.
+        #expect(ToolName(name: "github__create_pull_request").server == nil)
     }
 
-    @Test func aServerAlwaysTakesTheSameTint() {
-        // FNV-1a, pinned, so the web can check it computes the same.
-        #expect(ToolTint.index(for: "repowire") == 2)
-        #expect(ToolTint.index(for: "Repowire") == 2)
-        #expect(ToolTint.index(for: "context7") == 1)
-        #expect(ToolTint.index(for: "playwright") == 0)
-        let spread = Set(["repowire", "github", "context7", "playwright", "deepwiki", "slack", "linear", "sentry"].map(ToolTint.index))
-        #expect(spread.count >= 4, "A handful of servers spread across the palette")
-        #expect((0..<1000).allSatisfy { ToolTint.palette.indices.contains(ToolTint.index(for: "server-\($0)")) })
+    @Test func namesReadAsWords() {
+        #expect(ToolName.humanize("notify_peer") == "Notify peer")
+        #expect(ToolName.humanize("query-docs") == "Query docs")
+        #expect(ToolName.humanize("ack") == "Ack")
+        #expect(ToolName.humanize("Bash") == "Bash")
+        #expect(ToolName.humanize("WebFetch") == "WebFetch")
+        #expect(ToolName.humanize("Get_URL") == "Get url")
+        #expect(ToolName.humanize("") == "")
     }
 
-    @Test func everyTintReadsInBothThemes() {
-        // Theme.Palette page and surface, light then dark.
-        let light: [UInt32] = [0xFCFBFA, 0xFFFFFF, 0xF7F6F3]
-        let dark: [UInt32] = [0x000000, 0x1C1C1E]
-        for tint in ToolTint.palette {
-            for ground in light { #expect(ToolTint.contrast(tint.light, ground) >= 4.5, "\(String(tint.light, radix: 16))") }
-            for ground in dark { #expect(ToolTint.contrast(tint.dark, ground) >= 4.5, "\(String(tint.dark, radix: 16))") }
+    /// The doc's test vectors: the same hash and slot as the web.
+    @Test func serversHashToTheSharedSlots() {
+        let vectors: [(String, UInt32, Int)] = [
+            ("repowire", 0x3FCF_1F40, 0),
+            ("context7", 0x839E_A611, 1),
+            ("tmux-mcp", 0xD454_3A92, 2),
+            ("claude-artifacts", 0x434F_87CD, 4),
+            ("easel", 0xD938_2C89, 5),
+            ("plugin_repowire-remote_repowire-remote", 0xA067_B3FE, 6),
+        ]
+        for (server, hash, slot) in vectors {
+            #expect(ServerColour.hash(server) == hash, "\(server)")
+            #expect(ServerColour.slot(for: server) == slot, "\(server)")
         }
-        #expect(abs(ToolTint.contrast(0x000000, 0xFFFFFF) - 21) < 0.01)
+        #expect(ServerColour.slot(for: "Repowire") == ServerColour.slot(for: "repowire"))
     }
-}
 
-/// A name's server and tool, for comparing in one line.
-private func parts(_ raw: String) -> [String?] {
-    let name = ToolName(raw)
-    return [name.server, name.tool]
+    @Test func repowireIsBlue() {
+        #expect(ServerColour.hash("repowire") == 0x3FCF_1F40)
+        #expect(ServerColour.palette[ServerColour.slot(for: "repowire")] == (light: 0x1D5FBF, dark: 0x6EA8FF))
+    }
+
+    /// 4.5:1 on every surface of its theme: the doc's, and the app's own
+    /// page and surfaces (dark page is black, surface #1C1C1E).
+    @Test func everyColourReadsOnItsSurfaces() {
+        let light: [UInt32] = [0xFFFFFF, 0xFCFBFA, 0xF7F6F3]
+        let dark: [UInt32] = [0x0A0A09, 0x232220, 0x000000, 0x1C1C1E]
+        for colour in ServerColour.palette {
+            for surface in light { #expect(ServerColour.contrast(colour.light, surface) >= 4.5, "\(colour.light) on \(surface)") }
+            for surface in dark { #expect(ServerColour.contrast(colour.dark, surface) >= 4.5, "\(colour.dark) on \(surface)") }
+        }
+    }
 }

@@ -44,7 +44,7 @@ final class AccessibilityAuditTests: XCTestCase {
         try audit(app, "agents")
 
         app.buttons["peer.backend"].tap()
-        app.buttons["agent.message"].waitToAppear()
+        app.viewSwitch("Simplified").waitToAppear()
         // Settled on the newest turn: an audit taken during the jump there
         // measures text mid-move.
         let newest = app.buttons["call.tc-race"].waitToAppear()

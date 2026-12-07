@@ -1,84 +1,82 @@
 import Foundation
 
-/// A tool call's name as a person reads it: the tool in words, and the MCP
-/// server it came from, if any. Claude names an MCP tool `mcp__server__tool`;
-/// the Codex bridge names one `server__tool`, from the item's server and tool
-/// (#959). A built-in tool has no server. The web mirrors these rules.
+/// What a tool row shows: the tool's name in words and, for an MCP tool, the
+/// server it came from. The rules are shared with the web
+/// (docs/reference/server-colours.md): the daemon splits an MCP call into
+/// `server` and `tool`; from an older daemon that sends only Claude's
+/// `mcp__server__tool`, it is split here the same way, at the first `__`
+/// after `mcp__`. A built-in tool has no server.
 public struct ToolName: Equatable, Sendable {
+    /// The tool in words: never the raw `mcp__server__tool`.
+    public let title: String
     /// The MCP server, nil for a built-in tool.
     public let server: String?
-    /// The tool's own name, as it came.
-    public let tool: String
 
-    public init(_ raw: String) {
-        let rest = raw.hasPrefix("mcp__") ? String(raw.dropFirst(5)) : raw
-        if let split = rest.range(of: "__"), split.lowerBound != rest.startIndex, split.upperBound != rest.endIndex {
-            server = String(rest[..<split.lowerBound])
-            tool = String(rest[split.upperBound...])
+    public init(name: String, server: String? = nil, tool: String? = nil) {
+        var server = server?.nilIfBlank
+        var tool = tool?.nilIfBlank
+        if server == nil || tool == nil, let split = Self.mcp(name) { (server, tool) = split }
+        if let server, let tool {
+            self.server = server
+            title = Self.humanize(tool)
         } else {
-            server = nil
-            tool = rest.isEmpty ? raw : rest
+            self.server = nil
+            title = Self.humanize(name)
         }
     }
 
-    /// The tool in lower-case words: `notify_peer` and `notifyPeer` read
-    /// "notify peer", `WebFetch` reads "web fetch".
-    public var title: String {
-        let words = Self.words(tool)
-        return words.isEmpty ? tool : words.joined(separator: " ")
+    /// A name with `_` or `-`, or one that starts lowercase, reads as words:
+    /// split on `_` and `-`, lowercased, first letter capitalized
+    /// (`notify_peer` is "Notify peer", `ack` "Ack"). A name that starts
+    /// with a capital stays as written (`Bash`, `WebFetch`).
+    public static func humanize(_ name: String) -> String {
+        let separators: Set<Character> = ["_", "-"]
+        guard name.contains(where: separators.contains) || name.first?.isLowercase == true else { return name }
+        let words = name.split(whereSeparator: separators.contains).joined(separator: " ").lowercased()
+        guard let first = words.first else { return name }
+        return first.uppercased() + words.dropFirst()
     }
 
-    /// Splits on `_`, `-`, `.`, `/`, spaces and case changes, keeping an
-    /// acronym whole (`HTMLParser` is "html parser").
-    static func words(_ name: String) -> [String] {
-        var words: [String] = []
-        var word = ""
-        let characters = Array(name)
-        for (index, character) in characters.enumerated() {
-            if "_-./ ".contains(character) {
-                if !word.isEmpty { words.append(word) }
-                word = ""
-                continue
-            }
-            if character.isUppercase, !word.isEmpty, let last = word.last {
-                let next = index + 1 < characters.count ? characters[index + 1] : nil
-                // fooBar | HTMLParser: a new word starts at the capital.
-                if last.isLowercase || last.isNumber || (last.isUppercase && next?.isLowercase == true) {
-                    words.append(word)
-                    word = ""
-                }
-            }
-            word.append(character)
-        }
-        if !word.isEmpty { words.append(word) }
-        return words.map { $0.lowercased() }
+    /// `mcp__<server>__<tool>`, split at the first `__` after `mcp__`.
+    private static func mcp(_ name: String) -> (server: String, tool: String)? {
+        guard name.hasPrefix("mcp__") else { return nil }
+        let rest = name.dropFirst(5)
+        // The server is at least one character: search past it.
+        guard !rest.isEmpty, let split = rest.dropFirst().range(of: "__") else { return nil }
+        let server = String(rest[..<split.lowerBound])
+        let tool = String(rest[split.upperBound...])
+        return tool.isEmpty ? nil : (server, tool)
     }
 }
 
-/// A stable colour for each MCP server, from a small fixed palette: the
-/// server's name, lower-cased, hashed with 32-bit FNV-1a over its UTF-8
-/// bytes, modulo the palette. Every entry reads at 4.5:1 or better on the
-/// page and surface colours in both themes (the tests check it), so it serves
-/// for an icon or a label. None is the accent or a status hue.
-public enum ToolTint {
-    /// sRGB, light and dark: teal, sky, violet, fuchsia, pink, orange.
+/// An MCP server's colour: the same slot on every screen and on the web
+/// (docs/reference/server-colours.md). FNV-1a, 32-bit, over the UTF-8 bytes
+/// of the lowercased server name, modulo the palette's seven colours.
+public enum ServerColour {
+    /// sRGB, light and dark: blue, teal, green, amber, pink, violet, slate.
+    /// Each reads at 4.5:1 or better on every surface of its theme; none is
+    /// red, so a tinted spanner never reads as a failed call.
     public static let palette: [(light: UInt32, dark: UInt32)] = [
-        (0x0F766E, 0x2DD4BF),
-        (0x0369A1, 0x7DD3FC),
-        (0x6D28D9, 0xA78BFA),
-        (0xA21CAF, 0xE879F9),
-        (0xBE185D, 0xF472B6),
-        (0xC2410C, 0xFB923C),
+        (0x1D5FBF, 0x6EA8FF),
+        (0x0F766E, 0x3CC6B4),
+        (0x3F7A1C, 0x86C94F),
+        (0x9A5B00, 0xE0A33A),
+        (0xB0237A, 0xF17AC4),
+        (0x6B3FC4, 0xB294FF),
+        (0x4A5868, 0xA3B1C2),
     ]
 
-    public static func index(for server: String) -> Int {
+    public static func hash(_ server: String) -> UInt32 {
         var hash: UInt32 = 0x811C_9DC5
         for byte in server.lowercased().utf8 {
             hash ^= UInt32(byte)
             hash = hash &* 0x0100_0193
         }
-        return Int(hash % UInt32(palette.count))
+        return hash
     }
+
+    /// The palette slot a server always gets.
+    public static func slot(for server: String) -> Int { Int(hash(server) % UInt32(palette.count)) }
 
     /// WCAG contrast ratio between two sRGB colours.
     public static func contrast(_ first: UInt32, _ second: UInt32) -> Double {
@@ -93,4 +91,8 @@ public enum ToolTint {
         }
         return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
     }
+}
+
+extension String {
+    fileprivate var nilIfBlank: String? { trimmingCharacters(in: .whitespaces).isEmpty ? nil : self }
 }

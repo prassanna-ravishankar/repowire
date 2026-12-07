@@ -100,6 +100,10 @@ struct AgentView: View {
             refetch.read(at: .now)
             await reload(peer)
         }
+        // Its Expanded view; Simplified opens its conversation in Chat.
+        .safeAreaBar(edge: .top) {
+            ViewSwitch(current: .expanded) { _ in model.showChat(model.conversationKey(peer)) }
+        }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
@@ -113,13 +117,6 @@ struct AgentView: View {
                     .lineLimit(1)
                 }
                 .accessibilityElement(children: .combine)
-            }
-            // Beside About, not in a bottom bar: under the tab bar a bottom
-            // toolbar item never shows.
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Message", systemImage: "bubble.left") { model.showChat(model.conversationKey(peer)) }
-                    .accessibilityLabel("Message \(model.name(peer))")
-                    .accessibilityIdentifier("agent.message")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("About", systemImage: "info.circle") { info = true }
@@ -463,7 +460,7 @@ private struct CallRow: View {
             if call.subagent == nil {
                 Image(systemName: "wrench.adjustable")
                     .font(.caption)
-                    .foregroundStyle(tool.server.map(Theme.Palette.tool(server:)) ?? Theme.Palette.muted)
+                    .foregroundStyle(tool.server.map(Theme.Palette.server) ?? Theme.Palette.subtle)
                     .accessibilityHidden(true)
             }
             Text(title)
@@ -480,7 +477,7 @@ private struct CallRow: View {
             .lineLimit(1)
     }
 
-    private var tool: ToolName { ToolName(call.name) }
+    private var tool: ToolName { call.toolName }
 
     private var summaryText: some View {
         Text(summary)

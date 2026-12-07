@@ -217,13 +217,15 @@ public actor FixtureMesh: MeshService {
                         .init(
                             id: "tc-fix", name: "Edit", input: #"{"file_path":"state/import.go"}"#, status: .done, startedAt: stamp(7),
                             endedAt: stamp(7)),
-                        // MCP tools, by Claude's name for them: shown as the tool and its server.
+                        // MCP tools, shown as the tool and its server: one as an
+                        // older daemon sends it (Claude's name alone), one split
+                        // by the daemon.
                         .init(
                             id: "tc-docs", name: "mcp__context7__query-docs", input: #"{"query":"SQLite migration down steps"}"#,
                             status: .done, startedAt: stamp(7), endedAt: stamp(6)),
                         .init(
-                            id: "tc-notify", name: "mcp__repowire__notify_peer", input: #"{"peer_name":"orchestrator"}"#,
-                            status: .done, startedAt: stamp(6), endedAt: stamp(6)),
+                            id: "tc-notify", name: "mcp__repowire__notify_peer", server: "repowire", tool: "notify_peer",
+                            input: #"{"peer_name":"orchestrator"}"#, status: .done, startedAt: stamp(6), endedAt: stamp(6)),
                         .init(
                             id: "tc-review", name: "Agent", input: #"{"description":"Review the migration"}"#, status: .done,
                             startedAt: stamp(6), endedAt: stamp(3),

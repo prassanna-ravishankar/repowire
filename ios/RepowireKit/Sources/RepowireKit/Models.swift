@@ -340,6 +340,10 @@ public struct TranscriptTurn: Codable, Hashable, Sendable, Identifiable {
 
         public var id: String?
         public var name: String
+        /// An MCP call's server and tool, as the daemon splits them; absent
+        /// for a built-in tool and from an older daemon (`ToolName`).
+        public var server: String?
+        public var tool: String?
         /// At most 300 characters, often JSON.
         public var input: String
         /// Absent on turns only a live event recorded: read as done.
@@ -351,11 +355,13 @@ public struct TranscriptTurn: Codable, Hashable, Sendable, Identifiable {
         public var subagent: Subagent?
 
         public init(
-            id: String? = nil, name: String, input: String, status: Status? = nil, startedAt: String? = nil, endedAt: String? = nil,
-            error: String? = nil, subagent: Subagent? = nil
+            id: String? = nil, name: String, server: String? = nil, tool: String? = nil, input: String, status: Status? = nil,
+            startedAt: String? = nil, endedAt: String? = nil, error: String? = nil, subagent: Subagent? = nil
         ) {
             self.id = id
             self.name = name
+            self.server = server
+            self.tool = tool
             self.input = input
             self.status = status
             self.startedAt = startedAt
@@ -365,6 +371,9 @@ public struct TranscriptTurn: Codable, Hashable, Sendable, Identifiable {
         }
 
         public var state: Status { status ?? .done }
+
+        /// What its row shows: the tool in words, and its MCP server.
+        public var toolName: ToolName { ToolName(name: name, server: server, tool: tool) }
 
         /// How long it ran, once it ended.
         public var duration: TimeInterval? { Subagent.span(startedAt, endedAt) }

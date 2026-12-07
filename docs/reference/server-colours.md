@@ -52,4 +52,4 @@ Test vectors:
 
 `Repowire` and `repowire` get the same slot.
 
-The web defines the colours as `--server-0` to `--server-6` in `web/app/globals.css` and the hash in `web/app/dashboard/lib/toolName.ts`.
+The web defines the colours as `--server-0` to `--server-6` in `web/app/globals.css` and the hash in `web/app/dashboard/lib/toolName.ts`. iOS defines both in `ServerColour` (`ios/RepowireKit/Sources/RepowireKit/ToolName.swift`), tested against the vectors above.

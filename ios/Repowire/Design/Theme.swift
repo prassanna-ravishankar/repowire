@@ -44,10 +44,11 @@ nonisolated enum Theme {
         static let danger = dynamic(light: 0xB83528, dark: 0xE57368)
         /// Text and icons on a solid accent fill (`--on-accent`).
         static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x0E0E0D)
-        /// An MCP server's tool icon, one stable hue per server (ToolTint).
-        static func tool(server: String) -> Color {
-            let tint = ToolTint.palette[ToolTint.index(for: server)]
-            return dynamic(light: tint.light, dark: tint.dark)
+        /// An MCP server's tool icon: its slot of the palette shared with the
+        /// web (`ServerColour`, docs/reference/server-colours.md).
+        static func server(_ server: String) -> Color {
+            let colour = ServerColour.palette[ServerColour.slot(for: server)]
+            return dynamic(light: colour.light, dark: colour.dark)
         }
 
         private static func dynamic(light: UInt32, dark: UInt32) -> Color {

@@ -178,7 +178,7 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.tab("Agents")
         app.reveal(app.buttons["peer.backend"]).tap()
-        app.buttons["agent.message"].waitToAppear()
+        app.viewSwitch("Simplified").waitToAppear()
         let older = app.buttons["agent.older"]
         for _ in 0..<40 where !(older.exists && older.isHittable) { app.swipeDown(velocity: .fast) }
         XCTAssertTrue(older.isHittable, "Load older is at the top of the tree")
@@ -212,7 +212,7 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.tab("Agents")
         app.reveal(app.buttons["peer.reviewer"]).tap()
-        app.buttons["agent.message"].waitToAppear().tap()
+        app.viewSwitch("Simplified").waitToAppear().tap()
         XCTAssertTrue(app.buttons["chat.switcher"].waitToAppear().label.localizedCaseInsensitiveContains("reviewer"))
         let field = app.textViews["composer.text"].waitToAppear()
         field.tap()
@@ -439,14 +439,47 @@ final class FlowTests: XCTestCase {
         app.element("info.machine").waitToAppear()
     }
 
-    func testMessageOnAnAgentOpensItsChat() {
+    /// An agent opened from Agents shows its work, Expanded; Simplified
+    /// opens its conversation in Chat.
+    func testSimplifiedOnAnAgentOpensItsChat() {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
         app.reveal(app.buttons["peer.web"]).tap()
-        app.buttons["agent.message"].waitToAppear().tap()
+        XCTAssertTrue(app.viewSwitch("Expanded").waitToAppear().isSelected, "An agent opens Expanded")
+        app.viewSwitch("Simplified").tap()
         XCTAssertTrue(app.buttons["chat.switcher"].waitToAppear().label.localizedCaseInsensitiveContains("web"))
         app.bubble("Yes, ship it.").waitToAppear()
+        XCTAssertTrue(app.viewSwitch("Simplified").isSelected, "Chat is the Simplified view")
+    }
+
+    /// Chat opens Simplified; Expanded opens the same agent's work on the
+    /// Agents tab, and Simplified there comes back.
+    func testExpandedInChatOpensTheAgentsWork() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.chat(with: "backend")
+        XCTAssertTrue(app.viewSwitch("Simplified").waitToAppear().isSelected, "Chat opens Simplified")
+        app.viewSwitch("Expanded").tap()
+        app.buttons["call.tc-race"].waitToAppear()
+        XCTAssertTrue(app.tabBars.buttons["Agents"].isSelected, "The work opens on the Agents tab")
+        XCTAssertTrue(app.viewSwitch("Expanded").isSelected)
+        app.viewSwitch("Simplified").tap()
+        XCTAssertTrue(app.buttons["chat.switcher"].waitToAppear().label.localizedCaseInsensitiveContains("backend"))
+    }
+
+    /// Tool rows by name in words: an MCP tool names its server, a built-in
+    /// tool none, and no row shows a raw mcp__server__tool.
+    func testToolRowsNameToolsInWords() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        let notify = app.buttons["call.tc-notify"].waitToAppear()
+        XCTAssertTrue(notify.label.hasPrefix("Notify peer, repowire,"), notify.label)
+        XCTAssertTrue(app.buttons["call.tc-docs"].label.hasPrefix("Query docs, context7,"), app.buttons["call.tc-docs"].label)
+        XCTAssertTrue(app.buttons["call.tc-fix"].label.hasPrefix("Edit, "), app.buttons["call.tc-fix"].label)
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'mcp__'")).firstMatch.exists, "No raw MCP name")
     }
 
     /// Each row says where its agent runs; a tmux session's circle is its
@@ -498,7 +531,7 @@ final class FlowTests: XCTestCase {
         app.launch()
         app.tab("Agents")
         app.reveal(app.buttons["peer.gpu-runner"]).tap()
-        app.buttons["agent.message"].waitToAppear().tap()
+        app.viewSwitch("Simplified").waitToAppear().tap()
         let field = app.textViews["composer.text"].waitToAppear()
         field.tap()
         field.typeText("How fast is the relay?")
@@ -518,7 +551,7 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(row.label.contains("desk.local"), "No machine from the row's host: \(row.label)")
         XCTAssertFalse(app.buttons["peer.gpu-runner"].exists, "Another machine's agents load only once home is named")
         row.tap()
-        app.buttons["agent.message"].waitToAppear().tap()
+        app.viewSwitch("Simplified").waitToAppear().tap()
         let field = app.textViews["composer.text"].waitToAppear()
         field.tap()
         field.typeText("Local after all")

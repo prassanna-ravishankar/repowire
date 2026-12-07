@@ -61,7 +61,7 @@ final class ScreenshotTour: XCTestCase {
             app.reveal(app.buttons["peer.backend"])
             capture(app, variant.name, "8-agents")
             app.buttons["peer.backend"].tap()
-            app.buttons["agent.message"].waitToAppear()
+            app.viewSwitch("Simplified").waitToAppear()
             capture(app, variant.name, "9-agent")
             app.navigationBars.buttons.element(boundBy: 0).tap()
 

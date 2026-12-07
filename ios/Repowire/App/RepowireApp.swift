@@ -108,8 +108,16 @@ struct MainView: View {
         }
         .minimizingTabBarOnScroll()
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
-        // A notification tap, or Message on an agent, brings the Chat up.
+        // A notification tap, or Simplified on an agent, brings the Chat up.
         .onChange(of: model.showChatRequest) { tab = .chat }
+        // Expanded in Chat opens the agent's work on the Agents tab.
+        .onChange(of: model.showAgentRequest) { _, request in
+            guard let request else { return }
+            var path = NavigationPath()
+            path.append(AgentLink(peerId: request.peerId))
+            agentsPath = path
+            tab = .agents
+        }
         #if DEBUG
             .task {
                 guard DesignTour.screen == .agent else { return }

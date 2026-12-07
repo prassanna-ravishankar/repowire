@@ -48,6 +48,12 @@ struct ChatView: View {
         NavigationStack {
             thread
                 .safeAreaBar(edge: .bottom) { bottomBar }
+                // The agent's Simplified view; Expanded opens its work.
+                .safeAreaBar(edge: .top) {
+                    if let key, let peer = model.peer(id: key) {
+                        ViewSwitch(current: .simplified) { _ in model.showAgent(peer.peerId) }
+                    }
+                }
                 .toolbar { toolbar }
                 .navigationBarTitleDisplayMode(.inline)
                 .sheet(isPresented: $switching) {
