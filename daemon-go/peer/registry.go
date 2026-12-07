@@ -144,6 +144,11 @@ type peerState struct {
 	// attaching: registered by a WebSocket connect whose socket is not
 	// attached yet, so lazy repair must not read the missing socket as a ghost.
 	attaching bool
+	// derivedDescription: the description was derived (from the spawn task
+	// or the runtime's own title), not set by the agent or the human, so a
+	// newer derived one replaces it. Live only: after a restart a derived
+	// description is kept until the agent or the human sets one.
+	derivedDescription bool
 }
 
 // Registry is the lifecycle heart: peer state keyed by PeerID, a separate

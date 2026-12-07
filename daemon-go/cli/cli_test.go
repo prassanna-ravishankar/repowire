@@ -897,12 +897,13 @@ func TestInstallCodexUsesNativeThreadsWhenCodexAutoStartsAppServer(t *testing.T)
 		t.Fatalf("SessionStart hooks = %#v", entries)
 	}
 	stopEntries, _ := hooks["Stop"].([]any)
-	if len(stopEntries) != 2 || !strings.Contains(fmt.Sprint(stopEntries), "keep-stop") || !strings.Contains(fmt.Sprint(stopEntries), "--reminders-only") {
+	// App Server threads need no Repowire hook; the user's own stay.
+	if len(stopEntries) != 1 || !strings.Contains(fmt.Sprint(stopEntries), "keep-stop") {
 		t.Fatalf("Stop hooks = %#v", stopEntries)
 	}
 	configRaw, err := os.ReadFile(filepath.Join(homeDir, ".codex", "config.toml"))
 	config := string(configRaw)
-	if err != nil || !strings.Contains(config, "[mcp_servers.repowire]") || !strings.Contains(config, "hooks.state.") {
+	if err != nil || !strings.Contains(config, "[mcp_servers.repowire]") || strings.Contains(config, "hooks.state.") {
 		t.Fatalf("Codex MCP config missing: %v %s", err, configRaw)
 	}
 	for _, tool := range []string{"reply", "forward", "inbox", "read", "ack", "answer", "decline", "delegate", "list_messages", "read_message"} {

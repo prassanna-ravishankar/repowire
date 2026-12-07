@@ -110,8 +110,6 @@ type threadPeer struct {
 	tmux          map[string]any
 	activeTurn    string
 	busy          bool
-	lastUser      string
-	lastAnswer    string
 	toolCalls     map[string][]map[string]string
 	seenItems     map[string]map[string]bool
 	completedTurn string
@@ -539,13 +537,6 @@ func (b *Bridge) finishTurn(p *threadPeer, turn map[string]any) {
 	}
 	p.completeTurn(turnID)
 	p.setActiveTurn("")
-	go func() {
-		ctx, cancel := context.WithTimeout(b.ctx, 5*time.Second)
-		defer cancel()
-		if err := p.injectDescriptionReminder(ctx); err != nil {
-			log.Printf("codex bridge: inject description reminder for %s: %v", p.id, err)
-		}
-	}()
 }
 
 func (b *Bridge) ensureThread(thread map[string]any) { b.addThread(thread, false) }
@@ -1154,47 +1145,13 @@ func (p *threadPeer) ensureContext(ctx context.Context) error {
 	if injected, _ := state["mesh_context_injected"].(bool); injected {
 		return nil
 	}
-	result, err := p.bridge.daemonRequest(ctx, http.MethodGet, "/peers", nil)
-	if err != nil {
-		return err
-	}
-	peers := mapSlice(result["peers"])
-	var self map[string]any
-	for _, peer := range peers {
-		if stringValue(peer, "peer_id") == p.peerID {
-			self = peer
-			break
-		}
-	}
-	sections := []string{hooks.FormatSelfContext(p.displayName, p.peerID, p.circle, p.circleSrc, "codex", p.role, p.cwd, p.branch, self)}
-	if value := hooks.FormatPeersContext(peers, p.displayName); value != "" {
-		sections = append(sections, value)
-	}
-	if value := hooks.LoadHandoff(p.cwd, "codex", p.id); value != "" {
-		sections = append(sections, value)
-	}
-	sections = append(sections, hooks.DescriptionReminder(stringValue(self, "description")))
-	if err := p.injectDeveloperContext(ctx, strings.Join(sections, "\n\n")); err != nil {
+	p.mu.Lock()
+	identity := hooks.FormatIdentity(p.displayName, p.peerID, p.circle)
+	p.mu.Unlock()
+	if err := p.injectDeveloperContext(ctx, identity); err != nil {
 		return err
 	}
 	return hooks.WriteRuntimeIdentity("codex", p.id, map[string]any{"mesh_context_injected": true})
-}
-
-func (p *threadPeer) injectDescriptionReminder(ctx context.Context) error {
-	if !p.acceptsDirectInput() {
-		return nil
-	}
-	p.mu.Lock()
-	peerID := p.peerID
-	p.mu.Unlock()
-	if peerID == "" {
-		return errors.New("Codex thread has no Repowire peer identity")
-	}
-	peer, err := p.bridge.daemonRequest(ctx, http.MethodGet, "/peers/"+peerID, nil)
-	if err != nil {
-		return err
-	}
-	return p.injectDeveloperContext(ctx, hooks.DescriptionReminder(stringValue(peer, "description")))
 }
 
 func (p *threadPeer) injectDeveloperContext(ctx context.Context, text string) error {
@@ -1510,10 +1467,7 @@ func (b *Bridge) postChatItem(params map[string]any) {
 	}
 	body := map[string]any{"peer": displayName, "peer_id": peerID, "role": role, "text": text, "session_id": p.id, "turn_id": turnID}
 	p.mu.Lock()
-	if role == "user" {
-		p.lastUser = text
-	} else {
-		p.lastAnswer = text
+	if role != "user" {
 		if calls := p.toolCalls[turnID]; len(calls) > 0 {
 			body["tool_calls"] = calls
 		}
@@ -1528,14 +1482,9 @@ func (b *Bridge) postChatItem(params map[string]any) {
 
 func (p *threadPeer) completeTurn(turnID string) {
 	p.mu.Lock()
-	user, answer := p.lastUser, p.lastAnswer
-	p.lastUser, p.lastAnswer = "", ""
 	delete(p.toolCalls, turnID)
 	delete(p.seenItems, turnID)
 	p.mu.Unlock()
-	if user != "" || answer != "" {
-		hooks.WriteHandoff(p.cwd, "codex", p.id, user, answer)
-	}
 }
 
 func completedToolCall(item map[string]any) map[string]string {

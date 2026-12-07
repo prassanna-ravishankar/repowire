@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -180,6 +181,24 @@ func (h *Hub) deliverHeldSeed(ctx context.Context, seed *heldSeed, p proto.Peer)
 	}
 	payload["delivery_state"] = res.DeliveryState
 	h.ask.reg.AddEvent(ctx, "spawn_seed_delivered", payload)
+	// What it was spawned to do is its description until its runtime or the
+	// agent says better.
+	if h.reg != nil {
+		h.reg.SeedDescription(ctx, p.PeerID, taskLine(seed.text))
+	}
+}
+
+// taskLine is the first line of a task, clipped for a description.
+func taskLine(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			if r := []rune(line); len(r) > 100 {
+				return string(r[:99]) + "…"
+			}
+			return line
+		}
+	}
+	return ""
 }
 
 // seedNotConnected tells the spawner the peer is not on the mesh yet. The

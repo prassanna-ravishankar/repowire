@@ -448,6 +448,12 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 	if h.replayGate(ctx, id, "ws_replay") {
 		return
 	}
+	// A client that refuses every frame would turn each replayed row into a
+	// failed receipt after its row was deleted: the mail would be lost. Its
+	// rows wait for its Stop hook, the one way that session takes mail.
+	if p, ok := h.reg.GetPeer(id); ok && service.RefusesFrames(p.Metadata) {
+		return
+	}
 	pending, err := h.store.ListDeliveries(ctx, string(id), defaultQueueMax, time.Time{})
 	if err != nil {
 		log.Printf("ws: flush-on-connect list for %s failed: %v", id, err)

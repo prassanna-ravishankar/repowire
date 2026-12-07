@@ -180,7 +180,7 @@ func (d *PeerDelivery) WithOperationStore(store *state.Store) *PeerDelivery {
 type NotifyResult struct {
 	Status        string // "sent" | "queued"
 	DeliveryState string // "delivered" | "queued"
-	Reason        string // transport_delivered | recipient_busy | queued_delivery
+	Reason        string // transport_delivered | recipient_busy | no_native_inbox | queued_delivery
 	FromPeerID    *proto.PeerID
 	FromPeerName  proto.DisplayName
 	ToPeerID      proto.PeerID
@@ -204,6 +204,9 @@ func (r NotifyResult) Delivered() bool { return r.DeliveryState == "delivered" }
 
 // Queued reports whether the message was held in the durable queue.
 func (r NotifyResult) Queued() bool { return r.DeliveryState == "queued" }
+
+// Refused reports a live send whose receipt says the session took nothing.
+func (r NotifyResult) Refused() bool { return receiptFailed(r.HookDelivery) }
 
 // AskResult records which transport delivered and the optional hook receipt, so
 // callers write truthful delivery-trace stages (pane_injected vs
@@ -401,7 +404,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	fromSessionID := d.sessionIDForPeer(ctx, fromID)
 	toSessionID := d.sessionIDForPeer(ctx, &target.PeerID)
 
-	if wsRecipientBusy(target) {
+	if wsRecipientWaits(target) {
 		return d.queueNotify(ctx, params, fromID, fromName, target, msg,
 			fmt.Errorf("peer %s is busy and durable queue is unavailable", target.DisplayName), true, pull)
 	}
@@ -592,7 +595,10 @@ func (d *PeerDelivery) queueNotify(
 	})
 
 	reason := "queued_delivery"
-	if recipientBusy {
+	switch {
+	case RefusesFrames(target.Metadata):
+		reason = "no_native_inbox" // it waits for the session's next turn end
+	case recipientBusy:
 		reason = "recipient_busy"
 	}
 	return NotifyResult{
@@ -717,7 +723,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 	// queue, as a notify does, and is replayed when the turn ends (by the
 	// Stop hook where one drains it, else over the peer's socket when it
 	// reports idle; see hub replayAtIdle).
-	if wsRecipientBusy(target) {
+	if wsRecipientWaits(target) {
 		if err := d.queueAsk(ctx, params, from, target, msg, pull); err != nil {
 			return AskResult{}, err
 		}
@@ -792,7 +798,34 @@ func RemindsHolder(ask *Ask) bool {
 	return ask.Question != nil
 }
 
-func wsRecipientBusy(peer *proto.Peer) bool {
+// RefusesFrames reports a connection that reports delivery receipts but can
+// put nothing into its session: a hooks-only ws-hook (Claude Code without its
+// native inbox, or Codex without App Server). Every frame it is handed comes
+// back failed, so its queued mail must wait for its Stop hook to drain it.
+// Clients that do not report receipts (OpenCode, Pi, channel, surfaces) take
+// frames as they come and are not affected.
+func RefusesFrames(metadata map[string]any) bool {
+	return proto.HasCapability(metadata, proto.CapDeliveryReceipts) &&
+		!proto.HasCapability(metadata, proto.CapRuntimeInbox) && !proto.HasCapability(metadata, proto.CapThreadSteering)
+}
+
+// NoInboxHint is what a sender, and `status`, are told about a session whose
+// client refuses frames: why its mail waits, and how to stop it waiting.
+func NoInboxHint(backend string) string {
+	if backend == "codex" {
+		return "no native inbox; turn on the Codex App Server (repowire setup)"
+	}
+	return "no native inbox; upgrade Claude Code to 2.1.224 or newer"
+}
+
+// wsRecipientWaits reports a recipient whose mail goes to the durable queue
+// instead of its socket: one whose client refuses every frame (it takes mail
+// only from its Stop hook's drain), or one that is busy and has no native
+// inbox to accept mail mid-turn.
+func wsRecipientWaits(peer *proto.Peer) bool {
+	if RefusesFrames(peer.Metadata) {
+		return true
+	}
 	if proto.HasCapability(peer.Metadata, proto.CapRuntimeInbox) || proto.HasCapability(peer.Metadata, proto.CapThreadSteering) {
 		return false
 	}

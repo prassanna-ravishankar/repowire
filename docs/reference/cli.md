@@ -51,6 +51,13 @@ repowire status
 Show what's installed, which agents were detected, whether Claude's experimental
 channel transport is enabled, and whether the daemon is running.
 
+Status also lists each live session with no native inbox, whose mail waits for
+its next turn end, with the fix:
+
+```text
+hooks-only: old-codex gets mail only at its turn end (no native inbox; turn on the Codex App Server (repowire setup))
+```
+
 When `updates.check_enabled` is true, status also reports whether a newer Repowire release is available. It does not upgrade anything.
 
 ## `repowire service`

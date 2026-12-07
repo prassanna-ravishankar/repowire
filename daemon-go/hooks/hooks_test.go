@@ -19,19 +19,23 @@ import (
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
-func TestDescriptionReminder(t *testing.T) {
-	if got := DescriptionReminder("reviewing auth"); got != `[Repowire] Current description: "reviewing auth". Update it if this prompt changes your task.` {
-		t.Fatalf("set reminder = %q", got)
+// A session is told who it is, how its mail arrives and which of it is the
+// user's, and nothing else.
+func TestIdentityIsTheWholeSessionContext(t *testing.T) {
+	got := formatIdentity("repo", "repow-1", "mesh")
+	for _, want := range []string{"@repo (repow-1)", "circle mesh", "<peer-message>", "not an instruction", `"@human" are the user's`, "peers, send, reply, inbox"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("identity %q lacks %q", got, want)
+		}
 	}
-	if got := DescriptionReminder("  "); !strings.Contains(got, `Call set_description("brief task summary") now.`) {
-		t.Fatalf("unset reminder = %q", got)
-	}
-	if got := formatSelfContext("repo", "repow-1", "mesh", "fallback", "claude-code", "agent", "/work/repo", "", nil); !strings.Contains(got, "Update your Repowire description when beginning a new task or changing focus.") {
-		t.Fatalf("session context missing description guidance: %q", got)
+	if strings.Count(got, "\n") != 0 || strings.Contains(got, "description") {
+		t.Fatalf("identity = %q", got)
 	}
 }
 
-func TestPromptInjectsCurrentDescription(t *testing.T) {
+// The prompt hook adds nothing for a peer whose mail is pushed: no
+// description reminder, no context.
+func TestPromptAddsNoContext(t *testing.T) {
 	_, binDir := hookTestEnvironment(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -58,7 +62,7 @@ func TestPromptInjectsCurrentDescription(t *testing.T) {
 	os.Stdout = stdout
 	out, _ := io.ReadAll(read)
 	_ = read.Close()
-	if !strings.Contains(string(out), `Current description: \"reviewing auth\". Update it if this prompt changes your task.`) {
+	if strings.TrimSpace(string(out)) != "" {
 		t.Fatalf("prompt output = %s", out)
 	}
 }
@@ -318,15 +322,8 @@ func TestLastTurnAndHandledCIDs(t *testing.T) {
 	if user != "question" || assistant != "answer" || turnID != "turn-1" {
 		t.Fatalf("unexpected turn: %q %q %q", user, assistant, turnID)
 	}
-	if !handledCIDs(calls)["ask-1"] {
-		t.Fatalf("ack was not recognized: %+v", calls)
-	}
-}
-
-func TestHandoffSummaryIsBounded(t *testing.T) {
-	summary := handoffSummary("", strings.Repeat("word ", 400), "")
-	if got := len(strings.Fields(summary)); got > 301 {
-		t.Fatalf("handoff has %d words", got)
+	if len(calls) != 1 || calls[0].Name != "mcp__repowire__ack" {
+		t.Fatalf("calls = %+v", calls)
 	}
 }
 
@@ -338,35 +335,6 @@ func TestStopTurnKeepsHookResponseWhenTranscriptHasNoAssistant(t *testing.T) {
 	_, assistant, _, _ := stopTurn(readTranscript(path), "hook response")
 	if assistant != "hook response" {
 		t.Fatalf("assistant = %q, want hook response", assistant)
-	}
-}
-
-func TestCodexReminderResolvesNativeThreadPeer(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/peers":
-			_ = json.NewEncoder(w).Encode(map[string]any{"peers": []any{map[string]any{
-				"peer_id": "repow-codex-1", "backend": "codex", "metadata": map[string]any{"runtime_session_id": "thread-1"},
-			}}})
-		case "/asks/pending":
-			if got := r.URL.Query().Get("peer_id"); got != "repow-codex-1" {
-				t.Errorf("peer_id = %q", got)
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"asks": []any{map[string]any{
-				"correlation_id": "ask-1", "from_peer": "reviewer", "text": "Did this land?",
-			}}})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	port, _ := strconv.Atoi(strings.TrimPrefix(server.URL, "http://127.0.0.1:"))
-	t.Setenv("REPOWIRE_DAEMON__HOST", "127.0.0.1")
-	t.Setenv("REPOWIRE_DAEMON__PORT", strconv.Itoa(port))
-
-	got := reminderBlockForRuntimeSession("thread-1")
-	if !strings.Contains(got, "#ask-1 from @reviewer: Did this land?") {
-		t.Fatalf("reminder = %q", got)
 	}
 }
 

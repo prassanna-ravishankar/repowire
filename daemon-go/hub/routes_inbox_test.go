@@ -117,6 +117,9 @@ type wsClient struct {
 	frames []map[string]any
 	// receipt, when set, answers inbox_item frames (the fake surface).
 	receipt func(frame map[string]any, n int) map[string]any
+	// ack, when set, answers every other frame carrying a delivery_id with a
+	// delivery_ack of the status it returns (the fake ws-hook).
+	ack func(frame map[string]any) string
 }
 
 func (s *inboxStack) connect(t *testing.T, frame map[string]any, receipt func(map[string]any, int) map[string]any) *wsClient {
@@ -154,12 +157,14 @@ func (c *wsClient) loop() {
 		}
 		c.mu.Lock()
 		c.frames = append(c.frames, frame)
-		n := len(c.frames)
+		n, answer := len(c.frames), c.ack
 		c.mu.Unlock()
 		if frame["type"] == "inbox_item" && c.receipt != nil {
 			ack := c.receipt(frame, n)
 			ack["type"], ack["delivery_id"] = "delivery_ack", frame["delivery_id"]
 			_ = wsjson.Write(ctx, c.conn, ack)
+		} else if answer != nil && frame["delivery_id"] != nil {
+			_ = wsjson.Write(ctx, c.conn, map[string]any{"type": "delivery_ack", "delivery_id": frame["delivery_id"], "status": answer(frame)})
 		}
 	}
 }

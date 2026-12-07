@@ -30,8 +30,7 @@ not parse `--model` out of command strings or spawn profiles.
 
 `SessionEnd` fires once at a true session boundary and carries a `reason`
 (Claude Code: `prompt_input_exit` for `/exit`, `clear` for `/clear`, `logout`,
-`other`). The handler always writes the handoff summary, then — for any
-reason other than `clear` — resolves the pane's peer_id and posts a terminal
+`other`). For any reason other than `clear`, the handler resolves the pane's peer_id and posts a terminal
 offline (`reason=session_end`), deregistering the peer immediately. `clear` is
 skipped because a `SessionStart` with `source=clear` rebinds the same pane
 milliseconds later. It does not fire on SIGKILL; the ws-hook's agent-pid

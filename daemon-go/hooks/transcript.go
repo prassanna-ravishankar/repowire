@@ -2,14 +2,10 @@ package hooks
 
 import (
 	"bufio"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -189,109 +185,4 @@ func textOnlyContent(value any) string {
 
 func cleanText(value string) string {
 	return strings.TrimSpace(regexp.MustCompile(`\s+`).ReplaceAllString(value, " "))
-}
-
-func handledCIDs(calls []toolCall) map[string]bool {
-	out := map[string]bool{}
-	for _, call := range calls {
-		name := call.Name
-		if i := strings.LastIndex(name, "__"); i >= 0 {
-			name = name[i+2:]
-		}
-		if name == "ack" || name == "decline" || name == "answer" {
-			cid := firstNonempty(stringValue(call.Input, "correlation_id"), stringValue(call.Input, "corr_id"))
-			out[cid] = cid != ""
-		} else if name == "reply" {
-			id := stringValue(call.Input, "message_id")
-			out[id] = id != ""
-		} else if name == "ask" || name == "ask_peer" {
-			cid := stringValue(call.Input, "reply_to")
-			out[cid] = cid != ""
-		}
-	}
-	return out
-}
-
-func handoffPath(cwd, backend, sessionID string) string {
-	if cwd == "" || sessionID == "" {
-		return ""
-	}
-	abs, err := filepath.Abs(cwd)
-	if err != nil {
-		abs = cwd
-	}
-	raw, _ := json.Marshal(map[string]string{"backend": backend, "cwd": abs, "session_id": sessionID})
-	hash := sha256.Sum256(raw)
-	return cachePath("handoffs", hex.EncodeToString(hash[:])+".json")
-}
-
-func handoffSummary(path, user, assistant string) string {
-	var turns []transcriptTurn
-	for _, entry := range readTranscript(path) {
-		if turn := entryTurn(entry); turn.Text != "" {
-			turns = append(turns, turn)
-		}
-	}
-	if len(turns) == 0 {
-		if user != "" {
-			turns = append(turns, transcriptTurn{Role: "user", Text: cleanText(user)})
-		}
-		if assistant != "" {
-			turns = append(turns, transcriptTurn{Role: "assistant", Text: cleanText(assistant)})
-		}
-	}
-	if len(turns) > 12 {
-		turns = turns[len(turns)-12:]
-	}
-	var parts []string
-	for _, turn := range turns {
-		parts = append(parts, turn.Role+": "+turn.Text)
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	words := strings.Fields("Recent session context: " + strings.Join(parts, " "))
-	if len(words) > 300 {
-		words = append(words[:300], "...")
-	}
-	return strings.Join(words, " ")
-}
-
-func writeHandoff(cwd, backend, sessionID, transcript, user, assistant string) {
-	path := handoffPath(cwd, backend, sessionID)
-	summary := handoffSummary(transcript, user, assistant)
-	if path == "" || summary == "" {
-		return
-	}
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	raw, _ := json.MarshalIndent(map[string]any{
-		"backend": backend, "cwd": cwd, "session_id": sessionID, "summary": summary,
-		"word_limit": 300, "updated_at": time.Now().UTC().Format(time.RFC3339Nano),
-	}, "", "  ")
-	_ = os.WriteFile(path, append(raw, '\n'), 0o600)
-}
-
-func WriteHandoff(cwd, backend, sessionID, user, assistant string) {
-	writeHandoff(cwd, backend, sessionID, "", user, assistant)
-}
-
-func loadHandoff(cwd, backend, sessionID string) string {
-	path := handoffPath(cwd, backend, sessionID)
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	var data map[string]any
-	if json.Unmarshal(raw, &data) != nil {
-		return ""
-	}
-	summary := cleanText(stringValue(data, "summary"))
-	if summary == "" {
-		return ""
-	}
-	return "[Repowire Session Handoff]\nSummary from the previous turn of this same cwd/session identity:\n" + summary
-}
-
-func LoadHandoff(cwd, backend, sessionID string) string {
-	return loadHandoff(cwd, backend, sessionID)
 }

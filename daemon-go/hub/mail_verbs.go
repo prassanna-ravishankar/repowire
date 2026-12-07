@@ -41,6 +41,8 @@ type MailDelivery struct {
 	InboxItem  string `json:"inbox_item,omitempty"`
 	State      string `json:"state,omitempty"`
 	Error      string `json:"error,omitempty"`
+	// Note says why a waiting copy waits, when the sender should know.
+	Note string `json:"note,omitempty"`
 	// remote is a notify sent to another machine.
 	remote bool
 }
@@ -371,6 +373,13 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 		}
 		result.ThreadID = thread
 	}
+	// A copy waiting for a session with no native inbox may wait until
+	// someone next uses that session: the sender is told so.
+	for i, sent := range result.Recipients {
+		if sent.Error == "" && (sent.State == "queued" || sent.State == "deferred") {
+			result.Recipients[i].Note = h.turnEndNote(sent.To, circles[sent.To])
+		}
+	}
 	// Cc: a copy each, on the same thread; a reply goes to the sender.
 	// A copy of a send that opened a thread names it, and links to the
 	// message the thread began with when there is one.
@@ -394,6 +403,16 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 		}
 	}
 	return result, nil
+}
+
+// turnEndNote is the note for mail queued to a session whose client refuses
+// frames, or "" for any other recipient.
+func (h *Hub) turnEndNote(name string, circle *string) string {
+	p, err := h.reg.ResolvePeer(name, circle)
+	if err != nil || p == nil || !service.RefusesFrames(p.Metadata) {
+		return ""
+	}
+	return fmt.Sprintf("@%s receives it at its next turn end (%s)", p.DisplayName, service.NoInboxHint(string(p.Backend)))
 }
 
 // threadOf is the thread an earlier message belongs to: its ask's
@@ -752,6 +771,9 @@ func mailLine(d MailDelivery) string {
 	out := firstNonempty(d.MessageID, d.InboxItem, d.DeliveryID, "?") + " to @" + d.To
 	if d.Error != "" {
 		return out + " failed: " + d.Error
+	}
+	if d.Note != "" {
+		return out + " " + d.State + ": " + d.Note
 	}
 	if d.State != "" {
 		out += " (" + d.State + ")"

@@ -118,6 +118,9 @@ func (r *Registry) UpdateDescription(ctx context.Context, identifier, descriptio
 	}
 	now := time.Now().UTC()
 	p.Description = description
+	if ps, ok := r.peers[p.PeerID]; ok {
+		ps.derivedDescription = false
+	}
 	p.LastSeen = &now
 	if m, ok := r.mappings[p.PeerID]; ok && m.Description != description {
 		m.Description = description
@@ -128,18 +131,21 @@ func (r *Registry) UpdateDescription(ctx context.Context, identifier, descriptio
 	return true, nil
 }
 
-// SeedDescription sets a peer's description from a runtime-generated title
-// only while it is empty: an explicit description always wins.
+// SeedDescription sets a peer's description from what it was given (the
+// spawn task) or what its runtime says it is doing (the session's title):
+// while it is empty or itself derived. One the agent or the human set
+// (UpdateDescription) always wins.
 func (r *Registry) SeedDescription(ctx context.Context, id proto.PeerID, text string) bool {
 	text = strings.TrimSpace(text)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	ps, ok := r.peers[id]
-	if !ok || text == "" || ps.peer.Description != "" {
+	if !ok || text == "" || text == ps.peer.Description || (ps.peer.Description != "" && !ps.derivedDescription) {
 		return false
 	}
 	now := time.Now().UTC()
 	ps.peer.Description = text
+	ps.derivedDescription = true
 	if m, ok := r.mappings[id]; ok {
 		m.Description = text
 		m.DescriptionSetAt = &now
