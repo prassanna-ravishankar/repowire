@@ -36,14 +36,6 @@ struct ChatView: View {
     private var peer: Peer? { key.flatMap(model.peer(id:)) }
     private var rows: [ThreadRow] { ThreadRow.build(feed.items, outgoing: key.map(model.outgoing(to:)) ?? []) }
 
-    /// The newest open ask from this agent that takes a written answer.
-    private var openAsk: ConversationItem? {
-        feed.items.last { $0.isOpenAsk && !$0.isApproval && $0.id != chat.dismissedAsk }
-    }
-
-    /// What the next send replies to: the message chosen, else the open ask.
-    private var replyTarget: ConversationItem? { chat.replyTo ?? openAsk }
-
     var body: some View {
         NavigationStack {
             thread
@@ -71,8 +63,7 @@ struct ChatView: View {
             follow.reset()
             landed = false
             marked = []
-            chat.replyTo = nil
-            chat.dismissedAsk = nil
+            chat.reset()
             await feed.reload(model)
         }
         .onChange(of: model.conversationSignal) { Task { await feed.reload(model) } }
@@ -225,10 +216,8 @@ struct ChatView: View {
             if !feed.pinned.isEmpty { PinnedAsks(items: feed.pinned, feed: feed) }
             if let key {
                 Composer(
-                    key: key, focused: $chat.composing, attachments: $attachments, replyTo: replyTarget,
-                    dismissReply: {
-                        if chat.replyTo != nil { chat.replyTo = nil } else { chat.dismissedAsk = openAsk?.id }
-                    }
+                    key: key, focused: $chat.composing, attachments: $attachments, replyTo: chat.replyTarget(in: feed.items),
+                    dismissReply: { chat.dismissReply(in: feed.items) }
                 ) {
                     chat.replyTo = nil
                 }

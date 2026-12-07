@@ -18,6 +18,27 @@ import SwiftUI
         dismissedAsk = nil
         composing = true
     }
+
+    /// What the next send replies to, in an agent's conversation: the
+    /// message chosen, else its newest open ask that takes a written answer,
+    /// unless set aside. Chat and the agent's Expanded view answer the same
+    /// way, as the web does.
+    func replyTarget(in items: [ConversationItem]) -> ConversationItem? { replyTo ?? openAsk(in: items) }
+
+    /// The reply chip's dismiss: the message chosen, else the open ask.
+    func dismissReply(in items: [ConversationItem]) {
+        if replyTo != nil { replyTo = nil } else { dismissedAsk = openAsk(in: items)?.id }
+    }
+
+    /// Another conversation: nothing chosen, nothing set aside.
+    func reset() {
+        replyTo = nil
+        dismissedAsk = nil
+    }
+
+    private func openAsk(in items: [ConversationItem]) -> ConversationItem? {
+        items.last { $0.isOpenAsk && !$0.isApproval && $0.id != dismissedAsk }
+    }
 }
 
 /// Text shown in a sheet, for selecting part of it.
