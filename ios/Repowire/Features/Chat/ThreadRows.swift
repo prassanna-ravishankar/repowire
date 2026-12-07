@@ -136,7 +136,8 @@ private struct MessageRow: View {
     }
 }
 
-/// A bubble: yours on the right in the accent, the agent's on the left in grey.
+/// A message: yours in a bubble on the right, in the accent; the agent's as
+/// plain text across the column, as its own writing reads (Happy, the web).
 struct Bubble: View {
     struct Tag {
         var text: String
@@ -182,19 +183,19 @@ struct Bubble: View {
                             .foregroundStyle(mine ? Theme.Palette.onBubble : Theme.Palette.foreground)
                     }
                 }
-                .padding(.horizontal, Theme.Space.m)
+                .padding(.horizontal, mine ? Theme.Space.m : 0)
+                // The agent's text keeps a bubble's vertical inset with no
+                // bubble: without it the lazy stack re-placed its rows without
+                // end when a message landed mid-scroll, and the app froze (#1020).
                 .padding(.vertical, Theme.Space.s)
-                .background(
-                    mine ? Theme.Palette.bubble : Theme.Palette.agentBubble,
-                    in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous)
-                )
+                .frame(maxWidth: mine ? nil : .infinity, alignment: .leading)
+                .background(mine ? Theme.Palette.bubble : .clear, in: .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
                 .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
                 .contextMenu { MessageMenu(text: text, date: date, item: item) }
                 if let caption {
                     Text(caption).font(.caption).foregroundStyle(Theme.Palette.muted)
                 }
             }
-            if !mine { Spacer(minLength: Theme.Space.xxl) }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(mine ? "You" : "Agent")\(tag.map { ", \($0.text)" } ?? ""): \(text)")

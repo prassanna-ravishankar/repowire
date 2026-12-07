@@ -29,8 +29,6 @@ nonisolated enum Theme {
         /// themes, as Messages keeps its blue, instead of dark mode's bright accent.
         static let bubble = dynamic(light: 0x2C54DD, dark: 0x2F6BF5)
         static let onBubble = dynamic(light: 0xFFFFFF, dark: 0xFFFFFF)
-        /// The agent's side of a conversation: a warm grey, as Messages uses grey.
-        static let agentBubble = dynamic(light: 0xEFEDE8, dark: 0x2C2C2E)
         static let border = dynamic(light: 0xE8E5DF, dark: 0x2C2C2E)
         /// Monogram fills, one per agent by its id: muted hues dark enough that
         /// white initials pass contrast (7:1 or better) in both themes. The orchestrator takes the bubble blue.
