@@ -180,7 +180,7 @@ func (d *PeerDelivery) WithOperationStore(store *state.Store) *PeerDelivery {
 type NotifyResult struct {
 	Status        string // "sent" | "queued"
 	DeliveryState string // "delivered" | "queued"
-	Reason        string // transport_delivered | recipient_busy | queued_delivery
+	Reason        string // transport_delivered | recipient_busy | no_native_inbox | queued_delivery
 	FromPeerID    *proto.PeerID
 	FromPeerName  proto.DisplayName
 	ToPeerID      proto.PeerID
@@ -595,7 +595,10 @@ func (d *PeerDelivery) queueNotify(
 	})
 
 	reason := "queued_delivery"
-	if recipientBusy {
+	switch {
+	case proto.RefusesFrames(target.Metadata):
+		reason = "no_native_inbox" // it waits for the session's next turn end
+	case recipientBusy:
 		reason = "recipient_busy"
 	}
 	return NotifyResult{

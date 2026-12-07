@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/proto"
 	"gopkg.in/yaml.v3"
 )
 
@@ -60,6 +61,7 @@ func runStatus() int {
 	if relay, ok := health["relay"].(map[string]any); ok {
 		fmt.Printf("relay: %v\n", first(stringValue(relay, "state"), stringValue(relay, "status")))
 	}
+	printNoInboxPeers(c)
 	if updatesEnabled() {
 		if latest, err := latestVersion(); err == nil && versionGreater(latest, Version) {
 			fmt.Printf("update: %s available (run repowire update)\n", latest)
@@ -67,6 +69,25 @@ func runStatus() int {
 	}
 	return 0
 }
+
+// printNoInboxPeers lists the live sessions whose mail waits for their next
+// turn end, each with how to give it a native inbox. Best effort.
+func printNoInboxPeers(c *client) {
+	body, err := c.request(http.MethodGet, "/peers", nil)
+	if err != nil {
+		return
+	}
+	peers, _ := body["peers"].([]any)
+	for _, raw := range peers {
+		peer, _ := raw.(map[string]any)
+		metadata, _ := peer["metadata"].(map[string]any)
+		if stringValue(peer, "status") == "offline" || !proto.RefusesFrames(metadata) {
+			continue
+		}
+		fmt.Printf("hooks-only: %s gets mail only at its turn end (%s)\n", first(stringValue(peer, "display_name"), stringValue(peer, "peer_id")), proto.NoInboxHint(stringValue(peer, "backend")))
+	}
+}
+
 func runDoctor() int {
 	code := runStatus()
 	for _, binary := range []string{"tmux", "git"} {

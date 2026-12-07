@@ -216,6 +216,15 @@ func RefusesFrames(metadata map[string]any) bool {
 		!HasCapability(metadata, CapRuntimeInbox) && !HasCapability(metadata, CapThreadSteering)
 }
 
+// NoInboxHint is what a sender, and `status`, are told about a session whose
+// client refuses frames: why its mail waits, and how to stop it waiting.
+func NoInboxHint(backend string) string {
+	if backend == "codex" {
+		return "no native inbox; turn on the Codex App Server (repowire setup)"
+	}
+	return "no native inbox; upgrade Claude Code to 2.1.224 or newer"
+}
+
 func HasCapability(metadata map[string]any, capability string) bool {
 	switch values := metadata["capabilities"].(type) {
 	case []string:

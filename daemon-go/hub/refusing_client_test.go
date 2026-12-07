@@ -63,13 +63,25 @@ func TestRefusingClientMailWaitsForItsStop(t *testing.T) {
 	if n := queued(hook); n != 2 {
 		t.Fatalf("queued for the hook-only session = %d, want 2", n)
 	}
+	// The sender is told the mail waits for the session's turn end.
+	sent, err := s.h.sendMail(ctx, s.mcpDel, SendRequest{FromPeer: string(sender.id), To: string(hook.id), Message: "while away"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := sendToolResult(sent)
+	if !strings.Contains(line, " queued: @"+string(name(hook))+" receives it at its next turn end (no native inbox; upgrade Claude Code to 2.1.224 or newer)") {
+		t.Fatalf("send result = %q", line)
+	}
+	if plain := mailLine(MailDelivery{To: "plugin", MessageID: "msg-1", State: "queued"}); plain != "msg-1 to @plugin (queued)" {
+		t.Fatalf("other recipients keep the plain line: %q", plain)
+	}
 	// Its Stop drain takes them.
 	resp, err := http.Get(s.srv.URL + "/deliveries/pending?peer_id=" + url.QueryEscape(string(hook.id)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	drained := decodeBody(t, resp)
-	if got, _ := drained["deliveries"].([]any); len(got) != 2 {
+	if got, _ := drained["deliveries"].([]any); len(got) != 3 {
 		t.Fatalf("Stop drain = %v", drained)
 	}
 	if n := queued(hook); n != 0 {

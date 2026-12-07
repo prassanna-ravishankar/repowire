@@ -144,11 +144,20 @@ send("parser-owner", "Who owns the lexer?", expect_reply=true)
 # thread_id=ask-c1a1c7dd
 ```
 
-A busy recipient is never interrupted: the message waits in the durable queue
-and reaches it when its turn ends, from the Stop hook for a Claude Code or Codex
-session in a tmux pane, or over its connection when it reports idle (OpenCode,
-Pi, and any other runtime). If the queue cannot take it (disabled, full, or
-failing), the send fails rather than waiting on nothing. Contact peers only when
+A session with a native inbox (Claude Code 2.1.224+, Codex App Server) takes
+the message at once, busy or idle. Any other busy recipient is not interrupted:
+the message waits in the durable queue and reaches it over its connection when
+it reports idle (OpenCode, Pi). A session with no native inbox (older Claude
+Code, hooks-only Codex) gets its mail only from its Stop hook, at its next turn
+end, which may be whenever someone next uses it; the result says so, and how to
+fix it:
+
+```text
+# msg-9b1e0a42 to @old-claude queued: @old-claude receives it at its next turn end (no native inbox; upgrade Claude Code to 2.1.224 or newer)
+```
+
+If the queue cannot take it (disabled, full, or failing), the send fails rather
+than waiting on nothing. Contact peers only when
 their context or ownership materially helps: they may be occupied.
 
 ### `reply`
