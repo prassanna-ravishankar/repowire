@@ -58,13 +58,20 @@ extension XCUIApplication {
         _ newest: XCUIElement, above field: XCUIElement, _ moment: String, slack: CGFloat = 30, file: StaticString = #filePath,
         line: UInt = #line
     ) {
+        // The newest row ends at its turn line, when its turn has one.
+        let bottom = { () -> CGFloat in
+            let row = newest.frame
+            let lines = self.buttons.matching(identifier: "turn.line").allElementsBoundByIndex.map(\.frame)
+            return lines.filter { $0.minY >= row.minY && $0.maxY <= field.frame.minY + 1 }.map(\.maxY).reduce(row.maxY, max)
+        }
         let atEnd = NSPredicate { _, _ in
-            let gap = field.frame.minY - newest.frame.maxY
+            let gap = field.frame.minY - bottom()
             return gap >= 0 && gap <= slack
         }
         let waited = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: atEnd, object: nil)], timeout: 5)
         XCTAssertEqual(
-            waited, .completed, "Not at its end \(moment): newest \(newest.frame), composer \(field.frame)", file: file, line: line)
+            waited, .completed, "Not at its end \(moment): newest \(newest.frame) ending at \(bottom()), composer \(field.frame)",
+            file: file, line: line)
     }
 
     /// The composer on screen: Chat and an agent's Expanded view each have

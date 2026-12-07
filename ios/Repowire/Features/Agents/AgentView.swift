@@ -4,6 +4,8 @@ import SwiftUI
 /// Navigation value for an agent: a peer_id, never a name.
 nonisolated struct AgentLink: Hashable {
     let peerId: String
+    /// A turn to open at (`session_id:turn_id`), from Chat's turn line.
+    var turn: String?
 }
 
 /// One agent's work: each turn's prompt, its tool calls with their state, and
@@ -13,6 +15,12 @@ nonisolated struct AgentLink: Hashable {
 struct AgentView: View {
     @Environment(AppModel.self) private var model
     let peerId: String
+    /// A turn to open at (`session_id:turn_id`), from Chat's turn line.
+    var turn: String?
+    /// The turn it opened at, marked for a moment; and whether the view
+    /// still rests there, until the reader scrolls (the end rule waits).
+    @State private var opened: String?
+    @State private var placed = false
     @State private var window = TimelineWindow()
     @State private var loaded = false
     @State private var loadingOlder = false
@@ -78,6 +86,13 @@ struct AgentView: View {
                 }
                 ForEach(shown) { item in
                     TurnView(turn: item.turn)
+                        // Marked a little past its edges, so the tint frames the text.
+                        .background {
+                            RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                                .fill(opened == item.id ? Theme.Palette.accent.opacity(0.12) : .clear)
+                                .padding(-Theme.Space.s)
+                        }
+                        .animation(Theme.Motion.standard, value: opened)
                         .modifier(KeepPlace(id: item.id, first: item.id == shown.first?.id, keep: keep, position: $position))
                 }
             }
@@ -91,7 +106,8 @@ struct AgentView: View {
         // At the bottom, stay there as the work grows, the text size changes
         // or the composer and keyboard take room, as Chat does; scrolled up,
         // stay put. Not while older work lands above the reader's row.
-        .restsAtEnd(end, follow: $follow, position: $position) { keep.held != nil || shown.isEmpty }
+        .restsAtEnd(end, follow: $follow, position: $position) { keep.held != nil || shown.isEmpty || placed }
+        .onChange(of: follow.moving) { if follow.moving { placed = false } }
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         } action: { _, offset in
@@ -143,7 +159,8 @@ struct AgentView: View {
         .sheet(isPresented: $info) { AgentInfo(peer: peer) }
         .task {
             refetch.read(at: .now)
-            await reload(peer)
+            await reload(peer, around: turn)
+            if let turn { open(at: turn) }
         }
         // Each chat turn event reads it again, coalesced as the web does
         // (TimelineRefetch): trailing, a second apart, never starved by a burst.
@@ -178,11 +195,22 @@ struct AgentView: View {
         }
     }
 
-    /// The newest work, read at the depth loaded and laid over it.
-    private func reload(_ peer: Peer) async {
+    /// The newest work, read at the depth loaded and laid over it; `around`
+    /// a turn, from just before it. A turn the daemon no longer holds in the
+    /// newest 500 items, or a daemon without `around`, reads the newest.
+    private func reload(_ peer: Peer, around: String? = nil) async {
         do {
+            var page: TimelinePage?
+            if let around {
+                do {
+                    page = try await model.timeline(of: peer, limit: window.readLimit, before: nil, around: around)
+                } catch MeshError.server(let status, _) where status == 404 || status == 400 {
+                    page = nil
+                }
+            }
             // An older page landing meanwhile is kept: the read joins below it.
-            window.reread(try await model.timeline(of: peer, limit: window.readLimit, before: nil))
+            if page == nil { page = try await model.timeline(of: peer, limit: window.readLimit, before: nil) }
+            if let page { window.reread(page) }
             error = nil
         } catch is CancellationError {
             return
@@ -190,6 +218,20 @@ struct AgentView: View {
             self.error = error as? MeshError ?? .server(status: 0, message: error.localizedDescription)
         }
         loaded = true
+    }
+
+    /// Shows the turn opened from Chat at the top, marked for a moment. It
+    /// stays there until the reader scrolls; a turn not loaded leaves the
+    /// newest work in view.
+    private func open(at turn: String) {
+        guard let item = shown.first(where: { "\($0.sessionId ?? ""):\($0.turnId ?? "")" == turn }) else { return }
+        placed = true
+        opened = item.id
+        position.scrollTo(id: item.id, anchor: .topLeading)
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            opened = nil
+        }
     }
 
     /// The page before what is loaded goes above it; the rows in view stay
@@ -272,7 +314,17 @@ private struct TurnView: View {
             Prompt(turn: turn)
         } else {
             VStack(alignment: .leading, spacing: Theme.Space.s) {
-                if let calls = turn.toolCalls, !calls.isEmpty { CallList(calls: calls, depth: 0) }
+                if let calls = turn.toolCalls, !calls.isEmpty {
+                    // Counted as Chat's turn line counts: its own calls, and
+                    // the calls that started a subagent (TurnSummary).
+                    if let counts = TurnSummary.counts(tools: calls.count, subagents: calls.count { $0.subagent != nil }) {
+                        Text(counts)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(Theme.Palette.muted)
+                            .accessibilityIdentifier("turn.counts")
+                    }
+                    CallList(calls: calls, depth: 0)
+                }
                 if !turn.text.isEmpty {
                     MarkdownBody(turn.text)
                         .font(.body)

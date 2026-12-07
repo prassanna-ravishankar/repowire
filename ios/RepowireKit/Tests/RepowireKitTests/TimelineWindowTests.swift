@@ -81,6 +81,33 @@ struct TimelineWindowTests {
         #expect(end.nextBefore == nil)
     }
 
+    @Test func timelineAsksAroundATurn() async throws {
+        let api = StubProtocol.api("timeline-around.test") { _ in (200, Data(#"{"items":[],"next_before":null}"#.utf8)) }
+        _ = try await api.timeline(peerId: "p-gpu", limit: 100, before: nil, around: "s1:a7", machine: nil)
+        let request = try #require(StubProtocol.requests("timeline-around.test").first)
+        let url = try #require(request.url)
+        let parameters = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(parameters.first { $0.name == "around" }?.value == "s1:a7")
+        #expect(parameters.first { $0.name == "before" } == nil)
+    }
+
+    /// Around a turn: from five items before it to the newest, at least a
+    /// page, with a cursor for what is older; a turn it doesn't hold is a 404.
+    @Test func theFixtureReadsAroundATurnAsTheDaemonDoes() async throws {
+        let mesh = FixtureMesh(longWork: true)
+        let all = try #require(try await mesh.timeline(peerId: "p-backend", limit: 500, before: nil, machine: nil).items)
+        try #require(all.count > 13)
+        let target = all[all.count - 8]
+        let anchor = "\(target.sessionId ?? ""):\(target.turnId ?? "")"
+        let page = try await mesh.timeline(peerId: "p-backend", limit: 2, before: nil, around: anchor, machine: nil)
+        #expect(page.items?.first?.id == all[all.count - 13].id)
+        #expect(page.items?.last?.id == all.last?.id)
+        #expect(page.nextBefore == all[all.count - 13].id)
+        await #expect(throws: MeshError.self) {
+            try await mesh.timeline(peerId: "p-backend", limit: 2, before: nil, around: "nope:0", machine: nil)
+        }
+    }
+
     @Test func timelineAsksTheOwningMachineWithTheCursor() async throws {
         let api = StubProtocol.api("timeline-route.test") { _ in (200, Data(#"{"items":[],"next_before":null}"#.utf8)) }
         _ = try await api.timeline(peerId: "p-gpu", limit: 120, before: "a+b/=", machine: "build-box")

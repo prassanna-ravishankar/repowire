@@ -632,6 +632,44 @@ final class FlowTests: XCTestCase {
         }
     }
 
+    /// Under the last message of an agent's turn, one line says what the
+    /// turn did, in the web's words; a finished one carries the time.
+    func testATurnLineSaysWhatTheTurnDid() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        let finished = app.buttons["turn.line"].waitToAppear()
+        XCTAssertTrue(finished.label.hasPrefix("Worked 3m · 3 tools · 1 subagent · "), finished.label)
+        app.chat(with: "backend")
+        app.element("question.ask-backend-1").waitToAppear()
+        let running = app.buttons["turn.line"].waitToAppear()
+        XCTAssertTrue(running.label.hasPrefix("Working 3m · 1 tool · 1 subagent"), running.label)
+        XCTAssertFalse(running.label.contains(":"), "A running turn has no clock time yet: \(running.label)")
+    }
+
+    /// Tapping a turn line opens the agent's Expanded view at that turn,
+    /// whose header counts the same way.
+    func testATurnLineOpensExpandedAtThatTurn() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.chat(with: "backend")
+        app.element("question.ask-backend-1").waitToAppear()
+        app.buttons["turn.line"].waitToAppear().tap()
+        app.viewSwitch("Simplified").waitToAppear()
+        let turn = app.element("turn.t5").waitToAppear()
+        XCTAssertTrue(turn.isHittable, "Opens at the turn")
+        XCTAssertTrue(turn.staticTexts["1 tool · 1 subagent"].exists, "Its header counts as Chat's line does")
+    }
+
+    /// A turn the agent's timeline doesn't hold (no transcript here) opens
+    /// its newest work instead, as the web does on a 404.
+    func testATurnLineForATurnNotHeldOpensTheNewestWork() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.buttons["turn.line"].waitToAppear().tap()
+        app.viewSwitch("Simplified").waitToAppear()
+        XCTAssertFalse(app.buttons["Try again"].exists, "No error for a turn it doesn't hold")
+    }
+
     /// Tool rows by name in words: an MCP tool names its server, a built-in
     /// tool none, and no row shows a raw mcp__server__tool.
     func testToolRowsNameToolsInWords() {

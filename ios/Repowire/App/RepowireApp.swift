@@ -114,7 +114,7 @@ struct MainView: View {
         .onChange(of: model.showAgentRequest) { _, request in
             guard let request else { return }
             var path = NavigationPath()
-            path.append(AgentLink(peerId: request.peerId))
+            path.append(AgentLink(peerId: request.peerId, turn: request.turn))
             agentsPath = path
             tab = .agents
         }

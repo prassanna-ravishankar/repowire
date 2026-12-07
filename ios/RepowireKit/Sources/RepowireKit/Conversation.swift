@@ -148,6 +148,9 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
     /// On a `chatter` or `all` item, the `direct` item it hangs off.
     public var directAnchor: String?
     public var attachmentEvidence: AttachmentEvidence?
+    /// On the last item an agent sent in one of its turns: that turn, in
+    /// one line under it (#1013). Absent for runtimes without a transcript.
+    public var turn: AgentTurn?
 
     public var date: Date? { MeshEvent.parseDate(createdAt) }
     public var isFromHuman: Bool { from.isHuman }
@@ -163,7 +166,7 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
         to: Party?, excerpt: String, createdAt: String, unread: Bool? = nil, state: String? = nil, correlationId: String? = nil,
         threadId: String? = nil, inReplyTo: String? = nil, questionKind: String? = nil, options: [ItemOption]? = nil,
         answer: ItemAnswer? = nil, resolution: ItemResolution? = nil, surface: String? = nil, directAnchor: String? = nil,
-        attachmentEvidence: AttachmentEvidence? = nil
+        attachmentEvidence: AttachmentEvidence? = nil, turn: AgentTurn? = nil
     ) {
         self.id = id
         self.source = source
@@ -187,6 +190,7 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
         self.surface = surface
         self.directAnchor = directAnchor
         self.attachmentEvidence = attachmentEvidence
+        self.turn = turn
     }
 }
 

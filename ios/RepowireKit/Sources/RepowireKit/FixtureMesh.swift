@@ -105,6 +105,11 @@ public actor FixtureMesh: MeshService {
                         QuestionOption(id: "allow_always", title: "Always allow"),
                     ], blocking: true, scope: "tool_permission")),
         ]
+        turns = [
+            "inb-3": AgentTurn(sessionId: "s-backend", turnId: "t5", startedAt: stamp(3), tools: 1, subagents: 1),
+            "inb-4": AgentTurn(
+                sessionId: "s-orchestrator", turnId: "t9", startedAt: stamp(4), endedAt: stamp(1), tools: 3, subagents: 1),
+        ]
         inboxItems = [
             InboxItem(
                 id: "inb-1", kind: "notify", from: "infra", text: "Relay staging is up. Health check passes on all three regions.",
@@ -724,6 +729,13 @@ public actor FixtureMesh: MeshService {
 
     /// The contract's shapes (gateway 2a), projected from the fixture inbox:
     /// each item lives in its sender's conversation.
+    /// The agent turns the daemon reads from transcripts (#1013), on the
+    /// last item an agent sent in each: Backend's approval in a turn still
+    /// running (its timeline's t5, one call that started a subagent); the
+    /// orchestrator's newest message in a finished one, with no transcript
+    /// here, so opening it falls back to the newest work.
+    private var turns: [String: AgentTurn] = [:]
+
     public func conversation(
         peer: String, zoom: Zoom, types: [ActivityType], cursor: ConversationCursor, limit: Int
     ) async throws -> ConversationPage {
@@ -754,6 +766,7 @@ public actor FixtureMesh: MeshService {
                 answer: item.replyText.map { ItemAnswer(text: $0) })
             projected.questionScope = item.question?.scope
             projected.remote = item.fromRemote
+            projected.turn = turns[item.id]
             // The full body up to 8 KB, as the daemon sends it from v0.22.0.
             if !excerptOnly {
                 projected.text = String(item.text.prefix(8192))
@@ -1074,7 +1087,7 @@ public actor FixtureMesh: MeshService {
 
     /// The agent's turns as timeline items, paged as the daemon pages them:
     /// the newest `limit` before the cursor, which names the page's first item.
-    public func timeline(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TimelinePage {
+    public func timeline(peerId: String, limit: Int, before: String?, around: String?, machine: String?) async throws -> TimelinePage {
         let name = (peerList + remotePeers).first { $0.peerId == peerId }?.name ?? peerId
         var items = (transcripts[name] ?? []).map { turn in
             RecallItem(
@@ -1087,6 +1100,15 @@ public actor FixtureMesh: MeshService {
                 throw MeshError.server(status: 422, message: "before is not a timeline cursor")
             }
             items = Array(items[..<cut])
+        }
+        // As the daemon reads around a turn: five items before it to the
+        // newest, at least a page of them.
+        if let around {
+            guard let at = items.firstIndex(where: { "\($0.sessionId ?? ""):\($0.turnId ?? "")" == around }) else {
+                throw MeshError.server(status: 404, message: "turn not in the timeline")
+            }
+            let start = max(0, min(at - 5, items.count - limit))
+            return TimelinePage(items: Array(items[start...]), nextBefore: start > 0 ? items[start].id : nil)
         }
         guard items.count > limit else { return TimelinePage(items: items, nextBefore: nil) }
         let page = Array(items.suffix(limit))

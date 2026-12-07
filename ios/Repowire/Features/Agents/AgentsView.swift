@@ -150,7 +150,7 @@ struct AgentsView: View {
             }
             .sheet(isPresented: $showSettings) { SettingsView() }
             .sheet(isPresented: $spawning) { SpawnSheet() }
-            .navigationDestination(for: AgentLink.self) { AgentView(peerId: $0.peerId) }
+            .navigationDestination(for: AgentLink.self) { AgentView(peerId: $0.peerId, turn: $0.turn) }
         }
     }
 }

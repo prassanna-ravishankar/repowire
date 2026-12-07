@@ -42,7 +42,27 @@ nonisolated enum ThreadRow: Identifiable, Equatable {
         }
         for item in items where item.kind != .activity { add(.item(item), at: item.date) }
         for send in outgoing { add(.outgoing(send), at: send.sentAt) }
-        return rows
+        return dropTimesTurnsCarry(rows)
+    }
+
+    /// Time shows once per burst: in a finished turn's line when the burst
+    /// has one (it ends "· 14:32"), else as the line above the burst. A
+    /// runtime without a transcript sends no turns and keeps its times.
+    private static func dropTimesTurnsCarry(_ rows: [ThreadRow]) -> [ThreadRow] {
+        var kept: [ThreadRow] = []
+        var index = rows.startIndex
+        while index < rows.endIndex {
+            let row = rows[index]
+            index += 1
+            guard case .pause = row else {
+                kept.append(row)
+                continue
+            }
+            let burst = rows[index...].prefix { if case .pause = $0 { false } else { true } }
+            let carried = burst.contains { if case .item(let item) = $0 { item.turn?.isRunning == false } else { false } }
+            if !carried { kept.append(row) }
+        }
+        return kept
     }
 }
 
@@ -57,16 +77,71 @@ struct ThreadRowView: View {
         case .pause(_, let date): PauseLine(date: date)
         case .outgoing(let outgoing): OutgoingBubble(outgoing: outgoing)
         case .item(let item):
-            switch item.kind {
-            case .ask where item.isOpenAsk: AskCard(item: item, text: feed.body(of: item))
-            case .notice:
-                Label(MarkdownBlocks.plainLine(item.excerpt), systemImage: "megaphone")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.Palette.muted)
-                    .frame(maxWidth: .infinity)
-            default: MessageRow(item: item, feed: feed)
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                switch item.kind {
+                case .ask where item.isOpenAsk: AskCard(item: item, text: feed.body(of: item))
+                case .notice:
+                    Label(MarkdownBlocks.plainLine(item.excerpt), systemImage: "megaphone")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.Palette.muted)
+                        .frame(maxWidth: .infinity)
+                default: MessageRow(item: item, feed: feed)
+                }
+                if let turn = item.turn, !item.isFromHuman {
+                    TurnLine(turn: turn, peerId: model.peer(id: item.peer)?.peerId)
+                }
             }
         }
+    }
+}
+
+/// Under the last message of an agent's turn, what the turn did: "Worked 3m
+/// · 6 tools · 1 subagent · 14:32", or "Working 1m · 3 tools" counting up,
+/// in the web's words (TurnSummary). It opens the agent's work at that turn
+/// (Expanded); an agent no longer listed shows it without the link.
+private struct TurnLine: View {
+    @Environment(AppModel.self) private var model
+    let turn: AgentTurn
+    let peerId: String?
+
+    var body: some View {
+        TimelineView(TurnClock(turn: turn)) { context in
+            let text = TurnSummary.line(turn, now: context.date, clock: Self.clock)
+            if let peerId {
+                // The chevron is part of the text, so a wrapped line ends with it.
+                Button {
+                    model.showAgent(peerId, at: turn.anchor)
+                } label: {
+                    Text("\(text) \(Image(systemName: "chevron.right"))")
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens its work at this turn")
+            } else {
+                Text(text)
+            }
+        }
+        .font(.footnote.monospacedDigit())
+        .foregroundStyle(Theme.Palette.muted)
+        .frame(minHeight: Theme.Size.tapTarget, alignment: .leading)
+        .contentShape(.rect)
+        .accessibilityIdentifier("turn.line")
+    }
+
+    /// The phone's clock ("14:32" or "2:32 PM"), with the date when not today.
+    static func clock(_ date: Date) -> String {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        guard !Calendar.current.isDateInToday(date) else { return time }
+        return "\(date.formatted(.dateTime.month(.abbreviated).day())), \(time)"
+    }
+}
+
+/// A running turn's line changes each second under a minute, then each
+/// minute; a finished one never does.
+private struct TurnClock: TimelineSchedule {
+    let turn: AgentTurn
+
+    func entries(from startDate: Date, mode: Mode) -> some Sequence<Date> {
+        sequence(first: startDate) { TurnSummary.nextTick(turn, after: $0) }
     }
 }
 
