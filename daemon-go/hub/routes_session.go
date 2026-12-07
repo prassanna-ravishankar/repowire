@@ -188,8 +188,7 @@ func (h *Hub) handleSessionUpdate(w http.ResponseWriter, r *http.Request) {
 		turn = &ts
 	}
 	if status != nil || turn != nil {
-		_ = h.session.reg.ReportStatus(ctx, resolved, status, turn)
-		h.replayAtIdle(resolved)
+		h.reportStatus(ctx, resolved, status, turn, h.session.reg.ReportStatus)
 	}
 	if req.Model != nil {
 		if _, err := h.session.reg.UpdateModelByName(ctx, identifier, *req.Model); err != nil {
@@ -232,6 +231,9 @@ type PendingDelivery struct {
 	CreatedAt     string           `json:"created_at"`
 	ExpiresAt     string           `json:"expires_at"`
 	MessageID     string           `json:"message_id,omitempty"`
+	// Question marks an ask row that is a structured question, so its
+	// reader shows the option_id form of the reply hint.
+	Question bool `json:"question,omitempty"`
 }
 
 // PendingDeliveriesResponse mirrors asks.py PendingDeliveriesResponse.
@@ -353,7 +355,17 @@ func (h *Hub) pendingDelivery(d state.QueuedDelivery) PendingDelivery {
 		CreatedAt:     d.CreatedAt,
 		ExpiresAt:     d.ExpiresAt,
 		MessageID:     queuedMessageID(d),
+		Question:      h.queuedQuestion(d),
 	}
+}
+
+// queuedQuestion reports whether queued row d is an open structured question.
+func (h *Hub) queuedQuestion(d state.QueuedDelivery) bool {
+	if d.CorrelationID == nil || h.ask == nil || h.ask.asks == nil {
+		return false
+	}
+	ask, ok := h.ask.asks.Get(*d.CorrelationID)
+	return ok && ask.Question != nil
 }
 
 // readableDrainer drains only rows a reader can take, parking the rest in the
@@ -369,6 +381,10 @@ type readableDrainer interface {
 // rule 3). The check and the delete are one transaction, so no row leaves
 // the queue unchecked.
 func (h *Hub) drainReadable(ctx context.Context, id proto.PeerID, maxResults int) ([]state.QueuedDelivery, error) {
+	// The socket replay lists, writes, then deletes: holding the peer's queue
+	// lock keeps this drain from handing out a row it is writing.
+	unlock := h.lockQueue(id)
+	defer unlock()
 	store, ok := h.session.store.(readableDrainer)
 	if !ok {
 		return h.session.store.DrainDeliveries(ctx, string(id), maxResults, time.Time{})

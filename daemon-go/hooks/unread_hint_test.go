@@ -76,3 +76,32 @@ func TestReminderSkipsAQuestionRepliedByMessageID(t *testing.T) {
 		t.Fatalf("reminder = %q", block)
 	}
 }
+
+// A question the Stop drains from the queue shows its option_id hint, and is
+// not listed again as a reminder in the same Stop.
+func TestStopShowsAQueuedQuestionOnce(t *testing.T) {
+	hookTestEnvironment(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/deliveries/pending":
+			_ = json.NewEncoder(w).Encode(map[string]any{"deliveries": []any{map[string]any{
+				"kind": "ask", "correlation_id": "ask-1", "message_id": "msg-1", "from_peer": "alpha", "text": "which region?", "question": true}}})
+		case "/asks/pending":
+			_ = json.NewEncoder(w).Encode(map[string]any{"asks": []any{
+				map[string]any{"correlation_id": "ask-1", "message_id": "msg-1", "from_peer": "alpha", "text": "which region?"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	configureHookTestDaemon(t, server.URL)
+
+	handled := map[string]bool{}
+	block := queuedDeliveryBlock("%1", handled)
+	if !strings.Contains(block, `reply("msg-1", option_id=...)`) {
+		t.Fatalf("drained question = %q", block)
+	}
+	if reminder := reminderBlock("%1", handled); reminder != "" {
+		t.Fatalf("reminded of it again: %q", reminder)
+	}
+}

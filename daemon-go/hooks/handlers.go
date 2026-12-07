@@ -321,10 +321,13 @@ func runStop(backend string, remindersOnly bool) int {
 	}
 	var blocks []string
 	if paneID != "" {
-		if block := queuedDeliveryBlock(paneID); block != "" {
+		handled := handledCIDs(calls)
+		// A question this Stop delivers from the queue is shown once, there,
+		// not again as a reminder.
+		if block := queuedDeliveryBlock(paneID, handled); block != "" {
 			blocks = append(blocks, block)
 		}
-		if block := reminderBlock(paneID, handledCIDs(calls)); block != "" {
+		if block := reminderBlock(paneID, handled); block != "" {
 			blocks = append(blocks, block)
 		}
 	}
@@ -609,7 +612,9 @@ func unreadHint(peerID string) string {
 	return "[repowire] " + count + ` unread message(s): inbox(unread=true) lists them, read(message_id) opens one.`
 }
 
-func queuedDeliveryBlock(paneID string) string {
+// queuedDeliveryBlock drains the pane's queue into one block, and records in
+// delivered the correlation id of each ask it shows.
+func queuedDeliveryBlock(paneID string, delivered map[string]bool) string {
 	result := daemonGet("/deliveries/pending?pane_id=" + url.QueryEscape(paneID))
 	items, _ := result["deliveries"].([]any)
 	if len(items) == 0 {
@@ -621,7 +626,9 @@ func queuedDeliveryBlock(paneID string) string {
 		from, text := firstNonempty(stringValue(delivery, "from_peer"), "?"), strings.TrimSpace(stringValue(delivery, "text"))
 		if stringValue(delivery, "kind") == "ask" && stringValue(delivery, "correlation_id") != "" {
 			cid := stringValue(delivery, "correlation_id")
-			lines = append(lines, formatInboundMessage(from, stringValue(delivery, "from_role"), "", "ask", cid, stringValue(delivery, "message_id"), text), "  "+proto.AskHint(firstNonempty(stringValue(delivery, "message_id"), cid), false))
+			question, _ := delivery["question"].(bool)
+			delivered[cid] = true
+			lines = append(lines, formatInboundMessage(from, stringValue(delivery, "from_role"), "", "ask", cid, stringValue(delivery, "message_id"), text), "  "+proto.AskHint(firstNonempty(stringValue(delivery, "message_id"), cid), question))
 		} else {
 			lines = append(lines, formatInboundMessage(from, stringValue(delivery, "from_role"), "", "notify", "", stringValue(delivery, "message_id"), text))
 		}

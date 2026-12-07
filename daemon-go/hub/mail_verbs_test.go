@@ -576,3 +576,56 @@ func TestSendRefusesAnAmbiguousName(t *testing.T) {
 		}
 	}
 }
+
+// The Stop drain and the socket replay share the peer's queue lock: the
+// drain cannot hand out rows a replay is listing and writing.
+func TestStopDrainWaitsForTheReplay(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	alpha, beta := s.agent(t, "alpha"), s.agent(t, "beta")
+	if err := s.h.reg.UpdateStatus(ctx, beta.id, proto.StatusBusy); err != nil {
+		t.Fatal(err)
+	}
+	s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": string(beta.id), "message": "later"})
+
+	unlock := s.h.lockQueue(beta.id) // a replay in progress
+	drained := make(chan int, 1)
+	go func() {
+		rows, _ := s.h.drainReadable(ctx, beta.id, 10)
+		drained <- len(rows)
+	}()
+	select {
+	case n := <-drained:
+		t.Fatalf("the drain ran during a replay (%d rows)", n)
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	if n := <-drained; n != 1 {
+		t.Fatalf("drained %d rows after the replay, want 1", n)
+	}
+}
+
+// A turn-ending report replays the queue before the peer reads idle, so a
+// live send after the flip cannot overtake older queued mail.
+func TestIdleReportReplaysBeforeTheFlip(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	alpha, oc := s.agent(t, "alpha"), s.runtime(t, "oc-opencode", "opencode", "")
+	if err := s.h.reg.UpdateStatus(ctx, oc.id, proto.StatusBusy); err != nil {
+		t.Fatal(err)
+	}
+	sent := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": string(oc.id), "message": "older"})
+	older := firstRecipient(t, sent)["message_id"]
+
+	online, idle := proto.StatusOnline, proto.TurnIdle
+	queuedAtFlip := -1
+	s.h.reportStatus(ctx, oc.id, &online, &idle, func(ctx context.Context, id proto.PeerID, st *proto.PeerStatus, ts *proto.TurnState) error {
+		left, _ := s.store.ListDeliveries(ctx, string(id), 10, time.Time{})
+		queuedAtFlip = len(left)
+		return s.h.reg.ReportStatus(ctx, id, st, ts)
+	})
+	if queuedAtFlip != 0 {
+		t.Fatalf("%d row(s) still queued when the peer turned idle", queuedAtFlip)
+	}
+	oc.waitFrame(func(f map[string]any) bool { return f["message_id"] == older })
+}
