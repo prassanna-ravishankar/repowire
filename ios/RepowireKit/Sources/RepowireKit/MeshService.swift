@@ -79,8 +79,10 @@ public protocol MeshService: Sendable {
     func everyPeer() async throws -> EveryPeer?
     func transcript(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TranscriptPage
     /// A page of an agent's timeline on the machine it runs on, newest work
-    /// without `before`; `before` is a page's `nextBefore`.
-    func timeline(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TimelinePage
+    /// without `before`; `before` is a page's `nextBefore`. `around` (a
+    /// turn's `session_id:turn_id`) reads from just before that turn to the
+    /// newest: a 404 when it is not among the newest 500 items (#1013).
+    func timeline(peerId: String, limit: Int, before: String?, around: String?, machine: String?) async throws -> TimelinePage
     /// That machine's own event stream. Home's stream does not carry another
     /// machine's chat, so an open thread with an agent there follows this.
     func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error>
@@ -191,5 +193,11 @@ extension MeshService {
     public func thread(correlationId: String, machine: String?) async throws -> AskThread {
         guard machine == nil else { throw MeshError.server(status: 501, message: "Machine-scoped thread reads are unavailable.") }
         return try await thread(correlationId: correlationId)
+    }
+}
+
+extension MeshService {
+    public func timeline(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TimelinePage {
+        try await timeline(peerId: peerId, limit: limit, before: before, around: nil, machine: machine)
     }
 }

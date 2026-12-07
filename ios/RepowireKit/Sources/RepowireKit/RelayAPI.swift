@@ -169,10 +169,11 @@ public struct RelayAPI: MeshService {
         try await on(machine).transcript(peerId: peerId, limit: limit, before: before)
     }
 
-    public func timeline(peerId: String, limit: Int, before: String?, machine: String?) async throws -> TimelinePage {
+    public func timeline(peerId: String, limit: Int, before: String?, around: String?, machine: String?) async throws -> TimelinePage {
         guard Self.isPathSegment(peerId) else { throw MeshError.invalidURL }
         var query = [URLQueryItem(name: "limit", value: String(limit))]
         if let before { query.append(URLQueryItem(name: "before", value: before)) }
+        if let around { query.append(URLQueryItem(name: "around", value: around)) }
         let client = on(machine)
         return try Self.decoder.decode(
             TimelinePage.self, from: await client.data(for: client.request("peers/\(peerId)/timeline", query: query)))

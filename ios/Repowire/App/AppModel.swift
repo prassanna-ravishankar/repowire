@@ -536,9 +536,10 @@ final class AppModel {
 
     /// A page of an agent's timeline, on the machine it runs on: the newest
     /// work without `before`.
-    func timeline(of peer: Peer, limit: Int, before: String?) async throws -> TimelinePage {
+    func timeline(of peer: Peer, limit: Int, before: String?, around: String? = nil) async throws -> TimelinePage {
         guard let service else { throw MeshError.noDaemon }
-        return try await service.timeline(peerId: peer.peerId, limit: limit, before: before, machine: isRemote(peer) ? peer.machineId : nil)
+        return try await service.timeline(
+            peerId: peer.peerId, limit: limit, before: before, around: around, machine: isRemote(peer) ? peer.machineId : nil)
     }
 
     func reloadConversations() async {
@@ -745,8 +746,9 @@ final class AppModel {
     }
 
     /// Opens an agent's work, its Expanded view, on the Agents tab.
-    func showAgent(_ peerId: String) {
-        showAgentRequest = AgentRequest(peerId: peerId)
+    /// Its work in Expanded; `turn` (`session_id:turn_id`) opens it there.
+    func showAgent(_ peerId: String, at turn: String? = nil) {
+        showAgentRequest = AgentRequest(peerId: peerId, turn: turn)
     }
 
     // MARK: Actions
@@ -927,4 +929,5 @@ extension String {
 nonisolated struct AgentRequest: Equatable {
     let id = UUID()
     let peerId: String
+    var turn: String?
 }
