@@ -188,12 +188,18 @@ func recipients(to any) ([]string, error) {
 // circleMembers is everyone a send to circle:<name> reaches: the online,
 // directly addressable peers in that circle, other than the sender.
 // mailKey identifies a recipient for de-duplication: its peer id when the
-// name resolves, else the name as given.
-func (h *Hub) mailKey(name string, circle *string) string {
-	if p, err := h.reg.GetPeerByName(name, circle); err == nil && p != nil {
-		return string(p.PeerID)
+// name resolves, else the name as given (the human, a name@machine address,
+// or an unknown name, which its send then reports). An ambiguous name is
+// refused here: it could be a second copy to a peer already named.
+func (h *Hub) mailKey(name string, circle *string) (string, error) {
+	p, err := h.reg.GetPeerByName(name, circle)
+	if err != nil {
+		return "", routeErr(http.StatusConflict, err.Error())
 	}
-	return name
+	if p != nil {
+		return string(p.PeerID), nil
+	}
+	return name, nil
 }
 
 // mailNames shows recipients as people read them: a circle member's peer id
@@ -270,33 +276,40 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 	seen := map[string]bool{}
 	var names []string
 	circles := map[string]*string{}
-	add := func(name string, in *string) bool {
-		key := h.mailKey(name, in)
-		if seen[key] {
-			return false
+	add := func(name string, in *string) error {
+		key, err := h.mailKey(name, in)
+		if err != nil || seen[key] {
+			return err
 		}
 		seen[key] = true
 		names, circles[name] = append(names, name), in
-		return true
+		return nil
 	}
 	for _, name := range to {
 		if member, ok := strings.CutPrefix(name, "circle:"); ok {
 			for _, id := range h.circleMembers(member, req.FromPeer) {
-				add(id, &member)
+				if err := add(id, &member); err != nil {
+					return SendResult{}, err
+				}
 			}
 			continue
 		}
 		if name == "*" {
 			return SendResult{}, routeErr(http.StatusUnprocessableEntity, `"*" is a recipient of its own: send to "*" alone`)
 		}
-		add(name, circle)
+		if err := add(name, circle); err != nil {
+			return SendResult{}, err
+		}
 	}
 	if len(names) == 0 {
 		return SendResult{}, routeErr(http.StatusUnprocessableEntity, "no one to send to: the circle has no other online peer")
 	}
 	var cc []string
 	for _, name := range req.Cc {
-		key := h.mailKey(name, circle)
+		key, err := h.mailKey(name, circle)
+		if err != nil {
+			return SendResult{}, err
+		}
 		if !seen[key] {
 			seen[key] = true
 			cc = append(cc, name)
@@ -495,6 +508,9 @@ func (h *Hub) replyMail(ctx context.Context, delivery *service.PeerDelivery, req
 		text = *req.Message
 	}
 	from := req.FromPeer
+	if ask, ok := h.ask.asks.Get(ref.thread); ok && ref.msg == nil && me != nil && ask.FromPeerID == me.PeerID {
+		return ReplyResult{}, routeErr(http.StatusUnprocessableEntity, "you sent thread "+ref.id+": reply answers a message you received; use send to @"+string(ask.ToPeerName)+" with in_reply_to to add to it")
+	}
 	if ask := h.replyableAsk(ref.thread, me); ask != nil {
 		switch {
 		case !ask.Closed && (req.OptionID != nil || (ask.Question != nil && text != "")):

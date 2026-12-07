@@ -34,6 +34,8 @@ type Hub struct {
 
 	reg       *peer.Registry
 	transport *service.WebSocketTransport
+	// replaying serializes queue replays per peer (flushQueuedDeliveries).
+	replaying sync.Map
 	router    *service.MessageRouter
 	authToken string
 	// replyOnce makes inbox replies idempotent by the surface's message ref (#725).

@@ -189,6 +189,7 @@ func (h *Hub) handleSessionUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if status != nil || turn != nil {
 		_ = h.session.reg.ReportStatus(ctx, resolved, status, turn)
+		h.replayAtIdle(resolved)
 	}
 	if req.Model != nil {
 		if _, err := h.session.reg.UpdateModelByName(ctx, identifier, *req.Model); err != nil {

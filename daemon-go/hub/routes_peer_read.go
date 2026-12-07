@@ -397,9 +397,9 @@ func (h *Hub) injectionTimesFor(ctx context.Context, peers []*proto.Peer) map[[2
 }
 
 // owedInbound lists, newest first, the open inbound asks p is reminded of
-// (remindsHolder): what its health counts as owed. Mail it already received,
-// such as a plain ask a Claude Code session took from its queue, is not owed,
-// so an old one does not make a healthy peer look stuck.
+// (remindsHolder): what its health counts as owed. Mail it received, such as
+// a plain ask, is not owed, so an old one does not make a healthy peer look
+// stuck.
 func (h *Hub) owedInbound(ctx context.Context, p *proto.Peer) ([]*service.Ask, error) {
 	pending, err := h.asks.PendingForPeer(ctx, p.PeerID, -1, "inbound")
 	if err != nil {
@@ -407,7 +407,7 @@ func (h *Hub) owedInbound(ctx context.Context, p *proto.Peer) ([]*service.Ask, e
 	}
 	owed := pending[:0]
 	for _, ask := range pending {
-		if h.remindsHolder(ask, p) {
+		if h.remindsHolder(ask) {
 			owed = append(owed, ask)
 		}
 	}

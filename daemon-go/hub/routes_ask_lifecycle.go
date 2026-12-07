@@ -1762,8 +1762,8 @@ type PendingAsk struct {
 // remindsHolder reports whether an open inbound ask is one its holder is
 // reminded of, and counted as owed: never the human's mail, otherwise
 // service.RemindsHolder.
-func (h *Hub) remindsHolder(ask *service.Ask, holder *proto.Peer) bool {
-	return !h.sentByHuman(ask) && service.RemindsHolder(ask, holder)
+func (h *Hub) remindsHolder(ask *service.Ask) bool {
+	return !h.sentByHuman(ask) && service.RemindsHolder(ask)
 }
 
 // sentByHuman reports whether ask came from the human, here or on the
@@ -1863,14 +1863,13 @@ func (h *Hub) handlePendingAsks(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	holder, _ := h.ask.reg.GetPeer(resolved)
 	out := PendingAsksResponse{Asks: make([]PendingAsk, 0, len(pending))}
 	for _, ask := range pending {
 		dir := "outbound"
 		if ask.ToPeerID == resolved {
 			dir = "inbound"
 		}
-		if dir == "inbound" && !h.remindsHolder(ask, holder) {
+		if dir == "inbound" && !h.remindsHolder(ask) {
 			// Mail is not a reminder: it reached the recipient's context once
 			// (live, or from the queue). See service.RemindsHolder.
 			continue

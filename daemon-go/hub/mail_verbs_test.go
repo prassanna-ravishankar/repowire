@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket/wsjson"
+
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -366,11 +368,11 @@ func TestPlainMailLeavesAnOpenAskOpen(t *testing.T) {
 	}
 }
 
-// A plain ask to a busy runtime: a Claude Code session in a pane gets it
-// from its queue at Stop and is not reminded of it; OpenCode has no
-// turn-end drain, so it stays a reminder (with the message id its hint
-// names) and counts as owed in its health.
-func TestBusyPlainAskRemindsOnlyWhereItCannotBeQueued(t *testing.T) {
+// A plain ask to a busy runtime waits in the queue, whatever the runtime,
+// and is no reminder: a hook session takes it at Stop, and a runtime with no
+// turn-end drain (OpenCode) gets it over its socket when it reports idle.
+// Only a structured question is a reminder and counts as owed.
+func TestBusyAskWaitsAndIsReplayedAtIdle(t *testing.T) {
 	s := newMailStack(t)
 	s.h.asks = s.asks
 	ctx := context.Background()
@@ -381,31 +383,47 @@ func TestBusyPlainAskRemindsOnlyWhereItCannotBeQueued(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var plain string
 	for _, to := range []proto.PeerID{hooked.id, oc.id} {
 		sent := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": string(to), "message": "review?", "expect_reply": true})
 		if st := firstRecipient(t, sent)["state"]; st != "deferred" {
 			t.Fatalf("send to busy %s = %+v", to, sent)
 		}
+		plain = firstRecipient(t, sent)["message_id"].(string)
+		if queued, err := s.store.ListDeliveries(ctx, string(to), 10, time.Time{}); err != nil || len(queued) != 1 {
+			t.Fatalf("%s's queue = %+v (%v)", to, queued, err)
+		}
+		if rows := s.pendingInbound(t, to); len(rows) != 0 {
+			t.Fatalf("%s is reminded of a plain ask: %+v", to, rows)
+		}
 	}
-	queued, err := s.store.ListDeliveries(ctx, string(hooked.id), 10, time.Time{})
-	if err != nil || len(queued) != 1 {
-		t.Fatalf("the hooked session's queue = %+v (%v)", queued, err)
-	}
-	if rows := s.pendingInbound(t, hooked.id); len(rows) != 0 {
-		t.Fatalf("the hooked session is reminded: %+v", rows)
-	}
-	if left, _ := s.store.ListDeliveries(ctx, string(oc.id), 10, time.Time{}); len(left) != 0 {
-		t.Fatalf("queued for opencode, which never drains it: %+v", left)
-	}
-	rows := s.pendingInbound(t, oc.id)
-	if len(rows) != 1 || !strings.HasPrefix(fmt.Sprint(rows[0].(map[string]any)["message_id"]), "msg-") {
-		t.Fatalf("opencode's reminder = %+v", rows)
-	}
+	question := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": string(oc.id), "message": "which region?",
+		"question": map[string]any{"kind": "choice", "options": []any{map[string]any{"id": "eu", "label": "EU"}}}})
 	for id, want := range map[proto.PeerID]int{hooked.id: 0, oc.id: 1} {
 		p, _ := s.h.reg.GetPeer(id)
 		if owed, _ := s.h.owedInbound(ctx, p); len(owed) != want {
 			t.Fatalf("%s owes %d, want %d", id, len(owed), want)
 		}
+	}
+	if rows := s.pendingInbound(t, oc.id); len(rows) != 1 || rows[0].(map[string]any)["message_id"] != firstRecipient(t, question)["message_id"] {
+		t.Fatalf("opencode's reminder = %+v", rows)
+	}
+
+	// OpenCode's turn ends: its status report replays the queue over its socket.
+	if err := wsjson.Write(ctx, oc.conn, map[string]any{"type": "status", "status": "online", "turn_state": "idle"}); err != nil {
+		t.Fatal(err)
+	}
+	oc.waitFrame(func(f map[string]any) bool { return f["message_id"] == plain })
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		left, _ := s.store.ListDeliveries(ctx, string(oc.id), 10, time.Time{})
+		if len(left) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("still queued after the replay: %+v", left)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
@@ -467,6 +485,9 @@ func TestMailVerbsRefuseOutsiders(t *testing.T) {
 	s.mail(t, "forward", http.StatusNotFound, map[string]any{"from_peer": string(gamma.id), "message_id": mid, "to": "alpha-claude-code"})
 	s.mail(t, "wait", http.StatusForbidden, map[string]any{"from_peer": string(gamma.id), "id": thread, "timeout_seconds": 1})
 	s.mail(t, "wait", http.StatusNotFound, map[string]any{"from_peer": string(gamma.id), "id": mid, "timeout_seconds": 1})
+	// The asker adds to its own thread with send, not reply (which would go
+	// back to itself).
+	s.mail(t, "reply", http.StatusUnprocessableEntity, map[string]any{"from_peer": string(alpha.id), "message_id": thread, "message": "also this"})
 	if _, err := s.h.readMessage(ctx, mid, gamma.id, true); err == nil {
 		t.Fatal("gamma read beta's message")
 	}
@@ -524,4 +545,34 @@ func TestCopiesCarryTheirLink(t *testing.T) {
 		t.Fatalf("forward = %+v, gamma's record = %+v", fwd, rec)
 	}
 	_ = gamma
+}
+
+// A name that matches peers in several circles is refused, not guessed at,
+// for a sender with no circle to scope it: it could be a second copy to a
+// peer already named. (In a circle, the name resolves to one peer, and the
+// send delivers to that one.)
+func TestSendRefusesAnAmbiguousName(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	var twins []proto.PeerID
+	for _, c := range []string{"1", "2"} {
+		w := s.connect(t, map[string]any{"display_name": "twin", "circle": c, "backend": "opencode", "role": "agent", "path": "/work/twin"}, nil)
+		if _, ok := s.h.reg.ApplyNativeName(ctx, w.id, "lexer"); !ok {
+			t.Fatal("rename")
+		}
+		twins = append(twins, w.id)
+	}
+	for _, body := range []map[string]any{
+		{"to": []string{string(twins[0]), "lexer"}},
+		{"to": string(twins[0]), "cc": []string{"lexer"}},
+	} {
+		body["from_peer"], body["message"] = "repowire-cli", "hi"
+		resp := postJSON(t, s.srv.URL+"/send", body)
+		var detail map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&detail)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusConflict || !strings.Contains(fmt.Sprint(detail), "ambiguous") {
+			t.Fatalf("send %v: %d %v", body, resp.StatusCode, detail)
+		}
+	}
 }

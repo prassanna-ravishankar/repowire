@@ -713,14 +713,13 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		params.Attachments = nil
 	}
 
-	// A busy recipient is not interrupted. One whose turn-end hook drains the
-	// durable queue gets the ask from there, as a notify; any other runtime is
-	// reminded of it at idle by /asks/pending (RemindsHolder).
+	// A busy recipient is not interrupted: the ask waits in the durable
+	// queue, as a notify does, and is replayed when the turn ends (by the
+	// Stop hook where one drains it, else over the peer's socket when it
+	// reports idle; see hub replayAtIdle).
 	if wsRecipientBusy(target) {
-		if QueueDrainedAtTurnEnd(target) {
-			if err := d.queueAsk(ctx, params, from, target, msg, pull); err != nil {
-				return AskResult{}, err
-			}
+		if err := d.queueAsk(ctx, params, from, target, msg, pull); err != nil {
+			return AskResult{}, err
 		}
 		return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil
 	}
@@ -786,20 +785,11 @@ func frameFits(text string, attachments []map[string]any, recall string) error {
 // sender is told, never left waiting on a copy that does not exist.
 var ErrQueueUnavailable = errors.New("delivery: durable queue unavailable")
 
-// QueueDrainedAtTurnEnd reports whether p takes its durable queue at the end
-// of each turn: a pane-backed Claude Code or Codex session, whose Stop hook
-// drains it. Other runtimes (OpenCode, Pi) receive queued rows only when they
-// reconnect.
-func QueueDrainedAtTurnEnd(p *proto.Peer) bool {
-	return p != nil && (p.Backend == proto.AgentClaudeCode || p.Backend == proto.AgentCodex) && p.PaneID != nil && *p.PaneID != ""
-}
-
 // RemindsHolder reports whether an open ask is something its holder is
-// reminded of until it answers: a structured question always; a plain ask
-// only for a runtime that cannot take it from the queue at turn end, for
-// which the idle reminder is how a deferred ask reaches it.
-func RemindsHolder(ask *Ask, holder *proto.Peer) bool {
-	return ask.Question != nil || (holder != nil && !QueueDrainedAtTurnEnd(holder))
+// reminded of, and owes, until it answers: a structured question. A plain
+// ask is mail, delivered into the session once (live, or from the queue).
+func RemindsHolder(ask *Ask) bool {
+	return ask.Question != nil
 }
 
 func wsRecipientBusy(peer *proto.Peer) bool {

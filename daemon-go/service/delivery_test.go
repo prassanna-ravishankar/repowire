@@ -556,25 +556,19 @@ func inPane(p *proto.Peer, backend proto.AgentType) *proto.Peer {
 	return p
 }
 
-// A busy recipient is never interrupted. A Claude Code or Codex session in a
-// pane takes the ask from its queue at Stop; OpenCode, Pi and a pane-less
-// session have no turn-end drain, so nothing is queued and their idle
-// reminder (RemindsHolder) carries it.
-func TestBusyAskGoesWhereTheRuntimeTakesIt(t *testing.T) {
-	cases := []struct {
-		name   string
-		target *proto.Peer
-		queued bool
-	}{
-		{"claude-code in a pane", inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentClaudeCode), true},
-		{"codex in a pane", inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentCodex), true},
-		{"claude-code without a pane", &proto.Peer{PeerID: "repow-default-bbbb", DisplayName: "beta", Circle: "default", Status: proto.StatusBusy, Role: proto.RoleAgent, Backend: proto.AgentClaudeCode}, false},
-		{"opencode", inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentOpenCode), false},
-		{"pi", inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentPi), false},
+// A busy recipient is never interrupted, whatever its runtime: the ask
+// waits in the durable queue, as a notify does, and only a structured
+// question is a reminder.
+func TestBusyAskWaitsInTheQueueForEveryRuntime(t *testing.T) {
+	cases := map[string]*proto.Peer{
+		"claude-code in a pane":      inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentClaudeCode),
+		"claude-code without a pane": {PeerID: "repow-default-bbbb", DisplayName: "beta", Circle: "default", Status: proto.StatusBusy, Role: proto.RoleAgent, Backend: proto.AgentClaudeCode},
+		"opencode":                   inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentOpenCode),
+		"pi":                         inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentPi),
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			reg := &fakeRegistry{peers: []*proto.Peer{c.target}}
+	for name, target := range cases {
+		t.Run(name, func(t *testing.T) {
+			reg := &fakeRegistry{peers: []*proto.Peer{target}}
 			f := &fakeTransport{ackFrame: map[string]any{"status": "injected"}}
 			q := &fakeQueue{}
 			d := NewPeerDelivery(reg, newRouterWithFake(f), f, NewAskTracker(0), q)
@@ -582,20 +576,13 @@ func TestBusyAskGoesWhereTheRuntimeTakesIt(t *testing.T) {
 			if err != nil || ask.Transport != "deferred" || f.lastTarget != "" {
 				t.Fatalf("busy ask = %+v, %v (injected at %q)", ask, err, f.lastTarget)
 			}
-			if got := len(q.enqueued) == 1; got != c.queued {
-				t.Fatalf("queued = %+v, want queued %v", q.enqueued, c.queued)
-			}
-			if c.queued && (q.enqueued[0].CorrelationID == nil || *q.enqueued[0].CorrelationID != "cid-busy") {
-				t.Fatalf("queued row = %+v", q.enqueued[0])
-			}
-			plain := &Ask{CorrelationID: "cid-busy"}
-			if RemindsHolder(plain, c.target) == c.queued {
-				t.Fatalf("RemindsHolder(plain ask) = %v, want %v", !c.queued, !c.queued)
-			}
-			if !RemindsHolder(&Ask{Question: map[string]any{"kind": "choice"}}, c.target) {
-				t.Fatal("a structured question is always a reminder")
+			if len(q.enqueued) != 1 || q.enqueued[0].CorrelationID == nil || *q.enqueued[0].CorrelationID != "cid-busy" {
+				t.Fatalf("queued = %+v", q.enqueued)
 			}
 		})
+	}
+	if RemindsHolder(&Ask{CorrelationID: "cid"}) || !RemindsHolder(&Ask{Question: map[string]any{"kind": "choice"}}) {
+		t.Fatal("only a structured question is a reminder")
 	}
 }
 

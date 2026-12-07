@@ -240,7 +240,7 @@ func TestQueuedOrFailedNotifyDoesNotUseTheWindow(t *testing.T) {
 
 func TestBusyAskDoesNotUseTheWindow(t *testing.T) {
 	ctx := context.Background()
-	d, r := recallDelivery(t, &fakeTransport{ackFrame: map[string]any{"status": "accepted"}}, nil)
+	d, r := recallDelivery(t, &fakeTransport{ackFrame: map[string]any{"status": "accepted"}}, &fakeQueue{})
 	orch, _ := d.reg.GetPeer("repow-default-oooo")
 	orch.Status = proto.StatusBusy
 	res, err := d.DeliverAsk(ctx, DeliverAskParams{FromPeer: "mobile", ToPeer: "orchestrator", Text: testflightReport, CorrelationID: "ask-busy"})
