@@ -329,8 +329,11 @@ function DashboardInner() {
       if (e.key === "c") go("chat");
       else if (e.key === "a" && mainView !== "agents") go("agents");
       else if (e.key === "t") switchAgent();
-      else if (e.key === "/" && mainView === "chat") {
-        document.querySelector<HTMLTextAreaElement>("[data-testid=composer]")?.focus();
+      else if (e.key === "/") {
+        // Chat's composer, or the one under an agent's work.
+        const composer = document.querySelector<HTMLTextAreaElement>("[data-testid=composer]");
+        if (!composer) return;
+        composer.focus();
       } else return;
       e.preventDefault();
     };
@@ -426,6 +429,8 @@ function DashboardInner() {
               apiBase={API_BASE}
               target={targetOf(selectedPeer)}
               signal={agentSignal + refreshSignal}
+              conversationSignal={convSignal + refreshSignal}
+              scopeKey={scopeKey ?? undefined}
               keys={!anyDialog}
               onBack={() => setSelectedPeerId(null)}
               onMessage={() => talkTo(selectedPeer.peer_id)}

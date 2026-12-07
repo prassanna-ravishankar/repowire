@@ -101,6 +101,8 @@ Opening an agent shows its work as a tree, newest at the bottom, read from `GET 
 
 Opening an agent from the Agents list shows this, its **Expanded** view. The header shows the agent's status, backend and folder, and the **Simplified** | **Expanded** switch: **Simplified** (or `m`) opens it in Chat. For an agent on this machine it also has **Restart** (`POST /peers/{id}/restart`, with its progress) and **Unregister** (`DELETE /peers/{id}`). Esc goes back to the list.
 
+Under the work is Chat's composer, sending to this agent: the same **Message <name>**, attachments and send as in Chat. While the agent has an open ask that takes a written answer, it reads **Reply to <name>** and your message answers it, as in Chat; dismiss **Replying to** to send a new message instead. It reads only the agent's open asks (`GET /conversation?peer=<id>&zoom=direct&limit=1`), again on each conversation event. A choice or approval is answered by its chips in Chat. It does not take the keys when the view opens, so `m` and Esc still work; `/` focuses it.
+
 See [Tool calls in a transcript turn](../../reference/http-api.md#tool-calls-in-a-transcript-turn) for the shape.
 
 **Broadcast** (in the Agents **⋯** menu) sends one message to every online agent in every circle. It is mesh-wide, so it is not part of a peer's composer: the dialog lists the agents on this machine it will reach and asks for that count before sending. Agents on your other machines in a shared cross-machine circle are reached too; the dialog says so, and the result names them (sent, queued, failed, or unconfirmed) beside the local ones the daemon reached. It uses `POST /broadcast` from the dashboard.
@@ -113,7 +115,7 @@ See [Tool calls in a transcript turn](../../reference/http-api.md#tool-calls-in-
 | `a` | Agents |
 | `t` | Switch agent (in Chat) |
 | Cmd-. (Mac) / Ctrl-. | Switch agent, from anywhere, the composer included |
-| `/` | Write (focus the composer) |
+| `/` | Write (focus the composer, in Chat or under an agent's work) |
 | Esc | In the composer: clear the reply target, then leave the composer |
 | `m` | In an agent's work: message it in Chat |
 | `j` / `k` | Move in the Agents list |

@@ -340,6 +340,30 @@ export function useEarlierAsks(apiBase: string, peer: string, openAsks: OpenAsk[
 }
 
 /**
+ * The open asks only, for a composer shown without the conversation (an
+ * agent's Expanded view): its newest answerable one is what a send answers.
+ * Read again whenever `signal` changes; a failed read keeps the last list.
+ */
+export function useOpenAsks(apiBase: string, peer: string, signal: number, scopeKey: string = apiBase): OpenAsk[] {
+  const [state, setState] = useState<{ key: string; asks: OpenAsk[] }>({ key: "", asks: [] });
+  const key = `${scopeKey}|${apiBase}|${peer}`;
+  useEffect(() => {
+    let live = true;
+    getJSON<ConversationPage>(pageURL(apiBase, peer, { limit: "1" }))
+      .then((data) => {
+        if (live) setState({ key, asks: data.open_asks ?? [] });
+      })
+      .catch(() => {
+        // The composer then sends a new message; the counts still say an ask waits.
+      });
+    return () => {
+      live = false;
+    };
+  }, [apiBase, peer, key, signal]);
+  return state.key === key ? state.asks : [];
+}
+
+/**
  * One row per conversation with its counts, and the every-agent row (`*`)
  * with the totals. `loaded` once the daemon has answered; a failed read keeps
  * the last rows.
