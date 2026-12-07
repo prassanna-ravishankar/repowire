@@ -213,7 +213,11 @@ struct ChatView: View {
 
     private var bottomBar: some View {
         VStack(spacing: Theme.Space.xs) {
-            if !feed.pinned.isEmpty { PinnedAsks(items: feed.pinned, feed: feed) }
+            if !feed.pinned.isEmpty {
+                PinnedAsks(
+                    title: feed.pinned.count == 1 ? "Earlier question" : "\(feed.pinned.count) earlier questions", items: feed.pinned,
+                    feed: feed, identifier: "chat.pinned")
+            }
             if let key {
                 Composer(
                     key: key, focused: $chat.composing, attachments: $attachments, replyTo: chat.replyTarget(in: feed.items),
@@ -243,29 +247,36 @@ struct ChatView: View {
 /// This agent's open asks older than the loaded pages, pinned above the
 /// composer and answerable there: the counts say they need you, so they are
 /// never off screen. Paging up to one moves it into the thread.
-private struct PinnedAsks: View {
+/// Open asks above the composer, as the thread's cards: Chat's earlier
+/// questions, Expanded's Needs you. Each leaves once answered.
+struct PinnedAsks: View {
+    let title: String
     let items: [ConversationItem]
     let feed: ChatFeed
+    let identifier: String
     /// Grows with the text size, so a pinned card is not clipped to a line.
     @ScaledMetric(relativeTo: .body) private var maxHeight = Theme.Size.pinnedAsks
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            Text(items.count == 1 ? "Earlier question" : "\(items.count) earlier questions")
+            Text(title)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.Palette.muted)
                 .padding(.horizontal, Theme.Space.xs)
+            // As tall as its cards (a scroll view's ideal height), scrolling
+            // only past the most it takes.
             ScrollView {
                 VStack(spacing: Theme.Space.s) {
-                    ForEach(items) { AskCard(item: $0, text: feed.body(of: $0)) }
+                    ForEach(items) { AskCard(item: $0, text: feed.body(of: $0), compact: true) }
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxHeight: min(maxHeight, Theme.Size.pinnedAsksMax))
+            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, Theme.Space.m)
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("chat.pinned")
+        .accessibilityIdentifier(identifier)
     }
 }
 

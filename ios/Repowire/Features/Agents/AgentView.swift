@@ -21,6 +21,10 @@ struct AgentView: View {
     /// still rests there, until the reader scrolls (the end rule waits).
     @State private var opened: String?
     @State private var placed = false
+    /// The keyboard is up: Needs you steps aside. Set once it has shown and
+    /// cleared once it has hidden, so the bar never changes with the keyboard in
+    /// one layout (that left a blank band the strip's height, 1 run in 4).
+    @State private var typing = false
     @State private var window = TimelineWindow()
     @State private var loaded = false
     @State private var loadingOlder = false
@@ -124,19 +128,32 @@ struct AgentView: View {
         // Chat's composer, answering as Chat does: the agent's newest open
         // ask that takes a written answer, unless dismissed. A send brings
         // the reader to the newest work, where it lands as a prompt.
+        // Above it, as on the web: each choice or approval waiting on you, as
+        // Chat's card, answered by its chips; it leaves once answered. While
+        // you type it steps aside: with the keyboard up it would leave the
+        // work no room at large text.
         .safeAreaBar(edge: .bottom) {
-            Composer(
-                key: model.conversationKey(peer), focused: $chat.composing, attachments: $attachments,
-                replyTo: chat.replyTarget(in: feed.items), dismissReply: { chat.dismissReply(in: feed.items) }
-            ) {
-                chat.replyTo = nil
-                follow.jumped()
-                position.scrollTo(y: end.y)
+            VStack(spacing: Theme.Space.xs) {
+                if !feed.needsChips.isEmpty && !typing {
+                    PinnedAsks(title: "Needs you", items: feed.needsChips, feed: feed, identifier: "agent.needsYou")
+                }
+                Composer(
+                    key: model.conversationKey(peer), focused: $chat.composing, attachments: $attachments,
+                    replyTo: chat.replyTarget(in: feed.items), dismissReply: { chat.dismissReply(in: feed.items) }
+                ) {
+                    chat.replyTo = nil
+                    follow.jumped()
+                    position.scrollTo(y: end.y)
+                }
             }
+            .environment(chat)
         }
+        .sheet(item: $chat.reading) { ReadTextSheet(item: $0) }
         .scrollDismissesKeyboard(.interactively)
         .attachmentDrop(into: $attachments)
         .simultaneousGesture(TapGesture().onEnded { chat.composing = false })
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in typing = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in typing = false }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {

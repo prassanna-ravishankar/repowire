@@ -37,7 +37,7 @@ import SwiftUI
     }
 
     private func openAsk(in items: [ConversationItem]) -> ConversationItem? {
-        items.last { $0.isOpenAsk && !$0.isApproval && $0.id != dismissedAsk }
+        items.last { $0.isOpenAsk && !$0.takesChips && $0.id != dismissedAsk }
     }
 }
 

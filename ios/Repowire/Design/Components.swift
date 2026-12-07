@@ -281,3 +281,58 @@ struct CalmEmpty: View {
         }
     }
 }
+
+/// Lays its views out in rows, left to right, starting a row when the next
+/// view would pass the width: an ask's chips, side by side while they fit.
+struct WrappingRow: Layout {
+    var spacing: CGFloat = Theme.Space.s
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        var size = CGSize.zero
+        for (index, row) in rows(for: subviews, width: proposal.width ?? .infinity).enumerated() {
+            var width: CGFloat = 0
+            var height: CGFloat = 0
+            for item in row {
+                width += item.width
+                height = max(height, item.height)
+            }
+            width += spacing * CGFloat(max(0, row.count - 1))
+            size.width = max(size.width, width)
+            size.height += height + (index > 0 ? spacing : 0)
+        }
+        return size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var index = 0
+        var y = bounds.minY
+        for row in rows(for: subviews, width: bounds.width) {
+            var x = bounds.minX
+            for size in row {
+                subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+                x += size.width + spacing
+                index += 1
+            }
+            var height: CGFloat = 0
+            for size in row { height = max(height, size.height) }
+            y += height + spacing
+        }
+    }
+
+    /// Each view at its own size, a view wider than the row given the row.
+    private func rows(for subviews: Subviews, width: CGFloat) -> [[CGSize]] {
+        var rows: [[CGSize]] = [[]]
+        var used: CGFloat = 0
+        for subview in subviews {
+            var size = subview.sizeThatFits(.unspecified)
+            size.width = min(size.width, width)
+            if !rows[rows.count - 1].isEmpty, used + spacing + size.width > width {
+                rows.append([])
+                used = 0
+            }
+            used += (rows[rows.count - 1].isEmpty ? 0 : spacing) + size.width
+            rows[rows.count - 1].append(size)
+        }
+        return rows
+    }
+}

@@ -158,6 +158,9 @@ public struct ConversationItem: Codable, Hashable, Sendable, Identifiable {
     public var isOpenAsk: Bool { kind == .ask && state == "open" && !isFromHuman }
     /// An open ask that approves or denies a waiting tool call.
     public var isApproval: Bool { questionScope == "tool_permission" }
+    /// An ask answered by its chips (a choice, or an approval), not by the
+    /// composer: the web's split, so a written answer goes to the rest.
+    public var takesChips: Bool { isApproval || questionKind == "choice" }
     /// Unread, and the human's to read: the web marks these read once seen.
     public var isUnreadForHuman: Bool { unread == true && source == "inbox" && !isFromHuman }
 

@@ -141,6 +141,54 @@ final class FlowTests: XCTestCase {
         app.element("composer.replyTo").waitToDisappear()
     }
 
+    /// Expanded shows a waiting approval above its composer as Chat's card,
+    /// answered by its chips there; once answered it leaves.
+    func testExpandedShowsAnApprovalThatNeedsYouAndItLeavesOnceAnswered() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        let needs = app.element("agent.needsYou").waitToAppear()
+        XCTAssertTrue(needs.staticTexts["Needs you"].exists)
+        let card = needs.descendants(matching: .any)["question.ask-backend-1"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5), "The approval waits above the composer")
+        XCTAssertFalse(app.element("composer.replyTo").exists, "An approval is not answered in words")
+        card.buttons["question.allow"].tap()
+        app.element("agent.needsYou").waitToDisappear(10)
+    }
+
+    /// At the largest text a waiting approval still shows its answers above
+    /// the composer: the body gives way, and a tap on it reads it all.
+    func testAtTheLargestTextAWaitingApprovalKeepsItsAnswersInView() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        let needs = app.element("agent.needsYou").waitToAppear()
+        let card = needs.descendants(matching: .any)["question.ask-backend-1"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        let allow = card.buttons["question.allow"]
+        let field = app.visibleComposer()
+        XCTAssertTrue(allow.isHittable && allow.frame.maxY <= field.frame.minY, "Allow in view above the composer: \(allow.frame)")
+        card.descendants(matching: .any)["question.body"].tap()
+        XCTAssertTrue(app.staticTexts["readText.body"].waitToAppear().label.contains("state.db fixtures"))
+    }
+
+    /// A choice waits as a card, and the composer stays a new message: only
+    /// a question without options takes a written answer, as on the web.
+    func testAChoiceWaitsAsACardNotAsAReply() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.chat(with: "docs")
+        app.element("question.ask-docs-1").waitToAppear()
+        XCTAssertFalse(app.element("composer.replyTo").exists, "Chat's composer does not reply to a choice")
+        app.viewSwitch("Expanded").tap()
+        let needs = app.element("agent.needsYou").waitToAppear()
+        XCTAssertTrue(needs.descendants(matching: .any)["question.ask-docs-1"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.element("composer.replyTo").isHittable, "Nor does Expanded's")
+    }
+
     /// Expanded's composer answers as Chat's does: the agent's open question
     /// that takes a written answer, until you dismiss it to send a new
     /// message; the answer settles it in Chat.
@@ -541,6 +589,9 @@ final class FlowTests: XCTestCase {
         // Finished, it is folded; a tap opens its calls and its answer.
         let review = app.buttons["call.tc-review"]
         XCTAssertFalse(app.buttons["call.tc-r1"].exists)
+        // Clear of the header: the approval under Needs you lifts the work.
+        let header = app.navigationBars.firstMatch.frame.maxY + 60
+        for _ in 0..<4 where review.frame.minY < header { app.swipeDown(velocity: .slow) }
         review.tap()
         app.buttons["call.tc-r1"].waitToAppear()
         app.buttons["agent.info"].tap()
@@ -605,7 +656,10 @@ final class FlowTests: XCTestCase {
             app.reveal(app.buttons["peer.backend"]).tap()
             let field = app.visibleComposer()
             let newest = app.bubble("Building the state package").waitToAppear()
-            func gap() -> CGFloat { field.frame.minY - newest.frame.maxY }
+            // The bar starts at the approval waiting above the composer, and
+            // while you type, at the composer (the cards step aside).
+            let needs = app.element("agent.needsYou")
+            func gap() -> CGFloat { (needs.exists ? needs.frame.minY : field.frame.minY) - newest.frame.maxY }
             func settled() -> CGFloat {
                 var last = gap()
                 for _ in 0..<10 {
@@ -622,7 +676,8 @@ final class FlowTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(opening, 0, "The newest row clears the composer at \(size)")
             field.tap()
             app.keyboards.firstMatch.waitToAppear()
-            XCTAssertEqual(settled(), opening, accuracy: 1, "At its end with the keyboard up at \(size)")
+            // Typing, the bar's top is the composer, its field 2 pt inside it.
+            XCTAssertEqual(settled(), opening, accuracy: needs.exists ? 1 : 3, "At its end with the keyboard up at \(size)")
             // A tap on the work ends editing; the run's text is not a row's
             // button, so nothing folds.
             newest.tap()
