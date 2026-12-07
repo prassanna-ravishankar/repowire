@@ -435,7 +435,7 @@ The dashboard is a surface without a socket of its own. `GET /events/stream?surf
 
 Peer events carry what changed, so a surface patches the peer in place instead of rereading `/peers`: `peer_status` carries `status` and, when the peer has one, `turn_state`, and `peer_online` and `peer_offline` carry the same two fields (see [WebSocket events](websocket-events.md)). Reread `/peers` on events that change who is listed.
 
-`conversation_item` (one of the human's items added or changed) carries `item_id`, `peer`, `kind`, `state`, `op`, `from_role` (`human` for the human's own sends) and `surface` (where it was written: `app`, `web`, `cli`, `telegram`, `slack`), so a surface can echo the human's sends from elsewhere. Pushed `inbox_item` frames carry `from_label`/`to_label` as `GET /inbox` does.
+`conversation_item` (one of the human's items added or changed) carries `item_id`, `peer`, `kind`, `state`, `op`, `from_role` (`human` for the human's own sends) and `surface` (where it was written: `app`, `web`, `cli`, `telegram`, `slack`), so a surface can echo the human's sends from elsewhere. An item's `op: added` always comes before its `op: updated` events, including the read receipt of a send its agent read while it was being delivered. Pushed `inbox_item` frames carry `from_label`/`to_label` as `GET /inbox` does.
 
 `GET /events/stream?since=<event id>` resumes a stream. Its first batch is only the events after that one, as with `GET /events?since`. An id the daemon no longer holds returns the whole window, so nothing is skipped; drop events already seen by `id`. Through the hosted relay a stream is closed after an hour at most, and a client reopens it with `since` set to the last event it received.
 
