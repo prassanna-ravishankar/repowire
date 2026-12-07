@@ -55,7 +55,9 @@ private struct RestsAtEnd: ViewModifier {
         content
             .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { _, geometry in
                 end.measure(geometry)
-                settle()
+                guard !follow.moving, !end.animating, !paused() else { return }
+                guard end.past > 1 || (!follow.holding && end.past < -1) else { return }
+                position.scrollTo(y: end.y)
             }
             .onScrollGeometryChange(for: Edge.self, of: Edge.init) { _, edge in
                 follow.measured(atBottom: edge.atBottom, fits: edge.fits)
@@ -63,17 +65,7 @@ private struct RestsAtEnd: ViewModifier {
             .onScrollPhaseChange { _, phase in
                 end.animating = phase == .animating
                 follow.reader(moving: phase == .tracking || phase == .interacting || phase == .decelerating)
-                // A change while it moved was let be: once still, it rests at its end
-                // (the room grew under an animating scroll, and the thread stayed
-                // past its end, the band blank).
-                if phase == .idle { settle() }
             }
-    }
-
-    private func settle() {
-        guard !follow.moving, !end.animating, !paused() else { return }
-        guard end.past > 1 || (!follow.holding && end.past < -1) else { return }
-        position.scrollTo(y: end.y)
     }
 
     /// The scroll view's facts the follow rules read.
