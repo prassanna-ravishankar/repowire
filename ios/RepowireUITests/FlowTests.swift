@@ -248,6 +248,67 @@ final class FlowTests: XCTestCase {
 
     // MARK: Stickiness and jump
 
+    /// At the largest text the thread rests at its end, the newest message
+    /// just above the composer, never past it with a blank band (#1002).
+    func testAtTheLargestTextTheThreadRestsAtItsEnd() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        let field = app.textViews["composer.text"].waitToAppear()
+        let newest = app.bubble("Slice 2 is the conversation view").waitToAppear()
+        app.assertRestsAtEnd(newest, above: field, "on opening")
+    }
+
+    /// The keyboard shows and hides without the thread leaving its end, at
+    /// either size.
+    func testTheKeyboardShowsAndHidesWithTheThreadAtItsEnd() {
+        for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXXXL"] {
+            let app = XCUIApplication.fixtures(textSize: size)
+            app.launch()
+            let field = app.textViews["composer.text"].waitToAppear()
+            let newest = app.bubble("Slice 2 is the conversation view").waitToAppear()
+            app.assertRestsAtEnd(newest, above: field, "on opening at \(size)")
+            field.tap()
+            app.keyboards.firstMatch.waitToAppear()
+            app.assertRestsAtEnd(newest, above: field, "with the keyboard up at \(size)")
+            // A tap on the thread puts the keyboard away without scrolling it.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+            app.keyboards.firstMatch.waitToDisappear()
+            app.assertRestsAtEnd(newest, above: field, "with the keyboard down at \(size)")
+            app.terminate()
+        }
+    }
+
+    /// A flick past the end bounces back by itself and rests at the end.
+    func testAFlickPastTheEndSettlesAtTheEnd() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        let field = app.textViews["composer.text"].waitToAppear()
+        let newest = app.bubble("Slice 2 is the conversation view").waitToAppear()
+        app.assertRestsAtEnd(newest, above: field, "on opening")
+        app.scrollViews.firstMatch.swipeUp(velocity: .fast)
+        app.assertRestsAtEnd(newest, above: field, "after the flick")
+        XCTAssertFalse(app.buttons["conversation.jump"].exists, "No jump button at the end")
+    }
+
+    /// Scrolled up, a reply that arrives does not move the rows being read.
+    func testAReplyWhileScrolledUpLeavesTheReaderInPlace() {
+        let app = XCUIApplication.fixtures(extra: ["-trickle"])
+        app.launch()
+        app.textViews["composer.text"].waitToAppear()
+        app.bubble("Slice 2 is the conversation view").waitToAppear()
+        app.swipeDown()
+        app.swipeDown()
+        let jump = app.buttons["conversation.jump"].waitToAppear()
+        Thread.sleep(forTimeInterval: 1)
+        let reading = app.staticTexts.allElementsBoundByIndex.first { $0.isHittable && $0.frame.minY > 200 && $0.frame.height > 30 }
+        guard let reading else { return XCTFail("A row in view") }
+        let before = reading.frame
+        let counted = NSPredicate(format: "value CONTAINS 'new'")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: counted, object: jump)], timeout: 15), .completed)
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(reading.frame.minY, before.minY, accuracy: 1, "The row being read stays where it was")
+    }
+
     /// The thread never leaves the screen while you write a long draft, send
     /// it, and the reply lands: each grew the composer or the thread, and the
     /// scroll went past the end of it, so the screen showed nothing (TestFlight 37).

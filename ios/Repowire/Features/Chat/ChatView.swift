@@ -108,20 +108,24 @@ struct ChatView: View {
         // at the top, and grows down from there.
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
-        // Until the reader takes hold of the thread, its end stays in view
-        // as the thread or the room for it changes: the keyboard, a growing
-        // draft, a message growing. Re-pinned in each layout, never by a
-        // scroll after it (that moves text mid-read). Not a size-change
-        // anchor: it moved the offset past the end of the thread on each
-        // change to the composer, and the screen went blank (TestFlight 37).
-        // Watches the whole geometry, offset included: a change of the room
-        // alone was not reported when it came with a scroll (a lazy row
-        // drawn as the thread opened), and the thread stopped short of its
-        // end.
-        .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { old, new in
+        // At rest the thread sits at its end: never past it, held or not,
+        // and until the reader takes hold, never short of it, as the thread
+        // or the room for it changes (the keyboard, a growing draft, a
+        // message growing). Re-pinned in each layout, never by a scroll
+        // after it (that moves text mid-read). Not a size-change anchor: it
+        // moved the offset past the end on each change to the composer, and
+        // the screen went blank (TestFlight 37). SwiftUI also moves a
+        // resting offset by itself after a layout, a top inset past the end
+        // or part of a row short of it (#1002). Watches the whole geometry,
+        // offset included: a change reported alone was missed when it came
+        // with a scroll. Not while the reader's scroll moves (a flick's
+        // bounce) or one of ours animates (the jump button's).
+        .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { _, new in
             let room = End.Room(new)
             end.room = room
-            guard room != End.Room(old), !follow.holding, !follow.moving, !prepending, !rows.isEmpty else { return }
+            end.past = End.past(new)
+            guard !follow.moving, !end.animating, !prepending, !rows.isEmpty else { return }
+            guard end.past > 1 || (!follow.holding && end.past < -1) else { return }
             position.scrollTo(y: room.end)
         }
         .onScrollGeometryChange(for: CGFloat.self, of: \.containerSize.height) { _, height in viewport = height }
@@ -129,6 +133,7 @@ struct ChatView: View {
             follow.measured(atBottom: edge.atBottom, fits: edge.fits)
         }
         .onScrollPhaseChange { _, phase in
+            end.animating = phase == .animating
             follow.reader(moving: phase == .tracking || phase == .interacting || phase == .decelerating)
         }
         .onScrollTargetVisibilityChange(idType: String.self) { visible = $0 }
@@ -217,14 +222,9 @@ struct ChatView: View {
 
     private func scrollToBottom(animated: Bool) {
         guard !rows.isEmpty else { return }
+        // A lazy stack estimates heights it has not drawn; once they settle,
+        // the geometry handler lands it on the true end.
         withAnimation(animated ? Theme.Motion.standard : nil) { position.scrollTo(y: end.room.end) }
-        // A lazy stack estimates heights it has not drawn: once they settle,
-        // land on the true end, even a few points off it (the at-bottom
-        // slack would let a row end under the composer).
-        Task {
-            try? await Task.sleep(for: .milliseconds(80))
-            if !follow.moving, !follow.holding { position.scrollTo(y: end.room.end) }
-        }
     }
 
     /// The page above, keeping the reader's place on the row they were reading.
@@ -293,6 +293,10 @@ struct ChatView: View {
 /// state, so a scroll never redraws the screen.
 private final class End {
     var room = Room()
+    /// How far past its end the thread sits; negative short of it.
+    var past: CGFloat = 0
+    /// A scroll of ours is animating (the jump button's).
+    var animating = false
 
     /// The thread's height, and the room it has between the bars.
     nonisolated struct Room: Equatable {
@@ -312,6 +316,13 @@ private final class End {
         /// end of the thread at the bottom of the room; the top for a thread
         /// that fits.
         var end: CGFloat { max(0, content - container) }
+    }
+
+    /// How far past its end the thread sits, negative short of it. A
+    /// thread that fits ends at the top.
+    static func past(_ geometry: ScrollGeometry) -> CGFloat {
+        geometry.contentOffset.y + geometry.contentInsets.top + geometry.containerSize.height
+            - max(geometry.contentSize.height, geometry.containerSize.height)
     }
 }
 
