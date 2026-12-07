@@ -205,6 +205,9 @@ func (r NotifyResult) Delivered() bool { return r.DeliveryState == "delivered" }
 // Queued reports whether the message was held in the durable queue.
 func (r NotifyResult) Queued() bool { return r.DeliveryState == "queued" }
 
+// Refused reports a live send whose receipt says the session took nothing.
+func (r NotifyResult) Refused() bool { return receiptFailed(r.HookDelivery) }
+
 // AskResult records which transport delivered and the optional hook receipt, so
 // callers write truthful delivery-trace stages (pane_injected vs
 // injection_failed).
@@ -401,7 +404,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	fromSessionID := d.sessionIDForPeer(ctx, fromID)
 	toSessionID := d.sessionIDForPeer(ctx, &target.PeerID)
 
-	if wsRecipientBusy(target) {
+	if wsRecipientWaits(target) {
 		return d.queueNotify(ctx, params, fromID, fromName, target, msg,
 			fmt.Errorf("peer %s is busy and durable queue is unavailable", target.DisplayName), true, pull)
 	}
@@ -717,7 +720,7 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 	// queue, as a notify does, and is replayed when the turn ends (by the
 	// Stop hook where one drains it, else over the peer's socket when it
 	// reports idle; see hub replayAtIdle).
-	if wsRecipientBusy(target) {
+	if wsRecipientWaits(target) {
 		if err := d.queueAsk(ctx, params, from, target, msg, pull); err != nil {
 			return AskResult{}, err
 		}
@@ -792,7 +795,14 @@ func RemindsHolder(ask *Ask) bool {
 	return ask.Question != nil
 }
 
-func wsRecipientBusy(peer *proto.Peer) bool {
+// wsRecipientWaits reports a recipient whose mail goes to the durable queue
+// instead of its socket: one whose client refuses every frame (it takes mail
+// only from its Stop hook's drain), or one that is busy and has no native
+// inbox to accept mail mid-turn.
+func wsRecipientWaits(peer *proto.Peer) bool {
+	if proto.RefusesFrames(peer.Metadata) {
+		return true
+	}
 	if proto.HasCapability(peer.Metadata, proto.CapRuntimeInbox) || proto.HasCapability(peer.Metadata, proto.CapThreadSteering) {
 		return false
 	}

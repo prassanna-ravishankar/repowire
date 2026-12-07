@@ -13,7 +13,7 @@ This is the default path for Claude Code 2.1.224 and newer:
 - Live inbound messages are delivered through Claude's authenticated per-session native inbox. A missing or failed inbox is reported as a delivery failure; Repowire does not synthesize keystrokes as a fallback. The hook is bound to the owning agent PID and exits when that process disappears, so an orphaned hook cannot keep a dead peer's daemon socket alive indefinitely.
 - Native Claude inbox writes return an `accepted` receipt and can reach busy sessions. Claude's own `crossSessionInbound` controls may still hold or refuse the message; Repowire never changes those controls.
 - Non-human deliveries are injected inside a `<peer-message>` envelope carrying sender, type, target, correlation id, and message id when applicable. Dashboard, Telegram, and Slack messages remain direct human instructions.
-- An agent that ends a whole turn still holding a structured question it had before the turn began gets one reminder, as mail from `repowire:reminder`; nothing blocks the end of a turn. On an idle session, that mail starts a turn like any other.
+- An agent that ends a whole turn still holding a structured question it had before the turn began gets one reminder, as mail from `repowire:reminder`; nothing blocks the end of a turn. On an idle session, that mail starts a turn like any other. A session whose hook cannot inject (Claude Code before 2.1.224, hooks-only Codex) has its mail queued, never sent to its socket, and its Stop hook blocks once to hand the mail over.
 
 Deregistration is layered, strongest signal first:
 

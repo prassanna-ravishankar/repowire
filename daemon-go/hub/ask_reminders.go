@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // Open-question reminders (within, not on top of). A peer that finishes a
@@ -21,9 +23,11 @@ import (
 //
 // The turn boundaries come from the peers' own status reports (busy or
 // working starts a turn, an idle report ends it); nothing polls. Each ask is
-// reminded at most once, recorded as its "reminded" trace stage, so a restart
-// does not repeat one, and claimed in memory first, so two turn ends in quick
-// succession cannot both send it.
+// reminded at most once: claimed in memory first, so two turn ends in quick
+// succession cannot both send it, and recorded as its "reminded" trace stage
+// once the mail is delivered or queued, so a restart does not repeat it. A
+// send that fails is not recorded and its claim is released: the next turn
+// end tries again.
 
 // reminderSender is who the reminder comes from; ':' keeps it off any peer's
 // address, as spawnSender.
@@ -51,6 +55,13 @@ func (rm *askReminders) claim(cid string) bool {
 	}
 	rm.claimed[cid] = true
 	return true
+}
+
+// release gives cid back after a failed send, for the next turn end.
+func (rm *askReminders) release(cid string) {
+	rm.mu.Lock()
+	delete(rm.claimed, cid)
+	rm.mu.Unlock()
 }
 
 // wireAskReminders watches peer status for turn ends, once.
@@ -104,24 +115,36 @@ func (h *Hub) remindHeld(ctx context.Context, holder proto.PeerID, start time.Ti
 			}
 		}
 		res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: reminderSender, ToPeer: string(holder), Text: reminderText(ask, id), BypassCircle: true})
-		outcome := "failed"
+		outcome := ""
 		switch {
 		case err != nil:
-		case res.Delivered():
+		case res.Delivered() && !res.Refused():
 			outcome = "delivered"
 		case res.Queued():
 			outcome = "queued"
+		}
+		if outcome == "" {
+			h.reminders.release(ask.CorrelationID)
+			log.Printf("ask %s: reminder to %s not delivered, retried at its next turn end: %v", ask.CorrelationID, holder, err)
+			continue
 		}
 		h.traceAsk(ctx, ask.CorrelationID, "reminded", outcome, ask, nil)
 	}
 }
 
-// reminded reports whether ask cid already had its reminder.
+// stageReader is the read side of the trace ledger traceAsk writes to.
+type stageReader interface {
+	StagesFor(ctx context.Context, traceID string) ([]state.TraceRow, error)
+}
+
+// reminded reports whether ask cid already had its reminder, read from the
+// same ledger the "reminded" stage is written to.
 func (h *Hub) reminded(ctx context.Context, cid string) bool {
-	if h.store == nil {
+	traces, ok := h.deliveryTraces.(stageReader)
+	if !ok {
 		return false
 	}
-	rows, err := h.store.StagesFor(ctx, cid)
+	rows, err := traces.StagesFor(ctx, cid)
 	if err != nil {
 		return true // unknown: never risk a second reminder
 	}

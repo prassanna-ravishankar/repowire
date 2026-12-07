@@ -308,12 +308,12 @@ func runStop(backend string, remindersOnly bool) int {
 	if assistant != "" {
 		postChatTurn(peer, "assistant", assistant, calls, paneID, payload.SessionID, turnID)
 	}
-	// A hooks-only Codex session has no native inbox: its mail waits in the
-	// queue, and this Stop is how it arrives (one open-question reminder
-	// included, as mail). Claude Code and Codex App Server threads get theirs
-	// delivered, so their Stop never blocks.
+	// A session with no native inbox (hooks-only Codex, Claude Code before
+	// 2.1.224) cannot take mail between turns: its mail waits in the queue,
+	// and this Stop is how it arrives (an open-question reminder included).
+	// A session with one gets its mail delivered, so its Stop never blocks.
 	queued := ""
-	if paneID != "" && backend == "codex" {
+	if paneID != "" && stopDrainsQueue(backend) {
 		queued = queuedDeliveryBlock(paneID)
 	}
 	identifier, byPane := peer, false

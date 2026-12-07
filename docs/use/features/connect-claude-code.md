@@ -15,7 +15,7 @@ Six lifecycle events are wired by default:
 | `SessionStart` | Registers the peer with the daemon, spawns the WebSocket hook supervisor, and adds one identity line: the agent's mesh name and circle, how its mail arrives, and which of it is the user's |
 | `UserPromptSubmit` | Lazily repairs a missing pane registration and marks the peer `busy`; adds nothing to the prompt except an unread-mail count in pull mode |
 | `Notification` | Resets the peer to `online` when Claude Code emits an idle prompt |
-| `Stop` | Extracts response + tool calls from the transcript for chat turns, drains any old legacy `/query` FIFO response, and marks the peer `online`. It never blocks: mail arrives through the native inbox, and a structured question the agent still holds is reminded once, by mail |
+| `Stop` | Extracts response + tool calls from the transcript for chat turns, drains any old legacy `/query` FIFO response, and marks the peer `online`. With the native inbox (2.1.224+) it never blocks: mail arrives through the inbox, and a structured question the agent still holds is reminded once, by mail. Without it, the WebSocket hook refuses every frame, so mail waits in the queue and Stop blocks once to hand it over |
 | `StopFailure` | Uses the same stop handler to repair status after API-level stop failures |
 | `SessionEnd` | Tears down the WebSocket hook supervisor, marks the peer `offline` |
 

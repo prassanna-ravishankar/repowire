@@ -65,3 +65,16 @@ func TestStopShowsAQueuedQuestion(t *testing.T) {
 		t.Fatalf("drained question = %q", block)
 	}
 }
+
+// Stop drains the queue exactly for a session without a native inbox: its
+// ws-hook refuses frames, so its mail arrives only here (finding 1).
+func TestStopDrainsOnlyWithoutANativeInbox(t *testing.T) {
+	t.Setenv(claudeMessagingSocketEnv, "")
+	if !stopDrainsQueue("claude-code") || !stopDrainsQueue("codex") {
+		t.Fatal("a session without a native inbox must drain at Stop")
+	}
+	t.Setenv(claudeMessagingSocketEnv, "uds:/tmp/claude.sock")
+	if stopDrainsQueue("claude-code") {
+		t.Fatal("a Claude session with its inbox must not block at Stop")
+	}
+}
