@@ -84,6 +84,28 @@ export function duration(ms: number | null): string {
   return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
+/** A summary's duration: seconds under a minute, then "3m", "1h 02m". */
+export function shortDuration(ms: number): string {
+  const s = Math.floor(Math.max(0, ms) / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+/** "6 tools · 1 subagent": a zero part is left out. */
+export function toolCounts(tools: number, subagents: number): string {
+  const parts: string[] = [];
+  if (tools > 0) parts.push(`${tools} tool${tools === 1 ? "" : "s"}`);
+  if (subagents > 0) parts.push(`${subagents} subagent${subagents === 1 ? "" : "s"}`);
+  return parts.join(" · ");
+}
+
+/** A turn's top-level calls and how many started a subagent, as the summary line counts them. */
+export function ownCounts(calls: ToolCall[]): { tools: number; subagents: number } {
+  return { tools: calls.length, subagents: calls.filter((call) => call.subagent).length };
+}
+
 const SUMMARY_KEYS = ["command", "cmd", "file_path", "path", "pattern", "description", "url", "query", "prompt", "peer_name", "skill"];
 
 /**
@@ -177,6 +199,8 @@ export function useTimeline(
   target: string | undefined,
   signal: number,
   page = 100,
+  /** A turn to open at, as session_id:turn_id: the first read reaches back to it. */
+  anchor?: string,
 ): Timeline & { reload: () => void; hasOlder: boolean; loadingOlder: boolean; loadOlder: () => Promise<void> } {
   const empty: Timeline = { items: [], status: null, message: null, loading: true, error: null, older: null };
   const [state, setState] = useState<Timeline>(empty);
@@ -189,6 +213,11 @@ export function useTimeline(
   const pending = useRef<number | null>(null);
   const seenSignal = useRef(signal);
   const latestRead = useRef<() => void>(() => {});
+  // The anchor not yet read around; a read that reaches it (or finds it gone) clears it.
+  const around = useRef(anchor);
+  useEffect(() => {
+    around.current = anchor;
+  }, [anchor]);
   if (shown !== peerId) {
     setShown(peerId);
     setState(empty);
@@ -203,8 +232,16 @@ export function useTimeline(
     void (async () => {
       try {
         const limit = Math.min(Math.max(depth.current, page), TIMELINE_MAX);
-        const res = await fetchOn(`${apiBase}/peers/${encodeURIComponent(peerId)}/timeline?limit=${limit}`, target, { credentials: "include" });
+        const base = `${apiBase}/peers/${encodeURIComponent(peerId)}/timeline?limit=${limit}`;
+        const anchored = around.current;
+        let res = await fetchOn(anchored ? `${base}&around=${encodeURIComponent(anchored)}` : base, target, { credentials: "include" });
         if (mine !== gen.current) return;
+        if (anchored) {
+          around.current = undefined;
+          // Older than the newest TIMELINE_MAX items, or a daemon without around: the newest page.
+          if (res.status === 404 || res.status === 400) res = await fetchOn(base, target, { credentials: "include" });
+          if (mine !== gen.current) return;
+        }
         if (!res.ok) {
           let detail = `Error ${res.status}`;
           try {
@@ -236,7 +273,9 @@ export function useTimeline(
         setState((prev) => ({ ...prev, loading: false, error: err instanceof Error ? err.message : "failed to read the agent's work" }));
       }
     })();
-  }, [apiBase, peerId, target, page]);
+    // anchor: a new one is read around at once (the ref above holds it).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiBase, peerId, target, page, anchor]);
   useLayoutEffect(() => {
     latestRead.current = read;
   });

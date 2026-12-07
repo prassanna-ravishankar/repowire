@@ -5,7 +5,7 @@
 // the daemon's timeline, which groups the tree; refetched on the agent's chat
 // events. The composer under it sends to the agent, as Simplified's does.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { ArrowLeft, Check, ChevronRight, Loader2, MessageSquare, Wrench, X } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
 import { Dot, EmptyState, InlineError, type Tone } from "../../ui";
@@ -20,7 +20,7 @@ import { sendAddress } from "../lib/machines";
 import { useSticky } from "../lib/sticky";
 import { userTurnView } from "../lib/provenance";
 import { serverSlot, toolLabel } from "../lib/toolName";
-import { callSummary, duration, elapsed, statusOf, tally, useTimeline, walk, type CallStatus, type Subagent, type TimelineItem, type ToolCall } from "../lib/agentTree";
+import { callSummary, duration, elapsed, ownCounts, shortDuration, statusOf, tally, toolCounts, useTimeline, walk, type CallStatus, type Subagent, type TimelineItem, type ToolCall } from "../lib/agentTree";
 
 /** A long turn shows its first and last calls; the middle opens on request. */
 const HEAD = 3;
@@ -40,6 +40,7 @@ export function AgentView({
   signal,
   conversationSignal = 0,
   scopeKey,
+  anchor,
   onBack,
   onMessage,
   onChanged,
@@ -55,6 +56,8 @@ export function AgentView({
   conversationSignal?: number;
   /** What the conversation is read in (the machines), as Chat has it. */
   scopeKey?: string;
+  /** A turn to open at (from a summary line in Simplified). */
+  anchor?: { session_id: string; turn_id: string };
   onBack: () => void;
   onMessage: () => void;
   /** The agent was restarted or unregistered. */
@@ -62,7 +65,8 @@ export function AgentView({
   /** Its keys (m, Esc) are live: false under a dialog. */
   keys?: boolean;
 }) {
-  const timeline = useTimeline(apiBase, peer.peer_id, target, signal);
+  const anchorKey = anchor ? `${anchor.session_id}:${anchor.turn_id}` : undefined;
+  const timeline = useTimeline(apiBase, peer.peer_id, target, signal, 100, anchorKey);
   const items = useMemo(() => timeline.items.filter((item) => item.role === "user" || item.text || item.tool_calls.length > 0), [timeline.items]);
   const ids = useMemo(() => items.map((item) => item.id), [items]);
   const { scroller, content, atEnd, unseen, jump, keep, onScroll } = useSticky(ids);
@@ -71,6 +75,24 @@ export function AgentView({
     keep();
     void timeline.loadOlder();
   };
+  // Opened at a turn: once it is loaded, it is brought into view and marked
+  // for a moment. After the sticky list's own first scroll to the end.
+  const [shownAnchor, setShownAnchor] = useState<string | undefined>(undefined);
+  const [marked, setMarked] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    if (!anchorKey || shownAnchor === anchorKey) return;
+    const item = items.find((it) => it.role === "assistant" && `${it.session_id}:${it.turn_id}` === anchorKey);
+    const row = item ? scroller.current?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(item.id)}"]`) : null;
+    if (!item || !row) return;
+    row.scrollIntoView?.({ block: "start" });
+    setShownAnchor(anchorKey);
+    setMarked(item.id);
+  }, [items, anchorKey, shownAnchor, scroller]);
+  useEffect(() => {
+    if (!marked) return;
+    const timer = window.setTimeout(() => setMarked(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [marked]);
   const running = useMemo(() => items.some((item) => tally(item.tool_calls).running > 0), [items]);
   const now = useNow(running);
 
@@ -141,7 +163,7 @@ export function AgentView({
               )}
               <ol ref={content} className="mx-auto max-w-4xl space-y-4" aria-label="Turns">
                 {items.map((item) => (
-                  <li key={item.id} data-item-id={item.id}>
+                  <li key={item.id} data-item-id={item.id} data-marked={marked === item.id || undefined} className={cn("rounded-md transition-shadow duration-500", marked === item.id && "ring-1 ring-accent/60")}>
                     {item.role === "user" ? <UserTurn item={item} /> : <AssistantTurn item={item} now={now} />}
                   </li>
                 ))}
@@ -207,14 +229,14 @@ function UserTurn({ item }: { item: TimelineItem }) {
 
 function AssistantTurn({ item, now }: { item: TimelineItem; now: number }) {
   const counts = tally(item.tool_calls);
+  const own = ownCounts(item.tool_calls);
   const span = turnSpan(item.tool_calls, now);
   return (
     <div className="border-l-2 border-border pl-3" data-testid="assistant-turn">
       <div className="mb-1 flex flex-wrap items-center gap-x-2 font-mono text-[10px] text-fg-subtle">
         <span className="font-semibold uppercase tracking-[0.12em] text-fg-muted">Turn</span>
         <span title={item.timestamp}>{timeAgo(item.timestamp)}</span>
-        {counts.calls > 0 && <span>{counts.calls} call{counts.calls === 1 ? "" : "s"}</span>}
-        {counts.subagents > 0 && <span>{counts.subagents} subagent{counts.subagents === 1 ? "" : "s"}</span>}
+        {(own.tools > 0 || own.subagents > 0) && <span data-testid="turn-counts">{toolCounts(own.tools, own.subagents)}</span>}
         {counts.running > 0 && <span className="text-warning">{counts.running} running</span>}
         {counts.failed > 0 && <span className="text-danger">{counts.failed} failed</span>}
         {span && <span className="ml-auto tabular-nums">{span}</span>}
@@ -225,7 +247,7 @@ function AssistantTurn({ item, now }: { item: TimelineItem; now: number }) {
   );
 }
 
-/** First start to last end across a turn's own calls; ticking while one runs. */
+/** First start to last end across a turn's own calls, as a summary reads it ("3m"); ticking while one runs. */
 function turnSpan(calls: ToolCall[], now: number): string {
   let start: number | null = null;
   let end: number | null = null;
@@ -238,7 +260,7 @@ function turnSpan(calls: ToolCall[], now: number): string {
     if (!Number.isNaN(e)) end = end === null ? e : Math.max(end, e);
   }
   if (start === null) return "";
-  return duration(Math.max(0, (open ? now : end ?? start) - start));
+  return shortDuration((open ? now : end ?? start) - start);
 }
 
 function Calls({ calls, now }: { calls: ToolCall[]; now: number }) {

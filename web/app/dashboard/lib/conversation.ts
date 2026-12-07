@@ -51,6 +51,20 @@ export interface ConvItem {
   answer?: { text?: string; option_id?: string | null; surface?: string; at?: string };
   resolution?: { state: string; by?: string; by_name?: string; reason?: string; at?: string };
   surface?: string;
+  /** The agent's turn this was sent in, on the last item of that turn (newer daemons). */
+  turn?: AgentTurn;
+}
+
+/** One agent turn as the daemon summarises it from the agent's transcript. */
+export interface AgentTurn {
+  session_id: string;
+  turn_id: string;
+  started_at: string;
+  /** Absent while the turn runs. */
+  ended_at?: string;
+  /** The turn's own tool calls; a subagent's are not counted. */
+  tools: number;
+  subagents: number;
 }
 
 export interface OpenAsk {

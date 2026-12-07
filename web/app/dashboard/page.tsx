@@ -293,7 +293,10 @@ function DashboardInner() {
     [mainView],
   );
 
-  const openAgent = useCallback((peer: Peer | string) => {
+  // The turn an agent's work opens at, when opened from a summary line in Chat.
+  const [agentAnchor, setAgentAnchor] = useState<{ session_id: string; turn_id: string } | undefined>(undefined);
+  const openAgent = useCallback((peer: Peer | string, at?: { session_id: string; turn_id: string }) => {
+    setAgentAnchor(at);
     setSelectedPeerId(typeof peer === "string" ? peer : peer.peer_id);
     setAgentsPage("list");
     setMainView("agents");
@@ -430,6 +433,7 @@ function DashboardInner() {
               target={targetOf(selectedPeer)}
               signal={agentSignal + refreshSignal}
               conversationSignal={convSignal + refreshSignal}
+              anchor={agentAnchor}
               scopeKey={scopeKey ?? undefined}
               keys={!anyDialog}
               onBack={() => setSelectedPeerId(null)}

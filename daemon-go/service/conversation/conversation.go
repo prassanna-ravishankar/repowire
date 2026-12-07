@@ -109,6 +109,22 @@ type Item struct {
 	// MessageID is the msg- id a send of the human's became (the id the
 	// agent's transcript turn names), when exactly one matches (#876).
 	MessageID string `json:"message_id,omitempty"`
+	// Turn is the agent's turn this item was sent in, on the last agent
+	// item of that turn in a Direct page: the summary line under it.
+	Turn *Turn `json:"turn,omitempty"`
+}
+
+// Turn summarises one agent turn from its runtime transcript: when it
+// started (the prompt) and ended (absent while it runs), its own tool calls
+// and how many of them started a subagent. Clients open the agent's work at
+// it by session_id and turn_id (GET /peers/{id}/timeline?around=).
+type Turn struct {
+	SessionID string `json:"session_id"`
+	TurnID    string `json:"turn_id"`
+	StartedAt string `json:"started_at"`
+	EndedAt   string `json:"ended_at,omitempty"`
+	Tools     int    `json:"tools"`
+	Subagents int    `json:"subagents"`
 }
 
 // An item, an open ask and a party that name a peer on another machine by

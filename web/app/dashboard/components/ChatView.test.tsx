@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ChatView, chatAgents, defaultAgent, totals } from "./ChatView";
+import { ChatView, chatAgents, defaultAgent, totals, turnLineText } from "./ChatView";
 import type { ConversationRow } from "../lib/conversation";
 import type { Peer } from "../types";
 
@@ -40,6 +40,21 @@ describe("chatAgents", () => {
   it("takes totals from the daemon's every-agent row, else the sum", () => {
     expect(totals([row("*", 5, 7), row("p-a", 1, 1)])).toEqual({ asks: 5, unread: 7 });
     expect(totals([row("p-a", 1, 2), row("p-b", 2, 0)])).toEqual({ asks: 3, unread: 2 });
+  });
+});
+
+describe("turnLineText", () => {
+  const at = (s: number) => new Date(Date.parse("2026-12-06T10:00:00Z") + s * 1000).toISOString();
+  const now = Date.parse("2026-12-06T12:00:00Z");
+  const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  it("says how long, how many tools and subagents, and when; seconds only under a minute", () => {
+    expect(turnLineText({ session_id: "s", turn_id: "t", started_at: at(0), ended_at: at(185), tools: 6, subagents: 1 }, now)).toBe(`Worked 3m · 6 tools · 1 subagent · ${clock(at(185))}`);
+    expect(turnLineText({ session_id: "s", turn_id: "t", started_at: at(0), ended_at: at(12), tools: 1, subagents: 0 }, now)).toBe(`Worked 12s · 1 tool · ${clock(at(12))}`);
+    expect(turnLineText({ session_id: "s", turn_id: "t", started_at: at(0), ended_at: at(3725), tools: 0, subagents: 2 }, now)).toBe(`Worked 1h 02m · 2 subagents · ${clock(at(3725))}`);
+    // Running: no end, no time.
+    expect(turnLineText({ session_id: "s", turn_id: "t", started_at: at(0), tools: 3, subagents: 0 }, Date.parse(at(80)))).toBe("Working 1m · 3 tools");
+    // Not today: with the date.
+    expect(turnLineText({ session_id: "s", turn_id: "t", started_at: at(0), ended_at: at(30), tools: 0, subagents: 0 }, Date.parse("2026-12-08T09:00:00Z"))).toMatch(/^Worked 30s · .+, /);
   });
 });
 
@@ -104,6 +119,40 @@ describe("ChatView", () => {
     fireEvent.keyDown(composer, { key: "Enter" });
     await waitFor(() => expect(calls.find((c) => c.url === "/conversation")?.body).toMatchObject({ text: "ship it", to: "p-orch" }));
     expect(await screen.findByText("Sent")).toBeTruthy();
+  });
+
+  it("shows the agent's turn as one line under its last message, which opens Expanded there", async () => {
+    const turn = { session_id: "s1", turn_id: "a1", started_at: "2026-12-06T10:00:00Z", ended_at: "2026-12-06T10:03:10Z", tools: 6, subagents: 1 };
+    const said = (id: string, text: string, at: string, extra = {}) => ({ id, source: "inbox", kind: "message", type: "notify", peer: "p-orch", from: { peer_id: "p-orch", name: "orch", role: "agent" }, to: { name: "human", role: "human" }, excerpt: text, text, created_at: at, ...extra });
+    stub([said("inb-a", "tests running", "2026-12-06T10:01:00Z"), said("inb-b", "review done", "2026-12-06T10:03:00Z", { turn })]);
+    const rows = [row("p-orch", 0, 0, { role: "orchestrator" })];
+    const onOpenAgent = vi.fn();
+    render(<ChatView apiBase="" signal={0} agents={chatAgents(rows, [ORCH])} rows={rows} peer="p-orch" onPeer={() => {}} onMarkRead={() => {}} onOpenAgent={onOpenAgent} />);
+    const line = await screen.findByTestId("turn-line");
+    expect(screen.getAllByTestId("turn-line")).toHaveLength(1);
+    expect(line.textContent).toMatch(/^Worked 3m · 6 tools · 1 subagent · /);
+    expect(line.closest("li")?.getAttribute("data-item-id")).toBe("inb-b");
+    fireEvent.click(line);
+    expect(onOpenAgent).toHaveBeenCalledWith("p-orch", turn);
+  });
+
+  it("ticks a running turn's line: seconds, then minutes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.setSystemTime(new Date("2026-12-06T10:00:50Z"));
+      const turn = { session_id: "s1", turn_id: "a2", started_at: "2026-12-06T10:00:00Z", tools: 3, subagents: 0 };
+      stub([{ id: "inb-c", source: "inbox", kind: "message", type: "notify", peer: "p-orch", from: { peer_id: "p-orch", name: "orch", role: "agent" }, to: { name: "human", role: "human" }, excerpt: "on it", text: "on it", created_at: "2026-12-06T10:00:30Z", turn }]);
+      const rows = [row("p-orch", 0, 0, { role: "orchestrator" })];
+      render(<ChatView apiBase="" signal={0} agents={chatAgents(rows, [ORCH])} rows={rows} peer="p-orch" onPeer={() => {}} onMarkRead={() => {}} />);
+      const line = await screen.findByTestId("turn-line");
+      expect(line.textContent).toBe("Working 50s · 3 tools");
+      // Not a button without a live agent to open.
+      expect(line.tagName).toBe("P");
+      for (let i = 0; i < 12; i++) await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(line.textContent).toBe("Working 1m · 3 tools");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("is the Simplified view; Expanded opens the agent's work", async () => {
