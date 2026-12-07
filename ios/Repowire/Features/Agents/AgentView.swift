@@ -124,15 +124,25 @@ struct AgentView: View {
         // Chat's composer, answering as Chat does: the agent's newest open
         // ask that takes a written answer, unless dismissed. A send brings
         // the reader to the newest work, where it lands as a prompt.
+        // Above it, as on the web: each choice or approval waiting on you, as
+        // Chat's card, answered by its chips; it leaves once answered. While
+        // you type it steps aside: with the keyboard up it would leave the
+        // work no room at large text.
         .safeAreaBar(edge: .bottom) {
-            Composer(
-                key: model.conversationKey(peer), focused: $chat.composing, attachments: $attachments,
-                replyTo: chat.replyTarget(in: feed.items), dismissReply: { chat.dismissReply(in: feed.items) }
-            ) {
-                chat.replyTo = nil
-                follow.jumped()
-                position.scrollTo(y: end.y)
+            VStack(spacing: Theme.Space.xs) {
+                if !feed.needsChips.isEmpty && !chat.composing {
+                    PinnedAsks(title: "Needs you", items: feed.needsChips, feed: feed, identifier: "agent.needsYou")
+                }
+                Composer(
+                    key: model.conversationKey(peer), focused: $chat.composing, attachments: $attachments,
+                    replyTo: chat.replyTarget(in: feed.items), dismissReply: { chat.dismissReply(in: feed.items) }
+                ) {
+                    chat.replyTo = nil
+                    follow.jumped()
+                    position.scrollTo(y: end.y)
+                }
             }
+            .environment(chat)
         }
         .scrollDismissesKeyboard(.interactively)
         .attachmentDrop(into: $attachments)

@@ -132,10 +132,13 @@ final class AccessibilityAuditTests: XCTestCase {
         let search = app.searchFields.firstMatch
         if search.exists && search.isHittable { top = max(top, search.frame.maxY + Self.scrollEdgeEffect) }
         // The composer floats on glass above the tab bar in a conversation.
+        // Open asks pinned above it (Chat's earlier questions, Expanded's
+        // Needs you) are part of that bar.
         let composer = app.textViews["composer.text"]
+        let bar = [app.element("chat.pinned"), app.element("agent.needsYou"), composer].first { $0.exists && $0.isHittable }
         let bottom =
             composer.exists && composer.isHittable
-            ? composer.frame.minY - Self.scrollEdgeEffect
+            ? (bar ?? composer).frame.minY - Self.scrollEdgeEffect
             // The tab bar fades content above it the same way.
             : tabs.exists ? tabs.frame.minY - Self.scrollEdgeEffect : app.frame.maxY
         let readable = CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: bottom - top)
@@ -189,7 +192,12 @@ final class AccessibilityAuditTests: XCTestCase {
         case .contrast where element?.isEnabled == false:
             return "disabled control (WCAG exempts inactive components)"
         case .contrast, .textClipped:
-            if !frame.isNull, !readable.contains(frame) { return "content scrolled under translucent chrome" }
+            // The bar's own cards are audited where they are.
+            let inBar = ["chat.pinned", "agent.needsYou"].contains { id in
+                let strip = XCUIApplication().descendants(matching: .any)[id]
+                return strip.exists && strip.descendants(matching: .any).allElementsBoundByIndex.contains { $0.frame == frame }
+            }
+            if !frame.isNull, !inBar, !readable.contains(frame) { return "content scrolled under translucent chrome" }
             if issue.detailedDescription.contains("UISearchBarTextField") { return "system search field" }
             // System list rows (a job, Settings' notification button) report one
             // line of text as clipped on iOS 26.5 although the screenshot tour
