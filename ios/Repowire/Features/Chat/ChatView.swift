@@ -267,7 +267,7 @@ struct PinnedAsks: View {
             // only past the most it takes.
             ScrollView {
                 VStack(spacing: Theme.Space.s) {
-                    ForEach(items) { AskCard(item: $0, text: feed.body(of: $0)) }
+                    ForEach(items) { AskCard(item: $0, text: feed.body(of: $0), compact: true) }
                 }
             }
             .scrollBounceBehavior(.basedOnSize)

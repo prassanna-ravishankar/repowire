@@ -144,6 +144,7 @@ struct AgentView: View {
             }
             .environment(chat)
         }
+        .sheet(item: $chat.reading) { ReadTextSheet(item: $0) }
         .scrollDismissesKeyboard(.interactively)
         .attachmentDrop(into: $attachments)
         .simultaneousGesture(TapGesture().onEnded { chat.composing = false })

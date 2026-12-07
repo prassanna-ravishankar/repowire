@@ -285,6 +285,10 @@ struct AskCard: View {
     @Environment(ChatContext.self) private var chat: ChatContext?
     let item: ConversationItem
     let text: String
+    /// Pinned above the composer: its chips always show, so the body gives
+    /// way at three lines, and a tap on it reads it all.
+    var compact = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var busy: Bool { item.correlationId.map(model.answering.contains) ?? false }
 
@@ -296,15 +300,27 @@ struct AskCard: View {
             )
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(item.isApproval ? Theme.Palette.warning : Theme.Palette.accent)
-            MarkdownBody(text)
-                .font(.body)
-                .foregroundStyle(Theme.Palette.foreground)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: Theme.Space.s) { chips }
-                VStack(alignment: .leading, spacing: Theme.Space.s) { chips }
+            if compact {
+                preview
+                    .font(.body)
+                    .foregroundStyle(Theme.Palette.foreground)
+                    // About three lines; two at the accessibility sizes, so
+                    // its chips stay above the composer.
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+                    .onTapGesture { chat?.reading = ReadText(title: item.isApproval ? "Approval needed" : "Needs you", text: text) }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Shows all of it")
+                    .accessibilityIdentifier("question.body")
+            } else {
+                MarkdownBody(text)
+                    .font(.body)
+                    .foregroundStyle(Theme.Palette.foreground)
             }
-            .disabled(busy)
-            .opacity(busy ? 0.5 : 1)
+            WrappingRow { chips }
+                .disabled(busy)
+                .opacity(busy ? 0.5 : 1)
         }
         .padding(Theme.Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -318,6 +334,13 @@ struct AskCard: View {
         .sensoryFeedback(.impact(weight: .light), trigger: busy) { _, now in now }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("question.\(item.correlationId ?? item.id)")
+    }
+
+    /// The body as one run of text, its inline styling kept when it is one block.
+    private var preview: Text {
+        let blocks = MarkdownBlocks.parse(text)
+        if blocks.count == 1, let only = blocks.first { return Text(only.text) }
+        return Text(MarkdownBlocks.plainLine(text))
     }
 
     @ViewBuilder private var chips: some View {

@@ -157,6 +157,24 @@ final class FlowTests: XCTestCase {
         app.element("agent.needsYou").waitToDisappear(10)
     }
 
+    /// At the largest text a waiting approval still shows its answers above
+    /// the composer: the body gives way, and a tap on it reads it all.
+    func testAtTheLargestTextAWaitingApprovalKeepsItsAnswersInView() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        let needs = app.element("agent.needsYou").waitToAppear()
+        let card = needs.descendants(matching: .any)["question.ask-backend-1"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 1)
+        let allow = card.buttons["question.allow"]
+        let field = app.visibleComposer()
+        XCTAssertTrue(allow.isHittable && allow.frame.maxY <= field.frame.minY, "Allow in view above the composer: \(allow.frame)")
+        card.descendants(matching: .any)["question.body"].tap()
+        XCTAssertTrue(app.staticTexts["readText.body"].waitToAppear().label.contains("state.db fixtures"))
+    }
+
     /// A choice waits as a card, and the composer stays a new message: only
     /// a question without options takes a written answer, as on the web.
     func testAChoiceWaitsAsACardNotAsAReply() {
