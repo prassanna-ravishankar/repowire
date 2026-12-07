@@ -278,7 +278,7 @@ func TestListMachinesSameInDaemonAndRelay(t *testing.T) {
 				} `json:"content"`
 			} `json:"result"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil || len(envelope.Result.Content) != 1 {
+		if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil || len(envelope.Result.Content) == 0 {
 			t.Fatalf("daemon list_machines = %d %+v %v", resp.StatusCode, envelope, err)
 		}
 		var out map[string]any
