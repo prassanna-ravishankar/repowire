@@ -70,8 +70,10 @@ final class AppModel {
     var chatPeerId: String? {
         didSet { if chatPeerId != oldValue { UserDefaults.standard.set(chatPeerId, forKey: Keys.chatPeer) } }
     }
-    /// Bumps to bring the Chat screen up (a notification tap, Message on an agent).
+    /// Bumps to bring the Chat screen up (a notification tap, Simplified on an agent).
     private(set) var showChatRequest = 0
+    /// The agent to open on the Agents tab, in its Expanded view (Expanded in Chat).
+    private(set) var showAgentRequest: AgentRequest?
     var lastError: String?
     var chosenOrchestratorId: String? {
         didSet { UserDefaults.standard.set(chosenOrchestratorId, forKey: Keys.orchestrator) }
@@ -742,6 +744,11 @@ final class AppModel {
         showChatRequest += 1
     }
 
+    /// Opens an agent's work, its Expanded view, on the Agents tab.
+    func showAgent(_ peerId: String) {
+        showAgentRequest = AgentRequest(peerId: peerId)
+    }
+
     // MARK: Actions
 
     /// Answers an open ask in one tap: an option, an approval's outcome, or a
@@ -913,4 +920,11 @@ extension Peer {
 
 extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
+}
+
+/// A request to open an agent on the Agents tab: new each time, so asking for
+/// the same agent twice opens it twice.
+nonisolated struct AgentRequest: Equatable {
+    let id = UUID()
+    let peerId: String
 }

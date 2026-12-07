@@ -51,6 +51,11 @@ extension XCUIApplication {
         XCTAssertTrue(shown, "The thread showed no rows \(moment)", file: file, line: line)
     }
 
+    /// A side of an agent's Simplified | Expanded switch.
+    func viewSwitch(_ side: String) -> XCUIElement {
+        segmentedControls["view.switch"].buttons[side]
+    }
+
     /// A message bubble: VoiceOver reads it as "You: <text>", so match the text inside.
     func bubble(_ text: String) -> XCUIElement {
         staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
