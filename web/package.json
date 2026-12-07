@@ -16,7 +16,7 @@
     "@lucasmarkes/hairline": "^0.5.1",
     "@tailwindcss/typography": "^0.5.19",
     "clsx": "^2.1.1",
-    "lucide-react": "^1.74.0",
+    "lucide-react": "^1.84.0",
     "next": "16.4.6",
     "react": "19.3.1",
     "react-dom": "19.3.1",
@@ -24,7 +24,7 @@
     "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.1",
     "remark-parse": "^11.0.0",
-    "tailwind-merge": "^3.7.0",
+    "tailwind-merge": "^3.7.1",
     "unified": "^11.0.5"
   },
   "devDependencies": {
@@ -32,7 +32,7 @@
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.3.3",
-    "@types/node": "^22.20.5",
+    "@types/node": "^22.20.7",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^6.3.0",
@@ -41,7 +41,7 @@
     "jsdom": "^31.0.1",
     "tailwindcss": "^4",
     "typescript": "^5",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   },
   "overrides": {
     "postcss-selector-parser": "^7.1.6"
