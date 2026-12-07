@@ -24,7 +24,10 @@ struct AgentView: View {
     // which fights keeping the reader's row in place.
     @State private var position = ScrollPosition()
     @State private var refetch = TimelineRefetch()
-    @State private var atBottom = true
+    @State private var follow = ThreadFollow()
+    @State private var end = ThreadEnd()
+    @State private var composing = false
+    @State private var attachments: [PendingAttachment] = []
 
     private var peer: Peer? { model.peer(id: peerId) }
 
@@ -83,14 +86,10 @@ struct AgentView: View {
         .scrollPosition($position)
         .defaultScrollAnchor(.bottomLeading, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
-        // At the bottom, stay there as the tree grows or the text size
-        // changes, following the work as Chat does; scrolled up, stay put.
-        .defaultScrollAnchor(atBottom ? .bottomLeading : nil, for: .sizeChanges)
-        .onScrollGeometryChange(for: Bool.self) { geometry in
-            geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - Theme.Size.tapTarget
-        } action: { _, bottom in
-            atBottom = bottom
-        }
+        // At the bottom, stay there as the work grows, the text size changes
+        // or the composer and keyboard take room, as Chat does; scrolled up,
+        // stay put. Not while older work lands above the reader's row.
+        .restsAtEnd(end, follow: $follow, position: $position) { keep.held != nil || shown.isEmpty }
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         } action: { _, offset in
@@ -104,6 +103,18 @@ struct AgentView: View {
         .safeAreaBar(edge: .top) {
             ViewSwitch(current: .expanded) { _ in model.showChat(model.conversationKey(peer)) }
         }
+        // Plain sending to this agent, as Chat's composer; its questions and
+        // approvals are answered in Chat. A send brings the reader to the
+        // newest work, where it lands as a prompt.
+        .safeAreaBar(edge: .bottom) {
+            Composer(key: model.conversationKey(peer), focused: $composing, attachments: $attachments) {
+                follow.jumped()
+                position.scrollTo(y: end.y)
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .attachmentDrop(into: $attachments)
+        .simultaneousGesture(TapGesture().onEnded { composing = false })
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
@@ -127,9 +138,6 @@ struct AgentView: View {
         .task {
             refetch.read(at: .now)
             await reload(peer)
-            // Open on the newest work, by id and leading: an edge position
-            // left the tree 16 pt to the left.
-            if let last = shown.last { position.scrollTo(id: last.id, anchor: .bottomLeading) }
         }
         // Each chat turn event reads it again, coalesced as the web does
         // (TimelineRefetch): trailing, a second apart, never starved by a burst.
