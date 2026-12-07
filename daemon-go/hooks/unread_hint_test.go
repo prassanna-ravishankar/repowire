@@ -55,3 +55,24 @@ func TestHandledByReplyOrAnswer(t *testing.T) {
 		t.Fatalf("handled = %v", handled)
 	}
 }
+
+// A question answered this turn by reply(message_id) is not reminded of:
+// the reminder matches the message id /asks/pending names as well as the
+// correlation id.
+func TestReminderSkipsAQuestionRepliedByMessageID(t *testing.T) {
+	hookTestEnvironment(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"asks": []any{
+			map[string]any{"correlation_id": "ask-1", "message_id": "msg-1", "from_peer": "alpha", "text": "which region?"},
+			map[string]any{"correlation_id": "ask-2", "message_id": "msg-2", "from_peer": "alpha", "text": "which zone?"},
+		}})
+	}))
+	defer server.Close()
+	configureHookTestDaemon(t, server.URL)
+
+	handled := handledCIDs([]toolCall{{Name: "mcp__repowire__reply", Input: map[string]any{"message_id": "msg-1", "option_id": "eu"}}})
+	block := reminderBlockFrom("pane_id", "%1", handled)
+	if !strings.Contains(block, "1 open question(s)") || strings.Contains(block, "which region") || !strings.Contains(block, "msg-2 from @alpha: which zone?") {
+		t.Fatalf("reminder = %q", block)
+	}
+}

@@ -112,6 +112,14 @@ var (
 	deltaPeer = func() *proto.Peer { return peerWith("repow-default-dddd", "delta", "default", proto.StatusOnline) }
 )
 
+// inPane makes p a Claude Code session in a tmux pane: its Stop hook drains
+// its durable queue, so a plain ask is mail to it, not a reminder.
+func inPane(p *proto.Peer) *proto.Peer {
+	pane := "%" + string(p.DisplayName)
+	p.Backend, p.PaneID = proto.AgentClaudeCode, &pane
+	return p
+}
+
 func newDelegateRig(t *testing.T, peers ...*proto.Peer) *delegateRig {
 	t.Helper()
 	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
@@ -191,7 +199,7 @@ func frameTexts(frames []map[string]any) []string {
 }
 
 func TestDelegatedAskReplyReachesAskerExactlyOnce(t *testing.T) {
-	alpha, beta, gamma := alphaPeer(), betaPeer(), gammaPeer()
+	alpha, beta, gamma := alphaPeer(), inPane(betaPeer()), inPane(gammaPeer())
 	r := newDelegateRig(t, alpha, beta, gamma)
 	cid := r.ask(t, alpha, beta, "review the parser?")
 
@@ -303,7 +311,7 @@ func TestDelegateToOfflinePeerLeavesAskWithDelegator(t *testing.T) {
 }
 
 func TestDelegateToBusyPeerDefersToItsQueue(t *testing.T) {
-	alpha, beta, gamma := alphaPeer(), betaPeer(), gammaPeer()
+	alpha, beta, gamma := alphaPeer(), betaPeer(), inPane(gammaPeer())
 	gamma.Status = proto.StatusBusy
 	r := newDelegateRig(t, alpha, beta, gamma)
 	cid := r.ask(t, alpha, beta, "review?")

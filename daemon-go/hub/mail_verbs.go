@@ -187,6 +187,28 @@ func recipients(to any) ([]string, error) {
 
 // circleMembers is everyone a send to circle:<name> reaches: the online,
 // directly addressable peers in that circle, other than the sender.
+// mailKey identifies a recipient for de-duplication: its peer id when the
+// name resolves, else the name as given.
+func (h *Hub) mailKey(name string, circle *string) string {
+	if p, err := h.reg.GetPeerByName(name, circle); err == nil && p != nil {
+		return string(p.PeerID)
+	}
+	return name
+}
+
+// mailNames shows recipients as people read them: a circle member's peer id
+// as its display name.
+func (h *Hub) mailNames(names []string) []string {
+	out := make([]string, len(names))
+	for i, name := range names {
+		out[i] = name
+		if p, ok := h.reg.GetPeer(proto.PeerID(name)); ok {
+			out[i] = string(p.DisplayName)
+		}
+	}
+	return out
+}
+
 func (h *Hub) circleMembers(circle, from string) []string {
 	me, _ := h.reg.ResolvePeer(from, nil)
 	var out []string
@@ -241,22 +263,53 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 		}
 		return result, nil
 	}
+	// Each recipient keeps the circle it was named in: a circle: entry's
+	// members resolve in that circle, and every other name in the send's.
+	// A peer named twice (directly, through a circle, or again on cc) gets
+	// one copy.
+	seen := map[string]bool{}
 	var names []string
+	circles := map[string]*string{}
+	add := func(name string, in *string) bool {
+		key := h.mailKey(name, in)
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+		names, circles[name] = append(names, name), in
+		return true
+	}
 	for _, name := range to {
 		if member, ok := strings.CutPrefix(name, "circle:"); ok {
-			names = append(names, h.circleMembers(member, req.FromPeer)...)
-			if circle == nil || *circle != member {
-				circle = &member
+			for _, id := range h.circleMembers(member, req.FromPeer) {
+				add(id, &member)
 			}
 			continue
 		}
 		if name == "*" {
 			return SendResult{}, routeErr(http.StatusUnprocessableEntity, `"*" is a recipient of its own: send to "*" alone`)
 		}
-		names = append(names, name)
+		add(name, circle)
 	}
 	if len(names) == 0 {
 		return SendResult{}, routeErr(http.StatusUnprocessableEntity, "no one to send to: the circle has no other online peer")
+	}
+	var cc []string
+	for _, name := range req.Cc {
+		key := h.mailKey(name, circle)
+		if !seen[key] {
+			seen[key] = true
+			cc = append(cc, name)
+		}
+	}
+	if expect {
+		// One ask's circle authorizes all of its recipients.
+		circle = circles[names[0]]
+		for _, name := range names[1:] {
+			if derefString(circles[name]) != derefString(circle) {
+				return SendResult{}, routeErr(http.StatusUnprocessableEntity, "a send expecting replies goes to one circle at a time")
+			}
+		}
 	}
 
 	var result SendResult
@@ -294,7 +347,7 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 	default:
 		thread := h.threadOf(ctx, req.InReplyTo)
 		for _, name := range names {
-			sent, _, err := h.notifyOne(ctx, delivery, mcpNotifyPeerArgs{PeerName: name, Message: req.Message, Attachments: req.Attachments, InReplyTo: req.InReplyTo, Circle: derefString(circle)}, req.FromPeer)
+			sent, _, err := h.notifyOne(ctx, delivery, mcpNotifyPeerArgs{PeerName: name, Message: req.Message, Attachments: req.Attachments, InReplyTo: req.InReplyTo, Circle: derefString(circles[name])}, req.FromPeer)
 			if err != nil {
 				if len(names) == 1 {
 					return SendResult{}, err
@@ -306,10 +359,20 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 		result.ThreadID = thread
 	}
 	// Cc: a copy each, on the same thread; a reply goes to the sender.
-	if len(req.Cc) > 0 {
-		head := "(cc; sent to @" + strings.Join(names, ", @") + ")\n"
-		for _, name := range req.Cc {
-			sent, _, err := h.notifyOne(ctx, delivery, mcpNotifyPeerArgs{PeerName: name, Message: head + req.Message, Attachments: req.Attachments, InReplyTo: req.InReplyTo, Circle: derefString(circle)}, req.FromPeer)
+	// A copy of a send that opened a thread names it, and links to the
+	// message the thread began with when there is one.
+	if len(cc) > 0 {
+		head := "(cc; sent to @" + strings.Join(h.mailNames(names), ", @")
+		link := req.InReplyTo
+		if result.ThreadID != "" && expect {
+			head += "; thread " + result.ThreadID
+			if len(result.Recipients) == 1 && result.Recipients[0].MessageID != "" {
+				link = result.Recipients[0].MessageID
+			}
+		}
+		head += ")\n"
+		for _, name := range cc {
+			sent, _, err := h.notifyOne(ctx, delivery, mcpNotifyPeerArgs{PeerName: name, Message: head + req.Message, Attachments: req.Attachments, InReplyTo: link, Circle: derefString(circle)}, req.FromPeer)
 			if err != nil {
 				sent = MailDelivery{To: name, Error: err.Error()}
 			}
@@ -370,6 +433,9 @@ func (h *Hub) resolveMail(ctx context.Context, caller, id string) (mailRef, *pro
 	if !ok {
 		return mailRef{}, nil, routeErr(http.StatusNotFound, "no message or thread "+id)
 	}
+	if !inThread(ask, me) {
+		return mailRef{}, nil, routeErr(http.StatusForbidden, "thread "+id+" is not yours: you neither sent it nor hold it")
+	}
 	return mailRef{id: id, thread: id, sender: h.senderAddress(string(ask.FromPeerID), string(ask.FromPeerName))}, me, nil
 }
 
@@ -384,13 +450,32 @@ func (h *Hub) senderAddress(peerID, name string) string {
 	return firstNonempty(name, peerID)
 }
 
-// heldOpenAsk is the open ask on thread that me holds, if any.
-func (h *Hub) heldOpenAsk(thread string, me *proto.Peer) *service.Ask {
+// inThread reports whether me took part in ask: its asker, or a recipient
+// now or before a hand-off.
+func inThread(ask *service.Ask, me *proto.Peer) bool {
+	if me == nil {
+		return false
+	}
+	if ask.FromPeerID == me.PeerID || ask.ToPeerID == me.PeerID {
+		return true
+	}
+	for _, hop := range ask.Delegations {
+		if hop.FromPeerID == me.PeerID {
+			return true
+		}
+	}
+	return false
+}
+
+// replyableAsk is the ask on thread that me holds and can still reply on, if
+// any: an open one, or the human's message that became mail at upgrade
+// (closed, but a reply still reaches the human on its thread).
+func (h *Hub) replyableAsk(thread string, me *proto.Peer) *service.Ask {
 	if thread == "" || me == nil {
 		return nil
 	}
 	ask, ok := h.ask.asks.Get(thread)
-	if !ok || ask.Closed || ask.ToPeerID != me.PeerID {
+	if !ok || ask.ToPeerID != me.PeerID || (ask.Closed && ask.CloseReason != service.CloseMail) {
 		return nil
 	}
 	return ask
@@ -410,9 +495,9 @@ func (h *Hub) replyMail(ctx context.Context, delivery *service.PeerDelivery, req
 		text = *req.Message
 	}
 	from := req.FromPeer
-	if ask := h.heldOpenAsk(ref.thread, me); ask != nil {
+	if ask := h.replyableAsk(ref.thread, me); ask != nil {
 		switch {
-		case req.OptionID != nil || (ask.Question != nil && text != ""):
+		case !ask.Closed && (req.OptionID != nil || (ask.Question != nil && text != "")):
 			if _, err := h.answerDirect(ctx, AnswerRequest{CorrelationID: ask.CorrelationID, FromPeer: &from, OptionID: req.OptionID, Text: req.Message, Attachments: req.Attachments}); err != nil {
 				return ReplyResult{}, err
 			}
@@ -452,7 +537,7 @@ func (h *Hub) forwardMail(ctx context.Context, delivery *service.PeerDelivery, r
 		return ForwardResult{}, err
 	}
 	from := req.FromPeer
-	if ask := h.heldOpenAsk(ref.thread, me); ask != nil {
+	if ask := h.replyableAsk(ref.thread, me); ask != nil && !ask.Closed {
 		delegated, err := h.delegateAsk(ctx, ask.CorrelationID, DelegateRequest{ToPeer: req.To, Note: req.Note, FromPeer: &from, Circle: h.mcpSendCircle(from, req.Circle)})
 		if err != nil {
 			return ForwardResult{}, err
@@ -460,17 +545,22 @@ func (h *Hub) forwardMail(ctx context.Context, delivery *service.PeerDelivery, r
 		return ForwardResult{Outcome: "delegated", ThreadID: ask.CorrelationID, Delegated: &delegated}, nil
 	}
 	if ref.msg == nil {
+		if ask, ok := h.ask.asks.Get(ref.thread); ok && !ask.Closed {
+			return ForwardResult{}, routeErr(http.StatusForbidden, "ask "+ref.id+" is not yours to forward: @"+string(ask.ToPeerName)+" holds it")
+		}
 		return ForwardResult{}, routeErr(http.StatusConflict, ref.id+" is closed: forward a message by its message_id")
 	}
 	head := "[forwarded by @" + firstNonempty(peerName(me), from) + ", from @" + firstNonempty(ref.msg.FromName, ref.msg.FromPeerID)
 	if req.Note != "" {
 		head += ": " + req.Note
 	}
-	sent, _, err := h.notifyOne(ctx, delivery, mcpNotifyPeerArgs{PeerName: req.To, Message: head + "]\n" + ref.msg.Text, Attachments: ref.msg.Attachments, Circle: req.Circle}, from)
+	// A quoted copy is new mail, linked to the message it forwards; it does
+	// not join that message's thread.
+	sent, _, err := h.notifyOne(ctx, delivery, mcpNotifyPeerArgs{PeerName: req.To, Message: head + "]\n" + ref.msg.Text, Attachments: ref.msg.Attachments, InReplyTo: ref.id, Circle: req.Circle}, from)
 	if err != nil {
 		return ForwardResult{}, err
 	}
-	return ForwardResult{Outcome: "sent", ThreadID: ref.thread, Sent: &sent}, nil
+	return ForwardResult{Outcome: "sent", Sent: &sent}, nil
 }
 
 func peerName(p *proto.Peer) string {

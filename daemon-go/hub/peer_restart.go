@@ -967,7 +967,7 @@ func (h *Hub) notifyRestarted(ctx context.Context, r RestartResult) {
 // Asks are keyed by peer_id and non-terminal offline does not close them.
 func openAsksNote(r *RestartResult) string {
 	if r.NewPeerID == r.OldPeerID {
-		return fmt.Sprintf("%d open asks stay open under the same peer_id; the resumed session's Stop reminder resurfaces inbound ones", r.OpenAsks)
+		return fmt.Sprintf("%d open asks stay open under the same peer_id; the resumed session keeps the asks it received, takes queued ones at its next Stop, and is reminded of open questions", r.OpenAsks)
 	}
 	return fmt.Sprintf("%d open asks stay open on the old peer_id %s", r.OpenAsks, r.OldPeerID)
 }

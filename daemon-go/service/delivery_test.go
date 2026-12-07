@@ -549,3 +549,82 @@ func TestNotifySkipSeedGateDeliversSeedImmediately(t *testing.T) {
 		t.Fatalf("seed waited behind the seed gate: %s", elapsed)
 	}
 }
+
+func inPane(p *proto.Peer, backend proto.AgentType) *proto.Peer {
+	pane := "%9"
+	p.Backend, p.PaneID = backend, &pane
+	return p
+}
+
+// A busy recipient is never interrupted. A Claude Code or Codex session in a
+// pane takes the ask from its queue at Stop; OpenCode, Pi and a pane-less
+// session have no turn-end drain, so nothing is queued and their idle
+// reminder (RemindsHolder) carries it.
+func TestBusyAskGoesWhereTheRuntimeTakesIt(t *testing.T) {
+	cases := []struct {
+		name   string
+		target *proto.Peer
+		queued bool
+	}{
+		{"claude-code in a pane", inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentClaudeCode), true},
+		{"codex in a pane", inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentCodex), true},
+		{"claude-code without a pane", &proto.Peer{PeerID: "repow-default-bbbb", DisplayName: "beta", Circle: "default", Status: proto.StatusBusy, Role: proto.RoleAgent, Backend: proto.AgentClaudeCode}, false},
+		{"opencode", inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentOpenCode), false},
+		{"pi", inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentPi), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			reg := &fakeRegistry{peers: []*proto.Peer{c.target}}
+			f := &fakeTransport{ackFrame: map[string]any{"status": "injected"}}
+			q := &fakeQueue{}
+			d := NewPeerDelivery(reg, newRouterWithFake(f), f, NewAskTracker(0), q)
+			ask, err := d.DeliverAsk(context.Background(), DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "question", CorrelationID: "cid-busy"})
+			if err != nil || ask.Transport != "deferred" || f.lastTarget != "" {
+				t.Fatalf("busy ask = %+v, %v (injected at %q)", ask, err, f.lastTarget)
+			}
+			if got := len(q.enqueued) == 1; got != c.queued {
+				t.Fatalf("queued = %+v, want queued %v", q.enqueued, c.queued)
+			}
+			if c.queued && (q.enqueued[0].CorrelationID == nil || *q.enqueued[0].CorrelationID != "cid-busy") {
+				t.Fatalf("queued row = %+v", q.enqueued[0])
+			}
+			plain := &Ask{CorrelationID: "cid-busy"}
+			if RemindsHolder(plain, c.target) == c.queued {
+				t.Fatalf("RemindsHolder(plain ask) = %v, want %v", !c.queued, !c.queued)
+			}
+			if !RemindsHolder(&Ask{Question: map[string]any{"kind": "choice"}}, c.target) {
+				t.Fatal("a structured question is always a reminder")
+			}
+		})
+	}
+}
+
+// An ask that has to wait in the queue fails loud when the queue cannot take
+// it: the sender is told, never left waiting on a copy that does not exist.
+func TestWaitingAskFailsLoudWithoutAQueue(t *testing.T) {
+	busy := func() *proto.Peer {
+		return inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentClaudeCode)
+	}
+	for name, q := range map[string]queuedDeliveryStore{
+		"no store":       nil,
+		"queue disabled": &fakeQueue{enqueueNil: true},
+		"enqueue fails":  &fakeQueue{enqueueErr: errors.New("disk full")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeTransport{ackFrame: map[string]any{"status": "injected"}}
+			d := NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{busy()}}, newRouterWithFake(f), f, NewAskTracker(0), q)
+			if _, err := d.DeliverAsk(context.Background(), DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "q", CorrelationID: "cid-1"}); !errors.Is(err, ErrQueueUnavailable) {
+				t.Fatalf("busy ask err = %v", err)
+			}
+		})
+	}
+	// The human's ask to an unreachable agent waits in the queue, or fails
+	// as unreachable when it cannot.
+	offline := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
+	f := &fakeTransport{ackErr: ErrNotConnected}
+	d := NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{offline}}, newRouterWithFake(f), f, NewAskTracker(0), &fakeQueue{enqueueNil: true})
+	_, err := d.DeliverAsk(context.Background(), DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "q", CorrelationID: "cid-2", DeferUnreachable: true})
+	if !errors.Is(err, ErrNotConnected) || !errors.Is(err, ErrQueueUnavailable) {
+		t.Fatalf("unreachable ask err = %v", err)
+	}
+}

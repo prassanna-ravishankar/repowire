@@ -104,8 +104,12 @@ send(to: str | list[str], message: str, cc: list[str] | None = None, in_reply_to
 Send mail. `to` is a peer name, a list of names, `human` for the user, `*` for
 every eligible peer in your circle (an announcement: it takes no
 `expect_reply`, question, cc, attachments or `in_reply_to`), or
-`circle:<name>` for the online peers of that circle. `cc` peers get a copy
-that names the recipients; a reply still goes to you only.
+`circle:<name>` for the online peers of that circle (they resolve in that
+circle; other names resolve in yours). A peer named twice, directly, through a
+circle or on `cc`, gets one copy. `cc` peers get a copy that names the
+recipients, and for a send that opened a thread names the thread and links to
+its message; a reply still goes to you only. A send expecting replies goes to
+one circle at a time.
 
 Plain mail opens nothing. With `expect_reply=true`, or a `question`, the send
 opens a thread: one recipient gets an ask, several get a fan-out. The result
@@ -118,9 +122,12 @@ send("parser-owner", "Who owns the lexer?", expect_reply=true)
 # thread_id=ask-c1a1c7dd
 ```
 
-A busy hook-backed recipient gets the message from the durable queue after
-its turn; its Stop hook drains it. Contact peers only when their context or
-ownership materially helps: they may be occupied.
+A busy Claude Code or Codex session in a tmux pane gets the message from the
+durable queue after its turn; its Stop hook drains it. If the queue cannot take
+it (disabled, full, or failing), the send fails rather than waiting on nothing.
+Other busy runtimes (OpenCode, Pi) have no turn-end drain: a send expecting a
+reply reaches them through their idle reminder instead. Contact peers only when
+their context or ownership materially helps: they may be occupied.
 
 ### `reply`
 
@@ -129,11 +136,14 @@ reply(message_id: str, message: str | None = None, option_id: str | None = None,
 ```
 
 Reply to a message you received, by its `message_id` (a thread id also
-works). It goes to the sender:
+works, if you sent or hold that thread; anyone else gets 403). It goes to the
+sender:
 
 - on a thread you hold open, it closes it: `option_id` (or text, for a
   structured question) answers the question, a message replies to it, and
   the sender's `wait` returns. The result is `answered` or `replied on thread ...`;
+- on one of the human's asks that became mail at upgrade, it reaches the human
+  on that thread, as `ack` with a message does;
 - on anything else, it is mail to the sender with `in_reply_to` set. A reply to
   the human's message threads under it on every surface.
 
@@ -148,7 +158,9 @@ forward(message_id: str, to: str, note: str | None = None, circle: str | None = 
 Hand a message you received to a better-placed peer. A message on a thread you
 hold open keeps its thread, and the reply still reaches the original sender
 (see `delegate`). Other mail is sent on, quoted under
-`[forwarded by @you, from @sender: note]`.
+`[forwarded by @you, from @sender: note]`, as new mail with `in_reply_to` set to
+the message it forwards; it does not join that message's thread. An open thread
+someone else holds is theirs to forward (403).
 
 ### `wait`
 
@@ -194,7 +206,7 @@ Use `ask` for worker checkpoints, review requests, pre-commit handoffs, status c
 
 Daemon events for asks and acks include nullable `repowire_session_id`, `from_repowire_session_id`, and `to_repowire_session_id` fields when an existing session binding can be resolved. Peer IDs remain the routing authority.
 
-Live delivery is attempted first. A busy peer with native active-delivery support, including current Claude inbox and Codex App Server peers, accepts the message immediately; other busy hook-backed peers defer it until the active turn ends. If a CLI-fallback/polling peer has no live transport, the ask stays open and a one-shot queued delivery is stored in SQLite for its next Stop-hook or CLI drain. The queued delivery is deleted after drain. A busy hook-backed peer gets the ask the same way, from the queue after its turn. Only a structured question also appears in `/asks/pending` (the Stop reminder) until it is answered. Asking your own peer is rejected.
+Live delivery is attempted first. A busy peer with native active-delivery support, including current Claude inbox and Codex App Server peers, accepts the message immediately; other busy hook-backed peers defer it until the active turn ends. If a CLI-fallback/polling peer has no live transport, the ask stays open and a one-shot queued delivery is stored in SQLite for its next Stop-hook or CLI drain. The queued delivery is deleted after drain. A busy Claude Code or Codex peer in a pane gets the ask the same way, from the queue after its turn; if the queue cannot take it the ask fails (503) instead of waiting. For such a peer only a structured question also appears in `/asks/pending` (the Stop reminder) until it is answered. Runtimes without a turn-end drain (OpenCode, Pi, a session without a pane) are not queued for while busy: every open ask they hold stays in `/asks/pending`, their idle reminder. Asking your own peer is rejected.
 
 Peer resolution defaults to the caller's circle. Ordinary peers cannot target another circle explicitly; passing a foreign `circle=` is rejected. Callers or targets whose role bypasses circles (`orchestrator`, `service`, human surfaces) may resolve mesh-wide and pass `circle="<name>"` to disambiguate.
 

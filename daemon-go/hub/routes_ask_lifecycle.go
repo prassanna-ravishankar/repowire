@@ -802,6 +802,12 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 			return AskResponse{}, routeErr(http.StatusServiceUnavailable,
 				fmt.Sprintf("Peer %s has no live connection.", addressed))
 		}
+		if errors.Is(err, service.ErrQueueUnavailable) {
+			h.traceAsk(ctx, cid, "queue_failed", "fail", tracked, map[string]any{"error": err.Error()})
+			h.traceSendFailed(ctx, tracked, "")
+			return AskResponse{}, routeErr(http.StatusServiceUnavailable,
+				fmt.Sprintf("Peer %s is busy and the ask could not be queued for it: %v", addressed, err))
+		}
 		h.traceAsk(ctx, cid, "route_failed", "fail", tracked, map[string]any{"error": err.Error()})
 		h.traceSendFailed(ctx, tracked, "")
 		return AskResponse{}, routeErr(http.StatusNotFound, err.Error())
@@ -1748,6 +1754,16 @@ type PendingAsk struct {
 	CreatedAt     string           `json:"created_at"`
 	Direction     string           `json:"direction"`
 	Delegations   []DelegationView `json:"delegations,omitempty"`
+	// MessageID is the holder's message for an inbound ask, the id its
+	// reply hint names.
+	MessageID string `json:"message_id,omitempty"`
+}
+
+// remindsHolder reports whether an open inbound ask is one its holder is
+// reminded of, and counted as owed: never the human's mail, otherwise
+// service.RemindsHolder.
+func (h *Hub) remindsHolder(ask *service.Ask, holder *proto.Peer) bool {
+	return !h.sentByHuman(ask) && service.RemindsHolder(ask, holder)
 }
 
 // sentByHuman reports whether ask came from the human, here or on the
@@ -1847,19 +1863,19 @@ func (h *Hub) handlePendingAsks(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	holder, _ := h.ask.reg.GetPeer(resolved)
 	out := PendingAsksResponse{Asks: make([]PendingAsk, 0, len(pending))}
 	for _, ask := range pending {
 		dir := "outbound"
 		if ask.ToPeerID == resolved {
 			dir = "inbound"
 		}
-		if dir == "inbound" && (h.sentByHuman(ask) || ask.Question == nil) {
-			// Mail is not a reminder: the human's messages and plain asks
-			// reached the recipient's context once (live, or from the queue).
-			// Only a structured question waits on its answer.
+		if dir == "inbound" && !h.remindsHolder(ask, holder) {
+			// Mail is not a reminder: it reached the recipient's context once
+			// (live, or from the queue). See service.RemindsHolder.
 			continue
 		}
-		out.Asks = append(out.Asks, PendingAsk{
+		row := PendingAsk{
 			CorrelationID: ask.CorrelationID,
 			FromPeer:      string(ask.FromPeerName),
 			ToPeer:        string(ask.ToPeerName),
@@ -1867,7 +1883,11 @@ func (h *Hub) handlePendingAsks(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:     ask.CreatedAt.Format(time.RFC3339Nano),
 			Direction:     dir,
 			Delegations:   delegationViews(ask.Delegations),
-		})
+		}
+		if dir == "inbound" && h.messages != nil {
+			row.MessageID, _ = h.messages.AskMessageID(r.Context(), string(resolved), ask.CorrelationID)
+		}
+		out.Asks = append(out.Asks, row)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

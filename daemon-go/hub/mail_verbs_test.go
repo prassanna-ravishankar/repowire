@@ -3,14 +3,17 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // mailStack is the inbox stack with the message store and the mail routes.
@@ -23,9 +26,29 @@ func newMailStack(t *testing.T) *inboxStack {
 	return s
 }
 
+// agent connects a Claude Code session in a pane: one whose Stop hook
+// drains its durable queue.
 func (s *inboxStack) agent(t *testing.T, name string) *wsClient {
 	t.Helper()
-	return s.connect(t, map[string]any{"display_name": name, "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/" + name}, nil)
+	return s.runtime(t, name, "claude-code", "%"+name)
+}
+
+// runtime connects an agent of backend, in pane when one is given.
+func (s *inboxStack) runtime(t *testing.T, name, backend, pane string) *wsClient {
+	t.Helper()
+	frame := map[string]any{"display_name": name, "circle": "1", "backend": backend, "role": "agent", "path": "/work/" + name}
+	if pane != "" {
+		// As a hook session does: registered with its pane (SessionStart),
+		// then its ws-hook attaches by peer id.
+		path := "/work/" + name
+		id, display, err := s.h.reg.AllocateAndRegister(context.Background(), peer.AllocateParams{
+			Circle: "1", Backend: proto.AgentType(backend), Path: &path, PaneID: &pane, Role: proto.RoleAgent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame["peer_id"], frame["display_name"] = string(id), string(display)
+	}
+	return s.connect(t, frame, nil)
 }
 
 // mail posts a mail verb and returns its answer; want is the expected status.
@@ -341,4 +364,164 @@ func TestPlainMailLeavesAnOpenAskOpen(t *testing.T) {
 	if pending := s.pendingInbound(t, alpha.id); len(pending) != 0 {
 		t.Fatalf("an agent is reminded of its own ask: %+v", pending)
 	}
+}
+
+// A plain ask to a busy runtime: a Claude Code session in a pane gets it
+// from its queue at Stop and is not reminded of it; OpenCode has no
+// turn-end drain, so it stays a reminder (with the message id its hint
+// names) and counts as owed in its health.
+func TestBusyPlainAskRemindsOnlyWhereItCannotBeQueued(t *testing.T) {
+	s := newMailStack(t)
+	s.h.asks = s.asks
+	ctx := context.Background()
+	alpha := s.agent(t, "alpha")
+	hooked, oc := s.agent(t, "beta"), s.runtime(t, "oc-opencode", "opencode", "")
+	for _, id := range []proto.PeerID{hooked.id, oc.id} {
+		if err := s.h.reg.UpdateStatus(ctx, id, proto.StatusBusy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, to := range []proto.PeerID{hooked.id, oc.id} {
+		sent := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": string(to), "message": "review?", "expect_reply": true})
+		if st := firstRecipient(t, sent)["state"]; st != "deferred" {
+			t.Fatalf("send to busy %s = %+v", to, sent)
+		}
+	}
+	queued, err := s.store.ListDeliveries(ctx, string(hooked.id), 10, time.Time{})
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("the hooked session's queue = %+v (%v)", queued, err)
+	}
+	if rows := s.pendingInbound(t, hooked.id); len(rows) != 0 {
+		t.Fatalf("the hooked session is reminded: %+v", rows)
+	}
+	if left, _ := s.store.ListDeliveries(ctx, string(oc.id), 10, time.Time{}); len(left) != 0 {
+		t.Fatalf("queued for opencode, which never drains it: %+v", left)
+	}
+	rows := s.pendingInbound(t, oc.id)
+	if len(rows) != 1 || !strings.HasPrefix(fmt.Sprint(rows[0].(map[string]any)["message_id"]), "msg-") {
+		t.Fatalf("opencode's reminder = %+v", rows)
+	}
+	for id, want := range map[proto.PeerID]int{hooked.id: 0, oc.id: 1} {
+		p, _ := s.h.reg.GetPeer(id)
+		if owed, _ := s.h.owedInbound(ctx, p); len(owed) != want {
+			t.Fatalf("%s owes %d, want %d", id, len(owed), want)
+		}
+	}
+}
+
+// reply on one of the human's asks that became mail at upgrade reaches the
+// human on its thread, by its correlation id or by the agent's message id,
+// as the deprecated ack does.
+func TestReplyToTheHumansOldAskReachesTheThread(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	alpha := s.agent(t, "alpha")
+	open, _ := humanAsk(t, s, string(alpha.id), "rebase please")
+	frame := alpha.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == open })
+	if n, err := s.inbox.HumanSendsToMail(ctx); err != nil || n != 1 {
+		t.Fatalf("became mail: %d, %v", n, err)
+	}
+	for i, id := range []string{open, frame["message_id"].(string)} {
+		text := fmt.Sprintf("rebased %d", i)
+		if got := s.mail(t, "reply", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "message_id": id, "message": text}); got["outcome"] != "replied" || got["thread_id"] != open {
+			t.Fatalf("reply by %s = %+v", id, got)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for s.repliesOn(t, open) < i+1 {
+			if time.Now().After(deadline) {
+				t.Fatalf("reply by %s did not reach the human's thread", id)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
+// repliesOn counts the agent messages the human has on thread cid.
+func (s *inboxStack) repliesOn(t *testing.T, cid string) int {
+	t.Helper()
+	rows, err := s.store.InboxIndex(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, r := range rows {
+		if r.Direction == state.InboxIn && r.CorrelationID == cid && r.Kind != "ask" {
+			n++
+		}
+	}
+	return n
+}
+
+// Only the thread's people reply, forward or wait on it; only its
+// recipient reads a message.
+func TestMailVerbsRefuseOutsiders(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	alpha, beta, gamma := s.agent(t, "alpha"), s.agent(t, "beta"), s.agent(t, "gamma")
+	sent := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": "beta-claude-code", "message": "review?", "expect_reply": true})
+	thread, mid := sent["thread_id"].(string), firstRecipient(t, sent)["message_id"].(string)
+
+	s.mail(t, "reply", http.StatusForbidden, map[string]any{"from_peer": string(gamma.id), "message_id": thread, "message": "me!"})
+	s.mail(t, "reply", http.StatusNotFound, map[string]any{"from_peer": string(gamma.id), "message_id": mid, "message": "me!"})
+	s.mail(t, "forward", http.StatusForbidden, map[string]any{"from_peer": string(gamma.id), "message_id": thread, "to": "alpha-claude-code"})
+	s.mail(t, "forward", http.StatusNotFound, map[string]any{"from_peer": string(gamma.id), "message_id": mid, "to": "alpha-claude-code"})
+	s.mail(t, "wait", http.StatusForbidden, map[string]any{"from_peer": string(gamma.id), "id": thread, "timeout_seconds": 1})
+	s.mail(t, "wait", http.StatusNotFound, map[string]any{"from_peer": string(gamma.id), "id": mid, "timeout_seconds": 1})
+	if _, err := s.h.readMessage(ctx, mid, gamma.id, true); err == nil {
+		t.Fatal("gamma read beta's message")
+	}
+	// The asker is in the thread, but the ask is beta's to forward.
+	resp := postJSON(t, s.srv.URL+"/forward", map[string]any{"from_peer": string(alpha.id), "message_id": thread, "to": "gamma-claude-code"})
+	defer resp.Body.Close()
+	var detail map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&detail)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(fmt.Sprint(detail), "not yours") {
+		t.Fatalf("asker forwards: %d %v", resp.StatusCode, detail)
+	}
+	if ask, _ := s.asks.Get(thread); ask.Closed || ask.ToPeerID != beta.id {
+		t.Fatalf("the ask moved: %+v", ask)
+	}
+}
+
+// A peer named twice (directly, through a circle, on cc) gets one copy; a
+// circle: entry scopes only its own members.
+func TestSendDeduplicatesRecipients(t *testing.T) {
+	s := newMailStack(t)
+	alpha, beta, gamma := s.agent(t, "alpha"), s.agent(t, "beta"), s.agent(t, "gamma")
+	sent := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id),
+		"to": []string{"beta-claude-code", "circle:1", string(beta.id)}, "cc": []string{"gamma-claude-code", "beta-claude-code"}, "message": "standup"})
+	got := map[string]int{}
+	for _, r := range anyList(sent["recipients"]) {
+		got[fmt.Sprint(r.(map[string]any)["to"])]++
+	}
+	if len(got) != 2 || got["beta-claude-code"] != 1 || got[string(gamma.id)] != 1 {
+		t.Fatalf("recipients = %v", got)
+	}
+	_ = gamma
+}
+
+// Copies are linked: a cc of a send that opened a thread names it and links
+// to its message; a forwarded copy links to the message it forwards and
+// claims no thread.
+func TestCopiesCarryTheirLink(t *testing.T) {
+	s := newMailStack(t)
+	ctx := context.Background()
+	alpha, beta, gamma := s.agent(t, "alpha"), s.agent(t, "beta"), s.agent(t, "gamma")
+	sent := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": "beta-claude-code", "cc": []string{"gamma-claude-code"}, "message": "review?", "expect_reply": true})
+	thread, mid := sent["thread_id"].(string), firstRecipient(t, sent)["message_id"].(string)
+	cc := anyList(sent["recipients"])[1].(map[string]any)
+	copyMsg, _ := s.h.messages.Get(ctx, cc["message_id"].(string))
+	if copyMsg == nil || copyMsg.InReplyTo != mid || !strings.Contains(copyMsg.Text, "thread "+thread) {
+		t.Fatalf("cc copy = %+v", copyMsg)
+	}
+
+	note := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": "beta-claude-code", "message": "fyi"})
+	noteID := firstRecipient(t, note)["message_id"].(string)
+	fwd := s.mail(t, "forward", http.StatusOK, map[string]any{"from_peer": string(beta.id), "message_id": noteID, "to": "gamma-claude-code"})
+	sentFwd, _ := fwd["sent"].(map[string]any)
+	rec, _ := s.h.messages.Get(ctx, fmt.Sprint(sentFwd["message_id"]))
+	if fwd["outcome"] != "sent" || fwd["thread_id"] != nil || rec == nil || rec.InReplyTo != noteID {
+		t.Fatalf("forward = %+v, gamma's record = %+v", fwd, rec)
+	}
+	_ = gamma
 }

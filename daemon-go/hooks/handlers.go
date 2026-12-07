@@ -565,7 +565,7 @@ func reminderBlockFrom(key, value string, handled map[string]bool) string {
 	var asks []map[string]any
 	for _, raw := range items {
 		ask, _ := raw.(map[string]any)
-		if !handled[stringValue(ask, "correlation_id")] {
+		if !handled[stringValue(ask, "correlation_id")] && !handled[stringValue(ask, "message_id")] {
 			asks = append(asks, ask)
 		}
 	}
@@ -578,7 +578,7 @@ func reminderBlockFrom(key, value string, handled map[string]bool) string {
 		if len(body) > 150 {
 			body = body[:149] + "…"
 		}
-		head := "  - #" + firstNonempty(stringValue(ask, "correlation_id"), "?") + " from @" + firstNonempty(stringValue(ask, "from_peer"), "?")
+		head := "  - " + firstNonempty(stringValue(ask, "message_id"), "#"+stringValue(ask, "correlation_id")) + " from @" + firstNonempty(stringValue(ask, "from_peer"), "?")
 		if body != "" {
 			head += ": " + body
 		}

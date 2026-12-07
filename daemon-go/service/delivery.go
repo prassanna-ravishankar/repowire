@@ -492,9 +492,9 @@ func inboxHookDelivery(receipt InboxReceipt) map[string]any {
 // queueNotify does a notify. Best effort: the ask stays open whether or not it
 // could be queued, and a structured question still reaches the recipient
 // through its Stop reminder.
-func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, from *proto.Peer, target *proto.Peer, msg *state.PeerMessage, pull bool) {
+func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, from *proto.Peer, target *proto.Peer, msg *state.PeerMessage, pull bool) error {
 	if d.store == nil {
-		return
+		return ErrQueueUnavailable
 	}
 	var fromID *string
 	fromName := params.FromPeer
@@ -507,7 +507,7 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, fr
 		attachments = []map[string]any{}
 	}
 	cid := params.CorrelationID
-	if _, err := d.store.EnqueueDelivery(ctx, state.QueuedDelivery{
+	queued, err := d.store.EnqueueDelivery(ctx, state.QueuedDelivery{
 		PeerID:            string(target.PeerID),
 		RepowireSessionID: d.sessionIDForPeer(ctx, &target.PeerID),
 		Kind:              state.DeliveryAsk,
@@ -518,9 +518,14 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, fr
 		Text:              params.Text,
 		Attachments:       attachments,
 		Metadata:          messageMetadata(msg, pull),
-	}, d.queueTTLSeconds, d.queueMax, time.Time{}); err != nil {
-		log.Printf("delivery: queue deferred ask %s for %s: %v", cid, target.PeerID, err)
+	}, d.queueTTLSeconds, d.queueMax, time.Time{})
+	if err != nil {
+		return fmt.Errorf("%w: ask %s for %s: %v", ErrQueueUnavailable, cid, target.PeerID, err)
 	}
+	if queued == nil {
+		return ErrQueueUnavailable // queue disabled (cap or ttl <= 0): nothing durable was written
+	}
+	return nil
 }
 
 // queueNotify is the no-live-transport fallback: mark the peer offline, enqueue
@@ -708,12 +713,15 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		params.Attachments = nil
 	}
 
-	// A busy recipient gets it from the durable queue after its active turn
-	// (its Stop hook drains it), as a notify does: no input that interrupts
-	// Codex and similar runtimes, and no reliance on the Stop reminder, which
-	// lists structured questions only.
+	// A busy recipient is not interrupted. One whose turn-end hook drains the
+	// durable queue gets the ask from there, as a notify; any other runtime is
+	// reminded of it at idle by /asks/pending (RemindsHolder).
 	if wsRecipientBusy(target) {
-		d.queueAsk(ctx, params, from, target, msg, pull)
+		if QueueDrainedAtTurnEnd(target) {
+			if err := d.queueAsk(ctx, params, from, target, msg, pull); err != nil {
+				return AskResult{}, err
+			}
+		}
 		return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil
 	}
 
@@ -733,7 +741,9 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 				// The open ask waits, and a copy waits in the durable queue,
 				// replayed in full (text, attachments, message id) when the
 				// recipient reconnects; closing the ask drops it.
-				d.queueAsk(ctx, params, from, target, msg, pull)
+				if qerr := d.queueAsk(ctx, params, from, target, msg, pull); qerr != nil {
+					return AskResult{}, fmt.Errorf("%w (%w)", err, qerr)
+				}
 				return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil
 			}
 		}
@@ -769,6 +779,27 @@ func frameFits(text string, attachments []map[string]any, recall string) error {
 		return &proto.FrameTooLargeError{Size: size}
 	}
 	return nil
+}
+
+// ErrQueueUnavailable means a delivery that had to wait could not be written
+// to the durable queue (no store, queue disabled, or the write failed): the
+// sender is told, never left waiting on a copy that does not exist.
+var ErrQueueUnavailable = errors.New("delivery: durable queue unavailable")
+
+// QueueDrainedAtTurnEnd reports whether p takes its durable queue at the end
+// of each turn: a pane-backed Claude Code or Codex session, whose Stop hook
+// drains it. Other runtimes (OpenCode, Pi) receive queued rows only when they
+// reconnect.
+func QueueDrainedAtTurnEnd(p *proto.Peer) bool {
+	return p != nil && (p.Backend == proto.AgentClaudeCode || p.Backend == proto.AgentCodex) && p.PaneID != nil && *p.PaneID != ""
+}
+
+// RemindsHolder reports whether an open ask is something its holder is
+// reminded of until it answers: a structured question always; a plain ask
+// only for a runtime that cannot take it from the queue at turn end, for
+// which the idle reminder is how a deferred ask reaches it.
+func RemindsHolder(ask *Ask, holder *proto.Peer) bool {
+	return ask.Question != nil || (holder != nil && !QueueDrainedAtTurnEnd(holder))
 }
 
 func wsRecipientBusy(peer *proto.Peer) bool {
