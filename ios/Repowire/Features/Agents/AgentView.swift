@@ -309,6 +309,7 @@ private struct Prompt: View {
                 .font(.subheadline)
                 .foregroundStyle(Theme.Palette.foreground)
                 .lineLimit(open ? nil : 3)
+                .accessibilityIdentifier("turn.prompt")
         }
         .padding(Theme.Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -467,6 +468,8 @@ private struct CallRow: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.Palette.foreground)
         }
+        // A name stays whole on its line: the summary gives way first.
+        .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
     }
 
     /// The MCP server a tool came from, small beside its name.
@@ -475,6 +478,8 @@ private struct CallRow: View {
             .font(Theme.Typeface.mono(.caption2))
             .foregroundStyle(Theme.Palette.subtle)
             .lineLimit(1)
+            // The summary gives way before the server's name.
+            .layoutPriority(1)
     }
 
     private var tool: ToolName { call.toolName }

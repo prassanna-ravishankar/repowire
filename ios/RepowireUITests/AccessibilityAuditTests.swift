@@ -199,6 +199,10 @@ final class AccessibilityAuditTests: XCTestCase {
             if issue.auditType == .textClipped, ["agents", "switcher"].contains(screen), frame.height < 44 {
                 return "a row preview cut at two lines by design"
             }
+            // A prompt shows its first three lines until tapped, which shows it all.
+            if issue.auditType == .textClipped, screen == "agent", element?.identifier == "turn.prompt" {
+                return "a prompt's preview cut at three lines by design; a tap shows all of it"
+            }
             if issue.auditType == .textClipped, ["agent", "settings"].contains(screen), frame.height < 24 {
                 return "single-line system list text, whole in the screenshot tour"
             }

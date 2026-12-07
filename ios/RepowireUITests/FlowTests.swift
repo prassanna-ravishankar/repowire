@@ -48,7 +48,9 @@ final class FlowTests: XCTestCase {
         let title = app.buttons["chat.switcher"].waitToAppear()
         XCTAssertTrue(title.label.localizedCaseInsensitiveContains("orchestrator"), "The orchestrator is the default: \(title.label)")
         XCTAssertTrue((title.value as? String ?? "").contains("need you elsewhere"), "Asks elsewhere show on the title")
-        XCTAssertFalse(app.segmentedControls.firstMatch.exists, "No zoom picker or filters")
+        // The Simplified | Expanded switch, and no zoom picker or filters.
+        XCTAssertEqual(app.segmentedControls.count, 1, "No zoom picker or filters")
+        XCTAssertTrue(app.viewSwitch("Simplified").isSelected, "Chat is the Simplified view")
         XCTAssertEqual(app.tabBars.buttons.count, 2, "Chat and Agents")
     }
 
