@@ -99,5 +99,5 @@ When in doubt, answer directly and offer `/adhd <problem>` as an explicit follow
 
 - Skill source: `.agents/skills/adhd/SKILL.md` in the orchestrator workspace.
 - Upstream ADHD project: [github.com/UditAkhourii/adhd](https://github.com/UditAkhourii/adhd) (MIT). The two-phase loop and frame catalog are from there; the mesh-side execution is repowire-specific.
-- [`spawn_peer`](../../reference/mcp-tools.md#spawn_peer), [`kill_peer`](../../reference/mcp-tools.md#kill_peer), [`ask`](../../reference/mcp-tools.md#ask) — the primitives this pattern composes.
+- [`spawn_peer`](../../reference/mcp-tools.md#spawn), [`kill_peer`](../../reference/mcp-tools.md#stop), [`ask`](../../reference/mcp-tools.md#ask) — the primitives this pattern composes.
 - [Orchestrator coordination](orchestrator-coordination.md) — the broader dispatch loop this pattern slots into.

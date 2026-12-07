@@ -107,5 +107,5 @@ Dashboard spawn and backend controls use the same spawn configuration as CLI and
 
 - [Configuration: spawn](../../reference/configuration.md#daemonspawn)
 - [CLI reference](../../reference/cli.md#repowire-peer)
-- [MCP tools](../../reference/mcp-tools.md#spawn_peer)
+- [MCP tools](../../reference/mcp-tools.md#spawn)
 - [Peer identity lifecycle](../../concepts/peer-identity-lifecycle.md)

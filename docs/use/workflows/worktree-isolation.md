@@ -67,5 +67,5 @@ Or use the [`worktrunk` skill](https://github.com/AtomBeings/worktrunk) if you w
 
 ## See also
 
-- [`spawn_peer`](../../reference/mcp-tools.md#spawn_peer) and the spawn runtime profiles in [configuration](../../reference/configuration.md).
+- [`spawn_peer`](../../reference/mcp-tools.md#spawn) and the spawn runtime profiles in [configuration](../../reference/configuration.md).
 - [Orchestrator coordination](orchestrator-coordination.md) for the dispatch side.

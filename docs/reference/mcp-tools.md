@@ -208,9 +208,9 @@ read(message_id: str, peek: bool = False) -> str
 `human`). `read` is `read_message`: it opens one message and marks it read,
 which is the sender's read receipt. See [Messages](#messages).
 
-## Routing (legacy)
+## Routing
 
-The verbs below are [legacy names](#legacy-names) of the [mail verbs](#mail).
+Legacy. The verbs below are [legacy names](#legacy-names) of the [mail verbs](#mail).
 
 ### `ask`
 
@@ -442,9 +442,9 @@ parent = ask_many(["reviewer-a", "reviewer-b"], "ready to merge #42?")
 ask_many_result(parent)  # shows who replied, who's still pending
 ```
 
-## Messages (legacy)
+## Messages
 
-Legacy names: use [`inbox` / `read`](#inbox-read).
+Legacy. Use [`inbox` / `read`](#inbox-read).
 
 Every notify, ask, and ask reply delivered to an agent peer has a durable
 `message_id` (`msg-<hex8>`), carried on its `<peer-message message-id="...">`
@@ -551,9 +551,9 @@ describe(description: str) -> str
 
 Set the one line shown to the human and your peers (the `description` column) saying what you are working on.
 
-## Inspection (legacy)
+## Inspection
 
-Legacy names: use [`peers`](#peers) and [`describe`](#describe), or the CLI.
+Legacy. Use [`peers`](#peers) and [`describe`](#describe), or the CLI.
 
 ### `list_machines`
 
@@ -737,7 +737,9 @@ restart_peer(peer_identifier: str, circle: str | None = None, fresh: bool = Fals
 
 Stop a peer and relaunch it with backend resume in a new pane of the same tmux window. Same authorization as `stop` (own circle for ordinary peers; destructive pane proof for a live runtime). Returns the typed restart result described under [`repowire peer restart`](cli.md#repowire-peer): `outcome` `planned` / `in_progress` / `restarted` / `failed`, `would_run` (including the paste-ready `manual` line), `defaulted`, `warnings`, and `failed.stage` / `failed.reason` / `failed.last_known` on failure. A caller restarting itself gets `in_progress` immediately; once the resumed session registers, the daemon notifies it with the outcome (`[repowire] you were restarted ...`). `message` is delivered after re-registration.
 
-## Review queue (legacy)
+## Review queue
+
+Legacy: leaving the agent tools.
 
 ### `mark_reviewed`
 
@@ -765,9 +767,9 @@ List PRs awaiting your review (or another peer's). Defaults to the calling peer.
 
 A merged or closed PR stays listed for 7 days after your last review of it, then leaves the queue.
 
-## Scheduling (legacy)
+## Scheduling
 
-Schedules are leaving the agent tools: use the runtime's own scheduler, or `repowire schedule`.
+Legacy. Schedules are leaving the agent tools: use the runtime's own scheduler, or `repowire schedule`.
 
 Schedule creation tools return a tool error when configuration, time/cron validation, target checks, or storage rejects creation. A failed creation returns no schedule ID; callers must not treat the error as an accepted schedule or automatically resend it.
 
