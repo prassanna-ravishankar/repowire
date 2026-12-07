@@ -116,6 +116,44 @@ describe("AgentView", () => {
     expect(urls.filter((u) => u.startsWith("/peers/"))).toEqual(["/peers/p-1/timeline?limit=100&around=s%3Aold", "/peers/p-1/timeline?limit=100"]);
   });
 
+  it("shows a waiting choice or approval with its chips above the composer, answered there", async () => {
+    const choice = { id: "inbox-c", peer: "p-1", correlation_id: "c1", excerpt: "Merge #905?", created_at: "2026-12-06T10:00:00Z", question_kind: "choice" };
+    const approval = { id: "inbox-p", peer: "p-1", correlation_id: "c2", excerpt: "Allow Bash? go test", created_at: "2026-12-06T10:01:00Z", question_kind: "choice", question_scope: "tool_permission" };
+    const text = { id: "inbox-t", peer: "p-1", correlation_id: "c3", excerpt: "Which branch?", created_at: "2026-12-06T10:02:00Z", question_kind: "text" };
+    const item = (a: typeof choice, options: { id: string; title: string }[], scope?: string) => ({
+      id: a.id, source: "inbox", kind: "ask", type: "ask", peer: "p-1", state: "open", correlation_id: a.correlation_id, question_kind: "choice", question_scope: scope, options,
+      from: { peer_id: "p-1", name: "builder", role: "agent" }, to: { name: "human", role: "human" }, excerpt: a.excerpt, text: a.excerpt, created_at: a.created_at,
+    });
+    const items: Record<string, unknown> = { "inbox-c": item(choice, [{ id: "merge", title: "Merge" }, { id: "wait", title: "Wait" }]), "inbox-p": item(approval, [{ id: "allow", title: "Allow Bash" }], "tool_permission") };
+    const posts: { url: string; body: Record<string, unknown> }[] = [];
+    let open = [choice, approval, text];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posts.push({ url, body: JSON.parse(String(init.body)) });
+        open = open.filter((a) => !url.includes(a.id));
+        return new Response(JSON.stringify({ ok: true }));
+      }
+      if (url.startsWith("/conversation?")) {
+        const around = new URL(url, "http://x").searchParams.get("around");
+        return new Response(JSON.stringify({ peer: "p-1", items: around ? [items[around]] : [], older: null, newer: null, open_asks: open }));
+      }
+      return new Response(JSON.stringify(TIMELINE));
+    }));
+    render(<AgentView peer={PEER} apiBase="" signal={0} onBack={() => {}} onMessage={() => {}} onChanged={() => {}} />);
+    const needs = await screen.findByTestId("needs-you");
+    await waitFor(() => expect(within(needs).getAllByRole("listitem")).toHaveLength(2));
+    expect(needs.textContent).toContain("2 need you");
+    expect(within(needs).getByRole("button", { name: /Deny/ })).toBeTruthy();
+    // The text ask is the composer's, not a card.
+    expect(needs.textContent).not.toContain("Which branch?");
+    expect(screen.getByTestId("replying-to").textContent).toContain("Which branch?");
+    fireEvent.click(within(needs).getByRole("button", { name: "Merge" }));
+    await waitFor(() => expect(posts.find((p) => p.url === "/inbox/inbox-c/reply")?.body).toMatchObject({ option_id: "merge" }));
+    // Answered: read again, it leaves; the approval stays.
+    await waitFor(() => expect(screen.getByTestId("needs-you").textContent).toContain("Needs you"));
+    expect(screen.getByTestId("needs-you").textContent).not.toContain("Merge #905?");
+  });
+
   it("shows each turn as its calls with their state, a subagent's calls under it, and the reply", async () => {
     stub();
     render(<AgentView peer={PEER} apiBase="" signal={0} onBack={() => {}} onMessage={() => {}} onChanged={() => {}} />);
