@@ -12,6 +12,7 @@ import (
 
 	clienthooks "github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 )
 
 // ============================================================================
@@ -200,7 +201,7 @@ func (h *Hub) getPeerDoctor(w http.ResponseWriter, r *http.Request) {
 		contradictions = append(contradictions, contradiction("WS_PANE_MISMATCH", "warning", "websocket pane differs from registry pane"))
 	}
 	if h.asks != nil {
-		pending, _ := h.asks.PendingForPeer(r.Context(), peer.PeerID, 50, "inbound")
+		pending, _ := h.owedInbound(r.Context(), peer)
 		report["pending_inbound_count"] = len(pending)
 		if len(pending) > 0 {
 			oldest := pending[len(pending)-1]
@@ -395,6 +396,24 @@ func (h *Hub) injectionTimesFor(ctx context.Context, peers []*proto.Peer) map[[2
 	return times
 }
 
+// owedInbound lists, newest first, the open inbound asks p is reminded of
+// (remindsHolder): what its health counts as owed. Mail it received, such as
+// a plain ask, is not owed, so an old one does not make a healthy peer look
+// stuck.
+func (h *Hub) owedInbound(ctx context.Context, p *proto.Peer) ([]*service.Ask, error) {
+	pending, err := h.asks.PendingForPeer(ctx, p.PeerID, -1, "inbound")
+	if err != nil {
+		return nil, err
+	}
+	owed := pending[:0]
+	for _, ask := range pending {
+		if h.remindsHolder(ask) {
+			owed = append(owed, ask)
+		}
+	}
+	return owed, nil
+}
+
 // peerToInfoWithHealth projects a Peer to PeerInfo and fills the inbound-health
 // block: ws_connected (transport), hook_supports_receipts (advertised cap OR an
 // observed injection trace row), last success/failure injection times (from the
@@ -418,7 +437,7 @@ func (h *Hub) peerToInfoWithHealth(ctx context.Context, p *proto.Peer, injection
 	var pendingCount int
 	var oldestAge *float64
 	if h.asks != nil {
-		pending, err := h.asks.PendingForPeer(ctx, p.PeerID, 50, "inbound")
+		pending, err := h.owedInbound(ctx, p)
 		if err == nil {
 			pendingCount = len(pending)
 			if pendingCount > 0 {

@@ -489,11 +489,12 @@ func inboxHookDelivery(receipt InboxReceipt) map[string]any {
 }
 
 // queueAsk puts a deferred ask in the durable queue for its recipient, as
-// queueNotify does a notify. Best effort: the open ask still reaches the
-// recipient through its Stop hook if nothing could be queued.
-func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, from *proto.Peer, target *proto.Peer, msg *state.PeerMessage, pull bool) {
+// queueNotify does a notify. Best effort: the ask stays open whether or not it
+// could be queued, and a structured question still reaches the recipient
+// through its Stop reminder.
+func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, from *proto.Peer, target *proto.Peer, msg *state.PeerMessage, pull bool) error {
 	if d.store == nil {
-		return
+		return ErrQueueUnavailable
 	}
 	var fromID *string
 	fromName := params.FromPeer
@@ -506,7 +507,7 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, fr
 		attachments = []map[string]any{}
 	}
 	cid := params.CorrelationID
-	if _, err := d.store.EnqueueDelivery(ctx, state.QueuedDelivery{
+	queued, err := d.store.EnqueueDelivery(ctx, state.QueuedDelivery{
 		PeerID:            string(target.PeerID),
 		RepowireSessionID: d.sessionIDForPeer(ctx, &target.PeerID),
 		Kind:              state.DeliveryAsk,
@@ -517,9 +518,14 @@ func (d *PeerDelivery) queueAsk(ctx context.Context, params DeliverAskParams, fr
 		Text:              params.Text,
 		Attachments:       attachments,
 		Metadata:          messageMetadata(msg, pull),
-	}, d.queueTTLSeconds, d.queueMax, time.Time{}); err != nil {
-		log.Printf("delivery: queue deferred ask %s for %s: %v", cid, target.PeerID, err)
+	}, d.queueTTLSeconds, d.queueMax, time.Time{})
+	if err != nil {
+		return fmt.Errorf("%w: ask %s for %s: %v", ErrQueueUnavailable, cid, target.PeerID, err)
 	}
+	if queued == nil {
+		return ErrQueueUnavailable // queue disabled (cap or ttl <= 0): nothing durable was written
+	}
+	return nil
 }
 
 // queueNotify is the no-live-transport fallback: mark the peer offline, enqueue
@@ -707,9 +713,14 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 		params.Attachments = nil
 	}
 
-	// The open AskTracker row is the queue: Stop surfaces it after the active
-	// turn, avoiding tmux input that interrupts Codex and similar runtimes.
+	// A busy recipient is not interrupted: the ask waits in the durable
+	// queue, as a notify does, and is replayed when the turn ends (by the
+	// Stop hook where one drains it, else over the peer's socket when it
+	// reports idle; see hub replayAtIdle).
 	if wsRecipientBusy(target) {
+		if err := d.queueAsk(ctx, params, from, target, msg, pull); err != nil {
+			return AskResult{}, err
+		}
 		return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil
 	}
 
@@ -729,7 +740,9 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 				// The open ask waits, and a copy waits in the durable queue,
 				// replayed in full (text, attachments, message id) when the
 				// recipient reconnects; closing the ask drops it.
-				d.queueAsk(ctx, params, from, target, msg, pull)
+				if qerr := d.queueAsk(ctx, params, from, target, msg, pull); qerr != nil {
+					return AskResult{}, fmt.Errorf("%w (%w)", err, qerr)
+				}
 				return AskResult{Transport: "deferred", MessageID: messageID(msg)}, nil
 			}
 		}
@@ -765,6 +778,18 @@ func frameFits(text string, attachments []map[string]any, recall string) error {
 		return &proto.FrameTooLargeError{Size: size}
 	}
 	return nil
+}
+
+// ErrQueueUnavailable means a delivery that had to wait could not be written
+// to the durable queue (no store, queue disabled, or the write failed): the
+// sender is told, never left waiting on a copy that does not exist.
+var ErrQueueUnavailable = errors.New("delivery: durable queue unavailable")
+
+// RemindsHolder reports whether an open ask is something its holder is
+// reminded of, and owes, until it answers: a structured question. A plain
+// ask is mail, delivered into the session once (live, or from the queue).
+func RemindsHolder(ask *Ask) bool {
+	return ask.Question != nil
 }
 
 func wsRecipientBusy(peer *proto.Peer) bool {

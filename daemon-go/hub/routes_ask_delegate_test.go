@@ -112,6 +112,14 @@ var (
 	deltaPeer = func() *proto.Peer { return peerWith("repow-default-dddd", "delta", "default", proto.StatusOnline) }
 )
 
+// inPane makes p a Claude Code session in a tmux pane: its Stop hook drains
+// its durable queue, so a plain ask is mail to it, not a reminder.
+func inPane(p *proto.Peer) *proto.Peer {
+	pane := "%" + string(p.DisplayName)
+	p.Backend, p.PaneID = proto.AgentClaudeCode, &pane
+	return p
+}
+
 func newDelegateRig(t *testing.T, peers ...*proto.Peer) *delegateRig {
 	t.Helper()
 	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
@@ -123,7 +131,7 @@ func newDelegateRig(t *testing.T, peers ...*proto.Peer) *delegateRig {
 	wire := newRecordingTransport()
 	asks := service.NewAskTracker(0)
 	messages := service.NewMessages(store)
-	delivery := service.NewPeerDelivery(reg, service.NewMessageRouter(wire, nil), wire, asks, nil).WithMessages(messages)
+	delivery := service.NewPeerDelivery(reg, service.NewMessageRouter(wire, nil), wire, asks, store).WithMessages(messages)
 	traces := &stageTracer{}
 	h := &Hub{deliveryTraces: traces, store: store}
 	h.WithAskLifecycle(asks, delivery, reg)
@@ -191,7 +199,7 @@ func frameTexts(frames []map[string]any) []string {
 }
 
 func TestDelegatedAskReplyReachesAskerExactlyOnce(t *testing.T) {
-	alpha, beta, gamma := alphaPeer(), betaPeer(), gammaPeer()
+	alpha, beta, gamma := alphaPeer(), inPane(betaPeer()), inPane(gammaPeer())
 	r := newDelegateRig(t, alpha, beta, gamma)
 	cid := r.ask(t, alpha, beta, "review the parser?")
 
@@ -218,8 +226,13 @@ func TestDelegatedAskReplyReachesAskerExactlyOnce(t *testing.T) {
 	if mine := r.pending(t, beta, "inbound"); len(mine) != 0 {
 		t.Fatalf("beta is still reminded: %+v", mine)
 	}
-	if theirs := r.pending(t, gamma, "inbound"); len(theirs) != 1 || len(theirs[0].Delegations) != 1 || theirs[0].Delegations[0].From != "beta" {
-		t.Fatalf("gamma's pending = %+v", theirs)
+	// A plain ask is mail: no Stop reminder for gamma either. The asker's
+	// view names the hop.
+	if theirs := r.pending(t, gamma, "inbound"); len(theirs) != 0 {
+		t.Fatalf("gamma is reminded of a plain ask: %+v", theirs)
+	}
+	if mine := r.pending(t, alpha, "outbound"); len(mine) != 1 || len(mine[0].Delegations) != 1 || mine[0].Delegations[0].From != "beta" {
+		t.Fatalf("alpha's view = %+v", mine)
 	}
 
 	if status, out := r.ack(t, cid, beta, "I'll take it back"); status != http.StatusConflict || out["error"] != "ask_delegated" {
@@ -286,8 +299,8 @@ func TestDelegateToOfflinePeerLeavesAskWithDelegator(t *testing.T) {
 	if msgs, _ := r.messages.List(context.Background(), state.PeerMessageFilter{PeerID: string(gamma.PeerID)}); len(msgs) != 0 {
 		t.Fatalf("gamma has a record of an ask it never got: %+v", msgs)
 	}
-	if mine := r.pending(t, beta, "inbound"); len(mine) != 1 {
-		t.Fatalf("beta lost the reminder: %+v", mine)
+	if mine := r.pending(t, alpha, "outbound"); len(mine) != 1 || mine[0].ToPeer != "beta" {
+		t.Fatalf("the ask left beta: %+v", mine)
 	}
 	if status, _ := r.ack(t, cid, beta, "fine"); status != http.StatusOK {
 		t.Fatalf("delegator ack: %d", status)
@@ -297,8 +310,8 @@ func TestDelegateToOfflinePeerLeavesAskWithDelegator(t *testing.T) {
 	}
 }
 
-func TestDelegateToBusyPeerDefersToItsReminder(t *testing.T) {
-	alpha, beta, gamma := alphaPeer(), betaPeer(), gammaPeer()
+func TestDelegateToBusyPeerDefersToItsQueue(t *testing.T) {
+	alpha, beta, gamma := alphaPeer(), betaPeer(), inPane(gammaPeer())
 	gamma.Status = proto.StatusBusy
 	r := newDelegateRig(t, alpha, beta, gamma)
 	cid := r.ask(t, alpha, beta, "review?")
@@ -309,8 +322,11 @@ func TestDelegateToBusyPeerDefersToItsReminder(t *testing.T) {
 	if got := r.wire.received(gamma.PeerID); len(got) != 0 {
 		t.Fatalf("a busy peer was interrupted: %v", got)
 	}
-	if theirs := r.pending(t, gamma, "inbound"); len(theirs) != 1 || theirs[0].CorrelationID != cid {
-		t.Fatalf("gamma's reminder = %+v", theirs)
+	// Delivered from the durable queue after gamma's turn (its Stop hook
+	// drains it), not from a reminder.
+	queued, err := r.store.DrainDeliveries(context.Background(), string(gamma.PeerID), 10, time.Time{})
+	if err != nil || len(queued) != 1 || queued[0].CorrelationID == nil || *queued[0].CorrelationID != cid {
+		t.Fatalf("gamma's queue = %+v (%v)", queued, err)
 	}
 }
 

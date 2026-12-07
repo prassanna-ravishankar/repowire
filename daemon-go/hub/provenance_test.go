@@ -113,17 +113,18 @@ func TestProvenanceVerifiesDeliveredMessages(t *testing.T) {
 	push := func(m *state.PeerMessage, typ string) string {
 		text := m.Text
 		if m.Kind == state.MessageAsk {
-			text = proto.WithAskHint(text, proto.AskHint(m.CorrelationID, m.Question != nil))
+			text = proto.WithAskHint(text, proto.AskHint(m.ID, m.Question != nil))
 		}
 		return proto.FormatInbound(m.FromName, "", "me", typ, m.CorrelationID, m.ID, text+proto.FormatAttachments(attachmentsAny(m.Attachments)))
 	}
+	// Delivered before the mail verbs: the legacy nudge and ack hint verify too.
 	nudged := proto.FormatInbound(pulled.FromName, "", "me", "ask", pulled.CorrelationID, pulled.ID,
-		proto.WithAskHint(service.Nudge(pulled), proto.AskHint(pulled.CorrelationID, false)))
+		proto.WithAskHint(service.LegacyNudge(pulled), proto.LegacyAskHint(pulled.CorrelationID, false)))
 	got := r.provenanceOf(t, []map[string]any{
 		claudeUser(inboxText(push(ask, "ask")), peerOrigin),
 		claudeUser(inboxText(push(structured, "ask")), peerOrigin),
 		claudeUser(inboxText(push(notify, "notify"))+"", peerOrigin),
-		claudeUser(inboxText(proto.FormatInbound("human", "human", "me", "ask", human.CorrelationID, human.ID, proto.WithAskHint(human.Text, proto.AskHint(human.CorrelationID, false)))), peerOrigin),
+		claudeUser(inboxText(proto.FormatInbound("human", "human", "me", "ask", human.CorrelationID, human.ID, proto.WithAskHint(human.Text, proto.AskHint(human.ID, false)))), peerOrigin),
 		claudeUser(inboxText(nudged), peerOrigin),
 	})
 	wantSender(t, "ask with attachments", got[0], "peer", true)
@@ -447,12 +448,12 @@ func TestProvenanceVerifiesAReplyWithItsContextLine(t *testing.T) {
 	r := newProvRig(t)
 	m := r.record(t, state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-1-me", FromPeerID: "repow-default-human", FromName: "human", CorrelationID: "ask-5", InReplyTo: "inb-00c0ffee", Text: "why did we do this?"})
 	line := `(replying to your note: "Torale cleanup done")` + "\n"
-	body := proto.WithAskHint(line+m.Text, proto.AskHint(m.CorrelationID, false))
+	body := proto.WithAskHint(line+m.Text, proto.AskHint(m.ID, false))
 	other := r.record(t, state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-1-me", FromPeerID: "repow-default-human", FromName: "human", CorrelationID: "ask-6", Text: "no reply here"})
 	got := r.provenanceOf(t, []map[string]any{
 		claudeUser(inboxText(proto.FormatInbound("human", "human", "me", "ask", m.CorrelationID, m.ID, body)), peerOrigin),
 		// The line is accepted only for a record with in_reply_to.
-		claudeUser(inboxText(proto.FormatInbound("human", "human", "me", "ask", other.CorrelationID, other.ID, proto.WithAskHint(line+other.Text, proto.AskHint(other.CorrelationID, false)))), peerOrigin),
+		claudeUser(inboxText(proto.FormatInbound("human", "human", "me", "ask", other.CorrelationID, other.ID, proto.WithAskHint(line+other.Text, proto.AskHint(other.ID, false)))), peerOrigin),
 	})
 	wantSender(t, "reply with context", got[0], "human", true)
 	if got[0].InReplyTo != "inb-00c0ffee" || got[0].DeliveredAs != "push" {

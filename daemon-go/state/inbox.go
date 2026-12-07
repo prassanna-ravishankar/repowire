@@ -713,6 +713,36 @@ func (s *Store) InboxItemByTrace(ctx context.Context, traceID string) (*InboxIte
 	return s.InboxItem(ctx, id)
 }
 
+// OutboundItemByTrace finds the human's own sent item for a delivery (its
+// trace id is the send's delivery id). (nil, nil) when there is none.
+func (s *Store) OutboundItemByTrace(ctx context.Context, traceID string) (*InboxItem, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM inbox_items WHERE trace_id = ? AND direction = ? ORDER BY created_at LIMIT 1`,
+		traceID, InboxOut).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("outbound item by trace %s: %w", traceID, err)
+	}
+	return s.InboxItem(ctx, id)
+}
+
+// InboxItemRef is the message item id is anchored at on surface: the first
+// one it was pushed (or sent from) as. "" when it has none there.
+func (s *Store) InboxItemRef(ctx context.Context, id, surface string) (string, error) {
+	var ref sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT surface_ref FROM inbox_pushes
+		WHERE item_id = ? AND surface = ? AND status = 'pushed' AND surface_ref IS NOT NULL LIMIT 1`, id, surface).Scan(&ref)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("inbox item ref %s: %w", id, err)
+	}
+	return ref.String, nil
+}
+
 // InboxRefs returns every message surface rendered item id as.
 func (s *Store) InboxRefs(ctx context.Context, id, surface string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT ref FROM inbox_refs WHERE item_id = ? AND surface = ? ORDER BY CAST(ref AS INTEGER), ref`, id, surface)

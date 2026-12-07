@@ -52,7 +52,9 @@ type PeerMessage struct {
 type PeerMessageFilter struct {
 	PeerID     string
 	UnreadOnly bool
-	Limit      int
+	// From keeps only messages from this sender, by peer id or name.
+	From  string
+	Limit int
 	// Before keeps only messages older than this (created_at, id) position.
 	Before *PageCursor
 }
@@ -113,6 +115,21 @@ func (s *Store) PeerMessage(ctx context.Context, id string) (*PeerMessage, error
 
 // PeerMessagesByID returns the messages with these ids, keyed by id, in one
 // query. Ids with no row are absent.
+// AskMessageID is the id of peerID's newest ask message on correlation id
+// cid ("" when none).
+func (s *Store) AskMessageID(ctx context.Context, peerID, cid string) (string, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM peer_messages WHERE peer_id = ? AND correlation_id = ? AND kind = ?
+		ORDER BY created_at DESC, id DESC LIMIT 1`, peerID, cid, MessageAsk).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("ask message %s for %s: %w", cid, peerID, err)
+	}
+	return id, nil
+}
+
 func (s *Store) PeerMessagesByID(ctx context.Context, ids []string) (map[string]*PeerMessage, error) {
 	out := map[string]*PeerMessage{}
 	if len(ids) == 0 {
@@ -146,6 +163,10 @@ func (s *Store) ListPeerMessages(ctx context.Context, filter PeerMessageFilter) 
 	where, args := `peer_id = ?`, []any{filter.PeerID}
 	if filter.UnreadOnly {
 		where += ` AND read_at IS NULL`
+	}
+	if filter.From != "" {
+		where += ` AND (from_peer_id = ? OR from_name = ?)`
+		args = append(args, filter.From, filter.From)
 	}
 	if filter.Before != nil {
 		where += ` AND (created_at, id) < (?, ?)`

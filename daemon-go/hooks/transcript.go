@@ -198,9 +198,12 @@ func handledCIDs(calls []toolCall) map[string]bool {
 		if i := strings.LastIndex(name, "__"); i >= 0 {
 			name = name[i+2:]
 		}
-		if name == "ack" || name == "decline" {
+		if name == "ack" || name == "decline" || name == "answer" {
 			cid := firstNonempty(stringValue(call.Input, "correlation_id"), stringValue(call.Input, "corr_id"))
 			out[cid] = cid != ""
+		} else if name == "reply" {
+			id := stringValue(call.Input, "message_id")
+			out[id] = id != ""
 		} else if name == "ask" || name == "ask_peer" {
 			cid := stringValue(call.Input, "reply_to")
 			out[cid] = cid != ""

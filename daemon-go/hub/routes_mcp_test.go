@@ -163,6 +163,7 @@ func TestMCPToolsList(t *testing.T) {
 		"nudge", "read_message", "reassign", "restart_peer", "review_queue", "revoke_share", "schedule_create", "schedule_cron",
 		"schedule_delete", "schedule_list", "schedule_self", "set_description", "set_message_delivery", "set_wire_visibility",
 		"share_session", "spawn_peer", "wait_on_ack", "whoami", "wire_query", "wire_show",
+		"send", "reply", "forward", "wait", "inbox", "read",
 	} {
 		want[name] = false
 	}

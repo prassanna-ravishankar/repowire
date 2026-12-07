@@ -291,7 +291,7 @@ type mcpShareArgs struct {
 }
 
 func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
-	addMCPToolRaw(srv, "ask", "Open a tracked thread only when another peer's context or ownership materially helps and explicit closure is needed; peers may be occupied. If you no longer need the answer, ack it to close it.", func(ctx context.Context, caller string, raw json.RawMessage, a mcpAskArgs) (string, error) {
+	addMCPToolRaw(srv, "ask", "Deprecated: use send with expect_reply=true. Open a tracked thread only when another peer's context or ownership materially helps and explicit closure is needed; peers may be occupied. If you no longer need the answer, ack it to close it.", func(ctx context.Context, caller string, raw json.RawMessage, a mcpAskArgs) (string, error) {
 		omitted, err := mcpTargetOmitted(raw, a.PeerName)
 		if err != nil {
 			return "", err
@@ -319,7 +319,7 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		delete(answer, "self")
 		return jsonResult(answer), nil
 	})
-	addMCPTool(srv, "wait_on_ack", "Wait for a tracked ask to resolve.", func(ctx context.Context, caller string, a mcpWaitArgs) (string, error) {
+	addMCPTool(srv, "wait_on_ack", "Deprecated: use wait. Wait for a tracked ask to resolve.", func(ctx context.Context, caller string, a mcpWaitArgs) (string, error) {
 		if err := required("correlation_id", a.CorrelationID); err != nil {
 			return "", err
 		}
@@ -331,7 +331,7 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		result, err := h.waitOnAck(ctx, a.CorrelationID, AskWaitRequest{PeerID: caller, TimeoutSeconds: &wait})
 		return jsonResult(result), err
 	})
-	addMCPTool(srv, "ask_many", "Open tracked asks only when every named peer's input is materially needed; peers may be occupied.", func(ctx context.Context, caller string, a mcpAskManyArgs) (string, error) {
+	addMCPTool(srv, "ask_many", "Deprecated: use send to a list with expect_reply=true. Open tracked asks only when every named peer's input is materially needed; peers may be occupied.", func(ctx context.Context, caller string, a mcpAskManyArgs) (string, error) {
 		if len(a.PeerNames) == 0 {
 			return "", fmt.Errorf("peer_names is required")
 		}
@@ -344,14 +344,14 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		}
 		return result.ParentID, nil
 	})
-	addMCPTool(srv, "ask_many_result", "Return the current result of an ask-many fanout.", func(ctx context.Context, _ string, a mcpParentIDArgs) (string, error) {
+	addMCPTool(srv, "ask_many_result", "Deprecated: use wait. Return the current result of an ask-many fanout.", func(ctx context.Context, _ string, a mcpParentIDArgs) (string, error) {
 		if err := required("parent_id", a.ParentID); err != nil {
 			return "", err
 		}
 		result, err := h.askManyResult(a.ParentID)
 		return jsonResult(result), err
 	})
-	addMCPTool(srv, "ack", "Close an ask, optionally replying to its asker. Ack your own stale asks and notices to close them: your own open ask (its correlation_id) is withdrawn, and your own notice to the human (the delivery id notify_peer returned, or its inbox item id) is resolved; message is then the reason. The human's item leaves what needs them and stays in history.", func(ctx context.Context, caller string, a mcpAckArgs) (string, error) {
+	addMCPTool(srv, "ack", "Deprecated: use reply. Close an ask, optionally replying to its asker. Ack your own stale asks and notices to close them: your own open ask (its correlation_id) is withdrawn, and your own notice to the human (the delivery id notify_peer returned, or its inbox item id) is resolved; message is then the reason. The human's item leaves what needs them and stays in history.", func(ctx context.Context, caller string, a mcpAckArgs) (string, error) {
 		if err := required("correlation_id", a.CorrelationID); err != nil {
 			return "", err
 		}
@@ -368,14 +368,14 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		}
 		return "acked #" + a.CorrelationID + suffix, nil
 	})
-	addMCPTool(srv, "decline", "Return an ask you cannot handle to its asker with a reason.", func(ctx context.Context, caller string, a mcpDeclineArgs) (string, error) {
+	addMCPTool(srv, "decline", "Deprecated: use reply with the reason. Return an ask you cannot handle to its asker with a reason.", func(ctx context.Context, caller string, a mcpDeclineArgs) (string, error) {
 		if err := requireFields("correlation_id", a.CorrelationID, "reason", a.Reason); err != nil {
 			return "", err
 		}
 		err := h.declineDirect(ctx, DeclineRequest{CorrelationID: a.CorrelationID, Reason: a.Reason, FromPeer: &caller})
 		return "declined #" + a.CorrelationID, err
 	})
-	addMCPTool(srv, "answer", "Answer a structured question.", func(ctx context.Context, caller string, a mcpAnswerArgs) (string, error) {
+	addMCPTool(srv, "answer", "Deprecated: use reply with option_id. Answer a structured question.", func(ctx context.Context, caller string, a mcpAnswerArgs) (string, error) {
 		if err := required("correlation_id", a.CorrelationID); err != nil {
 			return "", err
 		}
@@ -385,7 +385,7 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		_, err := h.answerDirect(ctx, AnswerRequest{CorrelationID: a.CorrelationID, FromPeer: &caller, OptionID: a.OptionID, Text: a.Text})
 		return "answered #" + a.CorrelationID, err
 	})
-	addMCPTool(srv, "delegate", "Hand an ask you received to a better-placed peer. It keeps its correlation id and the reply still goes to the original asker.", func(ctx context.Context, caller string, a mcpDelegateArgs) (string, error) {
+	addMCPTool(srv, "delegate", "Deprecated: use forward. Hand an ask you received to a better-placed peer. It keeps its correlation id and the reply still goes to the original asker.", func(ctx context.Context, caller string, a mcpDelegateArgs) (string, error) {
 		if err := requireFields("correlation_id", a.CorrelationID, "peer_name", a.PeerName); err != nil {
 			return "", err
 		}
@@ -395,16 +395,16 @@ func registerMCPParityTools(srv *mcp.Server, h *Hub, cfg config.MCPHTTPConfig) {
 		}
 		return fmt.Sprintf("delegated #%s to @%s (%d hop(s)); the reply goes to the original asker", a.CorrelationID, result.DelegatedTo, len(result.Delegations)), nil
 	})
-	addMCPTool(srv, "list_messages", "List messages you received, newest first, each with its message_id and a preview.", func(ctx context.Context, caller string, a mcpListMessagesArgs) (string, error) {
+	addMCPTool(srv, "list_messages", "Deprecated: use inbox. List messages you received, newest first, each with its message_id and a preview.", func(ctx context.Context, caller string, a mcpListMessagesArgs) (string, error) {
 		self, err := h.mcpCallerPeer(caller, "list_messages")
 		if err != nil {
 			return "", err
 		}
 		limit := defaultInt(a.Limit, 20)
-		result, err := h.listMessages(ctx, string(self.PeerID), a.UnreadOnly, messagePage{Limit: &limit, Cursor: a.Cursor})
+		result, err := h.listMessages(ctx, string(self.PeerID), a.UnreadOnly, "", messagePage{Limit: &limit, Cursor: a.Cursor})
 		return jsonResult(result), err
 	})
-	addMCPTool(srv, "read_message", "Fetch one message you received by message_id; marks it read unless peek.", func(ctx context.Context, caller string, a mcpReadMessageArgs) (string, error) {
+	addMCPTool(srv, "read_message", "Deprecated: use read. Fetch one message you received by message_id; marks it read unless peek.", func(ctx context.Context, caller string, a mcpReadMessageArgs) (string, error) {
 		if err := required("message_id", a.MessageID); err != nil {
 			return "", err
 		}

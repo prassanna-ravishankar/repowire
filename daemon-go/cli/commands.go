@@ -160,7 +160,7 @@ func runLink(argv []string) int {
 	return 0
 }
 
-const peerUsage = "peer <list|describe|new|register|unregister|restart|doctor|rehook|ask|prune|whoami|asks|deliveries|ack|decline|delegate|messages|read|delivery|claim-role>"
+const peerUsage = "peer <list|describe|new|register|unregister|restart|doctor|rehook|send|reply|forward|wait|messages|inbox|read|prune|whoami|asks|deliveries|delivery|claim-role|ask|ack|decline|delegate>"
 
 func runPeer(argv []string) int {
 	if len(argv) == 0 {
@@ -483,7 +483,15 @@ func runPeer(argv []string) int {
 		return 0
 	case "delegate":
 		return runPeerDelegate(c, a)
-	case "messages":
+	case "send":
+		return runPeerSend(c, a)
+	case "reply":
+		return runPeerReply(c, a)
+	case "forward":
+		return runPeerForward(c, a)
+	case "wait":
+		return runPeerWait(c, a)
+	case "messages", "inbox":
 		return runPeerMessages(c, a)
 	case "read":
 		return runPeerRead(c, a)
@@ -957,7 +965,7 @@ func runShare(argv []string) int {
 }
 
 // peerBoolFlags are the `repowire peer` flags that take no value.
-var peerBoolFlags = []string{"all-machines", "show-offline", "dry-run", "json", "fix", "apply", "register", "force", "fresh", "wait", "status", "cancel", "unread", "peek"}
+var peerBoolFlags = []string{"all-machines", "show-offline", "dry-run", "json", "fix", "apply", "register", "force", "fresh", "wait", "status", "cancel", "unread", "peek", "expect-reply"}
 
 // printRestartOutcome summarizes a restart result for a human on stderr (stdout
 // stays the JSON result) and returns the exit code: 1 when it failed.

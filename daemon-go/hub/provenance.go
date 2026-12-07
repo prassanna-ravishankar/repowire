@@ -169,7 +169,7 @@ func deliveredProvenance(in proto.Inbound, rec *state.PeerMessage, senders sende
 	}
 	body := in.Body
 	if !in.Human && in.Type == "ask" && in.CorrelationID != "" {
-		if text, cid, ok := proto.SplitAskHint(body); ok && cid == in.CorrelationID {
+		if text, id, ok := proto.SplitAskHint(body); ok && (id == in.CorrelationID || (id == in.MessageID && id != "")) {
 			body = text
 		}
 	}
@@ -204,21 +204,25 @@ func matchWireText(in proto.Inbound, rec *state.PeerMessage, body string) (strin
 	if in.Human {
 		encode = proto.EscapeRecallTags
 	}
-	hint := ""
+	// An ask carries the reply hint naming its message, or, delivered before
+	// the mail verbs, the ack hint naming its correlation id.
+	hints := []string{""}
 	if rec.Kind == state.MessageAsk {
-		hint = proto.AskHint(rec.CorrelationID, rec.Question != nil)
+		hints = []string{proto.AskHint(rec.ID, rec.Question != nil), proto.LegacyAskHint(rec.CorrelationID, rec.Question != nil)}
 	}
-	withHint := func(text string) string {
-		if hint == "" {
-			return text
+	for _, hint := range hints {
+		withHint := func(text string) string {
+			if hint == "" {
+				return text
+			}
+			return proto.WithAskHint(text, hint)
 		}
-		return proto.WithAskHint(text, hint)
-	}
-	if body == encode(withHint(rec.Text)+proto.FormatAttachments(rec.Attachments)) {
-		return "push", true
-	}
-	if body == encode(withHint(service.Nudge(rec))) {
-		return "nudge", true
+		if body == encode(withHint(rec.Text)+proto.FormatAttachments(rec.Attachments)) {
+			return "push", true
+		}
+		if body == encode(withHint(service.Nudge(rec))) || body == encode(withHint(service.LegacyNudge(rec))) {
+			return "nudge", true
+		}
 	}
 	// A reply is stored as its body; the wire adds the "[ack #cid from @x]"
 	// frame, which must name this reply's ask.

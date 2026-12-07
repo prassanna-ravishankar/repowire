@@ -43,7 +43,7 @@
       "prompt": "which?"
     },
     "reply_to": "ask-prior",
-    "text": "pick one\n↳ answer(\"\u003ccid1\u003e\", option_id=...) or answer(\"\u003ccid1\u003e\", text=\"...\")",
+    "text": "pick one\n↳ reply(\"\u003ccid1\u003e\", option_id=...) or reply(\"\u003ccid1\u003e\", \"...\")",
     "to_peer": "beta",
     "type": "ask"
   },

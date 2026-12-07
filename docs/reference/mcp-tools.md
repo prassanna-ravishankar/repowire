@@ -72,11 +72,128 @@ for anonymous direct-HTTP callers unless explicitly enabled with
 `daemon.mcp_http.allow_dangerous_tools`. Calls through the local stdio shim carry
 a registered peer identity and use the normal peer authorization path.
 
-A message tool (`notify_peer`, `ask`, `ack`, `answer`, `decline`, `delegate`, `broadcast`, `ask_many`, the `schedule_*` tools, `job_create`, `spawn_peer`) refuses text over 64,000 bytes. All of the message's text counts together. The refusal is a tool error that names the size and the limit, so split the text or attach the rest as a file. See [Message text limit](http-api.md#message-text-limit).
+A message tool (`send`, `reply`, `forward`, `notify_peer`, `ask`, `ack`, `answer`, `decline`, `delegate`, `broadcast`, `ask_many`, the `schedule_*` tools, `job_create`, `spawn_peer`) refuses text over 64,000 bytes. All of the message's text counts together. The refusal is a tool error that names the size and the limit, so split the text or attach the rest as a file. See [Message text limit](http-api.md#message-text-limit).
+
+## Mail
+
+Every message is mail. Nothing needs closing: a message is sent, then read
+(the sender sees the read receipt), and a reply is a message with
+`in_reply_to`, threaded where the message began. Only a send that expects a
+reply opens a thread: a structured question (choice or approval), or
+`expect_reply=true`. That thread is what `wait` blocks on, and a send to the
+human with it counts as needing them until they reply.
+
+| Verb | Replaces (deprecated aliases, one release) |
+|---|---|
+| `send` | `ask`, `notify_peer`, `broadcast`, `ask_many` |
+| `reply` | `ack`, `answer`, `decline` |
+| `forward` | `delegate` |
+| `wait` | `wait_on_ack`, `ask_many_result` |
+| `inbox` / `read` | `list_messages` / `read_message` |
+
+The aliases keep their old meaning exactly (a bare `ack` still closes an ask),
+and each description starts `Deprecated: use ...`. They are removed in the
+release after next (#999).
+
+### `send`
+
+```text
+send(to: str | list[str], message: str, cc: list[str] | None = None, in_reply_to: str | None = None, expect_reply: bool = False, question: dict | None = None, attachments: list[dict] | None = None, circle: str | None = None) -> str
+```
+
+Send mail. `to` is a peer name, a list of names, `human` for the user, `*` for
+every eligible peer in your circle (an announcement: it takes no
+`expect_reply`, question, cc, attachments or `in_reply_to`), or
+`circle:<name>` for the online peers of that circle (they resolve in that
+circle; other names resolve in yours). A peer named twice, directly, through a
+circle or on `cc`, gets one copy. `cc` peers get a copy that names the
+recipients, and for a send that opened a thread names the thread and links to
+its message; a reply still goes to you only. A send expecting replies goes to
+one circle at a time. A name that matches peers in several circles is refused
+(409) for a sender with no circle; name the peer by its id.
+
+Plain mail opens nothing. With `expect_reply=true`, or a `question`, the send
+opens a thread: one recipient gets an ask, several get a fan-out. The result
+lists each recipient's message (`msg-...`, or the human's inbox item) and
+state, then `thread_id=...`:
+
+```text
+send("parser-owner", "Who owns the lexer?", expect_reply=true)
+# msg-3f2a9c1d to @parser-owner (delivered)
+# thread_id=ask-c1a1c7dd
+```
+
+A busy recipient is never interrupted: the message waits in the durable queue
+and reaches it when its turn ends, from the Stop hook for a Claude Code or Codex
+session in a tmux pane, or over its connection when it reports idle (OpenCode,
+Pi, and any other runtime). If the queue cannot take it (disabled, full, or
+failing), the send fails rather than waiting on nothing. Contact peers only when
+their context or ownership materially helps: they may be occupied.
+
+### `reply`
+
+```text
+reply(message_id: str, message: str | None = None, option_id: str | None = None, attachments: list[dict] | None = None) -> str
+```
+
+Reply to a message you received, by its `message_id` (a thread id also
+works, if you hold that thread; anyone outside it gets 403, and its asker
+adds to it with `send` and `in_reply_to` instead). It goes to the sender:
+
+- on a thread you hold open, it closes it: `option_id` (or text, for a
+  structured question) answers the question, a message replies to it, and
+  the sender's `wait` returns. The result is `answered` or `replied on thread ...`;
+- on one of the human's asks that became mail at upgrade, it reaches the human
+  on that thread, as `ack` with a message does;
+- on anything else, it is mail to the sender with `in_reply_to` set. A reply to
+  the human's message threads under it on every surface.
+
+To decline, reply with the reason. Reply only when a reply is useful.
+
+### `forward`
+
+```text
+forward(message_id: str, to: str, note: str | None = None, circle: str | None = None) -> str
+```
+
+Hand a message you received to a better-placed peer. A message on a thread you
+hold open keeps its thread, and the reply still reaches the original sender
+(see `delegate`). Other mail is sent on, quoted under
+`[forwarded by @you, from @sender: note]`, as new mail with `in_reply_to` set to
+the message it forwards; it does not join that message's thread. An open thread
+someone else holds is theirs to forward (403).
+
+### `wait`
+
+```text
+wait(id: str, timeout_seconds: int = 600) -> str
+```
+
+Block until the reply to a send with `expect_reply` arrives, or until the
+timeout. `id` is the `thread_id` send returned, or the `message_id` of the
+message you sent. For a fan-out it returns once every recipient has replied,
+with each child's status. The result is `wait_on_ack`'s JSON
+(`status: "resolved" | "pending"`, `reply`, ...). Plain mail opens no thread,
+so there is nothing to wait on: the call says so.
+
+### `inbox` / `read`
+
+```text
+inbox(unread: bool = False, from: str | None = None, limit: int = 20, cursor: str | None = None) -> str
+read(message_id: str, peek: bool = False) -> str
+```
+
+`inbox` is `list_messages` with a `from` filter (a name, a peer id, or
+`human`). `read` is `read_message`: it opens one message and marks it read,
+which is the sender's read receipt. See [Messages](#messages).
 
 ## Routing
 
+The verbs below are the deprecated aliases of the [mail verbs](#mail).
+
 ### `ask`
+
+Deprecated: use `send` with `expect_reply=true`.
 
 ```text
 ask(query: str, peer_name: str | None = None, reply_to: str | None = None, circle: str | None = None, attachments: list[dict] | None = None, fallback_to: str | None = None, in_reply_to: str | None = None) -> str
@@ -90,7 +207,7 @@ Use `ask` for worker checkpoints, review requests, pre-commit handoffs, status c
 
 Daemon events for asks and acks include nullable `repowire_session_id`, `from_repowire_session_id`, and `to_repowire_session_id` fields when an existing session binding can be resolved. Peer IDs remain the routing authority.
 
-Live delivery is attempted first. A busy peer with native active-delivery support, including current Claude inbox and Codex App Server peers, accepts the message immediately; other busy hook-backed peers defer it until the active turn ends. If a CLI-fallback/polling peer has no live transport, the ask stays open and a one-shot queued delivery is stored in SQLite for its next Stop-hook or CLI drain. The queued delivery is deleted after drain; the ask itself still appears in `/asks/pending` until `ack`. Asking your own peer is rejected.
+Live delivery is attempted first. A busy peer with native active-delivery support, including current Claude inbox and Codex App Server peers, accepts the message immediately; other busy hook-backed peers defer it until the active turn ends. If a CLI-fallback/polling peer has no live transport, the ask stays open and a one-shot queued delivery is stored in SQLite for its next Stop-hook or CLI drain. The queued delivery is deleted after drain. A busy peer gets the ask the same way, from the queue when its turn ends: its Stop hook drains it, or the daemon replays it over the peer's connection when the peer reports idle. If the queue cannot take it the ask fails (503) instead of waiting. Only a structured question also appears in `/asks/pending` (the Stop reminder) until it is answered. Asking your own peer is rejected.
 
 Peer resolution defaults to the caller's circle. Ordinary peers cannot target another circle explicitly; passing a foreign `circle=` is rejected. Callers or targets whose role bypasses circles (`orchestrator`, `service`, human surfaces) may resolve mesh-wide and pass `circle="<name>"` to disambiguate.
 
@@ -106,6 +223,8 @@ ask("project-b", "What API endpoints do you expose?")
 An ask to the human (address `human`) is stored in the [human inbox](../concepts/human-inbox.md) as an `ask` item and stays open until the user replies from any surface. The result adds the inbox receipt: `ask-c1a1c7dd inbox_item=inb-5e6f7a8b surfaces=telegram`.
 
 ### `wait_on_ack`
+
+Deprecated: use `wait`.
 
 ```text
 wait_on_ack(correlation_id: str, timeout_seconds: int = 600) -> str
@@ -134,6 +253,8 @@ wait_on_ack(cid, timeout_seconds=900)
 
 ### `ack`
 
+Deprecated: use `reply`.
+
 ```text
 ack(correlation_id: str, message: str | None = None, attachments: list[dict] | None = None) -> str
 ```
@@ -155,6 +276,8 @@ ack("ask-c1a1c7dd", "we expose /health, /peers, /ask, /ack")
 
 ### `decline`
 
+Deprecated: use `reply` with the reason.
+
 ```text
 decline(correlation_id: str, reason: str) -> str
 ```
@@ -169,6 +292,8 @@ decline("ask-c1a1c7dd", "Repowire rejected both acknowledgement attempts")
 ```
 
 ### `delegate`
+
+Deprecated: use `forward`.
 
 ```text
 delegate(correlation_id: str, peer_name: str, note: str | None = None, circle: str | None = None) -> str
@@ -197,6 +322,8 @@ delegate("ask-c1a1c7dd", "parser-owner", note="owns the tokenizer")
 
 ### `answer`
 
+Deprecated: use `reply` with `option_id`.
+
 ```text
 answer(correlation_id: str, option_id: str | None = None, text: str | None = None) -> str
 ```
@@ -214,6 +341,8 @@ answer("ask-c1a1c7dd", text="Use the staging database")
 
 ### `notify_peer`
 
+Deprecated: use `send`.
+
 ```text
 notify_peer(peer_name: str, message: str, circle: str | None = None, attachments: list[dict] | None = None, correlation_id: str | None = None, in_reply_to: str | None = None) -> str
 ```
@@ -230,7 +359,7 @@ arrived before the daemon returned. When a session binding is known, `/notify`
 responses and hook receipts may include nullable `repowire_session_id`,
 `from_repowire_session_id`, and `to_repowire_session_id` fields for grouping.
 
-If a hook-backed recipient without native active-delivery support is busy, `/notify` returns `delivery_state="queued"` and `reason="recipient_busy"`. Claude inbox and Codex App Server peers accept delivery while busy. An unavailable live transport similarly queues with `reason="queued_delivery"`. The notification is stored in SQLite and delivered once through the recipient's Stop hook or `repowire peer deliveries`, subject to the configured TTL and per-peer cap.
+If a hook-backed recipient without native active-delivery support is busy, `/notify` returns `delivery_state="queued"` and `reason="recipient_busy"`. Claude inbox and Codex App Server peers accept delivery while busy. An unavailable live transport similarly queues with `reason="queued_delivery"`. The notification is stored in SQLite and delivered once, through the recipient's Stop hook, over its connection when it next reports idle or reconnects, or through `repowire peer deliveries`, subject to the configured TTL and per-peer cap.
 
 Peer resolution mirrors `ask`: ordinary peers remain in their own circle even when a foreign `circle=` is supplied, while circle-bypassing roles may target another circle explicitly.
 
@@ -259,6 +388,8 @@ older transport that may ignore the structured field.
 
 ### `broadcast`
 
+Deprecated: use `send` with `to="*"`.
+
 ```text
 broadcast(message: str) -> str
 ```
@@ -272,6 +403,8 @@ broadcast("rebasing main, hold pushes for ~5 min")
 ```
 
 ### `ask_many` / `ask_many_result`
+
+Deprecated: use `send` to a list with `expect_reply=true`, and `wait`.
 
 ```text
 ask_many(peer_names: list[str], query: str, circle: str | None = None, timeout_seconds: int = 300) -> str
@@ -297,6 +430,8 @@ tag. Messages are kept for `retention.content_days` (7 by default). The human's 
 
 ### `list_messages`
 
+Deprecated: use `inbox`.
+
 ```text
 list_messages(unread_only: bool = False, limit: int = 20, cursor: str | None = None) -> str
 ```
@@ -307,6 +442,8 @@ one-line `preview`, its size in `chars`, and `read_at`. Bodies are not included.
 The result also reports your `delivery` mode. The result carries `next_cursor`: pass it back as `cursor` for the older messages; it is `null` when there are none. `limit` is at most 500.
 
 ### `read_message`
+
+Deprecated: use `read`.
 
 ```text
 read_message(message_id: str, peek: bool = False) -> str
@@ -324,14 +461,16 @@ set_message_delivery(mode: "push" | "pull") -> str
 
 Choose how messages reach you. `push` (the default unless `daemon.message_delivery` says otherwise) puts each body in your
 session. `pull` sends a one-line nudge instead, and you fetch the body with
-`read_message`:
+`read`:
 
 ```text
 [message msg-1a2b3c4d: notify from @reviewer, 1840 chars] First line of the body…
-↳ read_message("msg-1a2b3c4d")
+↳ read("msg-1a2b3c4d")
 ```
 
-An ask nudge keeps its correlation id and ack hint. A spawned peer's opening
+An ask nudge keeps its correlation id and reply hint. The session's
+`UserPromptSubmit` and `SessionStart` context then carries one line,
+`[repowire] N unread message(s): inbox(unread=true) lists them, read(message_id) opens one.` A spawned peer's opening
 message is always pushed, whatever the mode. The mode is kept per
 `peer_id` across daemon restarts, and dropped when the `peer_id` is closed
 for good (`kill_peer`, or the operator removing the peer).

@@ -201,7 +201,13 @@ func newCharRig(t *testing.T, sc charScenario) *charRig {
 		"shadowstub": {name: "shadowstub", scores: []routing.Score{{PeerID: "repow-b", Score: 0.6}}},
 	}
 	if !sc.notReady {
-		h.WithAskLifecycle(asks, service.NewPeerDelivery(reg, service.NewMessageRouter(ct, nil), ct, asks, nil), reg)
+		// A busy target's ask waits in the durable queue.
+		queue, err := state.NewStore(filepath.Join(t.TempDir(), "queue.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = queue.Close() })
+		h.WithAskLifecycle(asks, service.NewPeerDelivery(reg, service.NewMessageRouter(ct, nil), ct, asks, queue), reg)
 	}
 	if sc.cfg != nil {
 		if cfg := sc.cfg(); cfg != nil {

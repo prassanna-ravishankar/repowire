@@ -549,3 +549,69 @@ func TestNotifySkipSeedGateDeliversSeedImmediately(t *testing.T) {
 		t.Fatalf("seed waited behind the seed gate: %s", elapsed)
 	}
 }
+
+func inPane(p *proto.Peer, backend proto.AgentType) *proto.Peer {
+	pane := "%9"
+	p.Backend, p.PaneID = backend, &pane
+	return p
+}
+
+// A busy recipient is never interrupted, whatever its runtime: the ask
+// waits in the durable queue, as a notify does, and only a structured
+// question is a reminder.
+func TestBusyAskWaitsInTheQueueForEveryRuntime(t *testing.T) {
+	cases := map[string]*proto.Peer{
+		"claude-code in a pane":      inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentClaudeCode),
+		"claude-code without a pane": {PeerID: "repow-default-bbbb", DisplayName: "beta", Circle: "default", Status: proto.StatusBusy, Role: proto.RoleAgent, Backend: proto.AgentClaudeCode},
+		"opencode":                   inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentOpenCode),
+		"pi":                         inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentPi),
+	}
+	for name, target := range cases {
+		t.Run(name, func(t *testing.T) {
+			reg := &fakeRegistry{peers: []*proto.Peer{target}}
+			f := &fakeTransport{ackFrame: map[string]any{"status": "injected"}}
+			q := &fakeQueue{}
+			d := NewPeerDelivery(reg, newRouterWithFake(f), f, NewAskTracker(0), q)
+			ask, err := d.DeliverAsk(context.Background(), DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "question", CorrelationID: "cid-busy"})
+			if err != nil || ask.Transport != "deferred" || f.lastTarget != "" {
+				t.Fatalf("busy ask = %+v, %v (injected at %q)", ask, err, f.lastTarget)
+			}
+			if len(q.enqueued) != 1 || q.enqueued[0].CorrelationID == nil || *q.enqueued[0].CorrelationID != "cid-busy" {
+				t.Fatalf("queued = %+v", q.enqueued)
+			}
+		})
+	}
+	if RemindsHolder(&Ask{CorrelationID: "cid"}) || !RemindsHolder(&Ask{Question: map[string]any{"kind": "choice"}}) {
+		t.Fatal("only a structured question is a reminder")
+	}
+}
+
+// An ask that has to wait in the queue fails loud when the queue cannot take
+// it: the sender is told, never left waiting on a copy that does not exist.
+func TestWaitingAskFailsLoudWithoutAQueue(t *testing.T) {
+	busy := func() *proto.Peer {
+		return inPane(peerWith("repow-default-bbbb", "beta", "default", proto.StatusBusy), proto.AgentClaudeCode)
+	}
+	for name, q := range map[string]queuedDeliveryStore{
+		"no store":       nil,
+		"queue disabled": &fakeQueue{enqueueNil: true},
+		"enqueue fails":  &fakeQueue{enqueueErr: errors.New("disk full")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeTransport{ackFrame: map[string]any{"status": "injected"}}
+			d := NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{busy()}}, newRouterWithFake(f), f, NewAskTracker(0), q)
+			if _, err := d.DeliverAsk(context.Background(), DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "q", CorrelationID: "cid-1"}); !errors.Is(err, ErrQueueUnavailable) {
+				t.Fatalf("busy ask err = %v", err)
+			}
+		})
+	}
+	// The human's ask to an unreachable agent waits in the queue, or fails
+	// as unreachable when it cannot.
+	offline := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
+	f := &fakeTransport{ackErr: ErrNotConnected}
+	d := NewPeerDelivery(&fakeRegistry{peers: []*proto.Peer{offline}}, newRouterWithFake(f), f, NewAskTracker(0), &fakeQueue{enqueueNil: true})
+	_, err := d.DeliverAsk(context.Background(), DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "q", CorrelationID: "cid-2", DeferUnreachable: true})
+	if !errors.Is(err, ErrNotConnected) || !errors.Is(err, ErrQueueUnavailable) {
+		t.Fatalf("unreachable ask err = %v", err)
+	}
+}

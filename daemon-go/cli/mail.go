@@ -1,0 +1,153 @@
+package cli
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+)
+
+// The mail verbs from the command line: `repowire peer send|reply|forward|wait`
+// (inbox and read are `peer messages` and `peer read`). Without --from-peer
+// the sender is the peer registered for this tmux pane.
+
+func mailSender(c *client, a args) (string, error) {
+	if from := a.string("from-peer", ""); from != "" {
+		return from, nil
+	}
+	return cliPeerIdentity(c)
+}
+
+func runPeerSend(c *client, a args) int {
+	if len(a.pos) < 2 {
+		return usage("peer send TO[,TO...] MESSAGE [--expect-reply] [--wait] [--cc NAME,...] [--in-reply-to ID] [--timeout SECONDS]")
+	}
+	from, err := mailSender(c, a)
+	if err != nil {
+		return fatal(err)
+	}
+	var to any = a.pos[0]
+	if strings.Contains(a.pos[0], ",") {
+		to = splitList(a.pos[0])
+	}
+	body := map[string]any{"from_peer": from, "to": to, "message": strings.Join(a.pos[1:], " "), "expect_reply": a.bool("expect-reply") || a.bool("wait")}
+	if cc := a.string("cc", ""); cc != "" {
+		body["cc"] = splitList(cc)
+	}
+	if id := a.string("in-reply-to", ""); id != "" {
+		body["in_reply_to"] = id
+	}
+	if circle := a.string("circle", ""); circle != "" {
+		body["circle"] = circle
+	}
+	result, err := c.request(http.MethodPost, "/send", body)
+	if err != nil {
+		return fatal(err)
+	}
+	thread := stringValue(result, "thread_id")
+	if a.bool("wait") && thread != "" {
+		return waitAndPrint(c, from, thread, a.integer("timeout", 60))
+	}
+	if a.bool("json") {
+		printJSON(result)
+		return 0
+	}
+	if line := stringValue(result, "broadcast"); line != "" {
+		fmt.Println(line)
+		return 0
+	}
+	for _, raw := range anySlice(result["recipients"]) {
+		d, _ := raw.(map[string]any)
+		line := first(stringValue(d, "message_id"), stringValue(d, "inbox_item"), stringValue(d, "delivery_id"), "?") + " to @" + stringValue(d, "to")
+		if e := stringValue(d, "error"); e != "" {
+			line += " failed: " + e
+		} else if s := stringValue(d, "state"); s != "" {
+			line += " (" + s + ")"
+		}
+		fmt.Println(line)
+	}
+	if thread != "" {
+		fmt.Println("thread_id=" + thread)
+	}
+	return 0
+}
+
+func runPeerReply(c *client, a args) int {
+	if len(a.pos) < 1 || (len(a.pos) < 2 && a.string("option", "") == "") {
+		return usage("peer reply MESSAGE_ID MESSAGE | peer reply MESSAGE_ID --option ID [MESSAGE]")
+	}
+	from, err := mailSender(c, a)
+	if err != nil {
+		return fatal(err)
+	}
+	body := map[string]any{"from_peer": from, "message_id": a.pos[0]}
+	if len(a.pos) > 1 {
+		body["message"] = strings.Join(a.pos[1:], " ")
+	}
+	if option := a.string("option", ""); option != "" {
+		body["option_id"] = option
+	}
+	result, err := c.request(http.MethodPost, "/reply", body)
+	if err != nil {
+		return fatal(err)
+	}
+	if a.bool("json") {
+		printJSON(result)
+		return 0
+	}
+	fmt.Println(stringValue(result, "outcome") + " " + first(stringValue(result, "thread_id"), a.pos[0]))
+	return 0
+}
+
+func runPeerForward(c *client, a args) int {
+	if len(a.pos) < 2 {
+		return usage("peer forward MESSAGE_ID TO [--note TEXT]")
+	}
+	from, err := mailSender(c, a)
+	if err != nil {
+		return fatal(err)
+	}
+	body := map[string]any{"from_peer": from, "message_id": a.pos[0], "to": a.pos[1]}
+	if note := a.string("note", ""); note != "" {
+		body["note"] = note
+	}
+	result, err := c.request(http.MethodPost, "/forward", body)
+	if err != nil {
+		return fatal(err)
+	}
+	if a.bool("json") {
+		printJSON(result)
+		return 0
+	}
+	fmt.Printf("%s %s to @%s\n", stringValue(result, "outcome"), a.pos[0], a.pos[1])
+	return 0
+}
+
+func runPeerWait(c *client, a args) int {
+	if len(a.pos) < 1 {
+		return usage("peer wait THREAD_ID|MESSAGE_ID [--timeout SECONDS]")
+	}
+	from, err := mailSender(c, a)
+	if err != nil {
+		return fatal(err)
+	}
+	return waitAndPrint(c, from, a.pos[0], a.integer("timeout", 60))
+}
+
+func waitAndPrint(c *client, from, id string, timeout int) int {
+	result, err := c.request(http.MethodPost, "/wait", map[string]any{"from_peer": from, "id": id, "timeout_seconds": timeout})
+	if err != nil {
+		return fatal(err)
+	}
+	fmt.Println(first(stringValue(result, "reply"), stringValue(result, "message"), jsonText(result)))
+	return 0
+}
+
+func splitList(value string) []string {
+	var out []string
+	for _, part := range strings.Split(value, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}

@@ -26,9 +26,12 @@ func TestNudgeNamesTheMessageWithoutTheBody(t *testing.T) {
 	msg := &state.PeerMessage{ID: "msg-1a2b3c4d", Kind: state.MessageNotify, FromName: "@reviewer",
 		Text: "\n  Findings on #12\nsecret detail on line two", Attachments: []map[string]any{{"id": "att-1"}}}
 	got := Nudge(msg)
-	want := "[message msg-1a2b3c4d: notify from @reviewer, 44 chars, 1 attachment(s)] Findings on #12\n↳ read_message(\"msg-1a2b3c4d\")"
-	if got != want {
+	head := "[message msg-1a2b3c4d: notify from @reviewer, 44 chars, 1 attachment(s)] Findings on #12\n"
+	if want := head + "↳ read(\"msg-1a2b3c4d\")"; got != want {
 		t.Fatalf("nudge =\n%q\nwant\n%q", got, want)
+	}
+	if got, want := LegacyNudge(msg), head+"↳ read_message(\"msg-1a2b3c4d\")"; got != want {
+		t.Fatalf("legacy nudge =\n%q\nwant\n%q", got, want)
 	}
 	long := &state.PeerMessage{ID: "msg-x", Kind: state.MessageAsk, FromPeerID: "repow-a", Text: strings.Repeat("é", 200)}
 	if line := strings.SplitN(Nudge(long), "\n", 2)[0]; !strings.HasSuffix(line, "…") || strings.Count(line, "é") != nudgePreviewRunes-1 || !strings.Contains(line, "from @repow-a, 200 chars") {
@@ -125,7 +128,7 @@ func TestPullRecipientGetsNudgeAndMessageStaysUnread(t *testing.T) {
 		t.Fatalf("pull record = %+v", msg)
 	}
 
-	// An ask nudge keeps the correlation id and the ack hint.
+	// An ask nudge keeps the correlation id and the reply hint naming the message.
 	ask, err := d.DeliverAsk(ctx, DeliverAskParams{FromPeer: "alpha", ToPeer: "beta", Text: "review #12?\nthe diff is long", CorrelationID: "ask-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +136,7 @@ func TestPullRecipientGetsNudgeAndMessageStaysUnread(t *testing.T) {
 	frame = f.lastFrame.(map[string]any)
 	text, _ = frame["text"].(string)
 	if frame["correlation_id"] != "ask-1" || frame["message_id"] != ask.MessageID ||
-		!strings.Contains(text, "[message "+ask.MessageID+": ask from @alpha") || !strings.Contains(text, `ack("ask-1")`) || strings.Contains(text, "the diff is long") {
+		!strings.Contains(text, "[message "+ask.MessageID+": ask from @alpha") || !strings.Contains(text, `reply("`+ask.MessageID+`"`) || !strings.Contains(text, `read("`+ask.MessageID+`")`) || strings.Contains(text, "the diff is long") {
 		t.Fatalf("pull ask frame = %#v", frame)
 	}
 }

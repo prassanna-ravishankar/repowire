@@ -29,7 +29,7 @@
     "correlation_id": "\u003ccid1\u003e",
     "delivery_id": "\u003cdelivery-id\u003e",
     "from_peer": "alpha",
-    "text": "x\n↳ ack(\"\u003ccid1\u003e\"), ack(\"\u003ccid1\u003e\", \"reply\"), or decline(\"\u003ccid1\u003e\", \"reason\")",
+    "text": "x\n↳ reply(\"\u003ccid1\u003e\", \"...\") if a reply is useful",
     "to_peer": "beta",
     "type": "ask"
   },

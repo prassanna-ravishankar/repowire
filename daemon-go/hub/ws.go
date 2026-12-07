@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -344,6 +345,48 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// lockQueue serializes the consumers of id's durable queue: the socket
+// replay (flushQueuedDeliveries) and the Stop drain (drainReadable).
+func (h *Hub) lockQueue(id proto.PeerID) (unlock func()) {
+	lock, _ := h.replaying.LoadOrStore(id, &sync.Mutex{})
+	lock.(*sync.Mutex).Lock()
+	return lock.(*sync.Mutex).Unlock
+}
+
+// reportStatus applies a runtime's status report. When it ends the turn, the
+// durable queue (a busy peer's waiting mail) is replayed over the peer's
+// socket first, while the peer still reads as busy, so a live send cannot
+// overtake older queued mail; once more after the flip catches a row queued
+// meanwhile. A hook session's Stop drains the queue before it reports, so
+// this finds it empty; a runtime with no turn-end drain (OpenCode, Pi, a
+// session without a pane) gets its mail here rather than at its next
+// reconnect. Synchronous: one report, at most one replay, never a pile-up.
+func (h *Hub) reportStatus(ctx context.Context, id proto.PeerID, status *proto.PeerStatus, turn *proto.TurnState,
+	report func(context.Context, proto.PeerID, *proto.PeerStatus, *proto.TurnState) error) {
+	endsTurn := (status == nil || *status == proto.StatusOnline) && (turn == nil || *turn != proto.TurnWorking) &&
+		(status != nil || (turn != nil && *turn == proto.TurnIdle))
+	if endsTurn {
+		h.replayQueue(ctx, id)
+	}
+	_ = report(ctx, id, status, turn)
+	if endsTurn {
+		h.replayQueue(ctx, id)
+	}
+}
+
+func (h *Hub) replayQueue(ctx context.Context, id proto.PeerID) {
+	if h.reg == nil || h.transport == nil || h.store == nil {
+		return
+	}
+	p, ok := h.reg.GetPeer(id)
+	if !ok {
+		return
+	}
+	if conn := h.transport.CurrentConn(id); conn != nil {
+		h.flushQueuedDeliveries(ctx, conn, id, p.DisplayName)
+	}
+}
+
 // queuedSenderRole is "human" for a queued row the human peer sent, so a
 // replayed frame keeps the human framing the live frame would have had.
 func (h *Hub) queuedSenderRole(fromPeerID *string) string {
@@ -391,6 +434,10 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 	if h.store == nil {
 		return
 	}
+	// A row is listed before it is deleted, so no other consumer of this
+	// peer's queue (another replay, the Stop drain) may run meanwhile.
+	unlock := h.lockQueue(id)
+	defer unlock()
 	// List-then-delete-after-success, NOT drain-then-replay: deleting on read
 	// loses an owed delivery if the replay write then fails on a dropping socket.
 	// A row is removed only once its frame has been written. (Parity with the
@@ -422,19 +469,27 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 			// or moved while the peer was away is settled, and its copy is
 			// dropped here rather than raised as an open ask.
 			if d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {
-				if ask, ok := h.ask.asks.Get(*d.CorrelationID); !ok || ask.Closed || ask.ToPeerID != id {
+				ask, ok := h.ask.asks.Get(*d.CorrelationID)
+				if !ok || ask.Closed || ask.ToPeerID != id {
 					if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
 						log.Printf("ws: drop settled ask copy %s for %s failed: %v", d.DeliveryID, id, err)
 					}
 					continue
 				}
 			}
+			question := h.queuedQuestion(d)
+			// The reply hint the live frame carries (router.SendAsk) and the
+			// Stop drain adds, naming the recipient's message.
+			text := d.Text
+			if hintID := firstNonempty(queuedMessageID(d), derefString(d.CorrelationID)); hintID != "" {
+				text += "\n" + proto.AskHint(hintID, question)
+			}
 			frame = map[string]any{
 				"type":        string(proto.FrameAsk),
 				"delivery_id": d.DeliveryID,
 				"from_peer":   d.FromPeerName,
 				"to_peer":     string(toName),
-				"text":        d.Text,
+				"text":        text,
 			}
 			if d.CorrelationID != nil {
 				frame["correlation_id"] = *d.CorrelationID
@@ -587,7 +642,7 @@ func (h *Hub) dispatchConnected(ctx context.Context, id proto.PeerID, conn *webs
 		if f.TurnState != nil && validTurnState(*f.TurnState) {
 			turn = f.TurnState
 		}
-		_ = h.reg.ReportStatus(ctx, id, &status, turn)
+		h.reportStatus(ctx, id, &status, turn, h.reg.ReportStatus)
 
 	case proto.FramePong:
 		h.transport.ResolvePong(id, decodeMap(raw))

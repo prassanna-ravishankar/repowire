@@ -205,8 +205,8 @@ func TestSendAskMintsDeliveryIDAndCloseHint(t *testing.T) {
 		t.Fatalf("question envelope must be carried")
 	}
 	txt, _ := frame["text"].(string)
-	if want := `↳ answer("cid-9"`; len(txt) == 0 || !contains(txt, want) {
-		t.Fatalf("question ask must carry answer() close hint, got %q", txt)
+	if want := `↳ reply("cid-9", option_id=...)`; len(txt) == 0 || !contains(txt, want) {
+		t.Fatalf("question ask must carry the reply(option_id) hint, got %q", txt)
 	}
 }
 

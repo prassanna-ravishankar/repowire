@@ -34,6 +34,8 @@ type Hub struct {
 
 	reg       *peer.Registry
 	transport *service.WebSocketTransport
+	// replaying serializes queue replays per peer (flushQueuedDeliveries).
+	replaying sync.Map
 	router    *service.MessageRouter
 	authToken string
 	// replyOnce makes inbox replies idempotent by the surface's message ref (#725).
@@ -289,6 +291,7 @@ func (h *Hub) Routes(mux *http.ServeMux) {
 	h.registerInboxRoutes(mux)
 	h.registerConversationRoutes(mux)
 	h.registerMessageRoutes(mux)
+	h.registerMailRoutes(mux)
 	if h.session != nil {
 		h.registerSessionRoutes(mux)
 	}

@@ -60,32 +60,49 @@ func FormatInbound(from, fromRole, to, typ, correlationID, messageID, text strin
 	return "<peer-message" + attrs + ">\n" + html.EscapeString(text) + "\n</peer-message>"
 }
 
-// AskHint is the line the router appends to an ask's text: how to close it.
-func AskHint(correlationID string, question bool) string {
+// AskHint is the line the router appends to an ask's text: how to reply.
+// id is the recipient's message id (msg-...), or the correlation id when the
+// message was not recorded; reply takes either.
+func AskHint(id string, question bool) string {
+	if question {
+		return fmt.Sprintf(`↳ reply("%s", option_id=...) or reply("%s", "...")`, id, id)
+	}
+	return fmt.Sprintf(`↳ reply("%s", "...") if a reply is useful`, id)
+}
+
+// LegacyAskHint is the hint asks carried before the mail verbs (ack, answer,
+// decline by correlation id). It is still read in transcripts written then.
+func LegacyAskHint(correlationID string, question bool) string {
 	if question {
 		return fmt.Sprintf(`↳ answer("%s", option_id=...) or answer("%s", text="...")`, correlationID, correlationID)
 	}
 	return fmt.Sprintf(`↳ ack("%s"), ack("%s", "reply"), or decline("%s", "reason")`, correlationID, correlationID, correlationID)
 }
 
-// askHintRE matches a last line that is exactly AskHint's output, in either
-// form, and captures the correlation id (the same id at every place).
-var askHintRE = regexp.MustCompile(`\n↳ (?:ack\("([^"\n]+)"\), ack\("([^"\n]+)", "reply"\), or decline\("([^"\n]+)", "reason"\)|answer\("([^"\n]+)", option_id=\.\.\.\) or answer\("([^"\n]+)", text="\.\.\."\))\z`)
+// askHintRE matches a last line that is exactly AskHint's or LegacyAskHint's
+// output, in any form, and captures its id (the same id at every place).
+var askHintRE = regexp.MustCompile(`\n↳ (?:` +
+	`reply\("([^"\n]+)", "\.\.\."\) if a reply is useful|` +
+	`reply\("([^"\n]+)", option_id=\.\.\.\) or reply\("([^"\n]+)", "\.\.\."\)|` +
+	`ack\("([^"\n]+)"\), ack\("([^"\n]+)", "reply"\), or decline\("([^"\n]+)", "reason"\)|` +
+	`answer\("([^"\n]+)", option_id=\.\.\.\) or answer\("([^"\n]+)", text="\.\.\."\))\z`)
 
 // SplitAskHint removes the router's ask hint from the end of text, when the
-// last line is exactly one, and returns the ask's correlation id from it.
-func SplitAskHint(text string) (body, correlationID string, ok bool) {
+// last line is exactly one, and returns the id it names: a message id or
+// correlation id (AskHint), or a correlation id (LegacyAskHint).
+func SplitAskHint(text string) (body, id string, ok bool) {
 	m := askHintRE.FindStringSubmatchIndex(text)
 	if m == nil {
 		return text, "", false
 	}
-	sub := askHintRE.FindStringSubmatch(text)
-	ids := []string{sub[1], sub[2], sub[3]}
-	if sub[4] != "" {
-		ids = []string{sub[4], sub[5]}
+	var ids []string
+	for _, sub := range askHintRE.FindStringSubmatch(text)[1:] {
+		if sub != "" {
+			ids = append(ids, sub)
+		}
 	}
-	for _, id := range ids[1:] {
-		if id != ids[0] {
+	for _, other := range ids[1:] {
+		if other != ids[0] {
 			return text, "", false
 		}
 	}

@@ -191,6 +191,14 @@ func write(ctx context.Context, info *ConnectionInfo, v any) error {
 	return nil
 }
 
+// CurrentConn is id's live socket, or nil.
+func (t *WebSocketTransport) CurrentConn(id proto.PeerID) *websocket.Conn {
+	if info := t.current(id); info != nil {
+		return info.WS
+	}
+	return nil
+}
+
 func (t *WebSocketTransport) current(id proto.PeerID) *ConnectionInfo {
 	t.mu.RLock()
 	defer t.mu.RUnlock()

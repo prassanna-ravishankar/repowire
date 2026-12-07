@@ -112,7 +112,7 @@ func (h *Hub) messagesReady() error {
 func (h *Hub) handleMessageList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := messagePage{Limit: queryLimit(q, messagesPageDefault), Cursor: q.Get("cursor")}
-	result, err := h.listMessages(r.Context(), q.Get("peer"), q.Get("unread") == "1" || q.Get("unread") == "true", page)
+	result, err := h.listMessages(r.Context(), q.Get("peer"), q.Get("unread") == "1" || q.Get("unread") == "true", q.Get("from"), page)
 	if err != nil {
 		writeRouteError(w, err)
 		return
@@ -217,7 +217,9 @@ type messagePage struct {
 	Cursor string
 }
 
-func (h *Hub) listMessages(ctx context.Context, identifier string, unreadOnly bool, page messagePage) (MessageListResponse, error) {
+// listMessages lists identifier's messages, newest first; from, when set,
+// keeps those from one sender (a name or peer id; the human is "human").
+func (h *Hub) listMessages(ctx context.Context, identifier string, unreadOnly bool, from string, page messagePage) (MessageListResponse, error) {
 	if err := h.messagesReady(); err != nil {
 		return MessageListResponse{}, err
 	}
@@ -226,7 +228,7 @@ func (h *Hub) listMessages(ctx context.Context, identifier string, unreadOnly bo
 		return MessageListResponse{}, err
 	}
 	paged := page.Limit != nil || page.Cursor != ""
-	filter := state.PeerMessageFilter{PeerID: string(p.PeerID), UnreadOnly: unreadOnly}
+	filter := state.PeerMessageFilter{PeerID: string(p.PeerID), UnreadOnly: unreadOnly, From: h.senderKey(from)}
 	limit := pageLimit(page.Limit, messagesPageDefault, pageMax)
 	if paged {
 		filter.Limit = limit + 1
@@ -254,6 +256,24 @@ func (h *Hub) listMessages(ctx context.Context, identifier string, unreadOnly bo
 		out.Messages = append(out.Messages, h.messageView(&msgs[i], false))
 	}
 	return out, nil
+}
+
+// senderKey is how a message's sender is matched: a registered peer by its
+// id, the human by the human peer's id, anyone else by the name as given.
+func (h *Hub) senderKey(from string) string {
+	from = strings.TrimPrefix(from, "@")
+	if from == "" {
+		return ""
+	}
+	if from == "human" {
+		if human, _ := h.inbox.Human(); human != "" {
+			return string(human)
+		}
+	}
+	if p, _ := h.reg.ResolvePeer(from, nil); p != nil {
+		return string(p.PeerID)
+	}
+	return from
 }
 
 // readMessage returns one message with its body; unless peek, it is marked

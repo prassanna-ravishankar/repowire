@@ -34,7 +34,7 @@
     "correlation_id": "\u003ccid1\u003e",
     "delivery_id": "\u003cdelivery-id\u003e",
     "from_peer": "alpha",
-    "text": "[routed by stub because you scored 0.81, the highest of 2 candidates (next 0.20); the sender did not name you, decline if this is not yours]\nwho owns the lexer?\n↳ ack(\"\u003ccid1\u003e\"), ack(\"\u003ccid1\u003e\", \"reply\"), or decline(\"\u003ccid1\u003e\", \"reason\")",
+    "text": "[routed by stub because you scored 0.81, the highest of 2 candidates (next 0.20); the sender did not name you, decline if this is not yours]\nwho owns the lexer?\n↳ reply(\"\u003ccid1\u003e\", \"...\") if a reply is useful",
     "to_peer": "gamma",
     "type": "ask"
   },
