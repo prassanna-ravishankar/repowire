@@ -108,10 +108,15 @@ struct ChatView: View {
         // scroll after it (that moves text mid-read). Not a size-change
         // anchor: it moved the offset past the end of the thread on each
         // change to the composer, and the screen went blank (TestFlight 37).
-        .onScrollGeometryChange(for: End.Room.self, of: End.Room.init) { old, new in
-            end.room = new
-            guard new != old, !follow.holding, !follow.moving, !prepending, !rows.isEmpty else { return }
-            position.scrollTo(y: new.end)
+        // Watches the whole geometry, offset included: a change of the room
+        // alone was not reported when it came with a scroll (a lazy row
+        // drawn as the thread opened), and the thread stopped short of its
+        // end.
+        .onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { old, new in
+            let room = End.Room(new)
+            end.room = room
+            guard room != End.Room(old), !follow.holding, !follow.moving, !prepending, !rows.isEmpty else { return }
+            position.scrollTo(y: room.end)
         }
         .onScrollGeometryChange(for: CGFloat.self, of: \.containerSize.height) { _, height in viewport = height }
         .onScrollGeometryChange(for: Edge.self, of: Edge.init) { _, edge in
@@ -122,6 +127,21 @@ struct ChatView: View {
         }
         .onScrollTargetVisibilityChange(idType: String.self) { visible = $0 }
         .onChange(of: rows.map(\.id)) { old, new in arrived(old: old, new: new) }
+        // Over the thread, at the bottom of its safe area, so just above the
+        // bar: in the bar, showing it took room from the thread, which moved
+        // the thread off its end, which showed it again, round and round;
+        // hung outside the bar, it took no taps.
+        .overlay(alignment: .bottom) {
+            if follow.showsJump {
+                JumpButton(unseen: follow.unseen) {
+                    follow.jumped()
+                    scrollToBottom(animated: true)
+                }
+                .padding(.bottom, Theme.Space.s)
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            }
+        }
+        .animation(Theme.Motion.quick, value: follow.showsJump)
         .scrollDismissesKeyboard(.interactively)
         .scrollEdgeEffectStyle(.hard, for: [.top, .bottom])
         .background(Theme.Palette.page)
@@ -229,25 +249,6 @@ struct ChatView: View {
                 }
             }
         }
-        // Floats above the bar rather than in it: in it, showing the button
-        // took room from the thread, which moved it off its end, which
-        // showed the button again, round and round.
-        .overlay(alignment: .top) {
-            // Hung from the bar's top edge and growing up from it, clear of
-            // the composer.
-            VStack {
-                if follow.showsJump {
-                    JumpButton(unseen: follow.unseen) {
-                        follow.jumped()
-                        scrollToBottom(animated: true)
-                    }
-                    .padding(.bottom, Theme.Space.s)
-                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
-                }
-            }
-            .frame(height: 0, alignment: .bottom)
-        }
-        .animation(Theme.Motion.quick, value: follow.showsJump)
     }
 
     // MARK: Toolbar
