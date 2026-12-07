@@ -143,6 +143,11 @@ type Inbox struct {
 	humanName proto.DisplayName
 	local     []LocalSurface
 	outbound  []func(itemID string) // OnOutbound; guarded by mu
+	// outMu orders an outbound item's record (and its OnOutbound hooks)
+	// before its read receipt: the receipt of a send the agent read while it
+	// was being delivered can arrive while the item is being written, and
+	// must not be heard before the item itself.
+	outMu sync.Mutex
 
 	pushTimeout  time.Duration
 	catchUpLimit int
@@ -355,16 +360,25 @@ func (i *Inbox) RecordOutbound(ctx context.Context, cid string, to *proto.Peer, 
 		ToPeerID: string(to.PeerID), ToName: string(to.DisplayName),
 		CorrelationID: cid, Text: text, InReplyTo: inReplyTo,
 	}
+	i.recordOutboundItem(ctx, item, surface, ref)
+}
+
+// recordOutboundItem stores one of the human's sends, with the surface it was
+// written on, then tells the OnOutbound hooks; under outMu, so a read
+// receipt for it (MarkSentRead) is heard after it.
+func (i *Inbox) recordOutboundItem(ctx context.Context, item *state.InboxItem, surface, ref string) {
+	i.outMu.Lock()
+	defer i.outMu.Unlock()
 	if err := i.store.InsertInboxItem(ctx, item); err != nil {
-		log.Printf("inbox: record outbound %s: %v", cid, err)
+		log.Printf("inbox: record outbound %s %s: %v", item.TraceKind, item.TraceID, err)
 		return
 	}
-	defer i.recordedOutbound(item.ID)
 	if surface != "" {
 		if err := i.store.RecordInboxPush(ctx, item.ID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref}); err != nil {
-			log.Printf("inbox: record outbound ref %s: %v", cid, err)
+			log.Printf("inbox: record outbound %s surface %s: %v", item.TraceKind, item.TraceID, err)
 		}
 	}
+	i.recordedOutbound(item.ID)
 }
 
 // RecordRendered records that surface showed item as ref (a surface's own
@@ -833,16 +847,7 @@ func (i *Inbox) RecordOutboundNotify(ctx context.Context, deliveryID string, to 
 		ToPeerID: string(to.PeerID), ToName: string(to.DisplayName),
 		Text: text, InReplyTo: inReplyTo,
 	}
-	if err := i.store.InsertInboxItem(ctx, item); err != nil {
-		log.Printf("inbox: record outbound notify %s: %v", deliveryID, err)
-		return
-	}
-	defer i.recordedOutbound(item.ID)
-	if surface != "" {
-		if err := i.store.RecordInboxPush(ctx, item.ID, state.InboxPush{Surface: surface, Status: state.PushPushed, SurfaceRef: ref}); err != nil {
-			log.Printf("inbox: record outbound notify surface %s: %v", deliveryID, err)
-		}
-	}
+	i.recordOutboundItem(ctx, item, surface, ref)
 }
 
 // MarkSentRead records the read receipt of the human's own message sent as
@@ -852,6 +857,8 @@ func (i *Inbox) MarkSentRead(ctx context.Context, traceID string) {
 	if traceID == "" {
 		return
 	}
+	i.outMu.Lock()
+	defer i.outMu.Unlock()
 	id, changed, err := i.store.MarkOutboundRead(ctx, traceID)
 	if err != nil {
 		log.Printf("inbox: read receipt for %s: %v", traceID, err)
