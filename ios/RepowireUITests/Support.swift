@@ -51,6 +51,20 @@ extension XCUIApplication {
         XCTAssertTrue(shown, "The thread showed no rows \(moment)", file: file, line: line)
     }
 
+    /// The thread comes to rest at its end: the newest row ends just above
+    /// the composer, with no blank band between them.
+    func assertRestsAtEnd(
+        _ newest: XCUIElement, above field: XCUIElement, _ moment: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let atEnd = NSPredicate { _, _ in
+            let gap = field.frame.minY - newest.frame.maxY
+            return gap >= 0 && gap <= 30
+        }
+        let waited = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: atEnd, object: nil)], timeout: 5)
+        XCTAssertEqual(
+            waited, .completed, "Not at its end \(moment): newest \(newest.frame), composer \(field.frame)", file: file, line: line)
+    }
+
     /// A side of an agent's Simplified | Expanded switch.
     func viewSwitch(_ side: String) -> XCUIElement {
         segmentedControls["view.switch"].buttons[side]
