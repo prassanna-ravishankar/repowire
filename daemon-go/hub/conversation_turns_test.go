@@ -181,3 +181,32 @@ func TestTimelineAroundATurn(t *testing.T) {
 		t.Fatalf("around with before = %d, want 400", code)
 	}
 }
+
+// Codex turns come from its rollout the same way: the prompt starts the turn,
+// its items are its calls, and a spawn_agent call with a run is a subagent.
+func TestCodexTurnsSummarise(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".codex", "sessions", "2026", "12", "06", "rollout-2026-12-06T10-00-00-parent.jsonl")
+	writeLines(t, path,
+		`{"type":"session_meta","payload":{"id":"parent","cwd":"/r"}}`,
+		`{"type":"response_item","timestamp":"2026-12-06T10:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"go"}]}}`,
+		`{"type":"turn_context","payload":{"turn_id":"T1","cwd":"/r"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-06T10:00:02Z","payload":{"type":"item_completed","turn_id":"T1","started_at_ms":1796551201000,"completed_at_ms":1796551202000,"item":{"type":"CommandExecution","id":"exec-1","command":["/bin/zsh","-lc","go test"],"status":"completed","exit_code":0,"aggregated_output":"ok"}}}`,
+		`{"type":"event_msg","timestamp":"2026-12-06T10:00:03Z","payload":{"type":"item_completed","turn_id":"T1","started_at_ms":1796551203000,"completed_at_ms":1796551203000,"item":{"type":"SubAgentActivity","id":"c-spawn","kind":"started","agent_thread_id":"child","agent_path":"/root/fix_tests"}}}`,
+		`{"type":"event_msg","timestamp":"2026-12-06T10:00:09Z","payload":{"type":"item_completed","turn_id":"T1","started_at_ms":1796551209000,"completed_at_ms":1796551209000,"item":{"type":"SubAgentActivity","id":"x","kind":"completed","agent_thread_id":"child"}}}`,
+		`{"type":"response_item","timestamp":"2026-12-06T10:00:10Z","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Done."}]}}`,
+	)
+	writeLines(t, filepath.Join(filepath.Dir(path), "rollout-2026-12-06T10-00-03-child.jsonl"),
+		`{"type":"session_meta","payload":{"id":"child","cwd":"/r","agent_role":"default","agent_path":"/root/fix_tests"}}`,
+		`{"type":"response_item","timestamp":"2026-12-06T10:00:08Z","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"fixed"}]}}`,
+	)
+	turns := agentTurns(parseCodexHistory(path), false)
+	if len(turns) != 1 {
+		t.Fatalf("turns = %+v", turns)
+	}
+	got := turns[0].summary()
+	if got.TurnID != "T1" || got.StartedAt != "2026-12-06T10:00:00Z" || got.EndedAt == "" || got.Tools != 2 || got.Subagents != 1 {
+		t.Fatalf("codex turn = %+v", got)
+	}
+}
