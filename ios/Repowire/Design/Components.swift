@@ -288,10 +288,19 @@ struct WrappingRow: Layout {
     var spacing: CGFloat = Theme.Space.s
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = rows(for: subviews, width: proposal.width ?? .infinity)
-        let width = rows.map { row in row.map(\.width).reduce(0, +) + spacing * CGFloat(max(0, row.count - 1)) }.max() ?? 0
-        let height = rows.map { $0.map(\.height).max() ?? 0 }.reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1))
-        return CGSize(width: width, height: height)
+        var size = CGSize.zero
+        for (index, row) in rows(for: subviews, width: proposal.width ?? .infinity).enumerated() {
+            var width: CGFloat = 0
+            var height: CGFloat = 0
+            for item in row {
+                width += item.width
+                height = max(height, item.height)
+            }
+            width += spacing * CGFloat(max(0, row.count - 1))
+            size.width = max(size.width, width)
+            size.height += height + (index > 0 ? spacing : 0)
+        }
+        return size
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -304,7 +313,9 @@ struct WrappingRow: Layout {
                 x += size.width + spacing
                 index += 1
             }
-            y += (row.map(\.height).max() ?? 0) + spacing
+            var height: CGFloat = 0
+            for size in row { height = max(height, size.height) }
+            y += height + spacing
         }
     }
 

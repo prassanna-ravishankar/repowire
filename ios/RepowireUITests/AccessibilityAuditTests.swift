@@ -199,6 +199,11 @@ final class AccessibilityAuditTests: XCTestCase {
             }
             if !frame.isNull, !inBar, !readable.contains(frame) { return "content scrolled under translucent chrome" }
             if issue.detailedDescription.contains("UISearchBarTextField") { return "system search field" }
+            // A pinned ask stops at three lines (two at the accessibility
+            // sizes) so its chips stay in view; a tap reads it all.
+            if issue.auditType == .textClipped, element?.identifier == "question.body" {
+                return "a pinned ask's body cut by design; a tap opens it in full"
+            }
             // System list rows (a job, Settings' notification button) report one
             // line of text as clipped on iOS 26.5 although the screenshot tour
             // shows it whole; a wrapped line taller than one line still counts.
