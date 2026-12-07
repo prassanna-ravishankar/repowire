@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentView } from "./AgentView";
 import type { Peer } from "../types";
@@ -40,6 +40,62 @@ describe("AgentView", () => {
     return urls;
   }
 
+  /** The timeline for the agent's work; the conversation page (open asks) for /conversation; POSTs recorded. */
+  function stubWithAsks(openAsks: unknown[]) {
+    const posts: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posts.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ ok: true }));
+      }
+      if (url.startsWith("/conversation?")) return new Response(JSON.stringify({ peer: "p-1", items: [], older: null, newer: null, open_asks: openAsks }));
+      return new Response(JSON.stringify(TIMELINE));
+    }));
+    return posts;
+  }
+
+  it("has Simplified's composer, sending to the agent; it leaves the view's keys live", async () => {
+    const posts = stubWithAsks([]);
+    const onBack = vi.fn();
+    render(<AgentView peer={PEER} apiBase="" signal={0} onBack={onBack} onMessage={() => {}} onChanged={() => {}} />);
+    await screen.findByTestId("assistant-turn");
+    const composer = screen.getByLabelText("Message builder");
+    // Not focused on open: Esc still goes back.
+    expect(document.activeElement).not.toBe(composer);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onBack).toHaveBeenCalledTimes(1);
+    fireEvent.change(composer, { target: { value: "run the web tests too" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() => expect(posts[0]).toMatchObject({ text: "run the web tests too", to: "p-1" }));
+    expect(posts[0].in_reply_to).toBeUndefined();
+    expect(await screen.findByText("Sent")).toBeTruthy();
+  });
+
+  it("answers the agent's newest open ask, as Simplified does", async () => {
+    const posts = stubWithAsks([
+      { id: "inbox-1", peer: "p-1", correlation_id: "c1", excerpt: "Which branch?", created_at: "2026-12-06T10:00:00Z" },
+      { id: "inbox-2", peer: "p-1", correlation_id: "c2", excerpt: "Merge now?", created_at: "2026-12-06T10:01:00Z" },
+    ]);
+    render(<AgentView peer={PEER} apiBase="" signal={0} onBack={() => {}} onMessage={() => {}} onChanged={() => {}} />);
+    expect((await screen.findByTestId("replying-to")).textContent).toContain("Merge now?");
+    const composer = screen.getByLabelText("Reply to builder");
+    fireEvent.change(composer, { target: { value: "yes" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    await waitFor(() => expect(posts[0]).toMatchObject({ text: "yes", in_reply_to: "inbox-2" }));
+    expect(posts[0].to).toBeUndefined();
+  });
+
+  it("does not send to an agent on another machine that gave no address", async () => {
+    const posts = stubWithAsks([]);
+    render(<AgentView peer={PEER} apiBase="" target="m2" signal={0} onBack={() => {}} onMessage={() => {}} onChanged={() => {}} />);
+    await screen.findByTestId("assistant-turn");
+    const composer = screen.getByLabelText("Message builder");
+    fireEvent.change(composer, { target: { value: "hi" } });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(await screen.findByText(/its machine didn't say where/)).toBeTruthy();
+    expect(posts).toHaveLength(0);
+  });
+
   it("shows each turn as its calls with their state, a subagent's calls under it, and the reply", async () => {
     stub();
     render(<AgentView peer={PEER} apiBase="" signal={0} onBack={() => {}} onMessage={() => {}} onChanged={() => {}} />);
@@ -77,17 +133,19 @@ describe("AgentView", () => {
   it("reads the work again after a chat event, once per burst and at most once a second; m messages the agent", async () => {
     vi.useFakeTimers();
     try {
-      const urls = stub();
+      const all = stub();
+      // The work's reads; the composer reads the open asks on its own signal.
+      const work = () => all.filter((u) => u.startsWith("/peers/"));
       const onMessage = vi.fn();
       const { rerender } = render(<AgentView peer={PEER} apiBase="" signal={0} onBack={() => {}} onMessage={onMessage} onChanged={() => {}} />);
       await act(async () => vi.advanceTimersByTimeAsync(10));
-      expect(urls).toEqual(["/peers/p-1/timeline?limit=100"]);
+      expect(work()).toEqual(["/peers/p-1/timeline?limit=100"]);
       rerender(<AgentView peer={PEER} apiBase="" signal={1} onBack={() => {}} onMessage={onMessage} onChanged={() => {}} />);
       rerender(<AgentView peer={PEER} apiBase="" signal={2} onBack={() => {}} onMessage={onMessage} onChanged={() => {}} />);
       await act(async () => vi.advanceTimersByTimeAsync(500));
-      expect(urls).toHaveLength(1);
+      expect(work()).toHaveLength(1);
       await act(async () => vi.advanceTimersByTimeAsync(500));
-      expect(urls).toHaveLength(2);
+      expect(work()).toHaveLength(2);
       fireEvent.keyDown(window, { key: "m" });
       expect(onMessage).toHaveBeenCalledTimes(1);
       fireEvent.click(screen.getByRole("radio", { name: "Simplified" }));

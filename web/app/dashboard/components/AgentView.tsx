@@ -3,7 +3,7 @@
 // One agent's work, as a tree: each turn, its tool calls with their state,
 // and under a call that started a subagent, that subagent's calls. Read from
 // the daemon's timeline, which groups the tree; refetched on the agent's chat
-// events. "Message" talks to the agent in Chat.
+// events. The composer under it sends to the agent, as Simplified's does.
 
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Check, ChevronRight, Loader2, MessageSquare, Wrench, X } from "lucide-react";
@@ -15,6 +15,8 @@ import { RestartPeerControl, UnregisterPeerControl } from "./AgentActions";
 import { JumpToEnd } from "./JumpToEnd";
 import { ViewSwitch } from "./ViewSwitch";
 import { MessageBody } from "./MessageBody";
+import { AgentComposer } from "./Composer";
+import { sendAddress } from "../lib/machines";
 import { useSticky } from "../lib/sticky";
 import { userTurnView } from "../lib/provenance";
 import { serverSlot, toolLabel } from "../lib/toolName";
@@ -36,6 +38,8 @@ export function AgentView({
   apiBase,
   target,
   signal,
+  conversationSignal = 0,
+  scopeKey,
   onBack,
   onMessage,
   onChanged,
@@ -47,6 +51,10 @@ export function AgentView({
   target?: string;
   /** Bumped on the agent's chat events: the tree is read again. */
   signal: number;
+  /** Bumped on conversation events: the composer reads the agent's open asks again. */
+  conversationSignal?: number;
+  /** What the conversation is read in (the machines), as Chat has it. */
+  scopeKey?: string;
   onBack: () => void;
   onMessage: () => void;
   /** The agent was restarted or unregistered. */
@@ -143,6 +151,14 @@ export function AgentView({
         </div>
         {!atEnd && <JumpToEnd unseen={unseen} onJump={jump} />}
       </div>
+      <AgentComposer
+        apiBase={apiBase}
+        peer={peer.peer_id}
+        to={sendAddress(peer.peer_id, { address: peer.address, elsewhere: Boolean(target) })}
+        party={{ name: peer.display_name, label: peer.label, peer_id: peer.peer_id }}
+        signal={conversationSignal}
+        scopeKey={scopeKey}
+      />
     </div>
   );
 }
