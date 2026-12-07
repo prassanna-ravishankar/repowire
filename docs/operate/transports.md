@@ -8,12 +8,12 @@ Transports are runtime-specific delivery paths. The daemon routes at the peer/me
 
 This is the default path for Claude Code 2.1.224 and newer:
 
-- Native Go lifecycle hooks register peers, update status, extract transcript/chat turns, and fetch pending ask reminders.
+- Native Go lifecycle hooks register peers, update status, and extract transcript/chat turns.
 - `repowire mcp` preserves the runtime's peer certificate over stdio and proxies outbound tool calls to the daemon's localhost `/mcp` implementation.
 - Live inbound messages are delivered through Claude's authenticated per-session native inbox. A missing or failed inbox is reported as a delivery failure; Repowire does not synthesize keystrokes as a fallback. The hook is bound to the owning agent PID and exits when that process disappears, so an orphaned hook cannot keep a dead peer's daemon socket alive indefinitely.
 - Native Claude inbox writes return an `accepted` receipt and can reach busy sessions. Claude's own `crossSessionInbound` controls may still hold or refuse the message; Repowire never changes those controls.
 - Non-human deliveries are injected inside a `<peer-message>` envelope carrying sender, type, target, correlation id, and message id when applicable. Dashboard, Telegram, and Slack messages remain direct human instructions.
-- Open asks continue to resurface through Stop-hook reminders until they are acked.
+- An agent that ends a whole turn still holding a structured question it had before the turn began gets one reminder, as mail from `repowire:reminder`; nothing blocks the end of a turn. On an idle session, that mail starts a turn like any other.
 
 Deregistration is layered, strongest signal first:
 
@@ -34,15 +34,11 @@ receipts are recorded as native thread acceptance, never as pane injection.
 The bridge restores mesh instructions with App Server history injection, binds
 per-call `_meta.threadId` MCP identity through a daemon-minted certificate,
 and preserves peer provenance, ask correlation, safe uploaded-image input,
-tool-call summaries, and handoff state. On the idle transition it reads the
-completed turn once, since App Server item events are client-scoped; no polling
-is involved. The same transition appends a model-only developer reminder with
-the current Repowire description for the next turn, asking the agent to call
-`set_description` when it is unset.
+and tool-call summaries. On the idle transition it reads the completed turn
+once, since App Server item events are client-scoped; no polling is involved.
 The ordinary Codex TUI remains visible. Tmux is optional placement/lifecycle
-evidence and is not the delivery channel. A reminder-only Stop hook resurfaces
-asks that remain open after a turn; it does not duplicate App Server lifecycle
-or chat handling. Codex releases without a Unix App Server listener are not a
+evidence and is not the delivery channel. App Server threads need no Repowire
+hook: an open question is reminded by mail, delivered with `turn/start`. Codex releases without a Unix App Server listener are not a
 supported inbound-delivery path.
 
 ## Plugin and extension transports

@@ -97,12 +97,12 @@ notifications are scoped to the App Server client that started the turn, the
 bridge reads the completed turn once when the thread becomes idle; it does not
 poll.
 
-The bridge injects the mesh identity, peer list, ask/ack conventions, and saved
-handoff directly into the thread's model-visible history without starting a
-turn. It also injects a model-only description reminder before the first turn
-and after each completed turn for the next prompt. The reminder shows the
-current value, asks Codex to update it when the task changes, and explicitly
-calls for `set_description` when no description is set. Inbound peer content
+The bridge injects one identity line (the thread's mesh name and circle, how
+its mail arrives, and which of it is the user's) directly into the thread's
+model-visible history without starting a turn, once. Nothing else is added to
+the thread: no peer list, no description reminder. The description comes from
+the spawn task or the thread's own title until the agent sets one with
+`describe`. Inbound peer content
 keeps its `<peer-message>` provenance and ask correlation id; dashboard,
 Telegram, and Slack messages remain direct human instructions. Uploaded images
 are also passed as native Codex image input when they resolve to a daemon-owned
@@ -116,10 +116,12 @@ therefore uses the same `peer_id` as the App Server thread instead of lazily
 creating a second peer. `CODEX_THREAD_ID` remains a fallback for Codex surfaces
 that launch MCP per thread.
 
-The Stop hook remains as a narrow reliability backstop: if Codex completes a
-turn without acknowledging an open ask, it blocks with a reminder. It does
-not register the peer, report status or chat, or deliver messages; App Server
-owns those paths.
+App Server threads need no Repowire hook, and setup installs none. An open
+structured question is reminded once by mail after a turn that ends with it
+still held, and the bridge delivers that mail with `turn/start` like any other.
+Hooks-only Codex (no App Server, see below) keeps a Stop hook that blocks, only
+to hand over the mail queued for it during the turn, reminder included: it has
+no other way to receive mail. Nothing else blocks.
 
 Tmux remains useful for hosting and restarting a TUI, but it is not used for
 message delivery. When exactly one tmux circle matches a Codex thread's working
@@ -129,8 +131,7 @@ hints take precedence. A standalone thread with no safe
 placement evidence joins the explicit `default` circle.
 
 Final App Server chat events include completed command, file-change, MCP, and
-other supported tool-call summaries for the dashboard. The bridge also saves
-the latest completed turn as handoff context. Registration metadata includes
+other supported tool-call summaries for the dashboard. Registration metadata includes
 branch and git status, plus tmux diagnostics only when exactly one matching
 Codex pane can be identified; ambiguous cwd matches are deliberately omitted.
 

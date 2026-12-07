@@ -515,13 +515,13 @@ func installCodex() error {
 	hooks := mapChild(data, "hooks")
 	specs := map[string][]string{"SessionStart": {"hook session --backend=codex", "startup|resume|clear"}, "Stop": {"hook stop --backend=codex", ""}, "UserPromptSubmit": {"hook prompt --backend=codex", ""}}
 	nativeThreads := codexAutoStartsAppServer()
+	// App Server threads register, report and get their mail through the
+	// bridge, and open questions are reminded by mail: no hook is needed.
+	// Hooks-only Codex keeps all three; its Stop delivers its queued mail.
 	for event, spec := range specs {
-		if nativeThreads && event != "Stop" {
+		if nativeThreads {
 			removeRepowireEntries(hooks, event)
 		} else {
-			if nativeThreads {
-				spec = []string{"hook stop --backend=codex --reminders-only", ""}
-			}
 			replaceHook(hooks, event, hookEntry(hookCommand(spec[0]), spec[1], 0))
 		}
 	}
@@ -542,11 +542,8 @@ func installCodex() error {
 		content = replaceTomlSection(content, "mcp_servers.repowire.tools."+tool, []string{"approval_mode = \"approve\""})
 	}
 	for event, spec := range specs {
-		if nativeThreads && event != "Stop" {
-			continue
-		}
 		if nativeThreads {
-			spec = []string{"hook stop --backend=codex --reminders-only", ""}
+			continue
 		}
 		entries, _ := hooks[event].([]any)
 		for groupIndex, raw := range entries {

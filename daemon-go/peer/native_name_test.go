@@ -84,14 +84,21 @@ func TestApplyNativeNameEvictsOfflineGhost(t *testing.T) {
 	}
 }
 
-// A runtime title only seeds an empty description.
-func TestSeedDescriptionOnlyWhenEmpty(t *testing.T) {
+// A derived description (the spawn task, the runtime's title) fills an empty
+// one and follows newer derived ones; one the agent or the human sets wins.
+func TestSeedDescriptionFollowsUntilSet(t *testing.T) {
 	ctx := context.Background()
 	r, _ := newRegistry(t)
 	id := registerAt(t, r, "/work/a", proto.AgentClaudeCode)
 
-	if !r.SeedDescription(ctx, id, "Telegram access fix") {
+	if !r.SeedDescription(ctx, id, "Fix the Telegram login") {
 		t.Fatal("an empty description was not seeded")
+	}
+	if !r.SeedDescription(ctx, id, "Telegram access fix") {
+		t.Fatal("a newer derived description did not replace the derived one")
+	}
+	if p, _ := r.GetPeer(id); p.Description != "Telegram access fix" {
+		t.Fatalf("description = %q", p.Description)
 	}
 	if _, err := r.UpdateDescription(ctx, string(id), "explicit", nil); err != nil {
 		t.Fatal(err)

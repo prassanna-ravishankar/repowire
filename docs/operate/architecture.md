@@ -56,7 +56,8 @@ daemon-minted runtime certificate and proxies tool JSON-RPC to `/mcp`, where all
 
 Claude Code 2.1.224+ receives messages through its authenticated per-session
 native inbox. Inbox failure is surfaced rather than falling back to tmux
-keystrokes. Stop-hook reminders resurface unacked asks.
+keystrokes. An open structured question is reminded once, by mail, after the
+holder ends a turn still holding it; no hook blocks the turn's end.
 The identity shim lazily registers on tool calls, and the daemon ignores a
 claimed identity header unless its certificate proof is current and bound to
 that peer.

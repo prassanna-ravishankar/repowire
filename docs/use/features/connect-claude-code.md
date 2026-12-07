@@ -12,10 +12,10 @@ Six lifecycle events are wired by default:
 
 | Event | What it does |
 | --- | --- |
-| `SessionStart` | Registers the peer with the daemon, spawns the WebSocket hook supervisor, and teaches the agent to update its Repowire description when its task changes |
-| `UserPromptSubmit` | Lazily repairs a missing pane registration, marks the peer `busy`, and injects the current description as model-only context (or asks the agent to set one), plus an unread-mail count in pull mode |
+| `SessionStart` | Registers the peer with the daemon, spawns the WebSocket hook supervisor, and adds one identity line: the agent's mesh name and circle, how its mail arrives, and which of it is the user's |
+| `UserPromptSubmit` | Lazily repairs a missing pane registration and marks the peer `busy`; adds nothing to the prompt except an unread-mail count in pull mode |
 | `Notification` | Resets the peer to `online` when Claude Code emits an idle prompt |
-| `Stop` | Extracts response + tool calls from the transcript, drains any old legacy `/query` FIFO response, drains mail queued during the turn and fetches `/asks/pending`, emitting a block with that mail and any structured question the agent still holds, then marks the peer `online` |
+| `Stop` | Extracts response + tool calls from the transcript for chat turns, drains any old legacy `/query` FIFO response, and marks the peer `online`. It never blocks: mail arrives through the native inbox, and a structured question the agent still holds is reminded once, by mail |
 | `StopFailure` | Uses the same stop handler to repair status after API-level stop failures |
 | `SessionEnd` | Tears down the WebSocket hook supervisor, marks the peer `offline` |
 

@@ -235,7 +235,6 @@ func activityProtocolRoundTripKind(t *testing.T, initializedVersion, kind string
 	p.commandSender = p.startCommandSender(ctx, mesh)
 	rpcDone := make(chan struct{})
 	ready := make(chan struct{})
-	reminded := make(chan struct{})
 	rpcErrors := make(chan string, 4)
 	subscriptions := newActivitySubscriptions(runtimeID)
 	var appWrite sync.Mutex
@@ -272,9 +271,6 @@ func activityProtocolRoundTripKind(t *testing.T, initializedVersion, kind string
 			}
 			if method == "thread/loaded/list" {
 				readyOnce.Do(func() { close(ready) })
-			}
-			if method == "thread/inject_items" {
-				close(reminded)
 			}
 		}
 	}()
@@ -411,21 +407,23 @@ func activityProtocolRoundTripKind(t *testing.T, initializedVersion, kind string
 			t.Fatal("tool-only activity required assistant prose")
 		}
 	}
-	// Real turn completion clears activeTurn and completes its incidental reminder
-	// RPC before a late command result is sent. No fake final assistant text.
+	// Real turn completion clears activeTurn before a late command result is
+	// sent. No fake final assistant text, and nothing injected after the turn.
 	if err = writeApp(map[string]any{"method": "turn/completed", "params": map[string]any{"threadId": runtimeID, "turn": map[string]any{"id": "fixture-turn", "items": []any{}}}}); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-reminded:
-	case <-ctx.Done():
-		t.Fatal("turn completion/reminder not drained")
-	}
-	p.mu.Lock()
-	active := p.activeTurn
-	p.mu.Unlock()
-	if active != "" {
-		t.Fatal("turn not cleared")
+	for {
+		p.mu.Lock()
+		active := p.activeTurn
+		p.mu.Unlock()
+		if active == "" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("turn not cleared")
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
 	item["status"] = "completed"
 	if kind == "command" {

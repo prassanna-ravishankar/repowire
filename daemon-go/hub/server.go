@@ -65,6 +65,8 @@ type Hub struct {
 	sent *sendOnce
 	// convEvents announces conversation_item and activity_item.
 	convEvents *convAnnouncer
+	// reminders tracks turns for open-question reminders (ask_reminders.go).
+	reminders *askReminders
 	// inbox is the human peer's inbox, wired via WithInbox. nil → no human
 	// peer: /inbox routes 503 and phone bridges are ordinary service peers.
 	inbox *service.Inbox

@@ -34,11 +34,11 @@ because those records may authorize destructive pane operations.
 
 ### Codex
 
-Current Codex releases use App Server for registration, lifecycle, chat, and
-delivery. They retain only a reminder-only Stop hook so unacknowledged asks
-resurface after a turn. Check `repowire service status`,
-`~/.repowire/codex-bridge.log`, and the `Stop` entry in
-`~/.codex/hooks.json`. Codex releases without `daemon_auto_start` (before 0.158)
+Current Codex releases use App Server for registration, lifecycle, chat,
+delivery and reminders, and need no Repowire hook. Check
+`repowire service status` and `~/.repowire/codex-bridge.log`. An older install
+may still have a `repowire hook stop --reminders-only` entry in
+`~/.codex/hooks.json`; it does nothing, and `repowire setup` removes it. Codex releases without `daemon_auto_start` (before 0.158)
 retain the full hooks transport.
 
 If Codex reports "Background server has incompatible feature settings", the

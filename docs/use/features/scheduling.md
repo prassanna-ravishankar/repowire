@@ -47,7 +47,7 @@ repowire schedule list
 repowire schedule delete sched-...
 ```
 
-Use `kind=ask` only when each delivery should require an explicit `ack`. Open asks continue to resurface through the ask reminder path until closed.
+Use `kind=ask` only when each delivery should require an explicit `ack`. A structured question is reminded once, by mail, if its holder ends a turn still holding it.
 
 ## Commands and API
 

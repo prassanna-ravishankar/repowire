@@ -227,6 +227,7 @@ const (
 // registerAskLifecycleRoutes attaches the ask-lifecycle handlers to the mux. The
 // Method-qualified patterns let ServeMux reject wrong methods before dispatch.
 func (h *Hub) registerAskLifecycleRoutes(mux *http.ServeMux) {
+	h.wireAskReminders()
 	mux.HandleFunc("POST /ask", h.requireAuth(h.handleAsk))
 	mux.HandleFunc("POST /ack", h.requireAuth(h.handleAck))
 	mux.HandleFunc("POST /decline", h.requireAuth(h.handleDecline))
