@@ -63,17 +63,23 @@ func (h *Hub) historyPeer(w http.ResponseWriter, r *http.Request) (*proto.Peer, 
 		writeJSONError(w, http.StatusNotFound, "Peer not found: "+r.PathValue("name"))
 		return nil, nil, false
 	}
+	return peer, h.peerBinding(r.Context(), peer, r.URL.Query().Get("session_id")), true
+}
+
+// peerBinding is the session binding whose history is peer's: the one for
+// sessionID when given, else peer's only binding at its backend and path, or
+// the one its runtime reported as its own.
+func (h *Hub) peerBinding(ctx context.Context, peer *proto.Peer, sessionID string) *state.SessionBinding {
 	var binding *state.SessionBinding
 	if h.store != nil {
-		sessionID := r.URL.Query().Get("session_id")
 		if sessionID != "" {
 			backend, path := string(peer.Backend), peer.Path
-			binding, _ = h.store.GetByRuntimeSession(r.Context(), sessionID, &backend, &path)
+			binding, _ = h.store.GetByRuntimeSession(ctx, sessionID, &backend, &path)
 			if binding == nil {
-				binding, _ = h.store.GetByRuntimeSession(r.Context(), sessionID, &backend, nil)
+				binding, _ = h.store.GetByRuntimeSession(ctx, sessionID, &backend, nil)
 			}
 		} else {
-			bindings, _ := h.store.ListBindingsByPeer(r.Context(), string(peer.PeerID))
+			bindings, _ := h.store.ListBindingsByPeer(ctx, string(peer.PeerID))
 			usable := []*state.SessionBinding{}
 			for _, item := range bindings {
 				if item.Backend == string(peer.Backend) && item.ProjectPath == peer.Path {
@@ -92,7 +98,7 @@ func (h *Hub) historyPeer(w http.ResponseWriter, r *http.Request) (*proto.Peer, 
 			}
 		}
 	}
-	return peer, binding, true
+	return binding
 }
 
 func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID string) historyResult {
@@ -986,6 +992,25 @@ func sortableTime(at string) string {
 	return at
 }
 
+const (
+	// timelineMax is the most items one timeline read returns.
+	timelineMax = 500
+	// aroundContext is how many items before an anchored turn a read adds.
+	aroundContext = 5
+)
+
+// aroundLimit is how many of the newest items reach back to the turn named
+// session_id:turn_id, with a little context before it; false when the turn
+// is not within the newest timelineMax items.
+func aroundLimit(items []timelineItem, around string) (int, bool) {
+	for i := len(items) - 1; i >= 0 && len(items)-i <= timelineMax; i-- {
+		if items[i].SessionID+":"+items[i].TurnID == around {
+			return min(len(items)-i+aroundContext, timelineMax), true
+		}
+	}
+	return 0, false
+}
+
 // pageTimeline returns the newest limit items of the sorted timeline that
 // sort before the cursor (all of them without one), and the cursor of the
 // next older page, or nil when nothing older is left.
@@ -1083,7 +1108,21 @@ func (h *Hub) handlePeerTimeline(w http.ResponseWriter, r *http.Request) {
 	sid := r.URL.Query().Get("session_id")
 	history := loadHistory(peer, binding, sid)
 	limit := queryInt(r, "limit", 100, 1, 500)
-	items, next, err := pageTimeline(h.timeline(peer, history, sid), limit, r.URL.Query().Get("before"))
+	all := h.timeline(peer, history, sid)
+	before := r.URL.Query().Get("before")
+	if around := r.URL.Query().Get("around"); around != "" {
+		if before != "" {
+			writeJSONError(w, http.StatusBadRequest, "one of before or around")
+			return
+		}
+		n, ok := aroundLimit(all, around)
+		if !ok {
+			writeJSONError(w, http.StatusNotFound, "turn "+around+" is not in this agent's newest "+strconv.Itoa(timelineMax)+" items")
+			return
+		}
+		limit = max(limit, n)
+	}
+	items, next, err := pageTimeline(all, limit, before)
 	if err != nil {
 		writeJSONError(w, http.StatusUnprocessableEntity, "before is not a timeline cursor")
 		return

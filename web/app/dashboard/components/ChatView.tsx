@@ -10,7 +10,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { ChevronDown, CornerDownRight, Loader2, MessageSquare, Search, X } from "lucide-react";
 import { ViewSwitch } from "./ViewSwitch";
 import { cn, newerFirst, timeAgo } from "../lib/utils";
-import { fromHuman, HOME_OFFLINE, isCut, itemBody, stateLabel, useConversation, useEarlierAsks, type ConvItem, type ConvParty, type ConversationRow } from "../lib/conversation";
+import { fromHuman, HOME_OFFLINE, isCut, itemBody, stateLabel, useConversation, useEarlierAsks, type AgentTurn, type ConvItem, type ConvParty, type ConversationRow } from "../lib/conversation";
+import { shortDuration, toolCounts } from "../lib/agentTree";
 import { sendAddress } from "../lib/machines";
 import { useHandleOf, useNameOf, type Party } from "../lib/names";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
@@ -124,7 +125,7 @@ export function ChatView({
   onPeer: (peer: string) => void;
   onMarkRead: (id: string) => void;
   /** Open the agent's work (the Agent view). */
-  onOpenAgent?: (peer: string) => void;
+  onOpenAgent?: (peer: string, at?: AgentTurn) => void;
   notice?: string | null;
   /** What the conversation is read in (the machines); null until known, and nothing is read. */
   scopeKey?: string | null;
@@ -155,7 +156,7 @@ export function ChatView({
           <EmptyState icon={<Loader2 className="h-5 w-5 animate-spin" />} title="Loading">Reading the conversation</EmptyState>
         </div>
       ) : peer ? (
-        <Conversation key={`${scopeKey}|${peer}`} apiBase={apiBase} peer={peer} agent={current} signal={signal} onMarkRead={onMarkRead} scopeKey={scopeKey} />
+        <Conversation key={`${scopeKey}|${peer}`} apiBase={apiBase} peer={peer} agent={current} signal={signal} onMarkRead={onMarkRead} scopeKey={scopeKey} onOpenTurn={current?.live && onOpenAgent ? (turn) => onOpenAgent(peer, turn) : undefined} />
       ) : (
         <div className="flex-1">
           <EmptyState icon={<MessageSquare className="h-5 w-5" />} title="No agents yet">
@@ -167,7 +168,7 @@ export function ChatView({
   );
 }
 
-function Conversation({ apiBase, peer, agent, signal, onMarkRead, scopeKey }: { apiBase: string; peer: string; agent?: ChatAgent; signal: number; onMarkRead: (id: string) => void; scopeKey: string }) {
+function Conversation({ apiBase, peer, agent, signal, onMarkRead, scopeKey, onOpenTurn }: { apiBase: string; peer: string; agent?: ChatAgent; signal: number; onMarkRead: (id: string) => void; scopeKey: string; onOpenTurn?: (turn: AgentTurn) => void }) {
   const nameOf = useNameOf();
   const handleOf = useHandleOf();
   const conv = useConversation(apiBase, peer, signal, scopeKey);
@@ -178,7 +179,7 @@ function Conversation({ apiBase, peer, agent, signal, onMarkRead, scopeKey }: { 
   const party = rowParty(agent, peer);
   return (
     <>
-      <Thread apiBase={apiBase} items={conv.items} loading={conv.loading} error={conv.error} hasOlder={conv.hasOlder} loadingOlder={conv.loadingOlder} onLoadOlder={conv.loadOlder} onMarkRead={onMarkRead} onReply={setReplyTo} followSignal={sent} />
+      <Thread apiBase={apiBase} items={conv.items} loading={conv.loading} error={conv.error} hasOlder={conv.hasOlder} loadingOlder={conv.loadingOlder} onLoadOlder={conv.loadOlder} onMarkRead={onMarkRead} onReply={setReplyTo} onOpenTurn={onOpenTurn} followSignal={sent} />
       {earlier.length > 0 && <EarlierAsks items={earlier} apiBase={apiBase} onReply={setReplyTo} />}
       <Composer
         apiBase={apiBase}
@@ -380,6 +381,7 @@ function Thread({
   onLoadOlder,
   onMarkRead,
   onReply,
+  onOpenTurn,
   followSignal,
 }: {
   apiBase: string;
@@ -391,6 +393,8 @@ function Thread({
   onLoadOlder: () => Promise<void>;
   onMarkRead: (id: string) => void;
   onReply: (item: ConvItem) => void;
+  /** Open the agent's work at a turn (its summary line); absent for an agent not listed live. */
+  onOpenTurn?: (turn: AgentTurn) => void;
   followSignal: number;
 }) {
   const shown = useMemo(() => items.filter((item) => item.kind !== "activity"), [items]);
@@ -441,7 +445,7 @@ function Thread({
             const continued = continues(shown[i - 1], item);
             return (
               <SeenItem key={item.id} id={item.id} className={continued ? "mt-0.5" : "mt-3 first:mt-0"} onSeen={item.unread && item.source === "inbox" && !fromHuman(item) ? markSeen : undefined}>
-                <MessageRow item={item} apiBase={apiBase} onReply={onReply} continued={continued} />
+                <MessageRow item={item} apiBase={apiBase} onReply={onReply} onOpenTurn={onOpenTurn} continued={continued} />
               </SeenItem>
             );
           })}
@@ -520,7 +524,7 @@ function continues(prev: ConvItem | undefined, item: ConvItem): boolean {
   return Math.abs(Date.parse(item.created_at) - Date.parse(prev.created_at)) < 5 * 60_000;
 }
 
-function MessageRow({ item, apiBase, onReply, continued = false }: { item: ConvItem; apiBase: string; onReply: (item: ConvItem) => void; continued?: boolean }) {
+function MessageRow({ item, apiBase, onReply, onOpenTurn, continued = false }: { item: ConvItem; apiBase: string; onReply: (item: ConvItem) => void; onOpenTurn?: (turn: AgentTurn) => void; continued?: boolean }) {
   const name = useNameOf();
   const mine = fromHuman(item);
   const [body, setBody] = useState<string | null>(null);
@@ -584,7 +588,7 @@ function MessageRow({ item, apiBase, onReply, continued = false }: { item: ConvI
             {item.kind === "notice" && <span className="rounded border border-border px-1 uppercase">notice</span>}
             {label && <span className="uppercase">{label}</span>}
             {item.surface && <span>via {item.surface}</span>}
-            <span className={cn(card || mine ? "ml-auto" : "")} title={item.created_at}>{timeAgo(item.created_at)}</span>
+            {!item.turn && <span className={cn(card || mine ? "ml-auto" : "")} title={item.created_at}>{timeAgo(item.created_at)}</span>}
           </div>
         )}
         <MessageBody text={body ?? item.text ?? item.excerpt} className={cn("text-[14px] leading-6 text-fg", !header && canReply && "pr-7")} />
@@ -611,9 +615,69 @@ function MessageRow({ item, apiBase, onReply, continued = false }: { item: ConvI
             {answerError}
           </p>
         )}
+        {item.turn && <TurnLine turn={item.turn} onOpen={onOpenTurn} />}
       </div>
     </div>
   );
+}
+
+/**
+ * The summary under an agent's turn: "Worked 3m · 6 tools · 1 subagent ·
+ * 14:32", or "Working 1m · 3 tools" while it runs, ticking. It opens the
+ * agent's Expanded view at that turn. The same words as the app.
+ */
+function TurnLine({ turn, onOpen }: { turn: AgentTurn; onOpen?: (turn: AgentTurn) => void }) {
+  const now = useTurnClock(turn);
+  const text = turnLineText(turn, now);
+  const className = "mt-1 block text-left font-mono text-[11px] text-fg-subtle";
+  if (!onOpen) {
+    return (
+      <p data-testid="turn-line" className={className}>
+        {text}
+      </p>
+    );
+  }
+  return (
+    <button data-testid="turn-line" onClick={() => onOpen(turn)} title="Open this turn in Expanded" className={cn(className, "hover:text-fg hover:underline")}>
+      {text}
+    </button>
+  );
+}
+
+/** The line's words at now. */
+export function turnLineText(turn: AgentTurn, now: number): string {
+  const start = Date.parse(turn.started_at);
+  const end = turn.ended_at ? Date.parse(turn.ended_at) : now;
+  const took = Number.isNaN(start) || Number.isNaN(end) ? "" : ` ${shortDuration(end - start)}`;
+  const parts = [`${turn.ended_at ? "Worked" : "Working"}${took}`];
+  const counts = toolCounts(turn.tools, turn.subagents);
+  if (counts) parts.push(counts);
+  if (turn.ended_at) parts.push(clockTime(turn.ended_at, now));
+  return parts.join(" · ");
+}
+
+/** "14:32" (or "2:32 PM", as the locale writes it); with the date when not today. */
+function clockTime(at: string, now: number): string {
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return "";
+  const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (d.toDateString() === new Date(now).toDateString()) return time;
+  return `${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time}`;
+}
+
+/** Now, for a running turn: each second under a minute, then each minute. */
+function useTurnClock(turn: AgentTurn): number {
+  const [now, setNow] = useState(() => Date.now());
+  const running = !turn.ended_at;
+  useEffect(() => {
+    if (!running) return;
+    const start = Date.parse(turn.started_at);
+    const elapsed = Number.isNaN(start) ? 60_000 : now - start;
+    const wait = elapsed < 60_000 ? 1000 : 60_000 - (elapsed % 60_000);
+    const timer = window.setTimeout(() => setNow(Date.now()), wait);
+    return () => window.clearTimeout(timer);
+  }, [running, turn.started_at, now]);
+  return now;
 }
 
 /** How the human answered an ask, in a word or their own; an empty answer is "Got it". */

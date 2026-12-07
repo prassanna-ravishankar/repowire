@@ -96,13 +96,35 @@ describe("AgentView", () => {
     expect(posts).toHaveLength(0);
   });
 
+  it("opens at a turn: reads around it, brings it into view and marks it", async () => {
+    const urls = stub();
+    render(<AgentView peer={PEER} apiBase="" signal={0} anchor={{ session_id: "s", turn_id: "a1" }} onBack={() => {}} onMessage={() => {}} onChanged={() => {}} />);
+    const turn = await screen.findByTestId("assistant-turn");
+    expect(urls.some((u) => u.startsWith("/peers/p-1/timeline?limit=100&around=s%3Aa1"))).toBe(true);
+    await waitFor(() => expect(turn.closest("li")?.getAttribute("data-marked")).toBe("true"));
+  });
+
+  it("opens at the newest work when the turn is too old to reach", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      urls.push(url);
+      if (url.includes("around=")) return new Response(JSON.stringify({ detail: "not in the newest 500" }), { status: 404 });
+      return new Response(JSON.stringify(url.startsWith("/conversation") ? { items: [], open_asks: [] } : TIMELINE));
+    }));
+    render(<AgentView peer={PEER} apiBase="" signal={0} anchor={{ session_id: "s", turn_id: "old" }} onBack={() => {}} onMessage={() => {}} onChanged={() => {}} />);
+    await screen.findByTestId("assistant-turn");
+    expect(urls.filter((u) => u.startsWith("/peers/"))).toEqual(["/peers/p-1/timeline?limit=100&around=s%3Aold", "/peers/p-1/timeline?limit=100"]);
+  });
+
   it("shows each turn as its calls with their state, a subagent's calls under it, and the reply", async () => {
     stub();
     render(<AgentView peer={PEER} apiBase="" signal={0} onBack={() => {}} onMessage={() => {}} onChanged={() => {}} />);
     const turn = await screen.findByTestId("assistant-turn");
     expect(within(turn).getByText("Fixed; one web test left.")).toBeTruthy();
-    // 4 own calls + 2 of the subagent; 1 running, 1 failed, 1 subagent.
-    expect(turn.textContent).toContain("6 calls");
+    // Its own 4 calls, one of which started a subagent (whose 2 are not
+    // counted), as the summary line in Simplified counts them; 1 running and
+    // 1 failed across the tree.
+    expect(within(turn).getByTestId("turn-counts").textContent).toBe("4 tools · 1 subagent");
     expect(turn.textContent).toContain("1 running");
     expect(turn.textContent).toContain("1 failed");
     const calls = within(turn).getAllByTestId("tool-call");
