@@ -101,11 +101,16 @@ struct ChatView: View {
             }
             .padding(.vertical, Theme.Space.s)
             .scrollTargetLayout()
+            // A thread shorter than its room sits at the bottom of it, its
+            // newest message by the composer, as Messages does. Laid out here,
+            // not by a bottom alignment anchor: that pads the top inset while
+            // the thread is empty and keeps it for frames after the rows land,
+            // so the thread read as scrolled up and the jump button flashed.
+            .frame(minHeight: rows.isEmpty ? 0 : viewport, alignment: .bottom)
         }
         .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
         .scrollPosition($position)
-        // Opens at the newest message; a thread shorter than the screen sits
-        // at the top, and grows down from there.
+        // Opens at the newest message.
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
         .restsAtEnd(end, follow: $follow, position: $position) { prepending || rows.isEmpty }

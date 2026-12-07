@@ -321,6 +321,17 @@ final class FlowTests: XCTestCase {
         threadStaysOnScreen(agent: "web")
     }
 
+    /// A thread shorter than the screen sits at the bottom, its newest row
+    /// by the composer, as Messages does: no empty band above the composer.
+    func testAShortThreadSitsByTheComposer() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.chat(with: "backend")
+        let field = app.textViews["composer.text"].waitToAppear()
+        let approval = app.element("question.ask-backend-1").waitToAppear()
+        app.assertRestsAtEnd(approval, above: field, "on a short thread")
+    }
+
     /// At the largest text, the newest message is taller than the room the
     /// keyboard leaves: the thread still follows to its end. The jump button
     /// once took room from the bar and moved the thread off its end, round
