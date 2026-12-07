@@ -16,6 +16,8 @@ import { JumpToEnd } from "./JumpToEnd";
 import { ViewSwitch } from "./ViewSwitch";
 import { MessageBody } from "./MessageBody";
 import { AgentComposer } from "./Composer";
+import { MessageRow } from "./MessageRow";
+import { useEarlierAsks, useOpenAsks, type ConvItem } from "../lib/conversation";
 import { sendAddress } from "../lib/machines";
 import { useSticky } from "../lib/sticky";
 import { userTurnView } from "../lib/provenance";
@@ -67,6 +69,13 @@ export function AgentView({
 }) {
   const anchorKey = anchor ? `${anchor.session_id}:${anchor.turn_id}` : undefined;
   const timeline = useTimeline(apiBase, peer.peer_id, target, signal, 100, anchorKey);
+  // The agent's open asks, read again on conversation events and after a
+  // send or answer here. Text asks are answered by the composer; a choice or
+  // approval needs its chips, so it is shown above the composer as Chat's card.
+  const [asked, setAsked] = useState(0);
+  const openAsks = useOpenAsks(apiBase, peer.peer_id, conversationSignal + asked, scopeKey);
+  const chipAsks = useMemo(() => openAsks.filter((a) => a.peer === peer.peer_id && (a.question_kind === "choice" || a.question_scope === "tool_permission")), [openAsks, peer.peer_id]);
+  const needsChips = useEarlierAsks(apiBase, peer.peer_id, chipAsks, NONE, scopeKey);
   const items = useMemo(() => timeline.items.filter((item) => item.role === "user" || item.text || item.tool_calls.length > 0), [timeline.items]);
   const ids = useMemo(() => items.map((item) => item.id), [items]);
   const { scroller, content, atEnd, unseen, jump, keep, onScroll } = useSticky(ids);
@@ -173,15 +182,36 @@ export function AgentView({
         </div>
         {!atEnd && <JumpToEnd unseen={unseen} onJump={jump} />}
       </div>
+      {needsChips.length > 0 && <NeedsYou items={needsChips} apiBase={apiBase} onAnswered={() => setAsked((n) => n + 1)} />}
       <AgentComposer
         apiBase={apiBase}
         peer={peer.peer_id}
         to={sendAddress(peer.peer_id, { address: peer.address, elsewhere: Boolean(target) })}
         party={{ name: peer.display_name, label: peer.label, peer_id: peer.peer_id }}
-        signal={conversationSignal}
-        scopeKey={scopeKey}
+        openAsks={openAsks}
+        onSent={() => setAsked((n) => n + 1)}
       />
     </div>
+  );
+}
+
+const NONE: ConvItem[] = [];
+
+/** The asks waiting on the human that only a chip answers, as Chat shows them. */
+function NeedsYou({ items, apiBase, onAnswered }: { items: ConvItem[]; apiBase: string; onAnswered: () => void }) {
+  return (
+    <section aria-label="Needs you" data-testid="needs-you" className="border-t border-border-faint bg-page px-4 pt-2 md:px-6">
+      <div className="mx-auto max-w-3xl">
+        <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-warning">{items.length === 1 ? "Needs you" : `${items.length} need you`}</p>
+        <ol className="mt-1.5 max-h-[40vh] space-y-1.5 overflow-y-auto pb-1">
+          {items.map((item) => (
+            <li key={item.id}>
+              <MessageRow item={item} apiBase={apiBase} onReply={() => {}} onAnswered={onAnswered} withTurn={false} />
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
   );
 }
 

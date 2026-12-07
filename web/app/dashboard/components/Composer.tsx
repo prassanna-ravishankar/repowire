@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { CornerDownRight, Loader2, Paperclip, Send, X } from "lucide-react";
 import { cn } from "../lib/utils";
-import { sendConversation, useOpenAsks, type ConvItem, type OpenAsk } from "../lib/conversation";
+import { sendConversation, type ConvItem, type OpenAsk } from "../lib/conversation";
 import { noAddressText } from "../lib/machines";
 import { useHandleOf, useNameOf, type Party } from "../lib/names";
 import { attachmentLimitError, uploadAll } from "../lib/uploads";
@@ -229,31 +229,26 @@ export function Composer({
 
 /**
  * The composer under an agent's Expanded view: the same send as Simplified,
- * to that agent. It reads only the open asks (not the conversation), so a send
- * answers the agent's newest open ask as it would there.
+ * to that agent. Given the agent's open asks (Expanded reads them, not the
+ * conversation), a send answers its newest open ask as it would there.
  */
 export function AgentComposer({
   apiBase,
   peer,
   to,
   party,
-  signal,
-  scopeKey = apiBase,
+  openAsks,
   onSent,
 }: {
   apiBase: string;
   peer: string;
   to: string | null;
   party: Party;
-  /** Bumped on conversation events: the open asks are read again. */
-  signal: number;
-  scopeKey?: string;
+  openAsks: OpenAsk[];
   onSent?: () => void;
 }) {
   const nameOf = useNameOf();
   const handleOf = useHandleOf();
-  const [sent, setSent] = useState(0);
-  const openAsks = useOpenAsks(apiBase, peer, signal + sent, scopeKey);
   return (
     <Composer
       apiBase={apiBase}
@@ -264,10 +259,7 @@ export function AgentComposer({
       openAsk={newestOpenAsk(openAsks, peer)}
       replyTo={null}
       onClearReply={() => {}}
-      onSent={() => {
-        setSent((n) => n + 1);
-        onSent?.();
-      }}
+      onSent={() => onSent?.()}
       autoFocus={false}
     />
   );

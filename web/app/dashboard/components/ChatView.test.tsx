@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ChatView, chatAgents, defaultAgent, totals, turnLineText } from "./ChatView";
+import { ChatView, chatAgents, defaultAgent, totals } from "./ChatView";
+import { turnLineText } from "./MessageRow";
 import type { ConversationRow } from "../lib/conversation";
 import type { Peer } from "../types";
 

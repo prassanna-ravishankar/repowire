@@ -76,6 +76,8 @@ export interface OpenAsk {
   excerpt: string;
   created_at: string;
   question_kind?: string;
+  /** The asker's scope: "tool_permission" is an approval. */
+  question_scope?: string;
 }
 
 export interface ConversationPage {
