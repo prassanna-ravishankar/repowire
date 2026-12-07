@@ -450,7 +450,7 @@ func claudeMessagingSocket() string {
 	return strings.TrimPrefix(os.Getenv(claudeMessagingSocketEnv), "uds:")
 }
 
-// stopDrainsQueue is the Stop hook's half of proto.RefusesFrames: the session
+// stopDrainsQueue is the Stop hook's half of service.RefusesFrames (daemon side): the session
 // whose ws-hook refuses frames takes its queued mail here.
 func stopDrainsQueue(backend string) bool {
 	return !contains(transportCapabilities(backend), proto.CapRuntimeInbox)

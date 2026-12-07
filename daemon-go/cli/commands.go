@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
-	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 	"gopkg.in/yaml.v3"
 )
 
@@ -81,10 +81,10 @@ func printNoInboxPeers(c *client) {
 	for _, raw := range peers {
 		peer, _ := raw.(map[string]any)
 		metadata, _ := peer["metadata"].(map[string]any)
-		if stringValue(peer, "status") == "offline" || !proto.RefusesFrames(metadata) {
+		if stringValue(peer, "status") == "offline" || !service.RefusesFrames(metadata) {
 			continue
 		}
-		fmt.Printf("hooks-only: %s gets mail only at its turn end (%s)\n", first(stringValue(peer, "display_name"), stringValue(peer, "peer_id")), proto.NoInboxHint(stringValue(peer, "backend")))
+		fmt.Printf("hooks-only: %s gets mail only at its turn end (%s)\n", first(stringValue(peer, "display_name"), stringValue(peer, "peer_id")), service.NoInboxHint(stringValue(peer, "backend")))
 	}
 }
 

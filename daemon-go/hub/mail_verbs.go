@@ -409,10 +409,10 @@ func (h *Hub) sendMail(ctx context.Context, delivery *service.PeerDelivery, req 
 // frames, or "" for any other recipient.
 func (h *Hub) turnEndNote(name string, circle *string) string {
 	p, err := h.reg.ResolvePeer(name, circle)
-	if err != nil || p == nil || !proto.RefusesFrames(p.Metadata) {
+	if err != nil || p == nil || !service.RefusesFrames(p.Metadata) {
 		return ""
 	}
-	return fmt.Sprintf("@%s receives it at its next turn end (%s)", p.DisplayName, proto.NoInboxHint(string(p.Backend)))
+	return fmt.Sprintf("@%s receives it at its next turn end (%s)", p.DisplayName, service.NoInboxHint(string(p.Backend)))
 }
 
 // threadOf is the thread an earlier message belongs to: its ask's

@@ -596,7 +596,7 @@ func (d *PeerDelivery) queueNotify(
 
 	reason := "queued_delivery"
 	switch {
-	case proto.RefusesFrames(target.Metadata):
+	case RefusesFrames(target.Metadata):
 		reason = "no_native_inbox" // it waits for the session's next turn end
 	case recipientBusy:
 		reason = "recipient_busy"
@@ -798,12 +798,32 @@ func RemindsHolder(ask *Ask) bool {
 	return ask.Question != nil
 }
 
+// RefusesFrames reports a connection that reports delivery receipts but can
+// put nothing into its session: a hooks-only ws-hook (Claude Code without its
+// native inbox, or Codex without App Server). Every frame it is handed comes
+// back failed, so its queued mail must wait for its Stop hook to drain it.
+// Clients that do not report receipts (OpenCode, Pi, channel, surfaces) take
+// frames as they come and are not affected.
+func RefusesFrames(metadata map[string]any) bool {
+	return proto.HasCapability(metadata, proto.CapDeliveryReceipts) &&
+		!proto.HasCapability(metadata, proto.CapRuntimeInbox) && !proto.HasCapability(metadata, proto.CapThreadSteering)
+}
+
+// NoInboxHint is what a sender, and `status`, are told about a session whose
+// client refuses frames: why its mail waits, and how to stop it waiting.
+func NoInboxHint(backend string) string {
+	if backend == "codex" {
+		return "no native inbox; turn on the Codex App Server (repowire setup)"
+	}
+	return "no native inbox; upgrade Claude Code to 2.1.224 or newer"
+}
+
 // wsRecipientWaits reports a recipient whose mail goes to the durable queue
 // instead of its socket: one whose client refuses every frame (it takes mail
 // only from its Stop hook's drain), or one that is busy and has no native
 // inbox to accept mail mid-turn.
 func wsRecipientWaits(peer *proto.Peer) bool {
-	if proto.RefusesFrames(peer.Metadata) {
+	if RefusesFrames(peer.Metadata) {
 		return true
 	}
 	if proto.HasCapability(peer.Metadata, proto.CapRuntimeInbox) || proto.HasCapability(peer.Metadata, proto.CapThreadSteering) {
