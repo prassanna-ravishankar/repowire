@@ -34,7 +34,7 @@ describe("MachinesView", () => {
     expect(rows[1].textContent).not.toContain("connected");
     expect(within(rows[0]).getByText("home")).toBeTruthy();
     expect(within(rows[0]).getByText("this machine")).toBeTruthy();
-    expect(rows[0].textContent).toContain("claude-code, codex");
+    expect(rows[0].textContent).toContain("Claude Code, Codex");
     expect(rows[0].textContent).toContain("0.22.0 · schema 24");
     expect(rows[2].textContent).toContain("spawn, inbox, remote");
     // An older daemon advertises nothing.

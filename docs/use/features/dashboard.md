@@ -85,7 +85,7 @@ If home is offline, a banner says so in the same sentence every surface uses, wi
 
 Each row shows:
 - the agent's initials, with a pulsing dot while it works, **?** when it needs you, and a green dot when it is online;
-- its name, status line (what it is doing and its description, else when it was last seen) and backend;
+- its name, status line (what it is doing and its description, else when it was last seen) and runtime, by name ("Claude Code", "Codex", "OpenCode", "Pi"; another runtime's id as the daemon sends it), as muted text, as the iOS app shows it;
 - its open asks (**N needs you**) and unread count, the same numbers as the Chat switcher.
 
 Search filters by name, description, circle and machine. `j`/`k` or the arrow keys move between rows.
@@ -100,7 +100,7 @@ Opening an agent shows its work as a tree, newest at the bottom, read from `GET 
 - The agent's reply ends the turn.
 - **Older work.** The tree opens on the newest 100 items. **Load older** above them reads the 100 before (`before`/`next_before` on the timeline), keeps the row you were reading in place, and stays loaded while new work arrives.
 
-Opening an agent from the Agents list shows this, its **Expanded** view. The header shows the agent's status, backend and folder, and the **Simplified** | **Expanded** switch: **Simplified** (or `m`) opens it in Chat. For an agent on this machine it also has **Restart** (`POST /peers/{id}/restart`, with its progress) and **Unregister** (`DELETE /peers/{id}`). Esc goes back to the list.
+Opening an agent from the Agents list shows this, its **Expanded** view. The header shows the agent's status, runtime (by name, as in the list) and folder, and the **Simplified** | **Expanded** switch: **Simplified** (or `m`) opens it in Chat. For an agent on this machine it also has **Restart** (`POST /peers/{id}/restart`, with its progress) and **Unregister** (`DELETE /peers/{id}`). Esc goes back to the list.
 
 Under the work is Chat's composer, sending to this agent: the same **Message <name>**, attachments and send as in Chat. While the agent has an open ask that takes a written answer, it reads **Reply to <name>** and your message answers it, as in Chat; dismiss **Replying to** to send a new message instead. It reads only the agent's open asks (`GET /conversation?peer=<id>&zoom=direct&limit=1`, each card by `around=<id>`), again on each conversation event and after you send or answer. A choice or approval waiting on you shows above the composer under **Needs you**, as the same card Chat shows, answered by its chips there (Deny on an approval); it leaves once answered. It does not take the keys when the view opens, so `m` and Esc still work; `/` focuses it.
 

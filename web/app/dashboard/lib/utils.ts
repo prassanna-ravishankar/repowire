@@ -70,6 +70,21 @@ export function roleBadgeClass(role?: string): string | null {
   }
 }
 
+// The readable name of an agent's runtime, as the iOS app shows it. Text
+// only: the runtimes' logos are not ours to use. An id not listed here is
+// shown as it is.
+const RUNTIME_NAMES: Record<string, string> = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+  pi: "Pi",
+};
+
+export function runtimeName(backend?: string): string {
+  if (!backend) return "";
+  return RUNTIME_NAMES[backend] ?? backend;
+}
+
 export function backendIcon(backend?: string): string {
   if (backend?.includes("telegram")) return "send";
   if (backend?.includes("slack")) return "forum";
