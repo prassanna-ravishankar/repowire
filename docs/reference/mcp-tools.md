@@ -165,7 +165,9 @@ result says why:
 # msg-42c7a35c to @worker not delivered: OpenCode refused the prompt: ...; it stays unread in their inbox
 ```
 
-A refused `expect_reply` send fails instead and opens no thread. A runtime
+Mail that waited in the queue is read only once the runtime takes it at
+replay; one it refuses then stays unread the same way. A refused
+`expect_reply` send fails instead and opens no thread. A runtime
 that sends no confirmation (an older plugin) counts as delivered.
 
 If the queue cannot take it (disabled, full, or failing), the send fails rather

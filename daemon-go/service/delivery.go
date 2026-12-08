@@ -206,7 +206,7 @@ func (r NotifyResult) Delivered() bool { return r.DeliveryState == "delivered" }
 func (r NotifyResult) Queued() bool { return r.DeliveryState == "queued" }
 
 // Refused reports a live send whose receipt says the session took nothing.
-func (r NotifyResult) Refused() bool { return receiptFailed(r.HookDelivery) }
+func (r NotifyResult) Refused() bool { return ReceiptFailed(r.HookDelivery) }
 
 // AskResult records which transport delivered and the optional hook receipt, so
 // callers write truthful delivery-trace stages (pane_injected vs
@@ -423,7 +423,7 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 	// session took nothing, so the message stays unread in its inbox and the
 	// recall, never shown, uses up nothing.
 	state, reason := "not_delivered", "injection_failed"
-	if !receiptFailed(hookDelivery) {
+	if !ReceiptFailed(hookDelivery) {
 		d.markPushed(ctx, msg, pull)
 		recall.Shown()
 		state, reason = "delivered", "transport_delivered"
@@ -763,8 +763,8 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 	return AskResult{Transport: "ws", HookDelivery: hookDelivery, MessageID: messageID(msg)}, nil
 }
 
-// receiptFailed reports a hook receipt whose status says nothing was injected.
-func receiptFailed(receipt map[string]any) bool {
+// ReceiptFailed reports a hook receipt whose status says nothing was injected.
+func ReceiptFailed(receipt map[string]any) bool {
 	status, _ := receipt["status"].(string)
 	return status == "failed" || status == "rejected"
 }

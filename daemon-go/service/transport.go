@@ -304,6 +304,40 @@ func (t *WebSocketTransport) PendingDeliveryAcks(id proto.PeerID) int {
 	return n
 }
 
+// ExpectDeliveryAck registers for the delivery_ack of a frame written outside
+// SendAndWaitDeliveryAck: the queue replay, which writes on the socket's own
+// read goroutine and so must not block on an ack only that goroutine can
+// receive. Register before the frame is written. wait blocks up to timeout and
+// returns the ack, or nil when none came (an older client never acks); cancel
+// drops the registration of a frame that was never written. Either releases it.
+func (t *WebSocketTransport) ExpectDeliveryAck(id proto.PeerID, deliveryID string) (wait func(ctx context.Context, timeout time.Duration) map[string]any, cancel func()) {
+	key := ackKey{id: id, deliveryID: deliveryID}
+	ch := make(chan map[string]any, 1)
+	t.mu.Lock()
+	t.acks[key] = ch
+	t.mu.Unlock()
+	cancel = func() {
+		t.mu.Lock()
+		if t.acks[key] == ch {
+			delete(t.acks, key)
+		}
+		t.mu.Unlock()
+	}
+	wait = func(ctx context.Context, timeout time.Duration) map[string]any {
+		defer cancel()
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case data := <-ch:
+			return data
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		return nil
+	}
+	return wait, cancel
+}
+
 // ResolveDeliveryAck hands a delivery_ack frame to whoever is waiting on it.
 func (t *WebSocketTransport) ResolveDeliveryAck(id proto.PeerID, deliveryID string, data map[string]any) {
 	if deliveryID == "" {

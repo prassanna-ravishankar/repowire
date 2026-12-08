@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"encoding/json"
@@ -523,10 +524,17 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 			parkQueued(ctx, h.store, h.reg, id, d, err)
 			continue // the rows after it still go
 		}
+		// Register for the frame's receipt before it can arrive.
+		var awaitAck func(context.Context, time.Duration) map[string]any
+		cancelAck := func() {}
+		if h.transport != nil {
+			awaitAck, cancelAck = h.transport.ExpectDeliveryAck(id, d.DeliveryID)
+		}
 		writeCtx, cancel := context.WithTimeout(ctx, flushWriteTimeout)
 		err = conn.Write(writeCtx, websocket.MessageText, raw)
 		cancel()
 		if err != nil {
+			cancelAck()
 			log.Printf("ws: flush-on-connect replay to %s stopped after write failure (%s): %v", id, d.DeliveryID, err)
 			return // row NOT deleted — a later reconnect retries it
 		}
@@ -534,8 +542,34 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 		if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
 			log.Printf("ws: flush-on-connect delete after replay to %s failed (%s): %v", id, d.DeliveryID, err)
 		}
-		h.queuedDelivered(ctx, d)
+		if awaitAck == nil {
+			h.queuedDelivered(ctx, d)
+			continue
+		}
+		// The receipt comes in on the read loop this replay runs on, so it is
+		// awaited beside it, never here.
+		go h.settleReplayed(context.WithoutCancel(ctx), id, d, awaitAck)
 	}
+}
+
+// defaultReplayAckTimeout bounds the wait for a replayed frame's receipt
+// (Hub.replayAckTimeout overrides it). Nothing blocks on it; a client that
+// never acks has its mail counted read after it.
+const defaultReplayAckTimeout = 5 * time.Second
+
+// settleReplayed records a replayed frame's outcome once its receipt comes:
+// taken (or no receipt, from a client that never sends one) is read, and a
+// refusal stays unread in the peer's inbox, journaled as injection_failed,
+// as a refused live send does.
+func (h *Hub) settleReplayed(ctx context.Context, id proto.PeerID, d state.QueuedDelivery, awaitAck func(context.Context, time.Duration) map[string]any) {
+	ack := awaitAck(ctx, cmp.Or(h.replayAckTimeout, defaultReplayAckTimeout))
+	recordDeliveryOutcome(ctx, h.deliveryTraces, d.DeliveryID, string(d.Kind), string(id), derefString(d.FromPeerID), "ws_replay", ack)
+	if service.ReceiptFailed(ack) {
+		detail, _ := ack["detail"].(string)
+		log.Printf("ws: replayed %s %s refused by %s, left unread: %s", d.Kind, d.DeliveryID, id, detail)
+		return
+	}
+	h.queuedDelivered(ctx, d)
 }
 
 // queuedDelivered records that a queued delivery's body reached its peer
