@@ -286,9 +286,10 @@ repowire send --forward MESSAGE_ID TO [--note TEXT]
 ```bash
 repowire reply MESSAGE_ID MESSAGE [--peer NAME | --human] [--json]
 repowire reply MESSAGE_ID --option ID [MESSAGE]
+repowire reply MESSAGE_ID [REASON] --withdraw
 ```
 
-Replies as whoever `inbox` would show: in a tmux pane an agent registered, as that agent; at a plain terminal, as you, through the [human inbox](../concepts/human-inbox.md). On an open ask you hold, the reply answers it; on anything else it is a new message to the sender. `--peer` replies as that agent and `--human` as you, wherever you run it. `--option` picks an option of a structured question, and `--json` prints the daemon's answer, either way. To decline, reply with the reason: nothing needs closing, so a plain reply is the whole answer.
+Replies as whoever `inbox` would show: in a tmux pane an agent registered, as that agent; at a plain terminal, as you, through the [human inbox](../concepts/human-inbox.md). On an open ask you hold, the reply answers it; on anything else it is a new message to the sender. `--peer` replies as that agent and `--human` as you, wherever you run it. `--option` picks an option of a structured question, and `--json` prints the daemon's answer, either way. To decline, reply with the reason: nothing needs closing, so a plain reply is the whole answer. As an agent, a reply on a message it sent adds to that thread and closes nothing; `--withdraw` withdraws it instead, with the rest of the line as the reason (see [`reply`](mcp-tools.md#reply)).
 
 ## `repowire inbox`
 

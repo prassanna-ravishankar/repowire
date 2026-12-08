@@ -33,7 +33,7 @@ func topCommands() []*cobra.Command {
 		peersCommand(),
 		leafCmd("spawn PATH [flags]", "Start a new agent in PATH", "peer new", prefixed(runPeer, "new")),
 		leafCmd("send TO MESSAGE [flags]", "Send mail; --wait blocks for the reply, --forward MESSAGE_ID hands a message on", "send", runSend),
-		leafCmd("reply MESSAGE_ID [MESSAGE] [flags]", "Reply to a message: as this pane's agent, or as you at a plain terminal", "reply", runReply),
+		leafCmd("reply MESSAGE_ID [MESSAGE] [flags]", "Reply to a message: as this pane's agent, or as you at a plain terminal; --withdraw withdraws one you sent, MESSAGE as the reason", "reply", runReply),
 		inboxCmd(),
 		orchestratorCommand(),
 		advancedCommand(),

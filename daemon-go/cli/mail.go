@@ -72,8 +72,8 @@ func runPeerSend(c *client, a args) int {
 }
 
 func runPeerReply(c *client, a args) int {
-	if len(a.pos) < 1 || (len(a.pos) < 2 && a.string("option", "") == "") {
-		return usage("reply MESSAGE_ID MESSAGE | reply MESSAGE_ID --option ID [MESSAGE]")
+	if len(a.pos) < 1 || (len(a.pos) < 2 && a.string("option", "") == "" && !a.bool("withdraw")) {
+		return usage("reply MESSAGE_ID MESSAGE | reply MESSAGE_ID --option ID [MESSAGE] | reply MESSAGE_ID [REASON] --withdraw")
 	}
 	from, err := mailSender(c, a)
 	if err != nil {
@@ -85,6 +85,10 @@ func runPeerReply(c *client, a args) int {
 	}
 	if option := a.string("option", ""); option != "" {
 		body["option_id"] = option
+	}
+	if a.bool("withdraw") {
+		// Withdraw what you sent; MESSAGE is the reason (#1036).
+		body["withdraw"] = true
 	}
 	result, err := c.request(http.MethodPost, "/reply", body)
 	if err != nil {

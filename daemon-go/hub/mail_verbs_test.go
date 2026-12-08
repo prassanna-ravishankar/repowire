@@ -113,8 +113,12 @@ func TestSendIsMailAndReplyGoesToTheSender(t *testing.T) {
 	if rec == nil || rec.InReplyTo != mid || rec.FromPeerID != string(beta.id) {
 		t.Fatalf("alpha's record of the reply = %+v", rec)
 	}
-	// Only the recipient replies to a message; a plain message has no thread.
-	s.mail(t, "reply", http.StatusNotFound, map[string]any{"from_peer": string(alpha.id), "message_id": mid, "message": "me too"})
+	// Its sender's reply adds to it (#1052); a withdraw finds nothing
+	// waiting on plain mail (#1036).
+	if got := s.mail(t, "reply", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "message_id": mid, "message": "me too"}); got["outcome"] != "added" {
+		t.Fatalf("the sender's reply on its mail = %+v", got)
+	}
+	s.mail(t, "reply", http.StatusConflict, map[string]any{"from_peer": string(alpha.id), "message_id": mid, "message": "me too", "withdraw": true})
 	s.mail(t, "wait", http.StatusUnprocessableEntity, map[string]any{"from_peer": string(alpha.id), "id": mid})
 	s.mail(t, "reply", http.StatusConflict, map[string]any{"from_peer": string(beta.id), "message_id": mid, "option_id": "a"})
 
@@ -485,9 +489,6 @@ func TestMailVerbsRefuseOutsiders(t *testing.T) {
 	s.mail(t, "forward", http.StatusNotFound, map[string]any{"from_peer": string(gamma.id), "message_id": mid, "to": "alpha-claude-code"})
 	s.mail(t, "wait", http.StatusForbidden, map[string]any{"from_peer": string(gamma.id), "id": thread, "timeout_seconds": 1})
 	s.mail(t, "wait", http.StatusNotFound, map[string]any{"from_peer": string(gamma.id), "id": mid, "timeout_seconds": 1})
-	// The asker adds to its own thread with send, not reply (which would go
-	// back to itself).
-	s.mail(t, "reply", http.StatusUnprocessableEntity, map[string]any{"from_peer": string(alpha.id), "message_id": thread, "message": "also this"})
 	if _, err := s.h.readMessage(ctx, mid, gamma.id, true); err == nil {
 		t.Fatal("gamma read beta's message")
 	}
@@ -501,6 +502,10 @@ func TestMailVerbsRefuseOutsiders(t *testing.T) {
 	}
 	if ask, _ := s.asks.Get(thread); ask.Closed || ask.ToPeerID != beta.id {
 		t.Fatalf("the ask moved: %+v", ask)
+	}
+	// The asker's reply with withdraw=true withdraws its own thread (#1036).
+	if got := s.mail(t, "reply", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "message_id": thread, "message": "not needed", "withdraw": true}); got["outcome"] != "withdrawn" {
+		t.Fatalf("the asker's reply = %+v", got)
 	}
 }
 

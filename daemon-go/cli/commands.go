@@ -1002,7 +1002,7 @@ func runShare(argv []string) int {
 }
 
 // peerBoolFlags are the `repowire peer` flags that take no value.
-var peerBoolFlags = []string{"all-machines", "show-offline", "dry-run", "json", "fix", "apply", "register", "force", "fresh", "wait", "status", "cancel", "unread", "peek", "expect-reply"}
+var peerBoolFlags = []string{"all-machines", "show-offline", "dry-run", "json", "fix", "apply", "register", "force", "fresh", "wait", "status", "cancel", "unread", "peek", "expect-reply", "withdraw"}
 
 // printRestartOutcome summarizes a restart result for a human on stderr (stdout
 // stays the JSON result) and returns the exit code: 1 when it failed.
