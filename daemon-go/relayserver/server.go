@@ -513,7 +513,7 @@ func (s *Server) registerToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "user_id is required")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.tokens.register(req.UserID))
+	writeJSON(w, http.StatusOK, s.tokens.register(r))
 }
 
 // headerKey reads the relay key a native client sends: X-API-Key or
@@ -1027,6 +1027,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, restartCloseMsg, http.StatusServiceUnavailable)
 		return
 	}
+	// The registry records a key where a daemon uses it, not on every
+	// request: any well-formed key passes validate, so recording there would
+	// let anyone grow the table. Every tenant that matters has a daemon.
+	s.tokens.record(r, secretHash(key.Key), keySeen)
 	if existing := s.daemon(key.UserID, daemonID); existing != nil && !sameMachine(existing.install, install) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "machine_id_taken", "machine": daemonID,
 			"detail": "Another machine is connected as " + daemonID + "; give this machine another name (its hostname)"})
@@ -1332,7 +1336,7 @@ func (s *Server) EnableShareStore(path string) error {
 	if err != nil {
 		return fmt.Errorf("share store: %w", err)
 	}
-	s.tokens.db = db
+	s.tokens.db, s.tokens.keys = db, sqliteKeys{db}
 	return nil
 }
 
@@ -1364,6 +1368,13 @@ func ListenAndServe(ctx context.Context, addr, webOut string) error {
 		defer owners.close()
 		relay.apns, relay.pushOwners = apns, owners
 		log.Printf("relay APNs: enabled for topic %s", apns.topic)
+	}
+	// New relay keys are limited per client, which behind Google's load
+	// balancer needs the same forwarding setup as OAuth registration. A bad
+	// setting leaves that limit on the socket address instead of stopping a
+	// relay without OAuth from starting.
+	if err := relay.tokens.keyLimit.configureProxy(os.Getenv("REPOWIRE_RELAY_OAUTH_PROXY_MODE"), os.Getenv("REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP")); err != nil {
+		log.Printf("relay: key registry limit uses socket addresses: %v", err)
 	}
 	if issuer := os.Getenv("REPOWIRE_RELAY_OAUTH_ISSUER"); issuer != "" {
 		if err := relay.EnableMCP(issuer, os.Getenv("REPOWIRE_RELAY_OAUTH_DB")); err != nil {

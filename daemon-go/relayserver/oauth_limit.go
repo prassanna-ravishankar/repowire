@@ -11,21 +11,38 @@ import (
 	"golang.org/x/time/rate"
 )
 
-// Bounded client-side buckets are checked before the global ceiling, so one
-// noisy address cannot consume every registration slot. No timers or sweeper.
-type oauthRegistrationLimit struct {
+// clientLimit bounds an unauthenticated write: bounded per-client buckets
+// are checked before a global ceiling, so one noisy address cannot consume
+// every slot. No timers or sweeper. OAuth client registration and the key
+// registry's new keys each have one.
+type clientLimit struct {
 	mu               sync.Mutex
 	clients          *lru.Cache[string, *rate.Limiter]
+	perClient        rate.Limit
+	clientBurst      int
 	global           *rate.Limiter
 	proxyMode        string
 	gclbForwardingIP netip.Addr
 }
 
-func newOAuthRegistrationLimit() *oauthRegistrationLimit {
+func newClientLimit(perClient rate.Limit, clientBurst int, global rate.Limit, globalBurst int) *clientLimit {
 	clients, _ := lru.New[string, *rate.Limiter](4096)
-	return &oauthRegistrationLimit{clients: clients, global: rate.NewLimiter(5, 20)}
+	return &clientLimit{clients: clients, perClient: perClient, clientBurst: clientBurst, global: rate.NewLimiter(global, globalBurst)}
 }
-func (l *oauthRegistrationLimit) allow(r *http.Request) bool {
+
+// newOAuthRegistrationLimit: 5 registrations per client, one more a minute;
+// 20 at once over all clients, 5 a second after.
+func newOAuthRegistrationLimit() *clientLimit {
+	return newClientLimit(rate.Every(time.Minute), 5, 5, 20)
+}
+
+// newKeyRecordLimit bounds new rows in relay_keys: 3 new keys per client,
+// one more a minute; 20 at once over all clients, one a second after.
+func newKeyRecordLimit() *clientLimit {
+	return newClientLimit(rate.Every(time.Minute), 3, 1, 20)
+}
+
+func (l *clientLimit) allow(r *http.Request) bool {
 	host := registrationClientIP(r, l.proxyMode, l.gclbForwardingIP)
 	// Keep IPv6 privacy-address rotation within one network bucket.
 	if ip, ok := plainIP(host); ok && ip.Is6() {
@@ -35,7 +52,7 @@ func (l *oauthRegistrationLimit) allow(r *http.Request) bool {
 	defer l.mu.Unlock()
 	bucket, ok := l.clients.Get(host)
 	if !ok {
-		bucket = rate.NewLimiter(rate.Every(time.Minute), 5)
+		bucket = rate.NewLimiter(l.perClient, l.clientBurst)
 		l.clients.Add(host, bucket)
 	}
 	now := time.Now()
@@ -51,7 +68,7 @@ func (l *oauthRegistrationLimit) allow(r *http.Request) bool {
 	return true
 }
 
-func (l *oauthRegistrationLimit) configureProxy(mode, forwardingIP string) error {
+func (l *clientLimit) configureProxy(mode, forwardingIP string) error {
 	if mode == "" {
 		mode = "direct"
 	}

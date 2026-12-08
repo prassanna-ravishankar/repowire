@@ -28,7 +28,7 @@ const grantLifetime = 30 * 24 * time.Hour
 type relayOAuth struct {
 	issuer            string
 	store             *oauthStore
-	registrationLimit *oauthRegistrationLimit
+	registrationLimit *clientLimit
 	consent           *securecookie.SecureCookie
 }
 

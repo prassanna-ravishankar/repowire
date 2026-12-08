@@ -275,8 +275,8 @@ func TestShareLifecycleAndViewer(t *testing.T) {
 
 func TestTokenStoreExpiryAndRegistrationIsolation(t *testing.T) {
 	store := newTokenStore()
-	first := store.register("user")
-	if second := store.register("user"); second.Key == first.Key || second.UserID == first.UserID {
+	first := store.register(httptest.NewRequest(http.MethodPost, "/api/v1/register", nil))
+	if second := store.register(httptest.NewRequest(http.MethodPost, "/api/v1/register", nil)); second.Key == first.Key || second.UserID == first.UserID {
 		t.Fatalf("public registration reused an identity: %q != %q", second.Key, first.Key)
 	}
 	share, _ := store.createShare("user", "worker", "", "", "ro", time.Nanosecond)
