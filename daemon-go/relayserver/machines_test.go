@@ -32,11 +32,11 @@ func dialMachine(t *testing.T, serverURL, key, id, install string) (*websocket.C
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	url := relayWebSocketURL(serverURL, key, id)
+	url := relayWebSocketURL(serverURL, id)
 	if install != "" {
 		url += "&install=" + install
 	}
-	return websocket.Dial(ctx, url, nil)
+	return websocket.Dial(ctx, url, keyHeader(key))
 }
 
 func startMachine(t *testing.T, serverURL, key, id, install string, hello map[string]any) *fakeMachine {

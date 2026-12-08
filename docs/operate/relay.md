@@ -91,6 +91,17 @@ The logged-out landing page plays a decorative dotted orb → Repowire R reveal 
 
 Self-hosting runs the same relay server under your own deployment and points the daemon at your relay URL.
 
+**Upgrade the relay before its daemons.** From v0.23.6 the daemon sends its
+relay key in an `Authorization: Bearer` header on the WebSocket dial, and no
+longer in the `api_key` query parameter. A relay older than v0.23.6 reads only
+the query, so it refuses a newer daemon with 401. The daemon then reports
+`relay refused the key (401)` with an upgrade hint, and does not retry with the
+key in the URL. A v0.23.6 relay accepts both forms. It logs
+`daemon "<id>" sent its relay key in the URL; upgrade it` once for each daemon
+still sending the query form. A later release will stop accepting the query
+form. Any proxy in front of the relay must pass `Authorization` on the upgrade
+request.
+
 ## Diagnosing a disconnected relay
 
 If the dashboard login bounces back to the landing page with `no_daemon`, or peers do not appear in the remote dashboard, the daemon's relay client is not connected — the relay has no daemon to bind the session to. Check live relay state on the local daemon:

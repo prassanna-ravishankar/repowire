@@ -15,8 +15,13 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
-func relayWebSocketURL(base, key, daemonID string) string {
-	return "ws" + strings.TrimPrefix(base, "http") + "/ws/relay?api_key=" + key + "&daemon_id=" + daemonID
+func relayWebSocketURL(base, daemonID string) string {
+	return "ws" + strings.TrimPrefix(base, "http") + "/ws/relay?daemon_id=" + daemonID
+}
+
+// keyHeader carries the relay key on a dial, as the daemon sends it.
+func keyHeader(key string) *websocket.DialOptions {
+	return &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + key}}}
 }
 
 func connectDaemon(t *testing.T, serverURL, key string) *websocket.Conn {
@@ -27,7 +32,7 @@ func connectDaemonAs(t *testing.T, serverURL, key, daemonID string) *websocket.C
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(ctx, relayWebSocketURL(serverURL, key, daemonID), nil)
+	conn, _, err := websocket.Dial(ctx, relayWebSocketURL(serverURL, daemonID), keyHeader(key))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,6 +538,45 @@ func TestAuthCheckMatchesTheDashboardGate(t *testing.T) {
 		dash.Body.Close()
 		if redirected := dash.StatusCode == http.StatusFound; redirected != (tc.want == http.StatusUnauthorized) {
 			t.Fatalf("%s: /dashboard %d disagrees with /auth/check %d", tc.name, dash.StatusCode, tc.want)
+		}
+	}
+}
+
+// A daemon's dial carries its key in a header. One that predates the header
+// still sends it in the URL, which works for this release. A header key never
+// falls back to the URL: a bad header is refused even with a good URL key.
+func TestDaemonDialKeyInHeaderOrURL(t *testing.T) {
+	server := httptest.NewServer(New("").Handler())
+	t.Cleanup(server.Close)
+	const key = "rw_daemon-dial-key-with-entropy"
+	dial := func(url string, header http.Header) int {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		conn, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: header})
+		if err == nil {
+			_ = conn.CloseNow()
+			return http.StatusSwitchingProtocols
+		}
+		if resp == nil {
+			t.Fatalf("dial %s: %v", url, err)
+		}
+		return resp.StatusCode
+	}
+	for name, c := range map[string]struct {
+		url    string
+		header http.Header
+		want   int
+	}{
+		"Authorization":            {relayWebSocketURL(server.URL, "a"), http.Header{"Authorization": {"Bearer " + key}}, http.StatusSwitchingProtocols},
+		"X-API-Key":                {relayWebSocketURL(server.URL, "b"), http.Header{"X-API-Key": {key}}, http.StatusSwitchingProtocols},
+		"URL (before v0.23.6)":     {relayWebSocketURL(server.URL, "c") + "&api_key=" + key, nil, http.StatusSwitchingProtocols},
+		"bad header, good URL key": {relayWebSocketURL(server.URL, "d") + "&api_key=" + key, http.Header{"Authorization": {"Bearer rw_x"}}, http.StatusUnauthorized},
+		"bad scheme":               {relayWebSocketURL(server.URL, "e"), http.Header{"Authorization": {"Basic " + key}}, http.StatusUnauthorized},
+		"no key":                   {relayWebSocketURL(server.URL, "f"), nil, http.StatusUnauthorized},
+	} {
+		if got := dial(c.url, c.header); got != c.want {
+			t.Errorf("%s: status %d, want %d", name, got, c.want)
 		}
 	}
 }
