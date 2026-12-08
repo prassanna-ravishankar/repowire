@@ -49,6 +49,11 @@ final class ScreenshotTour: XCTestCase {
             app.element("question.ask-docs-1").waitToAppear()
             capture(app, variant.name, "5-chat-question")
 
+            // Mail: your sends read Read, then Sent; a question with no options closes with Done.
+            app.chat(with: "infra")
+            app.element("question.ask-infra-1").waitToAppear()
+            capture(app, variant.name, "5-chat-mail")
+
             app.chat(with: "backend")
             app.element("question.ask-backend-1").waitToAppear()
             capture(app, variant.name, "6-chat-approval")
