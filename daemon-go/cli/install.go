@@ -23,6 +23,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/hub"
 	"github.com/repowire/repowire/daemon-go/internal/fsutil"
 	"github.com/repowire/repowire/daemon-go/mobile"
 	"github.com/repowire/repowire/daemon-go/proto"
@@ -639,15 +640,36 @@ func installPluginAsset(name, target string) ([]string, error) {
 	return []string{"plugin " + filepath.Base(target)}, fsutil.WriteFileAtomic(target, []byte(source), 0o600)
 }
 
+// toolManifestMarker is where the OpenCode and Pi plugins take their tool
+// manifest. The plugins proxy each tool to the daemon's /mcp, so setup (and
+// update, which runs it) bakes in the tools this binary's daemon serves,
+// listed in-process from the hub's own registration.
+const toolManifestMarker = "/*REPOWIRE_TOOL_MANIFEST*/[]"
+
 func pluginAsset(name string) (string, error) {
+	var source string
 	switch name {
 	case "opencode":
-		return opencodePlugin, nil
+		source = opencodePlugin
 	case "pi":
-		return piPlugin, nil
+		source = piPlugin
 	default:
 		return "", fmt.Errorf("unknown plugin asset %q", name)
 	}
+	if strings.Count(source, toolManifestMarker) != 1 {
+		return "", fmt.Errorf("%s plugin asset has no single tool manifest marker", name)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tools, err := hub.AgentToolManifest(ctx)
+	if err != nil {
+		return "", fmt.Errorf("list the agent tools: %w", err)
+	}
+	manifest, err := json.Marshal(tools)
+	if err != nil {
+		return "", err
+	}
+	return strings.Replace(source, toolManifestMarker, string(manifest), 1), nil
 }
 
 func removeIfExists(path string) error {

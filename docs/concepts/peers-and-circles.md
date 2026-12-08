@@ -29,7 +29,7 @@ When several daemons connect to the relay with the same key, a named circle span
 A numbered tmux session is local only on purpose. Its number is assigned on each machine and means nothing on another, so sharing `1` would merge unrelated sessions. Each `/peers` row carries `circle_shared`, so surfaces can mark a local-only circle. Where each agent runs is its [machine](machines.md), which is separate from its circle: one circle can span several machines.
 
 - `peers` adds remote peers in the caller's own circle as `name@machine` and `peer_id@machine`, with source `remote`. A final `# partial: ...` line names machines that did not answer in time.
-- `send` and `wait` accept those addresses, and replies arrive the way local replies do. A `send` to `*` also reaches remote peers in the circle and reports them separately. The HTTP routes OpenCode and Pi use (`POST /ask`, `/notify`, `/broadcast`) behave the same.
+- `send` and `wait` accept those addresses, and replies arrive the way local replies do. A `send` to `*` also reaches remote peers in the circle and reports them separately. The HTTP routes (`POST /ask`, `/notify`, `/broadcast`) behave the same.
 - Cross-machine messages carry text only: no attachments, structured questions or `reply_to`.
 - Circle-bypassing roles do not bypass across machines: an orchestrator or service is neither a remote sender nor a remote target. The human is the exception: the human reaches an agent on any machine, whatever its circle, and every machine's agents reach the human on the home machine ([Machines](machines.md#the-human-across-machines)).
 - A machine that is offline is a definite failure; nothing is queued for it.

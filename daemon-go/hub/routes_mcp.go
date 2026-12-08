@@ -68,10 +68,7 @@ type mcpDeps struct {
 // error rather than panicking. Returns the hub for chaining; call before
 // Routes.
 func (h *Hub) WithMCP(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) *Hub {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "repowire", Version: "0.1"}, nil)
-	registerMCPTools(srv, h, delivery, cfg)
-	srv.AddReceivingMiddleware(h.rejectUnprovenToolCalls, legacyToolNames)
-
+	srv := h.newMCPServer(cfg, delivery)
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return srv
 	}, &mcp.StreamableHTTPOptions{
@@ -83,6 +80,16 @@ func (h *Hub) WithMCP(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) 
 
 	h.mcp = &mcpDeps{cfg: cfg, handler: handler}
 	return h
+}
+
+// newMCPServer is the one MCP server the daemon serves: every tool, the
+// identity-proof gate and the legacy-name middleware. The agent tool manifest
+// is listed from it too, so what plugins bake is what /mcp serves.
+func (h *Hub) newMCPServer(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) *mcp.Server {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "repowire", Version: "0.1"}, nil)
+	registerMCPTools(srv, h, delivery, cfg)
+	srv.AddReceivingMiddleware(h.rejectUnprovenToolCalls, legacyToolNames)
+	return srv
 }
 
 // registerMCPRoutes wires POST /mcp when the endpoint is configured+enabled.

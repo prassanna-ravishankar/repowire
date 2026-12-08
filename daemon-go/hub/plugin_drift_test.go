@@ -1,9 +1,8 @@
-package hub
+package hub_test
 
 import (
+	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/cli"
-	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/hub"
 )
 
 // repoRoot is the repository root: the directory above daemon-go.
@@ -113,20 +112,12 @@ func TestClaudePluginMatchesTheBinary(t *testing.T) {
 // mcpToolNames is every tool the daemon's MCP server lists.
 func mcpToolNames(t *testing.T) map[string]bool {
 	t.Helper()
-	h, _ := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
-	mux := http.NewServeMux()
-	h.Routes(mux)
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	_, envelope := mcpRPC(t, srv.URL+"/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, nil)
-	var list struct {
-		Tools []struct {
-			Name string `json:"name"`
-		} `json:"tools"`
+	tools, err := hub.AgentToolManifest(context.Background())
+	if err != nil {
+		t.Fatal(err)
 	}
-	decodeResult(t, envelope, &list)
 	out := map[string]bool{}
-	for _, tl := range list.Tools {
+	for _, tl := range tools {
 		out[tl.Name] = true
 	}
 	if len(out) == 0 {

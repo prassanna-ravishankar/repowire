@@ -1,0 +1,78 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/repowire/repowire/daemon-go/hub"
+)
+
+// bakedManifest is the tool manifest an installed plugin carries.
+var bakedManifest = regexp.MustCompile(`(?m)^const REPOWIRE_TOOLS: ManifestTool\[\] = (\[.*\]);?$`)
+
+// Setup writes each plugin with the tools this binary's daemon serves, and
+// rewrites it whenever that differs: a plugin can never offer a tool /mcp
+// does not serve, or miss one it does.
+func TestPluginsCarryTheHubsToolManifest(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	want, err := hub.AgentToolManifest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJSON, _ := json.Marshal(want)
+	for name, target := range map[string]string{
+		"opencode": home(".config", "opencode", "plugins", "repowire.ts"),
+		"pi":       filepath.Join(t.TempDir(), "repowire.ts"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// A plugin from an older release is rewritten.
+		if err := os.WriteFile(target, []byte("const REPOWIRE_TOOLS: ManifestTool[] = [{\"name\":\"ask\"}]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		changes, err := installPluginAsset(name, target)
+		if err != nil || len(changes) != 1 {
+			t.Fatalf("%s: install = %v, %v", name, changes, err)
+		}
+		raw, _ := os.ReadFile(target)
+		if strings.Contains(string(raw), toolManifestMarker) {
+			t.Fatalf("%s: the installed plugin still has the unbaked marker", name)
+		}
+		m := bakedManifest.FindStringSubmatch(string(raw))
+		if m == nil {
+			t.Fatalf("%s: no baked manifest in the installed plugin", name)
+		}
+		if m[1] != string(wantJSON) {
+			t.Fatalf("%s: baked manifest differs from the hub's registration:\n%s\nwant\n%s", name, m[1], wantJSON)
+		}
+		// The same release installs nothing new.
+		if changes, err := installPluginAsset(name, target); err != nil || len(changes) != 0 {
+			t.Fatalf("%s: second install = %v, %v", name, changes, err)
+		}
+	}
+}
+
+// The plugins own no tool of their own: every one comes from the manifest,
+// so a hand-written tool cannot drift from the daemon.
+func TestPluginsDefineNoToolsOfTheirOwn(t *testing.T) {
+	for name, asset := range map[string]string{"opencode": opencodePlugin, "pi": piPlugin} {
+		if n := strings.Count(asset, toolManifestMarker); n != 1 {
+			t.Fatalf("%s has %d manifest markers, want 1", name, n)
+		}
+		for _, handWritten := range []string{`name: "list_peers"`, `list_peers: tool(`, `ask: tool(`, `name: "ask"`, `"/ack"`, `"/notify"`, `"/kill-peer"`} {
+			if strings.Contains(asset, handWritten) {
+				t.Errorf("%s still defines a tool by hand (%s)", name, handWritten)
+			}
+		}
+		// The proof is a credential: it goes only into its header.
+		if strings.Count(asset, "proof") == 0 || regexp.MustCompile(`(console\.\w+|dbg)\([^)]*proof`).MatchString(asset) {
+			t.Errorf("%s logs the identity proof", name)
+		}
+	}
+}
