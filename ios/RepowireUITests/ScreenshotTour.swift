@@ -70,11 +70,8 @@ final class ScreenshotTour: XCTestCase {
                 app.bubble("Building the state package").tap()
                 app.keyboards.firstMatch.waitToDisappear()
             }
-            // A tool call's sheet: an edit's diff, then a failed command. The
-            // approval is answered first: at the largest text its card leaves
-            // the work no room to tap a call.
-            app.element("agent.needsYou").descendants(matching: .any)["question.allow"].tap()
-            app.element("agent.needsYou").waitToDisappear(10)
+            // A tool call's sheet: an edit's diff, then a failed command, with
+            // the approval still waiting under Needs you.
             for (call, screen) in [("call.tc-edit", "9-agent-diff"), ("call.tc-test", "9-agent-command")] {
                 app.scrollDown(to: app.buttons[call]).tap()
                 app.element(call == "call.tc-edit" ? "tool.diff" : "tool.output").waitToAppear()

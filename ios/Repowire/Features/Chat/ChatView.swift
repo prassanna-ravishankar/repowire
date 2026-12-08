@@ -28,6 +28,7 @@ struct ChatView: View {
     @State private var landed = false
     /// The scroll view's visible height, for reading a message taller than it.
     @State private var viewport: CGFloat = 0
+    @State private var room: CGFloat = 0
     /// An older page is going in above: the size-change anchor lets go, so
     /// the rows on screen stay where they are, even on a thread that fits.
     @State private var prepending = false
@@ -40,6 +41,8 @@ struct ChatView: View {
         NavigationStack {
             thread
                 .safeAreaBar(edge: .bottom) { bottomBar }
+                // Outside the bar, so the strip never takes from its own share.
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { room = $0 }
                 // The agent's Simplified view; Expanded opens its work.
                 .safeAreaBar(edge: .top) {
                     if let key, let peer = model.peer(id: key) {
@@ -216,7 +219,7 @@ struct ChatView: View {
             if !feed.pinned.isEmpty {
                 PinnedAsks(
                     title: feed.pinned.count == 1 ? "Earlier question" : "\(feed.pinned.count) earlier questions", items: feed.pinned,
-                    feed: feed, identifier: "chat.pinned")
+                    feed: feed, identifier: "chat.pinned", room: room)
             }
             if let key {
                 Composer(
@@ -254,8 +257,19 @@ struct PinnedAsks: View {
     let items: [ConversationItem]
     let feed: ChatFeed
     let identifier: String
+    /// The screen's height for the thread, bars included: at the
+    /// accessibility sizes the strip takes at most a third of it.
+    let room: CGFloat
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// Grows with the text size, so a pinned card is not clipped to a line.
     @ScaledMetric(relativeTo: .body) private var maxHeight = Theme.Size.pinnedAsks
+
+    /// The most it takes: a third of the room at the accessibility sizes,
+    /// where its cards' bodies scroll and their chips stay; else 420 pt.
+    private var most: CGFloat {
+        guard typeSize.isAccessibilitySize, room > 0 else { return min(maxHeight, Theme.Size.pinnedAsksMax) }
+        return room / 3
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
@@ -271,10 +285,14 @@ struct PinnedAsks: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: min(maxHeight, Theme.Size.pinnedAsksMax))
+            .frame(maxHeight: most)
             .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, Theme.Space.m)
+        // A third of the screen holds a card's header, a few lines and its
+        // chips only up to the first accessibility size; past it, the card
+        // would be its chips alone. A tap on the body reads it at any size.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }

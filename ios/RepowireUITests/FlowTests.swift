@@ -171,6 +171,15 @@ final class FlowTests: XCTestCase {
         let allow = card.buttons["question.allow"]
         let field = app.visibleComposer()
         XCTAssertTrue(allow.isHittable && allow.frame.maxY <= field.frame.minY, "Allow in view above the composer: \(allow.frame)")
+        // A third of the screen at most, so the work keeps room: a call is
+        // still in view and opens.
+        XCTAssertLessThanOrEqual(needs.frame.height, app.frame.height / 3 + 40, "Needs you takes about a third: \(needs.frame)")
+        app.scrollDown(to: app.buttons["call.tc-test"]).tap()
+        let output = app.staticTexts["tool.output"].waitToAppear()
+        XCTAssertLessThan(app.element("tool.sheet").frame.minY, app.frame.height / 4, "At this size the sheet opens large")
+        // Output never wraps: its widest line runs past the screen, to scroll.
+        XCTAssertGreaterThan(output.frame.width, app.frame.width, "Output is one line per line: \(output.frame)")
+        app.closeSheet()
         card.descendants(matching: .any)["question.body"].tap()
         XCTAssertTrue(app.staticTexts["readText.body"].waitToAppear().label.contains("state.db fixtures"))
     }

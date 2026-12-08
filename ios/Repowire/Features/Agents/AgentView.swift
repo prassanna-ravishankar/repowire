@@ -25,6 +25,9 @@ struct AgentView: View {
     /// cleared once it has hidden, so the bar never changes with the keyboard in
     /// one layout (that left a blank band the strip's height, 1 run in 4).
     @State private var typing = false
+    /// The screen's height for the work, bars included: the Needs you strip
+    /// takes a share.
+    @State private var room: CGFloat = 0
     @State private var window = TimelineWindow()
     @State private var loaded = false
     @State private var loadingOlder = false
@@ -136,7 +139,7 @@ struct AgentView: View {
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: Theme.Space.xs) {
                 if !feed.needsChips.isEmpty && !typing {
-                    PinnedAsks(title: "Needs you", items: feed.needsChips, feed: feed, identifier: "agent.needsYou")
+                    PinnedAsks(title: "Needs you", items: feed.needsChips, feed: feed, identifier: "agent.needsYou", room: room)
                 }
                 Composer(
                     key: model.conversationKey(peer), focused: $chat.composing, attachments: $attachments,
@@ -149,6 +152,9 @@ struct AgentView: View {
             }
             .environment(chat)
         }
+        // Measured outside the bars: inside, the strip's own height took
+        // from the room it is a share of, and it shrank with each layout.
+        .onGeometryChange(for: CGFloat.self, of: \.size.height) { room = $0 }
         .sheet(item: $chat.reading) { ReadTextSheet(item: $0) }
         .scrollDismissesKeyboard(.interactively)
         .attachmentDrop(into: $attachments)
@@ -478,7 +484,7 @@ private struct CallRow: View {
                             }
                             if let server = tool.server { serverText(server) }
                             HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                                summaryText.lineLimit(2)
+                                summaryText.lineLimit(1)
                                 Spacer(minLength: Theme.Space.xs)
                                 durationText
                             }

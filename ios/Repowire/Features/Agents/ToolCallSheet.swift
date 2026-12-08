@@ -24,6 +24,7 @@ nonisolated struct OpenedCall: Identifiable {
 /// history) the call's input and error, as the row knew them.
 struct ToolCallSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.toolCallReader) private var reader
     let opened: OpenedCall
     @State private var detail: ToolCallDetail?
@@ -53,7 +54,8 @@ struct ToolCallSheet: View {
             }
             .accessibilityIdentifier("tool.sheet")
         }
-        .presentationDetents([.medium, .large])
+        // At the accessibility sizes half a screen holds a path and a line.
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .task(id: opened.id) { await load() }
     }
 
@@ -94,6 +96,16 @@ struct ToolCallSheet: View {
 private struct DetailBody: View {
     let detail: ToolCallDetail
 
+    /// JSON input a key to a line; anything else as it came.
+    static func pretty(_ input: String) -> String {
+        let options: JSONSerialization.WritingOptions = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let object = try? JSONSerialization.jsonObject(with: Data(input.utf8)),
+            let data = try? JSONSerialization.data(withJSONObject: object, options: options),
+            let text = String(data: data, encoding: .utf8)
+        else { return input }
+        return text
+    }
+
     var body: some View {
         if let error = detail.error, detail.bash == nil { ErrorText(text: error) }
         if let edit = detail.edit {
@@ -115,7 +127,7 @@ private struct DetailBody: View {
         }
         if detail.kind != "bash" {
             DisclosureGroup("Input") {
-                CodeBlock(text: detail.input)
+                CodeBlock(text: Self.pretty(detail.input))
                 Cut(cut: detail.inputTruncated == true)
             }
             .font(.footnote.weight(.semibold))
@@ -134,11 +146,7 @@ private struct EditView: View {
         ForEach(Array(edit.files.enumerated()), id: \.offset) { _, file in
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                    Text(file.path)
-                        .font(Theme.Typeface.mono(.footnote, weight: .semibold))
-                        .foregroundStyle(Theme.Palette.foreground)
-                        .truncationMode(.head)
-                        .textSelection(.enabled)
+                    PathText(path: file.path, font: Theme.Typeface.mono(.footnote, weight: .semibold), color: Theme.Palette.foreground)
                     Spacer(minLength: Theme.Space.xs)
                     let counts = file.counts
                     Text(file.change == "create" ? "new" : file.change == "delete" ? "deleted" : "")
@@ -149,21 +157,18 @@ private struct EditView: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(file.path), \(file.counts.added) added, \(file.counts.removed) removed")
-                VStack(alignment: .leading, spacing: 0) {
+                NoWrap {
                     ForEach(Array(file.hunks.enumerated()), id: \.offset) { index, hunk in
                         if index > 0 || hunk.oldStart > 1 {
                             Text(hunk.oldStart > 0 ? "Line \(hunk.newStart)" : "")
                                 .font(.caption2)
                                 .foregroundStyle(Theme.Palette.subtle)
-                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, Theme.Space.s)
                                 .padding(.vertical, Theme.Space.xxs)
                         }
                         ForEach(Array(hunk.lines.enumerated()), id: \.offset) { _, line in DiffLine(line: line) }
                     }
                 }
-                .clipShape(.rect(cornerRadius: Theme.Radius.control, style: .continuous))
-                .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
                 .accessibilityIdentifier("tool.diff")
             }
         }
@@ -182,12 +187,14 @@ private struct DiffLine: View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
             Text(mark == "+" ? "+" : mark == "-" ? "−" : " ")
                 .foregroundStyle(mark == "+" ? Theme.Palette.success : mark == "-" ? Theme.Palette.danger : Theme.Palette.subtle)
-            Text(String(line.dropFirst()).replacingOccurrences(of: "\t", with: "    "))
+            Text(CodeText.shown(String(line.dropFirst())))
                 .foregroundStyle(Theme.Palette.foreground)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(Theme.Typeface.mono(.caption))
+        .lineLimit(1)
+        .fixedSize()
         .padding(.horizontal, Theme.Space.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, Theme.Stroke.hairline)
         .background(mark == "+" ? Theme.Palette.added : mark == "-" ? Theme.Palette.removed : .clear)
         .accessibilityElement(children: .combine)
@@ -247,13 +254,11 @@ private struct SearchView: View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             ForEach(Array(search.hits.enumerated()), id: \.offset) { _, hit in
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                    Text(hit.line.map { "\(hit.path):\($0)" } ?? hit.path)
-                        .font(Theme.Typeface.mono(.caption, weight: .semibold))
-                        .foregroundStyle(Theme.Palette.accent)
+                    PathText(
+                        path: hit.line.map { "\(hit.path):\($0)" } ?? hit.path, font: Theme.Typeface.mono(.caption, weight: .semibold),
+                        color: Theme.Palette.accent)
                     if let text = hit.text, !text.isEmpty {
-                        Text(text.trimmingCharacters(in: .whitespaces))
-                            .font(Theme.Typeface.mono(.caption))
-                            .foregroundStyle(Theme.Palette.foreground)
+                        CodeBlock(text: text.trimmingCharacters(in: .whitespaces))
                     }
                 }
                 .textSelection(.enabled)
@@ -277,14 +282,15 @@ private struct CodeBlock: View {
     var identifier: String?
 
     var body: some View {
-        Text(text)
-            .font(Theme.Typeface.mono(.caption))
-            .foregroundStyle(Theme.Palette.foreground)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Theme.Space.s)
-            .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
-            .accessibilityIdentifier(identifier ?? "")
+        NoWrap {
+            Text(CodeText.shown(text))
+                .font(Theme.Typeface.mono(.caption))
+                .foregroundStyle(Theme.Palette.foreground)
+                .textSelection(.enabled)
+                .fixedSize()
+                .accessibilityIdentifier(identifier ?? "")
+                .padding(Theme.Space.s)
+        }
     }
 }
 
@@ -292,11 +298,82 @@ private struct ErrorText: View {
     let text: String
 
     var body: some View {
-        Text(text)
-            .font(Theme.Typeface.mono(.caption))
-            .foregroundStyle(Theme.Palette.danger)
-            .textSelection(.enabled)
-            .accessibilityIdentifier("tool.error")
+        ScrollView(.horizontal) {
+            Text(CodeText.shown(text))
+                .font(Theme.Typeface.mono(.caption))
+                .foregroundStyle(Theme.Palette.danger)
+                .textSelection(.enabled)
+                .fixedSize()
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .accessibilityIdentifier("tool.error")
+    }
+}
+
+/// Code as a terminal shows it: each line whole, never wrapped or
+/// hyphenated (a hyphen would change what it says), scrolling sideways
+/// inside its block. The block fills the width when its lines are short.
+private struct NoWrap<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var width: CGFloat = 0
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            VStack(alignment: .leading, spacing: 0) { content }
+                .frame(minWidth: width, alignment: .leading)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
+        .clipShape(.rect(cornerRadius: Theme.Radius.control, style: .continuous))
+        .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+    }
+}
+
+/// A path that breaks only after a "/", each part whole on its line: never
+/// mid-name, never hyphenated. A part wider than the line keeps its ends.
+private struct PathText: View {
+    let path: String
+    let font: Font
+    let color: Color
+
+    var body: some View {
+        WrappingRow(spacing: 0) {
+            ForEach(Array(Self.parts(path).enumerated()), id: \.offset) { _, part in
+                Text(part).lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .font(font)
+        .foregroundStyle(color)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(path)
+    }
+
+    /// "a/b/c.go" as "a/", "b/", "c.go".
+    static func parts(_ path: String) -> [String] {
+        var parts: [String] = []
+        var current = ""
+        for character in path {
+            current.append(character)
+            if character == "/" {
+                parts.append(current)
+                current = ""
+            }
+        }
+        if !current.isEmpty { parts.append(current) }
+        return parts
+    }
+}
+
+/// Code as shown: tabs as four spaces, and a line past what a screen can
+/// draw cut with an ellipsis (a 64 KiB input is often one line of JSON).
+enum CodeText {
+    static let lineLimit = 2000
+
+    static func shown(_ text: String) -> String {
+        text.replacingOccurrences(of: "\t", with: "    ")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.count > lineLimit ? String($0.prefix(lineLimit)) + "…" : String($0) }
+            .joined(separator: "\n")
     }
 }
 

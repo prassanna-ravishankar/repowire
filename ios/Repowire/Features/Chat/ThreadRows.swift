@@ -286,9 +286,12 @@ struct AskCard: View {
     let item: ConversationItem
     let text: String
     /// Pinned above the composer: its chips always show, so the body gives
-    /// way at three lines, and a tap on it reads it all.
+    /// way at three lines (scrolling in about three at the accessibility
+    /// sizes), and a tap on it reads it all.
     var compact = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// At the accessibility sizes a pinned body scrolls in about three lines.
+    @ScaledMetric(relativeTo: .body) private var bodyMost: CGFloat = 66
 
     private var busy: Bool { item.correlationId.map(model.answering.contains) ?? false }
 
@@ -300,19 +303,16 @@ struct AskCard: View {
             )
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(item.isApproval ? Theme.Palette.warning : Theme.Palette.accent)
-            if compact {
-                preview
-                    .font(.body)
-                    .foregroundStyle(Theme.Palette.foreground)
-                    // About three lines; two at the accessibility sizes, so
-                    // its chips stay above the composer.
-                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(.rect)
-                    .onTapGesture { chat?.reading = ReadText(title: item.isApproval ? "Approval needed" : "Needs you", text: text) }
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityHint("Shows all of it")
-                    .accessibilityIdentifier("question.body")
+            if compact, typeSize.isAccessibilitySize {
+                // Its chips stay in view; the body scrolls between.
+                ScrollView {
+                    pinnedBody.lineLimit(nil)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: bodyMost)
+                .fixedSize(horizontal: false, vertical: true)
+            } else if compact {
+                pinnedBody.lineLimit(3)
             } else {
                 MarkdownBody(text)
                     .font(.body)
@@ -334,6 +334,19 @@ struct AskCard: View {
         .sensoryFeedback(.impact(weight: .light), trigger: busy) { _, now in now }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("question.\(item.correlationId ?? item.id)")
+    }
+
+    /// A pinned card's body: one run of text, a tap reads it all.
+    private var pinnedBody: some View {
+        preview
+            .font(.body)
+            .foregroundStyle(Theme.Palette.foreground)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+            .onTapGesture { chat?.reading = ReadText(title: item.isApproval ? "Approval needed" : "Needs you", text: text) }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("Shows all of it")
+            .accessibilityIdentifier("question.body")
     }
 
     /// The body as one run of text, its inline styling kept when it is one block.
