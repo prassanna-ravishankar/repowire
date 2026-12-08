@@ -5,21 +5,52 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/repowire/repowire/daemon-go/peer"
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
-// askTool opens a blocking tool-permission question from oc-alpha for tool
-// in session, offering allow and allow_session, and returns its answer.
+// alphaPane is the pane the registered agent "alpha" runs in. Its hook names
+// it by its folder ("alpha"); it registers as "alpha-claude-code".
+const alphaPane = "%7"
+
+// registerAlpha registers the agent its approval questions come from, and
+// returns its peer id.
+func registerAlpha(t *testing.T, s *inboxStack) string {
+	t.Helper()
+	path, pane := "/work/alpha", alphaPane
+	id, _, err := s.h.reg.AllocateAndRegister(context.Background(), peer.AllocateParams{
+		Circle: "default", Backend: proto.AgentClaudeCode, Role: proto.RoleAgent, Path: &path, PaneID: &pane,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(id)
+}
+
+func grantsOf(t *testing.T, s *inboxStack, peer string) []any {
+	t.Helper()
+	return decodeBody(t, getURL(t, s.srv.URL+"/peers/"+peer+"/approval-grants"))["grants"].([]any)
+}
+
+// askTool opens a blocking tool-permission question from alpha's hook (named
+// by its folder, in alpha's pane) for tool in session, offering allow and
+// allow_session, and returns its answer.
 func askTool(t *testing.T, s *inboxStack, cid, tool, session string) <-chan map[string]any {
+	return askToolIn(t, s, cid, tool, session, alphaPane)
+}
+
+func askToolIn(t *testing.T, s *inboxStack, cid, tool, session, pane string) <-chan map[string]any {
 	t.Helper()
 	got := make(chan map[string]any, 1)
 	go func() {
 		resp := postJSON(t, s.srv.URL+"/questions/ask-blocking", map[string]any{
-			"from_peer": "oc-alpha", "prompt": "Allow " + tool + "?", "scope": "tool_permission",
+			"from_peer": "alpha", "prompt": "Allow " + tool + "?", "scope": "tool_permission",
 			"correlation_id": cid, "timeout_seconds": 30,
 			"options": []map[string]any{
 				{"id": "allow", "title": "Allow once"}, {"id": "allow_session", "title": "Allow " + tool + " for this session"},
 			},
-			"metadata": map[string]any{"tool_name": tool, "session_id": session},
+			"metadata": map[string]any{"tool_name": tool, "session_id": session, "pane_id": pane},
 		})
 		got <- decodeBody(t, resp)
 	}()
@@ -71,6 +102,7 @@ func answer(t *testing.T, s *inboxStack, body map[string]any) {
 // for that tool at once, without asking; another tool or session still asks.
 func TestAHumansSessionAllowGrantsTheRestOfTheSession(t *testing.T) {
 	s := newInboxStack(t)
+	alpha := registerAlpha(t, s)
 	got := askTool(t, s, "perm-1", "Bash", "sess-1")
 	waitAsked(t, s, "perm-1")
 	answer(t, s, map[string]any{"correlation_id": "perm-1", "option_id": "allow_session", "surface": "ios"})
@@ -86,12 +118,13 @@ func TestAHumansSessionAllowGrantsTheRestOfTheSession(t *testing.T) {
 		t.Fatal("a granted approval still asked the human")
 	}
 
-	grants := decodeBody(t, getURL(t, s.srv.URL+"/peers/oc-alpha/approval-grants"))["grants"].([]any)
+	// Filed under the agent's peer id, not the name its hook gave.
+	grants := grantsOf(t, s, alpha)
 	if len(grants) != 1 {
 		t.Fatalf("grants = %v, want one", grants)
 	}
 	grant := grants[0].(map[string]any)
-	if grant["tool"] != "Bash" || grant["session_id"] != "sess-1" || grant["granted_via"] != "ios" {
+	if grant["tool"] != "Bash" || grant["session_id"] != "sess-1" || grant["granted_via"] != "ios" || grant["peer_id"] != alpha {
 		t.Fatalf("grant = %v", grant)
 	}
 
@@ -110,12 +143,16 @@ func TestAHumansSessionAllowGrantsTheRestOfTheSession(t *testing.T) {
 // once and leave no grant: an agent cannot grant itself or another.
 func TestOnlyTheHumanGrantsASession(t *testing.T) {
 	s := newInboxStack(t)
+	alpha := registerAlpha(t, s)
 	answerers := map[string]func(cid string){
 		"another agent": func(cid string) {
 			answer(t, s, map[string]any{"correlation_id": cid, "option_id": "allow_session", "from_peer": "oc-beta"})
 		},
 		"the asker": func(cid string) {
-			answer(t, s, map[string]any{"correlation_id": cid, "option_id": "allow_session", "from_peer": "oc-alpha"})
+			answer(t, s, map[string]any{"correlation_id": cid, "option_id": "allow_session", "from_peer": alpha})
+		},
+		"the CLI's own identity": func(cid string) {
+			answer(t, s, map[string]any{"correlation_id": cid, "option_id": "allow_session", "from_peer": "repowire-cli"})
 		},
 		"an agent over MCP": func(cid string) {
 			caller, option := "oc-beta", "allow_session"
@@ -133,7 +170,7 @@ func TestOnlyTheHumanGrantsASession(t *testing.T) {
 			t.Fatalf("%s: answer = %v, want allow once and no grant", who, body)
 		}
 	}
-	if grants := decodeBody(t, getURL(t, s.srv.URL+"/peers/oc-alpha/approval-grants"))["grants"].([]any); len(grants) != 0 {
+	if grants := grantsOf(t, s, alpha); len(grants) != 0 {
 		t.Fatalf("grants = %v, want none", grants)
 	}
 	// Still asks: nothing was granted.
@@ -148,14 +185,14 @@ func TestOnlyTheHumanGrantsASession(t *testing.T) {
 // A revoked grant asks again.
 func TestARevokedGrantAsksAgain(t *testing.T) {
 	s := newInboxStack(t)
+	alpha := registerAlpha(t, s)
 	got := askTool(t, s, "perm-1", "Bash", "sess-1")
 	waitAsked(t, s, "perm-1")
 	answer(t, s, map[string]any{"correlation_id": "perm-1", "option_id": "allow_session"})
 	answered(t, got)
-	grants := decodeBody(t, getURL(t, s.srv.URL+"/peers/oc-alpha/approval-grants"))["grants"].([]any)
-	id := grants[0].(map[string]any)["id"].(string)
+	id := grantsOf(t, s, alpha)[0].(map[string]any)["id"].(string)
 
-	req, _ := http.NewRequest(http.MethodDelete, s.srv.URL+"/peers/oc-alpha/approval-grants/"+id, nil)
+	req, _ := http.NewRequest(http.MethodDelete, s.srv.URL+"/peers/"+alpha+"/approval-grants/"+id, nil)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("revoke: %v %v", resp, err)
@@ -168,5 +205,23 @@ func TestARevokedGrantAsksAgain(t *testing.T) {
 	answer(t, s, map[string]any{"correlation_id": "perm-2", "outcome": "denied"})
 	if body := answered(t, again); body["outcome"] != "denied" {
 		t.Fatalf("after revoke = %v, want asked", body)
+	}
+}
+
+// A question whose asker can't be proven (no pane or session binding that
+// names one registered peer) is never granted: the human's "for this
+// session" allows once, and a peer that merely shares the hook's name gets
+// nothing.
+func TestAnUnprovenAskerIsNeverGranted(t *testing.T) {
+	s := newInboxStack(t)
+	registerAlpha(t, s)
+	got := askToolIn(t, s, "perm-1", "Bash", "sess-1", "%99")
+	waitAsked(t, s, "perm-1")
+	answer(t, s, map[string]any{"correlation_id": "perm-1", "option_id": "allow_session"})
+	if body := answered(t, got); body["option_id"] != "allow" || body["grant"] != nil {
+		t.Fatalf("answer = %v, want allow once and no grant", body)
+	}
+	if grants := grantsOf(t, s, "alpha"); len(grants) != 0 {
+		t.Fatalf("grants under the hook's name = %v, want none", grants)
 	}
 }

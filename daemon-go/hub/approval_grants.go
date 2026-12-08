@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/repowire/repowire/daemon-go/proto"
 )
 
 // A tool-permission question may offer allowSessionOption beside its allow:
@@ -106,16 +108,45 @@ func (g *approvalGrants) revoke(peer, id string) bool {
 	return false
 }
 
-// grantKeyFor is the grant a tool-permission question from `from` would use:
-// the asker by peer id (a display name collides), its session and its tool.
-// ok is false when the question names no session or tool, so it can't be granted.
-func (h *Hub) grantKeyFor(from string, metadata map[string]any) (grantKey, bool) {
+// grantKeyFor is the grant a tool-permission question would use: its asker
+// by peer id, its session and its tool. ok is false when the question names
+// no session or tool, or its asker can't be proven, so it can't be granted
+// (a human's "for this session" then allows once).
+func (h *Hub) grantKeyFor(ctx context.Context, metadata map[string]any) (grantKey, bool) {
 	session, _ := metadata["session_id"].(string)
 	tool, _ := metadata["tool_name"].(string)
 	if session == "" || tool == "" {
 		return grantKey{}, false
 	}
-	return grantKey{peer: h.grantPeer(from), session: session, tool: tool}, true
+	peer, ok := h.askerPeer(ctx, metadata, session)
+	if !ok {
+		return grantKey{}, false
+	}
+	return grantKey{peer: peer, session: session, tool: tool}, true
+}
+
+// askerPeer is the registered peer a hook's question comes from, by what the
+// hook proves rather than its from_peer (a cwd basename, not the registered
+// name): the pane it runs in, else the peer executing its runtime session.
+// Never a name: a grant filed under one could be listed and revoked under
+// another peer of that name.
+func (h *Hub) askerPeer(ctx context.Context, metadata map[string]any, session string) (string, bool) {
+	if pane, _ := metadata["pane_id"].(string); pane != "" {
+		if p, ok := h.reg.GetPeerByPane(pane); ok {
+			return string(p.PeerID), true
+		}
+	}
+	if h.store == nil {
+		return "", false
+	}
+	binding, err := h.store.GetByRuntimeSession(ctx, session, nil, nil)
+	if err != nil || binding == nil || binding.CurrentExecutorPeerID == nil {
+		return "", false
+	}
+	if p, ok := h.reg.GetPeer(proto.PeerID(*binding.CurrentExecutorPeerID)); ok {
+		return string(p.PeerID), true
+	}
+	return "", false
 }
 
 // grantPeer resolves a peer by id, then by name, to its peer id; an unknown
@@ -128,14 +159,17 @@ func (h *Hub) grantPeer(name string) string {
 }
 
 // grantRefusal names who answered allow_session when it was not the human:
-// any named answerer that isn't the human (an agent through MCP or mail, the
-// asker itself, any other name). An answer with no answerer is the human's
-// surfaces (the app, the dashboard, a bot). "" when the human may grant.
+// any named answerer that doesn't resolve to the human (an agent through MCP
+// or mail, the asker itself, the CLI's own identity, any other name). An
+// answer with no answerer is the human's surfaces (the app, the dashboard, a
+// bot). "" when the human may grant. One identity rule: the registry's, which
+// also reads the human's aliases (#740).
 func (h *Hub) grantRefusal(from *string) string {
 	if from == nil || *from == "" {
 		return ""
 	}
-	if human, name := h.humanPeer(); human != "" && (*from == string(human) || *from == string(name)) {
+	human, _ := h.humanPeer()
+	if p, err := h.reg.ResolveAddress(*from, nil); err == nil && p != nil && human != "" && p.PeerID == human {
 		return ""
 	}
 	return *from
@@ -144,8 +178,8 @@ func (h *Hub) grantRefusal(from *string) string {
 // screenAllowSession turns an allow_session answer into a plain allow unless
 // the human gave it, and records why; a human's leaves its intent for the
 // blocked question to turn into a grant.
-func (h *Hub) screenAllowSession(ctx context.Context, req *AnswerRequest) {
-	if req.OptionID == nil || *req.OptionID != allowSessionOption {
+func (h *Hub) screenAllowSession(ctx context.Context, req *AnswerRequest, scope string) {
+	if scope != "tool_permission" || req.OptionID == nil || *req.OptionID != allowSessionOption {
 		return
 	}
 	if by := h.grantRefusal(req.FromPeer); by != "" {

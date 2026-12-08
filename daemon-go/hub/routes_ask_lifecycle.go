@@ -300,17 +300,20 @@ func (h *Hub) handleAskBlockingQuestion(w http.ResponseWriter, r *http.Request) 
 	grantable := false
 	var key grantKey
 	if req.Scope == "tool_permission" {
-		key, grantable = h.grantKeyFor(from, req.Metadata)
+		key, grantable = h.grantKeyFor(r.Context(), req.Metadata)
 	}
-	if grant, ok := h.grants.find(key); grantable && ok {
-		h.ask.reg.AddEvent(r.Context(), "approval_granted", map[string]any{
-			"from": from, "peer_id": key.peer, "tool": key.tool, "session_id": key.session, "grant_id": grant.ID,
-			"correlation_id": cid, "text": req.Prompt,
-		})
-		writeJSON(w, http.StatusOK, map[string]any{
-			"correlation_id": cid, "outcome": "answered", "option_id": allowOption, "message": "allowed for this session", "grant": "session",
-		})
-		return
+	if grantable {
+		if grant, ok := h.grants.find(key); ok {
+			h.ask.reg.AddEvent(r.Context(), "approval_granted", map[string]any{
+				"from": from, "peer_id": key.peer, "tool": key.tool, "session_id": key.session, "grant_id": grant.ID,
+				"correlation_id": cid, "text": req.Prompt,
+			})
+			writeJSON(w, http.StatusOK, map[string]any{
+				"correlation_id": cid, "outcome": "answered", "option_id": allowOption, "message": "allowed for this session",
+				"grant": "session",
+			})
+			return
+		}
 	}
 	options := make([]any, 0, len(req.Options))
 	for _, option := range req.Options {
@@ -1314,7 +1317,8 @@ func (h *Hub) answerDirect(ctx context.Context, req AnswerRequest) (AnswerRespon
 		return AnswerResponse{}, resolveClaimErr(req.CorrelationID, err)
 	}
 	defer h.ask.asks.Release(req.CorrelationID)
-	h.screenAllowSession(ctx, &req)
+	scope, _ := existing.Question["scope"].(string)
+	h.screenAllowSession(ctx, &req, scope)
 	outcome := req.Outcome
 	if outcome == "" {
 		outcome = "answered"
