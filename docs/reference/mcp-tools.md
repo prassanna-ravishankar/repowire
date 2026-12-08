@@ -156,6 +156,20 @@ fix it:
 # msg-9b1e0a42 to @old-claude queued: @old-claude receives it at its next turn end (no native inbox; upgrade Claude Code to 2.1.224 or newer)
 ```
 
+A recipient's runtime confirms each message it takes (Claude Code's inbox,
+Codex, and the OpenCode and Pi plugins). One that refuses plain mail leaves it
+unread in the recipient's inbox, where `inbox` and `read` find it, and the
+result says why:
+
+```text
+# msg-42c7a35c to @worker not delivered: OpenCode refused the prompt: ...; it stays unread in their inbox
+```
+
+Mail that waited in the queue is read only once the runtime takes it at
+replay; one it refuses then stays unread the same way. A refused
+`expect_reply` send fails instead and opens no thread. A runtime
+that sends no confirmation (an older plugin) counts as delivered.
+
 If the queue cannot take it (disabled, full, or failing), the send fails rather
 than waiting on nothing. Contact peers only when
 their context or ownership materially helps: they may be occupied.

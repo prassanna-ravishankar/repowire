@@ -380,14 +380,25 @@ function sendError(conn: PeerConn, correlationId: string, error: string) {
 let piApi: ExtensionAPI | null = null;
 let piCtx: ExtensionContext | null = null;
 
+// ackDelivery tells the daemon whether this session took an ask or notify:
+// "accepted", or "failed" with why. A refused message stays unread in the
+// peer's inbox and its sender reads "not delivered".
+function ackDelivery(conn: PeerConn, data: Record<string, unknown>, problem: string | null): void {
+  const id = data.delivery_id;
+  const type = data.type;
+  if (typeof id !== "string" || !id || (type !== "ask" && type !== "notify")) return;
+  if (conn.ws?.readyState !== WebSocket.OPEN) return;
+  const frame: Record<string, unknown> = { type: "delivery_ack", delivery_id: id, message_type: type, status: problem ? "failed" : "accepted" };
+  if (problem) frame.detail = problem;
+  conn.ws.send(JSON.stringify(frame));
+}
+
 // Active path: inbound asks/notifications/broadcasts from peers. These are
-// genuine mesh traffic and should reach the agent now — when idle, trigger a
+// genuine mesh traffic and should reach the agent now: when idle, trigger a
 // turn via sendUserMessage; while streaming, queue with deliverAs:"steer".
-async function softInject(text: string): Promise<boolean> {
-  if (!piApi) {
-    console.warn("[repowire] No pi API available for soft inject");
-    return false;
-  }
+// Returns null once Pi has taken the message, else why not.
+function softInject(text: string): string | null {
+  if (!piApi) return "the Pi extension API is not ready";
   try {
     const idle = piCtx ? piCtx.isIdle() : true;
     if (idle) {
@@ -395,10 +406,9 @@ async function softInject(text: string): Promise<boolean> {
     } else {
       piApi.sendUserMessage(text, { deliverAs: "steer" });
     }
-    return true;
+    return null;
   } catch (e) {
-    console.warn("[repowire] Failed to soft-inject:", e);
-    return false;
+    return `Pi refused the message: ${e instanceof Error ? e.message : String(e)}`;
   }
 }
 
@@ -534,7 +544,7 @@ async function handleDaemonMessage(conn: PeerConn, data: Record<string, unknown>
     const correlationId = data.correlation_id as string;
     const fromPeer = (data.from_peer as string) || "unknown";
     const text = data.text as string;
-    await softInject(formatInboundPeerMessage(fromPeer, conn.peerName, "ask", text, correlationId, (data.from_role as string) || "", (data.message_id as string) || ""));
+    ackDelivery(conn, data, softInject(formatInboundPeerMessage(fromPeer, conn.peerName, "ask", text, correlationId, (data.from_role as string) || "", (data.message_id as string) || "")));
   } else if (msgType === "ping") {
     if (conn.ws?.readyState === WebSocket.OPEN) {
       conn.ws.send(JSON.stringify({ type: "pong", pane_alive: true, circle }));
@@ -542,7 +552,7 @@ async function handleDaemonMessage(conn: PeerConn, data: Record<string, unknown>
   } else if (msgType === "notify" || msgType === "broadcast") {
     const fromPeer = (data.from_peer as string) || "unknown";
     const text = data.text as string;
-    await softInject(formatInboundPeerMessage(fromPeer, conn.peerName, msgType, text, "", (data.from_role as string) || "", (data.message_id as string) || ""));
+    ackDelivery(conn, data, softInject(formatInboundPeerMessage(fromPeer, conn.peerName, msgType, text, "", (data.from_role as string) || "", (data.message_id as string) || "")));
   } else if (msgType === "permission_response") {
     return;
   }

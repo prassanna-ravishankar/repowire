@@ -154,7 +154,6 @@ const MAX_RECONNECT_ATTEMPTS = 50
 
 // Module state (server-wide, not per-session).
 let projectPath: string = ""
-let serverUrl: string | null = null
 let opencodeClient: OpenCodeClient | null = null
 // Correlation ids of permission questions still waiting on the human.
 const pendingPermissions = new Set<string>()
@@ -502,7 +501,7 @@ async function handleDaemonMessage(conn: PeerConn, data: Record<string, unknown>
     const correlationId = data.correlation_id as string
     const fromPeer = (data.from_peer as string) || "unknown"
     const text = data.text as string
-    await softInject(formatInboundPeerMessage(fromPeer, conn.peerName, "ask", text, correlationId, (data.from_role as string) || "", (data.message_id as string) || ""))
+    ackDelivery(conn, data, await promptSession(conn, formatInboundPeerMessage(fromPeer, conn.peerName, "ask", text, correlationId, (data.from_role as string) || "", (data.message_id as string) || "")))
   } else if (msgType === "ping") {
     if (conn.ws?.readyState === WebSocket.OPEN) {
       conn.ws.send(JSON.stringify({ type: "pong", pane_alive: true, circle }))
@@ -510,37 +509,50 @@ async function handleDaemonMessage(conn: PeerConn, data: Record<string, unknown>
   } else if (msgType === "notify" || msgType === "broadcast") {
     const fromPeer = (data.from_peer as string) || "unknown"
     const text = data.text as string
-    // Soft-inject into the global TUI prompt. tui.prompt.append has no
-    // per-session target, so prefix with target peer name to disambiguate
-    // when the user navigates between sessions.
-    await softInject(formatInboundPeerMessage(fromPeer, conn.peerName, msgType, text, "", (data.from_role as string) || "", (data.message_id as string) || ""))
+    ackDelivery(conn, data, await promptSession(conn, formatInboundPeerMessage(fromPeer, conn.peerName, msgType, text, "", (data.from_role as string) || "", (data.message_id as string) || "")))
   } else if (msgType === "permission_response") {
     return
   }
 }
 
-async function softInject(text: string): Promise<boolean> {
-  if (!serverUrl) {
-    console.warn("[repowire] No serverUrl available for soft inject")
-    return false
-  }
+// ackDelivery tells the daemon whether this session took an ask or notify:
+// "accepted", or "failed" with why. A refused message stays unread in the
+// peer's inbox and its sender reads "not delivered".
+function ackDelivery(conn: PeerConn, data: Record<string, unknown>, problem: string | null) {
+  const id = data.delivery_id
+  const type = data.type
+  if (typeof id !== "string" || !id || (type !== "ask" && type !== "notify")) return
+  if (conn.ws?.readyState !== WebSocket.OPEN) return
+  const frame: Record<string, unknown> = { type: "delivery_ack", delivery_id: id, message_type: type, status: problem ? "failed" : "accepted" }
+  if (problem) frame.detail = problem
+  conn.ws.send(JSON.stringify(frame))
+}
+
+// promptSession hands inbound mail to the peer's own session as a prompt,
+// through the client OpenCode gives the plugin: it reaches OpenCode
+// in-process, so it needs no listening port, and the session runs it. It
+// returns null once OpenCode has taken the prompt, else why not.
+async function promptSession(conn: PeerConn, text: string): Promise<string | null> {
+  if (!opencodeClient) return "the OpenCode client is not ready"
   try {
-    const res = await fetch(`${serverUrl}tui/publish`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        type: "tui.prompt.append",
-        properties: { text: text + " " },
-      }),
+    const res = await opencodeClient.session.promptAsync({
+      path: { id: conn.sessionId },
+      body: { parts: [{ type: "text", text }], ...(activeModel ? { model: activeModel } : {}) },
     })
-    if (!res.ok) {
-      console.warn(`[repowire] tui.prompt.append failed: ${res.status}`)
-      return false
-    }
-    return true
+    if (res.error) return `OpenCode refused the prompt: ${describeError(res.error)}`
+    return null
   } catch (e) {
-    console.warn("[repowire] Failed to publish tui event:", e)
-    return false
+    return `OpenCode refused the prompt: ${describeError(e)}`
+  }
+}
+
+function describeError(e: unknown): string {
+  if (e instanceof Error) return e.message
+  if (typeof e === "string") return e
+  try {
+    return JSON.stringify(e)
+  } catch {
+    return String(e)
   }
 }
 
@@ -955,12 +967,9 @@ function cleanup() {
 }
 
 // Main plugin export
-export const RepowirePlugin: Plugin = async ({ client, directory, ...rest }) => {
+export const RepowirePlugin: Plugin = async ({ client, directory }) => {
   projectPath = directory
   opencodeClient = client
-
-  const su = (rest as { serverUrl?: URL | string }).serverUrl
-  if (su) serverUrl = typeof su === "string" ? su : su.toString()
 
   circleBoundary = await configuredCircleBoundary()
 

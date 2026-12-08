@@ -629,3 +629,52 @@ func TestIdleReportReplaysBeforeTheFlip(t *testing.T) {
 	}
 	oc.waitFrame(func(f map[string]any) bool { return f["message_id"] == older })
 }
+
+// A replayed frame is read only once its runtime takes it (#1045): a refused
+// one stays unread in the peer's inbox, and one from a client that never acks
+// counts as read once the wait for its receipt runs out, as a live send does.
+func TestReplayedMailIsReadOnlyWhenTaken(t *testing.T) {
+	s := newMailStack(t)
+	s.h.replayAckTimeout = 300 * time.Millisecond
+	ctx := context.Background()
+	alpha := s.agent(t, "alpha")
+	oc := s.runtime(t, "oc-opencode", "opencode", "")
+	if err := s.h.reg.UpdateStatus(ctx, oc.id, proto.StatusBusy); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	for _, body := range []string{"refused", "taken", "unacked"} {
+		sent := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": string(oc.id), "message": body})
+		ids[body] = firstRecipient(t, sent)["message_id"].(string)
+	}
+
+	if err := wsjson.Write(ctx, oc.conn, map[string]any{"type": "status", "status": "online", "turn_state": "idle"}); err != nil {
+		t.Fatal(err)
+	}
+	for body, status := range map[string]string{"refused": "failed", "taken": "accepted"} {
+		f := oc.waitFrame(func(f map[string]any) bool { return f["message_id"] == ids[body] })
+		ack := map[string]any{"type": "delivery_ack", "delivery_id": f["delivery_id"], "message_type": f["type"], "status": status, "detail": "prompt refused"}
+		if err := wsjson.Write(ctx, oc.conn, ack); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oc.waitFrame(func(f map[string]any) bool { return f["message_id"] == ids["unacked"] })
+
+	read := func(body string) bool {
+		rec, _ := s.h.messages.Get(ctx, ids[body])
+		return rec != nil && rec.ReadAt != ""
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for !(read("taken") && read("unacked")) {
+		if time.Now().After(deadline) {
+			t.Fatalf("taken read=%v, unacked read=%v", read("taken"), read("unacked"))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if read("refused") {
+		t.Fatal("a refused replay must stay unread")
+	}
+	if left, _ := s.store.ListDeliveries(ctx, string(oc.id), 10, time.Time{}); len(left) != 0 {
+		t.Fatalf("replayed rows stay queued: %+v", left)
+	}
+}

@@ -491,6 +491,10 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 		return MailDelivery{}, service.NotifyResult{}, fmt.Errorf("notify failed: %w", err)
 	}
 	sent := MailDelivery{To: to, DeliveryID: deliveryID, MessageID: result.MessageID, State: result.DeliveryState}
+	if result.Refused() {
+		detail, _ := result.HookDelivery["detail"].(string)
+		sent.Note = firstNonempty(detail, "the session refused it") + "; it stays unread in their inbox"
+	}
 	if result.Inbox != nil {
 		sent.InboxItem = result.Inbox.ItemID
 	}

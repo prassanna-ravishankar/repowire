@@ -179,7 +179,7 @@ func (d *PeerDelivery) WithOperationStore(store *state.Store) *PeerDelivery {
 // live transport → durable queue).
 type NotifyResult struct {
 	Status        string // "sent" | "queued"
-	DeliveryState string // "delivered" | "queued"
+	DeliveryState string // "delivered" | "queued" | "not_delivered" (the session refused it)
 	Reason        string // transport_delivered | recipient_busy | no_native_inbox | queued_delivery
 	FromPeerID    *proto.PeerID
 	FromPeerName  proto.DisplayName
@@ -206,7 +206,7 @@ func (r NotifyResult) Delivered() bool { return r.DeliveryState == "delivered" }
 func (r NotifyResult) Queued() bool { return r.DeliveryState == "queued" }
 
 // Refused reports a live send whose receipt says the session took nothing.
-func (r NotifyResult) Refused() bool { return receiptFailed(r.HookDelivery) }
+func (r NotifyResult) Refused() bool { return ReceiptFailed(r.HookDelivery) }
 
 // AskResult records which transport delivered and the optional hook receipt, so
 // callers write truthful delivery-trace stages (pane_injected vs
@@ -419,17 +419,20 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		}
 		return NotifyResult{}, err
 	}
-	d.markPushed(ctx, msg, pull)
 	// A notify receipt that reports failure is returned, not raised: the
-	// recall was not shown, so it uses up nothing.
-	if !receiptFailed(hookDelivery) {
+	// session took nothing, so the message stays unread in its inbox and the
+	// recall, never shown, uses up nothing.
+	state, reason := "not_delivered", "injection_failed"
+	if !ReceiptFailed(hookDelivery) {
+		d.markPushed(ctx, msg, pull)
 		recall.Shown()
+		state, reason = "delivered", "transport_delivered"
 	}
 
 	return NotifyResult{
 		Status:                "sent",
-		DeliveryState:         "delivered",
-		Reason:                "transport_delivered",
+		DeliveryState:         state,
+		Reason:                reason,
 		FromPeerID:            fromID,
 		FromPeerName:          fromName,
 		ToPeerID:              target.PeerID,
@@ -760,8 +763,8 @@ func (d *PeerDelivery) DeliverAsk(ctx context.Context, params DeliverAskParams) 
 	return AskResult{Transport: "ws", HookDelivery: hookDelivery, MessageID: messageID(msg)}, nil
 }
 
-// receiptFailed reports a hook receipt whose status says nothing was injected.
-func receiptFailed(receipt map[string]any) bool {
+// ReceiptFailed reports a hook receipt whose status says nothing was injected.
+func ReceiptFailed(receipt map[string]any) bool {
 	status, _ := receipt["status"].(string)
 	return status == "failed" || status == "rejected"
 }

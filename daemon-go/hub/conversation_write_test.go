@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -356,6 +357,10 @@ func TestConversationSendForwardEdges(t *testing.T) {
 	replayed := back.waitFrame(func(f map[string]any) bool { return f["message_id"] == mid })
 	if replayed["text"] != "when you are back: rebase" || replayed["from_role"] != "human" {
 		t.Fatalf("the replayed send = %+v", replayed)
+	}
+	// Its runtime takes it, as Claude's ws-hook confirms each message it takes.
+	if err := wsjson.Write(ctx, back.conn, map[string]any{"type": "delivery_ack", "delivery_id": replayed["delivery_id"], "message_type": replayed["type"], "status": "accepted"}); err != nil {
+		t.Fatal(err)
 	}
 	s.waitItemState(t, string(gone.id), sent["id"].(string), "read")
 
