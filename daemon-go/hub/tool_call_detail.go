@@ -215,7 +215,7 @@ func claudeToolCallDetail(path, id string) *toolCallDetail {
 	case "Edit", "MultiEdit", "Write", "NotebookEdit":
 		detail.Kind = "edit"
 		if detail.Status != toolFailed {
-			detail.Edit = claudeEdit(name, input, structured)
+			detail.Edit = claudeEdit(name, input, structured, toolDetailDiffLimit)
 		}
 	case "Bash":
 		detail.Kind = "bash"
@@ -238,13 +238,14 @@ func claudeToolCallDetail(path, id string) *toolCallDetail {
 	return detail
 }
 
-func claudeEdit(name string, input, structured map[string]any) *toolEditDetail {
+// claudeEdit reads an edit's diff, its lines kept to budget bytes (the
+// detail's cap; session totals count them all).
+func claudeEdit(name string, input, structured map[string]any, budget int) *toolEditDetail {
 	path := firstNonEmptyString(stringField(structured, "filePath"), stringField(input, "file_path"), stringField(input, "notebook_path"))
 	file := toolFileChange{Path: path, Change: "update", Hunks: []toolHunk{}}
 	if structured["type"] == "create" {
 		file.Change = "create"
 	}
-	budget := toolDetailDiffLimit
 	cut := false
 	if patch, ok := structured["structuredPatch"].([]any); ok && len(patch) > 0 {
 		for _, raw := range patch {
@@ -395,7 +396,7 @@ func codexToolCallDetail(path, id string) *toolCallDetail {
 		detail.Bash = bash
 	case "FileChange":
 		detail.Kind = "edit"
-		detail.Edit = codexEdit(item)
+		detail.Edit = codexEdit(item, toolDetailDiffLimit)
 	case "McpToolCall":
 		text := ""
 		if result, ok := item["result"].(map[string]any); ok {
@@ -421,7 +422,8 @@ func codexCommand(item map[string]any) string {
 
 var hunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
 
-func codexEdit(item map[string]any) *toolEditDetail {
+// codexEdit reads a patch's diff per file, its lines kept to budget bytes.
+func codexEdit(item map[string]any, budget int) *toolEditDetail {
 	changes, _ := item["changes"].(map[string]any)
 	paths := make([]string, 0, len(changes))
 	for path := range changes {
@@ -429,7 +431,6 @@ func codexEdit(item map[string]any) *toolEditDetail {
 	}
 	slices.Sort(paths)
 	edit := &toolEditDetail{Files: []toolFileChange{}}
-	budget := toolDetailDiffLimit
 	for _, path := range paths {
 		change, _ := changes[path].(map[string]any)
 		file := toolFileChange{Path: path, Change: firstNonEmptyString(stringField(change, "type"), "update"), Hunks: []toolHunk{}}

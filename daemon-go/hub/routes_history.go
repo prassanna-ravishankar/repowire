@@ -48,6 +48,9 @@ func (h *Hub) registerHistoryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /peers/{name}/timeline/search", h.requireAuth(h.handleSearchPeerTimeline))
 	mux.HandleFunc("GET /peers/{name}/transcript", h.requireAuth(h.handlePeerTranscript))
 	mux.HandleFunc("GET /peers/{name}/tool-calls/{call_id}", h.requireAuth(h.handlePeerToolCall))
+	// The literal path wins over /peers/{name}, so a peer named "changes"
+	// stays reachable by id and this route still answers.
+	mux.HandleFunc("GET /peers/changes", h.requireAuth(h.handleSessionChanges))
 }
 
 func (h *Hub) historyPeer(w http.ResponseWriter, r *http.Request) (*proto.Peer, *state.SessionBinding, bool) {
@@ -125,12 +128,11 @@ func (h *Hub) peerBinding(ctx context.Context, peer *proto.Peer, sessionID strin
 	return binding
 }
 
-func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID string) historyResult {
+// historyPaths are the transcripts of peer's session, and the session: the
+// one given, else its binding's, else the one its runtime reported. Both
+// empty while the session is not known yet.
+func historyPaths(peer *proto.Peer, binding *state.SessionBinding, sessionID string) ([]string, string) {
 	backend := string(peer.Backend)
-	historyBackend := backend
-	if backend != "claude-code" && backend != "codex" {
-		return historyResult{Turns: []historyTurn{}, Status: "unsupported", Backend: historyBackend, Message: service.RuntimeName(historyBackend) + " local history is not supported."}
-	}
 	paths := []string{}
 	if binding != nil {
 		if binding.RuntimeSourceURI != nil {
@@ -148,13 +150,6 @@ func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID stri
 			sessionID = *own
 		}
 	}
-	if sessionID == "" && len(paths) == 0 {
-		// A peer is its own runtime session, never its path: another session
-		// working in the same directory must not show up in this one's
-		// transcript (#721). Until the session is known, say so.
-		return historyResult{Turns: []historyTurn{}, Status: "unavailable", Backend: historyBackend,
-			Message: "This peer's " + historyBackend + " session is not known yet; it is recorded on the session's first turn."}
-	}
 	if sessionID != "" {
 		if backend == "claude-code" {
 			// Claude Code writes a session only to <session id>.jsonl, so a
@@ -167,6 +162,23 @@ func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID stri
 			found, _ := filepath.Glob(filepath.Join(home, ".codex", "sessions", "*", "*", "*", "rollout-*.jsonl"))
 			paths = append(paths, codexRollouts.matching(found, peer.Path, sessionID)...)
 		}
+	}
+	return paths, sessionID
+}
+
+func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID string) historyResult {
+	backend := string(peer.Backend)
+	historyBackend := backend
+	if backend != "claude-code" && backend != "codex" {
+		return historyResult{Turns: []historyTurn{}, Status: "unsupported", Backend: historyBackend, Message: service.RuntimeName(historyBackend) + " local history is not supported."}
+	}
+	paths, sessionID := historyPaths(peer, binding, sessionID)
+	if sessionID == "" && len(paths) == 0 {
+		// A peer is its own runtime session, never its path: another session
+		// working in the same directory must not show up in this one's
+		// transcript (#721). Until the session is known, say so.
+		return historyResult{Turns: []historyTurn{}, Status: "unavailable", Backend: historyBackend,
+			Message: "This peer's " + historyBackend + " session is not known yet; it is recorded on the session's first turn."}
 	}
 	seen := map[string]bool{}
 	turns := []historyTurn{}
