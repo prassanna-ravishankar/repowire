@@ -241,6 +241,8 @@ the same shape, to any depth.
 - **`server`** and **`tool`** split an MCP call's name, for both runtimes (Claude's `mcp__<server>__<tool>`, Codex's recorded server and tool); absent for a built-in tool. See [Tool names and colours](server-colours.md).
 - **`input`** is at most 300 characters, as before. Older readers that treat
   `tool_calls` as `{name, input}[]` keep working; every other field is optional.
+  The whole call, with what it did, is one request away: see
+  [One tool call, read whole](#one-tool-call-read-whole).
 - **Turns with tool calls but no final text** are returned with `text: ""`.
 - **Order:** the timeline is sorted by `timestamp`, compared as times (not as
   strings: live times are RFC3339 with up to nine fractional digits and no
@@ -276,6 +278,38 @@ the same shape, to any depth.
   reads the transcript as the runtime writes it, so running calls appear there
   before the turn ends, and a live turn shows history's tree in place of the
   names its event carried.
+
+## One tool call, read whole
+
+`GET /peers/{peer}/tool-calls/{call_id}?session_id=…` returns one call from the
+timeline (by its `id`) with what it did, for a reader who opens it. The
+timeline keeps each call to a line; this reads the call's own entries in the
+runtime's transcript again, so nothing is stored twice. Auth and scope are the
+timeline's: the bearer token (or the local dashboard), and the transcripts the
+timeline reads for the same peer and `session_id`, with their subagents'. A
+call id not in those transcripts is a 404, as is a call the runtime has not
+recorded yet (Codex records a call once it completes). Share links never reach
+it: a share viewer gets only the event stream.
+
+```json
+{
+  "id": "toolu_01F3…", "name": "Edit", "status": "done",
+  "kind": "edit",
+  "input": "{\"file_path\":\"/w/a.go\",\"old_string\":…}", "input_truncated": false,
+  "edit": {"files": [{"path": "/w/a.go", "change": "update",
+                      "hunks": [{"old_start": 4, "new_start": 4, "lines": [" func f() {", "-\tx := 1", "+\tx := 2", " }"]}]}],
+           "truncated": false}
+}
+```
+
+- **`kind`** says which part is set:
+  - `edit`: `edit.files`, each with `change` (`create`, `update` or `delete`) and unified-diff `hunks`. Each line keeps its mark: `" "`, `"-"` or `"+"`. Claude Code's Edit, MultiEdit, Write and NotebookEdit, and Codex's patches.
+  - `bash`: `bash.command`, `bash.output` (stdout, then stderr) and `bash.exit_code`. `exit_code` is null while the command runs, when it was interrupted, or when the runtime recorded none.
+  - `search`: `search.pattern` and `search.hits`, each a `path` with a `line` and its `text`, or a file alone (`line` null). Claude Code's Grep and Glob.
+  - `other`: `result.text`, the result as the runtime recorded it.
+- **`status`** and **`error`** are as on the timeline. A failed call of any kind but `bash` also carries its whole `result.text`. A running Claude Code call has its input and no result yet.
+- **Caps:** `input` at 64 KiB, an output or result at 16 KiB, all of an edit's diff lines at 64 KiB (whole lines), and 200 hits. Each part says when it was cut (`input_truncated`, `truncated`).
+- **Runtimes:** Claude Code and Codex, as for the timeline. Other runtimes have no local history (404).
 
 ## Who wrote a transcript turn
 
