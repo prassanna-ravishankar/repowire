@@ -176,7 +176,7 @@ func TestPeerToolCallRoute(t *testing.T) {
 	mux := http.NewServeMux()
 	h.Routes(mux)
 	path, circle := t.TempDir(), "default"
-	rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{Name: "worker", Path: &path, Backend: proto.AgentClaudeCode, Circle: &circle})
+	rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{Name: "worker", Path: &path, Backend: proto.AgentClaudeCode, Circle: &circle, Metadata: map[string]any{"hook_session_id": "s1"}})
 	var peer RegisterResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &peer); err != nil || rec.Code != http.StatusOK {
 		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
@@ -197,7 +197,8 @@ func TestPeerToolCallRoute(t *testing.T) {
 	)
 	// Another session in the same folder is another agent's work.
 	writeLines(t, filepath.Join(dirs[0], "s2.jsonl"),
-		toolTurnLine("z1", "2026-12-08T10:00:01Z", `{"type":"tool_use","id":"other","name":"Bash","input":{"command":"rm"}}`))
+		`{"type":"user","sessionId":"s2","timestamp":"2026-12-08T10:00:00Z","message":{"content":"clean up"}}`,
+		strings.Replace(toolTurnLine("z1", "2026-12-08T10:00:01Z", `{"type":"tool_use","id":"other","name":"Bash","input":{"command":"rm"}}`), `"sessionId":"s1"`, `"sessionId":"s2"`, 1))
 	read := func(id string) (toolCallDetail, int) {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/peers/"+peer.PeerID+"/tool-calls/"+id+"?session_id=s1", nil))
@@ -214,6 +215,19 @@ func TestPeerToolCallRoute(t *testing.T) {
 	for _, id := range []string{"other", "nope"} {
 		if _, code := read(id); code != http.StatusNotFound {
 			t.Fatalf("%s = %d, want 404", id, code)
+		}
+	}
+	// session_id names only this peer's sessions: s2, another agent's in the
+	// same folder, is a 404 on every history route, not its transcript.
+	for _, route := range []string{"tool-calls/other", "timeline", "timeline/search?q=rm", "transcript"} {
+		sep := "?"
+		if strings.Contains(route, "?") {
+			sep = "&"
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/peers/"+peer.PeerID+"/"+route+sep+"session_id=s2", nil))
+		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "rm") {
+			t.Fatalf("%s with session_id=s2 = %d %s", route, rec.Code, rec.Body.String())
 		}
 	}
 }
