@@ -298,11 +298,20 @@ struct AskCard: View {
     /// At the accessibility sizes a pinned body scrolls in about three lines.
     @ScaledMetric(relativeTo: .body) private var bodyMost: CGFloat = 66
     /// The thread's room: at the accessibility sizes a card in it takes at
-    /// most a third, its body scrolling between its header and its chips.
+    /// most a third, its body giving way at the lines that fit (a tap reads
+    /// it all). Not a scroll view: inside the thread's, a drag on the card
+    /// would scroll the card and leave the thread where it is.
     @Environment(\.askRoom) private var room
-    /// The card less its body (header, chips, padding), measured.
+    /// The card less its body (header, chips, padding), and one body line, measured.
     @State private var chrome: CGFloat = 0
     @State private var bodyHeight: CGFloat = 0
+    @State private var lineHeight: CGFloat = 0
+
+    /// The body lines a third of the room holds beside the rest of the card.
+    private var lines: Int {
+        guard lineHeight > 0 else { return 3 }
+        return max(2, Int((room / 3 - chrome) / lineHeight))
+    }
 
     /// At the accessibility sizes, where a card would fill the screen.
     private var large: Bool { typeSize.isAccessibilitySize }
@@ -328,11 +337,13 @@ struct AskCard: View {
             } else if compact {
                 pinnedBody.lineLimit(3)
             } else if large, room > 0 {
-                ScrollView { threadBody }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .frame(maxHeight: max(bodyMost, room / 3 - chrome))
-                    .fixedSize(horizontal: false, vertical: true)
+                pinnedBody
+                    .lineLimit(lines)
                     .onGeometryChange(for: CGFloat.self, of: \.size.height) { bodyHeight = $0 }
+                    .background {
+                        Text(verbatim: "A").font(.body).hidden()
+                            .onGeometryChange(for: CGFloat.self, of: \.size.height) { lineHeight = $0 }
+                    }
             } else {
                 threadBody
             }
@@ -379,7 +390,8 @@ struct AskCard: View {
         .opacity(busy ? 0.5 : 1)
     }
 
-    /// A pinned card's body: one run of text, a tap reads it all.
+    /// A pinned card's body, or a thread card's at the accessibility sizes:
+    /// one run of text, a tap reads it all.
     private var pinnedBody: some View {
         preview
             .font(.body)

@@ -185,7 +185,7 @@ final class FlowTests: XCTestCase {
     }
 
     /// Chat's open approval at the largest text keeps to the same rule: a
-    /// third of the screen, its chips on one row in view, its body scrolling.
+    /// third of the screen, its chips on one row in view, its body read whole on a tap.
     func testAtTheLargestTextChatsApprovalTakesAThird() {
         let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
         app.launch()
@@ -200,6 +200,9 @@ final class FlowTests: XCTestCase {
         let deny = card.buttons["question.deny"]
         XCTAssertEqual(allow.frame.midY, deny.frame.midY, accuracy: 2, "Its chips on one row: \(deny.frame) \(allow.frame)")
         XCTAssertLessThanOrEqual(allow.frame.maxY, app.visibleComposer().frame.minY, "Allow above the composer: \(allow.frame)")
+        // Its body gives way; a tap reads it all.
+        card.descendants(matching: .any)["question.body"].tap()
+        XCTAssertTrue(app.staticTexts["readText.body"].waitToAppear().label.contains("state.db fixtures"))
     }
 
     /// A choice waits as a card, and the composer stays a new message: only
