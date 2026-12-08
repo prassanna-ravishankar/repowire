@@ -425,8 +425,9 @@ struct AskCard: View {
 
     @ViewBuilder private var chips: some View {
         let answers = AskAnswer.all(for: item, mail: model.mail)
-        // An approval shows Deny and each allow (once; for this session).
-        let shown = Array(answers.prefix(3))
+        // An approval shows Deny and each allow (once; for this session). On
+        // the one row of the accessibility sizes the wider grant moves to More.
+        let shown = Array(answers.prefix(large && item.isApproval ? 2 : 3))
         // Only an approval's first allow is filled: "for this session" is the wider grant, so it stays quieter.
         let primary = item.isApproval ? answers.first { !$0.destructive }?.id : nil
         ForEach(shown) { answer in
