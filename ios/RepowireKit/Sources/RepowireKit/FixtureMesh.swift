@@ -771,6 +771,11 @@ public actor FixtureMesh: MeshService {
         grants[peerId]?.removeAll { $0.id == grantId }
     }
 
+    /// Backend has edited this session; the others haven't, or have no history.
+    public func sessionChanges(machine: String?) async throws -> [String: SessionChanges] {
+        machine == nil ? ["p-backend": SessionChanges(sessionId: "s-backend", added: 120, removed: 34, files: 5)] : [:]
+    }
+
     /// The contract's shapes (gateway 2a), projected from the fixture inbox:
     /// each item lives in its sender's conversation.
     /// The agent turns the daemon reads from transcripts (#1013), on the

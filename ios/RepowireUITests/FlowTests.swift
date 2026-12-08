@@ -135,6 +135,18 @@ final class FlowTests: XCTestCase {
         grant.waitToDisappear()
     }
 
+    /// An agent's row says what it changed this session; one with no edits
+    /// says nothing of it.
+    func testAgentsShowWhatEachSessionChanged() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        let backend = app.reveal(app.buttons["peer.backend"])
+        XCTAssertTrue((backend.value as? String)?.contains("120 lines added, 34 removed") == true, "\(backend.value ?? "")")
+        let web = app.reveal(app.buttons["peer.web"])
+        XCTAssertFalse((web.value as? String)?.contains("lines added") == true, "\(web.value ?? "")")
+    }
+
     func testApprovingAToolCallClearsIt() {
         let app = XCUIApplication.fixtures()
         app.launch()

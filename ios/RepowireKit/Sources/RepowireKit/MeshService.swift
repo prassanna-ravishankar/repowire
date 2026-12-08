@@ -90,6 +90,8 @@ public protocol MeshService: Sendable {
     /// The agent's session grants: tools it runs without asking (daemon #1059).
     func approvalGrants(peerId: String, machine: String?) async throws -> [ApprovalGrant]
     func revokeApprovalGrant(peerId: String, grantId: String, machine: String?) async throws
+    /// Each live agent's session changes on that machine, by peer id.
+    func sessionChanges(machine: String?) async throws -> [String: SessionChanges]
     /// That machine's own event stream. Home's stream does not carry another
     /// machine's chat, so an open thread with an agent there follows this.
     func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error>
