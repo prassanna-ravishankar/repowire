@@ -236,12 +236,12 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(try await api.inbox().map(\.id) == ["new", "old"])
     }
 
-    @Test func `forward shows only when the daemon says it can`() async throws {
+    @Test func `forward and mail show only when the daemon says it can`() async throws {
         let current = StubProtocol.api("caps-new.test") { _ in
-            (200, json(#"{"conversations":[],"capabilities":{"forward":true,"outbound_state":true}}"#))
+            (200, json(#"{"conversations":[],"capabilities":{"forward":true,"outbound_state":true,"mail":true}}"#))
         }
         let list = try await current.conversations()
-        #expect(list.canForward && list.hasOutboundState)
+        #expect(list.canForward && list.hasOutboundState && list.hasMail)
         let older = StubProtocol.api("caps-old.test") { _ in (200, json(#"{"conversations":[]}"#)) }
         #expect(try await older.conversations() == ConversationList(conversations: []))
     }
