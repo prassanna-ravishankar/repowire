@@ -1027,6 +1027,10 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, restartCloseMsg, http.StatusServiceUnavailable)
 		return
 	}
+	// The registry records a key where a daemon uses it, not on every
+	// request: any well-formed key passes validate, so recording there would
+	// let anyone grow the table. Every tenant that matters has a daemon.
+	s.tokens.record(secretHash(key.Key), keySeen)
 	if existing := s.daemon(key.UserID, daemonID); existing != nil && !sameMachine(existing.install, install) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "machine_id_taken", "machine": daemonID,
 			"detail": "Another machine is connected as " + daemonID + "; give this machine another name (its hostname)"})
@@ -1332,7 +1336,7 @@ func (s *Server) EnableShareStore(path string) error {
 	if err != nil {
 		return fmt.Errorf("share store: %w", err)
 	}
-	s.tokens.db = db
+	s.tokens.db, s.tokens.keys = db, sqliteKeys{db}
 	return nil
 }
 

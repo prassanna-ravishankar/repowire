@@ -14,7 +14,7 @@ func durableStore(t *testing.T, path string) *tokenStore {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	return &tokenStore{shares: map[string]ShareToken{}, db: db}
+	return &tokenStore{shares: map[string]ShareToken{}, db: db, keys: sqliteKeys{db}}
 }
 
 // TestSharesSurviveARestart: a share made before a restart opens after it,

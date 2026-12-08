@@ -50,6 +50,11 @@ type tokenStore struct {
 	shares map[string]ShareToken // memory mode only
 	homes  map[string]homeRow    // memory mode only: owner → home machine
 	db     *sql.DB               // durable mode when set
+	// keys records every key the relay accepts (credential plan 3, step 1);
+	// registered holds the hashes already recorded by this process.
+	keys       keyRegistry
+	registered sync.Map
+	keyLog     keyLog
 }
 
 // errShareStore is a share database failure; callers answer 503 rather than
@@ -57,7 +62,7 @@ type tokenStore struct {
 var errShareStore = errors.New("share store unavailable")
 
 func newTokenStore() *tokenStore {
-	return &tokenStore{shares: map[string]ShareToken{}, homes: map[string]homeRow{}}
+	return &tokenStore{shares: map[string]ShareToken{}, homes: map[string]homeRow{}, keys: newMemoryKeys()}
 }
 
 func randomID(prefix string, bytes int) string {
@@ -72,6 +77,7 @@ func randomID(prefix string, bytes int) string {
 // Never let the public registration endpoint choose another user's identity.
 func (s *tokenStore) register(_ string) APIKey {
 	key := randomID("rw_", 24)
+	s.record(secretHash(key), keyMinted)
 	result, _ := s.validate(key)
 	return result
 }
@@ -247,6 +253,8 @@ func openShareStore(path string) (*sql.DB, error) {
 		// Each owner's home machine (rfcs/machines.md): the relay's one
 		// stored fact about machines.
 		"CREATE TABLE IF NOT EXISTS relay_homes (user_id TEXT PRIMARY KEY, machine TEXT NOT NULL, install TEXT NOT NULL DEFAULT '', seen_at INTEGER NOT NULL DEFAULT 0)",
+		// Every relay key the relay has accepted, by hash (keys.go).
+		keysTable,
 		"SELECT count(*) FROM relay_shares",
 	} {
 		if _, err := db.Exec(q); err != nil {

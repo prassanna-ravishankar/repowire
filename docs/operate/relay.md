@@ -60,6 +60,14 @@ with the process, and the relay logs that when it starts. Each owner's
 [home machine](../concepts/machines.md#home) is kept in the same place, in
 a `relay_homes` table.
 
+**Relay keys are recorded, by hash.** The same file holds a `relay_keys` table:
+one row for each key a daemon has dialled with, or `/api/v1/register` has
+issued. A row stores the key's SHA-256 hash, its tenant, a public key id, and
+whether the relay issued the key (`minted`) or first met it in use (`seen`). It
+never stores the key itself. The table changes nothing yet: the relay accepts
+and refuses the same keys as before, and a key whose row cannot be written is
+still accepted. Later releases use it for key rotation and expiry.
+
 ### Tunneled frame size
 
 The relay and the daemon each read frames of at most 16 MiB. A frame carries its body base64-encoded, so about 12 MiB of request or response body fits.
