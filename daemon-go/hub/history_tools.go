@@ -41,6 +41,11 @@ type toolCall struct {
 	agentID string // Claude: the subagent its result names
 	async   bool   // Claude: the call returned before its subagent finished
 	thread  string // Codex: the subagent thread it started
+	// input is an edit's or a Bash call's whole input, kept from its
+	// tool_use to its result (Claude); outcome is what it did, read then
+	// for the turn's done card (turnResult).
+	input   map[string]any
+	outcome *callOutcome
 }
 
 // claudeCall is a Claude Code tool call by its name, its MCP server and
@@ -255,6 +260,10 @@ func claudeToolResult(call *toolCall, item map[string]any, entry map[string]any)
 		call.Status = toolFailed
 		call.Error = errorLine(contentText(item["content"]))
 	}
+	if call.input != nil {
+		call.outcome = claudeOutcome(call.Name, call.input, item, entry)
+		call.input = nil
+	}
 	if result, ok := entry["toolUseResult"].(map[string]any); ok {
 		if id, _ := result["agentId"].(string); id != "" {
 			call.agentID = id
@@ -335,6 +344,7 @@ func codexItemCall(payload map[string]any) (toolCall, bool) {
 	if len(call.Input) > 300 {
 		call.Input = call.Input[:297] + "..."
 	}
+	call.outcome = codexOutcome(item, call.Status == toolFailed)
 	return call, true
 }
 

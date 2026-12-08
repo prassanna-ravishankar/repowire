@@ -660,6 +660,11 @@ func (p *claudeHistoryParser) feed(entry map[string]any) {
 				id, _ := item["id"].(string)
 				call := claudeCall(name)
 				call.ID, call.Input, call.Status, call.StartedAt = id, toolSummary(item["input"]), toolRunning, timestamp
+				switch name {
+				case "Edit", "MultiEdit", "Write", "NotebookEdit", "Bash":
+					// Kept whole until its result: the done card reads it then.
+					call.input, _ = item["input"].(map[string]any)
+				}
 				p.assistant.ToolCalls = append(p.assistant.ToolCalls, call)
 				if id != "" {
 					p.calls[id] = callRef{turn: len(p.done), call: len(p.assistant.ToolCalls) - 1}
