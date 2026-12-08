@@ -51,6 +51,18 @@ func TestTestRunKnowsPassedOnlyFromItsOwnExit(t *testing.T) {
 		{"python -m pytest tests", code(0), "python -m pytest tests", yes},
 		{"npx vitest run", code(0), "npx vitest run", yes},
 		{"xcodebuild -project R.xcodeproj -scheme R test", code(65), "xcodebuild -project R.xcodeproj -scheme R test", no},
+		// A redirection's & is not a background: the verdict stays, and the
+		// command reads without it.
+		{"go test ./... 2>&1", code(1), "go test ./...", no},
+		{"go test ./... >&2", code(0), "go test ./...", yes},
+		{"go test ./... &> out.txt", code(0), "go test ./...", yes},
+		{"go test ./... > out.txt 2>&1", code(0), "go test ./...", yes},
+		{"set -o pipefail; go test ./... 2>&1 | tail -5", code(1), "go test ./...", no},
+		// |& is a pipe.
+		{"go test ./... |& tail -5", code(1), "go test ./...", "null"},
+		{"set -o pipefail; go test ./... |& tail -5", code(1), "go test ./...", no},
+		// +o clears pipefail.
+		{"set +o pipefail; go test ./... | tail -5", code(1), "go test ./...", "null"},
 		// Not test runs.
 		{"xcodebuild build", code(0), "", ""},
 		{"go test -c ./hub", code(0), "", ""},
@@ -84,6 +96,25 @@ func deref(n *int) any {
 		return nil
 	}
 	return *n
+}
+
+// A Bash call run in the background returns at once, before its command
+// finishes: it ran tests, with no verdict, whatever its result says.
+func TestABackgroundTestRunHasNoVerdict(t *testing.T) {
+	for name, entry := range map[string]map[string]any{
+		"run_in_background": {},
+		"backgroundTaskId":  {"toolUseResult": map[string]any{"backgroundTaskId": "bg-1"}},
+	} {
+		input := map[string]any{"command": "go test ./..."}
+		if name == "run_in_background" {
+			input["run_in_background"] = true
+		}
+		item := map[string]any{"type": "tool_result", "content": "Command running in background with ID: bg-1"}
+		o := claudeOutcome("Bash", input, item, entry)
+		if run, ran, passed := testRun(o.command, o.exit); !ran || run != "go test ./..." || passed != nil {
+			t.Fatalf("%s: %q %v %v, want a run with no verdict", name, run, ran, passed)
+		}
+	}
 }
 
 // The PR is the one `gh pr create` printed; another command's URL is not

@@ -549,6 +549,13 @@ func newClaudeHistoryParser(path string) *claudeHistoryParser {
 }
 
 func (p *claudeHistoryParser) flush() {
+	if p.assistant != nil {
+		// A call still without its result keeps no input past its turn: a
+		// big Write's content must not live on in the cache.
+		for i := range p.assistant.ToolCalls {
+			p.assistant.ToolCalls[i].input = nil
+		}
+	}
 	if p.assistant != nil && (p.assistant.Text != "" || len(p.assistant.ToolCalls) > 0) {
 		p.done = append(p.done, *p.assistant)
 	}

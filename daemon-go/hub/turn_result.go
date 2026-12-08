@@ -74,7 +74,13 @@ func claudeOutcome(name string, input, item, entry map[string]any) *callOutcome 
 		return editOutcome(claudeEdit(name, input, structured, math.MaxInt))
 	case "Bash":
 		bash := claudeBash(input, item, structured, contentText(item["content"]))
-		return commandOutcome(bash.Command, bash.ExitCode, bash.Output)
+		exit := bash.ExitCode
+		if background, _ := input["run_in_background"].(bool); background || stringField(structured, "backgroundTaskId") != "" {
+			// Its result came back at once, before the command finished:
+			// no exit code to read, whatever claudeBash infers.
+			exit = nil
+		}
+		return commandOutcome(bash.Command, exit, bash.Output)
 	}
 	return nil
 }
@@ -173,7 +179,9 @@ func testRun(command string, exit *int) (string, bool, *bool) {
 	if at < 0 {
 		return "", false, nil
 	}
-	run := strings.Join(runnerWords(segments[at].words), " ")
+	// For display: the words rejoined, so quoting is lost (`-run 'A|B'`
+	// reads -run A|B), and redirections left out.
+	run := strings.Join(withoutRedirections(runnerWords(segments[at].words)), " ")
 	if len(run) > 200 {
 		run = run[:200]
 	}
@@ -203,13 +211,39 @@ func allJoinedBy(segments []shellSegment, op string) bool {
 	return true
 }
 
-// pipefailBefore reports whether one of segments sets pipefail (`set -o
-// pipefail`, `set -euo pipefail`). Each call is a fresh shell: an earlier
+// pipefailBefore reports whether one of segments sets pipefail: `set -o
+// pipefail` or a flag cluster ending in o (`set -euo pipefail`), never `set
+// +o pipefail`, which clears it. Each call is a fresh shell: an earlier
 // call's setting doesn't count.
 func pipefailBefore(segments []shellSegment) bool {
 	return slices.ContainsFunc(segments, func(s shellSegment) bool {
-		return len(s.words) > 1 && s.words[0] == "set" && slices.Contains(s.words[1:], "pipefail")
+		if len(s.words) < 3 || s.words[0] != "set" {
+			return false
+		}
+		for i := 2; i < len(s.words); i++ {
+			if flag := s.words[i-1]; s.words[i] == "pipefail" && strings.HasPrefix(flag, "-") && strings.HasSuffix(flag, "o") {
+				return true
+			}
+		}
+		return false
 	})
+}
+
+// withoutRedirections drops redirections from words: `2>&1`, `>out.txt`,
+// and `> out.txt` with its target.
+func withoutRedirections(words []string) []string {
+	var out []string
+	for i := 0; i < len(words); i++ {
+		word := strings.TrimLeft(words[i], "0123456789&")
+		if strings.HasPrefix(word, ">") || strings.HasPrefix(word, "<") {
+			if strings.TrimLeft(word, "<>&") == "" {
+				i++ // its target is the next word
+			}
+			continue
+		}
+		out = append(out, words[i])
+	}
+	return out
 }
 
 func isTestRun(words []string) bool {
@@ -330,10 +364,17 @@ func shellSegments(command string) []shellSegment {
 		case r == '|' && i+1 < len(runes) && runes[i+1] == '|':
 			end("||", false)
 			i++
+		case r == '|' && i+1 < len(runes) && runes[i+1] == '&':
+			end("|", false) // |& pipes stderr too
+			i++
 		case r == '|':
 			end("|", false)
 		case r == ';' || r == '\n':
 			end(";", false)
+		case r == '&' && (lastIs(&word, '>') || lastIs(&word, '<') || i+1 < len(runes) && runes[i+1] == '>'):
+			// A redirection's & (2>&1, >&2, &>out): part of the word.
+			word.WriteRune(r)
+			inWord = true
 		case r == '&':
 			end(";", true)
 		case r == ' ' || r == '\t':
@@ -348,4 +389,10 @@ func shellSegments(command string) []shellSegment {
 		out[n-1].next = ""
 	}
 	return out
+}
+
+// lastIs reports whether the word being built ends with r.
+func lastIs(word *strings.Builder, r rune) bool {
+	s := word.String()
+	return s != "" && rune(s[len(s)-1]) == r
 }
