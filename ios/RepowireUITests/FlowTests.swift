@@ -84,6 +84,38 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.exists, "Sending keeps the keyboard up")
     }
 
+    /// Your send is mail (daemon `mail`): it reads Sent, then Read once its
+    /// agent has it, quietly under it.
+    func testASendReadsSentThenRead() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("Is the relay fix out?")
+        app.buttons["composer.send"].tap()
+        let read = NSPredicate(format: "label CONTAINS 'Is the relay fix out?' AND value BEGINSWITH 'Read'")
+        let sent = app.descendants(matching: .any).matching(read)
+        XCTAssertTrue(sent.firstMatch.waitForExistence(timeout: 10), "Read under it once its agent has it")
+    }
+
+    /// A question with nothing to choose closes with Done: an empty reply,
+    /// no words sent. A daemon before mail keeps Got it.
+    func testAQuestionClosesWithDone() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.chat(with: "infra")
+        let card = app.element("question.ask-infra-1").waitToAppear()
+        let done = card.buttons["question.ack"]
+        XCTAssertEqual(done.waitToAppear().label, "Done")
+        done.tap()
+        card.waitToDisappear(10)
+
+        let old = XCUIApplication.fixtures(extra: ["-noMail"])
+        old.launch()
+        old.chat(with: "infra")
+        XCTAssertEqual(old.element("question.ask-infra-1").waitToAppear().buttons["question.ack"].label, "Got it")
+    }
+
     func testApprovingAToolCallClearsIt() {
         let app = XCUIApplication.fixtures()
         app.launch()

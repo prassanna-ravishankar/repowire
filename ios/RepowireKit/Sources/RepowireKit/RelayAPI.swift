@@ -412,7 +412,7 @@ public struct RelayAPI: MeshService {
         let wire = try Self.decoder.decode(ConversationsWire.self, from: try await projection(request("conversations")))
         return ConversationList(
             conversations: wire.conversations.elements, canForward: wire.capabilities?["forward"] == true,
-            hasOutboundState: wire.capabilities?["outbound_state"] == true)
+            hasOutboundState: wire.capabilities?["outbound_state"] == true, hasMail: wire.capabilities?["mail"] == true)
     }
 
     /// The front door (gateway step 2; a tracked ask since daemon #753). A

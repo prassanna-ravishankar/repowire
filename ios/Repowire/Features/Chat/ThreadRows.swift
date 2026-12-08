@@ -178,6 +178,10 @@ private struct MessageRow: View {
         return switch item.state {
         case "failed": "Not delivered"
         case "queued": "Queued until \(model.name(key: item.peer)) is back"
+        // Mail: it went, then its agent took it.
+        case "sent": "Sent"
+        case "read": "Read"
+        // A daemon before mail, or a send to another machine.
         case "open": "Waiting for a reply"
         case "declined": "Declined"
         case "withdrawn": "Withdrawn"
@@ -187,9 +191,13 @@ private struct MessageRow: View {
         }
     }
 
-    /// A settled ask: answered, withdrawn, expired.
+    /// An agent's question says so; settled, it says how: answered, withdrawn, expired.
     private var tag: Bubble.Tag? {
         guard item.kind == .ask else { return nil }
+        return settled ?? (item.isFromHuman ? nil : Bubble.Tag(text: "Question", symbol: "questionmark.bubble", tint: Theme.Palette.muted))
+    }
+
+    private var settled: Bubble.Tag? {
         if let resolution = item.resolution {
             let by = resolution.byName?.nilIfEmpty ?? (resolution.by == "daemon" ? "the daemon" : "its sender")
             let text: String =
@@ -274,7 +282,9 @@ struct Bubble: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(mine ? "You" : "Agent")\(tag.map { ", \($0.text)" } ?? ""): \(text)")
-        .accessibilityValue(date.map { $0.formatted(.relative(presentation: .named)) } ?? "")
+        // Where your send stands (Sent, Read, Not delivered), then when.
+        .accessibilityValue(
+            [caption, date.map { $0.formatted(.relative(presentation: .named)) }].compactMap(\.self).joined(separator: ", "))
     }
 }
 
@@ -321,7 +331,7 @@ struct AskCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             Label(
-                item.isApproval ? "Approval needed" : "Needs you",
+                item.isApproval ? "Approval needed" : "Question",
                 systemImage: item.isApproval ? "hand.raised.fill" : "questionmark.bubble.fill"
             )
             .font(.subheadline.weight(.semibold))
@@ -398,7 +408,7 @@ struct AskCard: View {
             .foregroundStyle(Theme.Palette.foreground)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
-            .onTapGesture { chat?.reading = ReadText(title: item.isApproval ? "Approval needed" : "Needs you", text: text) }
+            .onTapGesture { chat?.reading = ReadText(title: item.isApproval ? "Approval needed" : "Question", text: text) }
             .accessibilityAddTraits(.isButton)
             .accessibilityHint("Shows all of it")
             .accessibilityIdentifier("question.body")
@@ -412,11 +422,12 @@ struct AskCard: View {
     }
 
     @ViewBuilder private var chips: some View {
-        let answers = AskAnswer.all(for: item)
+        let answers = AskAnswer.all(for: item, mail: model.mail)
         let shown = item.isApproval ? Array(answers.prefix(2)) : Array(answers.prefix(3))
         ForEach(shown) { answer in
             Button(answer.title) { self.answer(answer) }
                 .buttonStyle(ChipStyle(tint: tint(answer), filled: item.isApproval && !answer.destructive))
+                .accessibilityHint(answer.hint ?? "")
                 .accessibilityIdentifier(identifier(answer))
         }
         let rest = Array(answers.dropFirst(shown.count))
