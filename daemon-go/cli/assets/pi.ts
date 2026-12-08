@@ -11,16 +11,8 @@ interface PeerInfo {
   path?: string;
 }
 
-interface PendingQuery {
-  correlationId: string;
-  buffer: string[];
-  hasError: boolean;
-  errorPayload: unknown;
-  timeoutHandle: ReturnType<typeof setTimeout>;
-}
-
 // Per-session peer connection. Each root session in the pi process gets its
-// own PeerConn (its own WebSocket, peer_id, busy state, pending queries).
+// own PeerConn (its own WebSocket, peer_id, busy state).
 interface PeerConn {
   sessionId: string;
   // sessionName is Pi's own session name; the daemon makes it the address.
@@ -33,14 +25,10 @@ interface PeerConn {
   birthCertificate: Record<string, unknown> | null;
   peerName: string;
   ws: WebSocket | null;
-  pendingQueries: Map<string, PendingQuery>;
   busy: boolean;
   reconnectTimeout: ReturnType<typeof setTimeout> | null;
   reconnectAttempts: number;
   closed: boolean;
-  // Tracks the currently-streaming correlation. message_update deltas and
-  // turn_end finalize get routed to this pending query.
-  activeTurnCorrelationId: string | null;
   // True once we have soft-injected the SessionStart mesh primer for this
   // session. One-shot per PeerConn lifetime so reconnects don't re-prime.
   introduced: boolean;
@@ -74,7 +62,6 @@ function repowireAuthToken(): string {
 const DAEMON_URL = process.env.REPOWIRE_DAEMON_URL || "http://127.0.0.1:8377";
 const DAEMON_WS_URL = process.env.REPOWIRE_DAEMON_WS_URL || "ws://127.0.0.1:8377/ws";
 const AUTH_TOKEN = repowireAuthToken();
-const QUERY_TIMEOUT_MS = 120_000;
 const MAX_RECONNECT_ATTEMPTS = 50;
 const SPAWN_HINT_TTL_MS = 300_000;
 
@@ -174,7 +161,8 @@ function saveIdentity(projectPath: string, sessionId: string, id: string, birthC
   }
 }
 
-async function daemon(p: string, body?: object) {
+// daemon calls a daemon route; every route answers a JSON object.
+async function daemon(p: string, body?: object): Promise<Record<string, unknown>> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (AUTH_TOKEN) headers.Authorization = "Bearer " + AUTH_TOKEN;
   const res = await fetch(DAEMON_URL + p, {
@@ -190,7 +178,7 @@ async function daemon(p: string, body?: object) {
     const suffix = detail ? ": " + detail : "";
     throw new Error("Daemon error " + res.status + suffix);
   }
-  return res.json();
+  return (await res.json()) as Record<string, unknown>;
 }
 
 function standaloneProjectCircle(project: string): string {
@@ -362,18 +350,6 @@ function sendStatus(conn: PeerConn, status: "busy" | "idle" | "offline") {
   }
 }
 
-function sendResponse(conn: PeerConn, correlationId: string, text: string) {
-  if (conn.ws?.readyState === WebSocket.OPEN) {
-    conn.ws.send(JSON.stringify({ type: "response", correlation_id: correlationId, text }));
-  }
-}
-
-function sendError(conn: PeerConn, correlationId: string, error: string) {
-  if (conn.ws?.readyState === WebSocket.OPEN) {
-    conn.ws.send(JSON.stringify({ type: "error", correlation_id: correlationId, error }));
-  }
-}
-
 // Module-level references set in the extension factory. softInject branches
 // on agent state via ctx.isIdle(): when idle, omit deliverAs; while streaming,
 // use "steer" to interrupt and surface the inbound asks/notifications.
@@ -531,11 +507,6 @@ async function handleDaemonMessage(conn: PeerConn, data: Record<string, unknown>
         console.error("[repowire] Failed to recover retired Pi identity:", e);
       }
     }
-  } else if (msgType === "query") {
-    const correlationId = data.correlation_id as string;
-    const fromPeer = data.from_peer as string;
-    const text = data.text as string;
-    await handleIncomingQuery(conn, correlationId, fromPeer, text);
   } else if (msgType === "ask") {
     // First-class ask: surface with [ask #cid] framing so the agent can
     // ack via the ack tool. Daemon doesn't track pickup -- open asks are
@@ -571,12 +542,10 @@ function ensurePeer(sessionId: string, sessionName: string | null) {
     birthCertificate: cached.birthCertificate,
     peerName: peerNameFor(folder),
     ws: null,
-    pendingQueries: new Map(),
     busy: false,
     reconnectTimeout: null,
     reconnectAttempts: 0,
     closed: false,
-    activeTurnCorrelationId: null,
     introduced: false,
   };
   peerBySession.set(sessionId, conn);
@@ -593,85 +562,12 @@ function removePeer(sessionId: string) {
     clearTimeout(conn.reconnectTimeout);
     conn.reconnectTimeout = null;
   }
-  for (const [, pending] of conn.pendingQueries) {
-    clearTimeout(pending.timeoutHandle);
-    sendError(conn, pending.correlationId, "session deleted");
-  }
-  conn.pendingQueries.clear();
   if (conn.ws) {
     sendStatus(conn, "offline");
     try { conn.ws.close(); } catch { /* ignore */ }
     conn.ws = null;
   }
   peerBySession.delete(sessionId);
-}
-
-// Inbound query handler. Pi's sendUserMessage triggers an agent response;
-// we capture the next assistant turn via turn_start/message_update/turn_end
-// events and resolve the pending query when the turn ends.
-async function handleIncomingQuery(conn: PeerConn, correlationId: string, fromPeer: string, text: string) {
-  if (!piApi) {
-    sendError(conn, correlationId, "Pi API not available");
-    return;
-  }
-
-  // Concurrency guard: pi has a single active turn per session, so two
-  // concurrent queries would overlap. Reject the second cleanly.
-  if (conn.busy || conn.activeTurnCorrelationId) {
-    sendError(conn, correlationId, "Session busy: another query is already in flight on this peer");
-    return;
-  }
-
-  conn.busy = true;
-  sendStatus(conn, "busy");
-  conn.activeTurnCorrelationId = correlationId;
-
-  const pending: PendingQuery = {
-    correlationId,
-    buffer: [],
-    hasError: false,
-    errorPayload: null,
-    timeoutHandle: setTimeout(() => {
-      if (conn.pendingQueries.has(correlationId)) {
-        conn.pendingQueries.delete(correlationId);
-        if (conn.activeTurnCorrelationId === correlationId) {
-          conn.activeTurnCorrelationId = null;
-        }
-        sendError(conn, correlationId, "Query timed out waiting for pi response");
-        conn.busy = false;
-        sendStatus(conn, "idle");
-      }
-    }, QUERY_TIMEOUT_MS),
-  };
-  conn.pendingQueries.set(correlationId, pending);
-
-  try {
-    piApi.sendUserMessage(formatInboundPeerMessage(fromPeer, conn.peerName, "query", text, correlationId));
-  } catch (e) {
-    clearTimeout(pending.timeoutHandle);
-    conn.pendingQueries.delete(correlationId);
-    conn.activeTurnCorrelationId = null;
-    const errorMsg = e instanceof Error ? e.message : String(e);
-    console.error("[repowire] sendUserMessage failed for " + conn.peerName + ": " + errorMsg);
-    sendError(conn, correlationId, errorMsg);
-    conn.busy = false;
-    sendStatus(conn, "idle");
-  }
-}
-
-function flushPending(conn: PeerConn, correlationId: string) {
-  const pending = conn.pendingQueries.get(correlationId);
-  if (!pending) return;
-  clearTimeout(pending.timeoutHandle);
-  const reply = pending.buffer.join("");
-  if (pending.hasError) {
-    sendResponse(conn, correlationId, "Model error: " + JSON.stringify(pending.errorPayload));
-  } else if (reply) {
-    sendResponse(conn, correlationId, reply);
-  } else {
-    sendResponse(conn, correlationId, "(empty response: session ended turn without text output)");
-  }
-  conn.pendingQueries.delete(correlationId);
 }
 
 function cleanup() {
@@ -888,46 +784,15 @@ export default async function repowireExtension(pi: ExtensionAPI) {
 
   pi.on("turn_start", async (event, ctx) => {
     capture(event, ctx);
-    // Active correlation already set by handleIncomingQuery before
-    // sendUserMessage. Nothing to do here unless we later support
-    // detecting human-driven turns separately.
   });
 
   pi.on("turn_end", async (event, ctx) => {
     capture(event, ctx);
-    // Finalize: route to the active session's peer only. If the turn was
-    // driven by handleIncomingQuery, activeTurnCorrelationId is set.
+    // The active session's peer is idle again.
     const conn = activePeerFromCtx(ctx);
     if (!conn) return;
-    const cid = conn.activeTurnCorrelationId;
-    if (cid) {
-      flushPending(conn, cid);
-      conn.activeTurnCorrelationId = null;
-    }
     conn.busy = false;
     sendStatus(conn, "idle");
-  });
-
-  // message_update carries an assistantMessageEvent union. text_delta gives
-  // us new text chunks. error type gives us the final error if streaming
-  // failed. thinking_delta is
-  // discarded — we only want answer text.
-  pi.on("message_update", async (event, ctx) => {
-    capture(event, ctx);
-    const ame = (event as { assistantMessageEvent?: { type?: string; delta?: string; error?: unknown; reason?: string } }).assistantMessageEvent;
-    if (!ame) return;
-    const conn = activePeerFromCtx(ctx);
-    if (!conn) return;
-    const cid = conn.activeTurnCorrelationId;
-    if (!cid) return;
-    const pending = conn.pendingQueries.get(cid);
-    if (!pending) return;
-    if (ame.type === "text_delta" && typeof ame.delta === "string") {
-      pending.buffer.push(ame.delta);
-    } else if (ame.type === "error") {
-      pending.hasError = true;
-      pending.errorPayload = ame.error ?? ame.reason ?? "stream error";
-    }
   });
 
   registerProxiedTools(pi);

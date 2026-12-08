@@ -8,12 +8,11 @@ OpenCode integrates via a TypeScript plugin instead of shell hooks. The plugin h
 | --- | --- |
 | `~/.config/opencode/plugins/repowire.ts` | Global plugin (default) |
 
-The plugin uses the current OpenCode plugin API (`@opencode-ai/plugin`). It hooks into session lifecycle events from inside the OpenCode runtime — not via external shell hooks — and bridges them to the Repowire daemon over WebSocket. OpenCode calls the plugin's `dispose` hook on reload or shutdown so connections and pending requests are released without process-level signal handlers.
+The plugin uses the current OpenCode plugin API (`@opencode-ai/plugin`). It hooks into session lifecycle events from inside the OpenCode runtime — not via external shell hooks — and bridges them to the Repowire daemon over WebSocket. OpenCode calls the plugin's `dispose` hook on reload or shutdown so connections are released without process-level signal handlers.
 
 OpenCode's `session.status` event is the authoritative status source:
 `busy` sends `status=busy, turn_state=working`, and `idle` sends
-`status=idle, turn_state=idle`. Query timeouts also clear the plugin's local
-busy flag so a failed injected prompt does not strand the peer.
+`status=idle, turn_state=idle`.
 
 ## Inbound mail
 

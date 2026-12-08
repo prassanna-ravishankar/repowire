@@ -25,53 +25,18 @@ interface MessageEventInfo {
   id?: string
   role?: string
   sessionID?: string
-  parentID?: string  // assistant messages link to the originating user message
   model?: {
     providerID: string
     modelID: string
     variant?: string
   }
-  time?: { completed?: number }
-  status?: string
-  // `finish` distinguishes terminal from intermediate completions. When the
-  // model returns "tool-calls" opencode runs the tools and starts another
-  // assistant message for the same parent userMessageId, so we must not
-  // resolve the pending query yet.
-  // Source: packages/opencode/src/session/prompt.ts:1440-1448.
-  finish?: string
-  error?: unknown
-}
-
-// message.part.updated payload: { sessionID, part, time }
-// where part has { id, messageID, sessionID, type ("text"), text, ... }
-interface MessagePartInfo {
-  id?: string
-  messageID?: string
-  sessionID?: string
-  type?: string
-  text?: string
-}
-
-// message.part.delta payload: { sessionID, messageID, partID, field, delta }
-// `delta` is the new chunk only (text-delta puts the new chars in `delta`).
-interface MessagePartDeltaProps {
-  sessionID?: string
-  messageID?: string
-  partID?: string
-  field?: string  // e.g. "text-delta"
-  delta?: string
 }
 
 interface EventWithProperties {
   type: string
   properties?: {
     info?: SessionEventInfo | MessageEventInfo
-    part?: MessagePartInfo
     sessionID?: string
-    messageID?: string
-    partID?: string
-    field?: string
-    delta?: string
     status?: { type?: string }
     permissionID?: string // permission.replied
   }
@@ -84,22 +49,8 @@ interface PeerInfo {
   path?: string
 }
 
-interface PendingQuery {
-  correlationId: string
-  userMessageId: string             // pre-generated user message ID (parent of the assistant reply)
-  assistantMessageIds: Set<string>  // assistants seen with parentID === userMessageId (tool-call loops produce many)
-  textPartIds: Set<string>          // partIDs known to be text type
-  reasoningPartIds: Set<string>     // partIDs known to be reasoning (deltas ignored)
-  textByPartId: Map<string, string> // accumulated text per text partID — joined in arrival order at flush
-  partOrder: string[]               // insertion order of text partIDs (Maps preserve set order, but explicit for clarity)
-  pendingDeltasByPart: Map<string, string>  // deltas seen before part.updated identified the part
-  hasError: boolean
-  errorPayload: unknown
-  timeoutHandle: ReturnType<typeof setTimeout>
-}
-
 // Per-session peer connection. Each root session in the opencode server gets
-// its own PeerConn (its own WebSocket, peer_id, busy state, pending queries).
+// its own PeerConn (its own WebSocket, peer_id, busy state).
 interface PeerConn {
   sessionId: string
   sessionTitle: string | null
@@ -111,10 +62,7 @@ interface PeerConn {
   birthCertificate: Record<string, unknown> | null
   peerName: string
   ws: WebSocket | null
-  pendingQueries: Map<string, PendingQuery>  // key: userMessageId
-  pendingByAssistantId: Map<string, PendingQuery>  // populated once assistant ID known
   busy: boolean
-  flushTimer: ReturnType<typeof setTimeout> | null  // deferred flush after idle (race-safe vs late part.updated)
   reconnectTimeout: ReturnType<typeof setTimeout> | null
   reconnectAttempts: number
   closed: boolean
@@ -149,7 +97,6 @@ function repowireAuthToken(): string {
 const DAEMON_URL = process.env.REPOWIRE_DAEMON_URL || "http://127.0.0.1:8377"
 const DAEMON_WS_URL = process.env.REPOWIRE_DAEMON_WS_URL || "ws://127.0.0.1:8377/ws"
 const AUTH_TOKEN = repowireAuthToken()
-const QUERY_TIMEOUT_MS = 120_000
 const MAX_RECONNECT_ATTEMPTS = 50
 
 // Module state (server-wide, not per-session).
@@ -218,7 +165,8 @@ function saveIdentity(projectPath: string, sessionId: string, id: string, birthC
 }
 
 // HTTP helper for daemon
-async function daemon(p: string, body?: object) {
+// daemon calls a daemon route; every route answers a JSON object.
+async function daemon(p: string, body?: object): Promise<Record<string, unknown>> {
   const headers: Record<string, string> = { "Content-Type": "application/json" }
   if (AUTH_TOKEN) headers.Authorization = `Bearer ${AUTH_TOKEN}`
   const res = await fetch(`${DAEMON_URL}${p}`, {
@@ -233,7 +181,7 @@ async function daemon(p: string, body?: object) {
     } catch { /* best-effort */ }
     throw new Error(`Daemon error ${res.status}${detail ? `: ${detail}` : ""}`)
   }
-  return res.json()
+  return (await res.json()) as Record<string, unknown>
 }
 
 function standaloneProjectCircle(project: string): string {
@@ -434,18 +382,6 @@ function sendStatus(conn: PeerConn, status: "busy" | "idle" | "offline") {
   }
 }
 
-function sendResponse(conn: PeerConn, correlationId: string, text: string) {
-  if (conn.ws?.readyState === WebSocket.OPEN) {
-    conn.ws.send(JSON.stringify({ type: "response", correlation_id: correlationId, text }))
-  }
-}
-
-function sendError(conn: PeerConn, correlationId: string, error: string) {
-  if (conn.ws?.readyState === WebSocket.OPEN) {
-    conn.ws.send(JSON.stringify({ type: "error", correlation_id: correlationId, error }))
-  }
-}
-
 function formatInboundPeerMessage(from: string, to: string, type: string, text: string, correlationId = "", fromRole = "", messageId = "") {
   from = from.replace(/^@/, "")
   to = to.replace(/^@/, "")
@@ -488,11 +424,6 @@ async function handleDaemonMessage(conn: PeerConn, data: Record<string, unknown>
         console.error("[repowire] Failed to recover retired OpenCode identity:", e)
       }
     }
-  } else if (msgType === "query") {
-    const correlationId = data.correlation_id as string
-    const fromPeer = data.from_peer as string
-    const text = data.text as string
-    await handleIncomingQuery(conn, correlationId, fromPeer, text)
   } else if (msgType === "ask") {
     // First-class ask: surface with [ask #cid] framing so the agent can
     // ack via the ack tool. Daemon doesn't track pickup under the
@@ -571,10 +502,7 @@ function ensurePeer(session: { id: string; title?: string | null }) {
     birthCertificate: cached.birthCertificate,
     peerName: peerNameFor(folder),
     ws: null,
-    pendingQueries: new Map(),
-    pendingByAssistantId: new Map(),
     busy: false,
-    flushTimer: null,
     reconnectTimeout: null,
     reconnectAttempts: 0,
     closed: false,
@@ -593,231 +521,12 @@ function removePeer(sessionId: string) {
     clearTimeout(conn.reconnectTimeout)
     conn.reconnectTimeout = null
   }
-  if (conn.flushTimer) {
-    clearTimeout(conn.flushTimer)
-    conn.flushTimer = null
-  }
-  for (const [, pending] of conn.pendingQueries) {
-    clearTimeout(pending.timeoutHandle)
-    sendError(conn, pending.correlationId, "session deleted")
-  }
-  conn.pendingQueries.clear()
-  conn.pendingByAssistantId.clear()
   if (conn.ws) {
     sendStatus(conn, "offline")
     try { conn.ws.close() } catch { /* ignore */ }
     conn.ws = null
   }
   peerBySession.delete(sessionId)
-}
-
-// Inbound query handler scoped to a specific peer/session.
-// https://github.com/prassanna-ravishankar/repowire/issues/74 (correlation),
-// https://github.com/prassanna-ravishankar/repowire/issues/93 (per-session).
-async function handleIncomingQuery(conn: PeerConn, correlationId: string, fromPeer: string, text: string) {
-  if (!opencodeClient) {
-    sendError(conn, correlationId, "OpenCode client not available")
-    return
-  }
-
-  // Concurrency guard: opencode has no per-session prompt mutex, so two
-  // concurrent promptAsync calls would interleave streams. Reject the
-  // second cleanly. Drive different sessions in parallel instead.
-  if (conn.busy) {
-    sendError(conn, correlationId, "Session busy: another query is already in flight on this peer")
-    return
-  }
-
-  conn.busy = true
-  sendStatus(conn, "busy")
-
-  // Pre-generated user message ID. The assistant reply will have a fresh ID
-  // with parentID set to this. We correlate via parentID, not via this ID
-  // directly (the user message would resolve immediately on its first event,
-  // which is wrong).
-  const userMessageId = `msg_${correlationId}_${Date.now().toString(36)}`
-  const pending: PendingQuery = {
-    correlationId,
-    userMessageId,
-    assistantMessageIds: new Set(),
-    textPartIds: new Set(),
-    reasoningPartIds: new Set(),
-    textByPartId: new Map(),
-    partOrder: [],
-    pendingDeltasByPart: new Map(),
-    hasError: false,
-    errorPayload: null,
-    timeoutHandle: setTimeout(() => {
-      if (conn.pendingQueries.has(userMessageId)) {
-        conn.pendingQueries.delete(userMessageId)
-        for (const aid of pending.assistantMessageIds) conn.pendingByAssistantId.delete(aid)
-        sendError(conn, correlationId, "Query timed out waiting for OpenCode response")
-        conn.busy = false
-        sendStatus(conn, "idle")
-      }
-    }, QUERY_TIMEOUT_MS),
-  }
-  conn.pendingQueries.set(userMessageId, pending)
-
-  try {
-    const body: Record<string, unknown> = {
-      messageID: userMessageId,
-      parts: [{ type: "text", text: formatInboundPeerMessage(fromPeer, conn.peerName, "query", text, correlationId) }],
-    }
-    if (activeModel) body.model = activeModel
-    await opencodeClient.session.promptAsync({
-      path: { id: conn.sessionId },
-      body,
-    })
-  } catch (e) {
-    clearTimeout(pending.timeoutHandle)
-    conn.pendingQueries.delete(userMessageId)
-    for (const aid of pending.assistantMessageIds) conn.pendingByAssistantId.delete(aid)
-    const errorMsg = e instanceof Error ? e.message : String(e)
-    console.error(`[repowire] promptAsync failed for ${conn.peerName}: ${errorMsg}`)
-    sendError(conn, correlationId, errorMsg)
-    // Synchronous failure: the run never started, so opencode will not
-    // publish session.status idle. Reset busy locally to unlock the peer.
-    conn.busy = false
-    sendStatus(conn, "idle")
-  }
-}
-
-// Discover assistant messages whose parentID matches one of our pending
-// user message IDs. Multiple assistants can share the same parent during
-// tool-call loops (packages/opencode/src/session/prompt.ts:1440-1448), so
-// we track the full set, not just the latest.
-function trackAssistantMessage(conn: PeerConn, info: MessageEventInfo) {
-  if (info.role !== "assistant" || !info.id || !info.parentID) return
-  const pending = conn.pendingQueries.get(info.parentID)
-  if (!pending) return
-  if (info.error) {
-    pending.hasError = true
-    pending.errorPayload = info.error
-  }
-  if (pending.assistantMessageIds.has(info.id)) return
-  pending.assistantMessageIds.add(info.id)
-  conn.pendingByAssistantId.set(info.id, pending)
-}
-
-// message.part.updated carries the full latest part state. Track which
-// partIDs are text parts so we can filter delta events to text only
-// (reasoning deltas also use `field: "text"` and would otherwise leak in).
-// Source: packages/opencode/src/session/processor.ts:522-573, 246-255.
-function applyPartUpdated(conn: PeerConn, part: MessagePartInfo) {
-  const messageId = part.messageID
-  if (!messageId || !part.id) return
-  const pending = conn.pendingByAssistantId.get(messageId)
-  if (!pending) return
-
-  if (part.type === "text") {
-    const isNew = !pending.textPartIds.has(part.id)
-    pending.textPartIds.add(part.id)
-    if (isNew) pending.partOrder.push(part.id)
-
-    const buffered = pending.pendingDeltasByPart.get(part.id) || ""
-    pending.pendingDeltasByPart.delete(part.id)
-
-    // opencode emits the initial text part with text: "" before any deltas
-    // (processor.ts:522-531), then a final full snapshot at text-end. An
-    // empty snapshot must NOT discard accumulated deltas, but a non-empty
-    // snapshot is authoritative for THIS part only (other text parts in
-    // the same pending are joined separately at flush).
-    if (typeof part.text === "string" && part.text.length > 0) {
-      pending.textByPartId.set(part.id, part.text)
-    } else {
-      const existing = pending.textByPartId.get(part.id) || ""
-      pending.textByPartId.set(part.id, existing + buffered)
-    }
-  } else if (part.type === "reasoning") {
-    pending.reasoningPartIds.add(part.id)
-    pending.pendingDeltasByPart.delete(part.id)  // discard reasoning deltas
-  }
-}
-
-// message.part.delta carries a chunk in `delta`. Both text and reasoning
-// deltas use field "text" (processor.ts:246-255 + 534-543), so we filter
-// by the partID classification we built from message.part.updated. If the
-// partID is unknown (delta arrived first), buffer it under the partID and
-// replay/discard once the part is identified.
-function applyPartDelta(conn: PeerConn, props: MessagePartDeltaProps) {
-  const messageId = props.messageID
-  if (!messageId) return
-  const pending = conn.pendingByAssistantId.get(messageId)
-  if (!pending) return
-  if (props.field !== "text" || typeof props.delta !== "string" || !props.partID) return
-
-  if (pending.textPartIds.has(props.partID)) {
-    const existing = pending.textByPartId.get(props.partID) || ""
-    pending.textByPartId.set(props.partID, existing + props.delta)
-    return
-  }
-  if (pending.reasoningPartIds.has(props.partID)) {
-    return
-  }
-  // Unknown partID — defer until message.part.updated classifies it.
-  pending.pendingDeltasByPart.set(
-    props.partID,
-    (pending.pendingDeltasByPart.get(props.partID) || "") + props.delta,
-  )
-}
-
-// Resolve all pending queries on this peer. Called via deferred flush when
-// session.status reports idle — the brief delay protects against a race
-// where session.status (direct publish) arrives before the final
-// message.part.updated (sync-published) for the answer text.
-const FLUSH_DEFER_MS = 100
-
-function scheduleFlush(conn: PeerConn) {
-  // Snapshot which queries are eligible to flush at idle. A new query
-  // accepted during the deferred window must NOT be flushed by this timer
-  // — it gets its own idle cycle.
-  const eligible = Array.from(conn.pendingQueries.keys())
-  if (conn.flushTimer) clearTimeout(conn.flushTimer)
-  conn.flushTimer = setTimeout(() => {
-    conn.flushTimer = null
-    flushPendingNow(conn, eligible)
-  }, FLUSH_DEFER_MS)
-}
-
-function flushPendingNow(conn: PeerConn, userMessageIds?: string[]) {
-  const ids = userMessageIds ?? Array.from(conn.pendingQueries.keys())
-  if (ids.length === 0) return
-  for (const userMessageId of ids) {
-    const pending = conn.pendingQueries.get(userMessageId)
-    if (!pending) continue
-    clearTimeout(pending.timeoutHandle)
-    for (const aid of pending.assistantMessageIds) conn.pendingByAssistantId.delete(aid)
-
-    // Concatenate all text parts in arrival order. Tool-call loops produce
-    // multiple text parts; we want them all, joined with a blank line so
-    // the reply reads like a continuous response.
-    const chunks: string[] = []
-    for (const partId of pending.partOrder) {
-      const text = pending.textByPartId.get(partId)
-      if (text) chunks.push(text)
-    }
-    const reply = chunks.join("\n\n")
-
-    if (pending.hasError) {
-      sendResponse(conn, pending.correlationId, `Model error: ${JSON.stringify(pending.errorPayload)}`)
-    } else if (reply) {
-      sendResponse(conn, pending.correlationId, reply)
-    } else if (pending.assistantMessageIds.size === 0) {
-      // No assistant ever parented on our userMessageId. This typically
-      // means a concurrent TUI/API prompt landed just after ours, the
-      // runner picked their user message as `lastUser`, and our user got
-      // absorbed without its own assistant turn (prompt.ts:1412-1515).
-      sendError(
-        conn,
-        pending.correlationId,
-        "Query did not produce a dedicated assistant turn (likely a concurrent prompt absorbed it)",
-      )
-    } else {
-      sendResponse(conn, pending.correlationId, "(empty response: session went idle without output)")
-    }
-    conn.pendingQueries.delete(userMessageId)
-  }
 }
 
 // Tool caller attribution: ctx.sessionID identifies the calling session
@@ -956,7 +665,6 @@ function cleanup() {
   for (const conn of peerBySession.values()) {
     conn.closed = true
     if (conn.reconnectTimeout) clearTimeout(conn.reconnectTimeout)
-    if (conn.flushTimer) clearTimeout(conn.flushTimer)
     if (conn.ws) {
       sendStatus(conn, "offline")
       try { conn.ws.close() } catch { /* ignore */ }
@@ -1029,10 +737,7 @@ export const RepowirePlugin: Plugin = async ({ client, directory }) => {
         const info = props?.info as SessionEventInfo | undefined
         if (info?.id) removePeer(info.id)
       } else if (typedEvent.type === "session.status") {
-        // Authoritative busy/idle from opencode's run-state. Idle is the
-        // canonical "done" signal for pending queries — using it avoids
-        // re-implementing opencode's terminal-message logic (tool-call
-        // loops, "stop with tool calls", reasoning vs text, etc.).
+        // Authoritative busy/idle from opencode's run-state.
         // Source: packages/opencode/src/session/status.ts:38-83.
         const sid = props?.sessionID
         if (!sid) return
@@ -1045,7 +750,6 @@ export const RepowirePlugin: Plugin = async ({ client, directory }) => {
           sendStatus(conn, "busy")
         } else if (statusType === "idle") {
           conn.busy = false
-          scheduleFlush(conn)
           sendStatus(conn, "idle")
         }
         // "retry" is left as-is (no status flip).
@@ -1058,7 +762,6 @@ export const RepowirePlugin: Plugin = async ({ client, directory }) => {
         const conn = peerBySession.get(sid)
         if (!conn) return
         conn.busy = false
-        scheduleFlush(conn)
         sendStatus(conn, "idle")
       } else if (typedEvent.type === "message.updated") {
         const info = props?.info as MessageEventInfo | undefined
@@ -1070,22 +773,6 @@ export const RepowirePlugin: Plugin = async ({ client, directory }) => {
           activeModel = { providerID: info.model.providerID, modelID: info.model.modelID }
           void updatePeerModel(conn)
         }
-
-        // Discover assistant messages (also captures error payload).
-        // Finalization waits for session.status idle.
-        trackAssistantMessage(conn, info)
-      } else if (typedEvent.type === "message.part.updated") {
-        const part = props?.part
-        if (!part?.sessionID) return
-        const conn = peerBySession.get(part.sessionID)
-        if (!conn) return
-        applyPartUpdated(conn, part)
-      } else if (typedEvent.type === "message.part.delta") {
-        const sid = props?.sessionID
-        if (!sid) return
-        const conn = peerBySession.get(sid)
-        if (!conn) return
-        applyPartDelta(conn, props as MessagePartDeltaProps)
       }
     },
     // Permission relay: a tool-approval prompt is also a tool_permission
@@ -1144,8 +831,8 @@ export const RepowirePlugin: Plugin = async ({ client, directory }) => {
         const res = await fetch(`${DAEMON_URL}/peers`, { signal: controller.signal })
         clearTimeout(timeout)
         if (!res.ok) return
-        const result = await res.json()
-        const peers = (result.peers || []) as PeerInfo[]
+        const result = (await res.json()) as { peers?: PeerInfo[] }
+        const peers = result.peers || []
         const myNames = new Set<string>()
         for (const c of peerBySession.values()) myNames.add(c.peerName)
         const otherPeers = peers.filter((p: PeerInfo) => !myNames.has(p.name) && p.status === "online")

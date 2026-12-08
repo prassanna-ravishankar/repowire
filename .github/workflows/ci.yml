@@ -64,6 +64,26 @@ jobs:
       - name: Typecheck
         run: bunx tsc --noEmit --strict --module esnext --moduleResolution bundler --target es2022 --types node --skipLibCheck server.ts daemon-session.ts
 
+  # The OpenCode and Pi plugins as setup bakes them (tool manifest in), under
+  # a strict typecheck against each runtime's own published types (#1042).
+  plugins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon-go/go.mod
+          cache-dependency-path: daemon-go/go.sum
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.3"
+      - name: Bake the plugins
+        working-directory: daemon-go
+        run: REPOWIRE_BAKED_PLUGINS_DIR="$PWD/cli/assets/plugin-types/baked" go test ./cli -run TestWriteBakedPluginsForTheTypeCheck -count=1 -v
+      - name: Typecheck
+        working-directory: daemon-go/cli/assets/plugin-types
+        run: bun install --frozen-lockfile && bunx tsc -p .
+
   image:
     runs-on: ubuntu-latest
     steps:

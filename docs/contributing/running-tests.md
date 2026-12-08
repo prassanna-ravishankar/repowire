@@ -13,9 +13,12 @@ npm run build
 cd ../daemon-go/cli/assets/channel   # the experimental channel client
 bun install --frozen-lockfile
 bun test
+cd ../../..                          # the OpenCode and Pi plugins, as setup bakes them
+REPOWIRE_BAKED_PLUGINS_DIR="$PWD/cli/assets/plugin-types/baked" go test ./cli -run TestWriteBakedPluginsForTheTypeCheck
+cd cli/assets/plugin-types && bun install --frozen-lockfile && bunx tsc -p .
 ```
 
-CI runs the same core gates, and typechecks the channel's shipped sources (`server.ts`, `daemon-session.ts`).
+CI runs the same core gates, typechecks the channel's shipped sources (`server.ts`, `daemon-session.ts`), and strictly typechecks the OpenCode and Pi plugins with their tool manifest baked in, against `@opencode-ai/plugin`, `@earendil-works/pi-coding-agent` and Node's types (`cli/assets/plugin-types`). When either runtime's package moves, bump its pin there and fix what the check reports.
 
 ## Notes
 

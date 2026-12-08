@@ -90,3 +90,22 @@ func TestPluginsAckEveryDelivery(t *testing.T) {
 		t.Error("opencode must prompt its own session through the plugin client, not the TUI server")
 	}
 }
+
+// With REPOWIRE_BAKED_PLUGINS_DIR set, the plugins are written there exactly
+// as setup installs them, manifest baked in, for CI's strict type check
+// against each runtime's own types (cli/assets/plugin-types). Skipped
+// otherwise.
+func TestWriteBakedPluginsForTheTypeCheck(t *testing.T) {
+	dir := os.Getenv("REPOWIRE_BAKED_PLUGINS_DIR")
+	if dir == "" {
+		t.Skip("REPOWIRE_BAKED_PLUGINS_DIR is not set")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, file := range map[string]string{"opencode": "opencode.ts", "pi": "pi.ts"} {
+		if _, err := installPluginAsset(name, filepath.Join(dir, file)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
