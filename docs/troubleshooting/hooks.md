@@ -38,8 +38,10 @@ Current Codex releases use App Server for registration, lifecycle, chat,
 delivery and reminders, and need no Repowire hook. Check
 `repowire service status` and `~/.repowire/codex-bridge.log`. An older install
 may still have a `repowire hook stop --reminders-only` entry in
-`~/.codex/hooks.json`; it does nothing, and `repowire setup` removes it. Codex releases without `daemon_auto_start` (before 0.158)
-retain the full hooks transport.
+`~/.codex/hooks.json`; it does nothing, and `repowire setup` removes it. Codex
+releases without `daemon_auto_start` (before 0.158), or with it turned off in
+`~/.codex/config.toml`, keep the full hooks transport; `repowire status` then
+shows `codex: ... transport=hooks` and a `hooks-only:` line saying how to switch.
 
 If Codex reports "Background server has incompatible feature settings", the
 shared App Server is older than the Codex CLI. Re-run `repowire setup` if it

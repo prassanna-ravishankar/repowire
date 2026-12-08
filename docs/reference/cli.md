@@ -20,6 +20,17 @@ One-time install. Detects Claude Code, Codex, OpenCode,
 and Pi; wires each available transport; configures `/mcp` plus the stdio identity
 shim; and installs the Go daemon as a user service.
 
+MCP servers are registered through `claude mcp add` and `codex mcp add`. Hook
+files are edited in place and replaced by atomic rename, rewriting only the
+events that change. For Codex, setup turns on the shared App Server
+(`daemon_auto_start`) unless `~/.codex/config.toml` turns it off. Each runtime
+prints what changed, or `up to date`:
+
+```text
+claude-code: up to date
+codex: App Server turned on (codex features enable daemon_auto_start); restart open Codex sessions to give them a native inbox; hooks updated: SessionStart, Stop, UserPromptSubmit
+```
+
 Setup uses the SQLite daemon state store. The daemon applies idempotent
 migrations on startup, imports legacy `schedules.json`, `events.json`, and
 `sessions.json` once, and leaves those JSON files in place for downgrade/export
@@ -49,7 +60,13 @@ repowire status
 ```
 
 Show what's installed, which agents were detected, whether Claude's experimental
-channel transport is enabled, and whether the daemon is running.
+channel transport is enabled, which transport Codex uses, and whether the daemon
+is running. Hooks-only Codex gets one line with how to switch:
+
+```text
+codex: runtime=detected integration=installed transport=hooks
+hooks-only: codex sessions get mail only at their turn end (run repowire setup to turn on the Codex App Server)
+```
 
 Status also lists each live session with no native inbox, whose mail waits for
 its next turn end, with the fix:

@@ -326,7 +326,7 @@ func TestOpenCodeInstallMigratesCanonicalPluginPath(t *testing.T) {
 	if err := os.WriteFile(legacy, []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := installRuntime("opencode"); err != nil {
+	if _, err := installRuntime("opencode"); err != nil {
 		t.Fatal(err)
 	}
 	canonical := filepath.Join(homeDir, ".config", "opencode", "plugins", "repowire.ts")
@@ -364,6 +364,7 @@ func TestChannelAssetsAndVersionGate(t *testing.T) {
 func TestDisableChannelKeepsNormalMCP(t *testing.T) {
 	homeDir := t.TempDir()
 	t.Setenv("HOME", homeDir)
+	t.Setenv("PATH", t.TempDir()) // no claude: the in-place fallback
 	configPath := filepath.Join(homeDir, "config.yaml")
 	t.Setenv("REPOWIRE_CONFIG", configPath)
 	if err := os.WriteFile(configPath, []byte("daemon:\n  spawn:\n    commands:\n      claude-code: "+strconv.Quote(claudeDefaultSpawnCommand+" "+claudeChannelOptIn)+"\n"), 0o600); err != nil {
@@ -470,9 +471,10 @@ func TestStableExecutableKeepsHomebrewSymlink(t *testing.T) {
 func TestRemoveAntigravityManifestEntry(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	path := antigravityManifestPath()
-	if err := writeJSON(path, map[string]any{"imports": []any{
-		map[string]any{"name": "other"}, map[string]any{"name": "repowire"},
-	}}); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"imports": [{"name": "other"}, {"name": "repowire"}], "version": 1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := removeLegacyAntigravityManifestEntry(); err != nil {
@@ -836,46 +838,15 @@ func TestExplicitCodexBridgeRestartReplacesBridge(t *testing.T) {
 // sharedServerCodex fakes a Codex whose TUI auto-starts the shared App Server.
 const sharedServerCodex = "#!/bin/sh\n[ \"$1 $2\" = \"features list\" ] && echo 'daemon_auto_start                        stable             true'\nexit 0\n"
 
-func TestCodexWithoutAutoStartKeepsHooks(t *testing.T) {
-	homeDir := t.TempDir()
-	binDir := filepath.Join(homeDir, "bin")
-	if err := os.MkdirAll(binDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	old := "#!/bin/sh\n[ \"$1 $2\" = \"features list\" ] && echo 'daemon_auto_start                        experimental       false'\nexit 0\n"
-	if err := os.WriteFile(filepath.Join(binDir, "codex"), []byte(old), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", homeDir)
-	t.Setenv("PATH", binDir)
-	if codexAutoStartsAppServer() {
-		t.Fatal("Codex without daemon_auto_start must not use the bridge")
-	}
-	if err := installCodex(); err != nil {
-		t.Fatal(err)
-	}
-	data, err := readJSON(filepath.Join(homeDir, ".codex", "hooks.json"), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hooks, _ := data["hooks"].(map[string]any)
-	if !strings.Contains(fmt.Sprint(hooks["SessionStart"]), "hook session --backend=codex") {
-		t.Fatalf("SessionStart hook missing without shared App Server: %#v", hooks["SessionStart"])
-	}
-}
-
 func TestInstallCodexUsesNativeThreadsWhenCodexAutoStartsAppServer(t *testing.T) {
 	homeDir := t.TempDir()
 	binDir := filepath.Join(homeDir, "bin")
 	if err := os.MkdirAll(binDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	codex := filepath.Join(binDir, "codex")
-	if err := os.WriteFile(codex, []byte(sharedServerCodex), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("HOME", homeDir)
-	t.Setenv("PATH", binDir)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
+	fakeCodex(t, binDir, "true")
 	hooksPath := filepath.Join(homeDir, ".codex", "hooks.json")
 	if err := os.MkdirAll(filepath.Dir(hooksPath), 0o700); err != nil {
 		t.Fatal(err)
@@ -884,7 +855,7 @@ func TestInstallCodexUsesNativeThreadsWhenCodexAutoStartsAppServer(t *testing.T)
 	if err := os.WriteFile(hooksPath, []byte(seed), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := installCodex(); err != nil {
+	if _, err := installCodex(); err != nil {
 		t.Fatal(err)
 	}
 	data, err := readJSON(hooksPath, true)

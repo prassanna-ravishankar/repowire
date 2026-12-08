@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/internal/fsutil"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
@@ -115,7 +115,7 @@ func AddPeerMCP(ctx context.Context, peer *proto.Peer, spec MCPServerSpec) error
 	}
 	switch peer.Backend {
 	case proto.AgentClaudeCode:
-		return addClaudeMCP(ctx, peer.Path, spec)
+		return AddClaudeMCP(ctx, peer.Path, spec)
 	case proto.AgentCodex:
 		return addCodexMCP(spec)
 	default:
@@ -143,12 +143,22 @@ func RemovePeerMCP(ctx context.Context, peer *proto.Peer, name string) error {
 	}
 	switch peer.Backend {
 	case proto.AgentClaudeCode:
-		return runClaudeMCP(ctx, peer.Path, "mcp", "remove", name)
+		return RemoveClaudeMCP(ctx, peer.Path, "", name)
 	case proto.AgentCodex:
 		return removeCodexMCP(name)
 	default:
 		return fmt.Errorf("%w %s", ErrMCPUnsupported, peer.Backend)
 	}
+}
+
+// RemoveClaudeMCP removes the Claude Code MCP server name through its own
+// CLI: from scope, or from whichever scope has it when scope is empty.
+func RemoveClaudeMCP(ctx context.Context, cwd, scope, name string) error {
+	args := []string{"mcp", "remove"}
+	if scope != "" {
+		args = append(args, "-s", scope)
+	}
+	return runClaudeMCP(ctx, cwd, append(args, name)...)
 }
 
 func runClaudeMCP(ctx context.Context, cwd string, args ...string) error {
@@ -211,12 +221,15 @@ func listClaudeMCP(ctx context.Context, cwd string) ([]MCPServerEntry, error) {
 	return entries, nil
 }
 
-func addClaudeMCP(ctx context.Context, cwd string, spec MCPServerSpec) error {
+// AddClaudeMCP registers spec with Claude Code through its own CLI, in
+// spec.Scope (user when empty). -e takes every value up to the next flag or
+// "--", so the name goes before it and the command or URL after "--".
+func AddClaudeMCP(ctx context.Context, cwd string, spec MCPServerSpec) error {
 	scope := spec.Scope
 	if scope == "" {
 		scope = "user"
 	}
-	args := []string{"mcp", "add", "-s", scope}
+	args := []string{"mcp", "add", "-s", scope, spec.Name}
 	if spec.Type == "http" || spec.Type == "sse" {
 		args = append(args, "--transport", spec.Type)
 	}
@@ -228,12 +241,11 @@ func addClaudeMCP(ctx context.Context, cwd string, spec MCPServerSpec) error {
 	for _, key := range keys {
 		args = append(args, "-e", key+"="+spec.Env[key])
 	}
-	args = append(args, spec.Name)
 	if spec.Type == "stdio" {
 		args = append(args, "--", *spec.Command)
 		args = append(args, spec.Args...)
 	} else {
-		args = append(args, *spec.URL)
+		args = append(args, "--", *spec.URL)
 	}
 	if scope != "project" {
 		cwd = ""
@@ -351,7 +363,7 @@ func addCodexMCP(spec MCPServerSpec) error {
 		content += "\n\n"
 	}
 	content += body.String()
-	return atomicWrite(codexMCPPath(), []byte(content), 0o600)
+	return fsutil.WriteFileAtomic(codexMCPPath(), []byte(content), 0o600)
 }
 func removeCodexMCP(name string) error {
 	path := codexMCPPath()
@@ -374,32 +386,5 @@ func removeCodexMCP(name string) error {
 			out = append(out, line)
 		}
 	}
-	return atomicWrite(path, []byte(strings.Join(out, "")), 0o600)
-}
-
-func atomicWrite(path string, content []byte, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := bytes.NewReader(content).WriteTo(tmp); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpPath, mode); err != nil {
-		return err
-	}
-	return os.Rename(tmpPath, path)
+	return fsutil.WriteFileAtomic(path, []byte(strings.Join(out, "")), 0o600)
 }

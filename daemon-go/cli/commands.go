@@ -29,13 +29,20 @@ func runStatus() int {
 	fmt.Println("repowire:", Version)
 	for _, name := range []string{"claude-code", "codex", "opencode", "pi"} {
 		if runtimeAvailable(name) || runtimeIntegrated(name) {
-			mode := ""
+			mode, hooksOnly := "", ""
 			if name == "claude-code" {
 				mode = map[bool]string{true: " channel=experimental", false: " channel=disabled"}[channelConfigured()]
+			}
+			if name == "codex" && runtimeAvailable(name) && runtimeIntegrated(name) {
+				hooksOnly = codexHooksOnlyHint()
+				mode = map[bool]string{true: " transport=hooks", false: " transport=app-server"}[hooksOnly != ""]
 			}
 			fmt.Printf("%s: runtime=%s integration=%s%s\n", name,
 				map[bool]string{true: "detected", false: "missing"}[runtimeAvailable(name)],
 				map[bool]string{true: "installed", false: "missing"}[runtimeIntegrated(name)], mode)
+			if hooksOnly != "" {
+				fmt.Printf("hooks-only: codex sessions get mail only at their turn end (%s)\n", hooksOnly)
+			}
 		}
 	}
 	if cfg, err := config.Load(); err == nil {

@@ -4,7 +4,7 @@
 
 ## What gets installed
 
-Hooks land in `~/.claude/settings.json`. The normal Repowire MCP server is added by the Claude CLI. In experimental channel mode, the channel server entry is written to `~/.claude.json`.
+Hooks land in `~/.claude/settings.json`, edited in place: only Repowire's entries change, and your own hooks and settings keep their order and formatting. The Repowire MCP server is registered in user scope with `claude mcp add`, so Claude Code itself writes `~/.claude.json`; in experimental channel mode the `repowire-channel` server is registered the same way.
 
 ### Hooks
 
