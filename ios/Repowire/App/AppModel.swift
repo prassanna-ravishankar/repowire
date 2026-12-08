@@ -542,6 +542,13 @@ final class AppModel {
             peerId: peer.peerId, limit: limit, before: before, around: around, machine: isRemote(peer) ? peer.machineId : nil)
     }
 
+    /// One of the agent's tool calls read whole, on the machine it runs on.
+    func toolCall(_ id: String, of peer: Peer, session: String?) async throws -> ToolCallDetail {
+        guard let service else { throw MeshError.noDaemon }
+        return try await service.toolCall(
+            peerId: peer.peerId, callId: id, sessionId: session, machine: isRemote(peer) ? peer.machineId : nil)
+    }
+
     func reloadConversations() async {
         guard let service else { return }
         let list: ConversationList

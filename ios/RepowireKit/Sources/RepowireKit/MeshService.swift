@@ -83,6 +83,10 @@ public protocol MeshService: Sendable {
     /// turn's `session_id:turn_id`) reads from just before that turn to the
     /// newest: a 404 when it is not among the newest 500 items (#1013).
     func timeline(peerId: String, limit: Int, before: String?, around: String?, machine: String?) async throws -> TimelinePage
+    /// One of the agent's tool calls read whole, by the timeline's call id:
+    /// a 404 for a call its history does not hold, and from a daemon before
+    /// the route.
+    func toolCall(peerId: String, callId: String, sessionId: String?, machine: String?) async throws -> ToolCallDetail
     /// That machine's own event stream. Home's stream does not carry another
     /// machine's chat, so an open thread with an agent there follows this.
     func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error>

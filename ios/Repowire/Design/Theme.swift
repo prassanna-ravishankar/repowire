@@ -40,6 +40,10 @@ nonisolated enum Theme {
         static let success = dynamic(light: 0x1A7349, dark: 0x4EB37E)
         static let warning = dynamic(light: 0x925810, dark: 0xE0B14A)
         static let danger = dynamic(light: 0xB83528, dark: 0xE57368)
+        /// A diff's added and removed lines: a faint wash of success and
+        /// danger under foreground text, which keeps its contrast.
+        static let added = dynamic(light: 0xE5F3EA, dark: 0x12301F)
+        static let removed = dynamic(light: 0xFAE8E5, dark: 0x3A1916)
         /// Text and icons on a solid accent fill (`--on-accent`).
         static let onAccent = dynamic(light: 0xFFFFFF, dark: 0x0E0E0D)
         /// An MCP server's tool icon: its slot of the palette shared with the

@@ -104,6 +104,7 @@ struct AgentView: View {
             .scrollTargetLayout()
         }
         .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
+        .environment(\.toolCallReader, ToolCallReader { id, session in try await model.toolCall(id, of: peer, session: session) })
         .scrollPosition($position)
         .defaultScrollAnchor(.bottomLeading, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
@@ -340,7 +341,7 @@ private struct TurnView: View {
                             .foregroundStyle(Theme.Palette.muted)
                             .accessibilityIdentifier("turn.counts")
                     }
-                    CallList(calls: calls, depth: 0)
+                    CallList(calls: calls, depth: 0, session: turn.sessionId)
                 }
                 if !turn.text.isEmpty {
                     MarkdownBody(turn.text)
@@ -416,6 +417,8 @@ private struct Prompt: View {
 private struct CallList: View {
     let calls: [TranscriptTurn.ToolCall]
     let depth: Int
+    /// The session they ran in, for reading one whole.
+    let session: String?
     @State private var all = false
 
     private static let shown = 6
@@ -430,19 +433,23 @@ private struct CallList: View {
                     .accessibilityIdentifier("calls.earlier")
             }
             ForEach(Array(calls.dropFirst(hidden).enumerated()), id: \.offset) { _, call in
-                CallRow(call: call, depth: depth)
+                CallRow(call: call, depth: depth, session: session)
             }
         }
     }
 }
 
 /// One tool call: its state, name and what it acted on, its time; a tap
-/// shows the input and any error. A subagent's run nests under it.
+/// opens what it did (ToolCallSheet). A subagent's run nests under it, and a
+/// tap unfolds it in place.
 private struct CallRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.toolCallReader) private var reader
     let call: TranscriptTurn.ToolCall
     let depth: Int
+    let session: String?
     @State private var open: Bool?
+    @State private var opened: OpenedCall?
     /// When the row appeared: a still screen (UI tests) shows the time then.
     @State private var shownAt = Date.now
 
@@ -452,7 +459,11 @@ private struct CallRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
             Button {
-                withAnimation(Theme.Motion.quick) { open = !expanded }
+                if call.subagent == nil {
+                    opened = OpenedCall(call: call, sessionId: session)
+                } else {
+                    withAnimation(Theme.Motion.quick) { open = !expanded }
+                }
             } label: {
                 // At accessibility sizes the summary and time take their own
                 // line, so a name is never broken a letter at a time.
@@ -490,7 +501,7 @@ private struct CallRow: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(title)\(tool.server.map { ", \($0)" } ?? ""), \(stateWord). \(summary)")
             .accessibilityValue(call.elapsed(at: .now).map(Self.format) ?? "")
-            .accessibilityHint(expanded ? "Hides details" : "Shows details")
+            .accessibilityHint(call.subagent == nil ? "Shows what it did" : expanded ? "Hides its work" : "Shows its work")
             .accessibilityIdentifier("call.\(call.id ?? call.name)")
 
             if call.state == .failed, let error = call.error, !expanded {
@@ -502,19 +513,11 @@ private struct CallRow: View {
             }
             if expanded { details }
         }
+        .sheet(item: $opened) { ToolCallSheet(opened: $0).environment(\.toolCallReader, reader) }
     }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
-            if call.subagent == nil {
-                Text(call.input)
-                    .font(Theme.Typeface.mono(.caption))
-                    .foregroundStyle(Theme.Palette.muted)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(Theme.Space.s)
-                    .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
-            }
             if let error = call.error {
                 Text(error)
                     .font(Theme.Typeface.mono(.caption))
@@ -522,7 +525,7 @@ private struct CallRow: View {
                     .textSelection(.enabled)
             }
             if let subagent = call.subagent {
-                if let calls = subagent.toolCalls, !calls.isEmpty { CallList(calls: calls, depth: depth + 1) }
+                if let calls = subagent.toolCalls, !calls.isEmpty { CallList(calls: calls, depth: depth + 1, session: session) }
                 if let text = subagent.text, !text.isEmpty {
                     MarkdownBody(text)
                         .font(.subheadline)

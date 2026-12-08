@@ -598,6 +598,46 @@ final class FlowTests: XCTestCase {
         app.element("info.machine").waitToAppear()
     }
 
+    /// A tap on a tool call shows what it did: an edit as its diff, a failed
+    /// command with its output and exit status, a search with its hits, a
+    /// running command as running. A call whose result isn't recorded shows
+    /// the input it was given.
+    func testATapOnAToolCallShowsWhatItDid() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        app.buttons["call.tc-race"].waitToAppear(10)
+
+        app.scrollDown(to: app.buttons["call.tc-edit"]).tap()
+        app.element("tool.diff").waitToAppear()
+        let counts = app.descendants(matching: .any)["state/session_bindings.go, 3 added, 2 removed"]
+        XCTAssertTrue(counts.exists, "The file and its counts")
+        let removed = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Removed: '"))
+        XCTAssertTrue(removed.firstMatch.exists, "A removed line reads as removed")
+        app.closeSheet()
+
+        app.scrollDown(to: app.buttons["call.tc-test"]).tap()
+        XCTAssertEqual(app.element("tool.exit").waitToAppear().label, "Exit 1")
+        XCTAssertTrue(app.staticTexts["tool.output"].label.contains("second import added 3 rows"))
+        XCTAssertTrue(app.staticTexts["tool.command"].label.hasPrefix("$ go test ./state/"))
+        app.closeSheet()
+
+        app.scrollDown(to: app.buttons["call.tc-fix"]).tap()
+        app.element("tool.unavailable").waitToAppear()
+        let input = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'state/import.go'"))
+        XCTAssertTrue(input.firstMatch.exists, "Its input")
+        app.closeSheet()
+
+        // A subagent's call, once its run is unfolded.
+        app.scrollDown(to: app.buttons["call.tc-review"]).tap()
+        app.scrollDown(to: app.buttons["call.tc-r2"].waitToAppear()).tap()
+        XCTAssertTrue(app.element("tool.hits").waitToAppear().exists)
+        let hit = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'state/migrate.go:212'"))
+        XCTAssertTrue(hit.firstMatch.exists, "A hit names its file and line")
+        app.closeSheet()
+    }
+
     /// An agent opened from Agents shows its work, Expanded; Simplified
     /// opens its conversation in Chat.
     func testSimplifiedOnAnAgentOpensItsChat() {

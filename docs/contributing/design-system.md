@@ -49,6 +49,7 @@ The palette is defined once, as semantic tokens scoped by `data-theme` on `<html
 | Success / warning / danger / info | `--success` … | `text-success` … | `#1a7349` / `#925810` / `#b83528` / `#2563c9` | `#4eb37e` / `#e0b14a` / `#e57368` / `#6ea4f0` |
 | Soft fills (badges, banners) | `--accent-soft`, `--success-soft`, … | `bg-success-soft` | opaque tints | opaque tints |
 | Borders | `--rds-border-strong`, `--rds-border` | `border-border`, `border-border-faint` | 14% / 8% ink | 14% / 8% paper |
+| Diff lines, added / removed (iOS only for now) | `Theme.Palette.added`, `.removed` | none | `#e5f3ea` / `#fae8e5` | `#12301f` / `#3a1916` |
 
 **Contrast floor.** Every text role reads at 4.5:1 or better:
 - on every surface, in both themes;

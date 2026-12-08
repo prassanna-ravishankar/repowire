@@ -179,6 +179,14 @@ public struct RelayAPI: MeshService {
             TimelinePage.self, from: await client.data(for: client.request("peers/\(peerId)/timeline", query: query)))
     }
 
+    public func toolCall(peerId: String, callId: String, sessionId: String?, machine: String?) async throws -> ToolCallDetail {
+        guard Self.isPathSegment(peerId), Self.isPathSegment(callId) else { throw MeshError.invalidURL }
+        let query = sessionId.map { [URLQueryItem(name: "session_id", value: $0)] } ?? []
+        let client = on(machine)
+        return try Self.decoder.decode(
+            ToolCallDetail.self, from: await client.data(for: client.request("peers/\(peerId)/tool-calls/\(callId)", query: query)))
+    }
+
     /// Through the tunnel with the header: the app's stream is URLSession, not
     /// EventSource, so it never needs `?machine=`.
     public func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error> {
