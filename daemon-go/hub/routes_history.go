@@ -129,7 +129,7 @@ func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID stri
 	backend := string(peer.Backend)
 	historyBackend := backend
 	if backend != "claude-code" && backend != "codex" {
-		return historyResult{Turns: []historyTurn{}, Status: "unsupported", Backend: historyBackend, Message: historyBackend + " local history is not supported."}
+		return historyResult{Turns: []historyTurn{}, Status: "unsupported", Backend: historyBackend, Message: service.RuntimeName(historyBackend) + " local history is not supported."}
 	}
 	paths := []string{}
 	if binding != nil {

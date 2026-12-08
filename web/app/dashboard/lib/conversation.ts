@@ -40,6 +40,8 @@ export interface ConvItem {
   created_at: string;
   unread?: boolean;
   state?: string;
+  /** When the agent took the human's send (state "read"). */
+  read_at?: string;
   correlation_id?: string;
   thread_id?: string;
   in_reply_to?: string;
@@ -104,9 +106,13 @@ export interface ConversationRow {
 }
 
 /** Is the item the human's own? */
-// One word per state, as the app shows them. "open" reads by direction: an
-// agent's ask needs you; your own send waits for the agent's reply (#767).
+// One word per state, as the app shows them. The human's sends are mail: sent,
+// then read once the agent has it. "open" reads by direction: an agent's
+// question needs you; your own send, from a daemon before mail, waits for the
+// agent's reply (#767).
 const STATE_LABEL: Record<string, string> = {
+  sent: "sent",
+  read: "read",
   open: "needs you",
   answered: "answered",
   declined: "declined",
