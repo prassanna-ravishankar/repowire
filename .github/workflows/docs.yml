@@ -1,14 +1,12 @@
 name: Docs
 
+# The site describes the released binary, so it deploys from a release tag,
+# never from main. Pull requests only build it. A manual run deploys the ref
+# it is started on: pick a tag.
 on:
   push:
-    branches: [main]
-    paths:
-      - "docs/**"
-      - "docs-image/**"
-      - "charts/repowire-docs/**"
-      - "mkdocs.yml"
-      - ".github/workflows/docs.yml"
+    tags: ["v*"]
+  workflow_dispatch:
   pull_request:
     paths:
       - "docs/**"
@@ -35,9 +33,12 @@ jobs:
           retention-days: 7
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: docs-deploy
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
