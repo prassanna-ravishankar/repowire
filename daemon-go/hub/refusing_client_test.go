@@ -75,6 +75,9 @@ func TestRefusingClientMailWaitsForItsStop(t *testing.T) {
 	if plain := mailLine(MailDelivery{To: "plugin", MessageID: "msg-1", State: "queued"}); plain != "msg-1 to @plugin (queued)" {
 		t.Fatalf("other recipients keep the plain line: %q", plain)
 	}
+	if refused := mailLine(MailDelivery{To: "plugin", MessageID: "msg-2", State: "not_delivered", Note: "prompt refused; it stays unread in their inbox"}); refused != "msg-2 to @plugin not delivered: prompt refused; it stays unread in their inbox" {
+		t.Fatalf("a refused send reads as not delivered: %q", refused)
+	}
 	// Its Stop drain takes them.
 	resp, err := http.Get(s.srv.URL + "/deliveries/pending?peer_id=" + url.QueryEscape(string(hook.id)))
 	if err != nil {

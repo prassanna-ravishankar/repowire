@@ -179,7 +179,7 @@ func (d *PeerDelivery) WithOperationStore(store *state.Store) *PeerDelivery {
 // live transport → durable queue).
 type NotifyResult struct {
 	Status        string // "sent" | "queued"
-	DeliveryState string // "delivered" | "queued"
+	DeliveryState string // "delivered" | "queued" | "not_delivered" (the session refused it)
 	Reason        string // transport_delivered | recipient_busy | no_native_inbox | queued_delivery
 	FromPeerID    *proto.PeerID
 	FromPeerName  proto.DisplayName
@@ -419,17 +419,20 @@ func (d *PeerDelivery) Notify(ctx context.Context, params NotifyParams) (_ Notif
 		}
 		return NotifyResult{}, err
 	}
-	d.markPushed(ctx, msg, pull)
 	// A notify receipt that reports failure is returned, not raised: the
-	// recall was not shown, so it uses up nothing.
+	// session took nothing, so the message stays unread in its inbox and the
+	// recall, never shown, uses up nothing.
+	state, reason := "not_delivered", "injection_failed"
 	if !receiptFailed(hookDelivery) {
+		d.markPushed(ctx, msg, pull)
 		recall.Shown()
+		state, reason = "delivered", "transport_delivered"
 	}
 
 	return NotifyResult{
 		Status:                "sent",
-		DeliveryState:         "delivered",
-		Reason:                "transport_delivered",
+		DeliveryState:         state,
+		Reason:                reason,
 		FromPeerID:            fromID,
 		FromPeerName:          fromName,
 		ToPeerID:              target.PeerID,

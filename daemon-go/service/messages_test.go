@@ -458,3 +458,31 @@ func TestPushClosedReplyKeepsAReplyItCannotPush(t *testing.T) {
 		t.Fatalf("a canceled request lost the reply: %+v", got)
 	}
 }
+
+// A session that refuses a notify (a failed delivery_ack) took nothing: the
+// message stays unread for inbox/read, and the result says not delivered.
+// A receipt that never comes (an older plugin) still counts as delivered.
+func TestRefusedNotifyStaysUnreadAndIsNotDelivered(t *testing.T) {
+	ctx := context.Background()
+	alpha := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
+	beta := peerWith("repow-default-bbbb", "beta", "default", proto.StatusOnline)
+	f := &fakeTransport{ackFrame: map[string]any{"status": "failed", "detail": "prompt refused"}}
+	d, messages, _ := deliveryWithMessages(t, f, nil, alpha, beta)
+
+	res, err := d.Notify(ctx, NotifyParams{FromPeer: "alpha", ToPeer: "beta", Text: "body"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Delivered() || !res.Refused() || res.DeliveryState != "not_delivered" || res.Reason != "injection_failed" {
+		t.Fatalf("refused notify = %+v", res)
+	}
+	if msg, _ := messages.Get(ctx, res.MessageID); msg == nil || msg.ReadAt != "" {
+		t.Fatalf("refused message must stay unread: %+v", msg)
+	}
+
+	f.ackFrame = nil
+	res, err = d.Notify(ctx, NotifyParams{FromPeer: "alpha", ToPeer: "beta", Text: "body"})
+	if err != nil || !res.Delivered() {
+		t.Fatalf("no receipt must stay delivered: %+v %v", res, err)
+	}
+}

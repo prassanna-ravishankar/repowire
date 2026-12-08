@@ -76,3 +76,17 @@ func TestPluginsDefineNoToolsOfTheirOwn(t *testing.T) {
 		}
 	}
 }
+
+// Every ask and notify a plugin is handed is answered with a delivery_ack,
+// and OpenCode prompts the peer's own session through its in-process client:
+// no TUI server port, no global prompt box (#1041).
+func TestPluginsAckEveryDelivery(t *testing.T) {
+	for name, asset := range map[string]string{"opencode": opencodePlugin, "pi": piPlugin} {
+		if !strings.Contains(asset, `type: "delivery_ack"`) || strings.Count(asset, "ackDelivery(conn, data, ") != 2 {
+			t.Errorf("%s does not ack its ask and notify deliveries", name)
+		}
+	}
+	if strings.Contains(opencodePlugin, "tui/publish") || strings.Contains(opencodePlugin, "serverUrl") || !strings.Contains(opencodePlugin, "session.promptAsync({\n      path: { id: conn.sessionId }") {
+		t.Error("opencode must prompt its own session through the plugin client, not the TUI server")
+	}
+}

@@ -15,6 +15,17 @@ OpenCode's `session.status` event is the authoritative status source:
 `status=idle, turn_state=idle`. Query timeouts also clear the plugin's local
 busy flag so a failed injected prompt does not strand the peer.
 
+## Inbound mail
+
+Mail for the session arrives over the plugin's WebSocket and is handed to
+that session as a prompt through the client OpenCode gives the plugin
+(`session.promptAsync`). The client reaches OpenCode in-process, so the TUI
+needs no server port, and the message runs in the session it was sent to.
+The plugin confirms each message to the daemon (`delivery_ack`): when
+OpenCode refuses the prompt, the sender reads "not delivered" with the reason
+and the message stays unread in the session's inbox. Mail sent while the
+session is busy waits in the daemon and arrives when the turn ends.
+
 ## Tools
 
 The plugin owns no tool logic. `repowire setup` (and `repowire update`, which runs it) writes the plugin with a manifest of the agent tools this release's daemon serves (`send`, `reply`, `forward`, `wait`, `inbox`, `read`, `peers`, `spawn`, `stop`, `describe`), listed from the daemon's own tool registration, and rewrites the file whenever that differs. Each tool call is forwarded to the daemon's `/mcp` endpoint (`tools/call`) as the calling session's peer: the plugin sends `X-Repowire-Peer` with the session's `peer_id`, the nonce of its birth certificate as `X-Repowire-Identity-Proof`, and the daemon token. A certificate close to expiry is renewed before the call. The nonce is sent only in its header, never logged.

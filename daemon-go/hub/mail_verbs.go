@@ -775,11 +775,12 @@ func mailLine(d MailDelivery) string {
 	if d.Error != "" {
 		return out + " failed: " + d.Error
 	}
+	state := strings.ReplaceAll(d.State, "_", " ")
 	if d.Note != "" {
-		return out + " " + d.State + ": " + d.Note
+		return out + " " + state + ": " + d.Note
 	}
-	if d.State != "" {
-		out += " (" + d.State + ")"
+	if state != "" {
+		out += " (" + state + ")"
 	}
 	return out
 }
