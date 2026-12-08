@@ -177,7 +177,7 @@ their context or ownership materially helps: they may be occupied.
 ### `reply`
 
 ```text
-reply(message_id: str, message: str | None = None, option_id: str | None = None, attachments: list[dict] | None = None) -> str
+reply(message_id: str, message: str | None = None, option_id: str | None = None, attachments: list[dict] | None = None, withdraw: bool = False) -> str
 ```
 
 Reply to a message you received, by its `message_id` (a thread id also
@@ -194,9 +194,14 @@ sender:
 
 To decline, reply with the reason. Reply only when a reply is useful.
 
-**Reply on what you sent to withdraw it** (#1036), once it no longer needs its
-recipient. Use the id `send` printed: its `thread_id`, its `msg-...` id, or the
-human's `inbox_item`. Your message is the reason:
+**Reply on what you sent adds to it.** On a message you sent (the id `send`
+printed: its `thread_id`, its `msg-...` id, or the human's `inbox_item`), a
+reply is a follow-up to its recipient on the same thread: the agent holding
+the question, or the human, under their item. Nothing closes, and a question
+still needs its answer. The result reads `added to <thread>: ...`.
+
+**`withdraw=true` withdraws it** (#1036), once it no longer needs its
+recipient. Your message is the reason:
 
 - a send with `expect_reply` is withdrawn: it is cancelled on your authority,
   even when the human holds it, and an agent holding it is told to stop. The
@@ -206,9 +211,10 @@ human's `inbox_item`. Your message is the reason:
 The human's item leaves what needs them and their unread list on every
 surface, and stays in history as `withdrawn` or `resolved`, with you as who
 closed it and your message as why. Plain mail to an agent has nothing waiting
-on it, so withdrawing it is a 409; add to it with `send` and `in_reply_to`.
-A thread with nothing left open (answered, expired, or settled on another
-machine) is a 422. This is the sender's `ack` (#732) in the mail verbs.
+on it, so withdrawing it is a 409. Withdrawing what is not yours to withdraw,
+or a thread with nothing left open (answered, expired, or settled on another
+machine), is a 422. This is the sender's `ack` (#732) in the mail verbs, made
+explicit so that adding to a thread can never close it.
 
 ### `forward`
 

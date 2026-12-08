@@ -16,6 +16,7 @@ import (
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // defaultWithdrawReason is the cancel reason when the sender gives none.
@@ -44,9 +45,9 @@ func (h *Hub) senderPeer(from *string) *proto.Peer {
 	return nil
 }
 
-// replyOwn is reply called by the sender of id (#1036): on its own open
-// thread, or its own message to the human, it withdraws it with the reply as
-// the reason, as the sender's ack did. id is a thread id or the msg-... id
+// replyOwn is reply with withdraw=true from the sender of id (#1036): on its
+// own open thread, or its own message to the human, it withdraws it with the
+// reply as the reason, as the sender's ack did. id is a thread id or the msg-... id
 // send returned. handled is false when id is not the caller's to close, so
 // the ordinary reply runs.
 func (h *Hub) replyOwn(ctx context.Context, from, id string, message *string, attachments []map[string]any) (closed string, handled bool, err error) {
@@ -69,9 +70,71 @@ func (h *Hub) replyOwn(ctx context.Context, from, id string, message *string, at
 		if handled || err != nil {
 			return closed, true, err
 		}
-		return "", true, routeErr(http.StatusConflict, "you sent "+msg.ID+" to @"+msg.PeerName+" as mail, and nothing on it waits for them: send to them with in_reply_to to add to it")
+		return "", true, routeErr(http.StatusConflict, "you sent "+msg.ID+" to @"+msg.PeerName+" as mail, and nothing on it waits for them to withdraw; reply without withdraw to add to it")
 	}
 	return h.closeOwn(ctx, caller, id, message, attachments)
+}
+
+// followUpOwn is the sender's reply on what it sent, without withdraw: a
+// follow-up to its recipient on the same thread (the holder of an ask, the
+// human's item), as send with in_reply_to. Nothing closes. handled is false
+// when id is not something the caller sent.
+func (h *Hub) followUpOwn(ctx context.Context, delivery *service.PeerDelivery, req ReplyRequest) (ReplyResult, bool, error) {
+	caller := h.senderPeer(&req.FromPeer)
+	if caller == nil {
+		return ReplyResult{}, false, nil
+	}
+	id := strings.TrimPrefix(strings.TrimSpace(req.MessageID), "#")
+	var to, thread string
+	if strings.HasPrefix(id, "msg-") {
+		if h.messages == nil {
+			return ReplyResult{}, false, nil
+		}
+		msg, err := h.messages.Get(ctx, id)
+		if err != nil || msg == nil || msg.FromPeerID != string(caller.PeerID) || msg.PeerID == string(caller.PeerID) {
+			return ReplyResult{}, false, nil
+		}
+		to, thread = h.senderAddress(msg.PeerID, msg.PeerName), firstNonempty(msg.CorrelationID, msg.ID)
+	} else if ask, ok := h.ask.asks.Get(id); ok && ask.FromPeerID == caller.PeerID && ask.ToPeerID != caller.PeerID {
+		// The ask's holder now, after any hand-off.
+		to, thread = h.senderAddress(string(ask.ToPeerID), string(ask.ToPeerName)), id
+	} else if item := h.ownHumanItem(ctx, caller, id); item != nil {
+		// What send named a send to the human by.
+		to, thread = "human", firstNonempty(item.CorrelationID, item.ID)
+	} else {
+		return ReplyResult{}, false, nil
+	}
+	if req.OptionID != nil {
+		return ReplyResult{}, true, routeErr(http.StatusUnprocessableEntity, "option_id answers a question you hold; "+id+" is one you sent")
+	}
+	text := ""
+	if req.Message != nil {
+		text = *req.Message
+	}
+	if text == "" && len(req.Attachments) == 0 {
+		return ReplyResult{}, true, routeErr(http.StatusUnprocessableEntity, "message is required to add to "+id+"; withdraw=true withdraws it")
+	}
+	sent, err := h.sendMail(ctx, delivery, SendRequest{FromPeer: req.FromPeer, To: to, Message: text, InReplyTo: thread, Attachments: req.Attachments})
+	if err != nil {
+		return ReplyResult{}, true, err
+	}
+	if len(sent.Recipients) == 0 {
+		return ReplyResult{}, true, routeErr(http.StatusConflict, "the follow-up to "+id+" reached no one")
+	}
+	return ReplyResult{Outcome: "added", ThreadID: thread, Sent: &sent.Recipients[0]}, true, nil
+}
+
+// ownHumanItem is the human's inbox item id names when caller sent it; nil
+// otherwise.
+func (h *Hub) ownHumanItem(ctx context.Context, caller *proto.Peer, id string) *state.InboxItem {
+	if h.inbox == nil || !strings.HasPrefix(id, "inb-") {
+		return nil
+	}
+	item, err := h.inbox.Get(ctx, id)
+	if err != nil || item == nil || item.Direction != state.InboxIn || item.FromPeerID != string(caller.PeerID) {
+		return nil
+	}
+	return item
 }
 
 // closeOwn handles an ack by the sender of id: its own open ask (not one it

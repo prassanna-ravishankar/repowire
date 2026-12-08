@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -214,16 +215,16 @@ func TestAskerAckOfAnAnsweredAskWithdrawsNothing(t *testing.T) {
 	}
 }
 
-// The sender's reply on what it sent withdraws it (#1036), as its ack did
-// (#732): with legacy ack gone (#1039), reply is how a sender keeps the
-// human's inbox honest. Its message is the reason.
+// The sender's reply with withdraw=true on what it sent withdraws it (#1036),
+// as its ack did (#732): with legacy ack gone (#1039), it is how a sender
+// keeps the human's inbox honest. Its message is the reason.
 func TestSenderReplyWithdrawsWhatItSent(t *testing.T) {
 	s := newMailStack(t)
 	alpha, beta := s.agent(t, "alpha"), s.agent(t, "beta")
 	from := string(alpha.id)
 	reply := func(id, message string, want int) map[string]any {
 		t.Helper()
-		body := map[string]any{"from_peer": from, "message_id": id}
+		body := map[string]any{"from_peer": from, "message_id": id, "withdraw": true}
 		if message != "" {
 			body["message"] = message
 		}
@@ -292,10 +293,88 @@ func TestSenderReplyWithdrawsWhatItSent(t *testing.T) {
 	mail := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": from, "to": string(beta.id), "message": "fyi"})
 	reply(firstRecipient(t, mail)["message_id"].(string), "", http.StatusConflict)
 
-	// Another's mail is not the caller's to withdraw: beta's reply on what
-	// it received is an ordinary reply.
+	// Another's mail is not the caller's to withdraw: beta's withdraw is
+	// refused, and its plain reply is an ordinary reply.
+	s.mail(t, "reply", http.StatusUnprocessableEntity, map[string]any{"from_peer": string(beta.id), "message_id": firstRecipient(t, mail)["message_id"], "message": "x", "withdraw": true})
 	got := s.mail(t, "reply", http.StatusOK, map[string]any{"from_peer": string(beta.id), "message_id": firstRecipient(t, mail)["message_id"], "message": "thanks"})
 	if got["outcome"] != "sent" {
 		t.Fatalf("the recipient's reply = %+v", got)
+	}
+}
+
+// The sender's plain reply on what it sent never withdraws it (#1052): it
+// adds to the thread, the holder and the human's thread get the follow-up,
+// and the question stays open and needing them.
+func TestSenderPlainReplyNeverWithdraws(t *testing.T) {
+	s := newMailStack(t)
+	alpha, beta := s.agent(t, "alpha"), s.agent(t, "beta")
+	from := string(alpha.id)
+	ctx := context.Background()
+
+	// To the human, by every id send gave.
+	asked := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": from, "to": "human", "message": "build it?", "expect_reply": true})
+	cid := asked["thread_id"].(string)
+	for _, id := range []string{cid, firstRecipient(t, asked)["inbox_item"].(string)} {
+		got := s.mail(t, "reply", http.StatusOK, map[string]any{"from_peer": from, "message_id": id, "message": "also, the file is X"})
+		if got["outcome"] != "added" || got["thread_id"] != cid {
+			t.Fatalf("plain own reply by %s = %+v", id, got)
+		}
+	}
+	if ask, _ := s.asks.Get(cid); ask.Closed {
+		t.Fatalf("a plain reply closed the question: %+v", ask)
+	}
+	if item := s.itemFor(t, cid); item.Resolution != "" || item.ReadAt != "" {
+		t.Fatalf("a plain reply settled the human's item: %+v", item)
+	}
+	if open := decodeBody(t, httpGet(t, s.srv.URL+"/inbox?needs_reply=1")); len(anyList(open["items"])) != 1 {
+		t.Fatalf("the question no longer needs the human: %+v", open)
+	}
+	items, _ := s.store.ListInbox(ctx, state.InboxFilter{})
+	followUps := 0
+	for _, it := range items {
+		if it.Text == "also, the file is X" && it.InReplyTo == cid {
+			followUps++
+		}
+	}
+	if followUps != 2 {
+		t.Fatalf("the human has no follow-up on the thread: %+v", items)
+	}
+
+	// Mail to the human (no thread): the follow-up threads under it, and
+	// it is not resolved.
+	note := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": from, "to": "human", "message": "CI is red"})
+	noteItem := firstRecipient(t, note)["inbox_item"].(string)
+	if got := s.mail(t, "reply", http.StatusOK, map[string]any{"from_peer": from, "message_id": noteItem, "message": "it was flaky"}); got["outcome"] != "added" {
+		t.Fatalf("plain own reply on mail to the human = %+v", got)
+	}
+	if item, _ := s.store.InboxItem(ctx, noteItem); item.Resolution != "" {
+		t.Fatalf("a plain reply resolved the human's mail: %+v", item)
+	}
+	items, _ = s.store.ListInbox(ctx, state.InboxFilter{})
+	threaded := false
+	for _, it := range items {
+		threaded = threaded || it.Text == "it was flaky" && it.InReplyTo == noteItem
+	}
+	if !threaded {
+		t.Fatalf("the follow-up is not under the human's mail: %+v", items)
+	}
+
+	// To an agent: the holder gets the follow-up on the thread, and still
+	// holds the question.
+	held := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": from, "to": string(beta.id), "message": "look at this", "expect_reply": true})
+	thread := held["thread_id"].(string)
+	for _, id := range []string{thread, firstRecipient(t, held)["message_id"].(string)} {
+		if got := s.mail(t, "reply", http.StatusOK, map[string]any{"from_peer": from, "message_id": id, "message": "also " + id}); got["outcome"] != "added" {
+			t.Fatalf("plain own reply by %s = %+v", id, got)
+		}
+		beta.waitFrame(func(f map[string]any) bool { return strings.Contains(fmt.Sprint(f["text"]), "also "+id) })
+	}
+	if ask, _ := s.asks.Get(thread); ask.Closed || ask.ToPeerID != beta.id {
+		t.Fatalf("a plain reply closed or moved the question: %+v", ask)
+	}
+	// A plain reply carries words; empty is refused, never a withdraw.
+	s.mail(t, "reply", http.StatusUnprocessableEntity, map[string]any{"from_peer": from, "message_id": thread})
+	if ask, _ := s.asks.Get(thread); ask.Closed {
+		t.Fatal("an empty own reply withdrew the question")
 	}
 }

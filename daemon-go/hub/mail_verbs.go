@@ -80,6 +80,10 @@ type ReplyRequest struct {
 	Message     *string          `json:"message,omitempty"`
 	OptionID    *string          `json:"option_id,omitempty"`
 	Attachments []map[string]any `json:"attachments,omitempty"`
+	// Withdraw, from the sender of MessageID, withdraws what it sent with
+	// Message as the reason (#1036). Without it the sender's reply adds to
+	// what it sent and closes nothing.
+	Withdraw bool `json:"withdraw,omitempty"`
 }
 
 // ReplyResult says what the reply did: "answered" or "replied" (an open ask
@@ -521,12 +525,24 @@ func (h *Hub) replyMail(ctx context.Context, delivery *service.PeerDelivery, req
 	if err := service.CheckMessage(req.Message); err != nil {
 		return ReplyResult{}, err
 	}
-	// The sender's reply on what it sent withdraws it (#1036, withdraw.go).
-	if closed, handled, err := h.replyOwn(ctx, req.FromPeer, req.MessageID, req.Message, req.Attachments); handled {
+	// withdraw=true: the sender withdraws what it sent (#1036, withdraw.go).
+	// Only on request: a withdraw is never what a reply means by default.
+	if req.Withdraw {
+		if req.OptionID != nil {
+			return ReplyResult{}, routeErr(http.StatusUnprocessableEntity, "withdraw takes a reason as message, not option_id")
+		}
+		closed, handled, err := h.replyOwn(ctx, req.FromPeer, req.MessageID, req.Message, req.Attachments)
 		if err != nil {
 			return ReplyResult{}, err
 		}
+		if !handled {
+			return ReplyResult{}, routeErr(http.StatusUnprocessableEntity, "withdraw closes what you sent while it waits on its recipient; "+strings.TrimSpace(req.MessageID)+" is not that")
+		}
 		return ReplyResult{Outcome: closed, ThreadID: strings.TrimPrefix(strings.TrimSpace(req.MessageID), "#")}, nil
+	}
+	// The sender's plain reply on what it sent adds to it.
+	if result, handled, err := h.followUpOwn(ctx, delivery, req); handled {
+		return result, err
 	}
 	ref, me, err := h.resolveMail(ctx, req.FromPeer, req.MessageID)
 	if err != nil {
@@ -538,9 +554,8 @@ func (h *Hub) replyMail(ctx context.Context, delivery *service.PeerDelivery, req
 	}
 	from := req.FromPeer
 	if ask, ok := h.ask.asks.Get(ref.thread); ok && ref.msg == nil && me != nil && ask.FromPeerID == me.PeerID {
-		// Nothing left on it to withdraw (it closed, or the other machine
-		// settles it): a reply only adds to it.
-		return ReplyResult{}, routeErr(http.StatusUnprocessableEntity, "you sent thread "+ref.id+" and nothing on it is open to withdraw; use send to @"+string(ask.ToPeerName)+" with in_reply_to to add to it")
+		// An ask to itself: there is no one else to add to it for.
+		return ReplyResult{}, routeErr(http.StatusUnprocessableEntity, "you sent thread "+ref.id+" to yourself; reply with withdraw=true to withdraw it")
 	}
 	if ask := h.replyableAsk(ref.thread, me); ask != nil {
 		switch {
@@ -701,6 +716,7 @@ type mcpReplyArgs struct {
 	Message     *string          `json:"message,omitempty" jsonschema:"Your reply. To decline, reply with the reason"`
 	OptionID    *string          `json:"option_id,omitempty" jsonschema:"The option you choose, for a structured question"`
 	Attachments []map[string]any `json:"attachments,omitempty"`
+	Withdraw    bool             `json:"withdraw,omitempty" jsonschema:"On a message you sent: withdraw it, with message as the reason, once it no longer needs its recipient. Without it, your reply adds to what you sent"`
 }
 type mcpForwardArgs struct {
 	MessageID string `json:"message_id" jsonschema:"The message to hand on (msg-...)"`
@@ -727,8 +743,8 @@ func registerMCPMailTools(srv *mcp.Server, h *Hub, delivery *service.PeerDeliver
 		}
 		return sendToolResult(result), nil
 	})
-	addMCPTool(srv, "reply", "Reply to a message you received, by its message_id: it goes to the sender on the message's thread. option_id answers a structured question. To decline, reply with the reason. Nothing needs closing: reply only when a reply is useful. On a message you sent (its message_id or thread_id), reply withdraws it once it no longer needs its recipient, with your message as the reason.", func(ctx context.Context, caller string, a mcpReplyArgs) (string, error) {
-		result, err := h.replyMail(ctx, delivery, ReplyRequest{FromPeer: caller, MessageID: a.MessageID, Message: a.Message, OptionID: a.OptionID, Attachments: a.Attachments})
+	addMCPTool(srv, "reply", "Reply to a message you received, by its message_id: it goes to the sender on the message's thread. option_id answers a structured question. To decline, reply with the reason. Nothing needs closing: reply only when a reply is useful. On a message you sent (its message_id or thread_id), reply adds to it, and the thread stays open; withdraw=true withdraws it instead, with your message as the reason.", func(ctx context.Context, caller string, a mcpReplyArgs) (string, error) {
+		result, err := h.replyMail(ctx, delivery, ReplyRequest{FromPeer: caller, MessageID: a.MessageID, Message: a.Message, OptionID: a.OptionID, Attachments: a.Attachments, Withdraw: a.Withdraw})
 		if err != nil {
 			return "", err
 		}
@@ -737,6 +753,8 @@ func registerMCPMailTools(srv *mcp.Server, h *Hub, delivery *service.PeerDeliver
 			return result.Outcome + " on thread " + result.ThreadID, nil
 		case service.ResolutionWithdrawn, service.ResolutionResolved:
 			return result.Outcome + " " + result.ThreadID + ": it no longer waits on its recipient", nil
+		case "added":
+			return "added to " + result.ThreadID + ": " + mailLine(*result.Sent), nil
 		}
 		return "sent " + mailLine(*result.Sent), nil
 	})

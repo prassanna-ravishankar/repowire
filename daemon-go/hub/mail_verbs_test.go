@@ -113,9 +113,12 @@ func TestSendIsMailAndReplyGoesToTheSender(t *testing.T) {
 	if rec == nil || rec.InReplyTo != mid || rec.FromPeerID != string(beta.id) {
 		t.Fatalf("alpha's record of the reply = %+v", rec)
 	}
-	// Only the recipient replies to a message. Its sender's reply would
-	// withdraw it (#1036), and plain mail has nothing waiting to withdraw.
-	s.mail(t, "reply", http.StatusConflict, map[string]any{"from_peer": string(alpha.id), "message_id": mid, "message": "me too"})
+	// Its sender's reply adds to it (#1052); a withdraw finds nothing
+	// waiting on plain mail (#1036).
+	if got := s.mail(t, "reply", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "message_id": mid, "message": "me too"}); got["outcome"] != "added" {
+		t.Fatalf("the sender's reply on its mail = %+v", got)
+	}
+	s.mail(t, "reply", http.StatusConflict, map[string]any{"from_peer": string(alpha.id), "message_id": mid, "message": "me too", "withdraw": true})
 	s.mail(t, "wait", http.StatusUnprocessableEntity, map[string]any{"from_peer": string(alpha.id), "id": mid})
 	s.mail(t, "reply", http.StatusConflict, map[string]any{"from_peer": string(beta.id), "message_id": mid, "option_id": "a"})
 
@@ -500,9 +503,8 @@ func TestMailVerbsRefuseOutsiders(t *testing.T) {
 	if ask, _ := s.asks.Get(thread); ask.Closed || ask.ToPeerID != beta.id {
 		t.Fatalf("the ask moved: %+v", ask)
 	}
-	// The asker's reply on its own thread withdraws it (#1036); adding to it
-	// is send with in_reply_to.
-	if got := s.mail(t, "reply", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "message_id": thread, "message": "not needed"}); got["outcome"] != "withdrawn" {
+	// The asker's reply with withdraw=true withdraws its own thread (#1036).
+	if got := s.mail(t, "reply", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "message_id": thread, "message": "not needed", "withdraw": true}); got["outcome"] != "withdrawn" {
 		t.Fatalf("the asker's reply = %+v", got)
 	}
 }

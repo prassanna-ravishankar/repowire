@@ -297,3 +297,26 @@ func captureOutput(t *testing.T, run func()) (string, string) {
 	run()
 	return stopOut(), stopErr()
 }
+
+// --withdraw asks the daemon to withdraw what the agent sent, the rest of the
+// line as the reason; without it a reply never carries withdraw.
+func TestReplyWithdrawIsExplicit(t *testing.T) {
+	asPerson(t)
+	t.Setenv("TMUX_PANE", "%3")
+	c, got := fakeDaemon(t, http.StatusOK)
+	captureOutput(t, func() {
+		if code := replyAs(c, []string{"ask-1", "found", "it", "--withdraw"}); code != 0 {
+			t.Fatal("reply --withdraw failed")
+		}
+		if code := replyAs(c, []string{"ask-1", "--withdraw"}); code != 0 {
+			t.Fatal("reply --withdraw without a reason failed")
+		}
+		if code := replyAs(c, []string{"ask-1", "also", "this"}); code != 0 {
+			t.Fatal("plain reply failed")
+		}
+	})
+	if len(*got) != 3 || !strings.Contains((*got)[0], `"message":"found it"`) || !strings.Contains((*got)[0], `"withdraw":true`) ||
+		!strings.Contains((*got)[1], `"withdraw":true`) || strings.Contains((*got)[2], "withdraw") {
+		t.Fatalf("requests = %v", *got)
+	}
+}
