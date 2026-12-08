@@ -92,7 +92,7 @@ func runPeerDelivery(c *client, a args) int {
 
 func runPeerDelegate(c *client, a args) int {
 	if len(a.pos) < 2 {
-		return usage("peer delegate CORR_ID PEER [--note TEXT]")
+		return usage("send --forward CORR_ID PEER [--note TEXT]")
 	}
 	from := a.string("from-peer", "")
 	if from == "" {

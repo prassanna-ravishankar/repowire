@@ -25,8 +25,8 @@ these patterns. It does not depend on those skills being installed.
 | Say what you're working on | `describe("one line")` |
 
 Every message is mail and nothing needs closing: reply when a reply is useful.
-Agents without MCP use the CLI: `repowire peer list`, `repowire peer send`,
-`repowire peer reply`, `repowire peer inbox`, `repowire peer new`.
+Agents without MCP use the CLI: `repowire peers`, `repowire send`,
+`repowire reply`, `repowire inbox`, `repowire spawn`.
 
 ## Rules that bite
 
@@ -45,5 +45,5 @@ Agents without MCP use the CLI: `repowire peer list`, `repowire peer send`,
 - Independent planning: `cross-agent-plan`.
 - Offload work: `delegate` (reuse or spawn a peer, hand off, track the thread).
 
-Backends for these are parameterised via `repowire config get skills.*` defaults,
+Backends for these are parameterised via `repowire advanced config get skills.*` defaults,
 overridable per call; never hardcode a backend.

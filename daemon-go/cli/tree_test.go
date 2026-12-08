@@ -2,7 +2,10 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -26,10 +29,10 @@ func TestTopLevelIsThirteenCommands(t *testing.T) {
 func TestOldNamesMapToTheirReplacements(t *testing.T) {
 	for old, want := range map[string]string{
 		"peer send": "send", "peer list": "peers list", "peer new": "spawn", "peer forward": "send --forward",
-		"peer ack": "reply", "peer messages": "inbox", "jobs list": "advanced jobs list", "config check": "status --check",
+		"peer ack": "reply ID MESSAGE", "peer decline": "reply ID --decline REASON", "peer messages": "inbox", "jobs list": "advanced jobs list", "config check": "status --check",
 		"config path": "advanced config path", "service install": "daemon start", "hooks install": "setup claude",
 		"codex uninstall": "uninstall codex", "telegram start": "daemon run telegram", "doctor": "status --check",
-		"inbox show": "inbox read --peek", "link": "setup link", "route show": "advanced route show",
+		"inbox show": "inbox read --human --peek", "inbox list": "inbox --human", "link": "setup link", "route show": "advanced route show",
 	} {
 		if got := replacement(old); got != want {
 			t.Errorf("replacement(%q) = %q, want %q", old, got, want)
@@ -79,17 +82,146 @@ func TestSendForwardBecomesTheForwardHandler(t *testing.T) {
 func TestMailOwnerFollowsContext(t *testing.T) {
 	t.Setenv("TMUX_PANE", "")
 	owner, rest, err := mailOwner(nil, []string{"--unread"})
-	if err != nil || owner != "" || !slices.Equal(rest, []string{"--unread"}) {
-		t.Fatalf("plain terminal: %q %v %v", owner, rest, err)
+	if err != nil || !owner.human() || !slices.Equal(rest, []string{"--unread"}) {
+		t.Fatalf("plain terminal: %+v %v %v", owner, rest, err)
 	}
 	owner, _, _ = mailOwner(nil, []string{"--peer", "worker"})
-	if owner != "worker" {
-		t.Fatalf("--peer: %q", owner)
+	if owner.id != "worker" {
+		t.Fatalf("--peer: %+v", owner)
 	}
 	t.Setenv("TMUX_PANE", "%1")
 	owner, rest, _ = mailOwner(nil, []string{"--human", "--all"})
-	if owner != "" || !slices.Equal(rest, []string{"--all"}) {
-		t.Fatalf("--human: %q %v", owner, rest)
+	if !owner.human() || !slices.Equal(rest, []string{"--all"}) {
+		t.Fatalf("--human: %+v %v", owner, rest)
+	}
+}
+
+// fakeDaemon answers the pane lookup with paneStatus (200 names an agent)
+// and records every other request with its body.
+func fakeDaemon(t *testing.T, paneStatus int) (*client, *[]string) {
+	t.Helper()
+	var got []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/peers/by-pane/") {
+			if paneStatus != http.StatusOK {
+				w.WriteHeader(paneStatus)
+				_ = json.NewEncoder(w).Encode(map[string]any{"detail": "pane lookup failed"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-1-worker", "display_name": "app-claude-code"})
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		got = append(got, r.Method+" "+r.URL.RequestURI()+" "+string(raw))
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "items": []any{}, "messages": []any{}, "id": "inb-1"})
+	}))
+	t.Cleanup(server.Close)
+	return &client{base: server.URL, http: server.Client()}, &got
+}
+
+// Only a 404 for the pane means a person's terminal, said on stderr; any
+// other failure stops the command before it reads or answers anything.
+func TestMailOwnerFallsBackToTheHumanOnlyOnA404(t *testing.T) {
+	t.Setenv("TMUX_PANE", "%9")
+	c, got := fakeDaemon(t, http.StatusInternalServerError)
+	_, stderr := captureOutput(t, func() {
+		if code := replyAs(c, []string{"inb-1", "yes"}); code == 0 {
+			t.Fatal("reply after a failed pane lookup succeeded")
+		}
+	})
+	if len(*got) != 0 || !strings.Contains(stderr, "--peer NAME or --human") {
+		t.Fatalf("500: requests %v, stderr %q", *got, stderr)
+	}
+
+	c, got = fakeDaemon(t, http.StatusNotFound)
+	_, stderr = captureOutput(t, func() {
+		if code := replyAs(c, []string{"inb-1", "yes"}); code != 0 {
+			t.Fatal("reply as the human failed")
+		}
+	})
+	if !strings.Contains(stderr, "acting as you (human)") || len(*got) != 1 || !strings.HasPrefix((*got)[0], "POST /inbox/inb-1/reply ") {
+		t.Fatalf("404: requests %v, stderr %q", *got, stderr)
+	}
+}
+
+// A registered pane acts as its agent, addressed by peer_id; the header
+// names it by display name.
+func TestAnAgentPaneUsesThePeerID(t *testing.T) {
+	t.Setenv("TMUX_PANE", "%3")
+	c, got := fakeDaemon(t, http.StatusOK)
+	stdout, _ := captureOutput(t, func() {
+		if code := inboxAs(c, nil); code != 0 {
+			t.Fatal("inbox failed")
+		}
+		if code := replyAs(c, []string{"msg-1", "done"}); code != 0 {
+			t.Fatal("reply failed")
+		}
+	})
+	if !strings.HasPrefix(stdout, "Inbox: app-claude-code\n") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+	if len(*got) != 2 || !strings.Contains((*got)[0], "peer=repow-1-worker") || !strings.Contains((*got)[1], `"from_peer":"repow-1-worker"`) {
+		t.Fatalf("requests = %v", *got)
+	}
+}
+
+// At a plain terminal, read --peek ID shows the item and leaves it unread,
+// and reply --option answers a choice.
+func TestHumanReadPeekAndReplyOption(t *testing.T) {
+	t.Setenv("TMUX_PANE", "")
+	c, got := fakeDaemon(t, http.StatusOK)
+	captureOutput(t, func() {
+		if code := inboxAs(c, []string{"read", "--peek", "inb-1"}); code != 0 {
+			t.Fatal("read --peek failed")
+		}
+		if code := inboxAs(c, []string{"read", "inb-1", "--peek"}); code != 0 {
+			t.Fatal("read ID --peek failed")
+		}
+		if code := replyAs(c, []string{"inb-1", "--option", "b"}); code != 0 {
+			t.Fatal("reply --option failed")
+		}
+	})
+	if len(*got) != 3 || !strings.HasPrefix((*got)[0], "GET /inbox/inb-1 ") || !strings.HasPrefix((*got)[1], "GET /inbox/inb-1 ") ||
+		!strings.Contains((*got)[2], `"option_id":"b"`) {
+		t.Fatalf("requests = %v", *got)
+	}
+}
+
+// peers alone lists; peers with a word it does not know fails, rather than
+// listing as if the word were not there.
+func TestPeersRejectsAnUnknownSubcommand(t *testing.T) {
+	_, stderr := captureOutput(t, func() {
+		if code := executeRoot([]string{"peers", "send", "bob", "hi"}); code == 0 {
+			t.Fatal("peers send bob hi succeeded")
+		}
+	})
+	if !strings.Contains(stderr, `unknown peers command "send"`) {
+		t.Fatalf("stderr = %q", stderr)
+	}
+}
+
+// An agent declines with reply --decline; the human cannot.
+func TestReplyDecline(t *testing.T) {
+	t.Setenv("TMUX_PANE", "%3")
+	c, got := fakeDaemon(t, http.StatusOK)
+	captureOutput(t, func() {
+		if code := replyAs(c, []string{"ask-1", "--decline", "not mine"}); code != 0 {
+			t.Fatal("agent decline failed")
+		}
+		if code := replyAs(c, []string{"--human", "inb-1", "--decline", "no"}); code == 0 {
+			t.Fatal("human decline succeeded")
+		}
+	})
+	if len(*got) != 1 || !strings.HasPrefix((*got)[0], "POST /decline ") || !strings.Contains((*got)[0], `"reason":"not mine"`) || !strings.Contains((*got)[0], `"from_peer":"repow-1-worker"`) {
+		t.Fatalf("requests = %v", *got)
+	}
+}
+
+// setup takes the backend name too, as uninstall does.
+func TestSetupTakesTheBackendName(t *testing.T) {
+	cmd, _, err := newRootCommand().Find([]string{"setup", "claude-code"})
+	if err != nil || cmd.Name() != "claude" {
+		t.Fatalf("setup claude-code found %v, %v", cmd, err)
 	}
 }
 

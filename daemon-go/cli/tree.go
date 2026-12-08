@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -56,12 +57,16 @@ func setupCommand() *cobra.Command {
 	cmd := leafCmd("setup [RUNTIME] [flags]", "Install Repowire and connect every detected agent runtime, or only RUNTIME", "setup", runSetup)
 	for _, rt := range runtimeBackends {
 		name, backend := rt.name, rt.backend
-		cmd.AddCommand(leafCmd(name, "Connect "+name+" only", "", func(args []string) int {
+		child := leafCmd(name, "Connect "+name+" only", "", func(args []string) int {
 			if len(args) > 0 {
 				return usage("setup " + name)
 			}
 			return runRuntimeInstall(backend, []string{"install"})
-		}))
+		})
+		if backend != name {
+			child.Aliases = []string{backend}
+		}
+		cmd.AddCommand(child)
 	}
 	cmd.AddCommand(leafCmd("link --pane PANE --backend BACKEND [flags]", "Link an existing tmux pane to the mesh", "link", runLink))
 	for _, surface := range []string{"telegram", "slack"} {
@@ -160,6 +165,9 @@ func peersCommand() *cobra.Command {
 				return c.Help()
 			}
 		}
+		if a := parse(args, peerBoolFlags...); len(a.pos) > 0 {
+			return fmt.Errorf("unknown peers command %q; see repowire peers --help", a.pos[0])
+		}
 		return codeError(runPeer(append([]string{"list"}, args...)))
 	}
 	return cmd
@@ -249,11 +257,17 @@ func sendArgv(argv []string) []string {
 	return append([]string{"send"}, argv...)
 }
 
-// mailOwner says whose mail a bare inbox or reply means: --peer names an
-// agent, --human means you; otherwise the agent registered for this tmux
-// pane, or you at a terminal no agent runs in. It returns the agent's name,
-// or "" for you, and argv without --human.
-func mailOwner(c *client, argv []string) (string, []string, error) {
+// mailbox is whose mail a command reads or answers: an agent, by peer_id
+// (its display name only for the "Inbox:" line), or the human when id is "".
+type mailbox struct{ id, name string }
+
+func (m mailbox) human() bool { return m.id == "" }
+
+// mailOwner picks the mailbox: --human, --peer NAME, else the agent
+// registered to this tmux pane. A pane the daemon says no agent holds (404)
+// is a person's terminal, said on stderr; any other failure to look the pane
+// up stops the command, so an agent never acts as the human by accident.
+func mailOwner(c *client, argv []string) (mailbox, []string, error) {
 	var rest []string
 	human := false
 	for _, arg := range argv {
@@ -264,21 +278,29 @@ func mailOwner(c *client, argv []string) (string, []string, error) {
 		rest = append(rest, arg)
 	}
 	if human {
-		return "", rest, nil
+		return mailbox{}, rest, nil
 	}
 	if peer := parse(rest, inboxBoolFlags...).string("peer", ""); peer != "" {
-		return peer, rest, nil
+		return mailbox{id: peer, name: peer}, rest, nil
 	}
 	pane := os.Getenv("TMUX_PANE")
 	if pane == "" {
-		return "", rest, nil
+		return mailbox{}, rest, nil
 	}
 	peer, err := c.request(http.MethodGet, "/peers/by-pane/"+url.PathEscape(pane), nil)
-	if err != nil {
-		// A pane no agent registered is a person's terminal.
-		return "", rest, nil
+	var de *daemonError
+	if errors.As(err, &de) && de.status == http.StatusNotFound {
+		fmt.Fprintf(os.Stderr, "repowire: no agent is registered to tmux pane %s; acting as you (human)\n", pane)
+		return mailbox{}, rest, nil
 	}
-	return first(stringValue(peer, "display_name"), stringValue(peer, "name"), stringValue(peer, "peer_id")), rest, nil
+	if err != nil {
+		return mailbox{}, nil, fmt.Errorf("could not tell which agent tmux pane %s is: %w (pass --peer NAME or --human)", pane, err)
+	}
+	id := first(stringValue(peer, "peer_id"), stringValue(peer, "display_name"), stringValue(peer, "name"))
+	if id == "" {
+		return mailbox{}, nil, fmt.Errorf("the daemon named no agent for tmux pane %s (pass --peer NAME or --human)", pane)
+	}
+	return mailbox{id: id, name: first(stringValue(peer, "display_name"), stringValue(peer, "name"), id)}, rest, nil
 }
 
 var inboxBoolFlags = []string{"unread", "json", "all", "needs", "peek"}
@@ -290,6 +312,10 @@ func runInboxCommand(argv []string) int {
 	if err != nil {
 		return fatal(err)
 	}
+	return inboxAs(c, argv)
+}
+
+func inboxAs(c *client, argv []string) int {
 	owner, argv, err := mailOwner(c, argv)
 	if err != nil {
 		return fatal(err)
@@ -300,14 +326,18 @@ func runInboxCommand(argv []string) int {
 	}
 	a := parse(argv, inboxBoolFlags...)
 	if !a.bool("json") && !reading {
-		fmt.Println("Inbox:", map[bool]string{true: "you", false: owner}[owner == ""])
+		fmt.Println("Inbox:", map[bool]string{true: "you", false: owner.name}[owner.human()])
 	}
-	if owner == "" {
+	if owner.human() {
 		if reading {
 			if len(a.pos) != 1 {
-				return usage("inbox read ID [--json]")
+				return usage("inbox read ID [--peek] [--json]")
 			}
-			if code := inboxCommand(c, append([]string{"show"}, argv...)); code != 0 || a.bool("peek") {
+			show := []string{"show", a.pos[0]}
+			if a.bool("json") {
+				show = append(show, "--json")
+			}
+			if code := inboxCommand(c, show); code != 0 || a.bool("peek") {
 				return code
 			}
 			if _, err := c.request(http.MethodPost, "/inbox/"+url.PathEscape(a.pos[0])+"/read", map[string]any{"surface": "cli"}); err != nil {
@@ -318,12 +348,12 @@ func runInboxCommand(argv []string) int {
 		return inboxCommand(c, append([]string{"list"}, argv...))
 	}
 	if !hasFlag(argv, "peer") {
-		argv = append(argv, "--peer", owner)
+		argv = append(argv, "--peer", owner.id)
 	}
 	if reading {
-		return runPeer(append([]string{"read"}, argv...))
+		return peerCommand(c, append([]string{"read"}, argv...))
 	}
-	return runPeer(append([]string{"messages"}, argv...))
+	return peerCommand(c, append([]string{"messages"}, argv...))
 }
 
 // runReply answers a message as the agent mailOwner picks, or as you.
@@ -332,11 +362,18 @@ func runReply(argv []string) int {
 	if err != nil {
 		return fatal(err)
 	}
+	return replyAs(c, argv)
+}
+
+func replyAs(c *client, argv []string) int {
 	owner, argv, err := mailOwner(c, argv)
 	if err != nil {
 		return fatal(err)
 	}
-	if owner == "" {
+	if owner.human() {
+		if hasFlag(argv, "decline") {
+			return usage("reply ID --decline REASON (an agent's; you answer or leave an ask)")
+		}
 		return inboxCommand(c, append([]string{"reply"}, argv...))
 	}
 	var rest []string
@@ -351,9 +388,15 @@ func runReply(argv []string) int {
 		rest = append(rest, argv[i])
 	}
 	if !hasFlag(rest, "from-peer") {
-		rest = append(rest, "--from-peer", owner)
+		rest = append(rest, "--from-peer", owner.id)
 	}
-	return runPeer(append([]string{"reply"}, rest...))
+	if a := parse(rest, "json"); a.string("decline", "") != "" {
+		if len(a.pos) != 1 {
+			return usage("reply ID --decline REASON")
+		}
+		return peerCommand(c, []string{"decline", a.pos[0], "--reason", a.string("decline", ""), "--from-peer", a.string("from-peer", "")})
+	}
+	return peerCommand(c, append([]string{"reply"}, rest...))
 }
 
 func hasFlag(argv []string, name string) bool {

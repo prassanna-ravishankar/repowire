@@ -194,11 +194,20 @@ func runPeer(argv []string) int {
 	if len(argv) == 0 {
 		return usage(peerUsage)
 	}
-	a := parse(argv[1:], peerBoolFlags...)
 	c, err := newClient()
 	if err != nil {
 		return fatal(err)
 	}
+	return peerCommand(c, argv)
+}
+
+// peerCommand runs one peers subcommand against c.
+func peerCommand(c *client, argv []string) int {
+	if len(argv) == 0 {
+		return usage(peerUsage)
+	}
+	a := parse(argv[1:], peerBoolFlags...)
+	var err error
 	switch argv[0] {
 	case "list":
 		q := url.Values{}
@@ -473,7 +482,7 @@ func runPeer(argv []string) int {
 		return peerPoll(c, a, "/deliveries/pending", "deliveries")
 	case "ack":
 		if len(a.pos) < 1 {
-			return usage("peer ack CORR_ID [-m MESSAGE]")
+			return usage("reply CORR_ID [MESSAGE]")
 		}
 		from := a.string("from-peer", "")
 		if from == "" {
@@ -494,7 +503,7 @@ func runPeer(argv []string) int {
 		return 0
 	case "decline":
 		if len(a.pos) < 1 || a.string("reason", "") == "" {
-			return usage("peer decline CORR_ID --reason REASON")
+			return usage("reply CORR_ID --decline REASON")
 		}
 		from := a.string("from-peer", "")
 		if from == "" {

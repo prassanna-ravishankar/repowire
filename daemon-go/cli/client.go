@@ -126,10 +126,19 @@ func (c *client) request(method, path string, body any) (map[string]any, error) 
 		if result != nil && result["detail"] != nil {
 			detail = fmt.Sprint(result["detail"])
 		}
-		return nil, fmt.Errorf("%s", detail)
+		return nil, &daemonError{status: resp.StatusCode, detail: detail}
 	}
 	return decodeResponse(raw)
 }
+
+// daemonError is a daemon answer outside 2xx: its detail, and the status
+// for a caller that tells a 404 from a failure.
+type daemonError struct {
+	status int
+	detail string
+}
+
+func (e *daemonError) Error() string { return e.detail }
 
 // maxResponse is the largest daemon response the CLI reads.
 const maxResponse = 16 << 20

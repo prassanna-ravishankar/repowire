@@ -14,7 +14,7 @@ const STEPS = [
   },
   {
     title: "Check they found each other",
-    lines: ["repowire peers"],
+    lines: ["repowire peer list"],
     note: <>Claude Code registers on session start, Codex when its thread opens.</>,
   },
   {

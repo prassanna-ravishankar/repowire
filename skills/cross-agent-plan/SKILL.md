@@ -13,13 +13,13 @@ so the planning perspective is genuinely independent.
 1. **Explicit argument**: if the user named a backend, use it.
 2. **Configured default**: else
    ```bash
-   repowire config get skills.default_planner_backend
+   repowire advanced config get skills.default_planner_backend
    ```
    (Empty output means unset.)
 3. **Safe fallback**: else pick an online peer on a backend *different from yours*,
    or ask the user. Never default to your own backend; never hardcode one.
 
-See who is available and on which backend: `peers()` (MCP) or `repowire peer list` (CLI).
+See who is available and on which backend: `peers()` (MCP) or `repowire peers` (CLI).
 
 ## Run the planning round
 

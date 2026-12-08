@@ -33,7 +33,8 @@ repowire setup telegram|slack
 repowire setup [--git-hooks] [--relay] [--experimental-channels] [--http-mcp] [--update-checks|--no-update-checks] [--no-service] [--non-interactive]
 ```
 
-One-time install. With no runtime named, it detects Claude Code, Codex, OpenCode,
+One-time install. `setup RUNTIME` connects one runtime (`claude-code` works
+for `claude`, as in `uninstall`). With no runtime named, it detects Claude Code, Codex, OpenCode,
 and Pi; wires each available transport; configures `/mcp` plus the stdio identity
 shim; and installs the Go daemon as a user service.
 
@@ -192,7 +193,7 @@ repowire peers deliveries [--peer-id ID | --pane-id PANE | --peer NAME] [--json]
 
 A bare `repowire peers` lists, taking `list`'s flags.
 
-`peers whoami`, `peers asks`, `peers deliveries`, `peers ack`, and `peers decline` are shellable mesh diagnostics. They wrap daemon HTTP endpoints and automatically use the local `daemon.auth_token` when configured. Identity resolves in this order: explicit `--peer-id` → `--pane-id` → `$TMUX_PANE` → `--peer NAME`.
+`peers whoami`, `peers asks` and `peers deliveries` are shellable mesh diagnostics. They wrap daemon HTTP endpoints and automatically use the local `daemon.auth_token` when configured. Identity resolves in this order: explicit `--peer-id` → `--pane-id` → `$TMUX_PANE` → `--peer NAME`.
 
 Commands that need a sender identity resolve `$TMUX_PANE` to its registered canonical `peer_id`; they fail with a registration hint instead of lazily creating another runtime identity. Outside tmux they use the explicit `repowire-cli` admin identity.
 
@@ -281,9 +282,10 @@ repowire send --forward MESSAGE_ID TO [--note TEXT]
 ```bash
 repowire reply MESSAGE_ID MESSAGE [--peer NAME | --human] [--json]
 repowire reply MESSAGE_ID --option ID [MESSAGE]
+repowire reply MESSAGE_ID --decline REASON
 ```
 
-Replies as whoever `inbox` would show: in a tmux pane an agent registered, as that agent; at a plain terminal, as you, through the [human inbox](../concepts/human-inbox.md). On an open ask you hold, the reply answers it; on anything else it is a new message to the sender. `--peer` replies as that agent and `--human` as you, wherever you run it. `--option` picks an option of a structured question.
+Replies as whoever `inbox` would show: in a tmux pane an agent registered, as that agent; at a plain terminal, as you, through the [human inbox](../concepts/human-inbox.md). On an open ask you hold, the reply answers it; on anything else it is a new message to the sender. `--peer` replies as that agent and `--human` as you, wherever you run it. `--option` picks an option of a structured question, and `--json` prints the daemon's answer, either way. `--decline REASON` is an agent's: it closes an ask the agent holds as declined, with the reason going back to the asker. You answer an ask or leave it, so `--decline` with `--human` is refused.
 
 ## `repowire inbox`
 
@@ -295,7 +297,7 @@ repowire inbox send [@PEER] TEXT
 repowire inbox forward ITEM_ID @PEER [NOTE]
 ```
 
-Your mail. The first line names whose it is (`Inbox: worker-claude-code`, or `Inbox: you`). In a tmux pane an agent registered, it is that agent's messages; at a plain terminal, or in a pane no agent registered, it is the [human inbox](../concepts/human-inbox.md). `--peer` and `--human` choose explicitly.
+Your mail. The first line names whose it is (`Inbox: worker-claude-code`, or `Inbox: you`). In a tmux pane an agent registered, it is that agent's messages, addressed by its `peer_id`. At a plain terminal it is the [human inbox](../concepts/human-inbox.md). In a tmux pane the daemon says no agent holds (a 404), it is also the human inbox, and stderr says `acting as you (human)`. Any other failure to look the pane up (the daemon down, an error) stops `inbox` and `reply` with a hint to pass `--peer NAME` or `--human`, so an agent never reads or answers your mail by accident. `--peer` and `--human` choose explicitly.
 
 - An agent's inbox takes `--unread`, `--from NAME`, `--limit N`, `--cursor C` and `--json`, and prints `older: --cursor C` when there are older messages. See [Messages](mcp-tools.md#messages).
 - Your inbox shows what needs you first (every open ask, unpaged), then what is unread. `--needs` shows only the open asks; `--all` lists everything, newest first, and pages with `--limit` and `--cursor`. A line ends with how the item closed when it closed without you (`[Withdrawn by @x: reason]`, `[Expired]`, ...). Read and replied state is shared with Telegram and every other surface.
@@ -610,9 +612,9 @@ The commands before this layout stay for one release, hidden from help. Each run
 | `peer new` | `spawn` |
 | `peer send`, `peer ask` | `send`, `send --wait` |
 | `peer forward`, `peer delegate` | `send --forward` |
-| `peer reply`, `peer ack`, `peer decline` | `reply` |
+| `peer reply`, `peer ack ID -m MESSAGE`, `peer decline ID --reason REASON` | `reply`, `reply ID MESSAGE`, `reply ID --decline REASON` |
 | `peer inbox`, `peer messages`, `peer read`, `peer wait` | `inbox`, `inbox read`, `inbox wait` |
-| `inbox list`, `inbox show`, `inbox reply` | `inbox`, `inbox read --peek`, `reply` |
+| `inbox list`, `inbox show`, `inbox reply` | `inbox --human`, `inbox read --human --peek`, `reply --human` (bare, they act as this pane's agent inside one) |
 | `doctor`, `config check` | `status --check` |
 | `link` | `setup link` |
 | `claude`, `codex`, `opencode`, `pi`, `hooks` `install` / `uninstall` / `status` | `setup RUNTIME` / `uninstall RUNTIME` / `status` |

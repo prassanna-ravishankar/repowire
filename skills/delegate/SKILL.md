@@ -12,7 +12,7 @@ Hand a self-contained task to a peer on a chosen backend and track it to complet
 1. **Explicit argument**: if the user named a backend, use it.
 2. **Configured default**: else
    ```bash
-   repowire config get skills.default_delegate_backend
+   repowire advanced config get skills.default_delegate_backend
    ```
 3. **Safe fallback**: else ask the user which backend to delegate to. Don't
    hardcode one. (Unlike review and plan, delegation MAY target your own backend:
@@ -21,11 +21,11 @@ Hand a self-contained task to a peer on a chosen backend and track it to complet
 ## Choose or create the executor
 
 1. **Prefer an existing peer** on the chosen backend (idle if possible):
-   `peers()` (MCP) or `repowire peer list` (CLI), then pick an online peer with the right backend.
+   `peers()` (MCP) or `repowire peers` (CLI), then pick an online peer with the right backend.
 2. **Spawn only if none exists and the user is clearly delegating** (don't spawn
    silently). Confirm before spawning:
-   `spawn(path, backend=<chosen>, circle=<skills.default_circle or current>)`, or `repowire peer new ...` from the CLI.
-   Default circle: `repowire config get skills.default_circle` (else your current circle).
+   `spawn(path, backend=<chosen>, circle=<skills.default_circle or current>)`, or `repowire spawn ...` from the CLI.
+   Default circle: `repowire advanced config get skills.default_circle` (else your current circle).
 
 ## Hand off and track
 

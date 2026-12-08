@@ -15,14 +15,14 @@ Pick the reviewer in this order:
 1. **Explicit argument**: if the user named a backend (e.g. "review with codex"), use it.
 2. **Configured default**: else read it:
    ```bash
-   repowire config get skills.default_reviewer_backend
+   repowire advanced config get skills.default_reviewer_backend
    ```
    (Prints the value, or nothing if unset. `--json` for the raw value.)
 3. **Safe fallback**: if still unset, pick any *online peer whose backend differs
    from yours*, or ask the user which backend to use. **Never** default to your own
    backend; that defeats the purpose. Never hardcode a specific backend.
 
-See who is available and on which backend: `peers()` (MCP) or `repowire peer list` (CLI).
+See who is available and on which backend: `peers()` (MCP) or `repowire peers` (CLI).
 
 ## Run the review
 
