@@ -121,6 +121,8 @@ that launch MCP per thread.
 App Server threads need no Repowire hook, and setup installs none. An open
 structured question is reminded once by mail after a turn that ends with it
 still held, and the bridge delivers that mail with `turn/start` like any other.
+The bridge reports each thread's turn state whenever it (re)connects, so a
+daemon restarted mid-turn still reminds at the end of that turn.
 Hooks-only Codex (no App Server, see below) keeps a Stop hook that blocks, only
 to hand over the mail queued for it during the turn, reminder included: it has
 no other way to receive mail. Nothing else blocks.
