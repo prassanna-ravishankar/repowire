@@ -56,6 +56,9 @@ final class AppModel {
     private(set) var hasReadPeers = false
     /// Each conversation with its open asks and unread, Every agent first.
     private(set) var conversations: [ConversationSummary] = []
+    /// The daemon has `mail`: Done closes a question without words, and your
+    /// sends read sent, then read.
+    private(set) var mail = false
     /// When the screens last matched the daemon. Failures keep the old data and this date.
     private(set) var lastUpdated: Date?
     /// Bumps when a conversation may have changed; the open thread reloads on it.
@@ -317,7 +320,7 @@ final class AppModel {
         return FixtureMesh(
             registry: !arguments.contains("-noMachines"), nameless: arguments.contains("-namelessAgent"),
             excerptOnly: arguments.contains("-excerptOnly"), trickle: arguments.contains("-trickle"),
-            oldAsk: arguments.contains("-oldAsk"), longWork: arguments.contains("-longWork"))
+            oldAsk: arguments.contains("-oldAsk"), longWork: arguments.contains("-longWork"), mail: !arguments.contains("-noMail"))
     }
 
     /// Validates credentials against the relay before keeping them.
@@ -562,6 +565,7 @@ final class AppModel {
         learn(list.conversations.map { ($0.peer, $0.remote) })
         // Only on a change: an @Observable set redraws its readers even when equal.
         if conversations != list.conversations { conversations = list.conversations }
+        if mail != list.hasMail { mail = list.hasMail }
     }
 
     /// A page of one conversation, Direct: asks, answers and messages with you.
@@ -760,8 +764,8 @@ final class AppModel {
 
     // MARK: Actions
 
-    /// Answers an open ask in one tap: an option, an approval's outcome, or a
-    /// short text such as "Got it."
+    /// Answers an open ask in one tap: an option, an approval's outcome, or
+    /// Done: an empty reply that closes it (with `mail`; "Got it." before).
     func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async {
         guard let service else { return }
         answering.insert(correlationId)

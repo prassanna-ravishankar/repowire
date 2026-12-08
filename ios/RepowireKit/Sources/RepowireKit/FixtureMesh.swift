@@ -29,6 +29,8 @@ public actor FixtureMesh: MeshService {
     /// `trickle`: the orchestrator posts a few notes once its thread is read,
     /// for checking how the thread follows new messages.
     private let trickle: Bool
+    /// The daemon has `mail`: your sends read sent, then read; `-noMail` is one before it.
+    private let mail: Bool
     private var trickling = false
     /// Each stream and the machine it follows (nil: home).
     private var continuations: [UUID: (machine: String?, continuation: AsyncThrowingStream<MeshEvent, Error>.Continuation)] = [:]
@@ -55,9 +57,10 @@ public actor FixtureMesh: MeshService {
         now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
         filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil, trickle: Bool = false,
-        oldAsk: Bool = false, longWork: Bool = false
+        oldAsk: Bool = false, longWork: Bool = false, mail: Bool = true
     ) {
         self.trickle = trickle
+        self.mail = mail
         self.filesMetadataFixture = filesMetadataFixture
         self.recallFixture = recallFixture
         self.jobDetailFixture = jobDetailFixture
@@ -585,7 +588,7 @@ public actor FixtureMesh: MeshService {
         humanItems.append(
             Self.humanItem(
                 id: "inb-h-\(nextID())", to: peer.peerId, name: peer.name, text: text, at: FixtureMesh.iso(.now),
-                state: peer.status == .offline ? "queued" : "open", correlationId: cid, inReplyTo: inReplyTo))
+                state: peer.status == .offline ? "queued" : mail ? "sent" : "open", correlationId: cid, inReplyTo: inReplyTo))
         append(MeshEvent(id: nextID(), type: "conversation_item", timestamp: FixtureMesh.iso(.now)))
         var turns = transcripts[peer.name] ?? []
         // The daemon's envelope for a human sender (formatInboundMessage).
@@ -605,6 +608,9 @@ public actor FixtureMesh: MeshService {
             MeshEvent(
                 id: nextID(), type: mode == .ask ? "query" : "notification", timestamp: FixtureMesh.iso(.now), from: RelayAPI.senderName,
                 to: peer.name, text: text, correlationId: cid))
+        if mail, peer.status != .offline, let sent = humanItems.last?.id {
+            Task { await self.readLater(sent) }
+        }
         if let cid, peer.status != .offline {
             Task { await self.answerLater(cid, from: peer) }
         }
@@ -704,6 +710,15 @@ public actor FixtureMesh: MeshService {
         append(event, on: "build-box")
     }
 
+    /// The agent takes your send a moment later: it reads read (mail).
+    private func readLater(_ id: String) async {
+        try? await Task.sleep(for: .milliseconds(600))
+        for index in humanItems.indices where humanItems[index].id == id && humanItems[index].state == "sent" {
+            humanItems[index].state = "read"
+        }
+        append(MeshEvent(id: nextID(), type: "conversation_item", timestamp: FixtureMesh.iso(.now)))
+    }
+
     /// An online peer acks a fixture ask with a reply a moment later, the way a
     /// real agent's `ack(cid, message)` lands in the human's inbox.
     private func answerLater(_ cid: String, from peer: Peer, as remote: (id: String, ref: RemoteRef)? = nil) async {
@@ -713,7 +728,8 @@ public actor FixtureMesh: MeshService {
             createdAt: FixtureMesh.iso(.now), correlationId: cid, fromPeerId: remote?.id ?? peer.peerId)
         item.fromRemote = remote?.ref
         inboxItems.append(item)
-        for index in humanItems.indices where humanItems[index].correlationId == cid { humanItems[index].state = "answered" }
+        // Mail stays read once its agent has it; before mail, the send waited for this reply.
+        for index in humanItems.indices where humanItems[index].correlationId == cid && !mail { humanItems[index].state = "answered" }
         append(MeshEvent(id: nextID(), type: "ack", timestamp: FixtureMesh.iso(.now), from: peer.name, correlationId: cid))
         append(MeshEvent(id: nextID(), type: "inbox_item", timestamp: FixtureMesh.iso(.now)))
     }
@@ -843,7 +859,7 @@ public actor FixtureMesh: MeshService {
             row.remote = ref
             rows.append(row)
         }
-        return ConversationList(conversations: rows, canForward: true, hasOutboundState: true)
+        return ConversationList(conversations: rows, canForward: true, hasOutboundState: true, hasMail: mail)
     }
 
     private func openAsks() -> [OpenAsk] {

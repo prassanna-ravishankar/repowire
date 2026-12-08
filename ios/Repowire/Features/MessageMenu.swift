@@ -99,17 +99,21 @@ nonisolated struct AskAnswer: Identifiable {
     var outcome: String?
     var text: String?
     var destructive = false
+    /// What VoiceOver says it does, when its title doesn't.
+    var hint: String?
     var id: String { optionId ?? outcome ?? title }
 
     /// An approval: Deny, or one of its options. A question: its options, or
-    /// "Got it" for an update that only needs closing.
-    static func all(for item: ConversationItem) -> [AskAnswer] {
+    /// Done for one that only needs closing: an empty reply, which closes it
+    /// without words (`mail`). A daemon before mail gets "Got it." instead.
+    static func all(for item: ConversationItem, mail: Bool) -> [AskAnswer] {
         let options = item.options ?? []
         if item.isApproval {
             let allow = options.isEmpty ? [AskAnswer(title: "Allow once")] : options.map { AskAnswer(title: $0.title, optionId: $0.id) }
             return [AskAnswer(title: "Deny", outcome: "denied", destructive: true)] + allow
         }
         if !options.isEmpty { return options.map { AskAnswer(title: $0.title, optionId: $0.id) } }
+        if mail { return [AskAnswer(title: "Done", text: "", hint: "Closes it without a reply")] }
         return [AskAnswer(title: "Got it", text: "Got it.")]
     }
 }

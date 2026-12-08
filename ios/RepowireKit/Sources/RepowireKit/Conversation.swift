@@ -331,11 +331,15 @@ public struct ConversationList: Sendable, Equatable {
     public var canForward: Bool
     /// The human's own items carry `state` (open, answered, ...).
     public var hasOutboundState: Bool
+    /// The human's sends are mail (daemon `mail`): they read sent, then read,
+    /// and an empty answer closes a question without words.
+    public var hasMail: Bool
 
-    public init(conversations: [ConversationSummary], canForward: Bool = false, hasOutboundState: Bool = false) {
+    public init(conversations: [ConversationSummary], canForward: Bool = false, hasOutboundState: Bool = false, hasMail: Bool = false) {
         self.conversations = conversations
         self.canForward = canForward
         self.hasOutboundState = hasOutboundState
+        self.hasMail = hasMail
     }
 }
 
