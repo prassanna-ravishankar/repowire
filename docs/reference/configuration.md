@@ -160,7 +160,7 @@ with `set_message_delivery`: `push` (the default) puts each message body in the
 peer's session, `pull` sends a one-line nudge naming the message instead. A
 peer's own choice, `push` included, always wins over this default, and changing
 the default applies to every peer that never chose. Service peers (bots and
-bridges, which cannot call `read_message`) are pushed unless they chose pull.
+bridges, which cannot call `read`) are pushed unless they chose pull.
 A spawned peer's opening message is always pushed. An unknown value keeps
 `push` and logs a warning. Environment: `REPOWIRE_DAEMON__MESSAGE_DELIVERY`.
 
@@ -182,7 +182,7 @@ admin surface.
 
 ## `daemon.delivery_queue_*`
 
-Repowire keeps a small SQLite-backed delivery queue for peers that miss a live WebSocket delivery and later poll from a Stop hook or CLI fallback. Live delivery is always attempted first. If the live transport is unavailable, notifications are queued; asks to CLI-fallback peers are queued for one-shot delivery while the open ask thread remains visible through `/asks/pending` until `ack`.
+Repowire keeps a small SQLite-backed delivery queue for peers that miss a live WebSocket delivery and later poll from a Stop hook or CLI fallback. Live delivery is always attempted first. If the live transport is unavailable, notifications are queued; asks to CLI-fallback peers are queued for one-shot delivery while the open ask thread remains visible through `/asks/pending` until it is replied to.
 
 - `delivery_queue_ttl_seconds`: how long a queued delivery remains drainable. Default: `86400` (24 h). Set `0` to disable queued delivery.
 - `delivery_queue_max_per_peer`: maximum queued rows retained per peer. Default: `100`. Oldest rows are evicted when the cap is exceeded. Set `0` to disable queued delivery.
@@ -206,7 +206,7 @@ message text against the orchestrator workspace (`comms.md`, `projects.md`, and
 
 The block is delivery context, not message text:
 
-- It is not recorded with the message, and it is not in `read_message` or a pull
+- It is not recorded with the message, and it is not in `read` or a pull
   nudge.
 - It is stripped from user turns in the transcript, the timeline and the
   dashboard chat.
@@ -232,7 +232,7 @@ runtime self-attestation. Design and measurements:
 
 ## `daemon.spawn`
 
-Spawn is disabled until `allowed_paths` and at least one runtime command are configured. `commands` is keyed by backend (`claude-code`, `codex`, `opencode`, `pi`) and is the single launch profile used by MCP `spawn_peer`, dashboard spawn and backend forking, `repowire peers restart`, and `repowire orchestrator start`. Dashboard backend forking is non-destructive: it starts an agent-role sibling in the source peer's project and circle while the source keeps running. It works for both Repowire-managed tmux peers and pane-less native sessions. Backend-native conversation history is not copied. Legacy Gemini or Antigravity keys are ignored.
+Spawn is disabled until `allowed_paths` and at least one runtime command are configured. `commands` is keyed by backend (`claude-code`, `codex`, `opencode`, `pi`) and is the single launch profile used by MCP `spawn`, dashboard spawn and backend forking, `repowire peer restart`, and `repowire orchestrator start`. Dashboard backend forking is non-destructive: it starts an agent-role sibling in the source peer's project and circle while the source keeps running. It works for both Repowire-managed tmux peers and pane-less native sessions. Backend-native conversation history is not copied. Legacy Gemini or Antigravity keys are ignored.
 
 Backend commands are reloaded from config when a spawn request needs them, so
 `repowire setup` and manual command edits take effect without restarting the
@@ -309,7 +309,7 @@ routing:
     base_url: "https://api.cloudflare.com/client/v4"
 ```
 
-**Named asks are never rerouted.** An ask that names a peer is resolved and authorized as named under every strategy. If the name is unknown, ambiguous, denied or not addressable, the ask fails. It never falls through to a strategy. The strategy is consulted only for an ask that names no peer: `/ask` with the `to_peer` key left out, or the MCP `ask` tool without `peer_name`.
+**Named asks are never rerouted.** An ask that names a peer is resolved and authorized as named under every strategy. If the name is unknown, ambiguous, denied or not addressable, the ask fails. It never falls through to a strategy. The strategy is consulted only for an ask that names no peer: `/ask` with the `to_peer` key left out, or the legacy MCP `ask` tool without `peer_name`. `send` always names its recipients, so it never reaches the strategy.
 
 - **`static`** (default) refuses a targetless ask with `400 no_target`. That refusal happens before any trace row or snapshot.
 - **An arm name** (`random`, `jev-*`, `frontier-*`, `clef-*`, `clef-flash-*`) ranks the eligible candidates. Its pick passes the same circle, addressability and self checks as a named target, and the delivered ask is prefixed with the arm and its score. If the arm fails, the ask goes to the sender's `fallback_to` peer, which is authorized the same way, with a note saying so. If the arm fails and there is no `fallback_to`, the ask is refused with `503 router_unavailable`. If the pick stops being eligible before delivery, the reason is `stale_pick:*` and the same fallback applies. Without `fallback_to`, that ask fails with the pick's own authorization error (403, 404, 409 or 422, as for a named target). Nothing is delivered either way.

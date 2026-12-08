@@ -8,7 +8,7 @@ The mental model behind Repowire. Read once, refer rarely.
 - [Agent backends](agent-backends.md) — Claude Code, Codex, OpenCode, Pi, and backend identity.
 - [Bridges](bridges.md) — runtime-side adapters from native session APIs into the mesh.
 - [Transports](transports.md) — hooks, plugins, channel, relay, and why routing stays transport-neutral.
-- [Message types](message-types.md) — `ask`, `ack`, `notify`, `broadcast`.
+- [Message types](message-types.md) — mail: `send`, `reply`, `forward`, `wait`.
 - [Jobs and schedules](jobs-and-schedules.md) — delayed messages, recurring work, and durable jobs.
 - [Personas](personas.md) — SOUL.md identity files for orchestrator and persona sessions.
 - [Lazy repair](lazy-repair.md) — why repowire has no polling loops.

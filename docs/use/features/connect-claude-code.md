@@ -40,9 +40,9 @@ safe kill/restart proof, circles, and orchestrator panes—not message delivery.
 ### MCP server
 
 The normal Repowire MCP entry is added as `repowire`. `repowire mcp` runs as a
-small stdio identity shim and proxies the stable tool surface (`ask`, `ack`,
-`notify_peer`, schedules, jobs, and related commands) to the Go daemon's local
-`/mcp` endpoint.
+small stdio identity shim and proxies the ten agent tools (`send`, `reply`, `forward`, `wait`, `inbox`, `read`,
+`peers`, `spawn`, `stop`, `describe`) to the Go daemon's local `/mcp`
+endpoint.
 
 ## Plugins and skills
 
@@ -68,7 +68,7 @@ the default native-inbox delivery path with direct MCP-channel delivery. When a 
 arrives, Claude sees a `<channel source="repowire">` tag in its context instead
 of a native-inbox user message.
 
-Channel setup adds a separate `repowire-channel` MCP server entry in `~/.claude.json`. The normal `repowire` MCP server remains installed; use its stable tools, including `ack`, for ask lifecycle and parity with the default transport. The channel server itself only handles channel delivery.
+Channel setup adds a separate `repowire-channel` MCP server entry in `~/.claude.json`. The normal `repowire` MCP server remains installed; use its mail tools (`send`, `reply`, `forward`, `wait`) for parity with the default transport. The channel server has no tools of its own: it only handles channel delivery and permission relay.
 
 Claude requires an explicit per-process opt-in for a development channel.
 Repowire adds `--dangerously-load-development-channels

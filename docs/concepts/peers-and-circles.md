@@ -9,7 +9,7 @@ and plugins—normalize every supported agent into the same peer model. Peers ha
 - a `path` (working directory),
 - a `circle`,
 - a `status` (`online` / `busy` / `offline`),
-- a free-form `description` the agent sets via `set_description`,
+- a free-form `description` the agent sets via `describe`,
 - a `backend` (`claude-code`, `codex`, `opencode`, or `pi`),
 - a `last_seen` timestamp,
 - and a `turn_state` (`idle`, `working`, `awaiting_input`, `pending_first_turn`, or empty when unknown).
@@ -28,14 +28,14 @@ When several daemons connect to the relay with the same key, a named circle span
 
 A numbered tmux session is local only on purpose. Its number is assigned on each machine and means nothing on another, so sharing `1` would merge unrelated sessions. Each `/peers` row carries `circle_shared`, so surfaces can mark a local-only circle. Where each agent runs is its [machine](machines.md), which is separate from its circle: one circle can span several machines.
 
-- `list_peers` adds remote peers in the caller's own circle as `name@machine` and `peer_id@machine`, with source `remote`. A final `# partial: ...` line names machines that did not answer in time.
-- `ask`, `notify_peer` and `wait_on_ack` accept those addresses, and replies arrive the way local replies do. `broadcast` also reaches remote peers in the circle and reports them separately. The HTTP routes OpenCode and Pi use (`POST /ask`, `/notify`, `/broadcast`) behave the same.
+- `peers` adds remote peers in the caller's own circle as `name@machine` and `peer_id@machine`, with source `remote`. A final `# partial: ...` line names machines that did not answer in time.
+- `send` and `wait` accept those addresses, and replies arrive the way local replies do. A `send` to `*` also reaches remote peers in the circle and reports them separately. The HTTP routes OpenCode and Pi use (`POST /ask`, `/notify`, `/broadcast`) behave the same.
 - Cross-machine messages carry text only: no attachments, structured questions or `reply_to`.
 - Circle-bypassing roles do not bypass across machines: an orchestrator or service is neither a remote sender nor a remote target. The human is the exception: the human reaches an agent on any machine, whatever its circle, and every machine's agents reach the human on the home machine ([Machines](machines.md#the-human-across-machines)).
 - A machine that is offline is a definite failure; nothing is queued for it.
 - An agent that is offline on a machine that is online is treated as an offline agent here is: your send waits for it, an agent's notify is queued for its return, and an agent's ask fails ("Peer name@machine has no live connection").
 
-`wait_on_ack` on a remote ask takes the reply itself, so it is not also pushed; waiting again returns it until retention. A notify to a busy remote peer reports `delivery_state=queued` and lands on its next turn. Delivery to the remote agent is at most once. Each side keeps a durable record, so a recorded result survives restarts on either machine for 7 days (a fixed protocol window, not moved by the retention policy). A send whose outcome is unknown is reported as uncertain and never resent: `wait_on_ack`, or the asker's next turn, reads the result back from the other machine. Same-machine traffic never touches the relay. Design: `rfcs/cross-machine-circles.md`.
+`wait` on a remote thread takes the reply itself, so it is not also pushed; waiting again returns it until retention. A notify to a busy remote peer reports `delivery_state=queued` and lands on its next turn. Delivery to the remote agent is at most once. Each side keeps a durable record, so a recorded result survives restarts on either machine for 7 days (a fixed protocol window, not moved by the retention policy). A send whose outcome is unknown is reported as uncertain and never resent: `wait_on_ack`, or the asker's next turn, reads the result back from the other machine. Same-machine traffic never touches the relay. Design: `rfcs/cross-machine-circles.md`.
 
 ## Roles
 
@@ -43,7 +43,7 @@ Most peers run as `agent`. A peer can also register as `orchestrator` — same r
 
 ## Listing peers
 
-The MCP `list_peers` tool returns peers in the caller's circle by default, filtered to `online` + `busy` status, with the calling peer hidden. Peers whose role bypasses circles (`orchestrator`, `service`) are always visible regardless of the caller's circle. The human's surfaces (Telegram, Slack) are never listed: they are ways into one peer, `human`. Pass `circle="*"` to widen to the whole mesh, `circle="<name>"` to scope to a specific circle, `show_offline=True` for offline peers, or `include_self=True` to include the caller's own row. Orchestrator-role callers default to mesh-wide (`*`).
+The MCP `peers` tool returns peers in the caller's circle by default, filtered to `online` + `busy` status, with the calling peer hidden. Peers whose role bypasses circles (`orchestrator`, `service`) are always visible regardless of the caller's circle. The human's surfaces (Telegram, Slack) are never listed: they are ways into one peer, `human`. Pass `circle="*"` to widen to the whole mesh, `circle="<name>"` to scope to a specific circle, `show_offline=True` for offline peers, or `include_self=True` to include the caller's own row. Orchestrator-role callers default to mesh-wide (`*`).
 
 The CLI `repowire peers list` is god-view: every peer in every circle, caller included, regardless of role.
 
@@ -61,4 +61,4 @@ The codex bridge registers only conversations: threads whose Codex `threadSource
 
 Addressability is enforced, not just displayed: an ask or notify to a non-addressable peer is refused with `peer_not_addressable` before any tracker entry or queued delivery exists, broadcasts skip it, and a peer that loses addressability while live has its open inbound asks closed (askers are told) and its queued deliveries dropped. Outbound stays open: the peer can still ack, reply, notify, and broadcast. The bridge also stops injecting into such a thread: no mesh context on connect or reconnect, and no description reminder after a turn. It resumes if the runtime later reports that the thread accepts input.
 
-`list_peers` and `repowire peers list` show only peers someone can send work to by default: addressable, not `system`, and with a live parent if they have one. The dashboard shows the full inventory, nests sub-agents under their parent, and dims the hidden ones with a badge (`no input`, `system`, or the runtime nickname). A denial observed after registration demotes the peer; only a fresh runtime verdict restores it.
+`peers` and `repowire peers` show only peers someone can send work to by default: addressable, not `system`, and with a live parent if they have one. The dashboard shows the full inventory, nests sub-agents under their parent, and dims the hidden ones with a badge (`no input`, `system`, or the runtime nickname). A denial observed after registration demotes the peer; only a fresh runtime verdict restores it.

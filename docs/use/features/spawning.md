@@ -53,7 +53,7 @@ Inside tmux, omitted `--circle` means the current tmux session or window,
 according to `daemon.circle_boundary`. Outside tmux, pass `--circle`; there is no implicit `default` circle. The literal name
 `default` remains valid when you choose it explicitly.
 
-From an agent, use the `spawn_peer` MCP tool when the path is allowed.
+From an agent, use the `spawn` MCP tool when the path is allowed.
 
 Verify registration:
 
@@ -78,7 +78,7 @@ Dashboard spawn and backend controls use the same spawn configuration as CLI and
 ## Commands and API
 
 - CLI: `repowire spawn`, `repowire peers restart`.
-- MCP: `spawn_peer`, `kill_peer`, `restart_peer`.
+- MCP: `spawn`, `stop`. Restart is the CLI's: `repowire peers restart`.
 - HTTP: `POST /spawn`, `POST /peers/{peer_id}/fork-backend`, and session-control routes exposed by the daemon.
 - Dashboard: spawn dialog and backend/profile controls, and **Restart** and **Unregister** in an agent's work header. The dashboard has no fork control; use the HTTP route.
 

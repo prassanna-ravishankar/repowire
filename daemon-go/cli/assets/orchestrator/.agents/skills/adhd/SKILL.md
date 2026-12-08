@@ -30,11 +30,11 @@ If any fails: abort, answer directly, optionally offer `/adhd <problem>` as an e
 
 Pick 5 frames from the table below. For code-shaped problems: 4 `code` or `design` tags plus 1 `wild`. Otherwise mix.
 
-For each frame, `spawn_peer` into its **own folder** — not the orchestrator's workspace and not a folder shared with another branch. Spawning all diverge peers into one shared path (especially the orchestrator's own workspace) collapses them into a colliding display-name family (`orchestrator-2`, `-3`, ...), pollutes that workspace's identity space, and tangles the peer registry. Use `<base>/adhd-<frame>/` where `<base>` is the user-supplied base folder from Pre-flight, or `/tmp` if none was given (so the default is `/tmp/adhd-<frame>/`). A per-branch git worktree is also fine. One folder per peer keeps names clean (`adhd-<frame>`), keeps branches truly isolated, and keeps cleanup simple.
+For each frame, `spawn` a peer into its **own folder** — not the orchestrator's workspace and not a folder shared with another branch. Spawning all diverge peers into one shared path (especially the orchestrator's own workspace) collapses them into a colliding display-name family (`orchestrator-2`, `-3`, ...), pollutes that workspace's identity space, and tangles the peer registry. Use `<base>/adhd-<frame>/` where `<base>` is the user-supplied base folder from Pre-flight, or `/tmp` if none was given (so the default is `/tmp/adhd-<frame>/`). A per-branch git worktree is also fine. One folder per peer keeps names clean (`adhd-<frame>`), keeps branches truly isolated, and keeps cleanup simple.
 
 Spawn each with a description like `adhd-diverge: <frame>` and a seeded message containing the frame's vantage prompt, the problem, any user-provided context, and this instruction:
 
-> You are in DIVERGENT mode. Generator only, no critic. Generate 6 short distinct ideas under this frame. Each idea is one phrase or one sentence. Do not evaluate, rank, or hedge. The first three obvious answers everyone would give are banned — push past them into the awkward middle. Output a JSON array only, no prose: `[{"text": "...", "rationale": "..."}, ...]`.
+> You are in DIVERGENT mode. Generator only, no critic. Generate 6 short distinct ideas under this frame. Each idea is one phrase or one sentence. Do not evaluate, rank, or hedge. The first three obvious answers everyone would give are banned — push past them into the awkward middle. Output a JSON array only, no prose: `[{"text": "...", "rationale": "..."}, ...]`. Deliver it with `reply` to this message.
 
 Spawn the 5 peers in parallel. **Branches must not see each other.** Do not pass one branch's output as context to another — anchoring eliminates the diverge.
 
@@ -44,13 +44,13 @@ Two passes:
 
 1. **Score + cluster (inline, orchestrator does this).** For each idea, rate `novelty / viability / fit` 0–10. Flag traps with a one-line mechanistic reason (not vague risk). Cluster the pool into 3–6 groups by underlying angle, not surface keywords ("remove-the-server plays", "cache-shaped plays").
 
-2. **Deepen top 3 (spawn one peer per survivor).** Rank by `0.35*novelty + 0.40*viability + 0.25*fit`, exclude traps, take top 3. For each, `spawn_peer` with a descriptive name like `adhd-deepen: <cluster-or-idea-shorthand>` and this seeded message:
+2. **Deepen top 3 (spawn one peer per survivor).** Rank by `0.35*novelty + 0.40*viability + 0.25*fit`, exclude traps, take top 3. For each, `spawn` a peer with a descriptive name like `adhd-deepen: <cluster-or-idea-shorthand>` and this seeded message:
 
-> You are in FOCUS mode. Take one promising idea and connect dots. Sketch how it would work in 4–8 sentences. Name the load-bearing risk. Name the first concrete step a coder would take. Then generate 3–5 sub-ideas (variations, hybrids, unlocks). JSON only.
+> You are in FOCUS mode. Take one promising idea and connect dots. Sketch how it would work in 4–8 sentences. Name the load-bearing risk. Name the first concrete step a coder would take. Then generate 3–5 sub-ideas (variations, hybrids, unlocks). JSON only. Deliver it with `reply` to this message.
 
 ## Cleanup and resume
 
-After all acks land, `kill_peer` all 8 (5 diverge + 3 deepen). The process is what's expensive; the session persists in storage and can be resumed later.
+After every peer's reply lands, `stop` all 8 (5 diverge + 3 deepen). The process is what's expensive; the session persists in storage and can be resumed later.
 
 In the final reply, include each deepen survivor's session id or peer name so the user can resume the one they want to push on. Diverge sessions are also resumable but rarely revisited.
 
@@ -92,7 +92,7 @@ Pick 5 per run. Vary across sessions so the same problem produces different cand
 
 - **Convergence disguised as divergence.** Ten variations of one idea is not breadth. If every candidate shares the same underlying assumption, you decorated, not diverged.
 - **Weird-for-weird's-sake with no convergence.** A pile of 30 unsorted absurdities is as useless as one safe answer. Always converge with a real opinion.
-- **Skipping isolation.** If you simulate parallel branches by writing them sequentially in one orchestrator turn, you have not done ADHD. Use real `spawn_peer` fan-out — each spawned peer is a fresh context.
+- **Skipping isolation.** If you simulate parallel branches by writing them sequentially in one orchestrator turn, you have not done ADHD. Use real `spawn` fan-out — each spawned peer is a fresh context.
 - **Refusing to commit.** "Here are 20 ideas, you decide" is a cop-out. Generate wide, converge with a position.
 - **Forgetting to kill.** Leaving 8 idle peers after every run pollutes the mesh. Kill on cleanup; sessions remain resumable.
 

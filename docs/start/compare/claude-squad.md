@@ -8,7 +8,7 @@
 
 Claude Squad's job is **launching and switching between multiple isolated agent sessions** on one machine. It owns the *session lifecycle* (start, attach, kill) and the *workspace isolation* (worktree per session).
 
-Repowire's job is **letting those sessions message each other** once they're running. It does not start or kill sessions for you (except via `spawn_peer`, which is a thin wrapper); its core is the routing layer between them.
+Repowire's job is **letting those sessions message each other** once they're running. It does not start or kill sessions for you (except via `spawn`, which is a thin wrapper); its core is the routing layer between them.
 
 ## Architecture difference
 
@@ -31,6 +31,6 @@ Different layers of the stack. Claude Squad answers "how do I run five agents in
 
 ## Can you use both?
 
-Yes, and they pair naturally. Claude Squad launches your isolated sessions in tmux + worktrees; repowire's hooks fire on each session's `SessionStart` and register it as a peer. From then on, sessions Claude Squad started can `ask` each other through repowire's routing layer.
+Yes, and they pair naturally. Claude Squad launches your isolated sessions in tmux + worktrees; repowire's hooks fire on each session's `SessionStart` and register it as a peer. From then on, sessions Claude Squad started can mail each other through repowire's routing layer.
 
 Conceptually: Claude Squad is the launcher and isolator; repowire is the switchboard. They sit at different layers and don't collide.

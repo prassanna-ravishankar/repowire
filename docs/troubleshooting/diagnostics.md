@@ -50,7 +50,7 @@ Stops the user-service daemon and runs the daemon in the foreground with logs to
 repowire peers prune
 ```
 
-Removes peers whose `last_seen` exceeds `daemon.prune_max_age_hours` (default 24h). Use when stale ghosts are cluttering `list_peers` and you don't want to wait for the next lazy-repair pass.
+Removes peers whose `last_seen` exceeds `daemon.prune_max_age_hours` (default 24h). Use when stale ghosts are cluttering `peers` and you don't want to wait for the next lazy-repair pass.
 
 ## Daemon logs
 
@@ -72,4 +72,4 @@ routing errors are owned by the daemon log:
 repowire status && repowire peers list
 ```
 
-If both are clean, the install is healthy. From there, route a test ask between two peers (see [first ask](../start/first-ask.md)) to confirm the end-to-end path.
+If both are clean, the install is healthy. From there, send a test message between two peers (see [first message](../start/first-ask.md)) to confirm the end-to-end path.

@@ -22,29 +22,24 @@ args = ["mcp"]
 [mcp_servers.repowire.env]
 REPOWIRE_BACKEND = "codex"
 
-[mcp_servers.repowire.tools.ack]
+[mcp_servers.repowire.tools.reply]
 approval_mode = "approve"
 
-[mcp_servers.repowire.tools.answer]
+[mcp_servers.repowire.tools.forward]
 approval_mode = "approve"
 
-[mcp_servers.repowire.tools.decline]
+[mcp_servers.repowire.tools.inbox]
 approval_mode = "approve"
 
-[mcp_servers.repowire.tools.delegate]
-approval_mode = "approve"
-
-[mcp_servers.repowire.tools.list_messages]
-approval_mode = "approve"
-
-[mcp_servers.repowire.tools.read_message]
+[mcp_servers.repowire.tools.read]
 approval_mode = "approve"
 ```
 
-Setup pre-approves the ask-resolution tools so a non-interactive approval
-policy cannot leave the Stop hook permanently blocked on an ask it cannot close,
-and the tools that read the peer's own messages, so pull delivery never waits on
-an approval prompt.
+Setup pre-approves replying, forwarding and reading the peer's own mail, so a
+non-interactive approval policy cannot stall a peer on its own housekeeping and
+pull delivery never waits on an approval prompt. While the legacy names are
+served, it also pre-approves `ack`, `answer`, `decline`, `delegate`,
+`list_messages` and `read_message`, with the same tables.
 
 Setup turns on Codex's shared App Server (`daemon_auto_start`) when it is off
 and Codex has it, unless `~/.codex/config.toml` sets it to `false`: that is your
@@ -95,7 +90,7 @@ restarts do not leave its MCP calls under the fallback `mcp-http` identity.
 A thread that stays connected past half its birth certificate's 24 h lifetime
 has the certificate renewed at its next turn start, so long-lived threads keep
 their MCP identity too.
-`kill_peer` on a thread's peer closes that `peer_id` for good. The bridge then
+`stop` on a thread's peer closes that `peer_id` for good. The bridge then
 interrupts the thread's active turn, unsubscribes from the thread, and keeps it
 off the mesh. It does not register the thread again under a new id. If someone
 resumes the thread in Codex, it rejoins under a fresh `peer_id`.

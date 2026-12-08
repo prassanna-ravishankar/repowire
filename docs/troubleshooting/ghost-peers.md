@@ -2,7 +2,7 @@
 
 ## Ghost peers
 
-A peer shows `online` in `list_peers` but the agent process is gone (closed terminal, killed tmux pane, crashed runtime). Symptom: routing to it succeeds at the daemon but the agent never sees the message.
+A peer shows `online` in `peers` but the agent process is gone (closed terminal, killed tmux pane, crashed runtime). Symptom: routing to it succeeds at the daemon but the agent never sees the message.
 
 Ghosts should now be rare: a clean quit deregisters through the `SessionEnd` hook, and a killed agent is reported by its own ws-hook (`agent_exited`) within seconds. Both retire the peer so a leftover ws-hook cannot reconnect it back to life. A ghost that persists means *both* explicit tiers were missed — for example, the ws-hook itself was SIGKILLed along with the agent, or a network partition during a remote session.
 
@@ -41,7 +41,7 @@ A peer shows `busy` long after the turn that triggered it has ended. The most co
 1. **The runtime's stop or idle event didn't fire.** The peer never marked itself `online` again. The next user prompt should reset it; if not, re-run `repowire setup` to rewrite the integration.
 2. **Transport error.** The hook, bridge, plugin, or extension failed before reaching the status update. Check the runtime output and the `repowire daemon run` foreground output or user-service log.
 3. **`turn_state=awaiting_input`.** The peer is mid-turn waiting on user input (a permission prompt, a `read -p`, an MCP tool that suspended). This is not stuck — it's correctly reporting state. Send input to unblock it.
-4. **`turn_state=pending_first_turn`.** A spawn-seeded peer whose seed message never reached the agent. Re-send via `notify_peer`.
+4. **`turn_state=pending_first_turn`.** A spawn-seeded peer whose seed message never reached the agent. Re-send it with `send`.
 
 Lazy repair also has a stale-state fallback for missed cancel/interrupt paths:
 on the next normal routing or peer-list request, it resets peers that are still

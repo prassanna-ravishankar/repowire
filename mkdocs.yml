@@ -91,7 +91,7 @@ nav:
       - start/index.md
       - Install: start/install.md
       - Setup: start/setup.md
-      - First ask: start/first-ask.md
+      - First message: start/first-ask.md
       - Compare:
           - start/compare/index.md
           - vs Happy: start/compare/happy.md

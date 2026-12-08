@@ -13,7 +13,7 @@ A live peer has these identity and lifecycle fields:
 - `path` — working directory used for name allocation, filtering, and operator context. It is not sufficient by itself to prove peer identity.
 - `pane_id` / WebSocket binding — local delivery endpoint for hook-based peers.
 - `role` — `agent` by default; service, human, and orchestrator roles can bypass normal circle visibility.
-- `description` — short task state set by `set_description` and shown in peer lists.
+- `description` — short task state set by `describe` and shown in peer lists.
 - `status`, `turn_state`, and `last_seen` — liveness and per-turn observability.
 
 The in-memory `Peer` is the live routing record. The durable `SessionMapping` preserves fields that should survive daemon restart, including display name, circle, backend, path, role, description, and the last known agent pid when available. Fresh tmux, tmux-window, or spawn placement overrides a stored circle when a runtime moves; the stored circle is only the fallback when no current placement exists. Those mappings live in `~/.repowire/state.db`; legacy `sessions.json` is imported once and then left untouched for downgrade/export compatibility.
@@ -263,5 +263,5 @@ This contract describes current v0.13 behavior. It does not make every route tra
 - [Peers and circles](peers-and-circles.md)
 - [Message types](message-types.md)
 - [Lazy repair](lazy-repair.md)
-- [MCP tools: `list_peers`](../reference/mcp-tools.md#peers)
+- [MCP tools: `peers`](../reference/mcp-tools.md#peers)
 - [CLI: `repowire peers describe`](../reference/cli.md#repowire-peers)

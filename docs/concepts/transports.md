@@ -1,6 +1,6 @@
 # Transports
 
-Transports are runtime-specific delivery paths below the user-facing routing model. Peers still share the same message semantics: `ask`, `ack`, `notify_peer`, and `broadcast`.
+Transports are runtime-specific delivery paths below the user-facing routing model. Peers still share the same message semantics: mail, sent with `send` and answered with `reply`.
 
 ## Model
 

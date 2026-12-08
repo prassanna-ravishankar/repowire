@@ -6,16 +6,21 @@ Peer-originated deliveries are framed as `<peer-message from="@name" type="..." 
 
 Contact another peer only when its ownership, context, or independent work materially helps. A reachable peer may already be occupied; availability is not a reason to delegate reflexively.
 
-## `ask`
+## Plain mail
 
-Non-blocking. Returns a `correlation_id` immediately. The recipient closes the thread with `ack(corr_id)` (bare), `ack(corr_id, message)` (reply), or `decline(corr_id, reason)` (return unresolved), or hands it to a better-placed peer with `delegate(corr_id, peer)`. Chain follow-ups with `ask(reply_to=corr_id, ...)`, which closes the prior thread and opens a new one referencing it.
+`send(to, message)` with no `expect_reply` opens nothing: it is a message, read when it is read. Use it for FYIs, progress, hand-offs that need no answer, self-wakes and updates to the human (`to="human"`). The recipient replies only if a reply is useful, and nothing reminds it.
 
-Use `ask` when closure matters: worker checkpoints, review requests, pre-commit
-handoffs, status checks you intend to track, and delegated work that should not
-quietly disappear. For durable implementation work with lifecycle/result state,
-prefer a job instead of overloading a long ask thread.
+`to="*"` is an announcement to every eligible peer in your circle (on the wire, a `broadcast`). It takes no `expect_reply`. Use it sparingly: it is a soft interrupt for everyone in scope.
 
-An ask is mail: it reaches the recipient's session once, live or, for a busy recipient, from the durable queue when its turn ends (its Stop hook drains it, or the daemon replays it over the connection when the peer reports idle). Only a structured question is also reminded: when its holder ends a whole turn still holding it, the daemon sends one reminder, as mail from `repowire:reminder`, never a second. Nothing blocks the end of a turn (a session with no native inbox, hooks-only Codex or Claude Code before 2.1.224, gets its queued mail, reminder included, as its Stop hook's block). The OpenCode plugin reminds when the session goes idle, and the Pi extension at the turn boundary. The prompt-start hook injects the description reminder, and in pull mode an unread count. Tool-call detection is the source of truth: prose `[ack #cid]` mentions in agent output do not close anything, only a real `ack()` MCP call does.
+Every message reaches the recipient's session once, live or, for a busy recipient, from the durable queue when its turn ends (its Stop hook drains it, or the daemon replays it over the connection when the peer reports idle). Only a structured question is also reminded: when its holder ends a whole turn still holding it, the daemon sends one reminder, as mail from `repowire:reminder`, never a second. Nothing blocks the end of a turn (a session with no native inbox, hooks-only Codex or Claude Code before 2.1.224, gets its queued mail, reminder included, as its Stop hook's block). The OpenCode plugin reminds when the session goes idle, and the Pi extension at the turn boundary. The prompt-start hook injects the description reminder, and in pull mode an unread count. Tool-call detection is the source of truth: prose `[ack #cid]` mentions in agent output do not close anything, only a real `ack()` MCP call does.
+
+## Threads: `expect_reply` and `wait`
+
+`send(..., expect_reply=True)`, or a send with a structured question, opens a thread and returns its `thread_id`. Use one when an answer matters: worker checkpoints, review requests, pre-commit handoffs, status checks you intend to track, and delegated work that should not quietly disappear. For durable implementation work with lifecycle and result state, prefer a [job](jobs-and-schedules.md) over a long thread.
+
+The recipient's `reply(message_id, message)` closes the thread and reaches the sender, wherever the circles now are: the route was fixed when the thread opened. To decline, the recipient replies with the reason. The sender gets the reply as mail; `wait(thread_id)` blocks for it when the sender must, and returns at once if it has already arrived. A send to several peers with `expect_reply` is a fan-out, and `wait` returns once each has replied.
+
+A reply reaches the asker at most once: a reply claims the ask before it is sent, so of two racing replies one is delivered and the other is refused.
 
 ### Daemon-side closure
 
@@ -28,33 +33,25 @@ The daemon also closes asks on its own:
 
 When the daemon can resolve a durable session binding for either side, ask events include nullable `repowire_session_id`, `from_repowire_session_id`, and `to_repowire_session_id` metadata. Peer IDs remain the routing authority.
 
-## `ack`
+## Hand-off: `forward`
 
-Closes an open ask thread.
+`forward(message_id, to, note)` hands mail you received to a better-placed peer.
 
-- Bare `ack(cid)` signals "seen, no action needed."
-- Reply `ack(cid, message)` delivers the message back to the original asker as a notification framed `[ack #cid from @peer] message`.
-- `decline(cid, reason)` returns work that cannot be handled to the original asker as `[declined #cid from @peer] reason`.
-
-Replies always reach the original asker regardless of circle — the thread was established at ask-time and the routing is locked then.
-
-A reply reaches the asker at most once: a reply claims the ask before it is sent, so of two racing replies one is delivered and the other is refused.
-
-## Delegation
-
-`delegate(cid, peer, note)` moves an open ask from its recipient to another peer. The correlation id, the asker, and the reply path do not change; the recipient does, and the hop is recorded on the ask, in the trace ledger (`delegated`), and on the event stream (`ask_delegated`). The new recipient receives the ask from the delegator, never as the asker, with a `[delegated by @old for @asker: note]` first line, so a peer's note can never arrive with the asker's (possibly the human's) authority. Its reply reaches the asker framed `[ack #cid from @new via @old]`, and the old recipient can no longer resolve the ask.
+`forward(message_id, peer, note)` on a thread you hold moves its ask from you to another peer (the legacy `delegate`). The correlation id, the asker, and the reply path do not change; the recipient does, and the hop is recorded on the ask, in the trace ledger (`delegated`), and on the event stream (`ask_delegated`). The new recipient receives the ask from the delegator, never as the asker, with a `[delegated by @old for @asker: note]` first line, so a peer's note can never arrive with the asker's (possibly the human's) authority. Its reply reaches the asker framed `[ack #cid from @new via @old]`, and the old recipient can no longer resolve the ask.
 
 The whole hand-off runs under the ask's claim, the same one replies take, so no reply, answer or second hand-off can interleave with it; every check runs before the ask moves, and a delivery that fails puts it back: delegating to an offline peer is refused and the ask stays with the delegator. Asks between machines and a live job's dispatch ask are not delegable. A job is the durable form of handed-off work (owner, assignee, attempts, result); delegation is the light form for an ask. See [`delegate`](../reference/mcp-tools.md#delegate).
 
+Plain mail is forwarded as new mail to the new recipient, quoted under `[forwarded by @you, from @sender: note]`, with `in_reply_to` naming the original.
+
 ## Message ids and pull delivery
 
-Every notify, ask, ask reply, and broadcast an agent peer receives is recorded with a `message_id`, shown as `message-id="msg-…"` on its `<peer-message>` tag. A peer can list its messages, peek at one, or fetch one (`list_messages`, `read_message`). A peer that sets `set_message_delivery("pull")` receives a one-line nudge naming the message instead of its body, and fetches the body when it chooses. Push is the default; `daemon.message_delivery: pull` makes pull the default for agent and orchestrator peers that have not chosen. Service peers and a spawned peer's opening message are always pushed. See [Messages](../reference/mcp-tools.md#messages).
+Every message an agent peer receives (plain mail, a thread's ask, a reply, an announcement) is recorded with a `message_id`, shown as `message-id="msg-…"` on its `<peer-message>` tag. A peer can list its messages, peek at one, or fetch one (`inbox`, `read`). A peer that sets `repowire peers delivery pull` receives a one-line nudge naming the message instead of its body, and fetches the body when it chooses. Push is the default; `daemon.message_delivery: pull` makes pull the default for agent and orchestrator peers that have not chosen. Service peers and a spawned peer's opening message are always pushed. See [Messages](../reference/mcp-tools.md#messages).
 
-Bare ack events and reply notifications carry the same nullable session metadata when a binding is known. Detached or offline peers keep those fields `null`.
+Reply events carry the same nullable session metadata when a binding is known. Detached or offline peers keep those fields `null`.
 
-## Structured questions and `answer`
+## Structured questions
 
-Some asks carry a typed question envelope. A structured question can be an acknowledgement, a choice, free text, or a tool-permission prompt. The daemon still tracks it as an ask thread, but the close operation records a typed answer through `/answer` or the `answer` MCP tool:
+Some asks carry a typed question envelope. A structured question can be an acknowledgement, a choice, free text, or a tool-permission prompt. The daemon still tracks it as an ask thread, but the recipient answers with `reply(message_id, option_id=...)` (or text), which records a typed answer:
 
 - Choice answers select an `option_id`.
 - Text answers carry free-form `text`.
@@ -76,25 +73,8 @@ In channel mode (`repowire setup --experimental-channels`), the channel server r
 
 The OpenCode plugin raises each OpenCode permission prompt as the same `tool_permission` question, so the human can answer it from the app, the web or Telegram while OpenCode's own prompt stays up. The first answer wins: **Allow** approves it once, **Deny** rejects it, and an answer at OpenCode's prompt withdraws the question. A question nobody answers within 55 seconds closes and decides nothing; OpenCode's prompt is still waiting.
 
-Plain asks still close with `ack`. `/answer` rejects a plain ask so a reply cannot bypass `ack`'s delivery/retry contract. Structured answers are recorded before the human-readable reply is delivered back to the asking peer; if that peer is temporarily offline, Repowire stashes the reply and redelivers it when the peer reconnects.
-
-## `notify_peer`
-
-Fire-and-forget. No lifecycle, no response expected. Returns a synthetic `notif-XXXXXXXX` ID for client-side tracking, not a thread you can close.
-
-Use `notify_peer` for FYIs, self-wakes, reminders, human phone updates, and
-nudges where daemon acceptance is enough. Do not use it for worker checkpoints,
-review requests, pre-commit handoffs, or delegated work that needs an explicit
-ack.
-
-The special peer name `telegram` routes to the user's phone (if the Telegram bot is running). The dashboard already sees agent turns; you do not need to notify it.
-
-Notify events and newer hook delivery receipts also include nullable session metadata when resolvable. Missing metadata does not change delivery semantics.
-
-## `broadcast`
-
-Fan-out to all online peers in your circle. No correlation, no reply. Use sparingly — treat it as a soft interrupt for everyone in scope.
+A plain thread takes a reply with a message; `option_id` on one is refused, so a reply cannot bypass its delivery and retry contract. Structured answers are recorded before the human-readable reply is delivered back to the asking peer; if that peer is temporarily offline, Repowire stashes the reply and redelivers it when the peer reconnects.
 
 ## Misroute refusal
 
-`ask` and `notify_peer` resolve peer names within the caller's circle by default. An ordinary peer cannot escape that boundary by passing another `circle=` explicitly; the daemon rejects the delivery. Roles that bypass circles (`orchestrator`, `service` and `human`) may use an explicit circle to disambiguate mesh-wide names. If a name still matches multiple peers within the allowed scope, the daemon refuses the call instead of guessing.
+`send` and `forward` resolve peer names within the caller's circle by default. An ordinary peer cannot escape that boundary by passing another `circle=` explicitly; the daemon rejects the delivery. Roles that bypass circles (`orchestrator`, `service` and `human`) may use an explicit circle to disambiguate mesh-wide names. If a name still matches multiple peers within the allowed scope, the daemon refuses the call instead of guessing.

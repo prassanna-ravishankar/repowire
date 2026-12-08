@@ -1,6 +1,6 @@
 # Session-native roadmap
 
-Repowire's current public model is peer-oriented: running agent processes register as peers, and tools route `ask`, `ack`, `notify`, `broadcast`, and schedules between those peers.
+Repowire's current public model is peer-oriented: running agent processes register as peers, and tools route mail and schedules between those peers.
 
 The v0.14 architecture train is moving toward a **session-native mesh**. This is roadmap and design direction, not a statement that all of it has shipped.
 
@@ -35,9 +35,8 @@ Today, the stable surface is still peer and message based:
 
 - Agents register as peers.
 - Circles scope routing.
-- `ask` opens a thread; `ack` closes it.
-- `notify_peer` and `broadcast` are fire-and-forget.
-- `schedule_create`, `schedule_self`, and `schedule_cron` schedule future deliveries through the daemon.
+- Every message is mail: `send`, `reply`, `forward`, `wait`. A send that expects a reply opens a thread; nothing needs closing.
+- Schedules (`repowire advanced schedule`, or the runtime's own scheduler) deliver future mail through the daemon.
 - The dashboard shows peers, live events, selected peer/session timelines, conversation search, tool calls, and compose controls.
 
 ## What not to assume yet

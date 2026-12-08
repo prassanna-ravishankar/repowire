@@ -20,16 +20,16 @@ The gate exists because every run spawns eight peers. Without it, the orchestrat
 Pick five cognitive frames from the catalog (hardware engineer, regulator, 10-year-old, biology, speedrunner, and so on — see the full table in `.agents/skills/adhd/SKILL.md`). For each frame, the orchestrator spawns one peer in parallel:
 
 ```text
-spawn_peer(
+spawn(
   path=cwd,
   backend="claude-code",
   message="<frame vantage prompt>\n\n<problem>\n\n<context>\n\n"
           "You are in DIVERGENT mode. Generator only, no critic. "
           "Generate 6 short distinct ideas under this frame. "
           "The first three obvious answers everyone would give are banned. "
-          "Output a JSON array only.",
+          "Output a JSON array only. Deliver it with reply to this message.",
 )
-set_description("adhd-diverge: hardware-engineer")
+describe("adhd-diverge: hardware-engineer")
 ```
 
 The peers must run in parallel with no cross-context. If one branch sees another's output, the diverge collapses to a wider single thought. Each frame produces six short ideas; the pool is roughly thirty candidates.
@@ -45,20 +45,21 @@ The orchestrator does the critic work itself, in its own turn:
 Then rank by `0.35*novelty + 0.40*viability + 0.25*fit`, exclude traps, take the top three. For each, spawn one focused peer with a descriptive name:
 
 ```text
-spawn_peer(
+spawn(
   path=cwd,
   backend="claude-code",
   message="<top-3 idea>\n\n"
           "You are in FOCUS mode. Sketch how this would work in 4-8 sentences. "
           "Name the load-bearing risk. Name the first concrete step. "
-          "Generate 3-5 sub-ideas (variations, hybrids, unlocks). JSON only.",
+          "Generate 3-5 sub-ideas (variations, hybrids, unlocks). JSON only. "
+          "Deliver it with reply to this message.",
 )
-set_description("adhd-deepen: cache-shaped")
+describe("adhd-deepen: cache-shaped")
 ```
 
 ### Cleanup and resume
 
-Once all eight acks land, `kill_peer` every spawned peer. The process is what's expensive (tmux pane, CLI runtime); the session persists in storage and can be resumed. The orchestrator's final reply names each deepen survivor's session id so the user can resume the one they want to push on:
+Once all eight replies land, `stop` every spawned peer. The process is what's expensive (tmux pane, CLI runtime); the session persists in storage and can be resumed. The orchestrator's final reply names each deepen survivor's session id so the user can resume the one they want to push on:
 
 > Focus branch *cache-shaped* — session `repow-default-7d31052e`. Resume with `repowire advanced session resume repow-default-7d31052e` to keep iterating on it.
 
@@ -99,5 +100,5 @@ When in doubt, answer directly and offer `/adhd <problem>` as an explicit follow
 
 - Skill source: `.agents/skills/adhd/SKILL.md` in the orchestrator workspace.
 - Upstream ADHD project: [github.com/UditAkhourii/adhd](https://github.com/UditAkhourii/adhd) (MIT). The two-phase loop and frame catalog are from there; the mesh-side execution is repowire-specific.
-- [`spawn_peer`](../../reference/mcp-tools.md#spawn), [`kill_peer`](../../reference/mcp-tools.md#stop), [`ask`](../../reference/mcp-tools.md#ask) — the primitives this pattern composes.
+- [`spawn`](../../reference/mcp-tools.md#spawn), [`stop`](../../reference/mcp-tools.md#stop), [`reply`](../../reference/mcp-tools.md#reply) — the primitives this pattern composes.
 - [Orchestrator coordination](orchestrator-coordination.md) — the broader dispatch loop this pattern slots into.

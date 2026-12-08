@@ -9,9 +9,9 @@ Worth setting up when you have more than a few peers and find yourself routing d
 A typical orchestrator runs a loop like:
 
 1. **Scan a board or queue** (GitHub Project, beads, your own todo source).
-2. **Dispatch** to the right project peer with `ask(peer, brief)` when the work needs closure, or create a durable job when it needs lifecycle/result state; flip the board item to `In Progress`.
-3. **Track** as the peer reports via `ask`/`notify` back. `set_description` on each peer keeps the dashboard honest.
-4. **Review** completed work. `review_queue()` surfaces PRs the peer has touched that you still owe a review on; `mark_reviewed(pr_url)` clears them.
+2. **Dispatch** to the right project peer with `send(peer, brief, expect_reply=true)` when the work needs an answer back, or create a durable job when it needs lifecycle/result state; flip the board item to `In Progress`.
+3. **Track** as the peer reports back by mail. `describe` on each peer keeps the dashboard honest.
+4. **Review** completed work: the PRs your tracker or GitHub review requests say you still owe.
 5. **Close out** when work lands: update the board, summarize the impact, and clean up peers/worktrees when they are no longer needed.
 
 For independent work, the orchestrator should fan out instead of serializing
@@ -48,13 +48,13 @@ Local skills are the on-demand procedure layer. `.agents/skills/` is the canonic
 
 ## Co-orchestrators
 
-A second orchestrator peer can co-exist as an observer or learner without colliding. Use [`orchestrator_status`](../reference/mcp-tools.md#orchestrator_status) before dispatching long-running work to confirm a live orchestrator is present in the target circle. The call returns presence, name, peer id, last-seen timestamp, and the staleness threshold — *not* a snapshot of mesh state.
+A second orchestrator peer can co-exist as an observer or learner without colliding. Check [`peers`](../reference/mcp-tools.md#peers) before dispatching long-running work to confirm a live orchestrator (the row with role `orchestrator`) is present in the target circle.
 
 Pair runtimes: a `claude-code` orchestrator alongside a `codex`, `opencode`, or `pi` one keeps the mesh moving when one runtime hits credit limits or rate caps.
 
 ## Scheduled check-ins
 
-`schedule_create(to_peer, text, fire_at, kind="notify")` defers a single future message — fire-and-forget if `kind="notify"`, or an opened ask thread if `kind="ask"`. `schedule_cron(to_peer, text, cron, kind="notify")` adds recurring check-ins, and `schedule_self(text, fire_at=...|cron=...)` is the convenience form for self-wake reminders.
+Schedules are the CLI's (`repowire advanced schedule`) or the runtime's own scheduler: `repowire advanced schedule create PEER WHEN TEXT` defers a single future message, plain or, with `--kind ask`, one that expects a reply. `--cron` makes it recurring, and `repowire advanced schedule self WHEN TEXT` is the convenience form for self-wake reminders.
 
 Scheduled background work should stay quiet by default. Use it for watchdogs,
 summaries, cleanup, and review nudges, with a clear owner and cancellation path.

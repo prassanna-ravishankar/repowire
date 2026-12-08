@@ -199,7 +199,7 @@ Commands that need a sender identity resolve `$TMUX_PANE` to its registered cano
 
 `peers deliveries` drains one-shot queued deliveries for a peer. Draining deletes the queued rows to avoid duplicate paste/replay. For queued asks, `peers deliveries` shows the original ask text once, with the reply hint. `peers asks` lists, inbound, only the structured questions a peer holds until they are answered.
 
-`peers list` is god-view: it returns every peer regardless of circle and includes the calling shell. The MCP [`list_peers`](mcp-tools.md#peers) tool defaults to a peer-facing view (online only, caller hidden). Both hide peers nobody can send work to unless `--include-hidden` is given: peers that cannot receive direct input (Codex multi-agent sub-agent threads), runtime-internal `system` threads, and sub-agents whose parent is offline. Interactive output tags such rows, for example `[no-input sub-agent Pasteur]` or `[system]`, and redirected TSV appends `source`, `initiator`, `addressable`, and `parent_peer_id` columns. `--source hook|codex-app-server|unknown` narrows by origin. `--all-machines` lists every machine's agents through the relay, as the dashboard and the app do: a MACHINE column first, with the ids [`repowire machines`](#repowire-machines) prints, and another machine's agents by `name@machine`. A machine that went offline meanwhile is left out; one that is online but could not be read is named after the rows ("Could not read the agents on MACHINE just now; they're not listed.").
+`peers list` is god-view: it returns every peer regardless of circle and includes the calling shell. The MCP [`peers`](mcp-tools.md#peers) tool defaults to a peer-facing view (online only, caller hidden). Both hide peers nobody can send work to unless `--include-hidden` is given: peers that cannot receive direct input (Codex multi-agent sub-agent threads), runtime-internal `system` threads, and sub-agents whose parent is offline. Interactive output tags such rows, for example `[no-input sub-agent Pasteur]` or `[system]`, and redirected TSV appends `source`, `initiator`, `addressable`, and `parent_peer_id` columns. `--source hook|codex-app-server|unknown` narrows by origin. `--all-machines` lists every machine's agents through the relay, as the dashboard and the app do: a MACHINE column first, with the ids [`repowire machines`](#repowire-machines) prints, and another machine's agents by `name@machine`. A machine that went offline meanwhile is left out; one that is online but could not be read is named after the rows ("Could not read the agents on MACHINE just now; they're not listed.").
 
 `peers unregister` is an explicit operator close, equivalent to the dashboard's **Unregister peer** action. It retires the resolved `peer_id` before removing it, so a stale pane-less bridge or ws-hook cannot immediately recreate the closed peer. A genuinely new runtime session receives a new identity. Internal `POST /peer/unregister` remains the non-terminal service-reconnect primitive.
 
@@ -275,7 +275,7 @@ repowire send --forward MESSAGE_ID TO [--note TEXT]
 
 `send`, `reply`, `send --forward` and `inbox wait` are the [mail verbs](mcp-tools.md#mail). The sender is this pane's peer unless `--from-peer` names one; outside tmux it is the `repowire-cli` admin identity. Commands that need a sender resolve `$TMUX_PANE` to its registered `peer_id` and fail with a registration hint rather than create another identity.
 
-`--expect-reply` opens a thread to wait on; `--wait` expects a reply and blocks until it arrives. `--forward MESSAGE_ID` hands a message you received to a better-placed peer instead of sending a new one: an open ask moves, and its reply still reaches the original asker (see [delegation](../concepts/message-types.md#delegation)).
+`--expect-reply` opens a thread to wait on; `--wait` expects a reply and blocks until it arrives. `--forward MESSAGE_ID` hands a message you received to a better-placed peer instead of sending a new one: an open ask moves, and its reply still reaches the original asker (see [hand-off](../concepts/message-types.md#hand-off-forward)).
 
 ## `repowire reply`
 
@@ -309,12 +309,21 @@ Your mail. The first line names whose it is (`Inbox: worker-claude-code`, or `In
 ```bash
 repowire orchestrator init [--force]
 repowire orchestrator diff
+repowire orchestrator update
 repowire orchestrator start [--runtime RUNTIME] [--profile PROFILE] [--circle CIRCLE]
 ```
 
 `init` renders the orchestrator workspace and skill pack embedded in the Go
 binary; `--force` first moves the current workspace to a timestamped backup.
 `diff` reports Repowire-owned template files that differ or are missing.
+`update` takes this release's templates: each differing template is renamed to
+`FILE.bak.<UTC timestamp>` before the shipped file is written, missing ones are
+added, and the skill links are refreshed. Templates are `AGENTS.md`,
+`orchestrator.yaml.example` and everything under `.agents/`; `BOOTSTRAP.md`,
+`SOUL.md`, `comms.md`, `projects.md`, `memory/` and `orchestrator.yaml` are
+yours and are never written. `repowire setup` and `repowire update` print a
+one-line hint when the workspace's templates have drifted. Restart the
+orchestrator afterwards so it reads the new files.
 `start` selects an installed runtime (Pi first when its Repowire extension is
 installed), uses `--circle`, the configured circle, or the current tmux
 session/window boundary in that order, and spawns with `role=orchestrator`. Outside tmux, a circle must
@@ -392,7 +401,7 @@ Use `--assigned-peer` for an exact peer id/name. Ambiguous display names are
 rejected before persistence. Without an assigned peer, pass `--path` and
 `--backend` (plus optional `--profile`) so the daemon can reuse a live matching
 worker, resume a recorded Codex runtime when available, or spawn a worker
-through the same guardrails as `/spawn`. Delivery is an `ask`; ack is only
+through the same guardrails as `/spawn`. Delivery is mail that expects a reply; a reply is only
 receipt, and workers should first mark receipt/start with the current attempt
 id, for example `repowire advanced jobs update JOB_ID --state running --attempt-id
 ATTEMPT_ID`, then complete with a terminal update using the same attempt id.

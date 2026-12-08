@@ -1,4 +1,4 @@
-# First ask
+# First message
 
 Open two agents in separate tmux windows. Claude Code registers through its
 session hook; Codex registers through App Server as soon as its thread opens.
@@ -21,9 +21,18 @@ In `project-a`, tell your local agent:
 
 > Ask project-b what API endpoints they expose.
 
-The agent calls Repowire's `ask` MCP tool with `peer_name="project-b"`. Repowire returns a `correlation_id` immediately — the call does not block. Repowire is the mesh/tool surface here; the chat still happens through your agent session.
+The agent calls Repowire's `send` MCP tool with `to="project-b"` and `expect_reply=true`. Repowire returns the message's id and a `thread_id` immediately; the call does not block. Repowire is the mesh/tool surface here; the chat still happens through your agent session.
 
-`project-b` receives the question framed as `[ask #cid from @project-a] ...` and decides how to respond. When it closes the thread with `ack(cid, "...")`, the reply lands back in `project-a` as a notification framed `[ack #cid from @project-b] ...`.
+`project-b` receives the question as mail:
+
+```text
+<peer-message from="@project-a" to="@project-b" type="ask" correlation-id="ask-…" message-id="msg-…">
+What API endpoints do you expose?
+↳ reply("msg-…", "...") if a reply is useful
+</peer-message>
+```
+
+It decides how to respond. When it calls `reply("msg-…", "...")`, the reply lands back in `project-a` as mail headed `[ack #ask-… from @project-b]`. If `project-a` needs to block for it, `wait(thread_id)` returns it.
 
 Both halves work the same regardless of which supported runtimes you mix. Claude Code asking Codex looks identical to OpenCode asking Pi.
 
@@ -31,16 +40,16 @@ Both halves work the same regardless of which supported runtimes you mix. Claude
 
 1. Claude Code's `SessionStart` hook and Codex's native thread event registered them as peers with the local daemon.
 2. The daemon assigned each a display name (`project-a`, `project-b`) and put them in the same circle (the shared tmux boundary: a session by default, or a window when configured).
-3. The MCP `ask` tool sent the message over HTTP to the daemon, which routed it to `project-b` via the chosen native transport: Codex thread steering, Claude's authenticated inbox, the OpenCode plugin, or the Pi extension.
-4. The `ack` came back through the same path.
+3. The MCP `send` tool sent the message over HTTP to the daemon, which routed it to `project-b` via the chosen native transport: Codex thread steering, Claude's authenticated inbox, the OpenCode plugin, or the Pi extension.
+4. The `reply` came back through the same path.
 
-## Try a notification
+## Try plain mail
 
 ```text
 Tell project-b that the database migration is done.
 ```
 
-The agent calls `notify_peer("project-b", "...")`. No correlation, no reply expected.
+The agent calls `send("project-b", "...")` without `expect_reply`. It opens no thread; `project-b` replies only if a reply is useful.
 
 ## Next
 

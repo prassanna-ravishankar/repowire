@@ -2,11 +2,11 @@
 
 ## What it is
 
-Scheduling delivers future mesh messages. A schedule can send a one-shot reminder, a future ask, or a recurring cron delivery to yourself, another peer, or an orchestrator.
+Scheduling delivers future mesh messages. A schedule can send a one-shot reminder, a future question, or a recurring cron delivery to yourself, another peer, or an orchestrator.
 
 ## When to use it
 
-Use schedules when the work is message-oriented: reminders, check-ins, future asks, daily nudges, and lightweight recurring prompts.
+Use schedules when the work is message-oriented: reminders, check-ins, future questions, daily nudges, and lightweight recurring prompts.
 
 Use [Jobs](jobs.md) when the work needs durable status, results, cancellation, recurring worker templates, or backend executor continuity.
 
@@ -37,7 +37,7 @@ repowire advanced schedule create orchestrator 1h "handoff" --from-peer project-
 Schedule a recurring notification:
 
 ```bash
-repowire advanced schedule cron orchestrator "@daily" "review open jobs"
+repowire advanced schedule create orchestrator "@daily" "review open jobs" --cron
 ```
 
 List and delete schedules:
@@ -47,12 +47,12 @@ repowire advanced schedule list
 repowire advanced schedule delete sched-...
 ```
 
-Use `kind=ask` only when each delivery should require an explicit `ack`. A structured question is reminded once, by mail, if its holder ends a turn still holding it.
+Use `--kind ask` only when each delivery needs an answer: it arrives as mail that expects a reply. A structured question is reminded once, by mail, if its holder ends a turn still holding it.
 
 ## Commands and API
 
-- CLI: `repowire advanced schedule self`, `repowire advanced schedule create`, `repowire advanced schedule cron`, `repowire advanced schedule list`, `repowire advanced schedule delete`.
-- MCP: `schedule_create`, `schedule_self`, `schedule_cron`, `schedule_list`, `schedule_delete`.
+- CLI: `repowire advanced schedule self`, `create` (`--cron` for a recurring one), `list`, `delete`.
+- MCP: none. Schedules left the agent tools: an agent uses the CLI, or its runtime's own scheduler (Claude Code and Codex each have one).
 
 Schedules deliver mesh messages to existing peers. They do not create durable executor jobs.
 
@@ -66,7 +66,7 @@ When the schedule fires, a notify to an offline peer is queued like any notify a
 
 - Schedules are message deliveries, not work records.
 - A recurring schedule does not record per-run result state.
-- A scheduled ask still depends on the recipient closing the ask with `ack`.
+- A scheduled `--kind ask` message still depends on the recipient replying.
 - Use jobs, not schedules, when the work should own a worker path/backend or resume runtime context between fires.
 - Nothing fires while the machine sleeps. Deadline waits recheck the wall clock at intervals of at most 30 seconds of awake time, reducing delays after sleep. Delivery can take longer if other schedules or slow deliveries delay the scheduler. A recurring schedule that missed several slots fires once, then continues from the next slot after now.
 

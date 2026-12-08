@@ -37,6 +37,6 @@ The big difference is *where the agent process lives*. Cloud services run it; re
 
 ## Can you use both?
 
-Yes. Run Devin or Cursor BG for fire-and-forget tickets, and use repowire on your local machine for the work you're actively driving. A repowire orchestrator can even dispatch tickets to a cloud service through the same mesh primitives — `notify_peer` an infra-style peer that pokes the cloud service's API, then surfaces the result back.
+Yes. Run Devin or Cursor BG for fire-and-forget tickets, and use repowire on your local machine for the work you're actively driving. A repowire orchestrator can even dispatch tickets to a cloud service through the same mesh primitives — `send` an infra-style peer that pokes the cloud service's API, then surfaces the result back.
 
 The line is *who runs the agent*. Cloud services run it for you. Repowire connects agents you run.
