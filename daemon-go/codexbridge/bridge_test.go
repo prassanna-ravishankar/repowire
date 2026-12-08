@@ -1112,3 +1112,15 @@ func TestMeshContextSkipsThreadsThatRefuseDirectInput(t *testing.T) {
 		t.Fatalf("method = %q", stringValue(request, "method"))
 	}
 }
+
+// A thread's turn is reported the same way on every (re)connect and every
+// change: a daemon that restarted mid-turn hears working and reminds at the
+// turn's end (#1019).
+func TestTurnReport(t *testing.T) {
+	if got := turnReport(true); got["status"] != "busy" || got["turn_state"] != "working" || got["type"] != "status" {
+		t.Fatalf("busy = %v", got)
+	}
+	if got := turnReport(false); got["status"] != "online" || got["turn_state"] != "idle" {
+		t.Fatalf("idle = %v", got)
+	}
+}

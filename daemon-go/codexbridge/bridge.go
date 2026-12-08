@@ -875,12 +875,9 @@ func (p *threadPeer) connectMesh(ctx context.Context) (*websocket.Conn, error) {
 	p.mu.Lock()
 	p.peerID, p.displayName = stringValue(response, "session_id"), stringValue(response, "display_name")
 	p.mu.Unlock()
-	status := "online"
-	turnState := "idle"
-	if busy {
-		status, turnState = "busy", "working"
-	}
-	if err := wsjson.Write(ctx, conn, map[string]any{"type": "status", "status": status, "turn_state": turnState}); err != nil {
+	// Every (re)connect reports the thread's turn, so a daemon that restarted
+	// mid-turn learns the turn is in flight and reminds at its end (#1019).
+	if err := wsjson.Write(ctx, conn, turnReport(busy)); err != nil {
 		_ = conn.CloseNow()
 		return nil, err
 	}
@@ -1402,12 +1399,16 @@ func (p *threadPeer) setBusy(busy bool) {
 	conn := p.conn
 	p.mu.Unlock()
 	if conn != nil && changed {
-		status, turnState := "online", "idle"
-		if busy {
-			status, turnState = "busy", "working"
-		}
-		p.writeMesh(p.bridge.ctx, conn, map[string]any{"type": "status", "status": status, "turn_state": turnState})
+		p.writeMesh(p.bridge.ctx, conn, turnReport(busy))
 	}
+}
+
+// turnReport is the status frame for a thread mid-turn (busy) or not.
+func turnReport(busy bool) map[string]any {
+	if busy {
+		return map[string]any{"type": "status", "status": "busy", "turn_state": "working"}
+	}
+	return map[string]any{"type": "status", "status": "online", "turn_state": "idle"}
 }
 
 func (p *threadPeer) setActiveTurn(turnID string) {
