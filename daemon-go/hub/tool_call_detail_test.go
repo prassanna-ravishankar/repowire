@@ -117,6 +117,13 @@ func TestOtherToolReadsAsItsResultCapped(t *testing.T) {
 	if d.Kind != "other" || d.Server != "repowire" || d.Tool != "list_peers" || !d.Result.Truncated || len(d.Result.Text) > toolDetailOutputLimit || !strings.HasSuffix(d.Result.Text, "é") {
 		t.Fatalf("detail = %+v, %d bytes", d, len(d.Result.Text))
 	}
+	refused := claudeDetail(t, "e9",
+		toolTurnLine("a1", "2026-12-08T10:00:00Z", `{"type":"tool_use","id":"e9","name":"Edit","input":{"file_path":"/w/a.go"}}`),
+		resultLine("2026-12-08T10:00:01Z", "e9", true, "String to replace not found.\\nold_string: x", ""),
+	)
+	if refused.Status != toolFailed || refused.Edit != nil || refused.Result == nil || refused.Result.Text != "String to replace not found.\nold_string: x" {
+		t.Fatalf("refused = %+v %+v", refused, refused.Result)
+	}
 	if claudeDetail(t, "absent", toolTurnLine("a1", "2026-12-08T10:00:00Z", `{"type":"tool_use","id":"m1","name":"Read","input":{}}`)) != nil {
 		t.Fatal("an id not in the transcript read as a call")
 	}

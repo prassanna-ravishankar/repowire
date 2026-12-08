@@ -285,10 +285,11 @@ the same shape, to any depth.
 timeline (by its `id`) with what it did, for a reader who opens it. The
 timeline keeps each call to a line; this reads the call's own entries in the
 runtime's transcript again, so nothing is stored twice. Auth and scope are the
-timeline's: the bearer token (or the local dashboard), and only this peer's
-sessions and their subagents. A call id from any other transcript is a 404, as
-is a call the runtime has not recorded. Share links never reach it: a share
-viewer gets only the event stream.
+timeline's: the bearer token (or the local dashboard), and the transcripts the
+timeline reads for the same peer and `session_id`, with their subagents'. A
+call id not in those transcripts is a 404, as is a call the runtime has not
+recorded yet (Codex records a call once it completes). Share links never reach
+it: a share viewer gets only the event stream.
 
 ```json
 {
@@ -306,7 +307,7 @@ viewer gets only the event stream.
   - `bash`: `bash.command`, `bash.output` (stdout, then stderr) and `bash.exit_code`. `exit_code` is null while the command runs, when it was interrupted, or when the runtime recorded none.
   - `search`: `search.pattern` and `search.hits`, each a `path` with a `line` and its `text`, or a file alone (`line` null). Claude Code's Grep and Glob.
   - `other`: `result.text`, the result as the runtime recorded it.
-- **`status`** and **`error`** are as on the timeline. A running call has its input and no result yet.
+- **`status`** and **`error`** are as on the timeline. A failed call of any kind but `bash` also carries its whole `result.text`. A running Claude Code call has its input and no result yet.
 - **Caps:** `input` at 64 KiB, an output or result at 16 KiB, all of an edit's diff lines at 64 KiB (whole lines), and 200 hits. Each part says when it was cut (`input_truncated`, `truncated`).
 - **Runtimes:** Claude Code and Codex, as for the timeline. Other runtimes have no local history (404).
 

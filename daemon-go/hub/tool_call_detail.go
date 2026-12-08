@@ -229,7 +229,9 @@ func claudeToolCallDetail(path, id string) *toolCallDetail {
 	default:
 		detail.Kind = "other"
 	}
-	if detail.Kind == "other" && result != nil {
+	// Any call's failure reads whole, not only its first line: a refused
+	// edit or a bad pattern says why.
+	if (detail.Kind == "other" || detail.Status == toolFailed && detail.Kind != "bash") && result != nil {
 		out, cut := capText(text, toolDetailOutputLimit)
 		detail.Result = &toolResultText{Text: out, Truncated: cut}
 	}
@@ -353,8 +355,9 @@ func claudeHits(structured map[string]any, text string) ([]toolSearchHit, bool) 
 // --- Codex ---------------------------------------------------------------
 
 // codexToolCallDetail reads a call from its item_completed event: a
-// command's output and exit code, a patch's unified diff per file. A call
-// with no completed event yet reads as running.
+// command's output and exit code, a patch's unified diff per file. Codex
+// records a call only once it completes, as the timeline lists it, so one
+// without that event is not found.
 func codexToolCallDetail(path, id string) *toolCallDetail {
 	var payload, item map[string]any
 	eachLineWith(path, id, func(entry map[string]any) {
