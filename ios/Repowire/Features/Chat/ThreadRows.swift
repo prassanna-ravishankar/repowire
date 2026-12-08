@@ -280,6 +280,11 @@ struct Bubble: View {
 
 /// An open ask, inline where it was asked: the question, and its answers as
 /// chips. A written answer goes through the composer, which replies to it.
+extension EnvironmentValues {
+    /// The height Chat's thread has, bars included; 0 where none was measured.
+    @Entry var askRoom: CGFloat = 0
+}
+
 struct AskCard: View {
     @Environment(AppModel.self) private var model
     @Environment(ChatContext.self) private var chat: ChatContext?
@@ -292,6 +297,15 @@ struct AskCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     /// At the accessibility sizes a pinned body scrolls in about three lines.
     @ScaledMetric(relativeTo: .body) private var bodyMost: CGFloat = 66
+    /// The thread's room: at the accessibility sizes a card in it takes at
+    /// most a third, its body scrolling between its header and its chips.
+    @Environment(\.askRoom) private var room
+    /// The card less its body (header, chips, padding), measured.
+    @State private var chrome: CGFloat = 0
+    @State private var bodyHeight: CGFloat = 0
+
+    /// At the accessibility sizes, where a card would fill the screen.
+    private var large: Bool { typeSize.isAccessibilitySize }
 
     private var busy: Bool { item.correlationId.map(model.answering.contains) ?? false }
 
@@ -313,16 +327,19 @@ struct AskCard: View {
                 .fixedSize(horizontal: false, vertical: true)
             } else if compact {
                 pinnedBody.lineLimit(3)
+            } else if large, room > 0 {
+                ScrollView { threadBody }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(maxHeight: max(bodyMost, room / 3 - chrome))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { bodyHeight = $0 }
             } else {
-                MarkdownBody(text)
-                    .font(.body)
-                    .foregroundStyle(Theme.Palette.foreground)
+                threadBody
             }
-            WrappingRow { chips }
-                .disabled(busy)
-                .opacity(busy ? 0.5 : 1)
+            answers
         }
         .padding(Theme.Space.m)
+        .onGeometryChange(for: CGFloat.self, of: \.size.height) { chrome = $0 - bodyHeight }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         .overlay {
@@ -332,8 +349,34 @@ struct AskCard: View {
         .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.Radius.card, style: .continuous))
         .contextMenu { MessageMenu(text: text, date: item.date, item: item.isApproval ? nil : item) }
         .sensoryFeedback(.impact(weight: .light), trigger: busy) { _, now in now }
+        // As the pinned strip: past the first accessibility size a third of
+        // the screen would hold its chips alone.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("question.\(item.correlationId ?? item.id)")
+    }
+
+    private var threadBody: some View {
+        MarkdownBody(text)
+            .font(.body)
+            .foregroundStyle(Theme.Palette.foreground)
+    }
+
+    /// Its chips: on one row at the accessibility sizes, scrolling sideways
+    /// when they don't fit, so they never take a second row.
+    @ViewBuilder private var answers: some View {
+        Group {
+            if large {
+                ScrollView(.horizontal) { HStack(spacing: Theme.Space.s) { chips } }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    .scrollIndicators(.hidden)
+                    .accessibilityIdentifier("question.chips")
+            } else {
+                WrappingRow { chips }
+            }
+        }
+        .disabled(busy)
+        .opacity(busy ? 0.5 : 1)
     }
 
     /// A pinned card's body: one run of text, a tap reads it all.

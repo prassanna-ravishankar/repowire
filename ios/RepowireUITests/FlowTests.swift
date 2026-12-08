@@ -184,6 +184,24 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["readText.body"].waitToAppear().label.contains("state.db fixtures"))
     }
 
+    /// Chat's open approval at the largest text keeps to the same rule: a
+    /// third of the screen, its chips on one row in view, its body scrolling.
+    func testAtTheLargestTextChatsApprovalTakesAThird() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        app.chat(with: "backend")
+        let cards = app.descendants(matching: .any).matching(identifier: "question.ask-backend-1")
+        let shown = NSPredicate { _, _ in cards.allElementsBoundByIndex.contains { $0.buttons["question.allow"].isHittable } }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], timeout: 10), .completed)
+        Thread.sleep(forTimeInterval: 1)
+        guard let card = cards.allElementsBoundByIndex.first(where: { $0.buttons["question.allow"].isHittable }) else { return }
+        XCTAssertLessThanOrEqual(card.frame.height, app.frame.height / 3 + 40, "The card takes about a third: \(card.frame)")
+        let allow = card.buttons["question.allow"]
+        let deny = card.buttons["question.deny"]
+        XCTAssertEqual(allow.frame.midY, deny.frame.midY, accuracy: 2, "Its chips on one row: \(deny.frame) \(allow.frame)")
+        XCTAssertLessThanOrEqual(allow.frame.maxY, app.visibleComposer().frame.minY, "Allow above the composer: \(allow.frame)")
+    }
+
     /// A choice waits as a card, and the composer stays a new message: only
     /// a question without options takes a written answer, as on the web.
     func testAChoiceWaitsAsACardNotAsAReply() {

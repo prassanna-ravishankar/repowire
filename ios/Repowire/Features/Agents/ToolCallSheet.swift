@@ -316,6 +316,8 @@ private struct ErrorText: View {
 private struct NoWrap<Content: View>: View {
     @ViewBuilder let content: Content
     @State private var width: CGFloat = 0
+    /// More of a line waits past the right edge: a faint fade says so.
+    @State private var more = false
 
     var body: some View {
         ScrollView(.horizontal) {
@@ -324,23 +326,51 @@ private struct NoWrap<Content: View>: View {
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.x + geometry.containerSize.width < geometry.contentSize.width - 1
+        } action: { _, past in
+            more = past
+        }
+        .overlay(alignment: .trailing) {
+            LinearGradient(colors: [Theme.Palette.sunken.opacity(0), Theme.Palette.sunken], startPoint: .leading, endPoint: .trailing)
+                .frame(width: Theme.Space.l)
+                .opacity(more ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .clipShape(.rect(cornerRadius: Theme.Radius.control, style: .continuous))
         .background(Theme.Palette.sunken, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
     }
 }
 
 /// A path that breaks only after a "/", each part whole on its line: never
-/// mid-name, never hyphenated. A part wider than the line keeps its ends.
+/// mid-name, never hyphenated. When one part is wider than the line, the
+/// whole path is one line that scrolls sideways, the file name kept whole.
 private struct PathText: View {
     let path: String
     let font: Font
     let color: Color
 
+    @State private var line: CGFloat = 0
+    @State private var widest: CGFloat = 0
+
     var body: some View {
-        WrappingRow(spacing: 0) {
-            ForEach(Array(Self.parts(path).enumerated()), id: \.offset) { _, part in
-                Text(part).lineLimit(1).truncationMode(.middle)
+        Group {
+            if widest > line + 0.5 {
+                NoWrap { Text(path).fixedSize() }
+            } else {
+                WrappingRow(spacing: 0) {
+                    ForEach(Array(Self.parts(path).enumerated()), id: \.offset) { _, part in Text(part).fixedSize() }
+                }
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self, of: \.size.width) { line = $0 }
+        // The widest part at its own width, measured unseen.
+        .background(alignment: .topLeading) {
+            ZStack(alignment: .topLeading) { ForEach(Self.parts(path), id: \.self) { Text($0).fixedSize() } }
+                .hidden()
+                .onGeometryChange(for: CGFloat.self, of: \.size.width) { widest = $0 }
         }
         .font(font)
         .foregroundStyle(color)
