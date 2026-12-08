@@ -24,7 +24,7 @@ var renamed = map[string]string{
 	"hooks install": "setup claude", "hooks uninstall": "uninstall claude", "hooks status": "status",
 	"telegram start": "daemon run telegram", "slack start": "daemon run slack",
 	"peer": "peers", "peer new": "spawn", "peer send": "send", "peer ask": "send --wait", "peer forward": "send --forward",
-	"peer delegate": "send --forward", "peer reply": "reply", "peer ack": "reply ID MESSAGE", "peer decline": "reply ID --decline REASON",
+	"peer delegate": "send --forward", "peer reply": "reply", "peer ack": "reply ID MESSAGE", "peer decline": "reply ID REASON",
 	"peer wait": "inbox wait", "peer inbox": "inbox", "peer messages": "inbox", "peer read": "inbox read",
 	"inbox list": "inbox --human", "inbox show": "inbox read --human --peek", "inbox reply": "reply --human",
 }

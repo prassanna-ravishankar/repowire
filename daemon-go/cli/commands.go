@@ -503,7 +503,7 @@ func peerCommand(c *client, argv []string) int {
 		return 0
 	case "decline":
 		if len(a.pos) < 1 || a.string("reason", "") == "" {
-			return usage("reply CORR_ID --decline REASON")
+			return usage("reply CORR_ID REASON")
 		}
 		from := a.string("from-peer", "")
 		if from == "" {

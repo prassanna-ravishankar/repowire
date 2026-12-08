@@ -282,10 +282,9 @@ repowire send --forward MESSAGE_ID TO [--note TEXT]
 ```bash
 repowire reply MESSAGE_ID MESSAGE [--peer NAME | --human] [--json]
 repowire reply MESSAGE_ID --option ID [MESSAGE]
-repowire reply MESSAGE_ID --decline REASON
 ```
 
-Replies as whoever `inbox` would show: in a tmux pane an agent registered, as that agent; at a plain terminal, as you, through the [human inbox](../concepts/human-inbox.md). On an open ask you hold, the reply answers it; on anything else it is a new message to the sender. `--peer` replies as that agent and `--human` as you, wherever you run it. `--option` picks an option of a structured question, and `--json` prints the daemon's answer, either way. `--decline REASON` is an agent's: it closes an ask the agent holds as declined, with the reason going back to the asker. You answer an ask or leave it, so `--decline` with `--human` is refused.
+Replies as whoever `inbox` would show: in a tmux pane an agent registered, as that agent; at a plain terminal, as you, through the [human inbox](../concepts/human-inbox.md). On an open ask you hold, the reply answers it; on anything else it is a new message to the sender. `--peer` replies as that agent and `--human` as you, wherever you run it. `--option` picks an option of a structured question, and `--json` prints the daemon's answer, either way. To decline, reply with the reason: nothing needs closing, so a plain reply is the whole answer.
 
 ## `repowire inbox`
 
@@ -612,7 +611,7 @@ The commands before this layout stay for one release, hidden from help. Each run
 | `peer new` | `spawn` |
 | `peer send`, `peer ask` | `send`, `send --wait` |
 | `peer forward`, `peer delegate` | `send --forward` |
-| `peer reply`, `peer ack ID -m MESSAGE`, `peer decline ID --reason REASON` | `reply`, `reply ID MESSAGE`, `reply ID --decline REASON` |
+| `peer reply`, `peer ack ID -m MESSAGE`, `peer decline ID --reason REASON` | `reply`, `reply ID MESSAGE`, `reply ID REASON` |
 | `peer inbox`, `peer messages`, `peer read`, `peer wait` | `inbox`, `inbox read`, `inbox wait` |
 | `inbox list`, `inbox show`, `inbox reply` | `inbox --human`, `inbox read --human --peek`, `reply --human` (bare, they act as this pane's agent inside one) |
 | `doctor`, `config check` | `status --check` |

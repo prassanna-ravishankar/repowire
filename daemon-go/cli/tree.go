@@ -400,9 +400,6 @@ func replyAs(c *client, argv []string) int {
 		return fatal(err)
 	}
 	if owner.human() {
-		if hasFlag(argv, "decline") {
-			return usage("reply ID --decline REASON (an agent's; you answer or leave an ask)")
-		}
 		return inboxCommand(c, append([]string{"reply"}, argv...))
 	}
 	var rest []string
@@ -418,12 +415,6 @@ func replyAs(c *client, argv []string) int {
 	}
 	if !hasFlag(rest, "from-peer") {
 		rest = append(rest, "--from-peer", owner.id)
-	}
-	if a := parse(rest, "json"); a.string("decline", "") != "" {
-		if len(a.pos) != 1 {
-			return usage("reply ID --decline REASON")
-		}
-		return peerCommand(c, []string{"decline", a.pos[0], "--reason", a.string("decline", ""), "--from-peer", a.string("from-peer", "")})
 	}
 	return peerCommand(c, append([]string{"reply"}, rest...))
 }

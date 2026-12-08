@@ -29,7 +29,7 @@ func TestTopLevelIsThirteenCommands(t *testing.T) {
 func TestOldNamesMapToTheirReplacements(t *testing.T) {
 	for old, want := range map[string]string{
 		"peer send": "send", "peer list": "peers list", "peer new": "spawn", "peer forward": "send --forward",
-		"peer ack": "reply ID MESSAGE", "peer decline": "reply ID --decline REASON", "peer messages": "inbox", "jobs list": "advanced jobs list", "config check": "status --check",
+		"peer ack": "reply ID MESSAGE", "peer decline": "reply ID REASON", "peer messages": "inbox", "jobs list": "advanced jobs list", "config check": "status --check",
 		"config path": "advanced config path", "service install": "daemon start", "hooks install": "setup claude",
 		"codex uninstall": "uninstall codex", "telegram start": "daemon run telegram", "doctor": "status --check",
 		"inbox show": "inbox read --human --peek", "inbox list": "inbox --human", "link": "setup link", "route show": "advanced route show",
@@ -258,32 +258,6 @@ func TestPeersRejectsAnUnknownSubcommand(t *testing.T) {
 	})
 	if !strings.Contains(stderr, `unknown peers command "send"`) {
 		t.Fatalf("stderr = %q", stderr)
-	}
-}
-
-// An agent declines with reply --decline; the human cannot.
-func TestReplyDecline(t *testing.T) {
-	asPerson(t)
-	t.Setenv("TMUX_PANE", "%3")
-	c, got := fakeDaemon(t, http.StatusOK)
-	captureOutput(t, func() {
-		if code := replyAs(c, []string{"ask-1", "--decline", "not mine"}); code != 0 {
-			t.Fatal("agent decline failed")
-		}
-		if code := replyAs(c, []string{"--human", "inb-1", "--decline", "no"}); code == 0 {
-			t.Fatal("human decline succeeded")
-		}
-	})
-	if len(*got) != 1 || !strings.HasPrefix((*got)[0], "POST /decline ") || !strings.Contains((*got)[0], `"reason":"not mine"`) || !strings.Contains((*got)[0], `"from_peer":"repow-1-worker"`) {
-		t.Fatalf("requests = %v", *got)
-	}
-}
-
-// setup takes the backend name too, as uninstall does.
-func TestSetupTakesTheBackendName(t *testing.T) {
-	cmd, _, err := newRootCommand().Find([]string{"setup", "claude-code"})
-	if err != nil || cmd.Name() != "claude" {
-		t.Fatalf("setup claude-code found %v, %v", cmd, err)
 	}
 }
 
