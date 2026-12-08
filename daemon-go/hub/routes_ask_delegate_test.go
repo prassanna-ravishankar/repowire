@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -122,11 +123,7 @@ func inPane(p *proto.Peer) *proto.Peer {
 
 func newDelegateRig(t *testing.T, peers ...*proto.Peer) *delegateRig {
 	t.Helper()
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	reg := newAskFakeRegistry(peers...)
 	wire := newRecordingTransport()
 	asks := service.NewAskTracker(0)

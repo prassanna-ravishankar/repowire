@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/routing"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -202,11 +203,7 @@ func newCharRig(t *testing.T, sc charScenario) *charRig {
 	}
 	if !sc.notReady {
 		// A busy target's ask waits in the durable queue.
-		queue, err := state.NewStore(filepath.Join(t.TempDir(), "queue.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = queue.Close() })
+		queue := statetest.NewStore(t, filepath.Join(t.TempDir(), "queue.db"))
 		h.WithAskLifecycle(asks, service.NewPeerDelivery(reg, service.NewMessageRouter(ct, nil), ct, asks, queue), reg)
 	}
 	if sc.cfg != nil {
@@ -539,11 +536,7 @@ func registerPrior(t *testing.T, r *charRig) {
 // bindSessions gives alpha and beta repowire sessions in a real state db.
 func bindSessions(t *testing.T, r *charRig) {
 	t.Helper()
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	for _, id := range []string{"repow-a", "repow-b"} {
 		peerID := id
 		b, err := store.UpsertObservation(context.Background(), state.Observation{PeerID: &peerID, Backend: "claude-code", Status: state.BindingActive})

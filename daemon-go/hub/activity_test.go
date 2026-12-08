@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -52,11 +53,7 @@ func TestActivityAdmissionBindingAndPersistence(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHub(t)
 	dbPath := filepath.Join(t.TempDir(), "activity.db")
-	s, err := state.NewStore(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
+	s := statetest.NewStore(t, dbPath)
 	h.store = s
 	path := t.TempDir()
 	id, _, err := h.reg.AllocateAndRegister(ctx, peer.AllocateParams{Circle: "test", Backend: proto.AgentCodex, Path: &path, Machine: "test-machine", Role: proto.RoleAgent, Provenance: &proto.Provenance{Source: proto.SourceCodexAppServer, Addressable: true}})

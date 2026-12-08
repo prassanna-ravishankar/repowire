@@ -15,6 +15,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -54,11 +55,7 @@ func (p *e2ePeer) waitFrame(t *testing.T, typ string, keep func(map[string]any) 
 func TestMessagesAndDelegationEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHub(t)
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
 	asks := service.NewAskTracker(0)
 	messages := service.NewMessages(store)
@@ -205,11 +202,7 @@ func TestMessagesAndDelegationEndToEnd(t *testing.T) {
 func TestMessageHTTPRoutes(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHub(t)
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	messages := service.NewMessages(store)
 	h.WithMessages(messages)
 	mux := http.NewServeMux()

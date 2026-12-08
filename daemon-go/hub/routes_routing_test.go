@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/routing"
@@ -475,11 +476,7 @@ func TestRouteTargetIsAnOrdinaryName(t *testing.T) {
 // The static track end to end: asks recorded into a real state db in shadow
 // mode replay offline, both by re-running an arm and from the shadow rows.
 func TestRecordedAsksReplayFromStateDB(t *testing.T) {
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	cfg := recordCfg()
 	cfg.ShadowArms = []string{"oracle-ish"}
 	cfg.SampleEvery = map[string]int{"oracle-ish": 2}
@@ -687,11 +684,7 @@ func TestProviderErrorBodiesNeverReachTheLedger(t *testing.T) {
 					_, _ = io.WriteString(w, body(r, raw))
 				}))
 				defer provider.Close()
-				store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer store.Close()
+				store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 				cfg := recordCfg()
 				cfg.RecordText = recordText
 				cfg.ShadowArms = []string{"jev-attested"}
@@ -888,11 +881,7 @@ func TestDecodedTargetIsNeverTargetless(t *testing.T) {
 // the durable stores (journal and trace ledger, once per correlation id) and
 // kept current as asks are registered; the scored ask never counts itself.
 func TestRecordedDecisionCarriesPriorAskCounts(t *testing.T) {
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	ctx := context.Background()
 	old := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
 	for _, e := range []struct{ cid, from, to string }{{"ask-j1", "repow-a", "repow-b"}, {"ask-j2", "repow-x", "repow-b"}, {"ask-both", "repow-a", "repow-c"}, {"ask-j3", "repow-b", "repow-c"}} {
@@ -988,11 +977,7 @@ func (a *askHistory) waitLoaded(t *testing.T) {
 // A decision made while the history load is still running returns at once
 // without the fields; once it finishes, the next decision carries them.
 func TestDecisionNeverWaitsForThePriorAskLoad(t *testing.T) {
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	rig := newRoutingRigWith(t, recordCfg(), nil, store)
 	rig.hub.history.waitLoaded(t) // let the rig's own load finish, then swap in a blocked one
 	release := make(chan struct{})

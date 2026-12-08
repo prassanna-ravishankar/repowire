@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -97,11 +98,7 @@ func hasKey(m map[string]any, k string) bool { _, ok := m[k]; return ok }
 func TestMessageListPages(t *testing.T) {
 	ctx := context.Background()
 	h := newTestHub(t)
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	messages := service.NewMessages(store)
 	h.WithMessages(messages)
 	mux := http.NewServeMux()

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
@@ -153,11 +154,7 @@ func TestAnAttachmentLivesAsLongAsTheMessagesNamingIt(t *testing.T) {
 		}
 	}
 
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	for _, att := range []map[string]any{{"id": "a1b2c3d4"}, {"path": byPath}} {
 		if err := store.InsertPeerMessage(ctx, &state.PeerMessage{Kind: state.MessageAsk, PeerID: "repow-b",
 			Text: "look", Attachments: []map[string]any{att}, CreatedAt: now.UTC().Format(time.RFC3339)}); err != nil {

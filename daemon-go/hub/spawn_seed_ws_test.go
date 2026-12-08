@@ -12,10 +12,10 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
-	"github.com/repowire/repowire/daemon-go/state"
 )
 
 type allLive struct{}
@@ -82,11 +82,7 @@ func TestHeldSeedGoesBeforeTheQueuedFollowUp(t *testing.T) {
 	ctx := context.Background()
 	path, pane, pid := t.TempDir(), "%62", 4243
 
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	transport := service.NewWebSocketTransport()
 	reg, err := peer.NewRegistry(ctx, memStore{}, allLive{}, transport)
 	if err != nil {

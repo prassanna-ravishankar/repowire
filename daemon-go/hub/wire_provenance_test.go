@@ -9,9 +9,9 @@ import (
 	"testing"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
-	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // The daemon's own ask, delegate and reassign paths record each party on the
@@ -93,11 +93,7 @@ func TestNotifyRecordsProvenance(t *testing.T) {
 	alpha, beta := alphaPeer(), betaPeer()
 	reg := &fakeRegistry{peers: []*proto.Peer{alpha, beta}}
 	ft := &fakeTransport{connected: map[proto.PeerID]bool{beta.PeerID: true}, ackFrame: map[string]any{"status": "injected"}}
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	mr := NewMessagingRoutes(service.NewPeerDelivery(reg, newRouterWithFake(ft), ft, nil, &fakeQueue{}), noopRepairer{}, store)
 	mr.wire = service.NewWire(service.NewAskTracker(0), store, reg, store, config.Defaults().Wire.Stuck)
 	_, id, err := mr.notifyTraced(ctx, service.NotifyParams{FromPeer: "alpha", ToPeer: "beta", Text: "ping"})

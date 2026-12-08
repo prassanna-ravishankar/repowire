@@ -175,6 +175,9 @@ func dummyConn(t *testing.T) (*websocket.Conn, func()) {
 		srv.Close()
 		t.Fatalf("dial: %v", err)
 	}
+	// The client answers control frames, as a real peer does: a transport
+	// closing a superseded socket waits for the close handshake.
+	client.CloseRead(context.Background())
 	server := <-accepted
 	return server, func() {
 		client.CloseNow()

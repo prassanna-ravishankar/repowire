@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
@@ -46,11 +47,7 @@ func pagingFixtureHub(t *testing.T) (*httptest.Server, *sql.DB, *Hub) {
 		t.Fatal(err)
 	}
 	seed.Close()
-	store, err := state.NewStore(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := statetest.NewStore(t, dbPath)
 	ctx := context.Background()
 	raw, err := sql.Open("sqlite", "file:"+dbPath)
 	if err != nil {

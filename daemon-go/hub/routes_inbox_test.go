@@ -21,6 +21,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -60,10 +61,7 @@ func newInboxStackWith(t *testing.T, human config.HumanConfig) *inboxStack {
 		}
 	})
 	dir = t.TempDir()
-	store, err := state.NewStore(filepath.Join(dir, "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := statetest.NewStore(t, filepath.Join(dir, "state.db"))
 	transport := service.NewWebSocketTransport()
 	reg, err := peer.NewRegistry(context.Background(), memStore{}, deadLive{}, transport)
 	if err != nil {
@@ -118,7 +116,8 @@ type wsClient struct {
 	// receipt, when set, answers inbox_item frames (the fake surface).
 	receipt func(frame map[string]any, n int) map[string]any
 	// ack, when set, answers every other frame carrying a delivery_id with a
-	// delivery_ack of the status it returns (the fake ws-hook).
+	// delivery_ack of the status it returns, none for ""; unset, ask and notify
+	// frames are acked accepted, as the real ws-hook does.
 	ack func(frame map[string]any) string
 }
 
@@ -163,8 +162,16 @@ func (c *wsClient) loop() {
 			ack := c.receipt(frame, n)
 			ack["type"], ack["delivery_id"] = "delivery_ack", frame["delivery_id"]
 			_ = wsjson.Write(ctx, c.conn, ack)
-		} else if answer != nil && frame["delivery_id"] != nil {
-			_ = wsjson.Write(ctx, c.conn, map[string]any{"type": "delivery_ack", "delivery_id": frame["delivery_id"], "status": answer(frame)})
+		} else if frame["delivery_id"] != nil {
+			status := ""
+			if answer != nil {
+				status = answer(frame)
+			} else if frame["type"] == "ask" || frame["type"] == "notify" {
+				status = "accepted" // as the real ws-hook, once its inbox takes the frame
+			}
+			if status != "" {
+				_ = wsjson.Write(ctx, c.conn, map[string]any{"type": "delivery_ack", "delivery_id": frame["delivery_id"], "message_type": frame["type"], "status": status})
+			}
 		}
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/routing"
@@ -166,11 +167,7 @@ func TestMCPToolsList(t *testing.T) {
 // own naming the replacement; peers starts with the caller.
 func TestMCPLegacyNamesAndPeers(t *testing.T) {
 	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
 	path := "/work/alpha"
 	id, name, err := reg.AllocateAndRegister(context.Background(), peer.AllocateParams{Path: &path, Circle: "default", Backend: proto.AgentClaudeCode, Role: proto.RoleAgent, Metadata: map[string]any{"in_process": true}})
@@ -327,11 +324,7 @@ func TestMCPToolsCallListPeersEmpty(t *testing.T) {
 // peer is registered and the header is set.
 func TestMCPToolsCallWhoamiIdentity(t *testing.T) {
 	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
 	mux := http.NewServeMux()
 	h.Routes(mux)
@@ -525,11 +518,7 @@ func TestMCPAskPeerNameIsOptional(t *testing.T) {
 // and is journaled, and callers presenting no proof stay anonymous by design.
 func TestMCPRejectedIdentityProofFailsLoud(t *testing.T) {
 	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, AllowUnauthenticatedLocalhost: true})
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
 	mux := http.NewServeMux()
 	h.Routes(mux)
@@ -635,11 +624,7 @@ func TestMCPRejectedIdentityProofFailsLoud(t *testing.T) {
 // session, and a certificate that does not match.
 func TestRenewRuntimeIdentityWhileConnected(t *testing.T) {
 	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, AllowUnauthenticatedLocalhost: true})
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
 	mux := http.NewServeMux()
 	h.Routes(mux)

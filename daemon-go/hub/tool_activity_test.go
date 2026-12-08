@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -26,11 +27,7 @@ func toolAdmissionMachineFixture(t *testing.T, machine string) (*Hub, *state.Sto
 	ctx := context.Background()
 	h := newTestHub(t)
 	path := filepath.Join(t.TempDir(), "tool.db")
-	s, err := state.NewStore(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
+	s := statetest.NewStore(t, path)
 	h.store = s
 	cwd := t.TempDir()
 	id, _, err := h.reg.AllocateAndRegister(ctx, peer.AllocateParams{Circle: "fixture", Backend: proto.AgentCodex, Path: &cwd, Machine: machine, Role: proto.RoleAgent, Provenance: &proto.Provenance{Source: proto.SourceCodexAppServer, Addressable: true}})

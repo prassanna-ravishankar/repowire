@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -228,11 +229,7 @@ func TestDeletePeerRetiresIdentityAndRejectsPaneLessReconnect(t *testing.T) {
 }
 
 func TestValidatedRuntimeCertificateRecoversOnlySoftRetirement(t *testing.T) {
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 
 	h := newTestHub(t)
 	h.store = store
@@ -439,11 +436,7 @@ func TestSetDescriptionUnknownPeer404(t *testing.T) {
 }
 
 func TestRegisterPeerPersistsResumeCapability(t *testing.T) {
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatalf("NewStore: %v", err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 
 	h := newTestHub(t)
 	h.store = store
@@ -487,11 +480,7 @@ func strptr(s string) *string { return &s }
 // second Codex thread in the same workspace gets its own peer, and the first
 // thread returns to its own.
 func TestRegisterCodexThreadsKeyIdentityOnSessionBinding(t *testing.T) {
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 
 	h := newTestHub(t)
 	h.store = store

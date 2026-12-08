@@ -11,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -22,11 +23,7 @@ import (
 // verdict, drops the row, and records the drop.
 func TestWSReplaySkipsAndDropsQueuedDeliveriesForNonAddressablePeer(t *testing.T) {
 	h := newTestHub(t)
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.WithReadDeps(service.NewAskTracker(0), store)
 	ctx := context.Background()
 	path := "/work/app"
@@ -102,11 +99,7 @@ func TestWSReplaySkipsAndDropsQueuedDeliveriesForNonAddressablePeer(t *testing.T
 // recorded. The gate override makes the interleaving deterministic.
 func TestWSReplayStopsMidBatchWhenPeerIsDemoted(t *testing.T) {
 	h := newTestHub(t)
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.WithReadDeps(service.NewAskTracker(0), store)
 	ctx := context.Background()
 	path := "/work/app"

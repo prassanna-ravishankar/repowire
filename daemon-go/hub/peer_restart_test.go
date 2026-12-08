@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -522,11 +523,7 @@ func TestRestartCancelStopsTheWait(t *testing.T) {
 
 func TestRestartDryRunBuildsCodexResumeFromBinding(t *testing.T) {
 	f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentCodex: "codex --dangerously-bypass-approvals-and-sandbox"})
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	f.h.store = store
 	f.peer.Backend, f.peer.Metadata = proto.AgentCodex, map[string]any{"hook_version": float64(2)}
 	f.rt.args[101] = "codex --full-auto"

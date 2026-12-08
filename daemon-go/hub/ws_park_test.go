@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -24,11 +25,7 @@ var hugeText = strings.Repeat("<", 3<<20)
 func parkRig(t *testing.T) (*Hub, *state.Store, proto.PeerID, *http.ServeMux) {
 	t.Helper()
 	h := newTestHub(t)
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	// Registered after the store's, so it runs first: a replay still writing
 	// when the test returns finishes before the store closes (#825, as #839).
 	t.Cleanup(h.wsHandlers.Wait)
