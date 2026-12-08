@@ -326,8 +326,13 @@ final class FlowTests: XCTestCase {
         app.reveal(app.buttons["peer.backend"]).tap()
         app.viewSwitch("Simplified").waitToAppear()
         let older = app.buttons["agent.older"]
-        for _ in 0..<40 where !(older.exists && older.isHittable) { app.swipeDown(velocity: .fast) }
-        XCTAssertTrue(older.isHittable, "Load older is at the top of the tree")
+        // Clear of the view switch, not only hittable: XCUI calls a control
+        // half under the top bar hittable, and a tap there lands on the
+        // switch (#1060).
+        let bar = app.buttons["view.expanded"]
+        func clear() -> Bool { older.exists && older.isHittable && older.frame.minY >= bar.frame.maxY }
+        for _ in 0..<40 where !clear() { app.swipeDown(velocity: .fast) }
+        XCTAssertTrue(clear(), "Load older is at the top of the tree, below the view switch")
         // The oldest of the 100 loaded, the first row under the control.
         let row = app.bubble("Earlier step 35").waitToAppear()
         XCTAssertFalse(app.bubble("Earlier step 34").exists, "Only the newest 100 load first")
