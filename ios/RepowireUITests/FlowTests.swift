@@ -647,6 +647,17 @@ final class FlowTests: XCTestCase {
         app.closeSheet()
     }
 
+    /// An agent's row names its runtime as a person reads it, never the
+    /// daemon's id; one the app does not know shows as it came.
+    func testAgentRowsNameTheirRuntime() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        XCTAssertTrue(app.reveal(app.buttons["peer.backend"]).label.contains("Claude Code"), app.buttons["peer.backend"].label)
+        XCTAssertTrue(app.reveal(app.buttons["peer.web"]).label.contains("Codex"), app.buttons["peer.web"].label)
+        XCTAssertFalse(app.buttons["peer.backend"].label.contains("claude-code"), "Never the raw id")
+    }
+
     /// An agent opened from Agents shows its work, Expanded; Simplified
     /// opens its conversation in Chat.
     func testSimplifiedOnAnAgentOpensItsChat() {

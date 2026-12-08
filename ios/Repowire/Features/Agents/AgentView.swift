@@ -715,7 +715,7 @@ private struct AgentInfo: View {
                         LabeledContent(
                             "Circle", value: peer.circleShared == false ? "\(CircleGroup(circle: circle).title), local only" : circle)
                     }
-                    if let backend = peer.backend { LabeledContent("Runtime", value: backend) }
+                    if let runtime = peer.runtimeName { LabeledContent("Runtime", value: runtime) }
                     if let runtimeModel = peer.model { LabeledContent("Model", value: runtimeModel) }
                     LabeledContent("Address") {
                         Text(peer.address ?? "@\(peer.wireName)").font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)

@@ -127,12 +127,15 @@ extension XCUIApplication {
     @discardableResult
     /// `container` is what to swipe, by default the whole app (other tabs stay
     /// alive off screen, so "the first list" may not be this screen's).
-    func reveal(_ element: XCUIElement, in container: XCUIElement? = nil, swipes: Int = 6) -> XCUIElement {
+    /// It drags in steps of about a third of the screen, without a fling:
+    /// a swipe at the largest text can carry a tall row past and out of the list.
+    func reveal(_ element: XCUIElement, in container: XCUIElement? = nil, swipes: Int = 12) -> XCUIElement {
         var left = swipes
         let list = container ?? self
         func clear() -> Bool { element.frame.maxY < frame.maxY - 120 }
+        let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))
         while !element.waitForExistence(timeout: 2) || !element.isHittable || !clear(), left > 0 {
-            list.swipeUp()
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: 0, dy: -frame.height / 3)))
             left -= 1
         }
         // A tap while the list still coasts only stops it: wait until it is still.

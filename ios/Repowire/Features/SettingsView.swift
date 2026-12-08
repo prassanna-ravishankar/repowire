@@ -121,10 +121,10 @@ struct SettingsView: View {
         return "\(short) (\(build))"
     }
 
-    /// "daemon · v0.24.1 · spawns claude-code, codex"
+    /// "daemon · v0.24.1 · spawns Claude Code, Codex"
     private func details(_ machine: Machine) -> String {
         let agents = model.peers.filter { model.machineName($0) == machine.id && $0.status != .offline }.count
-        let spawns = (machine.backends ?? []).isEmpty ? nil : "spawns \((machine.backends ?? []).joined(separator: ", "))"
+        let spawns = (machine.backends ?? []).isEmpty ? nil : "spawns \((machine.backends ?? []).map(Runtime.name).joined(separator: ", "))"
         return [machine.kind, machine.version.map { "v\($0)" }, "\(agents) \(agents == 1 ? "agent" : "agents")", spawns]
             .compactMap(\.self).joined(separator: " · ")
     }
