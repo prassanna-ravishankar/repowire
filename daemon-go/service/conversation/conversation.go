@@ -125,6 +125,30 @@ type Turn struct {
 	EndedAt   string `json:"ended_at,omitempty"`
 	Tools     int    `json:"tools"`
 	Subagents int    `json:"subagents"`
+	// Result is a finished turn's done card, read from its own tool calls;
+	// absent while it runs, or when it changed, tested and opened nothing.
+	Result *TurnResult `json:"result,omitempty"`
+}
+
+// TurnResult is what a finished turn did, each part absent when it did not.
+type TurnResult struct {
+	Changes *TurnChanges `json:"changes,omitempty"`
+	Tests   *TurnTests   `json:"tests,omitempty"`
+	PR      string       `json:"pr,omitempty"`
+}
+
+// TurnChanges sums the turn's edits, its subagents' included.
+type TurnChanges struct {
+	Added   int `json:"added"`
+	Removed int `json:"removed"`
+	Files   int `json:"files"`
+}
+
+// TurnTests is the turn's last test run. Passed is null when the run's
+// result isn't the command's own (a pipe or a later step after it).
+type TurnTests struct {
+	Command string `json:"command"`
+	Passed  *bool  `json:"passed"`
 }
 
 // An item, an open ask and a party that name a peer on another machine by

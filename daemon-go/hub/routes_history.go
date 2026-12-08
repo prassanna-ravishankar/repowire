@@ -549,6 +549,13 @@ func newClaudeHistoryParser(path string) *claudeHistoryParser {
 }
 
 func (p *claudeHistoryParser) flush() {
+	if p.assistant != nil {
+		// A call still without its result keeps no input past its turn: a
+		// big Write's content must not live on in the cache.
+		for i := range p.assistant.ToolCalls {
+			p.assistant.ToolCalls[i].input = nil
+		}
+	}
 	if p.assistant != nil && (p.assistant.Text != "" || len(p.assistant.ToolCalls) > 0) {
 		p.done = append(p.done, *p.assistant)
 	}
@@ -660,6 +667,11 @@ func (p *claudeHistoryParser) feed(entry map[string]any) {
 				id, _ := item["id"].(string)
 				call := claudeCall(name)
 				call.ID, call.Input, call.Status, call.StartedAt = id, toolSummary(item["input"]), toolRunning, timestamp
+				switch name {
+				case "Edit", "MultiEdit", "Write", "NotebookEdit", "Bash":
+					// Kept whole until its result: the done card reads it then.
+					call.input, _ = item["input"].(map[string]any)
+				}
 				p.assistant.ToolCalls = append(p.assistant.ToolCalls, call)
 				if id != "" {
 					p.calls[id] = callRef{turn: len(p.done), call: len(p.assistant.ToolCalls) - 1}

@@ -172,6 +172,7 @@ func (t *agentTurn) summary() *conversation.Turn {
 	}
 	if !t.running {
 		out.EndedAt = turnEnd(t.turn)
+		out.Result = turnResult(calls)
 	}
 	return out
 }
