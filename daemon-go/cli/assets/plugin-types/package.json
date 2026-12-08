@@ -1,0 +1,12 @@
+{
+  "name": "repowire-plugin-types",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Strict type check of the OpenCode and Pi plugins as setup bakes them, against each runtime's own types (CI only).",
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@opencode-ai/plugin": "1.19.6",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}
