@@ -46,7 +46,7 @@ func TestDrainHandsDaemonsOffWith1012(t *testing.T) {
 	if resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("/health while draining = %d, want 503", resp.StatusCode)
 	}
-	_, resp, err = websocket.Dial(ctx, relayWebSocketURL(server.URL, key, "late"), nil)
+	_, resp, err = websocket.Dial(ctx, relayWebSocketURL(server.URL, "late"), keyHeader(key))
 	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("a new daemon during the drain: err %v, status %v", err, resp)
 	}

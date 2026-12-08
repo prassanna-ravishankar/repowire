@@ -503,7 +503,6 @@ func (c *Client) recordErr(err error) {
 
 func (c *Client) buildURL() string {
 	q := url.Values{}
-	q.Set("api_key", c.apiKey)
 	q.Set("daemon_id", c.daemonID)
 	if c.install != "" {
 		q.Set("install", c.install)
@@ -511,8 +510,9 @@ func (c *Client) buildURL() string {
 	return c.relayURL + "/ws/relay?" + q.Encode()
 }
 
-// redact removes the relay key from err: a failed dial quotes its URL, whose
-// query carries the key, and the error is logged and kept in Status.
+// redact removes the relay key from err, which is logged and kept in Status.
+// The key travels in a header, not the dial URL a failed dial quotes, so this
+// is insurance.
 func (c *Client) redact(err error) error {
 	text := err.Error()
 	for _, form := range []string{url.QueryEscape(c.apiKey), c.apiKey} {
@@ -606,9 +606,16 @@ func reconnectJitter() time.Duration {
 // ctx is cancelled. Returns whether it managed to connect (for backoff reset).
 func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
-	conn, resp, err := websocket.Dial(dialCtx, c.buildURL(), nil)
+	// The key goes in a header: a URL is written to proxy and load balancer
+	// logs. There is no retry with the key in the URL, which would leak it.
+	conn, resp, err := websocket.Dial(dialCtx, c.buildURL(), &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + c.apiKey}},
+	})
 	cancel()
 	if err != nil {
+		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
+			return false, fmt.Errorf("relay refused the key (401): check relay.api_key; a self-hosted relay older than v0.23.6 wants the key in the URL, so upgrade the relay")
+		}
 		if resp != nil && resp.StatusCode == http.StatusConflict {
 			// Another machine is connected under this one's id (its
 			// hostname); the relay will not let either displace the other.

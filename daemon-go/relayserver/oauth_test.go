@@ -50,7 +50,7 @@ func newAuthFixture(t *testing.T) *authFixture {
 	// An online machine must have a writable socket: home announcements also
 	// reach this fixture row. Never advertise a socketless daemonConn.
 	dialCtx, stopDial := context.WithTimeout(context.Background(), 5*time.Second)
-	conn, _, err := websocket.Dial(dialCtx, relayWebSocketURL(hs.URL, f.key, "laptop"), nil)
+	conn, _, err := websocket.Dial(dialCtx, relayWebSocketURL(hs.URL, "laptop"), keyHeader(f.key))
 	stopDial()
 	if err != nil {
 		t.Fatal(err)

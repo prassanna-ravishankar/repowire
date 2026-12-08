@@ -190,6 +190,9 @@ type Server struct {
 	// new daemons and reports itself not ready. Guarded by mu, the same lock
 	// registerConn takes, so no daemon can register after a drain begins.
 	draining bool
+	// urlKeyDaemons holds each daemon that dialled with its key in the URL,
+	// so daemonKey logs it once.
+	urlKeyDaemons sync.Map
 }
 
 func New(webOut string) *Server {
@@ -527,6 +530,11 @@ func (s *Server) headerKey(r *http.Request) (APIKey, bool) {
 	return s.tokens.validate(strings.TrimSpace(header[7:]))
 }
 
+// sendsHeaderKey reports whether r carries a key in a header, valid or not.
+func sendsHeaderKey(r *http.Request) bool {
+	return r.Header.Get("Authorization") != "" || r.Header.Get("X-API-Key") != ""
+}
+
 // clientKey accepts a header key (native apps) or the dashboard cookie.
 func (s *Server) clientKey(r *http.Request) (APIKey, bool) {
 	if key, ok := s.headerKey(r); ok {
@@ -731,7 +739,7 @@ func (s *Server) cookieTunnel(w http.ResponseWriter, r *http.Request) {
 	}
 	key, ok := s.clientKey(r)
 	if !ok {
-		if r.Header.Get("Authorization") != "" || r.Header.Get("X-API-Key") != "" {
+		if sendsHeaderKey(r) {
 			writeError(w, http.StatusUnauthorized, "Invalid API key")
 		} else {
 			http.Redirect(w, r, "/", http.StatusFound)
@@ -990,9 +998,26 @@ func (f *ssePeerFilter) write(chunk []byte) []byte {
 	return out.Bytes()
 }
 
-func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
+// daemonKey reads the relay key from a daemon's dial: from its header, or,
+// when the dial carries none, from the URL, as daemons before v0.23.6 send it.
+// A header key never falls back to the URL. A URL key is logged once per
+// daemon, without the key, so the relay shows who is left to upgrade.
+func (s *Server) daemonKey(r *http.Request, daemonID string) (APIKey, bool) {
+	if sendsHeaderKey(r) {
+		return s.headerKey(r)
+	}
 	key, ok := s.tokens.validate(r.URL.Query().Get("api_key"))
+	if ok {
+		if _, seen := s.urlKeyDaemons.LoadOrStore(key.UserID+"\x00"+daemonID, struct{}{}); !seen {
+			log.Printf("relay: daemon %q sent its relay key in the URL; upgrade it", daemonID)
+		}
+	}
+	return key, ok
+}
+
+func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 	daemonID := r.URL.Query().Get("daemon_id")
+	key, ok := s.daemonKey(r, daemonID)
 	install := r.URL.Query().Get("install")
 	if !ok || daemonID == "" {
 		http.Error(w, "invalid api_key or daemon_id", http.StatusUnauthorized)

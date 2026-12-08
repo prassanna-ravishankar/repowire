@@ -35,8 +35,8 @@ func startRelay(t *testing.T, onConnect func(ctx context.Context, c *websocket.C
 	t.Helper()
 	var conns atomic.Int32
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Auth is query-params (parity with the real relay).
-		if r.URL.Query().Get("api_key") == "" || r.URL.Query().Get("daemon_id") == "" {
+		// The key is a header, as the real relay reads it.
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer rw_") || r.URL.Query().Get("daemon_id") == "" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -384,5 +384,41 @@ func TestClient_OversizedResponseFailsOnlyThatRequest(t *testing.T) {
 				t.Fatalf("relay saw %d connections, want 1 (the tunnel must survive)", n)
 			}
 		})
+	}
+}
+
+// The daemon sends its key in Authorization, never in the dial URL, and a
+// relay that refuses it gets a hint, not a retry with the key in the URL.
+func TestClient_DialSendsTheKeyInAHeaderNotTheURL(t *testing.T) {
+	type dial struct{ auth, uri string }
+	dials := make(chan dial, 8)
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dials <- dial{r.Header.Get("Authorization"), r.RequestURI}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(relay.Close)
+	const key = "rw_client-dial-key-with-entropy"
+	c := NewClient(wsURL(relay.URL), key, "d1", "http://127.0.0.1:1")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.Start(ctx)
+	defer c.Stop()
+	select {
+	case d := <-dials:
+		if d.auth != "Bearer "+key {
+			t.Errorf("Authorization = %q, want the key as a bearer token", d.auth)
+		}
+		if strings.Contains(d.uri, "api_key") || strings.Contains(d.uri, key) {
+			t.Errorf("the dial URL carries the key: %s", d.uri)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the client never dialled")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for c.Status().LastError == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := c.Status().LastError; !strings.Contains(got, "older than v0.23.6") || strings.Contains(got, key) {
+		t.Fatalf("LastError = %q, want the upgrade hint without the key", got)
 	}
 }

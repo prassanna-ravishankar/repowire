@@ -102,7 +102,7 @@ func TestRelayResponsesBindToTheirTargetConnection(t *testing.T) {
 	a := connectMachine(t, ctx, f, "alpha", http.NotFoundHandler())
 	owner, _ := f.s.tokens.validate(f.key)
 	beta := f.s.daemon(owner.UserID, "beta")
-	impostor, _, err := websocket.Dial(ctx, relayWebSocketURL(f.http.URL, f.key, "impostor"), nil)
+	impostor, _, err := websocket.Dial(ctx, relayWebSocketURL(f.http.URL, "impostor"), keyHeader(f.key))
 	if err != nil {
 		t.Fatal(err)
 	}
