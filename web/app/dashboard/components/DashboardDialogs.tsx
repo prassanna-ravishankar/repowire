@@ -250,7 +250,7 @@ interface OrphanPane {
   confidence: string;
 }
 
-/** Read-only list of unregistered tmux panes + the `repowire link` command to
+/** Read-only list of unregistered tmux panes + the `repowire setup link` command to
  *  adopt each. Adoption itself is the explicit CLI step (no button in v1). */
 export function OrphanPanesList({ apiBase }: { apiBase: string }) {
   const [panes, setPanes] = useState<OrphanPane[] | null>(null);
@@ -290,7 +290,7 @@ export function OrphanPanesList({ apiBase }: { apiBase: string }) {
                 <span className="min-w-0 flex-1 truncate text-outline">{p.command} · {p.cwd}</span>
               </div>
               <code className="mt-0.5 block select-all rounded bg-surface-container-lowest px-2 py-1 text-[10px] text-outline">
-                repowire link --pane {p.pane_id} --backend {backend}
+                repowire setup link --pane {p.pane_id} --backend {backend}
               </code>
             </div>
           );

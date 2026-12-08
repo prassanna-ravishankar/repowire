@@ -105,7 +105,7 @@ describe("OrphanPanesList", () => {
 
     expect(await screen.findByText("%5")).toBeInTheDocument();
     expect(
-      screen.getByText("repowire link --pane %5 --backend claude-code"),
+      screen.getByText("repowire setup link --pane %5 --backend claude-code"),
     ).toBeInTheDocument();
   });
 
@@ -142,7 +142,7 @@ describe("OrphanPanesList", () => {
 
     render(<OrphanPanesList apiBase="http://daemon.test" />);
     expect(
-      await screen.findByText("repowire link --pane %6 --backend <backend>"),
+      await screen.findByText("repowire setup link --pane %6 --backend <backend>"),
     ).toBeInTheDocument();
   });
 });
