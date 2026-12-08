@@ -3,7 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"github.com/repowire/repowire/daemon-go/state"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -482,11 +482,7 @@ func TestAskHistoryReadsClosedThreadsFromLedger(t *testing.T) {
 	from := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
 	reg := newAskFakeRegistry(from, target)
 	f := &fakeTransport{ackFrame: map[string]any{"status": "accepted"}}
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	asks := service.NewAskTracker(0)
 	h := &Hub{deliveryTraces: store}
 	h.WithReadDeps(asks, store)

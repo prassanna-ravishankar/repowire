@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/relay"
@@ -103,10 +104,7 @@ type daemonStart struct{ restore, relay, inbox bool }
 func startDaemon(t *testing.T, mesh *meshLink, id, dbPath string, start daemonStart) *remoteDaemon {
 	t.Helper()
 	ctx := context.Background()
-	store, err := state.NewStore(dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
+	store := statetest.NewStore(t, dbPath)
 	transport := service.NewWebSocketTransport()
 	reg, err := peer.NewRegistry(ctx, store, deadLive{}, transport)
 	if err != nil {

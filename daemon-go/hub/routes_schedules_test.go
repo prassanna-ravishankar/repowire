@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
@@ -424,11 +425,7 @@ func TestListSchedulesKnowsAnOfflineSenderByItsMapping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := state.NewStore(t.TempDir() + "/state.db")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
+	store := statetest.NewStore(t, t.TempDir()+"/state.db")
 	at := time.Date(2030, 1, 2, 15, 4, 5, 0, time.UTC)
 	for _, from := range []state.ScheduleEnd{
 		{Name: "gone-claude-code", PeerID: "repow-dev-gone0001"},

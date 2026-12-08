@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
-	"github.com/repowire/repowire/daemon-go/state"
 )
 
 // The wire tools answer a proven orchestrator in every circle and refuse an
@@ -24,11 +24,7 @@ import (
 func TestWireViewAuthorizationAndEnvelope(t *testing.T) {
 	ctx := context.Background()
 	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, AllowUnauthenticatedLocalhost: true})
-	store, err := state.NewStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
 	h.WithWire(service.NewWire(service.NewAskTracker(0), store, reg, store, config.Defaults().Wire.Stuck))
 	mux := http.NewServeMux()

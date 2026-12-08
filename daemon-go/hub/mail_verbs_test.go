@@ -644,6 +644,9 @@ func TestReplayedMailIsReadOnlyWhenTaken(t *testing.T) {
 	ctx := context.Background()
 	alpha := s.agent(t, "alpha")
 	oc := s.runtime(t, "oc-opencode", "opencode", "")
+	oc.mu.Lock()
+	oc.ack = func(map[string]any) string { return "" } // this test acks by hand
+	oc.mu.Unlock()
 	if err := s.h.reg.UpdateStatus(ctx, oc.id, proto.StatusBusy); err != nil {
 		t.Fatal(err)
 	}
