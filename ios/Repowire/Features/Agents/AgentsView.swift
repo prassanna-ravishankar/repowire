@@ -233,9 +233,11 @@ struct PeerRow: View {
                         .foregroundStyle(Theme.Palette.muted)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 }
-                Text(context)
-                    .font(.caption)
-                    .foregroundStyle(waitsOnYou ? Theme.Palette.accent : Theme.Palette.muted)
+                // Only the state carries the colour; where and on what stay muted.
+                Text(
+                    "\(Text(state).foregroundStyle(waitsOnYou ? Theme.Palette.accent : Theme.Palette.muted))\(Text(place).foregroundStyle(Theme.Palette.muted))"
+                )
+                .font(.caption)
             }
         }
         .padding(.vertical, Theme.Space.xxs)
@@ -253,20 +255,18 @@ struct PeerRow: View {
         return peer.description
     }
 
-    private var context: String {
-        let state: String
-        if asks > 0 {
-            state = asks == 1 ? "Needs you" : "\(asks) need you"
-        } else if peer.isWorking || peer.turnState == "awaiting_input" {
-            state = peer.activityLabel
-        } else if peer.status == .offline, let seen = peer.lastSeenDate {
-            state = "Last seen \(seen.ago())"
-        } else {
-            state = peer.activityLabel
+    private var state: String {
+        if asks > 0 { return asks == 1 ? "Needs you" : "\(asks) need you" }
+        if peer.status == .offline, !peer.isWorking, peer.turnState != "awaiting_input", let seen = peer.lastSeenDate {
+            return "Last seen \(seen.ago())"
         }
-        // Then where it runs and on what: "Working · studio · Claude Code".
+        return peer.activityLabel
+    }
+
+    /// Where it runs and on what, after the state: " · studio · Claude Code".
+    private var place: String {
         let machine = model.showsMachines ? model.machineName(peer) : nil
-        return [state, machine, peer.runtimeName].compactMap(\.self).joined(separator: " · ")
+        return [machine, peer.runtimeName].compactMap(\.self).map { " · \($0)" }.joined()
     }
 
     @ViewBuilder private var stateBadge: some View {
