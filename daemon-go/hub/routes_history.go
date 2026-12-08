@@ -64,7 +64,30 @@ func (h *Hub) historyPeer(w http.ResponseWriter, r *http.Request) (*proto.Peer, 
 		writeJSONError(w, http.StatusNotFound, "Peer not found: "+r.PathValue("name"))
 		return nil, nil, false
 	}
-	return peer, h.peerBinding(r.Context(), peer, r.URL.Query().Get("session_id")), true
+	sessionID := r.URL.Query().Get("session_id")
+	binding := h.peerBinding(r.Context(), peer, sessionID)
+	if sessionID != "" && !sessionIsPeers(peer, binding, sessionID) {
+		// A session id names a transcript file, so only this peer's own
+		// sessions are read: another agent working in the same folder is
+		// not this one's history.
+		writeJSONError(w, http.StatusNotFound, "session "+sessionID+" is not "+string(peer.DisplayName)+"'s")
+		return nil, nil, false
+	}
+	return peer, binding, true
+}
+
+// sessionIsPeers reports whether sessionID is one of peer's runtime
+// sessions: the one it reports as its own, or one a session binding records
+// for it.
+func sessionIsPeers(peer *proto.Peer, binding *state.SessionBinding, sessionID string) bool {
+	if own := runtimeSessionIDFromMetadata(peer.Metadata); own != nil && *own == sessionID {
+		return true
+	}
+	if binding == nil || binding.RuntimeSessionID == nil || *binding.RuntimeSessionID != sessionID {
+		return false
+	}
+	id := string(peer.PeerID)
+	return binding.PeerID != nil && *binding.PeerID == id || binding.CurrentExecutorPeerID != nil && *binding.CurrentExecutorPeerID == id
 }
 
 // peerBinding is the session binding whose history is peer's: the one for

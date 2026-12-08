@@ -263,6 +263,12 @@ the same shape, to any depth.
   `next_before` as usual. A turn not among the newest 500 items, or not in
   this timeline, is a 404: read the newest page instead. Pass at most one of
   `before` and `around` (400).
+- **`session_id`:** `?session_id=` reads one of the peer's own runtime
+  sessions: the one it reports as its own, or one a session binding records for
+  it (an earlier session it resumed from). Any other id is a 404, even when its
+  transcript is in the peer's folder: another agent working in the same
+  directory is not this peer's history. The same holds for `timeline/search`,
+  `transcript` and the tool-call route below.
 - **Claude Code:** status comes from each call's `tool_result` (`is_error` means
   failed). Subagents are read from `<session>/subagents/agent-<id>.jsonl`, linked
   to their call by the `toolUseId` in `agent-<id>.meta.json`. A background
@@ -287,6 +293,7 @@ timeline keeps each call to a line; this reads the call's own entries in the
 runtime's transcript again, so nothing is stored twice. Auth and scope are the
 timeline's: the bearer token (or the local dashboard), and the transcripts the
 timeline reads for the same peer and `session_id`, with their subagents'. A
+`session_id` that is not the peer's own is a 404, as on the timeline. A
 call id not in those transcripts is a 404, as is a call the runtime has not
 recorded yet (Codex records a call once it completes). Share links never reach
 it: a share viewer gets only the event stream.
