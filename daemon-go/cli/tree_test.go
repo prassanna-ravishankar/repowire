@@ -79,7 +79,17 @@ func TestSendForwardBecomesTheForwardHandler(t *testing.T) {
 
 // At a terminal no agent runs in, mail is the human's; --peer names an
 // agent, and --human is dropped before the handler sees it.
+// asPerson clears the agent-runtime markers and identity this test process
+// may inherit from the session running it.
+func asPerson(t *testing.T) {
+	t.Helper()
+	for _, name := range append([]string{"REPOWIRE_PEER_ID"}, agentMarkers...) {
+		t.Setenv(name, "")
+	}
+}
+
 func TestMailOwnerFollowsContext(t *testing.T) {
+	asPerson(t)
 	t.Setenv("TMUX_PANE", "")
 	owner, rest, err := mailOwner(nil, []string{"--unread"})
 	if err != nil || !owner.human() || !slices.Equal(rest, []string{"--unread"}) {
@@ -122,6 +132,7 @@ func fakeDaemon(t *testing.T, paneStatus int) (*client, *[]string) {
 // Only a 404 for the pane means a person's terminal, said on stderr; any
 // other failure stops the command before it reads or answers anything.
 func TestMailOwnerFallsBackToTheHumanOnlyOnA404(t *testing.T) {
+	asPerson(t)
 	t.Setenv("TMUX_PANE", "%9")
 	c, got := fakeDaemon(t, http.StatusInternalServerError)
 	_, stderr := captureOutput(t, func() {
@@ -147,6 +158,7 @@ func TestMailOwnerFallsBackToTheHumanOnlyOnA404(t *testing.T) {
 // A registered pane acts as its agent, addressed by peer_id; the header
 // names it by display name.
 func TestAnAgentPaneUsesThePeerID(t *testing.T) {
+	asPerson(t)
 	t.Setenv("TMUX_PANE", "%3")
 	c, got := fakeDaemon(t, http.StatusOK)
 	stdout, _ := captureOutput(t, func() {
@@ -168,6 +180,7 @@ func TestAnAgentPaneUsesThePeerID(t *testing.T) {
 // At a plain terminal, read --peek ID shows the item and leaves it unread,
 // and reply --option answers a choice.
 func TestHumanReadPeekAndReplyOption(t *testing.T) {
+	asPerson(t)
 	t.Setenv("TMUX_PANE", "")
 	c, got := fakeDaemon(t, http.StatusOK)
 	captureOutput(t, func() {
@@ -187,6 +200,54 @@ func TestHumanReadPeekAndReplyOption(t *testing.T) {
 	}
 }
 
+// An agent runtime with no pane (a Codex App Server thread, a container)
+// uses REPOWIRE_PEER_ID, or refuses: it never falls back to the human. A
+// person at a plain terminal still is the human.
+func TestAnAgentWithoutAPaneNeverActsAsTheHuman(t *testing.T) {
+	asPerson(t)
+	t.Setenv("TMUX_PANE", "")
+	c, got := fakeDaemon(t, http.StatusNotFound)
+	for _, marker := range agentMarkers {
+		t.Setenv(marker, "1")
+		_, stderr := captureOutput(t, func() {
+			if code := replyAs(c, []string{"inb-1", "yes"}); code == 0 {
+				t.Fatalf("%s: reply with no identity succeeded", marker)
+			}
+		})
+		if !strings.Contains(stderr, marker) || !strings.Contains(stderr, "--human") {
+			t.Fatalf("%s: stderr = %q", marker, stderr)
+		}
+		t.Setenv(marker, "")
+	}
+	if len(*got) != 0 {
+		t.Fatalf("refused commands still sent %v", *got)
+	}
+
+	// The same agent in a pane the daemon does not know refuses too.
+	t.Setenv("CODEX_CI", "1")
+	t.Setenv("TMUX_PANE", "%4")
+	captureOutput(t, func() {
+		if code := replyAs(c, []string{"inb-1", "yes"}); code == 0 {
+			t.Fatal("agent in an unregistered pane replied as the human")
+		}
+	})
+
+	// REPOWIRE_PEER_ID names it; --human is an explicit choice.
+	t.Setenv("TMUX_PANE", "")
+	t.Setenv("REPOWIRE_PEER_ID", "repow-9-thread")
+	captureOutput(t, func() {
+		if code := replyAs(c, []string{"msg-1", "done"}); code != 0 {
+			t.Fatal("reply as REPOWIRE_PEER_ID failed")
+		}
+		if code := replyAs(c, []string{"--human", "inb-1", "ok"}); code != 0 {
+			t.Fatal("--human failed")
+		}
+	})
+	if len(*got) != 2 || !strings.Contains((*got)[0], `"from_peer":"repow-9-thread"`) || !strings.HasPrefix((*got)[1], "POST /inbox/inb-1/reply ") {
+		t.Fatalf("requests = %v", *got)
+	}
+}
+
 // peers alone lists; peers with a word it does not know fails, rather than
 // listing as if the word were not there.
 func TestPeersRejectsAnUnknownSubcommand(t *testing.T) {
@@ -202,6 +263,7 @@ func TestPeersRejectsAnUnknownSubcommand(t *testing.T) {
 
 // An agent declines with reply --decline; the human cannot.
 func TestReplyDecline(t *testing.T) {
+	asPerson(t)
 	t.Setenv("TMUX_PANE", "%3")
 	c, got := fakeDaemon(t, http.StatusOK)
 	captureOutput(t, func() {

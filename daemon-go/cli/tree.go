@@ -263,10 +263,12 @@ type mailbox struct{ id, name string }
 
 func (m mailbox) human() bool { return m.id == "" }
 
-// mailOwner picks the mailbox: --human, --peer NAME, else the agent
-// registered to this tmux pane. A pane the daemon says no agent holds (404)
-// is a person's terminal, said on stderr; any other failure to look the pane
-// up stops the command, so an agent never acts as the human by accident.
+// mailOwner picks the mailbox: --human, --peer NAME, the identity
+// REPOWIRE_PEER_ID claims, else the agent registered to this tmux pane. A
+// person's terminal (no pane, or a pane the daemon answers 404 for) is the
+// human, said on stderr inside tmux. An agent runtime whose identity does not
+// resolve, and any failure to look the pane up, stops the command instead, so
+// an agent never reads or answers the human's mail by accident.
 func mailOwner(c *client, argv []string) (mailbox, []string, error) {
 	var rest []string
 	human := false
@@ -283,13 +285,25 @@ func mailOwner(c *client, argv []string) (mailbox, []string, error) {
 	if peer := parse(rest, inboxBoolFlags...).string("peer", ""); peer != "" {
 		return mailbox{id: peer, name: peer}, rest, nil
 	}
+	if id := os.Getenv("REPOWIRE_PEER_ID"); id != "" {
+		return mailbox{id: id, name: id}, rest, nil
+	}
+	refuse := func(why string) (mailbox, []string, error) {
+		return mailbox{}, nil, fmt.Errorf("%s, and this is an agent runtime (%s): pass --peer NAME, or --human to act as the human", why, agentMarker())
+	}
 	pane := os.Getenv("TMUX_PANE")
 	if pane == "" {
+		if agentMarker() != "" {
+			return refuse("no tmux pane or REPOWIRE_PEER_ID names this agent")
+		}
 		return mailbox{}, rest, nil
 	}
 	peer, err := c.request(http.MethodGet, "/peers/by-pane/"+url.PathEscape(pane), nil)
 	var de *daemonError
 	if errors.As(err, &de) && de.status == http.StatusNotFound {
+		if agentMarker() != "" {
+			return refuse("no agent is registered to tmux pane " + pane)
+		}
 		fmt.Fprintf(os.Stderr, "repowire: no agent is registered to tmux pane %s; acting as you (human)\n", pane)
 		return mailbox{}, rest, nil
 	}
@@ -301,6 +315,21 @@ func mailOwner(c *client, argv []string) (mailbox, []string, error) {
 		return mailbox{}, nil, fmt.Errorf("the daemon named no agent for tmux pane %s (pass --peer NAME or --human)", pane)
 	}
 	return mailbox{id: id, name: first(stringValue(peer, "display_name"), stringValue(peer, "name"), id)}, rest, nil
+}
+
+// agentMarkers are the variables an agent runtime sets in the shell its tools
+// run: Claude Code's CLAUDECODE, and Codex's exec environment (CODEX_CI on
+// every command, the thread and session ids when there is a thread).
+var agentMarkers = []string{"CLAUDECODE", "CODEX_CI", "CODEX_THREAD_ID", "CODEX_SESSION_ID"}
+
+// agentMarker names the first agent-runtime variable set, or "".
+func agentMarker() string {
+	for _, name := range agentMarkers {
+		if os.Getenv(name) != "" {
+			return name
+		}
+	}
+	return ""
 }
 
 var inboxBoolFlags = []string{"unread", "json", "all", "needs", "peek"}
