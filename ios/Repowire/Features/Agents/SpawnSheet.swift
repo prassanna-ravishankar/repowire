@@ -93,7 +93,7 @@ struct SpawnSheet: View {
         } else {
             Section("Runtime") {
                 Picker("Runtime", selection: $backend) {
-                    ForEach(config.backends, id: \.self) { Text($0).tag($0) }
+                    ForEach(config.backends, id: \.self) { Text(Runtime.name($0)).tag($0) }
                 }
                 .accessibilityIdentifier("spawn.backend")
                 if !config.profiles(backend).isEmpty {

@@ -240,7 +240,7 @@ struct PeerRow: View {
         }
         .padding(.vertical, Theme.Space.xxs)
         .accessibilityElement(children: .combine)
-        .accessibilityValue([peer.activityLabel, peer.backend].compactMap(\.self).joined(separator: ", "))
+        .accessibilityValue(peer.activityLabel)
     }
 
     /// Its open questions for you, from the daemon's conversation row.
@@ -264,8 +264,9 @@ struct PeerRow: View {
         } else {
             state = peer.activityLabel
         }
-        guard model.showsMachines, let machine = model.machineName(peer) else { return state }
-        return "\(state) · \(machine)"
+        // Then where it runs and on what: "Working · studio · Claude Code".
+        let machine = model.showsMachines ? model.machineName(peer) : nil
+        return [state, machine, peer.runtimeName].compactMap(\.self).joined(separator: " · ")
     }
 
     @ViewBuilder private var stateBadge: some View {
