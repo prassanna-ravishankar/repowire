@@ -315,7 +315,7 @@ updates:
 
 relay:
   enabled: true
-  url: "wss://repowire.io"
+  url: "wss://relay.repowire.io"
   api_key: "rw_..."
 ```
 

@@ -586,3 +586,39 @@ func clearApprovalEnv(t *testing.T) {
 		os.Unsetenv(k)
 	}
 }
+
+// The default relay URL is the relay's own host. The old default,
+// wss://repowire.io, is the landing site, which answers /ws/relay with a 404
+// (#1067); a config or environment still holding it gets the relay host and a
+// warning. A relay URL the owner chose stays as written.
+func TestLegacyRelayURLBecomesTheRelayHost(t *testing.T) {
+	const relayHost = "wss://relay.repowire.io"
+	for name, c := range map[string]struct{ yaml, env, want string }{
+		"no url":           {"", "", relayHost},
+		"old default":      {"relay:\n  url: wss://repowire.io\n", "", relayHost},
+		"old default, /":   {"relay:\n  url: wss://repowire.io/\n", "", relayHost},
+		"old default, env": {"", "wss://repowire.io", relayHost},
+		"own relay":        {"relay:\n  url: wss://relay.example.test\n", "", "wss://relay.example.test"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(c.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("REPOWIRE_CONFIG", path)
+			t.Setenv("REPOWIRE_RELAY__URL", "")
+			t.Setenv("REPOWIRE_RELAY_URL", c.env)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Relay.URL != c.want {
+				t.Fatalf("relay url = %q, want %q", cfg.Relay.URL, c.want)
+			}
+			warned := strings.Contains(strings.Join(cfg.Warnings, "\n"), "old default")
+			if legacy := strings.Contains(c.yaml+c.env, "wss://repowire.io"); warned != legacy {
+				t.Fatalf("warned = %v for %q: %q", warned, c.yaml+c.env, cfg.Warnings)
+			}
+		})
+	}
+}
