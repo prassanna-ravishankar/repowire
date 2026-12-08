@@ -23,6 +23,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/internal/fsutil"
 	"github.com/repowire/repowire/daemon-go/mobile"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/relayserver"
@@ -88,19 +89,19 @@ func runSetup(argv []string) int {
 	installed := 0
 	for _, runtimeName := range []string{"claude-code", "codex", "opencode", "pi"} {
 		if runtimeAvailable(runtimeName) {
-			if err := installRuntime(runtimeName); err != nil {
+			if changes, err := installRuntime(runtimeName); err != nil {
 				fmt.Fprintf(os.Stderr, "repowire: %s setup: %v\n", runtimeName, err)
 			} else {
-				fmt.Println("installed", runtimeName, "transport")
+				printChanges(runtimeName, changes)
 				installed++
 			}
 		}
 	}
 	if a.bool("experimental-channels") && runtimeAvailable("claude-code") {
-		if err := installChannel(); err != nil {
+		if changes, err := installChannel(); err != nil {
 			fmt.Fprintln(os.Stderr, "repowire: channel setup failed; full hooks remain installed:", err)
 		} else {
-			fmt.Println("installed claude-code experimental channel transport")
+			printChanges("claude-code channel", changes)
 		}
 	} else if !a.bool("experimental-channels") {
 		if err := disableChannel(); err != nil {
@@ -262,22 +263,34 @@ func preToolUseMatcher(cfg config.Config) string {
 	return strings.Join(cfg.Approvals.Tools, "|")
 }
 
-func installRuntime(name string) error {
+// installRuntime installs name's integration and returns what it changed,
+// nothing when it was already current.
+func installRuntime(name string) ([]string, error) {
 	switch name {
 	case "claude-code":
 		return installClaude()
 	case "codex":
 		return installCodex()
 	case "opencode":
-		if err := installPluginAsset("opencode", home(".config", "opencode", "plugins", "repowire.ts")); err != nil {
-			return err
+		changes, err := installPluginAsset("opencode", home(".config", "opencode", "plugins", "repowire.ts"))
+		if err != nil {
+			return nil, err
 		}
-		return removeIfExists(home(".opencode", "plugin", "repowire.ts"))
+		return changes, removeIfExists(home(".opencode", "plugin", "repowire.ts"))
 	case "pi":
 		return installPluginAsset("pi", home(".pi", "agent", "extensions", "repowire.ts"))
 	default:
-		return fmt.Errorf("unknown runtime %s", name)
+		return nil, fmt.Errorf("unknown runtime %s", name)
 	}
+}
+
+// printChanges says what setup changed for name, or that it was current.
+func printChanges(name string, changes []string) {
+	if len(changes) == 0 {
+		fmt.Printf("%s: up to date\n", name)
+		return
+	}
+	fmt.Printf("%s: %s\n", name, strings.Join(changes, "; "))
 }
 func uninstallRuntime(name string) error {
 	switch name {
@@ -297,42 +310,45 @@ func uninstallRuntime(name string) error {
 	}
 }
 
-func installClaude() error {
+func installClaude() ([]string, error) {
 	versionOutput, err := exec.Command("claude", "--version").Output()
 	if err != nil || !claudeInboxVersionSupported(string(versionOutput)) {
-		return errors.New("Claude Code 2.1.224 or newer is required for native inbox delivery")
+		return nil, errors.New("Claude Code 2.1.224 or newer is required for native inbox delivery")
 	}
-	path := home(".claude", "settings.json")
-	data, err := readJSON(path, true)
-	if err != nil {
-		return err
-	}
-	hooks := mapChild(data, "hooks")
 	entries := map[string]map[string]any{
 		"Stop": hookEntry(hookCommand("hook stop"), "", 0), "StopFailure": hookEntry(hookCommand("hook stop"), "", 0),
 		"SessionStart": hookEntry(hookCommand("hook session"), "", 0), "SessionEnd": hookEntry(hookCommand("hook session"), "", 0),
 		"UserPromptSubmit": hookEntry(hookCommand("hook prompt"), "", 0), "Notification": hookEntry(hookCommand("hook notification"), "idle_prompt", 0),
 	}
 	cfg, _ := config.Load()
-	if matcher := preToolUseMatcher(cfg); matcher != "" {
+	matcher := preToolUseMatcher(cfg)
+	if matcher != "" {
 		entries["PreToolUse"] = hookEntry(hookCommand("hook pretooluse"), matcher, 60)
-	} else {
-		removeRepowireEntries(hooks, "PreToolUse")
 	}
-	for event, entry := range entries {
-		replaceHook(hooks, event, entry)
-	}
-	if err := writeJSON(path, data); err != nil {
-		return err
-	}
-	rootPath := home(".claude.json")
-	root, err := readJSON(rootPath, true)
+	events, err := editJSONHooks(home(".claude", "settings.json"), func(hooks map[string]any) {
+		if matcher == "" {
+			removeRepowireEntries(hooks, "PreToolUse")
+		}
+		for event, entry := range entries {
+			replaceHook(hooks, event, entry)
+		}
+	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	servers := mapChild(root, "mcpServers")
-	servers["repowire"] = map[string]any{"type": "stdio", "command": executable(), "args": []string{"mcp"}, "env": map[string]string{"REPOWIRE_BACKEND": "claude-code"}}
-	return writeJSON(rootPath, root)
+	var changes []string
+	if len(events) > 0 {
+		changes = append(changes, "hooks updated: "+strings.Join(events, ", "))
+	}
+	command := executable()
+	added, err := ensureClaudeMCP(service.MCPServerSpec{Name: "repowire", Type: "stdio", Command: &command, Args: []string{"mcp"}, Env: map[string]string{"REPOWIRE_BACKEND": "claude-code"}})
+	if err != nil {
+		return changes, err
+	}
+	if added {
+		changes = append(changes, "MCP server registered (claude mcp add)")
+	}
+	return changes, nil
 }
 
 func claudeInboxVersionSupported(output string) bool {
@@ -340,16 +356,16 @@ func claudeInboxVersionSupported(output string) bool {
 	return len(fields) > 0 && versionAtLeast(fields[0], 2, 1, 224)
 }
 
-func installChannel() error {
+func installChannel() ([]string, error) {
 	if _, err := exec.LookPath("bun"); err != nil {
-		return fmt.Errorf("bun runtime not found")
+		return nil, fmt.Errorf("bun runtime not found")
 	}
 	versionOutput, err := exec.Command("claude", "--version").Output()
 	if err != nil || !versionAtLeast(strings.Fields(string(versionOutput))[0], 2, 1, 80) {
-		return fmt.Errorf("Claude Code 2.1.80+ is required")
+		return nil, fmt.Errorf("Claude Code 2.1.80+ is required")
 	}
 	if err := validateClaudeChannelSpawnCommand(); err != nil {
-		return err
+		return nil, err
 	}
 	dir := home(".repowire", "channel")
 	for name, content := range map[string]string{
@@ -359,10 +375,10 @@ func installChannel() error {
 		"bun.lock":          channelLock,
 	} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
+			return nil, err
 		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -370,60 +386,46 @@ func installChannel() error {
 	cmd := exec.CommandContext(ctx, "bun", "install")
 	cmd.Dir = dir
 	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("bun install: %s", strings.TrimSpace(string(output)))
+		return nil, fmt.Errorf("bun install: %s", strings.TrimSpace(string(output)))
 	}
 
-	rootPath := home(".claude.json")
-	root, err := readJSON(rootPath, true)
-	if err != nil {
-		return err
-	}
-	entry := map[string]any{"command": "bun", "args": []string{filepath.Join(dir, "server.ts")}}
+	spec := service.MCPServerSpec{Name: "repowire-channel", Type: "stdio", Command: stringPtr("bun"), Args: []string{filepath.Join(dir, "server.ts")}}
 	if cfg, err := config.Load(); err == nil && cfg.Daemon.AuthToken != "" {
-		entry["env"] = map[string]string{"REPOWIRE_AUTH_TOKEN": cfg.Daemon.AuthToken}
+		spec.Env = map[string]string{"REPOWIRE_AUTH_TOKEN": cfg.Daemon.AuthToken}
 	}
-	mapChild(root, "mcpServers")["repowire-channel"] = entry
-	if err := writeJSON(rootPath, root); err != nil {
-		return err
+	var changes []string
+	added, err := ensureClaudeMCP(spec)
+	if err != nil {
+		return nil, err
+	}
+	if added {
+		changes = append(changes, "channel MCP server registered (claude mcp add)")
 	}
 	if err := setClaudeChannelSpawnOptIn(true); err != nil {
-		return err
+		return changes, err
 	}
 
 	// Channel mode still keeps Stop/StopFailure for dashboard chat turns, but
 	// registration and inbound delivery are owned by the channel server.
-	settingsPath := home(".claude", "settings.json")
-	settings, err := readJSON(settingsPath, true)
-	if err != nil {
-		return err
-	}
-	if hooks, ok := settings["hooks"].(map[string]any); ok {
+	events, err := editJSONHooks(home(".claude", "settings.json"), func(hooks map[string]any) {
 		for _, event := range []string{"SessionStart", "SessionEnd", "UserPromptSubmit", "Notification", "PreToolUse"} {
 			removeRepowireEntries(hooks, event)
 		}
+	})
+	if len(events) > 0 {
+		changes = append(changes, "hooks removed: "+strings.Join(events, ", "))
 	}
-	return writeJSON(settingsPath, settings)
+	return changes, err
 }
 
 func disableChannel() error {
-	path := home(".claude.json")
-	if _, err := os.Stat(path); err == nil {
-		root, err := readJSON(path, true)
-		if err != nil {
-			return err
-		}
-		servers, _ := root["mcpServers"].(map[string]any)
-		if servers != nil && servers["repowire-channel"] != nil {
-			delete(servers, "repowire-channel")
-			if err := writeJSON(path, root); err != nil {
-				return err
-			}
-		}
-	} else if !os.IsNotExist(err) {
+	if _, err := removeClaudeMCP("repowire-channel"); err != nil {
 		return err
 	}
 	return setClaudeChannelSpawnOptIn(false)
 }
+
+func stringPtr(value string) *string { return &value }
 
 func validateClaudeChannelSpawnCommand() error {
 	command, err := claudeSpawnCommand()
@@ -495,51 +497,84 @@ func versionAtLeast(value string, want ...int) bool {
 }
 
 func uninstallClaude() error {
-	if err := uninstallJSONRuntime(home(".claude", "settings.json"), []string{"Stop", "StopFailure", "SessionStart", "SessionEnd", "UserPromptSubmit", "Notification", "PreToolUse"}, home(".claude.json")); err != nil {
+	if _, err := editJSONHooks(home(".claude", "settings.json"), removeRepowireHooks("Stop", "StopFailure", "SessionStart", "SessionEnd", "UserPromptSubmit", "Notification", "PreToolUse")); err != nil {
 		return err
 	}
-	rootPath := home(".claude.json")
-	root, err := readJSON(rootPath, false)
-	if err != nil {
-		return err
-	}
-	if servers, ok := root["mcpServers"].(map[string]any); ok {
-		delete(servers, "repowire-channel")
-	}
-	return writeJSON(rootPath, root)
-}
-
-func installCodex() error {
-	hooksPath := home(".codex", "hooks.json")
-	data, _ := readJSON(hooksPath, false)
-	hooks := mapChild(data, "hooks")
-	specs := map[string][]string{"SessionStart": {"hook session --backend=codex", "startup|resume|clear"}, "Stop": {"hook stop --backend=codex", ""}, "UserPromptSubmit": {"hook prompt --backend=codex", ""}}
-	nativeThreads := codexAutoStartsAppServer()
-	// App Server threads register, report and get their mail through the
-	// bridge, and open questions are reminded by mail: no hook is needed.
-	// Hooks-only Codex keeps all three; its Stop delivers its queued mail.
-	for event, spec := range specs {
-		if nativeThreads {
-			removeRepowireEntries(hooks, event)
-		} else {
-			replaceHook(hooks, event, hookEntry(hookCommand(spec[0]), spec[1], 0))
+	for _, name := range []string{"repowire", "repowire-channel"} {
+		if _, err := removeClaudeMCP(name); err != nil {
+			return err
 		}
 	}
-	removeRepowireEntries(hooks, "SessionEnd")
-	if err := writeJSON(hooksPath, data); err != nil {
-		return err
+	return nil
+}
+
+func installCodex() ([]string, error) {
+	var changes []string
+	nativeThreads, turnedOn, err := ensureCodexAppServer()
+	if err != nil {
+		return nil, err
+	}
+	if turnedOn {
+		changes = append(changes, "App Server turned on (codex features enable daemon_auto_start); restart open Codex sessions to give them a native inbox")
+	}
+	hooksPath := home(".codex", "hooks.json")
+	specs := map[string][]string{"SessionStart": {"hook session --backend=codex", "startup|resume|clear"}, "Stop": {"hook stop --backend=codex", ""}, "UserPromptSubmit": {"hook prompt --backend=codex", ""}}
+	var hooks map[string]any
+	events, err := editJSONHooks(hooksPath, func(current map[string]any) {
+		hooks = current
+		// App Server threads register, report and get their mail through
+		// the bridge, and open questions are reminded by mail: no hook is
+		// needed. Hooks-only Codex keeps all three; its Stop delivers its
+		// queued mail.
+		for event, spec := range specs {
+			if nativeThreads {
+				removeRepowireEntries(current, event)
+			} else {
+				replaceHook(current, event, hookEntry(hookCommand(spec[0]), spec[1], 0))
+			}
+		}
+		removeRepowireEntries(current, "SessionEnd")
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(events) > 0 {
+		changes = append(changes, "hooks updated: "+strings.Join(events, ", "))
+	}
+	added, err := ensureCodexMCP(executable(), []string{"mcp"}, map[string]string{"REPOWIRE_BACKEND": "codex"})
+	if err != nil {
+		return changes, err
+	}
+	if added {
+		changes = append(changes, "MCP server registered (codex mcp add, which rewrites the whole repowire entry, comments in it included)")
 	}
 	configPath := home(".codex", "config.toml")
-	raw, _ := os.ReadFile(configPath)
+	raw, err := os.ReadFile(configPath)
+	if err != nil && !os.IsNotExist(err) {
+		return changes, err
+	}
+	if !nativeThreads {
+		note, err := ensureCodexHooksFeature()
+		if err != nil {
+			return changes, err
+		}
+		if note != "" {
+			changes = append(changes, note)
+		}
+		// codex features enable writes config.toml itself.
+		if raw, err = os.ReadFile(configPath); err != nil && !os.IsNotExist(err) {
+			return changes, err
+		}
+	}
 	content := string(raw)
-	content = ensureTomlFeature(content, "hooks", "true")
-	content = replaceTomlSection(content, "mcp_servers.repowire", []string{"command = " + strconv.Quote(executable()), "args = [\"mcp\"]"})
-	content = replaceTomlSection(content, "mcp_servers.repowire.env", []string{"REPOWIRE_BACKEND = \"codex\""})
+	var tomlChanges []tomlChange
 	// Replying to, handing on and reading one's own messages are the mesh's
 	// housekeeping; an approval prompt on each would stall a peer. The old
 	// names stay approved while they are aliases.
 	for _, tool := range []string{"reply", "forward", "inbox", "read", "ack", "answer", "decline", "delegate", "list_messages", "read_message"} {
-		content = replaceTomlSection(content, "mcp_servers.repowire.tools."+tool, []string{"approval_mode = \"approve\""})
+		change := tomlChange{table: []string{"mcp_servers", "repowire", "tools", tool}, kv: []tomlKV{{"approval_mode", `"approve"`}}}
+		content = setTomlKeys(content, change.table, change.kv)
+		tomlChanges = append(tomlChanges, change)
 	}
 	for event, spec := range specs {
 		if nativeThreads {
@@ -556,25 +591,49 @@ func installCodex() error {
 				handler, _ := hraw.(map[string]any)
 				command, _ := handler["command"].(string)
 				key := fmt.Sprintf("%s:%s:%d:%d", hooksPath, map[string]string{"SessionStart": "session_start", "Stop": "stop", "UserPromptSubmit": "user_prompt_submit"}[event], groupIndex, handlerIndex)
-				content = replaceTomlSection(content, "hooks.state.\""+key+"\"", []string{"trusted_hash = \"" + codexHookHash(event, command, spec[1]) + "\""})
+				change := tomlChange{table: []string{"hooks", "state", key}, kv: []tomlKV{{"trusted_hash", strconv.Quote(codexHookHash(event, command, spec[1]))}}}
+				content = setTomlKeys(content, change.table, change.kv)
+				tomlChanges = append(tomlChanges, change)
 			}
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
-		return err
+	if content == string(raw) {
+		return changes, nil
 	}
-	return os.WriteFile(configPath, []byte(content), 0o600)
+	if err := checkedTomlEdit(configPath, string(raw), content, tomlChanges); err != nil {
+		return changes, err
+	}
+	changes = append(changes, "config.toml tool approvals and hook trust")
+	return changes, fsutil.WriteFileAtomic(configPath, []byte(content), 0o600)
 }
 
-func installPluginAsset(name, target string) error {
+// ensureCodexHooksFeature turns on Codex's hooks feature for hooks-only Codex
+// through its CLI, unless config.toml turns it off: then it says what that
+// costs instead of overriding it.
+func ensureCodexHooksFeature() (string, error) {
+	features := codexFeatures()
+	feature, known := features["hooks"]
+	if features == nil || !known || feature.enabled {
+		return "", nil
+	}
+	if value, set := codexFeatureSetting("hooks"); set && !value {
+		return "warning: hooks are turned off in ~/.codex/config.toml, so hooks-only Codex sessions cannot reach the mesh (codex features enable hooks)", nil
+	}
+	if out, err := codexCommand(true, "features", "enable", "hooks"); err != nil {
+		return "", fmt.Errorf("codex features enable hooks: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return "hooks feature turned on (codex features enable hooks)", nil
+}
+
+func installPluginAsset(name, target string) ([]string, error) {
 	source, err := pluginAsset(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		return err
+	if current, err := os.ReadFile(target); err == nil && string(current) == source {
+		return nil, nil
 	}
-	return os.WriteFile(target, []byte(source), 0o600)
+	return []string{"plugin " + filepath.Base(target)}, fsutil.WriteFileAtomic(target, []byte(source), 0o600)
 }
 
 func pluginAsset(name string) (string, error) {
@@ -612,11 +671,20 @@ func removeLegacyAntigravityManifestEntry() error {
 			kept = append(kept, raw)
 		}
 	}
+	if len(kept) == len(items) {
+		return nil
+	}
 	if len(kept) == 0 {
 		return removeIfExists(path)
 	}
-	data["imports"] = kept
-	return writeJSON(path, data)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if raw, err = setJSONValue(raw, "imports", kept, true); err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(path, raw, 0o600)
 }
 func uninstallAntigravity() error {
 	if err := os.RemoveAll(home(".gemini", "antigravity-cli", "plugins", "repowire")); err != nil {
@@ -629,7 +697,10 @@ func uninstallAntigravity() error {
 // by releases that supported Gemini CLI and Antigravity. Other user settings
 // and plugins are preserved.
 func cleanupRetiredRuntimeIntegrations() error {
-	if err := uninstallJSONRuntime(home(".gemini", "settings.json"), []string{"SessionStart", "SessionEnd", "BeforeAgent", "AfterAgent"}, home(".gemini", "settings.json")); err != nil {
+	if _, err := editJSONHooks(home(".gemini", "settings.json"), removeRepowireHooks("SessionStart", "SessionEnd", "BeforeAgent", "AfterAgent")); err != nil {
+		return err
+	}
+	if _, err := deleteJSONKey(home(".gemini", "settings.json"), "mcpServers.repowire"); err != nil {
 		return err
 	}
 	return uninstallAntigravity()
@@ -646,10 +717,27 @@ func hookEntry(command, matcher string, timeout int) map[string]any {
 	}
 	return entry
 }
+
+// replaceHook puts entry where Repowire's hook for event already is (at the
+// end if it has none) and drops any other Repowire entry, so a current
+// install is left exactly as it was.
 func replaceHook(hooks map[string]any, event string, entry map[string]any) {
-	removeRepowireEntries(hooks, event)
 	items, _ := hooks[event].([]any)
-	hooks[event] = append(items, entry)
+	out := make([]any, 0, len(items)+1)
+	placed := false
+	for _, raw := range items {
+		existing, _ := raw.(map[string]any)
+		if !isRepowireHook(existing) {
+			out = append(out, raw)
+		} else if !placed {
+			out = append(out, entry)
+			placed = true
+		}
+	}
+	if !placed {
+		out = append(out, entry)
+	}
+	hooks[event] = out
 }
 func removeRepowireEntries(hooks map[string]any, event string) {
 	items, _ := hooks[event].([]any)
@@ -690,116 +778,44 @@ func codexHookHash(event, command, matcher string) string {
 	sum := sha256.Sum256(raw)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
-func ensureTomlFeature(content, key, value string) string {
-	section := "[features]"
-	if !strings.Contains(content, section) {
-		return strings.TrimRight(content, "\n") + "\n\n" + section + "\n" + key + " = " + value + "\n"
-	}
-	lines := strings.Split(content, "\n")
-	in := false
-	for i, line := range lines {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "[") {
-			in = trim == section
-			continue
-		}
-		if in && strings.HasPrefix(trim, key+" ") {
-			lines[i] = key + " = " + value
-			return strings.Join(lines, "\n")
-		}
-	}
-	for i, line := range lines {
-		if strings.TrimSpace(line) == section {
-			lines = append(lines[:i+1], append([]string{key + " = " + value}, lines[i+1:]...)...)
-			break
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-func replaceTomlSection(content, name string, lines []string) string {
-	header := "[" + name + "]"
-	source := strings.Split(content, "\n")
-	out := []string{}
-	inside := false
-	found := false
-	for _, line := range source {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "[") && strings.HasSuffix(trim, "]") {
-			if inside {
-				inside = false
-			}
-			if trim == header {
-				if !found {
-					out = append(out, header)
-					out = append(out, lines...)
-					found = true
-				}
-				inside = true
-				continue
-			}
-		}
-		if !inside {
-			out = append(out, line)
-		}
-	}
-	if !found {
-		out = append(out, "", header)
-		out = append(out, lines...)
-	}
-	return strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n"
-}
 
-func uninstallJSONRuntime(settingsPath string, events []string, mcpPath string) error {
-	data, _ := readJSON(settingsPath, false)
-	if hooks, ok := data["hooks"].(map[string]any); ok {
+// removeRepowireHooks is an editJSONHooks edit taking Repowire's entries out
+// of events.
+func removeRepowireHooks(events ...string) func(map[string]any) {
+	return func(hooks map[string]any) {
 		for _, event := range events {
 			removeRepowireEntries(hooks, event)
 		}
 	}
-	if mcpPath == settingsPath {
-		if servers, ok := data["mcpServers"].(map[string]any); ok {
-			delete(servers, "repowire")
-		}
-	}
-	if err := writeJSON(settingsPath, data); err != nil {
-		return err
-	}
-	if mcpPath != "" && mcpPath != settingsPath {
-		root, _ := readJSON(mcpPath, false)
-		if servers, ok := root["mcpServers"].(map[string]any); ok {
-			delete(servers, "repowire")
-		}
-		return writeJSON(mcpPath, root)
-	}
-	return nil
 }
 func uninstallCodex() error {
-	if err := uninstallJSONRuntime(home(".codex", "hooks.json"), []string{"SessionStart", "Stop", "UserPromptSubmit", "SessionEnd"}, ""); err != nil {
+	if _, err := editJSONHooks(home(".codex", "hooks.json"), removeRepowireHooks("SessionStart", "Stop", "UserPromptSubmit", "SessionEnd")); err != nil {
 		return err
 	}
-	path := home(".codex", "config.toml")
-	raw, _ := os.ReadFile(path)
-	return os.WriteFile(path, []byte(removeTomlSection(string(raw), "mcp_servers.repowire")), 0o600)
-}
-func removeTomlSection(content, name string) string {
-	header, prefix, inside := "["+name+"]", "["+name+".", false
-	var out []string
-	for _, line := range strings.Split(content, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-			if trimmed == header || strings.HasPrefix(trimmed, prefix) {
-				inside = true
-				continue
-			}
-			inside = false
-		}
-		if !inside {
-			out = append(out, line)
+	if _, err := execLookPath("codex"); err == nil {
+		if out, err := codexCommand(true, "mcp", "remove", "repowire"); err != nil {
+			return fmt.Errorf("codex mcp remove repowire: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 	}
-	return strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n"
+	// What `codex mcp remove` leaves (tool approvals), or everything when
+	// Codex itself is gone.
+	path := home(".codex", "config.toml")
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	content := removeTomlTables(string(raw), []string{"mcp_servers", "repowire"})
+	if content == string(raw) {
+		return nil
+	}
+	if err := checkedTomlEdit(path, string(raw), content, []tomlChange{{table: []string{"mcp_servers", "repowire"}, remove: true}}); err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(path, []byte(content), 0o600)
 }
-
 func runRuntimeInstall(name string, argv []string) int {
 	action := "status"
 	if len(argv) > 0 {
@@ -807,10 +823,11 @@ func runRuntimeInstall(name string, argv []string) int {
 	}
 	switch action {
 	case "install":
-		if err := installRuntime(name); err != nil {
+		changes, err := installRuntime(name)
+		if err != nil {
 			return fatal(err)
 		}
-		fmt.Println(name, "transport installed")
+		printChanges(name, changes)
 		if name == "codex" {
 			fmt.Println(codexTransportNote(codexAutoStartsAppServer()))
 		}
@@ -1204,24 +1221,77 @@ func codexBridgeSystemdUnit(pathValue string) string {
 	return fmt.Sprintf("[Unit]\nDescription=Repowire Codex thread bridge\nAfter=repowire.service\nWants=repowire.service\n[Service]\nEnvironment=\"PATH=%s\"\nExecStart=%s codex-bridge\nRestart=always\n[Install]\nWantedBy=default.target\n", pathValue, executable())
 }
 
-// codexAutoStartsAppServer reports whether Codex starts its shared App Server
-// on its own (the daemon_auto_start feature, on by default since 0.158). The
-// bridge only attaches to that server, so without it Codex stays on hooks.
-func codexAutoStartsAppServer() bool {
-	path, err := execLookPath("codex")
+// codexFeature is one row of `codex features list`.
+type codexFeature struct {
+	stage   string
+	enabled bool
+}
+
+func codexFeatures() map[string]codexFeature {
+	out, err := codexCommand(false, "features", "list")
 	if err != nil {
-		return false
+		return nil
 	}
-	out, err := exec.Command(path, "features", "list").Output()
-	if err != nil {
-		return false
-	}
+	features := map[string]codexFeature{}
 	for _, line := range strings.Split(string(out), "\n") {
-		if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "daemon_auto_start" {
-			return fields[len(fields)-1] == "true"
+		if fields := strings.Fields(line); len(fields) >= 3 {
+			features[fields[0]] = codexFeature{stage: strings.Join(fields[1:len(fields)-1], " "), enabled: fields[len(fields)-1] == "true"}
 		}
 	}
-	return false
+	return features
+}
+
+// codexAppServerFeature is the Codex feature that starts its shared App
+// Server on its own (on by default since 0.158). The bridge only attaches to
+// that server, so without it Codex stays on hooks.
+const codexAppServerFeature = "daemon_auto_start"
+
+// codexAutoStartsAppServer reports whether Codex starts its shared App Server.
+func codexAutoStartsAppServer() bool {
+	return codexFeatures()[codexAppServerFeature].enabled
+}
+
+// ensureCodexAppServer turns on Codex's shared App Server, so Codex sessions
+// get a native inbox, where this Codex has the feature and the user has not
+// turned it off in config.toml. It reports whether the App Server is on and
+// whether this call turned it on.
+func ensureCodexAppServer() (on, turnedOn bool, err error) {
+	feature, known := codexFeatures()[codexAppServerFeature]
+	if feature.enabled || !known || !codexFeatureUsable(feature.stage) || codexFeatureTurnedOff(codexAppServerFeature) {
+		return feature.enabled, false, nil
+	}
+	if out, err := codexCommand(true, "features", "enable", codexAppServerFeature); err != nil {
+		return false, false, fmt.Errorf("codex features enable %s: %w: %s", codexAppServerFeature, err, strings.TrimSpace(string(out)))
+	}
+	return true, true, nil
+}
+
+func codexFeatureUsable(stage string) bool {
+	return stage == "stable" || stage == "beta" || stage == "experimental"
+}
+
+// codexFeatureTurnedOff reports whether ~/.codex/config.toml sets the feature
+// to false, in any TOML form: the user's choice, which setup keeps. `codex
+// features list` shows only the effective state, not whether it was chosen.
+func codexFeatureTurnedOff(name string) bool {
+	value, set := codexFeatureSetting(name)
+	return set && !value
+}
+
+// codexHooksOnlyHint says how to give hooks-only Codex its App Server, or ""
+// when Codex already runs it.
+func codexHooksOnlyHint() string {
+	feature, known := codexFeatures()[codexAppServerFeature]
+	switch {
+	case feature.enabled:
+		return ""
+	case !known || !codexFeatureUsable(feature.stage):
+		return "this Codex has no shared App Server; upgrade Codex, then run repowire setup"
+	case codexFeatureTurnedOff(codexAppServerFeature):
+		return codexAppServerFeature + " is off in ~/.codex/config.toml; run codex features enable " + codexAppServerFeature + ", then repowire setup"
+	default:
+		return "run repowire setup to turn on the Codex App Server"
+	}
 }
 
 func removeCodexBridgeService() error {
@@ -1416,16 +1486,6 @@ func readJSON(path string, strict bool) (map[string]any, error) {
 		return map[string]any{}, nil
 	}
 	return data, nil
-}
-func writeJSON(path string, data any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(data, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(raw, '\n'), 0o600)
 }
 func mapChild(parent map[string]any, key string) map[string]any {
 	if child, ok := parent[key].(map[string]any); ok {

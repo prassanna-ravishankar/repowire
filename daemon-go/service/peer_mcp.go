@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,11 +9,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/internal/fsutil"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
@@ -115,7 +116,7 @@ func AddPeerMCP(ctx context.Context, peer *proto.Peer, spec MCPServerSpec) error
 	}
 	switch peer.Backend {
 	case proto.AgentClaudeCode:
-		return addClaudeMCP(ctx, peer.Path, spec)
+		return AddClaudeMCP(ctx, peer.Path, spec)
 	case proto.AgentCodex:
 		return addCodexMCP(spec)
 	default:
@@ -143,12 +144,22 @@ func RemovePeerMCP(ctx context.Context, peer *proto.Peer, name string) error {
 	}
 	switch peer.Backend {
 	case proto.AgentClaudeCode:
-		return runClaudeMCP(ctx, peer.Path, "mcp", "remove", name)
+		return RemoveClaudeMCP(ctx, peer.Path, "", name)
 	case proto.AgentCodex:
 		return removeCodexMCP(name)
 	default:
 		return fmt.Errorf("%w %s", ErrMCPUnsupported, peer.Backend)
 	}
+}
+
+// RemoveClaudeMCP removes the Claude Code MCP server name through its own
+// CLI: from scope, or from whichever scope has it when scope is empty.
+func RemoveClaudeMCP(ctx context.Context, cwd, scope, name string) error {
+	args := []string{"mcp", "remove"}
+	if scope != "" {
+		args = append(args, "-s", scope)
+	}
+	return runClaudeMCP(ctx, cwd, append(args, name)...)
 }
 
 func runClaudeMCP(ctx context.Context, cwd string, args ...string) error {
@@ -159,13 +170,62 @@ func runClaudeMCP(ctx context.Context, cwd string, args ...string) error {
 		cmd.Dir = cwd
 	}
 	out, err := cmd.CombinedOutput()
+	shown, secrets := RedactArgv(args)
 	if ctx.Err() != nil {
-		return fmt.Errorf("claude %s timed out", strings.Join(args, " "))
+		return fmt.Errorf("claude %s timed out", shown)
 	}
 	if err != nil {
-		return fmt.Errorf("claude %s failed: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
+		return fmt.Errorf("claude %s failed: %s", shown, RedactText(strings.TrimSpace(string(out)), secrets))
 	}
 	return nil
+}
+
+// AddClaudeMCPJSON registers name in scope from its JSON config, as `claude
+// mcp add-json` takes it; used to put back an entry a replace removed.
+func AddClaudeMCPJSON(ctx context.Context, scope, name, config string) error {
+	return runClaudeMCP(ctx, "", "mcp", "add-json", "-s", scope, name, config)
+}
+
+// RedactArgv renders an MCP command line for an error or log without the
+// values it carries: env (-e, --env) and header (-H, --header) values, and
+// add-json's config. It returns the rendering and the values it hid, for
+// scrubbing the command's own output.
+func RedactArgv(args []string) (string, []string) {
+	shown := make([]string, len(args))
+	var secrets []string
+	hide := func(value string) {
+		if value != "" {
+			secrets = append(secrets, value)
+		}
+	}
+	for i, arg := range args {
+		shown[i] = arg
+		if i == 0 {
+			continue
+		}
+		switch prev := args[i-1]; {
+		case prev == "-e" || prev == "--env":
+			key, value, _ := strings.Cut(arg, "=")
+			hide(value)
+			shown[i] = key + "=<redacted>"
+		case prev == "-H" || prev == "--header":
+			name, value, _ := strings.Cut(arg, ":")
+			hide(strings.TrimSpace(value))
+			shown[i] = name + ": <redacted>"
+		case i == len(args)-1 && slices.Contains(args, "add-json"):
+			hide(arg)
+			shown[i] = "<config redacted>"
+		}
+	}
+	return strings.Join(shown, " "), secrets
+}
+
+// RedactText scrubs the values RedactArgv hid from a command's output.
+func RedactText(text string, secrets []string) string {
+	for _, secret := range secrets {
+		text = strings.ReplaceAll(text, secret, "<redacted>")
+	}
+	return text
 }
 
 func listClaudeMCP(ctx context.Context, cwd string) ([]MCPServerEntry, error) {
@@ -211,12 +271,15 @@ func listClaudeMCP(ctx context.Context, cwd string) ([]MCPServerEntry, error) {
 	return entries, nil
 }
 
-func addClaudeMCP(ctx context.Context, cwd string, spec MCPServerSpec) error {
+// AddClaudeMCP registers spec with Claude Code through its own CLI, in
+// spec.Scope (user when empty). -e takes every value up to the next flag or
+// "--", so the name goes before it and the command or URL after "--".
+func AddClaudeMCP(ctx context.Context, cwd string, spec MCPServerSpec) error {
 	scope := spec.Scope
 	if scope == "" {
 		scope = "user"
 	}
-	args := []string{"mcp", "add", "-s", scope}
+	args := []string{"mcp", "add", "-s", scope, spec.Name}
 	if spec.Type == "http" || spec.Type == "sse" {
 		args = append(args, "--transport", spec.Type)
 	}
@@ -228,12 +291,11 @@ func addClaudeMCP(ctx context.Context, cwd string, spec MCPServerSpec) error {
 	for _, key := range keys {
 		args = append(args, "-e", key+"="+spec.Env[key])
 	}
-	args = append(args, spec.Name)
 	if spec.Type == "stdio" {
 		args = append(args, "--", *spec.Command)
 		args = append(args, spec.Args...)
 	} else {
-		args = append(args, *spec.URL)
+		args = append(args, "--", *spec.URL)
 	}
 	if scope != "project" {
 		cwd = ""
@@ -351,7 +413,7 @@ func addCodexMCP(spec MCPServerSpec) error {
 		content += "\n\n"
 	}
 	content += body.String()
-	return atomicWrite(codexMCPPath(), []byte(content), 0o600)
+	return fsutil.WriteFileAtomic(codexMCPPath(), []byte(content), 0o600)
 }
 func removeCodexMCP(name string) error {
 	path := codexMCPPath()
@@ -374,32 +436,5 @@ func removeCodexMCP(name string) error {
 			out = append(out, line)
 		}
 	}
-	return atomicWrite(path, []byte(strings.Join(out, "")), 0o600)
-}
-
-func atomicWrite(path string, content []byte, mode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath)
-	if _, err := bytes.NewReader(content).WriteTo(tmp); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpPath, mode); err != nil {
-		return err
-	}
-	return os.Rename(tmpPath, path)
+	return fsutil.WriteFileAtomic(path, []byte(strings.Join(out, "")), 0o600)
 }

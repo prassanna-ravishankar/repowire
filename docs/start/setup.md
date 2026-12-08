@@ -11,9 +11,29 @@ This is the one-time install step. It runs from your shell, not from inside an a
 For every agent runtime it finds, the Go CLI wires the appropriate Repowire
 transport. Auto-detection covers Claude Code, Codex,
 OpenCode, and Pi. Then it installs the Go daemon as a user service (launchd on
-macOS, systemd on Linux). When Codex exposes an App Server Unix listener, setup
-also installs its independent thread bridge and keeps only Codex's
-pending-ask reminder Stop hook.
+macOS, systemd on Linux). For Codex, setup turns on its shared App Server
+(`codex features enable daemon_auto_start`) where Codex has the feature and you
+have not turned it off, and installs the thread bridge that delivers to it.
+Codex sessions on the App Server need no Repowire hook.
+
+Runtime config belongs to the runtime, so setup changes as little of it as it
+can:
+
+- MCP servers are registered through the runtime's own CLI (`claude mcp add`,
+  `codex mcp add`), and only when the registered server differs.
+- Hook files (`~/.claude/settings.json`, `~/.codex/hooks.json`) are edited in
+  place: only the events setup changes are rewritten, the rest of the file
+  keeps its keys, order and formatting, and the result replaces the file by an
+  atomic rename. A symlinked file is written through and stays a link.
+- `~/.codex/config.toml` is edited line by line: tables are matched however
+  they are spelled, comments and other keys stay, and Codex's own settings
+  (MCP server, features) go through its CLI.
+- Setup refuses rather than guesses. A hook file with a duplicate key, or a
+  `config.toml` edit that would not parse, is an error that names the file,
+  and the file is left as it was. A failed MCP replace puts the previous
+  entry back.
+- Each runtime line says what changed, or `up to date`. A re-run that finds
+  everything current writes nothing.
 
 Setup also removes Repowire-owned legacy Gemini CLI and Antigravity entries.
 It preserves unrelated settings and leaves custom retired-backend spawn keys

@@ -9,8 +9,8 @@ as the message transport.
 | Surface | Purpose |
 | --- | --- |
 | `repowire-codex` user service | Runs the thread bridge, which attaches to Codex's shared App Server |
-| `~/.codex/config.toml` | Installs the Repowire MCP tools |
-| `~/.codex/hooks.json` | A reminder-only Stop hook keeps unacknowledged asks visible |
+| `~/.codex/config.toml` | The Repowire MCP server, registered with `codex mcp add`, and its tool approvals |
+| `~/.codex/hooks.json` | Hooks-only Codex only: `SessionStart`, `Stop` and `UserPromptSubmit` hooks |
 
 The MCP entry points at the installed `repowire` binary:
 
@@ -46,8 +46,15 @@ policy cannot leave the Stop hook permanently blocked on an ask it cannot close,
 and the tools that read the peer's own messages, so pull delivery never waits on
 an approval prompt.
 
-Codex releases without `daemon_auto_start` (before 0.158, or with the feature
-disabled) retain the hooks transport.
+Setup turns on Codex's shared App Server (`daemon_auto_start`) when it is off
+and Codex has it, unless `~/.codex/config.toml` sets it to `false`: that is your
+choice, and setup keeps it. Codex sessions already open when setup turns it on
+move to the App Server when restarted. To stay on hooks, run
+`codex features disable daemon_auto_start`, then `repowire setup`.
+
+Codex without the feature (before 0.158), or with it turned off, uses the hooks
+transport: each session gets its mail only at its turn end. `repowire status`
+shows `transport=hooks` for it and says how to switch.
 
 ## Registration and delivery
 
