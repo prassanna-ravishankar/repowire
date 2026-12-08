@@ -197,7 +197,7 @@ func TestSetupKeepsACodexAppServerTheUserTurnedOff(t *testing.T) {
 		t.Fatalf("hooks-only Codex has no Stop hook (changes %v): %s", changes, hooks)
 	}
 	config := readFile(t, filepath.Join(homeDir, ".codex", "config.toml"))
-	if !strings.HasPrefix(config, "# mine\n[features]\nhooks = true\ndaemon_auto_start = false\n") || !strings.Contains(config, "trusted_hash") {
+	if !strings.HasPrefix(config, "# mine\n[features]\ndaemon_auto_start = false\n") || !strings.Contains(config, "trusted_hash") {
 		t.Fatalf("config.toml:\n%s", config)
 	}
 	if hint := codexHooksOnlyHint(); !strings.Contains(hint, "codex features enable daemon_auto_start") {

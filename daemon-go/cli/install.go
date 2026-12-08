@@ -546,22 +546,32 @@ func installCodex() ([]string, error) {
 		return changes, err
 	}
 	if added {
-		changes = append(changes, "MCP server registered (codex mcp add)")
+		changes = append(changes, "MCP server registered (codex mcp add, which rewrites the whole repowire entry, comments in it included)")
 	}
 	configPath := home(".codex", "config.toml")
 	raw, err := os.ReadFile(configPath)
 	if err != nil && !os.IsNotExist(err) {
 		return changes, err
 	}
-	content := string(raw)
 	if !nativeThreads {
-		content = ensureTomlFeature(content, "hooks", "true")
+		note, err := ensureCodexHooksFeature()
+		if err != nil {
+			return changes, err
+		}
+		if note != "" {
+			changes = append(changes, note)
+		}
+		// codex features enable writes config.toml itself.
+		if raw, err = os.ReadFile(configPath); err != nil && !os.IsNotExist(err) {
+			return changes, err
+		}
 	}
+	content := string(raw)
 	// Replying to, handing on and reading one's own messages are the mesh's
 	// housekeeping; an approval prompt on each would stall a peer. The old
 	// names stay approved while they are aliases.
 	for _, tool := range []string{"reply", "forward", "inbox", "read", "ack", "answer", "decline", "delegate", "list_messages", "read_message"} {
-		content = replaceTomlSection(content, "mcp_servers.repowire.tools."+tool, []string{"approval_mode = \"approve\""})
+		content = setTomlKeys(content, []string{"mcp_servers", "repowire", "tools", tool}, []tomlKV{{"approval_mode", `"approve"`}})
 	}
 	for event, spec := range specs {
 		if nativeThreads {
@@ -578,15 +588,36 @@ func installCodex() ([]string, error) {
 				handler, _ := hraw.(map[string]any)
 				command, _ := handler["command"].(string)
 				key := fmt.Sprintf("%s:%s:%d:%d", hooksPath, map[string]string{"SessionStart": "session_start", "Stop": "stop", "UserPromptSubmit": "user_prompt_submit"}[event], groupIndex, handlerIndex)
-				content = replaceTomlSection(content, "hooks.state.\""+key+"\"", []string{"trusted_hash = \"" + codexHookHash(event, command, spec[1]) + "\""})
+				content = setTomlKeys(content, []string{"hooks", "state", key}, []tomlKV{{"trusted_hash", strconv.Quote(codexHookHash(event, command, spec[1]))}})
 			}
 		}
 	}
 	if content == string(raw) {
 		return changes, nil
 	}
+	if err := checkedTomlEdit(configPath, string(raw), content); err != nil {
+		return changes, err
+	}
 	changes = append(changes, "config.toml tool approvals and hook trust")
 	return changes, fsutil.WriteFileAtomic(configPath, []byte(content), 0o600)
+}
+
+// ensureCodexHooksFeature turns on Codex's hooks feature for hooks-only Codex
+// through its CLI, unless config.toml turns it off: then it says what that
+// costs instead of overriding it.
+func ensureCodexHooksFeature() (string, error) {
+	features := codexFeatures()
+	feature, known := features["hooks"]
+	if features == nil || !known || feature.enabled {
+		return "", nil
+	}
+	if value, set := codexFeatureSetting("hooks"); set && !value {
+		return "warning: hooks are turned off in ~/.codex/config.toml, so hooks-only Codex sessions cannot reach the mesh (codex features enable hooks)", nil
+	}
+	if out, err := codexCommand(true, "features", "enable", "hooks"); err != nil {
+		return "", fmt.Errorf("codex features enable hooks: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return "hooks feature turned on (codex features enable hooks)", nil
 }
 
 func installPluginAsset(name, target string) ([]string, error) {
@@ -742,67 +773,6 @@ func codexHookHash(event, command, matcher string) string {
 	sum := sha256.Sum256(raw)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
-func ensureTomlFeature(content, key, value string) string {
-	section := "[features]"
-	if !strings.Contains(content, section) {
-		return strings.TrimRight(content, "\n") + "\n\n" + section + "\n" + key + " = " + value + "\n"
-	}
-	lines := strings.Split(content, "\n")
-	in := false
-	for i, line := range lines {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "[") {
-			in = trim == section
-			continue
-		}
-		if in && strings.HasPrefix(trim, key+" ") {
-			lines[i] = key + " = " + value
-			return strings.Join(lines, "\n")
-		}
-	}
-	for i, line := range lines {
-		if strings.TrimSpace(line) == section {
-			lines = append(lines[:i+1], append([]string{key + " = " + value}, lines[i+1:]...)...)
-			break
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-// replaceTomlSection sets section name's body to lines, where it is or at the
-// end. The blank lines around sections stay as they were, so a current file
-// comes back byte for byte.
-func replaceTomlSection(content, name string, lines []string) string {
-	header := "[" + name + "]"
-	var out []string
-	inside, found := false, false
-	for _, line := range strings.Split(content, "\n") {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "[") && strings.HasSuffix(trim, "]") {
-			inside = trim == header
-			if inside {
-				if !found {
-					out = append(append(out, header), lines...)
-					found = true
-				}
-				continue
-			}
-		}
-		if !inside || trim == "" {
-			out = append(out, line)
-		}
-	}
-	if !found {
-		for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
-			out = out[:len(out)-1]
-		}
-		if len(out) > 0 {
-			out = append(out, "")
-		}
-		out = append(append(out, header), lines...)
-	}
-	return strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n"
-}
 
 // removeRepowireHooks is an editJSONHooks edit taking Repowire's entries out
 // of events.
@@ -832,30 +802,15 @@ func uninstallCodex() error {
 	if err != nil {
 		return err
 	}
-	if content := removeTomlSection(string(raw), "mcp_servers.repowire"); content != string(raw) {
-		return fsutil.WriteFileAtomic(path, []byte(content), 0o600)
+	content := removeTomlTables(string(raw), []string{"mcp_servers", "repowire"})
+	if content == string(raw) {
+		return nil
 	}
-	return nil
-}
-func removeTomlSection(content, name string) string {
-	header, prefix, inside := "["+name+"]", "["+name+".", false
-	var out []string
-	for _, line := range strings.Split(content, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
-			if trimmed == header || strings.HasPrefix(trimmed, prefix) {
-				inside = true
-				continue
-			}
-			inside = false
-		}
-		if !inside {
-			out = append(out, line)
-		}
+	if err := checkedTomlEdit(path, string(raw), content); err != nil {
+		return err
 	}
-	return strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n"
+	return fsutil.WriteFileAtomic(path, []byte(content), 0o600)
 }
-
 func runRuntimeInstall(name string, argv []string) int {
 	action := "status"
 	if len(argv) > 0 {
@@ -1311,21 +1266,11 @@ func codexFeatureUsable(stage string) bool {
 }
 
 // codexFeatureTurnedOff reports whether ~/.codex/config.toml sets the feature
-// to false: the user's choice, which setup keeps.
+// to false, in any TOML form: the user's choice, which setup keeps. `codex
+// features list` shows only the effective state, not whether it was chosen.
 func codexFeatureTurnedOff(name string) bool {
-	raw, _ := os.ReadFile(home(".codex", "config.toml"))
-	in := false
-	for _, line := range strings.Split(string(raw), "\n") {
-		trim := strings.TrimSpace(line)
-		if strings.HasPrefix(trim, "[") {
-			in = trim == "[features]"
-			continue
-		}
-		if key, value, ok := strings.Cut(trim, "="); ok && in && strings.TrimSpace(key) == name {
-			return strings.TrimSpace(strings.SplitN(value, "#", 2)[0]) == "false"
-		}
-	}
-	return false
+	value, set := codexFeatureSetting(name)
+	return set && !value
 }
 
 // codexHooksOnlyHint says how to give hooks-only Codex its App Server, or ""

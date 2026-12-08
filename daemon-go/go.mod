@@ -3,6 +3,7 @@ module github.com/repowire/repowire/daemon-go
 go 1.26.0
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/anthropics/anthropic-sdk-go v1.84.0
 	github.com/coder/websocket v1.8.15
 	github.com/go-oauth2/oauth2/v4 v4.6.0

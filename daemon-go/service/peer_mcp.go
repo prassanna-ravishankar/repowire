@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -169,13 +170,62 @@ func runClaudeMCP(ctx context.Context, cwd string, args ...string) error {
 		cmd.Dir = cwd
 	}
 	out, err := cmd.CombinedOutput()
+	shown, secrets := RedactArgv(args)
 	if ctx.Err() != nil {
-		return fmt.Errorf("claude %s timed out", strings.Join(args, " "))
+		return fmt.Errorf("claude %s timed out", shown)
 	}
 	if err != nil {
-		return fmt.Errorf("claude %s failed: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
+		return fmt.Errorf("claude %s failed: %s", shown, RedactText(strings.TrimSpace(string(out)), secrets))
 	}
 	return nil
+}
+
+// AddClaudeMCPJSON registers name in scope from its JSON config, as `claude
+// mcp add-json` takes it; used to put back an entry a replace removed.
+func AddClaudeMCPJSON(ctx context.Context, scope, name, config string) error {
+	return runClaudeMCP(ctx, "", "mcp", "add-json", "-s", scope, name, config)
+}
+
+// RedactArgv renders an MCP command line for an error or log without the
+// values it carries: env (-e, --env) and header (-H, --header) values, and
+// add-json's config. It returns the rendering and the values it hid, for
+// scrubbing the command's own output.
+func RedactArgv(args []string) (string, []string) {
+	shown := make([]string, len(args))
+	var secrets []string
+	hide := func(value string) {
+		if value != "" {
+			secrets = append(secrets, value)
+		}
+	}
+	for i, arg := range args {
+		shown[i] = arg
+		if i == 0 {
+			continue
+		}
+		switch prev := args[i-1]; {
+		case prev == "-e" || prev == "--env":
+			key, value, _ := strings.Cut(arg, "=")
+			hide(value)
+			shown[i] = key + "=<redacted>"
+		case prev == "-H" || prev == "--header":
+			name, value, _ := strings.Cut(arg, ":")
+			hide(strings.TrimSpace(value))
+			shown[i] = name + ": <redacted>"
+		case i == len(args)-1 && slices.Contains(args, "add-json"):
+			hide(arg)
+			shown[i] = "<config redacted>"
+		}
+	}
+	return strings.Join(shown, " "), secrets
+}
+
+// RedactText scrubs the values RedactArgv hid from a command's output.
+func RedactText(text string, secrets []string) string {
+	for _, secret := range secrets {
+		text = strings.ReplaceAll(text, secret, "<redacted>")
+	}
+	return text
 }
 
 func listClaudeMCP(ctx context.Context, cwd string) ([]MCPServerEntry, error) {

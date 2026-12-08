@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -31,10 +32,17 @@ func editJSONHooks(path string, edit func(hooks map[string]any)) ([]string, erro
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
+	// An empty file, or one holding only null, is an empty object.
+	if trimmed := bytes.TrimSpace(raw); string(trimmed) == "null" {
+		raw = nil
+	}
 	data := map[string]any{}
 	if len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, &data); err != nil {
 			return nil, fmt.Errorf("corrupted JSON at %s: %w", path, err)
+		}
+		if err := checkHooksShape(raw, data); err != nil {
+			return nil, fmt.Errorf("%s: %w; fix it by hand, then re-run setup", path, err)
 		}
 	}
 	// A copy: edit may rewrite the hook lists in place.
@@ -68,6 +76,41 @@ func editJSONHooks(path string, edit func(hooks map[string]any)) ([]string, erro
 		return nil, fmt.Errorf("edit %s: %w", path, err)
 	}
 	return changed, fsutil.WriteFileAtomic(path, out, 0o600)
+}
+
+// checkHooksShape refuses what setup cannot edit without guessing: a
+// duplicate "hooks" key (JSON readers disagree on which copy counts, and the
+// edit would land in one while the next run reads the other), a duplicate
+// event (one of the two lists would be lost), or hooks that are not an object.
+func checkHooksShape(raw []byte, data map[string]any) error {
+	if dup := duplicateKeys(gjson.ParseBytes(raw)); slices.Contains(dup, "hooks") {
+		return fmt.Errorf(`"hooks" appears more than once`)
+	}
+	if value, ok := data["hooks"]; ok && value != nil {
+		if _, ok := value.(map[string]any); !ok {
+			return fmt.Errorf(`"hooks" is not an object`)
+		}
+	}
+	if dup := duplicateKeys(gjson.GetBytes(raw, "hooks")); len(dup) > 0 {
+		return fmt.Errorf("hooks has more than one %s list", strings.Join(dup, ", "))
+	}
+	return nil
+}
+
+// duplicateKeys lists the keys an object holds more than once.
+func duplicateKeys(object gjson.Result) []string {
+	if !object.IsObject() {
+		return nil
+	}
+	seen := map[string]int{}
+	var dup []string
+	object.ForEach(func(key, _ gjson.Result) bool {
+		if seen[key.String()]++; seen[key.String()] == 2 {
+			dup = append(dup, key.String())
+		}
+		return true
+	})
+	return dup
 }
 
 // hooksObject is the text of the edited hooks object, one level deep. Events
@@ -248,18 +291,52 @@ func sjsonKey(key string) string {
 
 // ensureClaudeMCP registers spec in Claude Code's user scope through its CLI
 // unless the same server is already there. It reads ~/.claude.json only to
-// compare; Claude Code does the write.
+// compare; Claude Code does the write. Claude refuses to add a name that
+// exists, so a stale entry is removed first, and put back as it was if the
+// add then fails: a failed setup never leaves the user without the server.
 func ensureClaudeMCP(spec service.MCPServerSpec) (bool, error) {
+	ctx := context.Background()
+	previous := ""
 	if current := claudeUserMCP(spec.Name); current != nil {
 		if sameClaudeMCP(current, spec) {
 			return false, nil
 		}
-		if err := service.RemoveClaudeMCP(context.Background(), "", "user", spec.Name); err != nil {
+		raw, _ := os.ReadFile(home(".claude.json"))
+		previous = gjson.GetBytes(raw, "mcpServers."+sjsonKey(spec.Name)).Raw
+		if err := service.RemoveClaudeMCP(ctx, "", "user", spec.Name); err != nil {
 			return false, err
 		}
 	}
 	spec.Scope = "user"
-	return true, service.AddClaudeMCP(context.Background(), "", spec)
+	err := service.AddClaudeMCP(ctx, "", spec)
+	if err == nil || previous == "" {
+		return err == nil, err
+	}
+	if restoreErr := restoreClaudeMCP(spec.Name, previous); restoreErr != nil {
+		return false, fmt.Errorf("%w; putting the previous %s entry back also failed: %v", err, spec.Name, restoreErr)
+	}
+	return false, fmt.Errorf("%w; the previous %s entry is back in place", err, spec.Name)
+}
+
+// restoreClaudeMCP puts a removed user-scope entry back: through Claude's CLI,
+// or, if that fails too, by an in-place edit of ~/.claude.json.
+func restoreClaudeMCP(name, entry string) error {
+	if claudeUserMCP(name) != nil {
+		return nil
+	}
+	if service.AddClaudeMCPJSON(context.Background(), "user", name, entry) == nil {
+		return nil
+	}
+	path := home(".claude.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	out, err := sjson.SetRawBytes(raw, "mcpServers."+sjsonKey(name), []byte(entry))
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(path, out, 0o600)
 }
 
 // removeClaudeMCP takes name out of Claude Code's user scope: through its CLI,
@@ -337,7 +414,8 @@ func ensureCodexMCP(command string, args []string, env map[string]string) (bool,
 	}
 	add = append(append(add, "--", command), args...)
 	if out, err := codexCommand(true, add...); err != nil {
-		return false, fmt.Errorf("codex %s: %w: %s", strings.Join(add, " "), err, strings.TrimSpace(string(out)))
+		shown, secrets := service.RedactArgv(add)
+		return false, fmt.Errorf("codex %s: %w: %s", shown, err, service.RedactText(strings.TrimSpace(string(out)), secrets))
 	}
 	return true, nil
 }

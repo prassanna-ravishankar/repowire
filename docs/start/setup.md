@@ -25,6 +25,13 @@ can:
   place: only the events setup changes are rewritten, the rest of the file
   keeps its keys, order and formatting, and the result replaces the file by an
   atomic rename. A symlinked file is written through and stays a link.
+- `~/.codex/config.toml` is edited line by line: tables are matched however
+  they are spelled, comments and other keys stay, and Codex's own settings
+  (MCP server, features) go through its CLI.
+- Setup refuses rather than guesses. A hook file with a duplicate key, or a
+  `config.toml` edit that would not parse, is an error that names the file,
+  and the file is left as it was. A failed MCP replace puts the previous
+  entry back.
 - Each runtime line says what changed, or `up to date`. A re-run that finds
   everything current writes nothing.
 

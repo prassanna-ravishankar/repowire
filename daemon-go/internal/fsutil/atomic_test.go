@@ -45,3 +45,20 @@ func TestWriteFileAtomicCreatesWithMode(t *testing.T) {
 		t.Fatalf("created %v %v", info, err)
 	}
 }
+
+func TestWriteFileAtomicWritesThroughADanglingLink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "settings.json")
+	if err := os.Symlink(filepath.Join("dotfiles", "settings.json"), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFileAtomic(link, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("dangling link replaced by a file: %v %v", info, err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "dotfiles", "settings.json")); err != nil || string(raw) != "{}" {
+		t.Fatalf("target = %q, %v", raw, err)
+	}
+}
