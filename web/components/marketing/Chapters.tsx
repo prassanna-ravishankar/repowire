@@ -69,7 +69,7 @@ function Phone() {
       <pre className="inline-code moment-code">
         <code>
           <span className="cb-prompt">$</span>
-          repowire share my-agent --rw --ttl 3600
+          repowire advanced share my-agent --rw
         </code>
       </pre>
     </section>
@@ -82,14 +82,14 @@ function Pair() {
       <article className="pair-cell pair-wide" id="why">
         <PackageFigure
           name="branches"
-          caption="A commit carries the ask threads that produced it, and repowire why walks back through them."
+          caption="A commit carries the ask threads that produced it, and repowire advanced why walks back through them."
           label="A commit graph with a branch forking off main and merging back"
         />
         <h2>Commits that remember why.</h2>
         <p className="section-sub">
           Turn on the commit hook in a repository and every commit made from a registered agent pane
           carries <code>Repowire-Thread</code> trailers for the asks it closed since the last commit.{" "}
-          <code>repowire why</code> replays those threads: who asked, who answered, and how it closed.
+          <code>repowire advanced why</code> replays those threads: who asked, who answered, and how it closed.
         </p>
         <pre className="inline-code">
           <code>
