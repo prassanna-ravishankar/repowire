@@ -1081,10 +1081,10 @@ func runDaemonCommand(argv []string) int {
 		if len(argv) > 1 && (argv[1] == "telegram" || argv[1] == "slack") {
 			return runBot(argv[1], append([]string{"start"}, argv[2:]...))
 		}
-		return runExternal(executable(), append([]string{"serve"}, argv[1:]...)...)
+		return execServe(argv[1:]...)
 	case "start":
 		if parse(argv[1:], "foreground").bool("foreground") {
-			return runExternal(executable(), "serve")
+			return execServe()
 		}
 		if err := installService(); err != nil {
 			return fatal(err)

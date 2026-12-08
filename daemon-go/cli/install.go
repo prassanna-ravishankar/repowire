@@ -1639,6 +1639,19 @@ func runBot(name string, argv []string) int {
 	return 0
 }
 
+// execServe replaces this process with `repowire serve args...`, so the pid
+// that `daemon run` was started as is the daemon itself. As a child, serve
+// outlived a SIGTERM sent to its parent alone (a supervisor, a container stop,
+// kill <pid>) and kept the port, and the next start failed (#1044).
+func execServe(args ...string) int {
+	exe := executable()
+	path, err := exec.LookPath(exe)
+	if err != nil {
+		return fatal(err)
+	}
+	return fatal(syscall.Exec(path, append([]string{exe, "serve"}, args...), os.Environ()))
+}
+
 func runExternal(name string, args ...string) int {
 	cmd := exec.Command(name, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
