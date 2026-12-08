@@ -36,6 +36,7 @@ type sessionChanges struct {
 type editTally struct {
 	info           os.FileInfo
 	offset         int64
+	print          []byte // what was read, as parsedPrint marks it
 	added, removed int
 	files          map[string]bool
 	pending        map[string]claudeUse // Claude: an edit's tool_use, until its result
@@ -55,8 +56,13 @@ type editTallies struct {
 var sessionEdits = &editTallies{files: map[string]*editTally{}}
 
 // read returns path's tally, read on to its end; ok is false when there is
-// no such file. A file that shrank or was replaced is read again from the
-// start. The tally returned is a copy.
+// no such file. A file that was replaced, shrank, or was rewritten under
+// what was read (its parsedPrint changed, as the history cache checks) is
+// read again from the start. The tally returned is a copy.
+//
+// One lock for every transcript: the first request after a daemon restart
+// reads each live session whole under it, and others wait. Fine at the rate
+// the Agents list asks; per-file locks if that changes.
 func (c *editTallies) read(path, backend string) (editTally, bool) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -65,13 +71,14 @@ func (c *editTallies) read(path, backend string) (editTally, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	t := c.files[path]
-	if t == nil || !os.SameFile(t.info, info) || info.Size() < t.offset {
+	if t == nil || !os.SameFile(t.info, info) || info.Size() < t.offset || !bytes.Equal(parsedPrint(path, t.offset), t.print) {
 		t = &editTally{files: map[string]bool{}, pending: map[string]claudeUse{}}
 		c.files[path] = t
 	}
 	t.info = info
 	if info.Size() > t.offset {
 		t.offset += t.feed(path, t.offset, backend)
+		t.print = parsedPrint(path, t.offset)
 	}
 	out := *t
 	out.files = maps.Clone(t.files)
@@ -182,6 +189,31 @@ func (t *editTally) codexLine(line []byte) {
 	}
 }
 
+// threadRollouts remembers where each Codex thread's rollout is: it never
+// moves, so it is globbed for once, not on every request. One not found yet
+// is looked for again.
+type threadRolloutCache struct {
+	mu    sync.Mutex
+	paths map[string]string
+}
+
+var threadRollouts = &threadRolloutCache{paths: map[string]string{}}
+
+func (c *threadRolloutCache) of(thread string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if path, ok := c.paths[thread]; ok {
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
+	}
+	path := codexRolloutFor(thread)
+	if path != "" {
+		c.paths[thread] = path
+	}
+	return path
+}
+
 func (t *editTally) count(edit *toolEditDetail) {
 	for _, file := range edit.Files {
 		if file.Path != "" {
@@ -232,7 +264,7 @@ func (h *Hub) sessionChangesOf(ctx context.Context, peer *proto.Peer, read map[s
 			return
 		}
 		for _, thread := range tally.threads {
-			if rollout := codexRolloutFor(thread); rollout != "" {
+			if rollout := threadRollouts.of(thread); rollout != "" {
 				add(rollout, depth+1)
 			}
 		}

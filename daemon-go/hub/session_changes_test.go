@@ -170,3 +170,82 @@ func TestSessionChangesRouteWinsOverAPeerNamedChanges(t *testing.T) {
 		}
 	}
 }
+
+// editLines is one Claude edit, used then recorded, that adds n lines.
+func editLines(id string, n int) []string {
+	added := make([]string, n)
+	for i := range added {
+		added[i] = `"+line"`
+	}
+	return []string{
+		toolTurnLine("a-"+id, "2026-12-08T10:00:00Z", `{"type":"tool_use","id":"`+id+`","name":"Edit","input":{"file_path":"/w/a.go"}}`),
+		resultLine("2026-12-08T10:00:01Z", id, false, "ok", `,"toolUseResult":{"filePath":"/w/a.go","structuredPatch":[{"oldStart":1,"newStart":1,"lines":[`+strings.Join(added, ",")+`]}]}`),
+	}
+}
+
+func tallied(t *testing.T, path string) int {
+	t.Helper()
+	tally, ok := sessionEdits.read(path, "claude-code")
+	if !ok {
+		t.Fatalf("no tally for %s", path)
+	}
+	return tally.added
+}
+
+// A transcript replaced by another file, or cut short and written again,
+// even past where it was read, is counted afresh: never the old total plus
+// the new lines.
+func TestSessionChangesRecountARewrittenTranscript(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s1.jsonl")
+	writeLines(t, path, append(editLines("e1", 5), editLines("e2", 5)...)...)
+	if got := tallied(t, path); got != 10 {
+		t.Fatalf("first read = %d, want 10", got)
+	}
+
+	// Replaced: a new file at the same path, with fewer edits.
+	next := filepath.Join(dir, "next.jsonl")
+	writeLines(t, next, editLines("r1", 3)...)
+	if err := os.Rename(next, path); err != nil {
+		t.Fatal(err)
+	}
+	if got := tallied(t, path); got != 3 {
+		t.Fatalf("after replacing = %d, want 3", got)
+	}
+
+	// Cut short in place, then written past the old end.
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	appendLines(t, path, append(editLines("t1", 2), editLines("t2", 40)...)...)
+	if got := tallied(t, path); got != 42 {
+		t.Fatalf("after truncating and appending = %d, want 42", got)
+	}
+}
+
+// A line still being written waits: read once it ends, counted once.
+func TestSessionChangesWaitForAWholeLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s1.jsonl")
+	lines := editLines("e1", 4)
+	result := lines[1]
+	if err := os.WriteFile(path, []byte(lines[0]+"\n"+result[:len(result)/2]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := tallied(t, path); got != 0 {
+		t.Fatalf("with half a result = %d, want 0", got)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(result[len(result)/2:] + "\n"); err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	if got := tallied(t, path); got != 4 {
+		t.Fatalf("once the line ends = %d, want 4", got)
+	}
+	if got := tallied(t, path); got != 4 {
+		t.Fatalf("read again = %d, want 4, counted once", got)
+	}
+}
