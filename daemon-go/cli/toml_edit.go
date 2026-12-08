@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -217,16 +218,114 @@ func tomlParses(content string) error {
 	return err
 }
 
-// checkedTomlEdit returns edited if it parses. An edit of a file that parsed
-// into one that does not is refused, so a mistake never reaches Codex.
-func checkedTomlEdit(path, original, edited string) error {
-	if err := tomlParses(original); err != nil {
+// tomlChange is one change setup means to make: kv set in table, or, with
+// remove, table and everything under it dropped.
+type tomlChange struct {
+	table  []string
+	kv     []tomlKV
+	remove bool
+}
+
+// checkedTomlEdit allows writing edited over original only if both parse and
+// edited means exactly original with changes applied. The line editor can be
+// fooled (a """ string holding a line like [x], our table written inline);
+// this check is what keeps a mistake from reaching Codex, valid or not.
+func checkedTomlEdit(path, original, edited string, changes []tomlChange) error {
+	var before, after, want map[string]any
+	if _, err := toml.Decode(original, &before); err != nil {
 		return fmt.Errorf("%s does not parse (%v); fix it, then re-run setup", path, err)
 	}
-	if err := tomlParses(edited); err != nil {
-		return fmt.Errorf("setup's edit of %s would not parse (%v); the file is unchanged", path, err)
+	_, _ = toml.Decode(original, &want)
+	if _, err := toml.Decode(edited, &after); err == nil && applyTomlChanges(want, changes) == nil && reflect.DeepEqual(pruneEmptyTables(after), pruneEmptyTables(want)) {
+		return nil
+	}
+	for _, change := range changes {
+		if change.remove || !tomlDefined(before, change.table) {
+			continue
+		}
+		if !tomlHasSection(original, change.table) {
+			header := tomlTableHeader(change.table)
+			return fmt.Errorf("%s defines %s other than as a %s section (an inline table or dotted keys); rewrite it as a %s section, then re-run setup; the file is unchanged", path, strings.Trim(header, "[]"), header, header)
+		}
+	}
+	return fmt.Errorf("setup's edit of %s would change more than its own keys; the file is unchanged", path)
+}
+
+// applyTomlChanges applies changes to a decoded document.
+func applyTomlChanges(doc map[string]any, changes []tomlChange) error {
+	for _, change := range changes {
+		parent := doc
+		path := change.table
+		if change.remove {
+			path = path[:len(path)-1]
+		}
+		for _, key := range path {
+			next, ok := parent[key]
+			if !ok {
+				if change.remove {
+					parent = nil
+					break
+				}
+				next = map[string]any{}
+				parent[key] = next
+			}
+			table, ok := next.(map[string]any)
+			if !ok {
+				return fmt.Errorf("%s is not a table", key)
+			}
+			parent = table
+		}
+		if change.remove {
+			if parent != nil {
+				delete(parent, change.table[len(change.table)-1])
+			}
+			continue
+		}
+		for _, pair := range change.kv {
+			var value map[string]any
+			if _, err := toml.Decode("v = "+pair.value, &value); err != nil {
+				return err
+			}
+			parent[pair.key] = value["v"]
+		}
 	}
 	return nil
+}
+
+// pruneEmptyTables drops tables left empty (a parent whose only child setup
+// removed), which mean nothing to Codex.
+func pruneEmptyTables(doc map[string]any) map[string]any {
+	for key, value := range doc {
+		if table, ok := value.(map[string]any); ok {
+			if len(pruneEmptyTables(table)) == 0 {
+				delete(doc, key)
+			}
+		}
+	}
+	return doc
+}
+
+func tomlDefined(doc map[string]any, path []string) bool {
+	var node any = doc
+	for _, key := range path {
+		table, ok := node.(map[string]any)
+		if !ok {
+			return false
+		}
+		if node, ok = table[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func tomlHasSection(content string, table []string) bool {
+	for _, line := range strings.Split(content, "\n") {
+		if path, array, ok := tomlHeader(line); ok && !array && slices.Equal(path, table) {
+			return true
+		}
+	}
+	return false
 }
 
 // codexFeatureSetting reads features.<name> from ~/.codex/config.toml in any

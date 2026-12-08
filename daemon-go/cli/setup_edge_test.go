@@ -145,19 +145,62 @@ func TestCodexTablesAreMatchedByMeaningAndKeepTheirComments(t *testing.T) {
 	}
 }
 
-func TestACodexEditThatWouldNotParseIsRefused(t *testing.T) {
+func TestOurTableInAnotherFormIsRefusedWithHowToFixIt(t *testing.T) {
+	for name, tools := range map[string]string{
+		"inline": "tools = { reply = { approval_mode = \"prompt\" } }\n",
+		"dotted": "tools.reply.approval_mode = \"prompt\"\n",
+	} {
+		homeDir, binDir := setupHome(t)
+		fakeCodex(t, binDir, "true")
+		config := "[mcp_servers.repowire]\ncommand = \"" + executable() + "\"\n" + tools
+		path := filepath.Join(homeDir, ".codex", "config.toml")
+		writeFile(t, path, config)
+		_, err := installCodex()
+		if err == nil || !strings.Contains(err.Error(), "rewrite it as a [mcp_servers.repowire.tools.reply] section") {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+		if readFile(t, path) != config {
+			t.Fatalf("%s: config.toml changed", name)
+		}
+	}
+}
+
+func TestAHeaderInsideAMultilineStringIsNotEdited(t *testing.T) {
 	homeDir, binDir := setupHome(t)
 	fakeCodex(t, binDir, "true")
-	// The tools defined inline: a [mcp_servers.repowire.tools.reply] table
-	// would define them twice.
-	config := "[mcp_servers.repowire]\ncommand = \"" + executable() + "\"\ntools = { reply = { approval_mode = \"ask\" } }\n"
+	// The line editor reads the string's [..] line as our table and would set
+	// approval_mode inside the user's string: still valid TOML, wrong value.
+	config := "[mcp_servers.repowire]\ncommand = \"" + executable() + "\"\n\n[notes]\ntext = \"\"\"\n[mcp_servers.repowire.tools.reply]\n\"\"\"\n"
 	path := filepath.Join(homeDir, ".codex", "config.toml")
 	writeFile(t, path, config)
-	if _, err := installCodex(); err == nil || !strings.Contains(err.Error(), "would not parse") {
+	if err := tomlParses(config); err != nil {
+		t.Fatalf("seed does not parse: %v", err)
+	}
+	_, err := installCodex()
+	if err == nil || !strings.Contains(err.Error(), "would change more than its own keys") {
 		t.Fatalf("err = %v", err)
 	}
 	if readFile(t, path) != config {
 		t.Fatal("config.toml changed")
+	}
+}
+
+func TestAnAddThatTimedOutAfterWritingIsNotRolledBack(t *testing.T) {
+	homeDir, binDir := setupHome(t)
+	fakeClaude(t, homeDir, binDir)
+	// This claude writes the new entry, then fails, as an add cut off by the
+	// timeout after its write would.
+	script := strings.Replace(readFile(t, filepath.Join(binDir, "claude")), `cp "$HOME/claude-after-add.json" "$HOME/.claude.json" ;;`, `cp "$HOME/claude-after-add.json" "$HOME/.claude.json"; exit 1 ;;`, 1)
+	writeFile(t, filepath.Join(binDir, "claude"), script)
+	writeFile(t, filepath.Join(homeDir, ".claude.json"), `{"mcpServers": {"repowire": {"type": "stdio", "command": "/old/repowire", "args": ["mcp"]}}}`)
+	if _, err := installClaude(); err != nil {
+		t.Fatalf("an add whose entry landed reported %v", err)
+	}
+	if current := claudeUserMCP("repowire"); current["command"] != executable() {
+		t.Fatalf("entry = %v", current)
+	}
+	if calls := readFile(t, filepath.Join(homeDir, "claude.calls")); strings.Contains(calls, "add-json") {
+		t.Fatalf("the new entry was rolled back:\n%s", calls)
 	}
 }
 

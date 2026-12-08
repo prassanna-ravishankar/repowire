@@ -309,8 +309,15 @@ func ensureClaudeMCP(spec service.MCPServerSpec) (bool, error) {
 	}
 	spec.Scope = "user"
 	err := service.AddClaudeMCP(ctx, "", spec)
-	if err == nil || previous == "" {
-		return err == nil, err
+	if err == nil {
+		return true, nil
+	}
+	// An add that timed out may still have written its entry.
+	if current := claudeUserMCP(spec.Name); current != nil && sameClaudeMCP(current, spec) {
+		return true, nil
+	}
+	if previous == "" {
+		return false, err
 	}
 	if restoreErr := restoreClaudeMCP(spec.Name, previous); restoreErr != nil {
 		return false, fmt.Errorf("%w; putting the previous %s entry back also failed: %v", err, spec.Name, restoreErr)
@@ -320,11 +327,20 @@ func ensureClaudeMCP(spec service.MCPServerSpec) (bool, error) {
 
 // restoreClaudeMCP puts a removed user-scope entry back: through Claude's CLI,
 // or, if that fails too, by an in-place edit of ~/.claude.json.
+// It reports success only once the entry reads back as the saved one.
 func restoreClaudeMCP(name, entry string) error {
-	if claudeUserMCP(name) != nil {
+	var saved any
+	if err := json.Unmarshal([]byte(entry), &saved); err != nil {
+		return err
+	}
+	restored := func() bool {
+		current := claudeUserMCP(name)
+		return current != nil && jsonEqual(current, saved)
+	}
+	if restored() {
 		return nil
 	}
-	if service.AddClaudeMCPJSON(context.Background(), "user", name, entry) == nil {
+	if claudeUserMCP(name) == nil && service.AddClaudeMCPJSON(context.Background(), "user", name, entry) == nil && restored() {
 		return nil
 	}
 	path := home(".claude.json")
@@ -336,7 +352,13 @@ func restoreClaudeMCP(name, entry string) error {
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(path, out, 0o600)
+	if err := fsutil.WriteFileAtomic(path, out, 0o600); err != nil {
+		return err
+	}
+	if !restored() {
+		return fmt.Errorf("the entry does not read back as it was")
+	}
+	return nil
 }
 
 // removeClaudeMCP takes name out of Claude Code's user scope: through its CLI,

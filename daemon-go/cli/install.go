@@ -567,11 +567,14 @@ func installCodex() ([]string, error) {
 		}
 	}
 	content := string(raw)
+	var tomlChanges []tomlChange
 	// Replying to, handing on and reading one's own messages are the mesh's
 	// housekeeping; an approval prompt on each would stall a peer. The old
 	// names stay approved while they are aliases.
 	for _, tool := range []string{"reply", "forward", "inbox", "read", "ack", "answer", "decline", "delegate", "list_messages", "read_message"} {
-		content = setTomlKeys(content, []string{"mcp_servers", "repowire", "tools", tool}, []tomlKV{{"approval_mode", `"approve"`}})
+		change := tomlChange{table: []string{"mcp_servers", "repowire", "tools", tool}, kv: []tomlKV{{"approval_mode", `"approve"`}}}
+		content = setTomlKeys(content, change.table, change.kv)
+		tomlChanges = append(tomlChanges, change)
 	}
 	for event, spec := range specs {
 		if nativeThreads {
@@ -588,14 +591,16 @@ func installCodex() ([]string, error) {
 				handler, _ := hraw.(map[string]any)
 				command, _ := handler["command"].(string)
 				key := fmt.Sprintf("%s:%s:%d:%d", hooksPath, map[string]string{"SessionStart": "session_start", "Stop": "stop", "UserPromptSubmit": "user_prompt_submit"}[event], groupIndex, handlerIndex)
-				content = setTomlKeys(content, []string{"hooks", "state", key}, []tomlKV{{"trusted_hash", strconv.Quote(codexHookHash(event, command, spec[1]))}})
+				change := tomlChange{table: []string{"hooks", "state", key}, kv: []tomlKV{{"trusted_hash", strconv.Quote(codexHookHash(event, command, spec[1]))}}}
+				content = setTomlKeys(content, change.table, change.kv)
+				tomlChanges = append(tomlChanges, change)
 			}
 		}
 	}
 	if content == string(raw) {
 		return changes, nil
 	}
-	if err := checkedTomlEdit(configPath, string(raw), content); err != nil {
+	if err := checkedTomlEdit(configPath, string(raw), content, tomlChanges); err != nil {
 		return changes, err
 	}
 	changes = append(changes, "config.toml tool approvals and hook trust")
@@ -806,7 +811,7 @@ func uninstallCodex() error {
 	if content == string(raw) {
 		return nil
 	}
-	if err := checkedTomlEdit(path, string(raw), content); err != nil {
+	if err := checkedTomlEdit(path, string(raw), content, []tomlChange{{table: []string{"mcp_servers", "repowire"}, remove: true}}); err != nil {
 		return err
 	}
 	return fsutil.WriteFileAtomic(path, []byte(content), 0o600)
