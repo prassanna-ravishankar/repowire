@@ -10,7 +10,7 @@ import (
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
-const containerUsage = "container report [--since 7d|RFC3339] [--db PATH] [--json]"
+const containerUsage = "advanced container report [--since 7d|RFC3339] [--db PATH] [--json]"
 
 // runContainer is the agent container's CLI (rfcs/agent-container.md).
 func runContainer(argv []string) int {

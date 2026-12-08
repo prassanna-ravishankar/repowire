@@ -24,8 +24,8 @@ Prefer links to durable surfaces over pasted logs: job IDs, ask IDs, branch name
 Before acting, verify live state:
 
 ```bash
-repowire peer list
-repowire jobs list
+repowire peers list
+repowire advanced jobs list
 git status --short --branch
 ```
 

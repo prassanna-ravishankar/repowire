@@ -60,7 +60,7 @@ The initial pack includes:
 Cross-agent and delegate skills resolve backends in this order:
 
 1. Explicit user argument.
-2. Matching config default from `repowire config get skills.<key>`.
+2. Matching config default from `repowire advanced config get skills.<key>`.
 3. Safe fallback to an available different backend, or ask for direction.
 
 ## Commands and API
@@ -76,7 +76,7 @@ skills:
   default_circle: default
 ```
 
-`repowire config get skills.default_reviewer_backend` is the read-only seam skills use to fetch defaults without parsing YAML directly.
+`repowire advanced config get skills.default_reviewer_backend` is the read-only seam skills use to fetch defaults without parsing YAML directly.
 
 ## Limits
 

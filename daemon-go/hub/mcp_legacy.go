@@ -33,7 +33,7 @@ var legacyTools = map[string]string{
 	"spawn_peer":          "spawn_peer is now spawn.",
 	"kill_peer":           "kill_peer is now stop.",
 	"set_description":     "set_description is now describe.",
-	"restart_peer":        "restart_peer is leaving the agent tools: use `repowire peer restart`.",
+	"restart_peer":        "restart_peer is leaving the agent tools: use `repowire peers restart`.",
 
 	"schedule_create": scheduleLeaving,
 	"schedule_cron":   scheduleLeaving,
@@ -50,22 +50,22 @@ var legacyTools = map[string]string{
 	"job_result": jobsLeaving,
 	"job_cancel": jobsLeaving,
 
-	"share_session":        "share_session is leaving the agent tools: use `repowire share`.",
-	"revoke_share":         "revoke_share is leaving the agent tools: use `repowire share`.",
-	"wire_query":           "wire_query is leaving the agent tools: use `repowire wire ls`.",
-	"wire_show":            "wire_show is leaving the agent tools: use `repowire wire show`.",
-	"set_wire_visibility":  "set_wire_visibility is leaving the agent tools: use `repowire wire visibility`.",
-	"cancel_ask":           "cancel_ask is leaving the agent tools: use `repowire wire cancel`.",
-	"nudge":                "nudge is leaving the agent tools: use `repowire wire nudge`.",
-	"reassign":             "reassign is leaving the agent tools: use forward, or `repowire wire reassign`.",
+	"share_session":        "share_session is leaving the agent tools: use `repowire advanced share`.",
+	"revoke_share":         "revoke_share is leaving the agent tools: use `repowire advanced share`.",
+	"wire_query":           "wire_query is leaving the agent tools: use `repowire advanced wire ls`.",
+	"wire_show":            "wire_show is leaving the agent tools: use `repowire advanced wire show`.",
+	"set_wire_visibility":  "set_wire_visibility is leaving the agent tools: use `repowire advanced wire visibility`.",
+	"cancel_ask":           "cancel_ask is leaving the agent tools: use `repowire advanced wire cancel`.",
+	"nudge":                "nudge is leaving the agent tools: use `repowire advanced wire nudge`.",
+	"reassign":             "reassign is leaving the agent tools: use forward, or `repowire advanced wire reassign`.",
 	"review_queue":         "review_queue is leaving the agent tools.",
 	"mark_reviewed":        "mark_reviewed is leaving the agent tools.",
 	"set_message_delivery": "set_message_delivery is leaving the agent tools: delivery is set at setup or spawn.",
 }
 
 const (
-	scheduleLeaving = "Schedules are leaving the agent tools: use your runtime's scheduler or `repowire schedule`."
-	jobsLeaving     = "Jobs are leaving the agent tools: use `repowire jobs`."
+	scheduleLeaving = "Schedules are leaving the agent tools: use your runtime's scheduler or `repowire advanced schedule`."
+	jobsLeaving     = "Jobs are leaving the agent tools: use `repowire advanced jobs`."
 )
 
 // legacyToolNames hides the legacy names from tools/list and adds the

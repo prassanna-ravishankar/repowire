@@ -148,7 +148,7 @@ func inboxCommand(c *client, argv []string) int {
 		return 0
 	case "reply":
 		if len(a.pos) < 2 {
-			return usage("inbox reply ITEM_ID TEXT")
+			return usage("reply ITEM_ID TEXT")
 		}
 		result, err := c.request(http.MethodPost, "/inbox/"+url.PathEscape(a.pos[0])+"/reply",
 			map[string]any{"surface": "cli", "text": strings.Join(a.pos[1:], " ")})

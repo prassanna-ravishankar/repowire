@@ -15,7 +15,7 @@ Use Telegram or Slack when you primarily want phone or team-chat access. Use CLI
 Start the daemon:
 
 ```bash
-repowire serve
+repowire daemon run
 ```
 
 Open:
@@ -147,7 +147,7 @@ With more than one machine that can spawn (or only another machine), **Spawn an 
 ## Troubleshooting
 
 - Dashboard cannot connect: check [Daemon unreachable](../../troubleshooting/daemon.md).
-- Expected peers are missing: run `repowire peer list` and compare the daemon view.
+- Expected peers are missing: run `repowire peers list` and compare the daemon view.
 - An agent's work is empty or degraded: confirm the backend supports persisted local history and hooks are firing.
 - Remote dashboard is offline: check [Relay key rotation](../../troubleshooting/relay-keys.md) and [Relay access](relay-access.md).
 

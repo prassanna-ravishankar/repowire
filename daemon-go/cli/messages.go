@@ -7,7 +7,7 @@ import (
 )
 
 // Agent peer messages and ask delegation (rfcs/message-ids-pull-delegate.md):
-// `repowire peer messages|read|delivery|delegate`. Without --peer the peer is
+// `repowire inbox|read|delivery|delegate`. Without --peer the peer is
 // the one registered for this tmux pane.
 
 func runPeerMessages(c *client, a args) int {
@@ -52,7 +52,7 @@ func printOlderHint(result map[string]any) {
 
 func runPeerRead(c *client, a args) int {
 	if len(a.pos) < 1 {
-		return usage("peer read MESSAGE_ID [--peek] [--json]")
+		return usage("inbox read MESSAGE_ID [--peek] [--json]")
 	}
 	path := "/messages/" + url.PathEscape(a.pos[0])
 	var msg map[string]any
@@ -76,7 +76,7 @@ func runPeerRead(c *client, a args) int {
 
 func runPeerDelivery(c *client, a args) int {
 	if len(a.pos) < 1 || (a.pos[0] != "push" && a.pos[0] != "pull") {
-		return usage("peer delivery push|pull [--peer NAME_OR_ID]")
+		return usage("peers delivery push|pull [--peer NAME_OR_ID]")
 	}
 	peer, err := peerOrSelf(c, a)
 	if err != nil {

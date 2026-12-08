@@ -215,7 +215,7 @@ func (h *Hub) handleLinkPane(w http.ResponseWriter, r *http.Request) {
 	} else if !rolledBack {
 		reason = "transport_unestablished_rollback_failed"
 	}
-	response := map[string]any{"linked": false, "pane_id": paneID, "transport_connected": false, "reason": reason, "repair_hint": fmt.Sprintf("The ws-hook did not connect. Confirm the pane is a live local agent and retry: repowire link --pane %s --backend %s", paneID, request.Backend)}
+	response := map[string]any{"linked": false, "pane_id": paneID, "transport_connected": false, "reason": reason, "repair_hint": fmt.Sprintf("The ws-hook did not connect. Confirm the pane is a live local agent and retry: repowire setup link --pane %s --backend %s", paneID, request.Backend)}
 	if !rolledBack {
 		response["peer_id"], response["display_name"] = id, displayName
 	}

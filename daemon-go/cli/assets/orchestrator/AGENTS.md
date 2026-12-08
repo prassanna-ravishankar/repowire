@@ -33,7 +33,7 @@ Keep the stores separate:
 - `memory/*.md` — durable operational lessons.
 - `.agents/skills/*/SKILL.md` — reusable procedures and examples.
 
-When the user corrects an approach, capture the correction in the smallest appropriate store. Job status, attempts, failures, and results belong in `repowire jobs`, not memory files. Board or tracker state should stay high-level: owner, status, blocker, next action.
+When the user corrects an approach, capture the correction in the smallest appropriate store. Job status, attempts, failures, and results belong in `repowire advanced jobs`, not memory files. Board or tracker state should stay high-level: owner, status, blocker, next action.
 
 ## Mesh Primitives
 
@@ -55,7 +55,7 @@ Prefer peer IDs when display names collide. Same-path spawned peers can have con
 
 ## Routing Frame
 
-Use `schedule` for future ask/notify wakeups to an existing target. Use `repowire jobs` when work needs durable lifecycle state, spawned-on-demand execution, recurrence, retry/cancel/result inspection, or recovery after peer death.
+Use `schedule` for future ask/notify wakeups to an existing target. Use `repowire advanced jobs` when work needs durable lifecycle state, spawned-on-demand execution, recurrence, retry/cancel/result inspection, or recovery after peer death.
 
 For complex work, keep a visible high-level board or equivalent status surface when the work will outlive the current turn. Prefer the user's existing tracker over inventing a new one.
 

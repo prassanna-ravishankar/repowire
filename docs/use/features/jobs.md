@@ -15,13 +15,13 @@ Use `ask` for one question that needs a reply. Use [Scheduling](scheduling.md) f
 Start the daemon. For executor-backed jobs, configure the backend command and allowed path through spawn configuration.
 
 ```bash
-repowire serve
+repowire daemon run
 ```
 
 Worker folders can live under `.repowire/agents/<name>`:
 
 ```bash
-repowire agents create daily-brief
+repowire advanced agents create daily-brief
 ```
 
 ## Common workflows
@@ -29,7 +29,7 @@ repowire agents create daily-brief
 Create a recurring worker job:
 
 ```bash
-repowire jobs create "Daily brief" \
+repowire advanced jobs create "Daily brief" \
   --path .repowire/agents/daily-brief \
   --backend codex \
   --cron "@daily" \
@@ -39,22 +39,22 @@ repowire jobs create "Daily brief" \
 Inspect jobs:
 
 ```bash
-repowire jobs list
-repowire jobs show job-...
+repowire advanced jobs list
+repowire advanced jobs show job-...
 ```
 
 Update progress or record a result:
 
 ```bash
-repowire jobs update job-... --state running --note "Started first pass"
-repowire jobs update job-... --state completed --result-summary "Brief posted"
-repowire jobs result job-...
+repowire advanced jobs update job-... --state running --note "Started first pass"
+repowire advanced jobs update job-... --state completed --result-summary "Brief posted"
+repowire advanced jobs result job-...
 ```
 
 Cancel work that should not continue:
 
 ```bash
-repowire jobs cancel job-...
+repowire advanced jobs cancel job-...
 ```
 
 Unassigned path/backend jobs run with per-fire executors by default: Repowire spawns or backend-resumes an executor for the run, delivers the job ask, and releases that executor when the fire completes. Reused persistent executors and explicitly assigned peers stay live. Recurring jobs can use `continuity=resume` to keep the backend-native runtime session id as the continuity handle for the next fire. Use `--continuity fresh` when a run should start without prior runtime context.
@@ -63,11 +63,11 @@ Fire completion is automatic: the executor's turn ending ends the run, and its f
 
 ## Commands and API
 
-- CLI: `repowire jobs create`, `list`, `show`, `update`, `result`, `cancel`.
+- CLI: `repowire advanced jobs create`, `list`, `show`, `update`, `result`, `cancel`.
 - MCP: `job_create`, `job_list`, `job_status`, `job_show`, `job_update`, `job_result`, `job_cancel`.
 - Dashboard: **Agents → Jobs** for listing durable work and recurring templates, then running, retrying, or canceling eligible records. Its sections (active, needs attention, closed) and counts follow each job's `group` as the daemon gives it, so a failure older than 7 days is closed, not needing attention. Against a daemon too old to send `group`, the dashboard groups by state.
 
-`schedule_cron` is only for recurring mesh messages to an existing peer. Use `job_create(..., cron=...)` or `repowire jobs create --cron ...` for recurring durable executor work.
+`schedule_cron` is only for recurring mesh messages to an existing peer. Use `job_create(..., cron=...)` or `repowire advanced jobs create --cron ...` for recurring durable executor work.
 
 ## Inspect recorded runs in the dashboard
 
@@ -98,15 +98,15 @@ Run history requires a daemon with the [recurring run-history endpoint](../../re
 
 ## Troubleshooting
 
-- A recurring job did not create another run: inspect the job template with `repowire jobs show` and confirm it was created with `--cron`.
+- A recurring job did not create another run: inspect the job template with `repowire advanced jobs show` and confirm it was created with `--cron`.
 - A worker did not resume prior context: confirm the job continuity is `resume`, the first run captured a runtime session id, and the backend supports resume.
 - A process stayed alive after work ended: check `jobs show` — the fire should have completed at the executor's turn end; if it is held open by an explicit phase, finish it with `jobs update` or `jobs cancel`.
 - A fire completed early with a question as its result: the executor ended its turn to ask something. Job executors run unattended — fix the job prompt so the executor decides autonomously or waits with `wait_on_ack`.
-- A fire shows `failed` / `executor_died`: the executor session ended (or the daemon restarted and found it gone) before the fire's turn completed. `jobs show` keeps the attempt trail; retry with `repowire jobs run`.
+- A fire shows `failed` / `executor_died`: the executor session ended (or the daemon restarted and found it gone) before the fire's turn completed. `jobs show` keeps the attempt trail; retry with `repowire advanced jobs run`.
 
 ## See also
 
 - [Scheduling](scheduling.md)
 - [Jobs and schedules](../../concepts/jobs-and-schedules.md)
-- [CLI reference](../../reference/cli.md#repowire-jobs)
+- [CLI reference](../../reference/cli.md#advanced-jobs)
 - [MCP tools](../../reference/mcp-tools.md#lifecycle)

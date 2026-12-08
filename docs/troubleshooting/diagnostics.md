@@ -18,36 +18,36 @@ Shows:
 
 First stop for any "did the install actually work?" question.
 
-## `repowire doctor`
+## `repowire status --check`
 
 ```bash
-repowire doctor
+repowire status --check
 ```
 
 Runs concrete health checks. The channel check reports whether the
 experimental Claude Code channel is configured, whether `bun` is available, and
 whether the token in `~/.claude.json` matches the daemon auth token.
 
-## `repowire peer list`
+## `repowire peers list`
 
 ```bash
-repowire peer list
+repowire peers list
 ```
 
 God-view of the registry: every peer in every circle, including the calling shell. If a peer you expect to see is missing, the agent's hooks aren't reaching the daemon. If a peer is there but `offline`, the daemon heard about it once but hasn't seen it recently.
 
-## `repowire serve` (foreground)
+## `repowire daemon run` (foreground)
 
 ```bash
-repowire serve
+repowire daemon run
 ```
 
 Stops the user-service daemon and runs the daemon in the foreground with logs to stderr. Re-run any failing operation in another shell and watch the log for the routing path. Ctrl-C to stop; the user service won't auto-restart while you've manually started a foreground daemon on the same port.
 
-## `repowire peer prune`
+## `repowire peers prune`
 
 ```bash
-repowire peer prune
+repowire peers prune
 ```
 
 Removes peers whose `last_seen` exceeds `daemon.prune_max_age_hours` (default 24h). Use when stale ghosts are cluttering `list_peers` and you don't want to wait for the next lazy-repair pass.
@@ -69,7 +69,7 @@ routing errors are owned by the daemon log:
 ## Quick "is anything broken?" pass
 
 ```bash
-repowire status && repowire peer list
+repowire status && repowire peers list
 ```
 
 If both are clean, the install is healthy. From there, route a test ask between two peers (see [first ask](../start/first-ask.md)) to confirm the end-to-end path.

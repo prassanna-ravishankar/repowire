@@ -13,7 +13,7 @@ Use orchestration when work spans multiple peers, repositories, backends, or tim
 Any normal agent session can act as an orchestrator. A long-running coordinator should claim the orchestrator role:
 
 ```bash
-repowire peer claim-role orchestrator
+repowire peers claim-role orchestrator
 ```
 
 Persona helpers can make routing policy explicit:
@@ -34,7 +34,7 @@ repowire orchestrator persona ...
 
 ## Commands and API
 
-- CLI: `repowire peer claim-role orchestrator`, `repowire orchestrator persona ...`.
+- CLI: `repowire peers claim-role orchestrator`, `repowire orchestrator persona ...`.
 - MCP: `orchestrator_status`, `review_queue`, `mark_reviewed`, plus the normal `ask`, `notify_peer`, scheduling, and job tools. Orchestrator role repair is CLI-only.
 
 ## Limits

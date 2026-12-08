@@ -25,7 +25,7 @@ Check:
 ```bash
 git status --short --branch
 git worktree list
-repowire peer list
+repowire peers list
 ```
 
 Tell the peer which worktree and branch it owns, what files are likely in scope, and whether it may commit or only report.

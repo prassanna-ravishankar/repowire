@@ -26,7 +26,7 @@ For a one-off manual process, start the bot with:
 SLACK_BOT_TOKEN=xoxb-... \
 SLACK_APP_TOKEN=xapp-... \
 SLACK_CHANNEL_ID=C... \
-  repowire slack start
+  repowire daemon run slack
 ```
 
 Or configure `~/.repowire/config.yaml`:
@@ -62,14 +62,14 @@ Each message you send gets a 👍 once it is in (or a short confirmation in its 
 Run:
 
 ```bash
-repowire slack start
+repowire daemon run slack
 ```
 
 The bot uses the daemon's normal ask, notify, and event routes. Messages sent from Slack are the human's (agents see `@human`) and are framed as human input to the receiving agent, and every message from Slack is tracked until it is answered. `slack` resolves to the [human inbox](../../concepts/human-inbox.md), so a message to `slack` is stored there even when the bot is down, and Slack is one of its surfaces (see below).
 
 ## Slack as an inbox surface
 
-The bot declares itself an inbox surface, so the daemon pushes each [inbox](../../concepts/human-inbox.md) item to the channel and the sender gets a receipt. `repowire trace <delivery id>` shows whether the push reached Slack (`surface_pushed`, with the message `ts`) or failed (`surface_failed` with `network`, `rate_limited`, `rejected`, `too_long`, `overloaded` or `no_receipt`).
+The bot declares itself an inbox surface, so the daemon pushes each [inbox](../../concepts/human-inbox.md) item to the channel and the sender gets a receipt. `repowire advanced trace <delivery id>` shows whether the push reached Slack (`surface_pushed`, with the message `ts`) or failed (`surface_failed` with `network`, `rate_limited`, `rejected`, `too_long`, `overloaded` or `no_receipt`).
 
 - **Threads.** Each new item starts its own thread. An item on the same ask as an earlier one (an agent's answer to your question, a follow-up) is posted in that item's thread.
 - **Replies.** Reply in a thread to answer it. A Slack thread reply targets the thread, not one message: it answers the thread's open question when there is one (even under a later progress note), and otherwise the newest item posted there. The reply goes through `POST /inbox/reply`: it acks the ask behind the item, marks the item read on every surface, and threads the agent's next answer under it. A reply in any other thread, or a new message in the channel, is a new message to the orchestrator (or to `@name`), and the agent's answer is posted in that message's thread. When an item closes without you (its agent withdrew it, or it expired), or a message you sent expires unanswered, a note in its thread says so.

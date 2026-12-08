@@ -6,12 +6,12 @@ A peer never registers, or stops appearing in `list_peers` after a session resta
 
 ```bash
 repowire status
-repowire doctor
+repowire status --check
 ```
 
 If a runtime is detected but its hooks are marked missing, run `repowire setup` again. Re-running is idempotent and will rewrite the hook entries.
 
-`repowire doctor` also checks that the daemon, `tmux`, and `git` are available.
+`repowire status --check` also checks that the daemon, `tmux`, and `git` are available.
 Re-run `repowire setup` to reinstall both runtime integrations and the
 server-global tmux lifecycle hooks used for pane exits and renames.
 
@@ -21,8 +21,8 @@ server-global tmux lifecycle hooks used for pane exits and renames.
 
 1. Open `~/.claude/settings.json`. The `hooks` key should contain entries for `SessionStart`, `UserPromptSubmit`, `Notification`, `Stop`, `StopFailure`, and `SessionEnd`, each pointing at `repowire hook ...`.
 2. Confirm `repowire` is on `PATH` for the shell Claude Code was launched from. Hooks shell out, so a missing `repowire` in `PATH` silently no-ops.
-3. Start Claude Code in a tmux pane. After your first prompt, run `repowire peer list` in another shell. Peer should appear within a few seconds.
-4. On Claude Code 2.1.224+, `/status` should show a `Peer address` and `repowire peer describe NAME` should report `transport: claude-inbox`. If native delivery fails, Repowire logs the socket error under `~/.cache/repowire/logs/ws-hook-*.log` and returns a failed delivery receipt. There is no keystroke fallback.
+3. Start Claude Code in a tmux pane. After your first prompt, run `repowire peers list` in another shell. Peer should appear within a few seconds.
+4. On Claude Code 2.1.224+, `/status` should show a `Peer address` and `repowire peers describe NAME` should report `transport: claude-inbox`. If native delivery fails, Repowire logs the socket error under `~/.cache/repowire/logs/ws-hook-*.log` and returns a failed delivery receipt. There is no keystroke fallback.
 
 If the hook reports `pane_identity_mismatch` after tmux has restarted, the pane
 id was reused while an ownership record from before the restart remained on
@@ -36,7 +36,7 @@ because those records may authorize destructive pane operations.
 
 Current Codex releases use App Server for registration, lifecycle, chat,
 delivery and reminders, and need no Repowire hook. Check
-`repowire service status` and `~/.repowire/codex-bridge.log`. An older install
+`repowire daemon status` and `~/.repowire/codex-bridge.log`. An older install
 may still have a `repowire hook stop --reminders-only` entry in
 `~/.codex/hooks.json`; it does nothing, and `repowire setup` removes it. Codex
 releases without `daemon_auto_start` (before 0.158), or with it turned off in

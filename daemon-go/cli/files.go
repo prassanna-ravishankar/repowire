@@ -18,11 +18,11 @@ import (
 
 func runAgents(argv []string) int {
 	if len(argv) == 0 || argv[0] != "create" {
-		return usage("agents create NAME [--path PATH] [--backend BACKEND] [--force]")
+		return usage("advanced agents create NAME [--path PATH] [--backend BACKEND] [--force]")
 	}
 	a := parse(argv[1:], "force", "json")
 	if len(a.pos) < 1 {
-		return usage("agents create NAME")
+		return usage("advanced agents create NAME")
 	}
 	name := a.pos[0]
 	if !regexp.MustCompile(`^[A-Za-z0-9._-]+$`).MatchString(name) {
@@ -49,7 +49,7 @@ func runAgents(argv []string) int {
 		_ = os.WriteFile(filepath.Join(path, "CLAUDE.md"), []byte(agents), 0o644)
 	}
 	backend := a.string("backend", "codex")
-	readme := fmt.Sprintf("# %s\n\nCreate a job:\n\n```sh\nrepowire jobs create \"Task\" --path %q --backend %s\n```\n", name, path, backend)
+	readme := fmt.Sprintf("# %s\n\nCreate a job:\n\n```sh\nrepowire advanced jobs create \"Task\" --path %q --backend %s\n```\n", name, path, backend)
 	_ = os.WriteFile(filepath.Join(path, "README.md"), []byte(readme), 0o644)
 	if a.bool("json") {
 		printJSON(map[string]any{"name": name, "path": path, "backend": backend})
@@ -70,7 +70,7 @@ func gitRoot() string {
 
 func runMemory(argv []string) int {
 	if len(argv) == 0 {
-		return usage("memory <path|list|show|search|write>")
+		return usage("advanced memory <path|list|show|search|write>")
 	}
 	a := parse(argv[1:], "all", "append", "force")
 	dir, err := memoryDir(a)
@@ -92,7 +92,7 @@ func runMemory(argv []string) int {
 		return 0
 	case "show":
 		if len(a.pos) < 1 {
-			return usage("memory show SLUG")
+			return usage("advanced memory show SLUG")
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, a.pos[0]+".md"))
 		if err != nil {
@@ -102,7 +102,7 @@ func runMemory(argv []string) int {
 		return 0
 	case "search":
 		if len(a.pos) < 1 {
-			return usage("memory search QUERY")
+			return usage("advanced memory search QUERY")
 		}
 		query := strings.ToLower(strings.Join(a.pos, " "))
 		roots := []string{dir}
@@ -126,7 +126,7 @@ func runMemory(argv []string) int {
 		return 0
 	case "write":
 		if len(a.pos) < 1 {
-			return usage("memory write SLUG --body BODY")
+			return usage("advanced memory write SLUG --body BODY")
 		}
 		slug := a.pos[0]
 		if !safeMemoryName(slug) {
@@ -166,7 +166,7 @@ func runMemory(argv []string) int {
 		fmt.Println(path)
 		return 0
 	default:
-		return usage("memory <path|list|show|search|write>")
+		return usage("advanced memory <path|list|show|search|write>")
 	}
 }
 

@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// The mail verbs from the command line: `repowire peer send|reply|forward|wait`
+// The mail verbs from the command line: `repowire send|reply|forward|wait`
 // (inbox and read are `peer messages` and `peer read`). Without --from-peer
 // the sender is the peer registered for this tmux pane.
 
@@ -19,7 +19,7 @@ func mailSender(c *client, a args) (string, error) {
 
 func runPeerSend(c *client, a args) int {
 	if len(a.pos) < 2 {
-		return usage("peer send TO[,TO...] MESSAGE [--expect-reply] [--wait] [--cc NAME,...] [--in-reply-to ID] [--timeout SECONDS]")
+		return usage("send TO[,TO...] MESSAGE [--expect-reply] [--wait] [--cc NAME,...] [--in-reply-to ID] [--timeout SECONDS]")
 	}
 	from, err := mailSender(c, a)
 	if err != nil {
@@ -73,7 +73,7 @@ func runPeerSend(c *client, a args) int {
 
 func runPeerReply(c *client, a args) int {
 	if len(a.pos) < 1 || (len(a.pos) < 2 && a.string("option", "") == "") {
-		return usage("peer reply MESSAGE_ID MESSAGE | peer reply MESSAGE_ID --option ID [MESSAGE]")
+		return usage("reply MESSAGE_ID MESSAGE | reply MESSAGE_ID --option ID [MESSAGE]")
 	}
 	from, err := mailSender(c, a)
 	if err != nil {
@@ -100,7 +100,7 @@ func runPeerReply(c *client, a args) int {
 
 func runPeerForward(c *client, a args) int {
 	if len(a.pos) < 2 {
-		return usage("peer forward MESSAGE_ID TO [--note TEXT]")
+		return usage("send --forward MESSAGE_ID TO [--note TEXT]")
 	}
 	from, err := mailSender(c, a)
 	if err != nil {
@@ -124,7 +124,7 @@ func runPeerForward(c *client, a args) int {
 
 func runPeerWait(c *client, a args) int {
 	if len(a.pos) < 1 {
-		return usage("peer wait THREAD_ID|MESSAGE_ID [--timeout SECONDS]")
+		return usage("inbox wait THREAD_ID|MESSAGE_ID [--timeout SECONDS]")
 	}
 	from, err := mailSender(c, a)
 	if err != nil {

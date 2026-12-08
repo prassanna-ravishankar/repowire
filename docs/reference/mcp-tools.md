@@ -25,11 +25,11 @@ The tools before the cut to ten are served for one release so a session started 
 | `list_peers`, `whoami`, `orchestrator_status` | `peers` |
 | `spawn_peer`, `kill_peer`, `set_description` | `spawn`, `stop`, `describe` |
 | `list_machines` | `peers` (remote agents as `name@machine`); `repowire machines` |
-| `schedule_*` | the runtime's own scheduler, or `repowire schedule` |
-| `job_*` | `repowire jobs` |
-| `share_session`, `revoke_share` | `repowire share` |
-| `wire_query`, `wire_show`, `set_wire_visibility`, `cancel_ask`, `nudge`, `reassign` | `repowire wire` |
-| `restart_peer` | `repowire peer restart` |
+| `schedule_*` | the runtime's own scheduler, or `repowire advanced schedule` |
+| `job_*` | `repowire advanced jobs` |
+| `share_session`, `revoke_share` | `repowire advanced share` |
+| `wire_query`, `wire_show`, `set_wire_visibility`, `cancel_ask`, `nudge`, `reassign` | `repowire advanced wire` |
+| `restart_peer` | `repowire peers restart` |
 | `review_queue`, `mark_reviewed`, `set_message_delivery` | none: leaving the agent tools |
 
 ## Transport and identity
@@ -50,7 +50,7 @@ Setup normally configures both pieces:
 
 ```bash
 repowire setup
-repowire service restart
+repowire daemon restart
 ```
 
 Or by editing `~/.repowire/config.yaml`:
@@ -377,7 +377,7 @@ Deprecated: use `send`.
 notify_peer(peer_name: str, message: str, circle: str | None = None, attachments: list[dict] | None = None, correlation_id: str | None = None, in_reply_to: str | None = None) -> str
 ```
 
-Fire-and-forget. No lifecycle, no expected response. Returns the `notif-delivery-XXXXXXXX` delivery ID, which is also its trace ID (`repowire trace <id>`), not a thread you can close. Use for FYIs, self-wakes, reminders, human phone updates, and nudges where no closure is expected.
+Fire-and-forget. No lifecycle, no expected response. Returns the `notif-delivery-XXXXXXXX` delivery ID, which is also its trace ID (`repowire advanced trace <id>`), not a thread you can close. Use for FYIs, self-wakes, reminders, human phone updates, and nudges where no closure is expected.
 
 Do not use `notify_peer` for worker checkpoints, review requests, pre-commit handoffs, or delegated work that needs explicit ack; use `ask` or a durable job instead.
 
@@ -389,7 +389,7 @@ arrived before the daemon returned. When a session binding is known, `/notify`
 responses and hook receipts may include nullable `repowire_session_id`,
 `from_repowire_session_id`, and `to_repowire_session_id` fields for grouping.
 
-If a hook-backed recipient without native active-delivery support is busy, `/notify` returns `delivery_state="queued"` and `reason="recipient_busy"`. Claude inbox and Codex App Server peers accept delivery while busy. An unavailable live transport similarly queues with `reason="queued_delivery"`. The notification is stored in SQLite and delivered once, through the recipient's Stop hook, over its connection when it next reports idle or reconnects, or through `repowire peer deliveries`, subject to the configured TTL and per-peer cap.
+If a hook-backed recipient without native active-delivery support is busy, `/notify` returns `delivery_state="queued"` and `reason="recipient_busy"`. Claude inbox and Codex App Server peers accept delivery while busy. An unavailable live transport similarly queues with `reason="queued_delivery"`. The notification is stored in SQLite and delivered once, through the recipient's Stop hook, over its connection when it next reports idle or reconnects, or through `repowire peers deliveries`, subject to the configured TTL and per-peer cap.
 
 Peer resolution mirrors `ask`: ordinary peers remain in their own circle even when a foreign `circle=` is supplied, while circle-bypassing roles may target another circle explicitly.
 
@@ -521,7 +521,7 @@ on it. Kept per `peer_id` across daemon restarts, and dropped when the
 `peer_id` is closed for good; a session that comes back under a new
 `peer_id` sets it again. A closed peer's threads stay protected, since a
 party the daemon no longer knows protects them. Only you, or the operator
-(`repowire wire visibility`), can change it.
+(`repowire advanced wire visibility`), can change it.
 
 ## Peers
 
@@ -630,7 +630,7 @@ nudge(thread_id: str, note: str | None = None) -> str
 cancel_ask(thread_id: str, reason: str) -> str
 ```
 
-Orchestrator only, with the same caller check as `wire_query`. They act on an open ask given its thread id from `wire_query`, as the operator's `repowire wire reassign|nudge|cancel` do, and the parties hear the action from you:
+Orchestrator only, with the same caller check as `wire_query`. They act on an open ask given its thread id from `wire_query`, as the operator's `repowire advanced wire reassign|nudge|cancel` do, and the parties hear the action from you:
 
 - `reassign` moves the ask to `to`, never back to a former holder or to the asker. The new holder gets the ask, the former holder is told a reply from it will be refused, and the asker is told in one line.
 - `nudge` reminds the holder, at most once per 10 minutes per thread.
@@ -648,7 +648,7 @@ The check runs under the ask's claim, so no hand-off can add a party between the
 
 ## Lifecycle
 
-`spawn` and `stop` are agent tools; the `job_*` tools and `restart_peer` are [legacy names](#legacy-names) (use `repowire jobs` and `repowire peer restart`).
+`spawn` and `stop` are agent tools; the `job_*` tools and `restart_peer` are [legacy names](#legacy-names) (use `repowire advanced jobs` and `repowire peers restart`).
 
 ### `job_create`
 
@@ -744,7 +744,7 @@ restart_peer(peer_identifier: str, circle: str | None = None, fresh: bool = Fals
              dry_run: bool = False, message: str | None = None) -> str
 ```
 
-Stop a peer and relaunch it with backend resume in a new pane of the same tmux window. Same authorization as `stop` (own circle for ordinary peers; destructive pane proof for a live runtime). Returns the typed restart result described under [`repowire peer restart`](cli.md#repowire-peer): `outcome` `planned` / `in_progress` / `restarted` / `failed`, `would_run` (including the paste-ready `manual` line), `defaulted`, `warnings`, and `failed.stage` / `failed.reason` / `failed.last_known` on failure. A caller restarting itself gets `in_progress` immediately; once the resumed session registers, the daemon notifies it with the outcome (`[repowire] you were restarted ...`). `message` is delivered after re-registration.
+Stop a peer and relaunch it with backend resume in a new pane of the same tmux window. Same authorization as `stop` (own circle for ordinary peers; destructive pane proof for a live runtime). Returns the typed restart result described under [`repowire peers restart`](cli.md#repowire-peers): `outcome` `planned` / `in_progress` / `restarted` / `failed`, `would_run` (including the paste-ready `manual` line), `defaulted`, `warnings`, and `failed.stage` / `failed.reason` / `failed.last_known` on failure. A caller restarting itself gets `in_progress` immediately; once the resumed session registers, the daemon notifies it with the outcome (`[repowire] you were restarted ...`). `message` is delivered after re-registration.
 
 ## Review queue
 
@@ -778,7 +778,7 @@ A merged or closed PR stays listed for 7 days after your last review of it, then
 
 ## Scheduling
 
-Legacy. Schedules are leaving the agent tools: use the runtime's own scheduler, or `repowire schedule`.
+Legacy. Schedules are leaving the agent tools: use the runtime's own scheduler, or `repowire advanced schedule`.
 
 Schedule creation tools return a tool error when configuration, time/cron validation, target checks, or storage rejects creation. A failed creation returns no schedule ID; callers must not treat the error as an accepted schedule or automatically resend it.
 

@@ -31,7 +31,7 @@ The trade-off: the plugin runs inside OpenCode's process, so a plugin crash take
 repowire status
 ```
 
-Open an OpenCode session, submit its first prompt, and watch `repowire peer list`. The peer registers from the first live session event. The plugin deliberately does not mark every historical session returned by `session.list()` online at startup. If the active peer does not appear, check OpenCode's plugin log for the error.
+Open an OpenCode session, submit its first prompt, and watch `repowire peers list`. The peer registers from the first live session event. The plugin deliberately does not mark every historical session returned by `session.list()` online at startup. If the active peer does not appear, check OpenCode's plugin log for the error.
 
 `repowire setup` installs globally in OpenCode's canonical plural `plugins` directory. It removes the old Repowire file from `~/.opencode/plugin/` after the new file is written, preventing the plugin from loading twice during migration.
 

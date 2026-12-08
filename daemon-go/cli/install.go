@@ -845,7 +845,7 @@ func runRuntimeInstall(name string, argv []string) int {
 		if name == "claude-code" {
 			settings, _ := readJSON(home(".claude", "settings.json"), false)
 			if bin := hookBinary(settings); bin != "" && bin != executable() {
-				fmt.Printf("hooks run %s, not this binary (%s); run `repowire hooks install`\n", bin, executable())
+				fmt.Printf("hooks run %s, not this binary (%s); run `repowire setup claude`\n", bin, executable())
 			}
 		}
 		return 0
@@ -915,7 +915,7 @@ func installTmuxLifecycle() error {
 
 func runService(argv []string) int {
 	if len(argv) == 0 {
-		return usage("service <install|start|restart [daemon|bridge|all]|status|uninstall>")
+		return usage(daemonUsage)
 	}
 	switch argv[0] {
 	case "install":
@@ -946,7 +946,7 @@ func runService(argv []string) int {
 				err = restartCodexBridgeService()
 			}
 		default:
-			return usage("service restart [daemon|bridge|all]")
+			return usage("daemon restart [daemon|bridge|all]")
 		}
 		if err != nil {
 			return fatal(err)
@@ -962,7 +962,7 @@ func runService(argv []string) int {
 		fmt.Println("service removed")
 		return 0
 	default:
-		return usage("service <install|start|restart [daemon|bridge|all]|status|uninstall>")
+		return usage(daemonUsage)
 	}
 }
 
@@ -1099,7 +1099,7 @@ func installMobileService(name, pathValue, locale string) error {
 		}
 		path := filepath.Join(dir, mobileServiceLabel(name)+".plist")
 		logPath := home(".repowire", name+".log")
-		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>%s</string><string>%s</string><string>start</string></array><key>EnvironmentVariables</key><dict><key>PATH</key><string>%s</string><key>LC_ALL</key><string>%s</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>Umask</key><integer>63</integer><key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string></dict></plist>`, mobileServiceLabel(name), executable(), name, html.EscapeString(pathValue), html.EscapeString(locale), logPath, logPath)
+		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>%s</string><string>daemon</string><string>run</string><string>%s</string></array><key>EnvironmentVariables</key><dict><key>PATH</key><string>%s</string><key>LC_ALL</key><string>%s</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>Umask</key><integer>63</integer><key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string></dict></plist>`, mobileServiceLabel(name), executable(), name, html.EscapeString(pathValue), html.EscapeString(locale), logPath, logPath)
 		if err := os.WriteFile(path, []byte(plist), 0o600); err != nil {
 			return err
 		}
@@ -1107,7 +1107,7 @@ func installMobileService(name, pathValue, locale string) error {
 		return reloadLaunchAgent(mobileServiceLabel(name), path)
 	}
 	unitName := "repowire-" + name + ".service"
-	unit := fmt.Sprintf("[Unit]\nDescription=Repowire %s peer\nAfter=repowire.service\nWants=repowire.service\n[Service]\nEnvironment=\"PATH=%s\"\nExecStart=%s %s start\nRestart=always\n[Install]\nWantedBy=default.target\n", name, pathValue, executable(), name)
+	unit := fmt.Sprintf("[Unit]\nDescription=Repowire %s peer\nAfter=repowire.service\nWants=repowire.service\n[Service]\nEnvironment=\"PATH=%s\"\nExecStart=%s daemon run %s\nRestart=always\n[Install]\nWantedBy=default.target\n", name, pathValue, executable(), name)
 	path := home(".config", "systemd", "user", unitName)
 	if err := os.WriteFile(path, []byte(unit), 0o600); err != nil {
 		return err
@@ -1533,12 +1533,24 @@ func channelConfigured() bool {
 	return servers["repowire-channel"] != nil
 }
 func runUninstall(argv []string) int {
+	a := parse(argv, "yes")
+	if len(a.pos) > 1 {
+		return usage("uninstall [RUNTIME] [--yes]")
+	}
+	if len(a.pos) == 1 {
+		for _, rt := range runtimeBackends {
+			if rt.name == a.pos[0] || rt.backend == a.pos[0] {
+				return runRuntimeInstall(rt.backend, []string{"uninstall"})
+			}
+		}
+		return usage("uninstall [claude|codex|opencode|pi] [--yes]")
+	}
 	for _, name := range []string{"claude-code", "codex", "opencode", "pi"} {
 		_ = uninstallRuntime(name)
 	}
 	_ = cleanupRetiredRuntimeIntegrations()
 	_ = uninstallService()
-	if parse(argv, "yes").bool("yes") {
+	if a.bool("yes") {
 		_ = os.RemoveAll(home(".repowire"))
 	}
 	fmt.Println("Repowire integrations removed")
@@ -1547,7 +1559,7 @@ func runUninstall(argv []string) int {
 
 func runRelay(argv []string) int {
 	if len(argv) == 0 {
-		return usage("relay <start|generate-key>")
+		return usage("advanced relay <start|generate-key>")
 	}
 	a := parse(argv[1:])
 	switch argv[0] {
@@ -1566,7 +1578,7 @@ func runRelay(argv []string) int {
 		}
 		return 0
 	default:
-		return usage("relay <start|generate-key>")
+		return usage("advanced relay <start|generate-key>")
 	}
 }
 

@@ -387,7 +387,7 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 		resp.RegistrationState = "cli_fallback"
 		resp.Warnings = append(resp.Warnings,
 			string(backend)+" plugin hooks are pending upstream; peer was pre-registered for CLI polling, "+
-				"so ask/notify delivery queues until the peer drains it with `repowire peer asks` / `repowire peer deliveries`.")
+				"so ask/notify delivery queues until the peer drains it with `repowire peers asks` / `repowire peers deliveries`.")
 	}
 
 	if req.Message != nil && strings.TrimSpace(*req.Message) != "" {

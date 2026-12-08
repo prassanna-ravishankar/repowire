@@ -24,11 +24,11 @@ For a normal Pi process launched outside tmux, the extension reads the local dae
 ## Verify
 
 ```bash
-repowire pi status
+repowire status
 pi
 ```
 
-After Pi starts, `repowire peer list` should show a `pi` peer for the active session. If it does not, confirm `~/.pi/agent/extensions/repowire.ts` exists, inspect Pi's startup output for `[repowire]` errors, and run `repowire setup` again.
+After Pi starts, `repowire peers list` should show a `pi` peer for the active session. If it does not, confirm `~/.pi/agent/extensions/repowire.ts` exists, inspect Pi's startup output for `[repowire]` errors, and run `repowire setup` again.
 
 ## Related
 

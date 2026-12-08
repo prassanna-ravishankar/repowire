@@ -42,125 +42,33 @@ func newRootCommand() *cobra.Command {
 		},
 	}
 	root.SetVersionTemplate("{{.Version}}\n")
+	root.CompletionOptions.HiddenDefaultCmd = true
 	root.SetHelpFunc(renderCommandHelp)
 
-	root.AddCommand(
-		legacy("setup [flags]", "Install Repowire and connect detected agent runtimes", nil, runSetup),
-		simple("status", "Show daemon, runtime, integration, and update status", runStatus),
-		simple("doctor", "Check Repowire and host prerequisites", runDoctor),
-		legacy("link --pane PANE --backend BACKEND [flags]", "Link an existing tmux pane to the mesh", nil, runLink),
-		legacy("trace TRACE_ID [--json]", "Show delivery stages for a message", nil, runTrace),
-		legacy("why [COMMIT] [--json]", "Show the mesh conversations behind a commit", nil, runWhy),
-		legacy("share PEER [flags]", "Create, list, or revoke relay share links", nil, runShare),
-		simple("update", "Update Repowire to the latest release", runUpdate),
-		legacy("uninstall [flags]", "Remove Repowire integrations", nil, runUninstall),
-		&cobra.Command{Use: "version", Short: "Print the Repowire version", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-			fmt.Fprintln(cmd.OutOrStdout(), Version)
-			return nil
-		}},
-	)
-
-	root.AddCommand(group("peer", "Inspect and control mesh peers", runPeer, []leaf{
-		{"list [--show-offline]", "List peers"}, {"describe NAME_OR_ID [flags]", "Show one peer"}, {"new PATH [flags]", "Spawn a peer"},
-		{"register [flags]", "Register a peer"}, {"unregister NAME_OR_ID", "Retire a peer"}, {"restart NAME_OR_ID [flags]", "Restart and resume a peer"},
-		{"doctor NAME_OR_ID [flags]", "Diagnose a peer"}, {"rehook NAME_OR_ID [flags]", "Repair inbound delivery"},
-		{"send TO MESSAGE [flags]", "Send mail (--expect-reply to open a thread, --wait to block for the reply)"}, {"reply MESSAGE_ID [MESSAGE] [flags]", "Reply to a message you received"},
-		{"forward MESSAGE_ID TO [flags]", "Hand a message to a better-placed peer"}, {"wait ID [flags]", "Block for the reply to a send that expects one"},
-		{"inbox [flags]", "List messages this peer received"}, {"ask NAME QUERY [flags]", "Deprecated: use send --wait"},
-		{"prune [flags]", "Remove offline peers"}, {"whoami [flags]", "Show the current peer identity"}, {"asks [flags]", "List pending asks"},
-		{"deliveries [flags]", "Drain queued deliveries"}, {"ack CORRELATION_ID [flags]", "Deprecated: use reply"}, {"decline CORRELATION_ID [flags]", "Deprecated: use reply with the reason"},
-		{"delegate CORRELATION_ID PEER [flags]", "Deprecated: use forward"}, {"messages [flags]", "List messages this peer received"},
-		{"read MESSAGE_ID [flags]", "Show one message (marks it read unless --peek)"}, {"delivery push|pull [flags]", "Choose full messages or one-line nudges"},
-		{"claim-role orchestrator [flags]", "Claim the orchestrator role"},
-	}))
-	root.AddCommand(group("jobs", "Create and control durable jobs", runJobs, []leaf{
-		{"create TITLE [flags]", "Create a job"}, {"list [flags]", "List jobs"}, {"runs CALENDAR_ID [flags]", "Page a recurring job’s recorded runs"}, {"show JOB_ID [--json]", "Show a job"}, {"update JOB_ID [flags]", "Update a job"},
-		{"run JOB_ID [--json]", "Run a job"}, {"retry JOB_ID [--json]", "Retry a job"}, {"cancel JOB_ID [flags]", "Cancel a job"}, {"result JOB_ID [--json]", "Show a job result"},
-	}))
-	root.AddCommand(group("schedule", "Manage scheduled mesh messages", runSchedule, []leaf{
-		{"self WHEN_OR_CRON TEXT [flags]", "Schedule a message to this peer"}, {"create PEER WHEN_OR_CRON TEXT [flags]", "Schedule a message to another peer"},
-		{"list [flags]", "List schedules"}, {"delete SCHEDULE_ID", "Delete a schedule"},
-	}))
-	inbox := group("inbox", "Read and answer the human inbox", runInbox, []leaf{
-		{"list [--needs] [--all] [--json] [--limit N] [--cursor C]", "What needs you (every open ask), then what is unread; --needs for open asks only, --all for everything, newest first"}, {"show ITEM_ID [--json]", "Show one item and its surface pushes"},
-		{"read ITEM_ID", "Mark an item read on every surface"}, {"reply ITEM_ID TEXT", "Reply: answers an open ask, otherwise a new message to the sender"},
-		{"send [@PEER] TEXT", "Send a message to the orchestrator, or to @PEER; tracked until it is answered"},
-		{"forward ITEM_ID @PEER [NOTE]", "Forward an item: an open ask you hold moves to PEER, anything else is sent on, quoted"},
-	})
-	inbox.RunE = func(*cobra.Command, []string) error { return codeError(runInbox(nil)) }
-	root.AddCommand(inbox)
-	machines := group("machines", "List the owner's machines, and choose the home machine", runMachines, []leaf{
-		{"list [--json]", "Every online machine: what it can spawn and do, and which is home"},
-		{"home MACHINE_ID", "Make MACHINE_ID the home machine: the human's inbox and where surfaces go"},
-	})
-	machines.RunE = func(*cobra.Command, []string) error { return codeError(runMachines(nil)) }
-	root.AddCommand(machines)
-	wire := group("wire", "Show ask and notify threads across every circle (metadata only)", runWire, []leaf{
-		{"ls [--stuck] [--circle C] [--peer P] [--kind ask|notify] [--state S] [--since 24h] [--limit N] [--cursor C] [--json]", "List threads, newest activity first"},
-		{"show THREAD_ID [--json]", "Show one thread's envelope and stage timeline"},
-		{"reassign THREAD_ID PEER --reason R", "Move an open ask to another peer (operator; needs the daemon token)"},
-		{"nudge THREAD_ID [--note N]", "Remind an open ask's holder, at most every 10 minutes (operator)"},
-		{"cancel THREAD_ID --reason R", "Cancel an open ask; the asker gets the reason (operator)"},
-		{"visibility PEER visible|private", "Set whether orchestrators may act on a peer's threads (operator)"},
-	})
-	wire.RunE = func(*cobra.Command, []string) error { return codeError(runWire(nil)) }
-	root.AddCommand(wire)
-	root.AddCommand(group("container", "Spawned agents' container (rfcs/agent-container.md)", runContainer, []leaf{
-		{"report [--since 7d] [--db PATH] [--json]", "Summarise the exit-watch soak: tmux offline signals the agent's own exit confirmed or refuted"},
-	}))
-	root.AddCommand(group("session", "Control durable sessions", runSession, []leaf{{"resume SESSION_ID [flags]", "Resume a durable session"}}))
-	root.AddCommand(group("route", "Ask routing: config and research tools", runRoute, []leaf{
-		{"show", "Show the routing strategy, recording and shadow arms"},
-		{"replay --arm ARM [flags]", "Replay recorded asks through a routing arm offline"},
-		{"reconstruct --db PATH --out FILE [flags]", "Rebuild routing inputs for pre-ledger asks from the events journal"},
-		{"decisionbench --cards DIR --delegations FILE --orchestrator MODEL --arm ARM [flags]", "Score a routing arm on DecisionBench delegations"},
-	}))
-	root.AddCommand(group("service", "Manage installed user services", runService, []leaf{
-		{"install", "Install and start services"}, {"start", "Start services"}, {"restart [daemon|bridge|all]", "Restart services"}, {"status", "Show service status"}, {"uninstall", "Remove services"},
-	}))
-	root.AddCommand(group("daemon", "Manage the routing daemon", runDaemonCommand, []leaf{
-		{"start [--foreground]", "Start the daemon"}, {"stop", "Stop the daemon"}, {"status", "Show daemon status"},
-	}))
-	root.AddCommand(group("config", "Inspect Repowire configuration", runConfig, []leaf{
-		{"path", "Print the config path"}, {"show", "Print the config file"}, {"get KEY", "Read one config value"},
-		{"check [--file PATH] [--require relay,telegram,slack]", "Load a config the way the daemon will; report warnings and subsystems"},
-	}))
-	root.AddCommand(group("relay", "Run the hosted relay server", runRelay, []leaf{
-		{"start [flags]", "Start the relay server"}, {"generate-key [--user-id ID]", "Generate a relay API key"},
-	}))
-	root.AddCommand(group("agents", "Create durable agent workspaces", runAgents, []leaf{{"create NAME [flags]", "Create an agent workspace"}}))
-	root.AddCommand(group("memory", "Manage Repowire memory files", runMemory, []leaf{
-		{"path", "Print the memory path"}, {"list [flags]", "List memory files"}, {"show NAME", "Show a memory file"}, {"search QUERY [flags]", "Search memory"},
-		{"write NAME --body TEXT [flags]", "Write memory"},
-	}))
-	root.AddCommand(orchestratorCommand())
-	for _, runtime := range []string{"claude", "codex", "opencode", "pi"} {
-		backend := runtime
-		if backend == "claude" {
-			backend = "claude-code"
-		}
-		root.AddCommand(group(runtime, "Manage the "+runtime+" integration", func(args []string) int { return runRuntimeInstall(backend, args) }, []leaf{
-			{"install", "Install the integration"}, {"uninstall", "Remove the integration"}, {"status", "Show integration status"},
-		}))
-	}
-	root.AddCommand(group("hooks", "Manage Claude Code hooks", func(args []string) int { return runRuntimeInstall("claude-code", args) }, []leaf{
-		{"install", "Install hooks"}, {"uninstall", "Remove hooks"}, {"status", "Show hook status"},
-	}))
-	for _, bot := range []string{"telegram", "slack"} {
-		name := bot
-		root.AddCommand(group(name, "Run the "+name+" mesh peer", func(args []string) int { return runBot(name, args) }, []leaf{{"start", "Start the bot peer"}}))
-	}
-	serve := &cobra.Command{Use: "serve [flags]", Short: "Run the daemon in the foreground", RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
-	root.AddCommand(serve)
+	root.AddCommand(topCommands()...)
+	root.AddCommand(aliasCommands()...)
+	version := &cobra.Command{Use: "version", Short: "Print the Repowire version", Hidden: true, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		fmt.Fprintln(cmd.OutOrStdout(), Version)
+		return nil
+	}}
+	// serve is the daemon itself, run by the service (main.go); `daemon run`
+	// is its name for people.
+	serve := &cobra.Command{Use: "serve [flags]", Short: "Run the daemon in the foreground", Hidden: true, RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
 	buildUI := simple("build-ui", "Build the embedded web dashboard", runBuildUI)
 	buildUI.Hidden = true
-	root.AddCommand(buildUI)
+	root.AddCommand(version, serve, buildUI)
 	return root
 }
 
 type leaf struct{ use, short string }
 
 func group(use, short string, run func([]string) int, leaves []leaf) *cobra.Command {
+	return groupWithKeys(use, short, use, run, leaves)
+}
+
+// groupWithKeys is group whose leaves' documented flags are keyed by
+// keyPrefix, the name the handler used before the command was renamed.
+func groupWithKeys(use, short, keyPrefix string, run func([]string) int, leaves []leaf) *cobra.Command {
 	cmd := &cobra.Command{Use: use, Short: short, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
 	for _, item := range leaves {
 		prefix := item.use
@@ -173,7 +81,8 @@ func group(use, short string, run func([]string) int, leaves []leaf) *cobra.Comm
 			}
 		}
 		child := legacy(item.use, item.short, []string{prefix}, run)
-		documentFlags(child, use+" "+prefix)
+		child.ResetFlags()
+		documentFlags(child, keyPrefix+" "+prefix)
 		cmd.AddCommand(child)
 	}
 	return cmd
@@ -229,9 +138,19 @@ var documentedFlags = map[string][]documentedFlag{
 		{name: "http-mcp", usage: "Accepted for compatibility; HTTP MCP is enabled by default", boolean: true}, {name: "update-checks", usage: "Enable release update checks", boolean: true},
 		{name: "no-update-checks", usage: "Disable release update checks", boolean: true}, {name: "no-service", usage: "Skip user-service installation", boolean: true}, {name: "non-interactive", usage: "Use defaults without prompting", boolean: true},
 	},
-	"link":  {{name: "pane", usage: "tmux pane id"}, {name: "backend", usage: "Agent backend"}, {name: "name", usage: "Display name"}, {name: "circle", usage: "Circle"}, {name: "cwd", usage: "Working directory"}},
-	"trace": {{name: "json", usage: "Emit JSON", boolean: true}},
-	"why":   {{name: "json", usage: "Emit JSON", boolean: true}},
+	"status": {{name: "check", usage: "Also check the host's tools and load the config the way the daemon will", boolean: true}, {name: "file", usage: "With --check, the config file to load"}, {name: "require", usage: "With --check, subsystems that must be configured: relay,telegram,slack"}},
+	"send": {{name: "expect-reply", usage: "You need an answer: opens a thread to wait on", boolean: true}, {name: "wait", usage: "Expect a reply and block until it arrives", boolean: true}, {name: "timeout", usage: "With --wait, seconds to block"},
+		{name: "forward", usage: "Hand MESSAGE_ID, a message you received, to TO instead"}, {name: "note", usage: "With --forward, why you are handing it on"}, {name: "cc", usage: "Comma-separated peers who get a copy"},
+		{name: "in-reply-to", usage: "The message this replies to"}, {name: "circle", usage: "Circle used to resolve names"}, {name: "from-peer", usage: "Sender identity"}, {name: "json", usage: "Emit JSON", boolean: true}},
+	"reply": {{name: "option", usage: "The option chosen, for a structured question"}, {name: "peer", usage: "Reply as this agent"}, {name: "human", usage: "Reply as you, even in an agent's pane", boolean: true}, {name: "json", usage: "Emit JSON", boolean: true}},
+	"inbox": {{name: "peer", usage: "This agent's inbox"}, {name: "human", usage: "Your inbox, even in an agent's pane", boolean: true}, {name: "unread", usage: "Agent: only unread messages", boolean: true},
+		{name: "from", usage: "Agent: only messages from this sender"}, {name: "needs", usage: "You: only what needs your answer", boolean: true}, {name: "all", usage: "You: everything, newest first", boolean: true},
+		{name: "limit", usage: "At most this many (one page)"}, {name: "cursor", usage: "Continue from a page's next_cursor"}, {name: "json", usage: "Emit JSON", boolean: true}},
+	"inbox read":  {{name: "peek", usage: "Leave it unread", boolean: true}, {name: "peer", usage: "This agent's message"}, {name: "human", usage: "Your inbox's item", boolean: true}, {name: "json", usage: "Emit JSON", boolean: true}},
+	"daemon logs": {{name: "n", usage: "Lines to show (default 50)"}, {name: "f", usage: "Follow the log", boolean: true}},
+	"link":        {{name: "pane", usage: "tmux pane id"}, {name: "backend", usage: "Agent backend"}, {name: "name", usage: "Display name"}, {name: "circle", usage: "Circle"}, {name: "cwd", usage: "Working directory"}},
+	"trace":       {{name: "json", usage: "Emit JSON", boolean: true}},
+	"why":         {{name: "json", usage: "Emit JSON", boolean: true}},
 	"wire ls": {{name: "stuck", usage: "Only threads with a stuck signal", boolean: true}, {name: "circle", usage: "Only threads with a party in this circle"}, {name: "peer", usage: "Only threads with this party"},
 		{name: "kind", usage: "ask or notify"}, {name: "state", usage: "Only this state"}, {name: "since", usage: "Activity window (90m, 24h, 7d)"}, {name: "limit", usage: "At most this many threads"},
 		{name: "cursor", usage: "Resume after the previous page"}, {name: "json", usage: "Emit JSON", boolean: true}},

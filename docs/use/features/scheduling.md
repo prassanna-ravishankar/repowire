@@ -15,7 +15,7 @@ Use [Jobs](jobs.md) when the work needs durable status, results, cancellation, r
 Start the daemon. No separate scheduler process is required.
 
 ```bash
-repowire serve
+repowire daemon run
 ```
 
 Schedules are stored in daemon state and delivered by the normal mesh routing paths when due.
@@ -25,33 +25,33 @@ Schedules are stored in daemon state and delivered by the normal mesh routing pa
 Schedule a self-reminder:
 
 ```bash
-repowire schedule self 10m "check CI"
+repowire advanced schedule self 10m "check CI"
 ```
 
 Schedule a future ask to an orchestrator:
 
 ```bash
-repowire schedule create orchestrator 1h "handoff" --from-peer project-a --kind ask
+repowire advanced schedule create orchestrator 1h "handoff" --from-peer project-a --kind ask
 ```
 
 Schedule a recurring notification:
 
 ```bash
-repowire schedule cron orchestrator "@daily" "review open jobs"
+repowire advanced schedule cron orchestrator "@daily" "review open jobs"
 ```
 
 List and delete schedules:
 
 ```bash
-repowire schedule list
-repowire schedule delete sched-...
+repowire advanced schedule list
+repowire advanced schedule delete sched-...
 ```
 
 Use `kind=ask` only when each delivery should require an explicit `ack`. A structured question is reminded once, by mail, if its holder ends a turn still holding it.
 
 ## Commands and API
 
-- CLI: `repowire schedule self`, `repowire schedule create`, `repowire schedule cron`, `repowire schedule list`, `repowire schedule delete`.
+- CLI: `repowire advanced schedule self`, `repowire advanced schedule create`, `repowire advanced schedule cron`, `repowire advanced schedule list`, `repowire advanced schedule delete`.
 - MCP: `schedule_create`, `schedule_self`, `schedule_cron`, `schedule_list`, `schedule_delete`.
 
 Schedules deliver mesh messages to existing peers. They do not create durable executor jobs.
@@ -72,7 +72,7 @@ When the schedule fires, a notify to an offline peer is queued like any notify a
 
 ## Troubleshooting
 
-- A scheduled message did not arrive: look for a notify from `repowire:scheduler` (or a `schedule_failed` event) saying why; `repowire schedule list` shows what is still scheduled.
+- A scheduled message did not arrive: look for a notify from `repowire:scheduler` (or a `schedule_failed` event) saying why; `repowire advanced schedule list` shows what is still scheduled.
 - Recurring work only sent a message but did not spawn an executor: use [Jobs](jobs.md) for durable recurring work.
 - Ask reminders keep appearing: the recipient has not acked that scheduled ask yet.
 
@@ -80,5 +80,5 @@ When the schedule fires, a notify to an offline peer is queued like any notify a
 
 - [Jobs](jobs.md)
 - [Jobs and schedules](../../concepts/jobs-and-schedules.md)
-- [CLI reference](../../reference/cli.md#repowire-schedule)
+- [CLI reference](../../reference/cli.md#advanced-schedule)
 - [MCP tools](../../reference/mcp-tools.md#scheduling)

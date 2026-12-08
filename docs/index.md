@@ -57,7 +57,7 @@ cd ~/projects/project-b && codex
 
 Claude Code registers on session start. Codex registers through App Server when
 its TUI thread opens, before the first prompt. Confirm both peers with
-`repowire peer list`, then in `project-a`:
+`repowire peers list`, then in `project-a`:
 
 > Ask project-b what API endpoints they expose.
 
