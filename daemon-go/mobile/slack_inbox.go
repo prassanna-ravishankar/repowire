@@ -16,8 +16,8 @@ import (
 // class, never the error text). Slack threads are the inbox's threads: an
 // item the daemon names a reply_to_ref for is posted into that ref's thread
 // (thread_ts), and a human reply in an item's thread answers that item
-// through POST /inbox/reply. A choice question renders as buttons, an
-// acknowledge question as one Got it button, and a tool approval adds Deny.
+// through POST /inbox/reply. A choice question renders as buttons, any other
+// question as one Done button, and a tool approval adds Deny.
 // The bridge also declares inbox_hold, so quiet hours (#476) apply here.
 //
 // Read state follows what the human does: a reply or a button tap reads the
@@ -208,12 +208,12 @@ func slackInboxHeader(item map[string]any) string {
 }
 
 // inboxBlocks is the item's text plus its buttons: a choice question's
-// options, one Ack for an acknowledge question, Deny for a tool approval;
-// nil for anything answered by a thread reply. Button values carry the same
+// options, Deny for a tool approval, and Done on any other question, which
+// closes it without words; nil for anything else (answered by a thread reply). Button values carry the same
 // ix: actions as Telegram's callbacks.
 func (b *Slack) inboxBlocks(id string, item map[string]any, text string) []any {
 	question, _ := item["question"].(map[string]any)
-	if textField(item, "kind") != "ask" || question == nil {
+	if textField(item, "kind") != "ask" {
 		return nil
 	}
 	var buttons []any
@@ -224,8 +224,8 @@ func (b *Slack) inboxBlocks(id string, item map[string]any, text string) []any {
 		})
 	}
 	switch question["kind"] {
-	case "acknowledge":
-		button("✓ Got it", "ix:a:"+id)
+	default:
+		button("✓ Done", "ix:a:"+id)
 	case "choice":
 		options, _ := question["options"].([]any)
 		var ids []string
@@ -287,7 +287,7 @@ func (b *Slack) onInboxAction(ctx context.Context, value, threadTS string) (hand
 	action, id := parts[0], parts[1]
 	switch action {
 	case "a":
-		return true, b.replyInbox(ctx, id, threadTS, map[string]any{"surface": "slack", "text": ""}, "✓ Got it")
+		return true, b.replyInbox(ctx, id, threadTS, map[string]any{"surface": "slack", "text": ""}, "✓ Done")
 	case "o":
 		if len(parts) != 3 {
 			return true, nil
@@ -341,6 +341,7 @@ func (b *Slack) onThreadReply(ctx context.Context, threadTS, ts, text string) (h
 	if resp.StatusCode >= 300 {
 		return true, b.sendThread(ctx, threadTS, "✗ Reply failed: "+escapeSlack(daemonDetail(result, resp, nil)))
 	}
+	b.noteSent(ctx, textField(result, "sent_item"), ts)
 	return true, nil
 }
 

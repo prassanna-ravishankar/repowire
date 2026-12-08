@@ -413,6 +413,11 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 	if sent.MessageID != "" {
 		result["message_id"] = sent.MessageID
 	}
+	if sent.ID != "" {
+		// The human's own reply, as their item: a surface marks its read
+		// receipt on the message the reply was written in.
+		result["sent_item"] = sent.ID
+	}
 	if !sent.Replied {
 		// An agent on another machine still gets an ask.
 		result["action"] = "asked"

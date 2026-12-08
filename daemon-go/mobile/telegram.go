@@ -35,6 +35,9 @@ type Telegram struct {
 	// echoes is the state each echo of the human's sends last showed
 	// (telegram_echo.go), so an echo is edited only when its state changes.
 	echoes map[string]string
+	// receipts pairs the human's sends here with their messages, for 👀
+	// once an agent reads them (receipts.go).
+	receipts readReceipts
 
 	// inbox carries inbox_item frames from the daemon read loop to one
 	// worker, so a slow Telegram push never stalls the socket (pings) and
@@ -67,8 +70,14 @@ func (b *Telegram) Run(ctx context.Context) error {
 	}
 	return runTogether(ctx, func(ctx context.Context) error {
 		go b.inboxWorker(ctx)
-		// The human's sends from other surfaces, echoed here (echo.go).
-		go func() { _ = b.daemon.Events(ctx, func(event map[string]any) { b.echo(ctx, event) }) }()
+		// The human's sends from other surfaces, echoed here (echo.go), and
+		// the read receipts of the ones written here (receipts.go).
+		go func() {
+			_ = b.daemon.Events(ctx, func(event map[string]any) {
+				b.markRead(ctx, event)
+				b.echo(ctx, event)
+			})
+		}()
 		return b.daemon.Run(ctx, b.onDaemon)
 	}, b.poll)
 }
@@ -169,11 +178,7 @@ func (b *Telegram) onDaemon(ctx context.Context, message map[string]any) error {
 	}
 	var markup any
 	if typ == "ask" {
-		cid := textField(message, "correlation_id")
-		markup = b.askMarkup(cid, message["question"])
-		if cid != "" {
-			text += "\n[ask #" + shortID(cid) + "]"
-		}
+		markup = b.askMarkup(textField(message, "correlation_id"), message["question"])
 	}
 	if err := b.sendMarkdown(ctx, prefix+"@"+from, text, markup); err != nil {
 		return err
@@ -226,7 +231,7 @@ func (b *Telegram) askMarkup(cid string, raw any) any {
 		}
 	}
 	if len(rows) == 0 {
-		rows = append(rows, []any{map[string]string{"text": "✓ Got it", "callback_data": "ack:" + cid}})
+		rows = append(rows, []any{map[string]string{"text": "✓ Done", "callback_data": "ack:" + cid}})
 	}
 	return map[string]any{"inline_keyboard": rows}
 }
@@ -358,7 +363,7 @@ func (b *Telegram) onCallback(ctx context.Context, data string) error {
 		if err != nil || resp.StatusCode >= 300 {
 			return fmt.Errorf("ack %s failed", shortID(cid))
 		}
-		return b.send(ctx, "✓ Got it", nil)
+		return b.send(ctx, "✓ Done", nil)
 	case strings.HasPrefix(data, "deny:"):
 		return b.answer(ctx, strings.TrimPrefix(data, "deny:"), "", "denied")
 	case strings.HasPrefix(data, "answer:"):
@@ -400,13 +405,13 @@ func (b *Telegram) answer(ctx context.Context, cid, option, outcome string) erro
 // telegramHelp is what /start and /help say: how this chat talks to the mesh.
 const telegramHelp = `Write here to talk to your agents.
 • A message goes to the orchestrator. Start it with @name to send it to that agent.
-• Swipe-reply to a message to answer it.
+• Swipe-reply to a message to answer it; ✓ Done closes a question without words.
 • Swipe-reply with /fwd @name [note] to pass it on to another agent.
 • /inbox lists what needs you. /all [n] shows the last n messages. /agents lists the agents.`
 
 // retiredCommand is the old commands' answer: there is no sticky target and
 // no ask/notify choice any more (#762 items 3 and 4).
-const retiredCommand = "That command is gone. A message goes to the orchestrator, @name message goes to that agent, and every message is tracked until it is answered. /help for more."
+const retiredCommand = "That command is gone. A message goes to the orchestrator, and @name message goes to that agent. 👀 on your message means its agent has read it. /help for more."
 
 func (b *Telegram) onText(ctx context.Context, text string, messageIDs ...int64) error {
 	var messageID int64
@@ -454,7 +459,7 @@ func (b *Telegram) sendConversation(ctx context.Context, payload map[string]any,
 	if messageID != 0 {
 		ref = strconv.FormatInt(messageID, 10)
 	}
-	failure, err := chatSend(ctx, b.daemon, "telegram", ref, ref, payload)
+	failure, item, err := chatSend(ctx, b.daemon, "telegram", ref, ref, payload)
 	if err != nil {
 		return err
 	}
@@ -462,7 +467,8 @@ func (b *Telegram) sendConversation(ctx context.Context, payload map[string]any,
 		return b.send(ctx, "✗ "+failure, nil)
 	}
 	if messageID != 0 {
-		_ = b.react(ctx, messageID)
+		_ = b.react(ctx, messageID, reactionSent)
+		b.noteSent(ctx, item, messageID)
 	}
 	return nil
 }
@@ -519,10 +525,17 @@ func (b *Telegram) onPhoto(ctx context.Context, fileID, caption string, messageI
 	return b.sendConversation(ctx, map[string]any{"text": body, "to": to, "attachments": []map[string]any{attachment}}, messageID)
 }
 
-func (b *Telegram) react(ctx context.Context, messageID int64) error {
+// The reactions on the human's own message: 👍 when it is sent, replaced by
+// 👀 when its agent reads it (a bot sets one reaction per message).
+const (
+	reactionSent = "👍"
+	reactionRead = "👀"
+)
+
+func (b *Telegram) react(ctx context.Context, messageID int64, emoji string) error {
 	return b.call(ctx, "setMessageReaction", map[string]any{
 		"chat_id": b.chatID, "message_id": messageID,
-		"reaction": []any{map[string]string{"type": "emoji", "emoji": "👍"}},
+		"reaction": []any{map[string]string{"type": "emoji", "emoji": emoji}},
 	}, nil)
 }
 

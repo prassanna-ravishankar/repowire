@@ -225,18 +225,16 @@ func inboxHeader(item map[string]any) string {
 }
 
 // inboxMarkup is the buttons an item carries: the options of a choice
-// question, a single Ack for an acknowledge question, and nothing otherwise
-// (a reply is Telegram's Reply). Callback data stays well under Telegram's 64
+// question, and Done on any other question, which closes it without words;
+// nothing on anything else (a reply is Telegram's Reply). Callback data stays well under Telegram's 64
 // bytes ("ix:o:inb-xxxxxxxx:N").
 func (b *Telegram) inboxMarkup(id string, item map[string]any) any {
 	question, _ := item["question"].(map[string]any)
 	switch {
 	case textField(item, "kind") != "ask":
 		return nil
-	case question["kind"] == "acknowledge":
-		return map[string]any{"inline_keyboard": []any{[]any{map[string]string{"text": "✓ Got it", "callback_data": "ix:a:" + id}}}}
 	case question["kind"] != "choice":
-		return nil
+		return map[string]any{"inline_keyboard": []any{[]any{map[string]string{"text": "✓ Done", "callback_data": "ix:a:" + id}}}}
 	}
 	rows := []any{}
 	options, _ := question["options"].([]any)
@@ -273,7 +271,7 @@ func (b *Telegram) rememberOptions(key string, ids []string) {
 	b.options[key] = ids
 }
 
-// onInboxCallback handles "o:<id>:<n>" (choice) and "a:<id>" (acknowledge).
+// onInboxCallback handles "o:<id>:<n>" (choice) and "a:<id>" (Done).
 // "s:<id>" (seen) is no longer rendered but still works on messages already
 // in a chat.
 func (b *Telegram) onInboxCallback(ctx context.Context, data string) error {
@@ -291,7 +289,7 @@ func (b *Telegram) onInboxCallback(ctx context.Context, data string) error {
 		}
 		return nil
 	case "a":
-		return b.replyInbox(ctx, id, map[string]any{"surface": "telegram", "text": ""}, "✓ Got it")
+		return b.replyInbox(ctx, id, map[string]any{"surface": "telegram", "text": ""}, "✓ Done")
 	case "o":
 		if len(parts) != 3 {
 			return nil
@@ -369,7 +367,8 @@ func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, mess
 		return true, b.send(ctx, "✗ Reply failed: "+daemonDetail(result, resp, nil), nil)
 	}
 	if messageID != 0 {
-		_ = b.react(ctx, messageID)
+		_ = b.react(ctx, messageID, reactionSent)
+		b.noteSent(ctx, textField(result, "sent_item"), messageID)
 		if answerOnly {
 			b.confirmEarlierAnswer(ctx, result, replyTo, messageID)
 		}

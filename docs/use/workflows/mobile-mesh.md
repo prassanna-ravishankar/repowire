@@ -14,7 +14,7 @@ fix the failing CI on main, push when green     # to the orchestrator, which rou
 /inbox                                           # what needs you
 ```
 
-Swipe-reply to a message to answer it, or with `/fwd @name` to pass it on. Agents see your messages as the human's instructions, not as agent-to-agent traffic. Every message is tracked until its agent answers, and waits for an agent that is offline. See [Telegram](../features/telegram.md) for every command.
+Swipe-reply to a message to answer it, or with `/fwd @name` to pass it on. Agents see your messages as the human's instructions, not as agent-to-agent traffic. Every message waits for an agent that is offline, and gets 👀 once its agent has read it. See [Telegram](../features/telegram.md) for every command.
 
 ## Dashboard
 
