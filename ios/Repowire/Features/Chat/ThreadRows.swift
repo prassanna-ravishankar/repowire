@@ -88,7 +88,11 @@ struct ThreadRowView: View {
                 default: MessageRow(item: item, feed: feed)
                 }
                 if let turn = item.turn, !item.isFromHuman {
-                    TurnLine(turn: turn, peerId: model.peer(id: item.peer)?.peerId)
+                    let peerId = model.peer(id: item.peer)?.peerId
+                    TurnLine(turn: turn, peerId: peerId)
+                    if let result = turn.result, !turn.isRunning {
+                        DoneCard(result: result, turn: turn, peerId: peerId)
+                    }
                 }
             }
         }
@@ -132,6 +136,77 @@ private struct TurnLine: View {
         let time = date.formatted(date: .omitted, time: .shortened)
         guard !Calendar.current.isDateInToday(date) else { return time }
         return "\(date.formatted(.dateTime.month(.abbreviated).day())), \(time)"
+    }
+}
+
+/// What a finished turn did, from its own tool calls: what it changed, its
+/// last test run, the PR it opened. Quiet, under its turn line; it opens the
+/// turn's work as the line does, and the PR opens on GitHub (the app when
+/// installed, through the link).
+private struct DoneCard: View {
+    @Environment(AppModel.self) private var model
+    let result: AgentTurn.Result
+    let turn: AgentTurn
+    let peerId: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            Button {
+                if let peerId { model.showAgent(peerId, at: turn.anchor) }
+            } label: {
+                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                    if let changes = result.changes { changesLine(changes) }
+                    if let tests = result.tests { testsLine(tests) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(peerId == nil || result.changes == nil && result.tests == nil)
+            .accessibilityHint(peerId == nil ? "" : "Opens its work at this turn")
+            .accessibilityIdentifier("turn.result")
+            if let pr = result.pr, let url = URL(string: pr) {
+                Link(destination: url) {
+                    Label(result.prNumber.map { "Pull request \($0)" } ?? "Pull request", systemImage: "arrow.triangle.pull")
+                }
+                .buttonStyle(ChipStyle(tint: Theme.Palette.accent))
+                .accessibilityIdentifier("turn.pr")
+            }
+        }
+        .font(.footnote)
+        .padding(Theme.Space.s)
+        .background(Theme.Palette.surface, in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+        .accessibilityElement(children: .contain)
+    }
+
+    /// "+120 −34 in 5 files", only the numbers tinted.
+    private func changesLine(_ changes: AgentTurn.Result.Changes) -> some View {
+        let added = Text("+\(changes.added)").foregroundStyle(Theme.Palette.success)
+        let removed = Text("\u{2212}\(changes.removed)").foregroundStyle(Theme.Palette.danger)
+        let files = changes.files == 1 ? "1 file" : "\(changes.files) files"
+        return Text("\(added)\u{00A0}\(removed) \(Text("in \(files)").foregroundStyle(Theme.Palette.muted))")
+            .monospacedDigit()
+            .accessibilityLabel("\(changes.added) lines added, \(changes.removed) removed, in \(files)")
+    }
+
+    /// "Tests passed", "Tests failed" or, when its result isn't known, "Tests
+    /// ran", then the command as it ran.
+    private func testsLine(_ tests: AgentTurn.Result.Tests) -> some View {
+        let verdict = Self.verdict(tests.passed)
+        let command = Text(tests.command).font(Theme.Typeface.mono(.footnote)).foregroundStyle(Theme.Palette.muted)
+        return HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
+            Image(systemName: verdict.symbol).foregroundStyle(verdict.tint)
+            Text("\(Text(verdict.word).foregroundStyle(verdict.tint)) \(command)").lineLimit(2)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private static func verdict(_ passed: Bool?) -> (word: String, symbol: String, tint: Color) {
+        switch passed {
+        case true: ("Tests passed", "checkmark.circle", Theme.Palette.success)
+        case false: ("Tests failed", "xmark.circle", Theme.Palette.danger)
+        case nil: ("Tests ran", "circle.dashed", Theme.Palette.muted)
+        }
     }
 }
 

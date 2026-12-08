@@ -4,6 +4,21 @@ import Testing
 @testable import RepowireKit
 
 struct TurnSummaryTests {
+    @Test func `a finished turn reads its done card, an unknown verdict as nil`() throws {
+        let raw = #"""
+            {"session_id":"s1","turn_id":"a7","started_at":"2026-12-08T10:00:00Z","ended_at":"2026-12-08T10:03:00Z","tools":6,"subagents":1,
+             "result":{"changes":{"added":120,"removed":34,"files":5},
+                       "tests":{"command":"go test ./...","passed":null},"pr":"https://github.com/o/r/pull/1072"}}
+            """#
+        let turn = try RelayAPI.decoder.decode(AgentTurn.self, from: Data(raw.utf8))
+        #expect(turn.result?.changes == AgentTurn.Result.Changes(added: 120, removed: 34, files: 5))
+        #expect(turn.result?.tests == AgentTurn.Result.Tests(command: "go test ./...", passed: nil))
+        #expect(turn.result?.prNumber == "#1072")
+        let bare = #"{"session_id":"s1","turn_id":"a8","started_at":"2026-12-08T10:00:00Z","tools":0,"subagents":0}"#
+        let plain = try RelayAPI.decoder.decode(AgentTurn.self, from: Data(bare.utf8))
+        #expect(plain.result == nil)
+    }
+
     private let clock: (Date) -> String = { _ in "5:38" }
 
     private func turn(_ start: String, _ end: String?, tools: Int, subagents: Int) -> AgentTurn {

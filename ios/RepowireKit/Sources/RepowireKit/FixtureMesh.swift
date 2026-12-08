@@ -111,7 +111,10 @@ public actor FixtureMesh: MeshService {
         turns = [
             "inb-3": AgentTurn(sessionId: "s-backend", turnId: "t5", startedAt: stamp(3), tools: 1, subagents: 1),
             "inb-4": AgentTurn(
-                sessionId: "s-orchestrator", turnId: "t9", startedAt: stamp(4), endedAt: stamp(1), tools: 3, subagents: 1),
+                sessionId: "s-orchestrator", turnId: "t9", startedAt: stamp(4), endedAt: stamp(1), tools: 3, subagents: 1,
+                result: AgentTurn.Result(
+                    changes: .init(added: 120, removed: 34, files: 5), tests: .init(command: "go test -race ./...", passed: true),
+                    pr: "https://github.com/example/repowire/pull/1072")),
         ]
         inboxItems = [
             InboxItem(

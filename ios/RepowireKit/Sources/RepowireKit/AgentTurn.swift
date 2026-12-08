@@ -12,14 +12,63 @@ public struct AgentTurn: Codable, Hashable, Sendable {
     public var tools: Int
     /// The calls that started a subagent.
     public var subagents: Int
+    /// A finished turn's done card, from its own tool calls; absent while it
+    /// runs or when it changed, tested and opened nothing.
+    public var result: Result?
 
-    public init(sessionId: String, turnId: String, startedAt: String, endedAt: String? = nil, tools: Int, subagents: Int) {
+    public init(
+        sessionId: String, turnId: String, startedAt: String, endedAt: String? = nil, tools: Int, subagents: Int, result: Result? = nil
+    ) {
         self.sessionId = sessionId
         self.turnId = turnId
         self.startedAt = startedAt
         self.endedAt = endedAt
         self.tools = tools
         self.subagents = subagents
+        self.result = result
+    }
+
+    /// What the turn did, each part absent when it didn't.
+    public struct Result: Codable, Hashable, Sendable {
+        public var changes: Changes?
+        public var tests: Tests?
+        public var pr: String?
+
+        public init(changes: Changes? = nil, tests: Tests? = nil, pr: String? = nil) {
+            self.changes = changes
+            self.tests = tests
+            self.pr = pr
+        }
+
+        public struct Changes: Codable, Hashable, Sendable {
+            public var added: Int
+            public var removed: Int
+            public var files: Int
+
+            public init(added: Int, removed: Int, files: Int) {
+                self.added = added
+                self.removed = removed
+                self.files = files
+            }
+        }
+
+        /// The turn's last test run. `passed` is nil when its result isn't
+        /// known (a pipe or a later step after it): it ran, no verdict.
+        public struct Tests: Codable, Hashable, Sendable {
+            public var command: String
+            public var passed: Bool?
+
+            public init(command: String, passed: Bool?) {
+                self.command = command
+                self.passed = passed
+            }
+        }
+
+        /// The pull request's number, from its URL: "#1072".
+        public var prNumber: String? {
+            guard let pr, let last = URL(string: pr)?.lastPathComponent, Int(last) != nil else { return nil }
+            return "#\(last)"
+        }
     }
 
     /// The timeline's anchor for it (`around`), as its items name turns.

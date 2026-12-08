@@ -852,6 +852,21 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(running.label.contains(":"), "A running turn has no clock time yet: \(running.label)")
     }
 
+    /// A finished turn that changed, tested or opened something shows its
+    /// done card under its line: what it changed, its tests, its PR.
+    func testAFinishedTurnShowsItsDoneCard() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        let card = app.buttons["turn.result"].waitToAppear()
+        XCTAssertTrue(card.label.contains("120 lines added, 34 removed, in 5 files"), card.label)
+        XCTAssertTrue(card.label.contains("Tests passed"), card.label)
+        XCTAssertEqual(app.descendants(matching: .any)["turn.pr"].waitToAppear().label, "Pull request #1072")
+        // A running turn has none yet.
+        app.chat(with: "backend")
+        app.element("question.ask-backend-1").waitToAppear()
+        XCTAssertFalse(app.buttons["turn.result"].exists, "A running turn has no done card")
+    }
+
     /// Tapping a turn line opens the agent's Expanded view at that turn,
     /// whose header counts the same way.
     func testATurnLineOpensExpandedAtThatTurn() {
