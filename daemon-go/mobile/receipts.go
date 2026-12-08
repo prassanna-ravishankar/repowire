@@ -2,6 +2,8 @@ package mobile
 
 import (
 	"context"
+	"errors"
+	"log"
 	"strconv"
 	"sync"
 )
@@ -101,8 +103,8 @@ func (b *Slack) noteSent(ctx context.Context, item, ts string) {
 }
 
 // markRead puts :eyes: on the human's message here once an agent has read
-// it. Without the optional reactions:write scope there is no receipt: words
-// for every read would bury the thread.
+// it. Without the reactions:write scope there is no receipt (words for every
+// read would bury the thread), and the log says so once.
 func (b *Slack) markRead(ctx context.Context, event map[string]any) {
 	if ref := b.receipts.readNow(readItem(event, "slack")); ref != "" {
 		b.reactRead(ctx, ref)
@@ -110,5 +112,11 @@ func (b *Slack) markRead(ctx context.Context, event map[string]any) {
 }
 
 func (b *Slack) reactRead(ctx context.Context, ts string) {
-	_ = b.botAPI(ctx, "reactions.add", map[string]any{"channel": b.channel, "timestamp": ts, "name": "eyes"}, nil)
+	err := b.botAPI(ctx, "reactions.add", map[string]any{"channel": b.channel, "timestamp": ts, "name": "eyes"}, nil)
+	var slackErr *slackError
+	if errors.As(err, &slackErr) && slackErr.msg == "missing_scope" {
+		b.noReceipts.Do(func() {
+			log.Printf("slack: no read receipts: the bot token lacks reactions:write; add it and reinstall the app")
+		})
+	}
 }

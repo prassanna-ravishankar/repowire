@@ -274,7 +274,7 @@ func (b *Telegram) rememberOptions(key string, ids []string) {
 // onInboxCallback handles "o:<id>:<n>" (choice) and "a:<id>" (Done).
 // "s:<id>" (seen) is no longer rendered but still works on messages already
 // in a chat.
-func (b *Telegram) onInboxCallback(ctx context.Context, data string) error {
+func (b *Telegram) onInboxCallback(ctx context.Context, data string, messageID int64) error {
 	parts := strings.Split(data, ":")
 	if len(parts) < 2 {
 		return nil
@@ -289,7 +289,7 @@ func (b *Telegram) onInboxCallback(ctx context.Context, data string) error {
 		}
 		return nil
 	case "a":
-		return b.replyInbox(ctx, id, map[string]any{"surface": "telegram", "text": ""}, "✓ Done")
+		return b.replyInbox(ctx, id, messageID, map[string]any{"surface": "telegram", "text": ""}, "✓ Done")
 	case "o":
 		if len(parts) != 3 {
 			return nil
@@ -301,18 +301,31 @@ func (b *Telegram) onInboxCallback(ctx context.Context, data string) error {
 		if index < 0 || index >= len(ids) {
 			return b.send(ctx, "That choice is no longer available.", nil)
 		}
-		return b.replyInbox(ctx, id, map[string]any{"surface": "telegram", "option_id": ids[index]}, "✓ Answered")
+		return b.replyInbox(ctx, id, messageID, map[string]any{"surface": "telegram", "option_id": ids[index]}, "✓ Answered")
 	}
 	return nil
 }
 
-func (b *Telegram) replyInbox(ctx context.Context, id string, payload map[string]any, done string) error {
+// replyInbox replies on item id from a tap on messageID: once it lands, the
+// message's buttons go (there is nothing left to tap) and done says so.
+func (b *Telegram) replyInbox(ctx context.Context, id string, messageID int64, payload map[string]any, done string) error {
 	var result map[string]any
 	resp, err := b.daemon.JSON(ctx, http.MethodPost, "/inbox/"+id+"/reply", payload, &result)
 	if err != nil || resp.StatusCode >= 300 {
 		return b.send(ctx, "✗ Reply failed: "+daemonDetail(result, resp, err), nil)
 	}
+	b.clearKeyboard(ctx, messageID)
 	return b.send(ctx, done, nil)
+}
+
+// clearKeyboard takes the buttons off messageID. A message without buttons
+// answers "not modified"; that is fine.
+func (b *Telegram) clearKeyboard(ctx context.Context, messageID int64) {
+	if messageID == 0 {
+		return
+	}
+	_ = b.call(ctx, "editMessageReplyMarkup", map[string]any{"chat_id": b.chatID, "message_id": messageID,
+		"reply_markup": map[string]any{"inline_keyboard": []any{}}}, nil)
 }
 
 // onReply sends a Telegram reply-to as a reply on the inbox item that message
@@ -581,9 +594,7 @@ func (b *Telegram) onInboxResolved(ctx context.Context, message map[string]any) 
 		return nil
 	}
 	for _, ref := range refs {
-		// A message without buttons answers "not modified"; that is fine.
-		_ = b.call(ctx, "editMessageReplyMarkup", map[string]any{"chat_id": b.chatID, "message_id": ref,
-			"reply_markup": map[string]any{"inline_keyboard": []any{}}}, nil)
+		b.clearKeyboard(ctx, ref)
 	}
 	note := resolvedNote(message)
 	return b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": note,

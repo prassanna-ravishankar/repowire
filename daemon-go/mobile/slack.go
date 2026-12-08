@@ -30,6 +30,9 @@ type Slack struct {
 	// receipts pairs the human's sends here with their messages, for
 	// :eyes: once an agent reads them (receipts.go).
 	receipts readReceipts
+	// noReceipts is set once Slack refused a receipt for want of the
+	// reactions:write scope, so the log says so once.
+	noReceipts sync.Once
 
 	// inbox carries inbox_item frames from the daemon read loop to one
 	// worker, so a slow Slack call never stalls the socket and items render
@@ -55,6 +58,12 @@ func NewSlack(botToken, appToken, channel string, daemon *DaemonPeer) *Slack {
 		options: map[string][]string{}, inbox: make(chan map[string]any, 64),
 		pushTimeout: 45 * time.Second, retryDelay: time.Second, writeFrame: daemon.Write,
 	}
+}
+
+// WithAPIBase points the bridge at another Web API host, such as a test's.
+func (b *Slack) WithAPIBase(url string) *Slack {
+	b.apiBase = url
+	return b
 }
 
 func (b *Slack) Run(ctx context.Context) error {

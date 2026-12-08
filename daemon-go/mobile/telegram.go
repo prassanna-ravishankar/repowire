@@ -64,6 +64,13 @@ func NewTelegram(token, chatID string, daemon *DaemonPeer) *Telegram {
 	}
 }
 
+// WithAPIBase points the bridge at another Bot API server: a self-hosted
+// one, or a test's.
+func (b *Telegram) WithAPIBase(url string) *Telegram {
+	b.apiBase = url
+	return b
+}
+
 func (b *Telegram) Run(ctx context.Context) error {
 	if b.token == "" || b.chatID == "" {
 		return fmt.Errorf("TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are required")
@@ -302,7 +309,7 @@ func (b *Telegram) onUpdate(ctx context.Context, update map[string]any) error {
 		if strings.HasPrefix(textField(callback, "data"), "ag:") {
 			return b.agentCallback(ctx, callback, message)
 		}
-		return b.onCallback(ctx, textField(callback, "data"))
+		return b.onCallback(ctx, textField(callback, "data"), int64(numberOrZero(message["message_id"])))
 	}
 	message, _ := update["message"].(map[string]any)
 	if !b.matchesChat(message) {
@@ -352,10 +359,11 @@ func (b *Telegram) matchesChat(message map[string]any) bool {
 	return fmt.Sprint(chat["id"]) == b.chatID
 }
 
-func (b *Telegram) onCallback(ctx context.Context, data string) error {
+// onCallback handles a button tap on messageID (0 when unknown).
+func (b *Telegram) onCallback(ctx context.Context, data string, messageID int64) error {
 	switch {
 	case strings.HasPrefix(data, "ix:"):
-		return b.onInboxCallback(ctx, strings.TrimPrefix(data, "ix:"))
+		return b.onInboxCallback(ctx, strings.TrimPrefix(data, "ix:"), messageID)
 	case strings.HasPrefix(data, "ack:"):
 		cid := strings.TrimPrefix(data, "ack:")
 		var result map[string]any
@@ -363,6 +371,7 @@ func (b *Telegram) onCallback(ctx context.Context, data string) error {
 		if err != nil || resp.StatusCode >= 300 {
 			return fmt.Errorf("ack %s failed", shortID(cid))
 		}
+		b.clearKeyboard(ctx, messageID)
 		return b.send(ctx, "✓ Done", nil)
 	case strings.HasPrefix(data, "deny:"):
 		return b.answer(ctx, strings.TrimPrefix(data, "deny:"), "", "denied")

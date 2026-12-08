@@ -307,7 +307,7 @@ func TestTelegramInboxButtonsReplyAndMarkRead(t *testing.T) {
 		"ix:o:inb-7:1": {path: "/inbox/inb-7/reply", payload: map[string]any{"surface": "telegram", "option_id": "no"}},
 		"ix:s:inb-7":   {path: "/inbox/inb-7/read", payload: map[string]any{"surface": "telegram"}},
 	} {
-		if err := bot.onCallback(context.Background(), data); err != nil {
+		if err := bot.onCallback(context.Background(), data, 0); err != nil {
 			t.Fatal(err)
 		}
 		got := <-requests

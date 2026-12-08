@@ -16,7 +16,10 @@ Use Telegram for personal phone control and file uploads. Use the dashboard for 
 
 Create a Slack app with:
 
-- Bot token (`xoxb-...`) with `chat:write`, plus history scopes for the watched channel type. Optional: `reactions:write`, so a message you send gets a 👍 once it is in and :eyes: once its agent has read it, as on Telegram; without it the bot confirms sending in the message's thread and shows no read receipt.
+- Bot token (`xoxb-...`) with `chat:write` and `reactions:write`, plus history scopes for the watched channel type. `reactions:write` gives a message you send a 👍 once it is in and :eyes: once its agent has read it, as on Telegram. Without it the bot confirms sending in the message's thread, shows no read receipt, and logs that once.
+
+!!! note "Existing installs"
+    A Slack app installed before read receipts lacks `reactions:write`. Add the scope under **OAuth & Permissions** and reinstall the app to the workspace to get receipts.
 - App-level token (`xapp-...`) with `connections:write`.
 - Channel ID (`C...`) for the channel the bot watches.
 
