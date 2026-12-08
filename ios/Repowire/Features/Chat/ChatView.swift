@@ -43,6 +43,7 @@ struct ChatView: View {
                 .safeAreaBar(edge: .bottom) { bottomBar }
                 // Outside the bar, so the strip never takes from its own share.
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { room = $0 }
+                .environment(\.askRoom, room)
                 // The agent's Simplified view; Expanded opens its work.
                 .safeAreaBar(edge: .top) {
                     if let key, let peer = model.peer(id: key) {

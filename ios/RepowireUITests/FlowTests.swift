@@ -184,6 +184,27 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["readText.body"].waitToAppear().label.contains("state.db fixtures"))
     }
 
+    /// Chat's open approval at the largest text keeps to the same rule: a
+    /// third of the screen, its chips on one row in view, its body read whole on a tap.
+    func testAtTheLargestTextChatsApprovalTakesAThird() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        app.chat(with: "backend")
+        let cards = app.descendants(matching: .any).matching(identifier: "question.ask-backend-1")
+        let shown = NSPredicate { _, _ in cards.allElementsBoundByIndex.contains { $0.buttons["question.allow"].isHittable } }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], timeout: 10), .completed)
+        Thread.sleep(forTimeInterval: 1)
+        guard let card = cards.allElementsBoundByIndex.first(where: { $0.buttons["question.allow"].isHittable }) else { return }
+        XCTAssertLessThanOrEqual(card.frame.height, app.frame.height / 3 + 40, "The card takes about a third: \(card.frame)")
+        let allow = card.buttons["question.allow"]
+        let deny = card.buttons["question.deny"]
+        XCTAssertEqual(allow.frame.midY, deny.frame.midY, accuracy: 2, "Its chips on one row: \(deny.frame) \(allow.frame)")
+        XCTAssertLessThanOrEqual(allow.frame.maxY, app.visibleComposer().frame.minY, "Allow above the composer: \(allow.frame)")
+        // Its body gives way; a tap reads it all.
+        card.descendants(matching: .any)["question.body"].tap()
+        XCTAssertTrue(app.staticTexts["readText.body"].waitToAppear().label.contains("state.db fixtures"))
+    }
+
     /// A choice waits as a card, and the composer stays a new message: only
     /// a question without options takes a written answer, as on the web.
     func testAChoiceWaitsAsACardNotAsAReply() {
@@ -441,8 +462,8 @@ final class FlowTests: XCTestCase {
     }
 
     /// At the largest text, a thread whose last row is an approval opens at
-    /// its end: the card's actions are in view above the composer. Scrolled
-    /// up, the jump button sits clear of the composer, never on it.
+    /// its end: the card's actions are in view above the composer. A long
+    /// thread scrolled up has its jump button clear of the composer, never on it.
     func testAtTheLargestTextAnApprovalOpensWithItsActionsInView() {
         let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
         app.launch()
@@ -456,6 +477,8 @@ final class FlowTests: XCTestCase {
         wait(for: [XCTNSPredicateExpectation(predicate: inView, object: nil)], timeout: 10)
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "Opened at its end")
 
+        // That thread fits now the card takes a third; a longer one scrolls.
+        app.chat(with: "orchestrator")
         app.swipeDown()
         let jump = app.buttons["conversation.jump"].waitToAppear()
         XCTAssertLessThanOrEqual(jump.frame.maxY, field.frame.minY - 4, "The jump button sits clear above the composer")
