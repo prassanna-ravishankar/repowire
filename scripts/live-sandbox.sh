@@ -14,6 +14,8 @@ export TMUX_TMPDIR="$SB/tmx"
 export SB SB_PORT SB_SOCK="$SB/tmx/sandbox.sock"
 export REPOWIRE_AUTH_TOKEN="$(openssl rand -hex 24)"
 export REPOWIRE_DAEMON_URL="http://127.0.0.1:$SB_PORT"
+# Commands that read the address from config (status --check) use the port.
+export REPOWIRE_DAEMON__PORT="$SB_PORT"
 export REPOWIRE_DAEMON_WS_URL="ws://127.0.0.1:$SB_PORT/ws"
 sb_repowire() { HOME="$SB/home" "${SB_BIN:-repowire}" "$@"; }
 sb_tmux() { tmux -S "$SB_SOCK" "$@"; }
