@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,7 +55,9 @@ type tokenStore struct {
 	// registered holds the hashes already recorded by this process.
 	keys       keyRegistry
 	registered sync.Map
-	keyLog     keyLog
+	keyLimit   *clientLimit // new keys, per client; see record
+	keyLog     keyLog       // store failures
+	limitLog   keyLog       // keys left for a later dial by keyLimit
 }
 
 // errShareStore is a share database failure; callers answer 503 rather than
@@ -62,7 +65,7 @@ type tokenStore struct {
 var errShareStore = errors.New("share store unavailable")
 
 func newTokenStore() *tokenStore {
-	return &tokenStore{shares: map[string]ShareToken{}, homes: map[string]homeRow{}, keys: newMemoryKeys()}
+	return &tokenStore{shares: map[string]ShareToken{}, homes: map[string]homeRow{}, keys: newMemoryKeys(), keyLimit: newKeyRecordLimit()}
 }
 
 func randomID(prefix string, bytes int) string {
@@ -75,9 +78,9 @@ func randomID(prefix string, bytes int) string {
 
 // Relay keys are bearer capabilities: the entire secret defines the namespace.
 // Never let the public registration endpoint choose another user's identity.
-func (s *tokenStore) register(_ string) APIKey {
+func (s *tokenStore) register(r *http.Request) APIKey {
 	key := randomID("rw_", 24)
-	s.record(secretHash(key), keyMinted)
+	s.record(r, secretHash(key), keyMinted)
 	result, _ := s.validate(key)
 	return result
 }

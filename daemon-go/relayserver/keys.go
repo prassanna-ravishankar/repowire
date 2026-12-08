@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,6 +33,8 @@ const (
 // keyRegistry stores keyRecords. It is the relay's one view of key storage,
 // so a store other than SQLite (Durable Objects) plugs in here alone.
 type keyRegistry interface {
+	// lookup returns the stored record of a key hash, if any.
+	lookup(ctx context.Context, hash string) (keyRecord, bool, error)
 	// ensure stores rec unless its hash is stored already, and returns the
 	// stored record either way: the first record of a key wins.
 	ensure(ctx context.Context, rec keyRecord) (keyRecord, error)
@@ -49,6 +52,13 @@ type memoryKeys struct {
 
 func newMemoryKeys() *memoryKeys {
 	return &memoryKeys{byHash: map[string]keyRecord{}, ids: map[string]bool{}}
+}
+
+func (m *memoryKeys) lookup(_ context.Context, hash string) (keyRecord, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.byHash[hash]
+	return rec, ok, nil
 }
 
 func (m *memoryKeys) ensure(_ context.Context, rec keyRecord) (keyRecord, error) {
@@ -69,21 +79,33 @@ type sqliteKeys struct{ db *sql.DB }
 
 const keysTable = `CREATE TABLE IF NOT EXISTS relay_keys (key_hash TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_id TEXT NOT NULL UNIQUE, origin TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER)`
 
+func (k sqliteKeys) lookup(ctx context.Context, hash string) (keyRecord, bool, error) {
+	var stored keyRecord
+	var created int64
+	var expires, revoked sql.NullInt64
+	err := k.db.QueryRowContext(ctx, `SELECT key_hash,tenant_id,key_id,origin,created_at,expires_at,revoked_at FROM relay_keys WHERE key_hash=?`, hash).
+		Scan(&stored.KeyHash, &stored.TenantID, &stored.KeyID, &stored.Origin, &created, &expires, &revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return keyRecord{}, false, nil
+	}
+	if err != nil {
+		return keyRecord{}, false, err
+	}
+	stored.CreatedAt = time.Unix(0, created).UTC()
+	stored.ExpiresAt, stored.RevokedAt = timeOf(expires), timeOf(revoked)
+	return stored, true, nil
+}
+
 func (k sqliteKeys) ensure(ctx context.Context, rec keyRecord) (keyRecord, error) {
 	if _, err := k.db.ExecContext(ctx, `INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,created_at,expires_at,revoked_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(key_hash) DO NOTHING`,
 		rec.KeyHash, rec.TenantID, rec.KeyID, rec.Origin, rec.CreatedAt.UnixNano(), nanos(rec.ExpiresAt), nanos(rec.RevokedAt)); err != nil {
 		return keyRecord{}, err
 	}
-	var stored keyRecord
-	var created int64
-	var expires, revoked sql.NullInt64
-	if err := k.db.QueryRowContext(ctx, `SELECT key_hash,tenant_id,key_id,origin,created_at,expires_at,revoked_at FROM relay_keys WHERE key_hash=?`, rec.KeyHash).
-		Scan(&stored.KeyHash, &stored.TenantID, &stored.KeyID, &stored.Origin, &created, &expires, &revoked); err != nil {
-		return keyRecord{}, err
+	stored, ok, err := k.lookup(ctx, rec.KeyHash)
+	if err == nil && !ok {
+		err = sql.ErrNoRows
 	}
-	stored.CreatedAt = time.Unix(0, created).UTC()
-	stored.ExpiresAt, stored.RevokedAt = timeOf(expires), timeOf(revoked)
-	return stored, nil
+	return stored, err
 }
 
 func nanos(t *time.Time) any {
@@ -118,19 +140,34 @@ func (l *keyLog) printf(format string, args ...any) {
 
 // record registers a key a daemon dialled with, or that register made, once
 // per process: after its first success the hash is in registered and no
-// store call follows. A store failure is logged and changes nothing the
-// caller sees: the registry records keys, it does not yet decide which are
-// accepted.
-func (s *tokenStore) record(hash, origin string) {
+// store call follows. A key already stored costs one lookup. Only a key new
+// to the store spends the client's keyLimit: each such key adds a row, and
+// any well-formed key can dial or be registered, so rows would otherwise
+// grow as fast as anyone sends keys. Over the limit, or when the store
+// fails, nothing changes for the caller (the registry records keys; it does
+// not decide which are accepted), the relay logs it at most once a minute,
+// and a later dial records the key.
+func (s *tokenStore) record(r *http.Request, hash, origin string) {
 	if _, ok := s.registered.Load(hash); ok {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), keyRegistryTimeout)
 	defer cancel()
-	rec := keyRecord{KeyHash: hash, TenantID: "token-" + hash, KeyID: randomID("key_", 12), Origin: origin, CreatedAt: time.Now().UTC()}
-	if _, err := s.keys.ensure(ctx, rec); err != nil {
+	_, known, err := s.keys.lookup(ctx, hash)
+	if err != nil {
 		s.keyLog.printf("relay: key registry: %v", err)
 		return
+	}
+	if !known {
+		if !s.keyLimit.allow(r) {
+			s.limitLog.printf("relay: key registry: new-key limit reached; such keys are recorded on a later dial")
+			return
+		}
+		rec := keyRecord{KeyHash: hash, TenantID: "token-" + hash, KeyID: randomID("key_", 12), Origin: origin, CreatedAt: time.Now().UTC()}
+		if _, err := s.keys.ensure(ctx, rec); err != nil {
+			s.keyLog.printf("relay: key registry: %v", err)
+			return
+		}
 	}
 	s.registered.Store(hash, struct{}{})
 }

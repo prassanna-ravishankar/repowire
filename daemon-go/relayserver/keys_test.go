@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -107,9 +108,9 @@ func TestADaemonDialRecordsItsKeyOnce(t *testing.T) {
 // A key from register is minted, and stays minted when its daemon dials.
 func TestARegisteredKeyIsMinted(t *testing.T) {
 	store := durableStore(t, filepath.Join(t.TempDir(), "state.db"))
-	key := store.register("")
-	store.registered.Clear()                   // a later process, which has not seen the key
-	store.record(secretHash(key.Key), keySeen) // its daemon's first dial
+	key := store.register(httptest.NewRequest(http.MethodPost, "/api/v1/register", nil))
+	store.registered.Clear()                                                                          // a later process, which has not seen the key
+	store.record(httptest.NewRequest(http.MethodGet, "/ws/relay", nil), secretHash(key.Key), keySeen) // its daemon's first dial
 	var origin string
 	if err := store.db.QueryRow(`SELECT origin FROM relay_keys WHERE key_hash=?`, secretHash(key.Key)).Scan(&origin); err != nil || origin != keyMinted {
 		t.Fatalf("origin = %q, %v; want minted", origin, err)
@@ -135,7 +136,7 @@ func TestAFailingRegistryStillLetsTheDaemonIn(t *testing.T) {
 func TestKeysSurviveARestartByHashOnly(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	const key = "rw_durable-key-with-entropy"
-	durableStore(t, path).record(secretHash(key), keySeen)
+	durableStore(t, path).record(httptest.NewRequest(http.MethodGet, "/ws/relay", nil), secretHash(key), keySeen)
 	after := durableStore(t, path)
 	var n int
 	var row string
@@ -147,5 +148,48 @@ func TestKeysSurviveARestartByHashOnly(t *testing.T) {
 	}
 	if strings.Contains(row, key) || strings.Contains(row, strings.TrimPrefix(key, "rw_")) {
 		t.Fatal("relay_keys holds the raw key")
+	}
+}
+
+// A burst of new keys from one address records only up to the per-client
+// limit, and every dial still succeeds. A key left out is not cached, so a
+// later dial records it once the limit allows.
+func TestABurstOfNewKeysRecordsOnlyUpToTheLimit(t *testing.T) {
+	s := New("")
+	server := httptest.NewServer(s.Handler())
+	t.Cleanup(server.Close)
+	keys := []string{}
+	for i := range 6 {
+		key := "rw_burst-key-number-" + strconv.Itoa(i)
+		keys = append(keys, key)
+		connectDaemonAs(t, server.URL, key, "machine-"+strconv.Itoa(i)) // fails the test if refused
+	}
+	stored := s.tokens.keys.(*memoryKeys)
+	if n := len(stored.byHash); n != 3 {
+		t.Fatalf("rows after 6 new keys from one address = %d, want the per-client limit of 3", n)
+	}
+	s.tokens.keyLimit = newKeyRecordLimit() // the minute has passed
+	connectDaemonAs(t, server.URL, keys[5], "machine-5-again")
+	if _, ok := stored.byHash[secretHash(keys[5])]; !ok {
+		t.Fatal("a key left out by the limit was not recorded on a later dial")
+	}
+}
+
+// A key already in the store is recorded without spending the limit, so a
+// relay restart does not use up the budget on keys it already has.
+func TestAStoredKeySpendsNoLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	before := durableStore(t, path)
+	dial := httptest.NewRequest(http.MethodGet, "/ws/relay", nil)
+	for i := range 3 {
+		before.record(dial, secretHash("rw_known-key-"+strconv.Itoa(i)), keySeen)
+	}
+	after := durableStore(t, path) // a new process: nothing cached, a fresh limit
+	for i := range 3 {
+		after.record(dial, secretHash("rw_known-key-"+strconv.Itoa(i)), keySeen)
+	}
+	after.record(dial, secretHash("rw_a-new-key"), keySeen)
+	if _, ok := after.registered.Load(secretHash("rw_a-new-key")); !ok {
+		t.Fatal("known keys spent the limit: a new key after them was not recorded")
 	}
 }

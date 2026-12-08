@@ -292,7 +292,7 @@ func TestFullRelaySecretIdentity(t *testing.T) {
 	if again.UserID != a.UserID {
 		t.Fatal("identity changes on restart")
 	}
-	registered := s.register(a.UserID)
+	registered := s.register(httptest.NewRequest(http.MethodPost, "/api/v1/register", nil))
 	if registered.UserID == a.UserID {
 		t.Fatal("public registration impersonates principal")
 	}

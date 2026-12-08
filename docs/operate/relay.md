@@ -64,9 +64,15 @@ a `relay_homes` table.
 one row for each key a daemon has dialled with, or `/api/v1/register` has
 issued. A row stores the key's SHA-256 hash, its tenant, a public key id, and
 whether the relay issued the key (`minted`) or first met it in use (`seen`). It
-never stores the key itself. The table changes nothing yet: the relay accepts
-and refuses the same keys as before, and a key whose row cannot be written is
-still accepted. Later releases use it for key rotation and expiry.
+never stores the key itself. Any well-formed key can dial or be registered,
+so new rows are rate-limited per client (3, then one a minute) and overall (20,
+then one a second). Behind Google's load balancer the client address comes from
+the same settings as OAuth registration (`REPOWIRE_RELAY_OAUTH_PROXY_MODE`,
+`REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP`). A key over the limit is recorded on
+a later dial, and a key already in the table costs nothing. The table changes
+nothing yet: the relay accepts and refuses the same keys as before, a dial over
+the limit still connects, and a key whose row cannot be written is still
+accepted. Later releases use it for key rotation and expiry.
 
 ### Tunneled frame size
 
