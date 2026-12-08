@@ -170,6 +170,14 @@ func enableDaemonMCP(relay bool) error {
 			relayConfig["api_key"] = "rw_" + randomToken()
 		}
 	}
+	// The old default relay URL never reached the relay (#1067). Dropping it
+	// lets the current default apply, so a config that never chose a relay
+	// keeps following the default.
+	if relayConfig, ok := data["relay"].(map[string]any); ok {
+		if value, _ := relayConfig["url"].(string); config.IsLegacyRelayURL(value) {
+			delete(relayConfig, "url")
+		}
+	}
 	raw, err := yaml.Marshal(data)
 	if err != nil {
 		return err

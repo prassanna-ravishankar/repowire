@@ -17,8 +17,17 @@ import (
 const (
 	defaultHost     = "127.0.0.1"
 	defaultPort     = 8377
-	defaultRelayURL = "wss://repowire.io"
+	defaultRelayURL = "wss://relay.repowire.io"
+	// LegacyRelayURL is the default before #1067. repowire.io is the landing
+	// site, which answers /ws/relay with a 404, so a config holding it never
+	// reached the relay.
+	LegacyRelayURL = "wss://repowire.io"
 )
+
+// IsLegacyRelayURL reports whether url is the old default relay URL.
+func IsLegacyRelayURL(url string) bool {
+	return strings.TrimRight(url, "/") == LegacyRelayURL
+}
 
 type Config struct {
 	Daemon      DaemonConfig      `yaml:"daemon"`
@@ -767,6 +776,10 @@ func normalize(cfg *Config) {
 	}
 	if cfg.Relay.URL == "" {
 		cfg.Relay.URL = defaultRelayURL
+	}
+	if IsLegacyRelayURL(cfg.Relay.URL) {
+		cfg.Relay.URL = defaultRelayURL
+		cfg.Warnings = append(cfg.Warnings, "config: relay.url "+LegacyRelayURL+" is the old default, which never reaches the relay; using "+defaultRelayURL+" (run repowire setup to rewrite it)")
 	}
 	defaults := Defaults().Retention
 	if cfg.Retention.Copies < 0 {

@@ -24,7 +24,7 @@ Or start the daemon with relay enabled:
 repowire daemon run --relay
 ```
 
-The daemon opens an outbound WebSocket to `wss://repowire.io/ws/relay`. An API key is generated on first run and written to `~/.repowire/config.yaml` under `relay.api_key`. The daemon sends the key in the dial's `Authorization` header, not in the URL, so it stays out of proxy and load balancer logs.
+The daemon opens an outbound WebSocket to `wss://relay.repowire.io/ws/relay`. `wss://repowire.io`, the default before v0.23.6, is the landing site and never reached the relay. The daemon treats a `relay.url` still holding it as the new default and warns, and `repowire setup` or `repowire update` removes it from `config.yaml`. An API key is generated on first run and written to `~/.repowire/config.yaml` under `relay.api_key`. The daemon sends the key in the dial's `Authorization` header, not in the URL, so it stays out of proxy and load balancer logs.
 
 Open:
 

@@ -1023,3 +1023,27 @@ func TestInboxQuietLines(t *testing.T) {
 		t.Fatalf("lines = %q, want [%q]", lines, want)
 	}
 }
+
+// Setup drops the old default relay URL from config.yaml, so the current
+// default applies (#1067), and leaves a relay URL the owner chose.
+func TestSetupDropsTheOldDefaultRelayURL(t *testing.T) {
+	for stored, want := range map[string]any{"wss://repowire.io": nil, "wss://repowire.io/": nil, "wss://relay.example.test": "wss://relay.example.test"} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		t.Setenv("REPOWIRE_CONFIG", path)
+		if err := os.WriteFile(path, []byte("relay:\n  enabled: true\n  url: "+stored+"\n  api_key: rw_kept-key-value\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := enableDaemonMCP(false); err != nil {
+			t.Fatal(err)
+		}
+		var data map[string]any
+		raw, _ := os.ReadFile(path)
+		if err := yaml.Unmarshal(raw, &data); err != nil {
+			t.Fatal(err)
+		}
+		relay := data["relay"].(map[string]any)
+		if relay["url"] != want || relay["api_key"] != "rw_kept-key-value" || relay["enabled"] != true {
+			t.Errorf("%s: relay after setup = %v, want url %v and the rest kept", stored, relay, want)
+		}
+	}
+}
