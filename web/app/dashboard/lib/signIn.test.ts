@@ -16,16 +16,16 @@ describe("signedIn", () => {
   it("is false when the relay redirects to sign in", async () => {
     const fetchMock = answer({ type: "opaqueredirect", status: 0 });
     expect(await signedIn("")).toBe(false);
-    expect(fetchMock).toHaveBeenCalledWith("/health", expect.objectContaining({ redirect: "manual" }));
+    expect(fetchMock).toHaveBeenCalledWith("/auth/check", expect.objectContaining({ redirect: "manual" }));
   });
 
-  it("is false on 401", async () => {
+  it("is false when the relay refuses the cookie (401)", async () => {
     answer({ status: 401 });
     expect(await signedIn("")).toBe(false);
   });
 
   it("is true for an answer that is not about sign-in", async () => {
-    for (const status of [200, 404, 503]) {
+    for (const status of [204, 404, 503]) {
       answer({ status });
       expect(await signedIn("")).toBe(true);
     }
