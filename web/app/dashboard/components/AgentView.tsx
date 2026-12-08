@@ -7,7 +7,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { ArrowLeft, Check, ChevronRight, Loader2, MessageSquare, Wrench, X } from "lucide-react";
-import { cn, timeAgo } from "../lib/utils";
+import { cn, runtimeName, timeAgo } from "../lib/utils";
 import { Dot, EmptyState, InlineError, type Tone } from "../../ui";
 import { peerName, type Peer } from "../types";
 import { activityLabel } from "./AgentsView";
@@ -133,8 +133,12 @@ export function AgentView({
             <h2 className="truncate text-[15px] font-semibold text-fg">{peerName(peer)}</h2>
             <span className="hidden shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-fg-subtle sm:inline">{activityLabel(peer)}</span>
           </div>
-          <p className="mt-0.5 truncate font-mono text-[11px] text-fg-subtle">
-            {[peer.backend, peer.readOn ? `on ${peer.readOn}` : null, peer.metadata?.branch as string | undefined, peer.path].filter(Boolean).join(" · ")}
+          <p className="mt-0.5 truncate text-[11px] text-fg-subtle">
+            {peer.backend ? <span data-testid="agent-runtime">{runtimeName(peer.backend)}</span> : null}
+            {(() => {
+              const rest = [peer.readOn ? `on ${peer.readOn}` : null, peer.metadata?.branch as string | undefined, peer.path].filter(Boolean).join(" · ");
+              return rest ? <span className="font-mono">{peer.backend ? " · " : ""}{rest}</span> : null;
+            })()}
           </p>
           {peer.description ? <p className="mt-1 line-clamp-2 text-[13px] text-fg-muted">{peer.description}</p> : null}
         </div>

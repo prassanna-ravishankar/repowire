@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Bot, Play, RefreshCw, X } from "lucide-react";
-import { cn } from "../lib/utils";
+import { cn, runtimeName } from "../lib/utils";
 import { fetchOn } from "../lib/machines";
 import type { DaemonHealth, Machine, Peer } from "../types";
 import { peerName } from "../types";
@@ -202,7 +202,7 @@ export function SpawnDialog({
               setBackend(event.target.value);
               setProfile("");
             }} className={inputClass}>
-              {backendOptions(config).map((name) => <option key={name} value={name}>{name}</option>)}
+              {backendOptions(config).map((name) => <option key={name} value={name}>{runtimeName(name)}</option>)}
             </select>
           </Field>
           {profileOptions(config, backend).length > 0 && (
@@ -285,7 +285,7 @@ export function OrphanPanesList({ apiBase }: { apiBase: string }) {
               <div className="flex items-center gap-2 text-on-surface-variant">
                 <span className="font-bold text-on-surface">{p.pane_id}</span>
                 <span className={p.confidence === "hint" ? "text-primary" : "text-outline"}>
-                  {p.detected_backend}
+                  {runtimeName(p.detected_backend)}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-outline">{p.command} · {p.cwd}</span>
               </div>

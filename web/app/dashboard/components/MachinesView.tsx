@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { House, Server } from "lucide-react";
 import { capabilitiesOf, setHome, type MachinesState } from "../lib/machines";
+import { runtimeName } from "../lib/utils";
 import type { Machine } from "../types";
 import { EmptyState } from "../../ui";
 import { When } from "./When";
@@ -84,7 +85,7 @@ export function MachinesView({ apiBase, state }: { apiBase: string; state: Machi
                       {m.schema ? ` · schema ${m.schema}` : ""}
                     </dd>
                     <dt className="text-outline">Runs</dt>
-                    <dd className="text-on-surface-variant">{m.backends?.length ? m.backends.join(", ") : "no backends to spawn"}</dd>
+                    <dd className="text-on-surface-variant">{m.backends?.length ? m.backends.map(runtimeName).join(", ") : "no backends to spawn"}</dd>
                     <dt className="text-outline">Can</dt>
                     <dd className="text-on-surface-variant">{caps.length ? caps.join(", ") : "nothing advertised (an older daemon)"}</dd>
                   </dl>

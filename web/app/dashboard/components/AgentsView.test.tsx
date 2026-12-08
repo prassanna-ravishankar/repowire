@@ -214,7 +214,7 @@ describe("AgentsView", () => {
     expect(within(row("idle")).getByTestId("badge-online")).toBeTruthy();
     expect(row("idle").textContent).toContain("standing by");
     expect(row("gone").textContent).toContain("Last seen");
-    expect(row("idle").textContent).toContain("claude-code");
+    expect(within(row("idle")).getByTestId("agent-runtime").textContent).toBe("Claude Code");
   });
 
   it("searches by name, description and circle, and opens an agent", () => {

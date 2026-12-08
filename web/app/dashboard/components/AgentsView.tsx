@@ -10,7 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, MoreHorizontal, Search, Server, Settings } from "lucide-react";
-import { cn, newerFirst, timeAgo } from "../lib/utils";
+import { cn, newerFirst, runtimeName, timeAgo } from "../lib/utils";
 import type { Peer } from "../types";
 import type { ConversationRow } from "../lib/conversation";
 import { isAgent, targetOf } from "../lib/machines";
@@ -196,6 +196,7 @@ export function AgentsView({
         circleTitle(p.circle),
         machineOf(p, selfId),
         p.backend ?? "",
+        runtimeName(p.backend),
         p.model ?? "",
         p.path,
         String(p.metadata?.branch ?? ""),
@@ -436,7 +437,7 @@ function AgentRow({
       </span>
       {counts && <Counts asks={counts.asks} unread={counts.unread} />}
       {peer.backend && (
-        <span className="shrink-0 rounded-full border border-border px-2 py-0.5 font-mono text-[10px] text-outline">{peer.backend}</span>
+        <span data-testid="agent-runtime" className="shrink-0 text-[11px] text-outline">{runtimeName(peer.backend)}</span>
       )}
     </button>
   );

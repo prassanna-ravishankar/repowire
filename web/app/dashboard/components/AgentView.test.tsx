@@ -58,6 +58,8 @@ describe("AgentView", () => {
     const posts = stubWithAsks([]);
     const onBack = vi.fn();
     render(<AgentView peer={PEER} apiBase="" signal={0} onBack={onBack} onMessage={() => {}} onChanged={() => {}} />);
+    // The header names the runtime, not its id.
+    expect(screen.getByTestId("agent-runtime").textContent).toBe("Claude Code");
     await screen.findByTestId("assistant-turn");
     const composer = screen.getByLabelText("Message builder");
     // Not focused on open: Esc still goes back.
