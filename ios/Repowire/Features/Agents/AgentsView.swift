@@ -275,7 +275,8 @@ struct PeerRow: View {
         guard let changes = model.changes[peer.peerId], !changes.isEmpty else { return Text("") }
         let added = Text("+\(changes.added)").foregroundStyle(Theme.Palette.success)
         let removed = Text("\u{2212}\(changes.removed)").foregroundStyle(Theme.Palette.danger)
-        return Text("\(Text(" · ").foregroundStyle(Theme.Palette.muted))\(added) \(removed)").monospacedDigit()
+        // A no-break space: the pair wraps as one, never "+120" on one line and "−34" on the next.
+        return Text("\(Text(" · ").foregroundStyle(Theme.Palette.muted))\(added)\u{00A0}\(removed)").monospacedDigit()
     }
 
     /// Where it runs and on what, after the state: " · studio · Claude Code".
