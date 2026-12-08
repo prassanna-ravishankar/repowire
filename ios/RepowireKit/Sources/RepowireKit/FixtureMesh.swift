@@ -104,8 +104,8 @@ public actor FixtureMesh: MeshService {
                 question: AskQuestion(
                     kind: "choice", prompt: "Bash: go test -race ./... && rm testdata/*.db",
                     options: [
-                        QuestionOption(id: "allow", title: "Allow"),
-                        QuestionOption(id: "allow_always", title: "Always allow"),
+                        QuestionOption(id: "allow", title: "Allow once"),
+                        QuestionOption(id: "allow_session", title: "Allow Bash for this session"),
                     ], blocking: true, scope: "tool_permission")),
         ]
         turns = [
@@ -746,11 +746,30 @@ public actor FixtureMesh: MeshService {
     public func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws {
         // The daemon keeps the answer's words: the option's title, as chosen.
         let asked = inboxItems.first { $0.correlationId == correlationId }
+        // The human's "for this session" leaves a grant, as the daemon does.
+        if optionId == "allow_session", let peer = asked?.fromPeerId {
+            grants[peer, default: []].append(
+                ApprovalGrant(
+                    id: "grant-\(nextID())", peerId: peer, sessionId: "s-\(peer)", tool: "Bash", grantedAt: FixtureMesh.iso(.now),
+                    grantedVia: "ios"))
+        }
         let title = asked?.question?.options.flatMap { $0.first { $0.id == optionId }?.title }
         settle(correlationId: correlationId, text: text ?? title ?? optionId ?? outcome)
     }
 
     public func inbox() async throws -> [InboxItem] { inboxItems.reversed() }
+
+    /// Session grants by peer id, from the human's "for this session".
+    private var grants: [String: [ApprovalGrant]] = [:]
+
+    public func approvalGrants(peerId: String, machine: String?) async throws -> [ApprovalGrant] { grants[peerId] ?? [] }
+
+    public func revokeApprovalGrant(peerId: String, grantId: String, machine: String?) async throws {
+        guard grants[peerId]?.contains(where: { $0.id == grantId }) == true else {
+            throw MeshError.server(status: 404, message: "no such grant")
+        }
+        grants[peerId]?.removeAll { $0.id == grantId }
+    }
 
     /// The contract's shapes (gateway 2a), projected from the fixture inbox:
     /// each item lives in its sender's conversation.

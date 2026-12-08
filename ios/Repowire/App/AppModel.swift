@@ -552,6 +552,17 @@ final class AppModel {
             peerId: peer.peerId, callId: id, sessionId: session, machine: isRemote(peer) ? peer.machineId : nil)
     }
 
+    /// The tools this agent's session runs without asking.
+    func approvalGrants(of peer: Peer) async throws -> [ApprovalGrant] {
+        guard let service else { throw MeshError.noDaemon }
+        return try await service.approvalGrants(peerId: peer.peerId, machine: isRemote(peer) ? peer.machineId : nil)
+    }
+
+    func revoke(_ grant: ApprovalGrant, of peer: Peer) async throws {
+        guard let service else { throw MeshError.noDaemon }
+        try await service.revokeApprovalGrant(peerId: peer.peerId, grantId: grant.id, machine: isRemote(peer) ? peer.machineId : nil)
+    }
+
     func reloadConversations() async {
         guard let service else { return }
         let list: ConversationList

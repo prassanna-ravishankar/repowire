@@ -276,7 +276,9 @@ struct Bubble: View {
                 .contentShape(.contextMenuPreview, .rect(cornerRadius: Theme.Radius.bubble, style: .continuous))
                 .contextMenu { MessageMenu(text: text, date: date, item: item) }
                 if let caption {
+                    // A receipt, not the message: it stops growing at the first accessibility size.
                     Text(caption).font(.caption).foregroundStyle(Theme.Palette.muted)
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 }
             }
         }
@@ -423,10 +425,14 @@ struct AskCard: View {
 
     @ViewBuilder private var chips: some View {
         let answers = AskAnswer.all(for: item, mail: model.mail)
-        let shown = item.isApproval ? Array(answers.prefix(2)) : Array(answers.prefix(3))
+        // An approval shows Deny and each allow (once; for this session). On
+        // the one row of the accessibility sizes the wider grant moves to More.
+        let shown = Array(answers.prefix(large && item.isApproval ? 2 : 3))
+        // Only an approval's first allow is filled: "for this session" is the wider grant, so it stays quieter.
+        let primary = item.isApproval ? answers.first { !$0.destructive }?.id : nil
         ForEach(shown) { answer in
             Button(answer.title) { self.answer(answer) }
-                .buttonStyle(ChipStyle(tint: tint(answer), filled: item.isApproval && !answer.destructive))
+                .buttonStyle(ChipStyle(tint: tint(answer), filled: answer.id == primary))
                 .accessibilityHint(answer.hint ?? "")
                 .accessibilityIdentifier(identifier(answer))
         }
@@ -452,7 +458,7 @@ struct AskCard: View {
 
     private func identifier(_ answer: AskAnswer) -> String {
         if answer.destructive { return "question.deny" }
-        if item.isApproval { return "question.allow" }
+        if item.isApproval { return answer.optionId == "allow_session" ? "question.allowSession" : "question.allow" }
         if let id = answer.optionId { return "question.option.\(id)" }
         return "question.ack"
     }

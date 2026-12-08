@@ -87,6 +87,9 @@ public protocol MeshService: Sendable {
     /// a 404 for a call its history does not hold, and from a daemon before
     /// the route.
     func toolCall(peerId: String, callId: String, sessionId: String?, machine: String?) async throws -> ToolCallDetail
+    /// The agent's session grants: tools it runs without asking (daemon #1059).
+    func approvalGrants(peerId: String, machine: String?) async throws -> [ApprovalGrant]
+    func revokeApprovalGrant(peerId: String, grantId: String, machine: String?) async throws
     /// That machine's own event stream. Home's stream does not carry another
     /// machine's chat, so an open thread with an agent there follows this.
     func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error>

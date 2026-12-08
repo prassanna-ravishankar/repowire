@@ -116,6 +116,25 @@ final class FlowTests: XCTestCase {
         XCTAssertEqual(old.element("question.ask-infra-1").waitToAppear().buttons["question.ack"].label, "Got it")
     }
 
+    /// "Allow Bash for this session" answers the approval and leaves a grant
+    /// the agent's About lists, until it is revoked there.
+    func testAllowForThisSessionShowsInAboutUntilRevoked() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.chat(with: "backend")
+        let card = app.element("question.ask-backend-1").waitToAppear()
+        XCTAssertTrue(card.buttons["question.allow"].waitToAppear().label == "Allow once")
+        card.buttons["question.allowSession"].tap()
+        card.waitToDisappear(10)
+
+        app.viewSwitch("Expanded").tap()
+        app.buttons["agent.info"].waitToAppear().tap()
+        let grant = app.descendants(matching: .any)["grant.Bash"]
+        XCTAssertTrue(app.reveal(grant).waitForExistence(timeout: 5), "About lists the session's grant")
+        app.buttons["grant.revoke.Bash"].tap()
+        grant.waitToDisappear()
+    }
+
     func testApprovingAToolCallClearsIt() {
         let app = XCUIApplication.fixtures()
         app.launch()
