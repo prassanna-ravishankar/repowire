@@ -1115,6 +1115,76 @@ public actor FixtureMesh: MeshService {
         return TimelinePage(items: page, nextBefore: page.first?.id)
     }
 
+    /// A call read whole, as the daemon reads it from the transcript: the
+    /// backend's edit, failed test, review search and docs lookup, and its
+    /// running race test. Any other call is not in history (404).
+    public func toolCall(peerId: String, callId: String, sessionId: String?, machine: String?) async throws -> ToolCallDetail {
+        guard let detail = Self.toolCalls[callId] else {
+            throw MeshError.server(status: 404, message: "tool call \(callId) is not in this agent's history")
+        }
+        return detail
+    }
+
+    static let toolCalls: [String: ToolCallDetail] = {
+        let edit = ToolCallDetail(
+            id: "tc-edit", name: "Edit", status: .done, kind: "edit",
+            input: #"{"file_path":"state/session_bindings.go","old_string":"return s.legacy.Load(id)","new_string":"…"}"#,
+            edit: .init(files: [
+                .init(
+                    path: "state/session_bindings.go", change: "update",
+                    hunks: [
+                        .init(
+                            oldStart: 41, newStart: 41,
+                            lines: [
+                                " func (s *Store) Binding(id string) (*SessionBinding, error) {",
+                                "-\treturn s.legacy.Load(id)",
+                                "+\trow := s.db.QueryRow(`SELECT data FROM session_bindings WHERE id = ?`, id)",
+                                "+\treturn scanBinding(row)",
+                                " }",
+                            ]),
+                        .init(
+                            oldStart: 88, newStart: 89,
+                            lines: [
+                                " func (s *Store) ImportLegacy() error {",
+                                "-\tif s.imported {",
+                                "+\tif s.imported || s.legacy == nil {",
+                                " \t\treturn nil",
+                            ]),
+                    ])
+            ]))
+        let test = ToolCallDetail(
+            id: "tc-test", name: "Bash", status: .failed, error: "FAIL state 0.412s: TestImportTwice", kind: "bash",
+            input: #"{"command":"go test ./state/"}"#,
+            bash: .init(
+                command: "go test ./state/",
+                output: """
+                    --- FAIL: TestImportTwice (0.01s)
+                        import_test.go:58: second import added 3 rows, want 0
+                    FAIL
+                    FAIL\tgithub.com/repowire/repowire/daemon-go/state\t0.412s
+                    """,
+                exitCode: 1))
+        let search = ToolCallDetail(
+            id: "tc-r2", name: "Grep", status: .done, kind: "search", input: #"{"pattern":"session_bindings"}"#,
+            search: .init(
+                pattern: "session_bindings",
+                hits: [
+                    .init(path: "state/migrate.go", line: 212, text: "CREATE TABLE session_bindings ("),
+                    .init(
+                        path: "state/session_bindings.go", line: 42,
+                        text: "row := s.db.QueryRow(`SELECT data FROM session_bindings WHERE id = ?`, id)"),
+                    .init(path: "state/import_test.go"),
+                ]))
+        let docs = ToolCallDetail(
+            id: "tc-docs", name: "mcp__context7__query-docs", server: "context7", tool: "query-docs", status: .done, kind: "other",
+            input: #"{"query":"SQLite migration down steps"}"#,
+            result: .init(text: "Down migrations run in reverse order. Drop dependent indexes after the table they index, never before."))
+        let race = ToolCallDetail(
+            id: "tc-race-2", name: "Bash", status: .running, kind: "bash", input: #"{"command":"go test -race ./state/"}"#,
+            bash: .init(command: "go test -race ./state/", output: "", exitCode: nil))
+        return Dictionary(uniqueKeysWithValues: [edit, test, search, docs, race].map { ($0.id, $0) })
+    }()
+
     public func spawnConfig(machine: String?) async throws -> SpawnConfig {
         let backends = Self.machineList.first { $0.id == (machine ?? "studio") }?.backends ?? []
         return SpawnConfig(

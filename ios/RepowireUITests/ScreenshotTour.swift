@@ -70,6 +70,14 @@ final class ScreenshotTour: XCTestCase {
                 app.bubble("Building the state package").tap()
                 app.keyboards.firstMatch.waitToDisappear()
             }
+            // A tool call's sheet: an edit's diff, then a failed command, with
+            // the approval still waiting under Needs you.
+            for (call, screen) in [("call.tc-edit", "9-agent-diff"), ("call.tc-test", "9-agent-command")] {
+                app.scrollDown(to: app.buttons[call]).tap()
+                app.element(call == "call.tc-edit" ? "tool.diff" : "tool.output").waitToAppear()
+                capture(app, variant.name, screen)
+                app.closeSheet()
+            }
             app.navigationBars.buttons.element(boundBy: 0).tap()
 
             app.buttons["agents.settings"].waitToAppear().tap()

@@ -96,6 +96,31 @@ extension XCUIApplication {
         staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
+    /// Drags the thread in short steps, up or down, until element sits clear
+    /// of the header and of the bars at the bottom (Needs you, the composer),
+    /// so a tap lands on it. A swipe overshoots a row that is close.
+    @discardableResult
+    func scrollDown(to element: XCUIElement, steps: Int = 30) -> XCUIElement {
+        let top = navigationBars.firstMatch.frame.maxY + 40
+        let bottom = frame.maxY * 0.55
+        func clear() -> Bool { element.exists && element.isHittable && element.frame.minY > top && element.frame.maxY < bottom }
+        let middle = coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        for _ in 0..<steps where !clear() {
+            // Not found yet, or above: pull the thread down; below: push it up.
+            let down = !element.exists || element.frame.minY <= top
+            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: down ? 240 : -120)))
+        }
+        XCTAssertTrue(clear(), "\(element) is not in view: \(element.frame), top \(top), bottom \(bottom)")
+        return element
+    }
+
+    /// Closes the sheet in front with its close button.
+    func closeSheet() {
+        let close = buttons["Close"].exists ? buttons["Close"] : buttons["close"]
+        close.firstMatch.tap()
+        element("tool.sheet").waitToDisappear()
+    }
+
     /// Scrolls the list until the element is on screen and clear of the bottom
     /// chrome (tab bar, composer), where a row reports hittable but the chrome
     /// takes the tap. Rows sit below the fold at large text sizes.

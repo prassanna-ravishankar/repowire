@@ -171,6 +171,15 @@ final class FlowTests: XCTestCase {
         let allow = card.buttons["question.allow"]
         let field = app.visibleComposer()
         XCTAssertTrue(allow.isHittable && allow.frame.maxY <= field.frame.minY, "Allow in view above the composer: \(allow.frame)")
+        // A third of the screen at most, so the work keeps room: a call is
+        // still in view and opens.
+        XCTAssertLessThanOrEqual(needs.frame.height, app.frame.height / 3 + 40, "Needs you takes about a third: \(needs.frame)")
+        app.scrollDown(to: app.buttons["call.tc-test"]).tap()
+        let output = app.staticTexts["tool.output"].waitToAppear()
+        XCTAssertLessThan(app.element("tool.sheet").frame.minY, app.frame.height / 4, "At this size the sheet opens large")
+        // Output never wraps: its widest line runs past the screen, to scroll.
+        XCTAssertGreaterThan(output.frame.width, app.frame.width, "Output is one line per line: \(output.frame)")
+        app.closeSheet()
         card.descendants(matching: .any)["question.body"].tap()
         XCTAssertTrue(app.staticTexts["readText.body"].waitToAppear().label.contains("state.db fixtures"))
     }
@@ -596,6 +605,46 @@ final class FlowTests: XCTestCase {
         app.buttons["call.tc-r1"].waitToAppear()
         app.buttons["agent.info"].tap()
         app.element("info.machine").waitToAppear()
+    }
+
+    /// A tap on a tool call shows what it did: an edit as its diff, a failed
+    /// command with its output and exit status, a search with its hits, a
+    /// running command as running. A call whose result isn't recorded shows
+    /// the input it was given.
+    func testATapOnAToolCallShowsWhatItDid() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        app.buttons["call.tc-race"].waitToAppear(10)
+
+        app.scrollDown(to: app.buttons["call.tc-edit"]).tap()
+        app.element("tool.diff").waitToAppear()
+        let counts = app.descendants(matching: .any)["state/session_bindings.go, 3 added, 2 removed"]
+        XCTAssertTrue(counts.exists, "The file and its counts")
+        let removed = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Removed: '"))
+        XCTAssertTrue(removed.firstMatch.exists, "A removed line reads as removed")
+        app.closeSheet()
+
+        app.scrollDown(to: app.buttons["call.tc-test"]).tap()
+        XCTAssertEqual(app.element("tool.exit").waitToAppear().label, "Exit 1")
+        XCTAssertTrue(app.staticTexts["tool.output"].label.contains("second import added 3 rows"))
+        XCTAssertTrue(app.staticTexts["tool.command"].label.hasPrefix("$ go test ./state/"))
+        app.closeSheet()
+
+        app.scrollDown(to: app.buttons["call.tc-fix"]).tap()
+        app.element("tool.unavailable").waitToAppear()
+        let input = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'state/import.go'"))
+        XCTAssertTrue(input.firstMatch.exists, "Its input")
+        app.closeSheet()
+
+        // A subagent's call, once its run is unfolded.
+        app.scrollDown(to: app.buttons["call.tc-review"]).tap()
+        app.scrollDown(to: app.buttons["call.tc-r2"].waitToAppear()).tap()
+        XCTAssertTrue(app.element("tool.hits").waitToAppear().exists)
+        let hit = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'state/migrate.go:212'"))
+        XCTAssertTrue(hit.firstMatch.exists, "A hit names its file and line")
+        app.closeSheet()
     }
 
     /// An agent opened from Agents shows its work, Expanded; Simplified
