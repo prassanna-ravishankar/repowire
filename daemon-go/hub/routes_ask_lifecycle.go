@@ -233,6 +233,7 @@ func (h *Hub) registerAskLifecycleRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /decline", h.requireAuth(h.handleDecline))
 	mux.HandleFunc("POST /answer", h.requireAuth(h.handleAnswer))
 	mux.HandleFunc("POST /questions/ask-blocking", h.requireAuth(h.handleAskBlockingQuestion))
+	h.registerApprovalGrantRoutes(mux)
 	mux.HandleFunc("POST /query", h.requireAuth(h.handleQuery))
 	mux.HandleFunc("POST /ask-many", h.requireAuth(h.handleAskMany))
 	mux.HandleFunc("GET /ask-many/{parent_id}", h.requireAuth(h.handleAskManyResult))
@@ -295,6 +296,25 @@ func (h *Hub) handleAskBlockingQuestion(w http.ResponseWriter, r *http.Request) 
 	if from == "" {
 		from = "external"
 	}
+	// A grant this session already holds allows it at once, recorded.
+	grantable := false
+	var key grantKey
+	if req.Scope == "tool_permission" {
+		key, grantable = h.grantKeyFor(r.Context(), req.Metadata)
+	}
+	if grantable {
+		if grant, ok := h.grants.find(key); ok {
+			h.ask.reg.AddEvent(r.Context(), "approval_granted", map[string]any{
+				"from": from, "peer_id": key.peer, "tool": key.tool, "session_id": key.session, "grant_id": grant.ID,
+				"correlation_id": cid, "text": req.Prompt,
+			})
+			writeJSON(w, http.StatusOK, map[string]any{
+				"correlation_id": cid, "outcome": "answered", "option_id": allowOption, "message": "allowed for this session",
+				"grant": "session",
+			})
+			return
+		}
+	}
 	options := make([]any, 0, len(req.Options))
 	for _, option := range req.Options {
 		options = append(options, map[string]any{"id": option.ID, "title": option.Title})
@@ -321,11 +341,26 @@ func (h *Hub) handleAskBlockingQuestion(w http.ResponseWriter, r *http.Request) 
 	h.ask.reg.AddEvent(r.Context(), "ask", event)
 	message := timeoutMessage
 	answer, err := h.ask.asks.WaitForAnswer(r.Context(), registered, time.Duration(wait*float64(time.Second)), &service.Answer{Outcome: outcome, Message: &message})
+	via, intended := h.grants.take(registered)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"correlation_id": registered, "outcome": answer.Outcome, "option_id": answer.OptionID, "message": answer.Message})
+	resp := map[string]any{"correlation_id": registered, "outcome": answer.Outcome, "option_id": answer.OptionID, "message": answer.Message}
+	// The human's allow_session: a grant for this session, and an allow now,
+	// so a hook that only knows "allow" still runs the tool.
+	if answer.Outcome == "answered" && answer.OptionID != nil && *answer.OptionID == allowSessionOption {
+		resp["option_id"] = allowOption
+		if intended && grantable {
+			grant := h.grants.add(key, via)
+			resp["grant"] = "session"
+			h.ask.reg.AddEvent(r.Context(), "approval_grant_created", map[string]any{
+				"peer_id": key.peer, "tool": key.tool, "session_id": key.session, "grant_id": grant.ID, "granted_via": via,
+				"correlation_id": registered,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // ----------------------------------------------------------------------------
@@ -1282,6 +1317,8 @@ func (h *Hub) answerDirect(ctx context.Context, req AnswerRequest) (AnswerRespon
 		return AnswerResponse{}, resolveClaimErr(req.CorrelationID, err)
 	}
 	defer h.ask.asks.Release(req.CorrelationID)
+	scope, _ := existing.Question["scope"].(string)
+	h.screenAllowSession(ctx, &req, scope)
 	outcome := req.Outcome
 	if outcome == "" {
 		outcome = "answered"

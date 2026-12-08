@@ -32,7 +32,9 @@ type Hub struct {
 	// is gone), so a test can wait for them before its store closes.
 	wsHandlers sync.WaitGroup
 
-	reg       *peer.Registry
+	reg *peer.Registry
+	// grants: a human's "Allow <Tool> for this session" (approval_grants.go).
+	grants    approvalGrants
 	transport *service.WebSocketTransport
 	// replaying serializes queue replays per peer (flushQueuedDeliveries).
 	replaying sync.Map
