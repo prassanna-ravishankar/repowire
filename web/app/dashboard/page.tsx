@@ -18,6 +18,7 @@ import { isConversationEvent, isInboxEvent, isLifecycleEvent, peerLabel } from "
 import { CommandPalette, isMac, useCommandShortcut, type Command } from "./components/CommandPalette";
 import { markRead, useConversations } from "./lib/conversation";
 import { peerEventEffect } from "./lib/peerEvents";
+import { useSignInGate } from "./lib/signIn";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? "";
 
@@ -49,6 +50,7 @@ export default function Dashboard() {
 }
 
 function DashboardInner() {
+  useSignInGate(API_BASE);
   const [peers, setPeers] = useState<Peer[]>([]);
   const [peersLoaded, setPeersLoaded] = useState(false);
   const [selectedPeerId, setSelectedPeerId] = useState<string | null>(null);
