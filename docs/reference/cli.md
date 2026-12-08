@@ -146,6 +146,10 @@ when Codex auto-starts its shared App Server, the Repowire Codex bridge.
 and adapter. None of them touch Codex's App Server or live Codex threads. `status` reports installed services. `stop` stops every service, and `uninstall` stops and removes them. Prefer these commands
 over raw `launchctl` or `systemctl` unless troubleshooting the service manager.
 
+`daemon run` (and `daemon start --foreground`) runs the daemon in the
+foreground as that same process, so a supervisor, a container stop or
+`kill <pid>` that signals it stops the daemon and frees its port.
+
 Codex owns its App Server: every Codex TUI starts the shared server when none is
 running, and `io.repowire.codex-bridge` only attaches to its Unix socket. On
 macOS, `daemon start` removes the `io.repowire.codex-app-server` LaunchAgent
