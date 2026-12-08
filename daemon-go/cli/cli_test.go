@@ -159,14 +159,6 @@ func TestEmbeddedRuntimesDoNotOfferCircleMutation(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{`role !== "orchestrator" && spawnCircle !== circle`, `tmuxPane && spawnCircle === circle`} {
-		if !strings.Contains(piPlugin, want) {
-			t.Fatalf("pi spawn lacks policy %q", want)
-		}
-	}
-	if strings.Contains(piPlugin, "Circle maps to tmux session name") {
-		t.Fatal("pi spawn description still claims circles always map to tmux sessions")
-	}
 }
 
 func TestSubcommandHelpDoesNotRunCommand(t *testing.T) {
@@ -295,11 +287,11 @@ func TestPluginAssetsExtractTypeScript(t *testing.T) {
 	if strings.Contains(opencodePlugin, "client.session.list()") || !strings.Contains(opencodePlugin, `if (!peerBySession.has(sid)) ensurePeer`) {
 		t.Fatal("OpenCode plugin should register only active sessions, not historical session.list rows")
 	}
-	if !strings.Contains(piPlugin, `from "typebox"`) || !strings.Contains(piPlugin, `pi.on("session_shutdown"`) || strings.Contains(piPlugin, `process.once("SIGINT"`) {
+	if !strings.Contains(piPlugin, `pi.on("session_shutdown"`) || strings.Contains(piPlugin, `process.once("SIGINT"`) {
 		t.Fatal("Pi extension does not match the native Pi lifecycle")
 	}
 	for name, asset := range map[string]string{"opencode": opencodePlugin, "pi": piPlugin} {
-		for _, want := range []string{"repowireAuthToken", "standaloneProjectCircle", "registerPaneLessPeer"} {
+		for _, want := range []string{"repowireAuthToken", "standaloneProjectCircle", "registerPeer"} {
 			if !strings.Contains(asset, want) {
 				t.Fatalf("%s asset lacks %s", name, want)
 			}

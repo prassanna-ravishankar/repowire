@@ -15,6 +15,12 @@ OpenCode's `session.status` event is the authoritative status source:
 `status=idle, turn_state=idle`. Query timeouts also clear the plugin's local
 busy flag so a failed injected prompt does not strand the peer.
 
+## Tools
+
+The plugin owns no tool logic. `repowire setup` (and `repowire update`, which runs it) writes the plugin with a manifest of the agent tools this release's daemon serves (`send`, `reply`, `forward`, `wait`, `inbox`, `read`, `peers`, `spawn`, `stop`, `describe`), listed from the daemon's own tool registration, and rewrites the file whenever that differs. Each tool call is forwarded to the daemon's `/mcp` endpoint (`tools/call`) as the calling session's peer: the plugin sends `X-Repowire-Peer` with the session's `peer_id`, the nonce of its birth certificate as `X-Repowire-Identity-Proof`, and the daemon token. A certificate close to expiry is renewed before the call. The nonce is sent only in its header, never logged.
+
+A plugin file that was not written by `repowire setup` has no manifest and offers no tools; it says so at startup.
+
 ## Why a plugin instead of hooks
 
 OpenCode does not expose Claude-style stdout hooks. The plugin model gives the integration:
@@ -35,10 +41,12 @@ Open an OpenCode session, submit its first prompt, and watch `repowire peers lis
 
 `repowire setup` installs globally in OpenCode's canonical plural `plugins` directory. It removes the old Repowire file from `~/.opencode/plugin/` after the new file is written, preventing the plugin from loading twice during migration.
 
-Outside tmux, the plugin reads the local daemon token from `~/.repowire/config.yaml`, pre-registers its pane-less identity over authenticated HTTP, and uses the same stable project-derived circle as Pi. Inside a Repowire-spawned tmux pane, verified tmux/spawn placement remains authoritative.
+Each session registers over authenticated HTTP (`POST /peers`) before its WebSocket connects, inside tmux (with its pane) or outside it, as a Claude Code session's `SessionStart` does. The registration mints the birth certificate that proves the session on `/mcp`, and a session that restarts or upgrades in place keeps its `peer_id`. The plugin reads the local daemon token from `~/.repowire/config.yaml`. Outside tmux it uses the same stable project-derived circle as Pi; inside a Repowire-spawned tmux pane, verified tmux/spawn placement remains authoritative.
 
 ## Troubleshooting
 
 - Peer never appears → the plugin didn't load. Check that `~/.config/opencode/plugins/repowire.ts` exists and is non-empty; check OpenCode's log for plugin load errors.
 - WebSocket errors in the plugin log → daemon is unreachable. See [Daemon unreachable](../../troubleshooting/daemon.md).
+- No Repowire tools in the session → the plugin was not written by `repowire setup` (no tool manifest). Re-run `repowire setup`.
+- A tool fails with "not registered on the mesh yet" → the session has no birth certificate: its registration has not finished or was refused. Check the plugin log and `repowire peers list`.
 - Tool calls missing from the dashboard → confirm the plugin version matches the installed `repowire` package. Re-run `repowire setup` to refresh.
