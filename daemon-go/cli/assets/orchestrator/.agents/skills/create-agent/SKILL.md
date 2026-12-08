@@ -12,7 +12,7 @@ Agent folders are a convention, not a registry. Jobs and spawns still target `--
 ## Create
 
 ```bash
-repowire agents create <name> --backend <runtime>
+repowire advanced agents create <name> --backend <runtime>
 ```
 
 The command creates `.repowire/agents/<name>/AGENTS.md`. For Claude Code it also creates `CLAUDE.md` as a shim. Other supported runtimes load `AGENTS.md` directly.
@@ -34,7 +34,7 @@ Do not store secrets, personal tokens, absolute machine paths, or one user's pri
 Use the folder as the durable execution context:
 
 ```bash
-repowire jobs create "Daily brief" \
+repowire advanced jobs create "Daily brief" \
   --path "$(pwd)/.repowire/agents/daily-brief" \
   --backend codex \
   --cron "0 8 * * *" \

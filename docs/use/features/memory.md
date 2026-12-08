@@ -22,7 +22,7 @@ Memory is still an evolving capability. Treat the contributor design note and CL
 
 ## Commands and API
 
-Use the shipped CLI surface documented in [CLI reference](../../reference/cli.md#repowire-memory). The design direction is documented in [Mesh memory](../../contributing/design-notes/mesh-memory.md).
+Use the shipped CLI surface documented in [CLI reference](../../reference/cli.md#advanced-memory). The design direction is documented in [Mesh memory](../../contributing/design-notes/mesh-memory.md).
 
 ## Limits
 
@@ -38,4 +38,4 @@ Use the shipped CLI surface documented in [CLI reference](../../reference/cli.md
 ## See also
 
 - [Mesh memory design note](../../contributing/design-notes/mesh-memory.md)
-- [CLI reference](../../reference/cli.md#repowire-memory)
+- [CLI reference](../../reference/cli.md#advanced-memory)

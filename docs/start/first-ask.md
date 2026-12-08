@@ -14,7 +14,7 @@ cd ~/projects/project-b && codex
 Before prompting either agent, verify both peers:
 
 ```bash
-repowire peer list
+repowire peers list
 ```
 
 In `project-a`, tell your local agent:

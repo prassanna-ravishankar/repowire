@@ -79,9 +79,9 @@ embedded, with a `codex_embedded_app_server` error that names the option. They
 check the configured command plus profile args and its environment; restart also
 checks the command it would relaunch, including an observed argv. The check
 reads the launch line only, so it can miss settings it cannot see, such as
-variables inherited from the tmux server. `repowire peer doctor` reports `CODEX_NOT_ON_APP_SERVER` for a
+variables inherited from the tmux server. `repowire peers doctor` reports `CODEX_NOT_ON_APP_SERVER` for a
 Codex peer the bridge did not register, for example one started by hand with
-those options. `repowire codex install` prints which transport it chose. None of
+those options. `repowire setup codex` prints which transport it chose. None of
 this applies on the hooks transport, where every Codex session registers through
 its own hooks.
 
@@ -143,7 +143,7 @@ branch and git status, plus tmux diagnostics only when exactly one matching
 Codex pane can be identified; ambiguous cwd matches are deliberately omitted.
 
 The bridge is separate from the Repowire daemon, and neither owns the App
-Server. `repowire service restart`, `restart bridge`, `stop`, and `uninstall`
+Server. `repowire daemon restart`, `restart bridge`, `stop`, and `uninstall`
 never stop Codex threads. The App Server runs with the environment of the Codex
 TUI that started it, so custom model providers that rely on an `env_key` work
 as they do in plain Codex.
@@ -151,10 +151,10 @@ as they do in plain Codex.
 ## Verifying
 
 ```bash
-repowire service status
+repowire daemon status
 codex
 # in another terminal, before prompting Codex:
-repowire peer list
+repowire peers list
 ```
 
 The Codex peer should already be listed. Its metadata reports
@@ -175,7 +175,7 @@ with their conversations intact.
 
 ## Troubleshooting
 
-- Codex peer never registers → run `repowire service status`, then inspect
+- Codex peer never registers → run `repowire daemon status`, then inspect
   `~/.repowire/codex-bridge.log`. `codex app-server daemon version` shows
   whether Codex's shared server is running and which version it serves.
 - Codex joins `default` instead of a tmux circle → more than one Codex tmux

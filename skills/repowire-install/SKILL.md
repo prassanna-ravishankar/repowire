@@ -50,14 +50,14 @@ skills:
   default_delegate_backend: codex
   default_circle: default
 ```
-Read one back with `repowire config get skills.default_reviewer_backend`.
+Read one back with `repowire advanced config get skills.default_reviewer_backend`.
 
 ## 4. Verify
 
 ```bash
-repowire peer whoami   # you're on the mesh
-repowire peer list     # see other agents
-repowire doctor        # health + drift checks
+repowire peers whoami   # you're on the mesh
+repowire peers          # see other agents
+repowire status --check # health + drift checks
 ```
-If `peer whoami` / `peer list` fail, run `repowire setup` and re-check — don't
+If `peers whoami` / `peers` fail, run `repowire setup` and re-check — don't
 create an alternate local mesh.

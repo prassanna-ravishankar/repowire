@@ -45,8 +45,8 @@ user's login-shell PATH and injects that as a fallback.
 Spawn a peer from CLI:
 
 ```bash
-repowire peer new ~/projects/project-a
-repowire peer new ~/projects/project-b --backend codex --profile fast
+repowire spawn ~/projects/project-a
+repowire spawn ~/projects/project-b --backend codex --profile fast
 ```
 
 Inside tmux, omitted `--circle` means the current tmux session or window,
@@ -58,7 +58,7 @@ From an agent, use the `spawn_peer` MCP tool when the path is allowed.
 Verify registration:
 
 ```bash
-repowire peer list
+repowire peers list
 ```
 
 The new peer appears after its runtime starts and registers. Codex registers
@@ -68,16 +68,16 @@ not a registration seed.
 Restart a peer (resumes when its session file exists, otherwise a fresh launch):
 
 ```bash
-repowire peer restart <peer> --dry-run   # show the reconstructed launch
-repowire peer restart <peer>
-repowire peer restart <peer> --status    # latest result
+repowire peers restart <peer> --dry-run   # show the reconstructed launch
+repowire peers restart <peer>
+repowire peers restart <peer> --status    # latest result
 ```
 
 Dashboard spawn and backend controls use the same spawn configuration as CLI and MCP surfaces.
 
 ## Commands and API
 
-- CLI: `repowire peer new`, `repowire peer restart`.
+- CLI: `repowire spawn`, `repowire peers restart`.
 - MCP: `spawn_peer`, `kill_peer`, `restart_peer`.
 - HTTP: `POST /spawn`, `POST /peers/{peer_id}/fork-backend`, and session-control routes exposed by the daemon.
 - Dashboard: spawn dialog and backend/profile controls, and **Restart** and **Unregister** in an agent's work header. The dashboard has no fork control; use the HTTP route.
@@ -91,7 +91,7 @@ Dashboard spawn and backend controls use the same spawn configuration as CLI and
 - Externally attached peers without matching metadata cannot have their pane killed by Repowire.
 - Restart falls back to a fresh launch when the resume id is missing or its session file is absent after exit, and says so (`resume_mode=fresh`, `resume_reason`).
 - Restart sends SIGTERM and waits up to 20s; a runtime that has not exited by then is reported and nothing is relaunched. Restart does not send SIGKILL.
-- Restart rebuilds only the permission arguments it models; with any other permission argument it relaunches the observed argv itself (`argv-verbatim`). With nothing observed or recorded it adds no permission arguments. See [`repowire peer restart`](../../reference/cli.md#repowire-peer).
+- Restart rebuilds only the permission arguments it models; with any other permission argument it relaunches the observed argv itself (`argv-verbatim`). With nothing observed or recorded it adds no permission arguments. See [`repowire peers restart`](../../reference/cli.md#repowire-peers).
 - A peer whose live socket did not connect with hook version 2 or later is refused (`hook_too_old`); relaunch it once by hand on the current binary. After upgrading to a restart-capable daemon, every pre-existing peer must be relaunched once by hand before it can be restarted; until then `peer describe` shows `restart.restartable: false` with `hook_too_old`.
 - Deliveries sent while a peer is between runtimes are queued and replay to the replacement; a delivery in flight at exit is queued (notify) or fails (ask) when its socket closes before the hook acknowledges it, and is sent again when a newer connection has replaced the socket. A runtime that has not registered within 90s reports a `register` failure (not a manual relaunch) even if it is still starting; check the new pane before doing anything by hand.
 - Backend fork preserves the source peer and starts the target as an agent-role sibling; it does not copy backend-native conversation history.
@@ -99,13 +99,13 @@ Dashboard spawn and backend controls use the same spawn configuration as CLI and
 ## Troubleshooting
 
 - Spawn is refused: check `daemon.spawn.allowed_paths` and backend command configuration.
-- Spawned Codex peer is not visible yet: check `repowire service status` and `~/.repowire/codex-bridge.log`.
-- Restart failed: `repowire peer restart <peer> --status` shows `failed.stage`, `failed.last_known`, and `would_run.manual`, the command to finish by hand.
+- Spawned Codex peer is not visible yet: check `repowire daemon status` and `~/.repowire/codex-bridge.log`.
+- Restart failed: `repowire peers restart <peer> --status` shows `failed.stage`, `failed.last_known`, and `would_run.manual`, the command to finish by hand.
 - Kill is refused for an external pane: rehook/link the pane or retire it manually; destructive pane control requires proof.
 
 ## See also
 
 - [Configuration: spawn](../../reference/configuration.md#daemonspawn)
-- [CLI reference](../../reference/cli.md#repowire-peer)
+- [CLI reference](../../reference/cli.md#repowire-peers)
 - [MCP tools](../../reference/mcp-tools.md#spawn)
 - [Peer identity lifecycle](../../concepts/peer-identity-lifecycle.md)

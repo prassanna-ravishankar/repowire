@@ -45,7 +45,7 @@ Most peers run as `agent`. A peer can also register as `orchestrator` — same r
 
 The MCP `list_peers` tool returns peers in the caller's circle by default, filtered to `online` + `busy` status, with the calling peer hidden. Peers whose role bypasses circles (`orchestrator`, `service`) are always visible regardless of the caller's circle. The human's surfaces (Telegram, Slack) are never listed: they are ways into one peer, `human`. Pass `circle="*"` to widen to the whole mesh, `circle="<name>"` to scope to a specific circle, `show_offline=True` for offline peers, or `include_self=True` to include the caller's own row. Orchestrator-role callers default to mesh-wide (`*`).
 
-The CLI `repowire peer list` is god-view: every peer in every circle, caller included, regardless of role.
+The CLI `repowire peers list` is god-view: every peer in every circle, caller included, regardless of role.
 
 ## Provenance
 
@@ -61,4 +61,4 @@ The codex bridge registers only conversations: threads whose Codex `threadSource
 
 Addressability is enforced, not just displayed: an ask or notify to a non-addressable peer is refused with `peer_not_addressable` before any tracker entry or queued delivery exists, broadcasts skip it, and a peer that loses addressability while live has its open inbound asks closed (askers are told) and its queued deliveries dropped. Outbound stays open: the peer can still ack, reply, notify, and broadcast. The bridge also stops injecting into such a thread: no mesh context on connect or reconnect, and no description reminder after a turn. It resumes if the runtime later reports that the thread accepts input.
 
-`list_peers` and `repowire peer list` show only peers someone can send work to by default: addressable, not `system`, and with a live parent if they have one. The dashboard shows the full inventory, nests sub-agents under their parent, and dims the hidden ones with a badge (`no input`, `system`, or the runtime nickname). A denial observed after registration demotes the peer; only a fresh runtime verdict restores it.
+`list_peers` and `repowire peers list` show only peers someone can send work to by default: addressable, not `system`, and with a live parent if they have one. The dashboard shows the full inventory, nests sub-agents under their parent, and dims the hidden ones with a badge (`no input`, `system`, or the runtime nickname). A denial observed after registration demotes the peer; only a fresh runtime verdict restores it.

@@ -9,10 +9,10 @@ The daemon is the native Go routing hub on `127.0.0.1:8377` by default. It owns 
 Run it in the foreground while debugging:
 
 ```bash
-repowire serve
+repowire daemon run
 ```
 
-For normal use, `repowire setup` installs the service appropriate for the platform. Use `repowire status` and `repowire doctor` to inspect the local install.
+For normal use, `repowire setup` installs the service appropriate for the platform. Use `repowire status` and `repowire status --check` to inspect the local install.
 
 ## Operating notes
 

@@ -20,7 +20,7 @@ telegram:
   chat_id: "..."
 ```
 
-`repowire setup` writes those keys after the interactive prompt for Telegram credentials. When both are configured, setup installs the bot as an OS-managed user service alongside the daemon. There is no hosted Telegram bot; you bring your own bot. Use `repowire telegram start` only when intentionally running the bot separately on a machine that can reach the daemon.
+`repowire setup` writes those keys after the interactive prompt for Telegram credentials. When both are configured, setup installs the bot as an OS-managed user service alongside the daemon. There is no hosted Telegram bot; you bring your own bot. Use `repowire daemon run telegram` only when intentionally running the bot separately on a machine that can reach the daemon.
 
 ## Common workflows
 
@@ -88,7 +88,7 @@ notify_peer("human", "deploy finished, green across CI")
 # notif-delivery-1a2b3c4d inbox_item=inb-5e6f7a8b surfaces=telegram
 ```
 
-`human` is you on every surface (`telegram` still resolves to it for older agents), so the message lands in your inbox even when the bot is down, and the sender gets a receipt. `repowire trace <delivery id>` shows whether the push reached Telegram (`surface_pushed`) or failed (`surface_failed` with `network`, `rate_limited`, `rejected`, `too_long`, `overloaded` or `no_receipt`). A unique service/human display name resolves across circles, so agents do not need to discover or pass the bot's configured service circle. Ordinary agent names remain circle-scoped.
+`human` is you on every surface (`telegram` still resolves to it for older agents), so the message lands in your inbox even when the bot is down, and the sender gets a receipt. `repowire advanced trace <delivery id>` shows whether the push reached Telegram (`surface_pushed`) or failed (`surface_failed` with `network`, `rate_limited`, `rejected`, `too_long`, `overloaded` or `no_receipt`). A unique service/human display name resolves across circles, so agents do not need to discover or pass the bot's configured service circle. Ordinary agent names remain circle-scoped.
 
 ## Limits
 

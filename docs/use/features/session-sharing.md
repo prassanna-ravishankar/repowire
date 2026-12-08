@@ -34,7 +34,7 @@ served from the same relay.
 ## Quickstart
 
 ```bash
-repowire share my-agent
+repowire advanced share my-agent
 ```
 
 Output:
@@ -51,14 +51,14 @@ Output:
 }
 ```
 
-Revoke it with `repowire share --revoke sh_xxxxxxxxxxxxxxxx`.
+Revoke it with `repowire advanced share --revoke sh_xxxxxxxxxxxxxxxx`.
 
 Open the URL in any browser. No login required.
 
 ## Read-write links
 
 ```bash
-repowire share my-agent --rw
+repowire advanced share my-agent --rw
 ```
 
 The viewer page gains a compose box. Messages sent there arrive as asks from a
@@ -71,7 +71,7 @@ Use read-write links with people you trust — they can steer the agent.
 Links expire after 30 days by default. Set a TTL in seconds:
 
 ```bash
-repowire share my-agent --ttl 3600   # expires in 1 hour
+repowire advanced share my-agent --ttl 3600   # expires in 1 hour
 ```
 
 Once the link expires, the viewer page shows an expiry notice. Active SSE
@@ -83,9 +83,9 @@ restart = clean slate.
 ## List and revoke
 
 ```bash
-repowire share --list
+repowire advanced share --list
 
-repowire share --revoke sh_xxxxxxxxxxxxxxxx
+repowire advanced share --revoke sh_xxxxxxxxxxxxxxxx
 ```
 
 ## From an agent (MCP)
@@ -130,5 +130,5 @@ The viewer page is a minimal dark-themed page that:
 ## See also
 
 - [Relay access](relay-access.md) — full dashboard access for the mesh owner.
-- [`repowire share`](../../reference/cli.md#repowire-share) — CLI reference.
+- [`repowire advanced share`](../../reference/cli.md#advanced-share) — CLI reference.
 - [`share_session`](../../reference/mcp-tools.md#share_session) — MCP tool reference.

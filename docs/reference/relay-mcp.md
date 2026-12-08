@@ -128,12 +128,12 @@ In-memory share links must be recreated after a relay restart as before.
 
 ## Self-hosting
 
-Set both variables when starting `repowire relay start`:
+Set both variables when starting `repowire advanced relay start`:
 
 ```bash
 REPOWIRE_RELAY_OAUTH_ISSUER=https://relay.example.com \
 REPOWIRE_RELAY_OAUTH_DB=/data/oauth.db \
-repowire relay start --host 0.0.0.0 --port 8000
+repowire advanced relay start --host 0.0.0.0 --port 8000
 ```
 
 The issuer must be a stable HTTPS origin. HTTP loopback origins are allowed for

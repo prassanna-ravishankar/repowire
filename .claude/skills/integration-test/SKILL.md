@@ -81,7 +81,7 @@ tmux kill-session -t circle-b 2>/dev/null || true
 tmux kill-session -t opencode-test 2>/dev/null || true
 tmux kill-session -t mixed-test 2>/dev/null || true
 curl -s http://127.0.0.1:8377/health >/dev/null 2>&1 && {
-  "$REPOWIRE_BIN" peer prune --force 2>/dev/null || true
+  "$REPOWIRE_BIN" peers prune --force 2>/dev/null || true
 }
 
 rm -f ~/.repowire/pending/*.json 2>/dev/null || true
@@ -116,7 +116,7 @@ ls ~/.opencode/plugin/repowire.ts 2>/dev/null && echo "OpenCode plugin: OK"
 ```bash
 test -x "$REPOWIRE_BIN" || { echo "REPOWIRE_BIN is not executable: $REPOWIRE_BIN" >&2; exit 1; }
 curl -s http://127.0.0.1:8377/health || {
-  nohup "$REPOWIRE_BIN" serve > /tmp/repowire-daemon.log 2>&1 &
+  nohup "$REPOWIRE_BIN" daemon run > /tmp/repowire-daemon.log 2>&1 &
   sleep 3
 }
 curl -s http://127.0.0.1:8377/health | jq .
@@ -172,15 +172,15 @@ If a peer doesn't register, check `.claude/settings.local.json` for `disableAllH
 
 1. **Direct query to peer-a1**
    ```bash
-   "$REPOWIRE_BIN" peer ask $PEER_A1 "What is this project about in one sentence?" -t 120
+   "$REPOWIRE_BIN" send $PEER_A1 "What is this project about in one sentence?" --wait --timeout 120
    ```
    Expected: Direct response describing the project.
 
-2. **Peer-to-peer proxy** (peer-a1 → peer-a2 via MCP ask_peer)
+2. **Peer-to-peer proxy** (peer-a1 → peer-a2 via MCP ask)
    ```bash
-   "$REPOWIRE_BIN" peer ask $PEER_A1 \
-     "Use the ask_peer tool to ask $PEER_A2: What is this project about in one sentence? Return their exact response." \
-     -t 180
+   "$REPOWIRE_BIN" send $PEER_A1 \
+     "Use the ask tool to ask $PEER_A2: What is this project about in one sentence? Return their exact response." \
+     --wait --timeout 180
    ```
    Expected: peer-a1 responds with peer-a2's answer.
 
@@ -199,7 +199,7 @@ If a peer doesn't register, check `.claude/settings.local.json` for `disableAllH
 ```bash
 tmux kill-session -t circle-a 2>/dev/null || true
 tmux kill-session -t circle-b 2>/dev/null || true
-"$REPOWIRE_BIN" peer prune --force 2>/dev/null || true
+"$REPOWIRE_BIN" peers prune --force 2>/dev/null || true
 ```
 
 ### Success Criteria
@@ -263,22 +263,22 @@ curl -s http://127.0.0.1:8377/peers | jq '
 
 2. **Direct query to peer-1**
    ```bash
-   "$REPOWIRE_BIN" peer ask $PEER_1 "What is this project about in one sentence?" -t 120
+   "$REPOWIRE_BIN" send $PEER_1 "What is this project about in one sentence?" --wait --timeout 120
    ```
    Expected: Response from the model (not "empty response" or "Not Found").
 
 3. **Peer-to-peer proxy** (peer-1 → peer-2)
    ```bash
-   "$REPOWIRE_BIN" peer ask $PEER_1 \
-     "Use the ask_peer tool to ask $PEER_2: What is this project about in one sentence? Return their exact response." \
-     -t 180
+   "$REPOWIRE_BIN" send $PEER_1 \
+     "Use the ask tool to ask $PEER_2: What is this project about in one sentence? Return their exact response." \
+     --wait --timeout 180
    ```
 
 4. **Reverse proxy** (peer-2 → peer-1)
    ```bash
-   "$REPOWIRE_BIN" peer ask $PEER_2 \
-     "Use the ask_peer tool to ask $PEER_1: What is this project about in one sentence? Return their exact response." \
-     -t 180
+   "$REPOWIRE_BIN" send $PEER_2 \
+     "Use the ask tool to ask $PEER_1: What is this project about in one sentence? Return their exact response." \
+     --wait --timeout 180
    ```
 
 ### Troubleshooting
@@ -294,7 +294,7 @@ curl -s http://127.0.0.1:8377/peers | jq '
 
 ```bash
 tmux kill-session -t opencode-test 2>/dev/null || true
-"$REPOWIRE_BIN" peer prune --force 2>/dev/null || true
+"$REPOWIRE_BIN" peers prune --force 2>/dev/null || true
 ```
 
 ### Success Criteria
@@ -338,16 +338,16 @@ sleep 30
 
 2. **Claude → OpenCode proxy**
    ```bash
-   "$REPOWIRE_BIN" peer ask $CLAUDE_PEER \
-     "Use ask_peer to ask $OPENCODE_PEER: What is this project about in one sentence? Return their response." \
-     -t 180
+   "$REPOWIRE_BIN" send $CLAUDE_PEER \
+     "Use the ask tool to ask $OPENCODE_PEER: What is this project about in one sentence? Return their response." \
+     --wait --timeout 180
    ```
 
 3. **OpenCode → Claude proxy**
    ```bash
-   "$REPOWIRE_BIN" peer ask $OPENCODE_PEER \
-     "Use ask_peer to ask $CLAUDE_PEER: What is this project about in one sentence? Return their response." \
-     -t 180
+   "$REPOWIRE_BIN" send $OPENCODE_PEER \
+     "Use the ask tool to ask $CLAUDE_PEER: What is this project about in one sentence? Return their response." \
+     --wait --timeout 180
    ```
 
 4. **Event chain**
@@ -359,7 +359,7 @@ sleep 30
 
 ```bash
 tmux kill-session -t mixed-test 2>/dev/null || true
-"$REPOWIRE_BIN" peer prune --force 2>/dev/null || true
+"$REPOWIRE_BIN" peers prune --force 2>/dev/null || true
 ```
 
 ### Success Criteria
@@ -408,15 +408,15 @@ tmux kill-session -t circle-a 2>/dev/null || true
 tmux kill-session -t circle-b 2>/dev/null || true
 tmux kill-session -t opencode-test 2>/dev/null || true
 tmux kill-session -t mixed-test 2>/dev/null || true
-"$REPOWIRE_BIN" peer prune --force 2>/dev/null || true
+"$REPOWIRE_BIN" peers prune --force 2>/dev/null || true
 ```
 
 ## Quick Reference
 
 ```bash
-"$REPOWIRE_BIN" serve                    # Start daemon
-"$REPOWIRE_BIN" peer ask NAME "q" -t 120 # Query a peer
-curl -s localhost:8377/peers | jq  # List peers
-curl -s localhost:8377/events | jq '.[-5:]'  # Recent events
-"$REPOWIRE_BIN" peer prune --force       # Remove offline peers
+"$REPOWIRE_BIN" daemon run                         # Start daemon
+"$REPOWIRE_BIN" send NAME "q" --wait --timeout 120 # Query a peer
+curl -s localhost:8377/peers | jq                  # List peers
+curl -s localhost:8377/events | jq '.[-5:]'        # Recent events
+"$REPOWIRE_BIN" peers prune --force                # Remove offline peers
 ```

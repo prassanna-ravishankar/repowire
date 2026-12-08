@@ -60,7 +60,7 @@ set_description("adhd-deepen: cache-shaped")
 
 Once all eight acks land, `kill_peer` every spawned peer. The process is what's expensive (tmux pane, CLI runtime); the session persists in storage and can be resumed. The orchestrator's final reply names each deepen survivor's session id so the user can resume the one they want to push on:
 
-> Focus branch *cache-shaped* — session `repow-default-7d31052e`. Resume with `repowire peer resume repow-default-7d31052e` to keep iterating on it.
+> Focus branch *cache-shaped* — session `repow-default-7d31052e`. Resume with `repowire advanced session resume repow-default-7d31052e` to keep iterating on it.
 
 Diverge sessions are also resumable but rarely revisited.
 

@@ -2,7 +2,7 @@
 
 Config lives at `~/.repowire/config.yaml`. `repowire setup` creates the file with `0600` permissions.
 
-**A mistyped setting does not stop the daemon.** The daemon runs as a KeepAlive service, so a refused config is a crash loop. A key whose value has the wrong type (`relay.enabled: definitely`, `daemon.spawn.commands: [codex]`) keeps its default, and the daemon logs a startup warning naming it and its line (never its value, which may be a credential). `repowire config check` prints the same warnings without starting anything. Inside a nested block (`daemon.spawn`, `daemon.mcp_http`, `daemon.orchestrator_recall`, `approvals`) only the mistyped keys are dropped. Blocks that carry credentials (`relay`, `telegram`, `slack`) are read whole or not at all: if any key in one cannot be read, the whole block reverts to its defaults (off), so a key is never sent to a default endpoint. A security control fails closed instead: when `approvals.tools` (or the whole block) cannot be read, the default tools are held for approval. The load still fails for a file that is not valid YAML, a `daemon:` that is not a mapping, and a mistyped `daemon.host`, `daemon.port`, `daemon.auth_token` or `daemon.circle_boundary`, since starting on another address, without the auth token, or with another circle boundary would be worse than not starting. `routing:` has its own recovery rules, [below](#routing).
+**A mistyped setting does not stop the daemon.** The daemon runs as a KeepAlive service, so a refused config is a crash loop. A key whose value has the wrong type (`relay.enabled: definitely`, `daemon.spawn.commands: [codex]`) keeps its default, and the daemon logs a startup warning naming it and its line (never its value, which may be a credential). `repowire status --check` prints the same warnings without starting anything. Inside a nested block (`daemon.spawn`, `daemon.mcp_http`, `daemon.orchestrator_recall`, `approvals`) only the mistyped keys are dropped. Blocks that carry credentials (`relay`, `telegram`, `slack`) are read whole or not at all: if any key in one cannot be read, the whole block reverts to its defaults (off), so a key is never sent to a default endpoint. A security control fails closed instead: when `approvals.tools` (or the whole block) cannot be read, the default tools are held for approval. The load still fails for a file that is not valid YAML, a `daemon:` that is not a mapping, and a mistyped `daemon.host`, `daemon.port`, `daemon.auth_token` or `daemon.circle_boundary`, since starting on another address, without the auth token, or with another circle boundary would be worse than not starting. `routing:` has its own recovery rules, [below](#routing).
 
 ```yaml
 daemon:
@@ -70,7 +70,7 @@ wire:
     undelivered_minutes: 10   # notify still queued
 ```
 
-Thresholds for the stuck signals of the orchestrator's wire view ([`wire_query`](mcp-tools.md#wire_query), `repowire wire ls`). They are checked when a thread is read, never on a timer. A missing or non-positive value keeps its default.
+Thresholds for the stuck signals of the orchestrator's wire view ([`wire_query`](mcp-tools.md#wire_query), `repowire advanced wire ls`). They are checked when a thread is read, never on a timer. A missing or non-positive value keeps its default.
 
 ## `retention`
 
@@ -82,7 +82,7 @@ retention:
 
 One policy covers everything the daemon keeps ([state and storage](../operate/state-and-storage.md#retention)). **Content** is authored text: message bodies, replies, delegation notes, transcripts (`chat_turn`), the human inbox's text, and uploaded attachments. After `content_days` it is removed in place (JSON rows gain `"content_expired": true`), or the row or file is deleted when it is nothing but content. **Records** are the metadata rows (traces, events, inbox items, terminal jobs, completed operations, expired runtime certificates other than each peer's newest); they are deleted after `records_days`. When `records_days` is shorter, content goes with its record. `0` keeps a class forever. A negative value, one that is not a number, or more than 36500 days keeps the default and warns. Whatever the policy, nothing younger than the ask lifetime (`daemon.prune_max_age_hours`, 24 hours by default) expires, because an open ask still reads its message, inbox item, attachments and trace; a shorter value warns and acts as the ask lifetime. Env: `REPOWIRE_RETENTION__CONTENT_DAYS`, `REPOWIRE_RETENTION__RECORDS_DAYS`.
 
-The state store sweeps when the daemon starts and then at most once an hour, after a journal write finds a sweep due, never on a timer. Attachment files expire in the same sweep. `repowire config check` prints the policy. Before a database's first sweep, and before any schema migration, the daemon copies it once, next to it (`state.db.pre-retention-<timestamp>` or `state.db.pre-migration-v<from>-to-v<to>-<timestamp>`, journaled); a sweep is otherwise irreversible. `retention.copies` (default 3, `0` keeps all) is how many of the copies it took it keeps; the pre-retention backup and files it did not create are never removed. Set both day values to `0` to keep everything. Env: `REPOWIRE_RETENTION__COPIES`.
+The state store sweeps when the daemon starts and then at most once an hour, after a journal write finds a sweep due, never on a timer. Attachment files expire in the same sweep. `repowire status --check` prints the policy. Before a database's first sweep, and before any schema migration, the daemon copies it once, next to it (`state.db.pre-retention-<timestamp>` or `state.db.pre-migration-v<from>-to-v<to>-<timestamp>`, journaled); a sweep is otherwise irreversible. `retention.copies` (default 3, `0` keeps all) is how many of the copies it took it keeps; the pre-retention backup and files it did not create are never removed. Set both day values to `0` to keep everything. Env: `REPOWIRE_RETENTION__COPIES`.
 
 ## `human`
 
@@ -187,7 +187,7 @@ Repowire keeps a small SQLite-backed delivery queue for peers that miss a live W
 - `delivery_queue_ttl_seconds`: how long a queued delivery remains drainable. Default: `86400` (24 h). Set `0` to disable queued delivery.
 - `delivery_queue_max_per_peer`: maximum queued rows retained per peer. Default: `100`. Oldest rows are evicted when the cap is exceeded. Set `0` to disable queued delivery.
 
-Queued notifications may also replay on a successful WebSocket reconnect for the same peer. Other draining is delete-on-read through the Stop hook or `repowire peer deliveries`, so the same queued paste is not replayed indefinitely. Ask reminders are separate: open asks continue to appear through `/asks/pending` until closed. A queued row whose frame no peer could read (over 16 MiB once encoded, possible only for rows stored before the 64,000-byte message limit) is parked instead of sent. It stays until its TTL, is never replayed or drained, and is journaled once as `delivery_parked`. The rows after it still go. A live send, schedule fire or job dispatch of such a frame fails visibly instead: a job's attempt fails with `frame_too_large`.
+Queued notifications may also replay on a successful WebSocket reconnect for the same peer. Other draining is delete-on-read through the Stop hook or `repowire peers deliveries`, so the same queued paste is not replayed indefinitely. Ask reminders are separate: open asks continue to appear through `/asks/pending` until closed. A queued row whose frame no peer could read (over 16 MiB once encoded, possible only for rows stored before the 64,000-byte message limit) is parked instead of sent. It stays until its TTL, is never replayed or drained, and is journaled once as `delivery_parked`. The rows after it still go. A live send, schedule fire or job dispatch of such a frame fails visibly instead: a job's attempt fails with `frame_too_large`.
 
 ## `daemon.orchestrator_recall`
 
@@ -232,7 +232,7 @@ runtime self-attestation. Design and measurements:
 
 ## `daemon.spawn`
 
-Spawn is disabled until `allowed_paths` and at least one runtime command are configured. `commands` is keyed by backend (`claude-code`, `codex`, `opencode`, `pi`) and is the single launch profile used by MCP `spawn_peer`, dashboard spawn and backend forking, `repowire peer restart`, and `repowire orchestrator start`. Dashboard backend forking is non-destructive: it starts an agent-role sibling in the source peer's project and circle while the source keeps running. It works for both Repowire-managed tmux peers and pane-less native sessions. Backend-native conversation history is not copied. Legacy Gemini or Antigravity keys are ignored.
+Spawn is disabled until `allowed_paths` and at least one runtime command are configured. `commands` is keyed by backend (`claude-code`, `codex`, `opencode`, `pi`) and is the single launch profile used by MCP `spawn_peer`, dashboard spawn and backend forking, `repowire peers restart`, and `repowire orchestrator start`. Dashboard backend forking is non-destructive: it starts an agent-role sibling in the source peer's project and circle while the source keeps running. It works for both Repowire-managed tmux peers and pane-less native sessions. Backend-native conversation history is not copied. Legacy Gemini or Antigravity keys are ignored.
 
 Backend commands are reloaded from config when a spawn request needs them, so
 `repowire setup` and manual command edits take effect without restarting the
@@ -247,13 +247,13 @@ the user's login-shell PATH and injects it so launchd/tmux-spawned workers can
 still see tools installed by Homebrew, nvm, and similar shell setup. This env is
 used by MCP/dashboard spawn, backend forking, restart, and durable job workers.
 
-Explicit command overrides still win over profiles. `repowire peer restart` preserves the peer's backend, path, circle, role, and mesh identity. It rebuilds the launch from the current `commands` entry plus the profile recorded on the pane's spawn ownership (when Repowire spawned the pane), then swaps in the observed permission mode. A backend with no `commands` entry falls back to the built-in default (`claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`, `opencode`, `pi`), reported as `defaulted: command`.
+Explicit command overrides still win over profiles. `repowire peers restart` preserves the peer's backend, path, circle, role, and mesh identity. It rebuilds the launch from the current `commands` entry plus the profile recorded on the pane's spawn ownership (when Repowire spawned the pane), then swaps in the observed permission mode. A backend with no `commands` entry falls back to the built-in default (`claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`, `opencode`, `pi`), reported as `defaulted: command`.
 
 `allowed_commands` is a deprecated compatibility field. When present in an older config, Repowire normalizes it into `commands` while loading config; new configs should not add it.
 
 ## `updates.check_enabled`
 
-Opt-in release availability checks for `repowire status` and `repowire doctor`. Default: `false`.
+Opt-in release availability checks for `repowire status` and `repowire status --check`. Default: `false`.
 
 When enabled, those commands may query GitHub Releases and report that a newer Repowire release is available. They never install binaries, rewrite hooks, restart services, or mutate daemon routing. `repowire update` remains the explicit upgrade path.
 
@@ -283,7 +283,7 @@ Off-by-default feature flags for code paths not yet ready to be default-on. None
 
 `remote_tool_approval` has moved to [`approvals`](#approvals).
 
-`git_trailers` has graduated: commit trailers are on wherever `repowire setup --git-hooks` installed the Git hook (or an existing `prepare-commit-msg` hook calls it), and removing the hook turns them off. The hook never rewrites shell input and never blocks Git: without a registered pane or daemon history it leaves the message unchanged. A config that still sets the key loads without a warning, and the value is ignored. See [`repowire why`](cli.md#repowire-why).
+`git_trailers` has graduated: commit trailers are on wherever `repowire setup --git-hooks` installed the Git hook (or an existing `prepare-commit-msg` hook calls it), and removing the hook turns them off. The hook never rewrites shell input and never blocks Git: without a registered pane or daemon history it leaves the message unchanged. A config that still sets the key loads without a warning, and the value is ignored. See [`repowire advanced why`](cli.md#advanced-why).
 
 ## `routing`
 
@@ -363,7 +363,7 @@ Recovery is decided at the end of configuration resolution, against the final va
 - `REPOWIRE_ROUTING__SHADOW_ARMS` cannot bring back shadows that an unusable strategy dropped.
 - Environment precedence holds even for a bad value: an unusable `REPOWIRE_ROUTING__STRATEGY` over a valid YAML strategy runs static with no shadows. It does not fall back to the YAML value.
 
-The same rules apply to a legacy `experiments.router` block. `repowire route show` prints the effective config, which is what the daemon runs, followed by every ignored setting and the warnings. A file that is not valid YAML still stops the daemon; for keys outside `routing:`, see the rule at the top of this page.
+The same rules apply to a legacy `experiments.router` block. `repowire advanced route show` prints the effective config, which is what the daemon runs, followed by every ignored setting and the warnings. A file that is not valid YAML still stops the daemon; for keys outside `routing:`, see the rule at the top of this page.
 
 ### Migrating from `experiments.router`
 

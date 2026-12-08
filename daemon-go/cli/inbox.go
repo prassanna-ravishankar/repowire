@@ -147,13 +147,21 @@ func inboxCommand(c *client, argv []string) int {
 		fmt.Println("read", a.pos[0])
 		return 0
 	case "reply":
-		if len(a.pos) < 2 {
-			return usage("inbox reply ITEM_ID TEXT")
+		option := a.string("option", "")
+		if len(a.pos) < 1 || (len(a.pos) < 2 && option == "") {
+			return usage("reply ITEM_ID TEXT | reply ITEM_ID --option ID [TEXT]")
 		}
-		result, err := c.request(http.MethodPost, "/inbox/"+url.PathEscape(a.pos[0])+"/reply",
-			map[string]any{"surface": "cli", "text": strings.Join(a.pos[1:], " ")})
+		body := map[string]any{"surface": "cli", "text": strings.Join(a.pos[1:], " ")}
+		if option != "" {
+			body["option_id"] = option
+		}
+		result, err := c.request(http.MethodPost, "/inbox/"+url.PathEscape(a.pos[0])+"/reply", body)
 		if err != nil {
 			return fatal(err)
+		}
+		if a.bool("json") {
+			printJSON(result)
+			return 0
 		}
 		fmt.Printf("%s %s\n", replyOutcome(stringValue(result, "action")), stringValue(result, "correlation_id"))
 		return 0

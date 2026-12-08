@@ -169,7 +169,7 @@ func runLink(argv []string) int {
 	pane := a.string("pane", os.Getenv("TMUX_PANE"))
 	backend := a.string("backend", "")
 	if pane == "" || backend == "" {
-		return usage("link --pane %42 --backend BACKEND [--name NAME] [--circle C]")
+		return usage("setup link --pane %42 --backend BACKEND [--name NAME] [--circle C]")
 	}
 	body := map[string]any{"backend": backend}
 	copyFlags(body, a, "name", "circle", "cwd")
@@ -188,17 +188,26 @@ func runLink(argv []string) int {
 	return 0
 }
 
-const peerUsage = "peer <list|describe|new|register|unregister|restart|doctor|rehook|send|reply|forward|wait|messages|inbox|read|prune|whoami|asks|deliveries|delivery|claim-role|ask|ack|decline|delegate>"
+const peerUsage = "peers <list|describe|whoami|restart|doctor|rehook|register|unregister|prune|claim-role|delivery|asks|deliveries>"
 
 func runPeer(argv []string) int {
 	if len(argv) == 0 {
 		return usage(peerUsage)
 	}
-	a := parse(argv[1:], peerBoolFlags...)
 	c, err := newClient()
 	if err != nil {
 		return fatal(err)
 	}
+	return peerCommand(c, argv)
+}
+
+// peerCommand runs one peers subcommand against c.
+func peerCommand(c *client, argv []string) int {
+	if len(argv) == 0 {
+		return usage(peerUsage)
+	}
+	a := parse(argv[1:], peerBoolFlags...)
+	var err error
 	switch argv[0] {
 	case "list":
 		q := url.Values{}
@@ -229,7 +238,7 @@ func runPeer(argv []string) int {
 		return 0
 	case "describe":
 		if len(a.pos) < 1 {
-			return usage("peer describe NAME_OR_ID [--circle C]")
+			return usage("peers describe NAME_OR_ID [--circle C]")
 		}
 		q := url.Values{}
 		addQuery(q, "circle", a.string("circle", ""))
@@ -241,12 +250,12 @@ func runPeer(argv []string) int {
 		return 0
 	case "new":
 		if len(a.pos) < 1 {
-			return usage("peer new PATH --backend BACKEND")
+			return usage("spawn PATH --backend BACKEND")
 		}
 		currentCircle := currentTmuxCircle()
 		circle := first(a.string("circle", ""), currentCircle)
 		if circle == "" {
-			return usage("peer new PATH --circle CIRCLE [--backend BACKEND]")
+			return usage("spawn PATH --circle CIRCLE [--backend BACKEND]")
 		}
 		body := map[string]any{"path": abs(a.pos[0]), "backend": a.string("backend", "claude-code"), "circle": circle}
 		if pane := os.Getenv("TMUX_PANE"); pane != "" && circle == currentCircle {
@@ -272,7 +281,7 @@ func runPeer(argv []string) int {
 		path := a.string("path", mustGetwd())
 		circle := first(a.string("circle", ""), currentTmuxCircle())
 		if circle == "" {
-			return usage("peer register requires --circle CIRCLE outside tmux")
+			return usage("peers register requires --circle CIRCLE outside tmux")
 		}
 		body := map[string]any{"name": a.string("name", filepath.Base(path)), "path": abs(path), "backend": a.string("backend", "claude-code"), "circle": circle}
 		result, err := c.request(http.MethodPost, "/peers", body)
@@ -283,7 +292,7 @@ func runPeer(argv []string) int {
 		return 0
 	case "unregister":
 		if len(a.pos) < 1 {
-			return usage("peer unregister NAME_OR_ID")
+			return usage("peers unregister NAME_OR_ID")
 		}
 		_, err := c.request(http.MethodDelete, "/peers/"+url.PathEscape(a.pos[0]), nil)
 		if err != nil {
@@ -293,7 +302,7 @@ func runPeer(argv []string) int {
 		return 0
 	case "restart":
 		if len(a.pos) < 1 {
-			return usage("peer restart NAME_OR_ID [--fresh] [--dry-run] [--no-wait] [-m MESSAGE] [--status|--cancel]")
+			return usage("peers restart NAME_OR_ID [--fresh] [--dry-run] [--no-wait] [-m MESSAGE] [--status|--cancel]")
 		}
 		path := "/peers/" + url.PathEscape(a.pos[0]) + "/restart"
 		q := url.Values{}
@@ -329,7 +338,7 @@ func runPeer(argv []string) int {
 		return printRestartOutcome(result)
 	case "doctor":
 		if len(a.pos) < 1 {
-			return usage("peer doctor NAME_OR_ID")
+			return usage("peers doctor NAME_OR_ID")
 		}
 		q := url.Values{}
 		addQuery(q, "circle", a.string("circle", ""))
@@ -353,7 +362,7 @@ func runPeer(argv []string) int {
 		return contradictionExit(result)
 	case "rehook":
 		if len(a.pos) < 1 {
-			return usage("peer rehook NAME_OR_ID [--apply]")
+			return usage("peers rehook NAME_OR_ID [--apply]")
 		}
 		body := map[string]any{"apply": a.bool("apply")}
 		if value := a.string("circle", ""); value != "" {
@@ -367,7 +376,7 @@ func runPeer(argv []string) int {
 		return 0
 	case "ask":
 		if len(a.pos) < 2 {
-			return usage("peer ask NAME QUERY")
+			return usage("send --wait NAME QUERY")
 		}
 		from, err := cliPeerIdentity(c)
 		if err != nil {
@@ -432,12 +441,12 @@ func runPeer(argv []string) int {
 		if a.bool("register") {
 			backend := a.string("backend", "")
 			if backend == "" {
-				return usage("peer whoami --register --backend BACKEND")
+				return usage("peers whoami --register --backend BACKEND")
 			}
 			path := abs(a.string("path", mustGetwd()))
 			circle := first(a.string("circle", ""), currentTmuxCircle())
 			if circle == "" {
-				return usage("peer whoami --register --backend BACKEND --circle CIRCLE")
+				return usage("peers whoami --register --backend BACKEND --circle CIRCLE")
 			}
 			body := map[string]any{"name": a.string("name", filepath.Base(path)), "path": path, "backend": backend, "circle": circle, "metadata": map[string]any{"repowire_cli_fallback": true}}
 			if pane := os.Getenv("TMUX_PANE"); pane != "" {
@@ -473,7 +482,7 @@ func runPeer(argv []string) int {
 		return peerPoll(c, a, "/deliveries/pending", "deliveries")
 	case "ack":
 		if len(a.pos) < 1 {
-			return usage("peer ack CORR_ID [-m MESSAGE]")
+			return usage("reply CORR_ID [MESSAGE]")
 		}
 		from := a.string("from-peer", "")
 		if from == "" {
@@ -494,7 +503,7 @@ func runPeer(argv []string) int {
 		return 0
 	case "decline":
 		if len(a.pos) < 1 || a.string("reason", "") == "" {
-			return usage("peer decline CORR_ID --reason REASON")
+			return usage("reply CORR_ID REASON")
 		}
 		from := a.string("from-peer", "")
 		if from == "" {
@@ -527,7 +536,7 @@ func runPeer(argv []string) int {
 		return runPeerDelivery(c, a)
 	case "claim-role":
 		if len(a.pos) < 1 || a.pos[0] != "orchestrator" {
-			return usage("peer claim-role orchestrator")
+			return usage("peers claim-role orchestrator")
 		}
 		peerName := a.string("peer", "")
 		if peerName == "" {
@@ -578,7 +587,7 @@ func cliPeerIdentity(c *client) (string, error) {
 	}
 	peer, err := c.request(http.MethodGet, "/peers/by-pane/"+url.PathEscape(pane), nil)
 	if err != nil {
-		return "", fmt.Errorf("no registered peer for pane %s; run `repowire peer whoami --register --backend BACKEND`: %w", pane, err)
+		return "", fmt.Errorf("no registered peer for pane %s; run `repowire peers whoami --register --backend BACKEND`: %w", pane, err)
 	}
 	identity := first(stringValue(peer, "peer_id"), stringValue(peer, "display_name"), stringValue(peer, "name"))
 	if identity == "" {
@@ -589,7 +598,7 @@ func cliPeerIdentity(c *client) (string, error) {
 
 func runJobs(argv []string) int {
 	if len(argv) == 0 {
-		return usage("jobs <create|list|runs|show|update|run|retry|cancel|result>")
+		return usage("advanced jobs <create|list|runs|show|update|run|retry|cancel|result>")
 	}
 	a := parse(argv[1:], "json")
 	c, err := newClient()
@@ -600,7 +609,7 @@ func runJobs(argv []string) int {
 	switch argv[0] {
 	case "create":
 		if len(a.pos) < 1 {
-			return usage("jobs create TITLE")
+			return usage("advanced jobs create TITLE")
 		}
 		method, path = http.MethodPost, "/jobs"
 		identity, err := cliPeerIdentity(c)
@@ -640,7 +649,7 @@ func runJobs(argv []string) int {
 		path = pathQuery("/jobs", q)
 	case "runs":
 		if len(a.pos) != 1 {
-			return usage("jobs runs CALENDAR_ID [--limit N] [--cursor CURSOR]")
+			return usage("advanced jobs runs CALENDAR_ID [--limit N] [--cursor CURSOR]")
 		}
 		q := url.Values{}
 		addQuery(q, "limit", a.string("limit", ""))
@@ -648,12 +657,12 @@ func runJobs(argv []string) int {
 		path = pathQuery("/jobs/"+url.PathEscape(a.pos[0])+"/runs", q)
 	case "show":
 		if len(a.pos) < 1 {
-			return usage("jobs show JOB_ID")
+			return usage("advanced jobs show JOB_ID")
 		}
 		path = "/jobs/" + url.PathEscape(a.pos[0]) + "/status"
 	case "update":
 		if len(a.pos) < 1 {
-			return usage("jobs update JOB_ID --state STATE")
+			return usage("advanced jobs update JOB_ID --state STATE")
 		}
 		method, path = http.MethodPatch, "/jobs/"+url.PathEscape(a.pos[0])
 		m := map[string]any{"state": a.string("state", "")}
@@ -661,13 +670,13 @@ func runJobs(argv []string) int {
 		body = m
 	case "run", "retry":
 		if len(a.pos) < 1 {
-			return usage("jobs " + argv[0] + " JOB_ID")
+			return usage("advanced jobs " + argv[0] + " JOB_ID")
 		}
 		method, path = http.MethodPost, "/jobs/"+url.PathEscape(a.pos[0])+"/"+argv[0]
 		body = map[string]any{}
 	case "cancel":
 		if len(a.pos) < 1 {
-			return usage("jobs cancel JOB_ID")
+			return usage("advanced jobs cancel JOB_ID")
 		}
 		method, path = http.MethodPost, "/jobs/"+url.PathEscape(a.pos[0])+"/cancel"
 		requestedBy := a.string("requested-by", "")
@@ -680,11 +689,11 @@ func runJobs(argv []string) int {
 		body = map[string]any{"requested_by_peer_id": requestedBy, "reason": a.string("reason", "cancel_requested")}
 	case "result":
 		if len(a.pos) < 1 {
-			return usage("jobs result JOB_ID")
+			return usage("advanced jobs result JOB_ID")
 		}
 		path = "/jobs/" + url.PathEscape(a.pos[0]) + "/result"
 	default:
-		return usage("jobs <create|list|runs|show|update|run|retry|cancel|result>")
+		return usage("advanced jobs <create|list|runs|show|update|run|retry|cancel|result>")
 	}
 	result, err := c.request(method, path, body)
 	if err != nil {
@@ -785,7 +794,7 @@ func walkJobs(c *client, q url.Values) (map[string]any, error) {
 
 func runSchedule(argv []string) int {
 	if len(argv) == 0 {
-		return usage("schedule <self|create|list|delete>")
+		return usage("advanced schedule <self|create|list|delete>")
 	}
 	a := parse(argv[1:], "cron")
 	c, err := newClient()
@@ -802,12 +811,12 @@ func runSchedule(argv []string) int {
 		to := identity
 		if argv[0] == "create" {
 			if len(a.pos) < 3 {
-				return usage("schedule create TO WHEN TEXT --from-peer FROM")
+				return usage("advanced schedule create TO WHEN TEXT --from-peer FROM")
 			}
 			to = a.pos[0]
 			offset = 1
 		} else if len(a.pos) < 2 {
-			return usage("schedule self WHEN TEXT")
+			return usage("advanced schedule self WHEN TEXT")
 		}
 		when, text := a.pos[offset], strings.Join(a.pos[offset+1:], " ")
 		body := map[string]any{"from_peer": first(a.string("from-peer", ""), identity), "to_peer": to, "text": text, "kind": a.string("kind", "notify")}
@@ -840,7 +849,7 @@ func runSchedule(argv []string) int {
 		return 0
 	case "delete":
 		if len(a.pos) < 1 {
-			return usage("schedule delete ID")
+			return usage("advanced schedule delete ID")
 		}
 		_, err := c.request(http.MethodDelete, "/schedules/"+url.PathEscape(a.pos[0]), nil)
 		if err != nil {
@@ -849,13 +858,13 @@ func runSchedule(argv []string) int {
 		fmt.Println("deleted schedule", a.pos[0])
 		return 0
 	default:
-		return usage("schedule <self|create|list|delete>")
+		return usage("advanced schedule <self|create|list|delete>")
 	}
 }
 
 func runSession(argv []string) int {
 	if len(argv) < 2 || argv[0] != "resume" {
-		return usage("session resume SESSION_ID [--dry-run]")
+		return usage("advanced session resume SESSION_ID [--dry-run]")
 	}
 	a := parse(argv[2:], "dry-run", "json")
 	c, err := newClient()
@@ -873,7 +882,7 @@ func runSession(argv []string) int {
 }
 func runTrace(argv []string) int {
 	if len(argv) < 1 {
-		return usage("trace TRACE_ID")
+		return usage("advanced trace TRACE_ID")
 	}
 	c, err := newClient()
 	if err != nil {
@@ -978,7 +987,7 @@ func runShare(argv []string) int {
 		return 0
 	}
 	if len(a.pos) < 1 {
-		return usage("share PEER [--rw] [--ttl SECS]")
+		return usage("advanced share PEER [--rw] [--ttl SECS]")
 	}
 	body := map[string]any{"peer_name": a.pos[0], "permissions": map[bool]string{true: "rw", false: "ro"}[a.bool("rw")]}
 	if ttl := a.integer("ttl", 0); ttl > 0 {
@@ -1006,7 +1015,7 @@ func printRestartOutcome(r map[string]any) int {
 	case "restarted":
 		fmt.Fprintf(os.Stderr, "restarted %s: %s -> %s (%s)\n", stringValue(r, "display_name"), stringValue(r, "old_peer_id"), stringValue(r, "new_peer_id"), stringValue(r, "resume_mode"))
 	case "in_progress":
-		fmt.Fprintf(os.Stderr, "restart %s in progress at stage %s; check with: repowire peer restart %s --status\n", stringValue(r, "restart_id"), stringValue(r, "stage"), stringValue(r, "display_name"))
+		fmt.Fprintf(os.Stderr, "restart %s in progress at stage %s; check with: repowire peers restart %s --status\n", stringValue(r, "restart_id"), stringValue(r, "stage"), stringValue(r, "display_name"))
 	case "failed":
 		failed, _ := r["failed"].(map[string]any)
 		fmt.Fprintf(os.Stderr, "restart failed at %s: %s\n", stringValue(failed, "stage"), stringValue(failed, "reason"))
@@ -1057,11 +1066,22 @@ func copyFlagAs(body map[string]any, a args, flag, key string) {
 	}
 }
 
+const daemonUsage = "daemon <start|stop|restart|status|logs|run|uninstall>"
+
 func runDaemonCommand(argv []string) int {
 	if len(argv) == 0 {
-		return usage("daemon <start|stop|status>")
+		return usage(daemonUsage)
 	}
 	switch argv[0] {
+	case "restart", "uninstall":
+		return runService(argv)
+	case "logs":
+		return runDaemonLogs(argv[1:])
+	case "run":
+		if len(argv) > 1 && (argv[1] == "telegram" || argv[1] == "slack") {
+			return runBot(argv[1], append([]string{"start"}, argv[2:]...))
+		}
+		return runExternal(executable(), append([]string{"serve"}, argv[1:]...)...)
 	case "start":
 		if parse(argv[1:], "foreground").bool("foreground") {
 			return runExternal(executable(), "serve")
@@ -1080,13 +1100,13 @@ func runDaemonCommand(argv []string) int {
 	case "status":
 		return serviceStatus()
 	default:
-		return usage("daemon <start|stop|status>")
+		return usage(daemonUsage)
 	}
 }
 
 func runConfig(argv []string) int {
 	if len(argv) == 0 {
-		return usage("config <show|path|get KEY|check [--file PATH] [--require relay,telegram,slack]>")
+		return usage("advanced config <show|path|get KEY|check [--file PATH] [--require relay,telegram,slack]>")
 	}
 	path := config.Path()
 	switch argv[0] {
@@ -1109,7 +1129,7 @@ func runConfig(argv []string) int {
 		return 0
 	case "get":
 		if len(argv) < 2 {
-			return usage("config get KEY")
+			return usage("advanced config get KEY")
 		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -1132,7 +1152,7 @@ func runConfig(argv []string) int {
 		printJSON(value)
 		return 0
 	default:
-		return usage("config <show|path|get KEY>")
+		return usage("advanced config <show|path|get KEY>")
 	}
 }
 func abs(path string) string {

@@ -143,7 +143,7 @@ func codexBoolTable(value string) (map[string]bool, bool) {
 	return table, true
 }
 
-// codexHooksTransport reports whether `repowire codex install` chose the
+// codexHooksTransport reports whether `repowire setup codex` chose the
 // hooks transport (Codex without a shared App Server) in the Codex home the
 // launch uses, where every Codex TUI registers and receives through its own
 // ws-hook whatever its launch options.

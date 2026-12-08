@@ -337,7 +337,7 @@ func LoadFile(path string) (Config, error) {
 // rejected is the diagnostic for a setting whose value does not decode. It
 // says where, never what: yaml's own error quotes the value, which may be a
 // credential, and diagnostics are logged at startup and printed by
-// `repowire config check`. line is 0 when unknown.
+// `repowire status --check`. line is 0 when unknown.
 func rejected(path string, line int) string {
 	if line > 0 {
 		return fmt.Sprintf("config: %s is ignored: the value on line %d is not valid for this setting", path, line)

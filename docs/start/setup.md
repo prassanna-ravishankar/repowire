@@ -49,7 +49,7 @@ When setup finishes, the daemon is listening on `127.0.0.1:8377`. Open a new age
 repowire setup --relay                  # also connect to the hosted relay at repowire.io
 repowire setup --experimental-channels  # use the experimental channel transport (Claude Code v2.1.80+, claude.ai login, bun)
 repowire setup --http-mcp               # accepted for compatibility; /mcp is configured by setup
-repowire setup --update-checks          # let status/doctor report new Repowire releases
+repowire setup --update-checks          # let status report new Repowire releases
 repowire setup --non-interactive        # take flag values only, no prompts
 ```
 
@@ -72,7 +72,7 @@ runtime's daemon-minted peer identity; it does not duplicate the MCP tools.
 `Authorization: Bearer <token>` and, without the stdio identity proof, act as
 the restricted `mcp-http` caller.
 
-`--update-checks` opts this machine into update availability checks from `repowire status` and `repowire doctor`. It only reports that a newer release exists; `repowire update` remains the explicit command that upgrades the installed binary and re-runs setup.
+`--update-checks` opts this machine into update availability checks from `repowire status` and `repowire status --check`. It only reports that a newer release exists; `repowire update` remains the explicit command that upgrades the installed binary and re-runs setup.
 
 ## Verifying
 

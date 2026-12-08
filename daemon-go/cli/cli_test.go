@@ -185,13 +185,13 @@ func TestRootHelpShowsCommandTree(t *testing.T) {
 	var output bytes.Buffer
 	root.SetOut(&output)
 	root.SetErr(&output)
-	root.SetArgs([]string{"peer", "--help"})
+	root.SetArgs([]string{"peers", "--help"})
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Inspect and control mesh peers", "list", "restart", "whoami"} {
+	for _, want := range []string{"List and manage the agents on the mesh", "list", "restart", "whoami"} {
 		if !strings.Contains(output.String(), want) {
-			t.Fatalf("peer help missing %q:\n%s", want, output.String())
+			t.Fatalf("peers help missing %q:\n%s", want, output.String())
 		}
 	}
 	for _, line := range strings.Split(output.String(), "\n") {
@@ -757,7 +757,7 @@ func TestInstallConfiguredMobileServicesTracksCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(raw), "<string>telegram</string><string>start</string>") || !strings.Contains(string(raw), "<key>KeepAlive</key><true/>") {
+	if !strings.Contains(string(raw), "<string>daemon</string><string>run</string><string>telegram</string>") || !strings.Contains(string(raw), "<key>KeepAlive</key><true/>") {
 		t.Fatalf("Telegram LaunchAgent is incomplete: %s", raw)
 	}
 	if _, err := os.Stat(staleSlack); !os.IsNotExist(err) {

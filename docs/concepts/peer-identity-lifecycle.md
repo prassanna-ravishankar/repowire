@@ -103,7 +103,7 @@ The `peer_online` event a registration writes carries the same `run_id` and `dec
 
 ## Linking an orphan pane (link vs spawn)
 
-When an agent is already running in a local tmux pane but never registered — hooks or MCP did not fire — the daemon cannot see it. `GET /panes/orphans` lists every unregistered local pane (with a display-only backend hint), and `repowire link --pane %NN --backend X` adopts one intentionally.
+When an agent is already running in a local tmux pane but never registered — hooks or MCP did not fire — the daemon cannot see it. `GET /panes/orphans` lists every unregistered local pane (with a display-only backend hint), and `repowire setup link --pane %NN --backend X` adopts one intentionally.
 
 Link is distinct from spawn: **spawn** starts a *new* agent in a working directory; **link** adopts an *existing* running agent the daemon missed. Link is fail-closed against ghosts — it registers the peer and then establishes the inbound ws-hook, and reports success only when a live WebSocket connection is observed. If the transport cannot be established, the registration is rolled back so no transportless peer is left in the roster, and a retry hint is returned. Linking is same-host only (the daemon cannot spawn a hook into a foreign pane). A linked peer has no runtime session id until its hooks report one, so resume stays unavailable until then — the daemon does not fabricate it.
 
@@ -126,7 +126,7 @@ Some offlines are *terminal*: the caller knows the agent behind the peer is gone
 There is one protected case: a fresh live `orchestrator` peer keeps sticky ownership of its tmux pane. A same-backend registrant on that pane reuses the orchestrator identity only when it is not a different live process; a live twin registers pane-less under its own `peer_id`. If a temporary same-pane session starts in a split terminal, the daemon can register that session without assigning the pane (`pane_assigned=false`). The temporary peer can still use outbound MCP/HTTP tools, but it does not get inbound hook transport and must not clear the incumbent orchestrator's pane metadata or WebSocket hook.
 
 Orchestrator role repair follows the same boundary. The CLI-only
-`repowire peer claim-role orchestrator` command can repair stale, offline, or
+`repowire peers claim-role orchestrator` command can repair stale, offline, or
 mapping-only holders, but they cannot demote a fresh or transport-connected online/busy orchestrator
 holder. To intentionally replace a live orchestrator, stop that holder first so
 the daemon no longer treats it as fresh. A claim also updates the role on the
@@ -146,7 +146,7 @@ reconnecting:
   mapping. The hook stops only when its peer is retired or its agent exits.
 - An agent whose ws-hook also died during the restart stays off the mesh. Its
   pane is listed by `GET /panes/orphans`, and an operator adopts it explicitly
-  with `repowire link`. Path, cwd, and display name are never enough to adopt a
+  with `repowire setup link`. Path, cwd, and display name are never enough to adopt a
   pane automatically.
 
 The only other one-shot startup pass reconciles in-flight jobs against their
@@ -223,7 +223,7 @@ pane metadata that names the target `peer_id`.
 
 Display names are scoped and human-facing. A name can exist in multiple circles, so routing code must not silently choose among multiple viable matches.
 
-Use `peer_id` when exact routing matters. If you use a display name and more than one live candidate matches without an explicit `circle=`, the daemon returns a conflict instead of guessing. An authorized cross-circle caller can pass `circle="name"` to narrow the lookup; an ordinary peer cannot use that argument to escape its boundary. MCP `list_peers` and `repowire peer describe` expose both display names and peer ids so operators can disambiguate.
+Use `peer_id` when exact routing matters. If you use a display name and more than one live candidate matches without an explicit `circle=`, the daemon returns a conflict instead of guessing. An authorized cross-circle caller can pass `circle="name"` to narrow the lookup; an ordinary peer cannot use that argument to escape its boundary. MCP `list_peers` and `repowire peers describe` expose both display names and peer ids so operators can disambiguate.
 
 ## Descriptions and stale task state
 
@@ -264,4 +264,4 @@ This contract describes current v0.13 behavior. It does not make every route tra
 - [Message types](message-types.md)
 - [Lazy repair](lazy-repair.md)
 - [MCP tools: `list_peers`](../reference/mcp-tools.md#peers)
-- [CLI: `repowire peer describe`](../reference/cli.md#repowire-peer)
+- [CLI: `repowire peers describe`](../reference/cli.md#repowire-peers)

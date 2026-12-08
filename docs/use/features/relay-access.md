@@ -21,7 +21,7 @@ repowire setup --relay
 Or start the daemon with relay enabled:
 
 ```bash
-repowire serve --relay
+repowire daemon run --relay
 ```
 
 The daemon opens an outbound WebSocket to `wss://repowire.io/ws/relay`. An API key is generated on first run and written to `~/.repowire/config.yaml` under `relay.api_key`.
@@ -40,7 +40,7 @@ Run the remote dashboard:
 
 ```bash
 repowire setup --relay
-repowire serve
+repowire daemon run
 ```
 
 Then open `https://repowire.io/dashboard`. Dashboard HTTP, SSE, and WebSocket traffic tunnel back through the daemon's outbound relay connection.
@@ -48,7 +48,7 @@ Then open `https://repowire.io/dashboard`. Dashboard HTTP, SSE, and WebSocket tr
 Self-host the relay:
 
 ```bash
-repowire relay start --port 8000
+repowire advanced relay start --port 8000
 ```
 
 Put it behind your own TLS terminator and point the daemon at it:
@@ -64,8 +64,8 @@ Restart the daemon after changing the relay URL.
 ## Commands and API
 
 - `repowire setup --relay` configures hosted relay startup.
-- `repowire serve --relay` starts the daemon with relay enabled.
-- `repowire relay start --port 8000` starts a self-hosted relay process.
+- `repowire daemon run --relay` starts the daemon with relay enabled.
+- `repowire advanced relay start --port 8000` starts a self-hosted relay process.
 - `repowire status` reports relay configuration and connection state.
 
 The relay serves the dashboard static export. API and SSE traffic tunnel back to the daemon over the outbound relay WebSocket.

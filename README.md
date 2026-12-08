@@ -66,7 +66,7 @@ Claude Code registers on session start. Codex registers through App Server when
 its TUI thread opens, before the first prompt. Run:
 
 ```bash
-repowire peer list
+repowire peers list
 ```
 
 **4. Ask from one agent to the other.**
@@ -86,16 +86,16 @@ https://github.com/user-attachments/assets/a9eab9c4-8aea-4dbb-8914-e998311b6d14
 You can also spawn peers through Repowire:
 
 ```bash
-repowire peer new ~/projects/project-a
-repowire peer new ~/projects/project-b --backend codex --profile fast
+repowire spawn ~/projects/project-a
+repowire spawn ~/projects/project-b --backend codex --profile fast
 ```
 
 For durable recurring workers, scaffold a repo-local agent folder and target it
 from jobs:
 
 ```bash
-repowire agents create daily-brief --backend codex
-repowire jobs create "Daily brief" --path .repowire/agents/daily-brief --backend codex --cron "@daily" --prompt "Prepare the brief."
+repowire advanced agents create daily-brief --backend codex
+repowire advanced jobs create "Daily brief" --path .repowire/agents/daily-brief --backend codex --cron "@daily" --prompt "Prepare the brief."
 ```
 
 **Reach your sessions remotely from Claude or ChatGPT.**
@@ -134,7 +134,7 @@ Full docs: [docs.repowire.io](https://docs.repowire.io).
 - **Durable jobs**: Track one-off and recurring work through CLI/MCP, with dashboard visibility and controls for run, retry, and cancel.
 - **Orchestrator pattern**: A dedicated peer can dispatch work, check status, coordinate reviews, and keep a queue moving.
 - **Scheduled wake-ups**: Send a future notification or ask to yourself, another peer, or an orchestrator.
-- **Git trailers**: Agent commits carry `Repowire-Thread` and `Repowire-Session` trailers; `repowire why` replays the conversations behind a commit.
+- **Git trailers**: Agent commits carry `Repowire-Thread` and `Repowire-Session` trailers; `repowire advanced why` replays the conversations behind a commit.
 - **Optional relay**: Reach the dashboard and your agents remotely without opening inbound ports. The [remote MCP plugin](docs/reference/relay-mcp.md) adds OAuth-authenticated agent conversations, delegation, and replies from compatible clients.
 
 ## How It Works
@@ -206,8 +206,8 @@ Run one session as the orchestrator. It can dispatch to project peers, ask for s
 Schedule a reminder, check-in, or future ask:
 
 ```bash
-repowire schedule self 10m "check CI"
-repowire schedule create orchestrator 1h "handoff" --from-peer project-a --kind ask
+repowire advanced schedule self 10m "check CI"
+repowire advanced schedule create orchestrator 1h "handoff" --from-peer project-a --kind ask
 ```
 
 ### See why a commit happened
@@ -215,8 +215,8 @@ repowire schedule create orchestrator 1h "handoff" --from-peer project-a --kind 
 Claude Code commits made through Repowire record the ask threads they closed as git trailers. Replay them:
 
 ```bash
-repowire why            # HEAD
-repowire why abc1234    # any commit
+repowire advanced why            # HEAD
+repowire advanced why abc1234    # any commit
 ```
 
 ### Remote access
@@ -254,32 +254,32 @@ https://repowire.io/dashboard
 ## Core Commands
 
 ```bash
-repowire setup                         # install runtime transports/service + localhost MCP identity shim
-repowire setup --update-checks         # let status/doctor report available updates
-repowire update                        # explicit package upgrade + hook reinstall + daemon restart
-repowire status                        # show installed components and daemon status
-repowire doctor                        # run diagnostics
-repowire service restart               # restart daemon; preserve Codex sessions
-repowire service restart bridge        # restart the Codex adapter; Codex sessions keep running
-repowire peer list                     # list mesh peers
-repowire peer new PATH [--profile P]   # spawn a peer in tmux
-repowire schedule self 10m "check CI"  # wake this peer later
-repowire telegram start                # manually run Telegram against another daemon
-repowire slack start                   # manually run Slack against another daemon
+repowire setup                                  # install runtime transports/service + localhost MCP identity shim
+repowire setup --update-checks                  # let status report available updates
+repowire update                                 # explicit package upgrade + hook reinstall + daemon restart
+repowire status                                 # show installed components and daemon status
+repowire status --check                         # run diagnostics
+repowire daemon restart                         # restart daemon; preserve Codex sessions
+repowire daemon restart bridge                  # restart the Codex adapter; Codex sessions keep running
+repowire peers list                             # list mesh peers
+repowire spawn PATH [--profile P]               # spawn a peer in tmux
+repowire advanced schedule self 10m "check CI"  # wake this peer later
+repowire daemon run telegram                    # manually run Telegram against another daemon
+repowire daemon run slack                       # manually run Slack against another daemon
 ```
 
 The daemon uses `~/.repowire/state.db` for durable local state. On first startup
 after install or update, it applies SQLite migrations and imports legacy
 `schedules.json`, `events.json`, and `sessions.json` once while leaving those
 files in place for downgrade/export compatibility. Migrated state is written to
-SQLite, and `repowire doctor` reports the SQLite schema, integrity, and import
+SQLite, and `repowire status --check` reports the SQLite schema, integrity, and import
 status.
 
 See the full [CLI reference](https://docs.repowire.io/reference/cli/) and [MCP tools reference](https://docs.repowire.io/reference/mcp-tools/).
 
 ## Routing
 
-Repowire is a router whose default strategy is static: an ask goes to the peer it names, and a named peer is never overridden. Other strategies are opt-in. With `routing.strategy` set to an arm (for example `jev-attested`), an ask that names no peer is routed to the arm's pick. The pick passes the same circle and addressability checks, and the sender's `fallback_to` is used if the arm cannot choose. `routing.record` and `routing.shadow_arms` record decisions and run arms beside named asks for offline comparison with `repowire route replay`. See [routing configuration](docs/reference/configuration.md#routing).
+Repowire is a router whose default strategy is static: an ask goes to the peer it names, and a named peer is never overridden. Other strategies are opt-in. With `routing.strategy` set to an arm (for example `jev-attested`), an ask that names no peer is routed to the arm's pick. The pick passes the same circle and addressability checks, and the sender's `fallback_to` is used if the arm cannot choose. `routing.record` and `routing.shadow_arms` record decisions and run arms beside named asks; the records stay in `state.db` for offline comparison. See [routing configuration](docs/reference/configuration.md#routing).
 
 ```yaml
 routing:
@@ -319,7 +319,7 @@ relay:
   api_key: "rw_..."
 ```
 
-Update checks are off by default. If enabled with `repowire setup --update-checks`, `repowire status` and `repowire doctor` may report that a newer release is available, but they do not rewrite hooks or restart services. Use `repowire update` when you want to upgrade explicitly; Homebrew installs delegate that command to `brew upgrade`. Updates restart the routing daemon but preserve a live Codex bridge, and never restart Codex's App Server, so active Codex sessions remain running.
+Update checks are off by default. If enabled with `repowire setup --update-checks`, `repowire status` and `repowire status --check` may report that a newer release is available, but they do not rewrite hooks or restart services. Use `repowire update` when you want to upgrade explicitly; Homebrew installs delegate that command to `brew upgrade`. Updates restart the routing daemon but preserve a live Codex bridge, and never restart Codex's App Server, so active Codex sessions remain running.
 
 Security defaults:
 
@@ -345,16 +345,16 @@ Hooks and the MCP identity shim run the binary recorded by setup, not an
 arbitrary binary elsewhere in your checkout. For a Homebrew or `install.sh`
 install, setup records the stable launcher (`bin/repowire`, or
 `~/.local/bin/repowire`), so an upgrade carries hooks along;
-`repowire hooks status` says when the hooks run a different binary. Rebuild a
+`repowire status` says when the hooks run a different binary. Rebuild a
 checkout binary after native changes, then restart the daemon service:
 
 ```bash
 (cd daemon-go && go build -o ../bin/repowire .)
 ./bin/repowire setup --non-interactive   # rewrites hooks/MCP/service to this build
-./bin/repowire service restart           # enough when only daemon code changed
+./bin/repowire daemon restart           # enough when only daemon code changed
 ```
 
-If service management fails, use `repowire service status` first. Raw `launchctl` on macOS or `systemctl --user` on Linux are fallback troubleshooting tools.
+If service management fails, use `repowire daemon status` first. Raw `launchctl` on macOS or `systemctl --user` on Linux are fallback troubleshooting tools.
 
 Codex (0.158+) starts and upgrades its own shared App Server; the Repowire bridge only attaches to its Unix socket. Repowire never launches Codex, so macOS attributes privacy prompts for Codex's tools to your terminal. Setup removes the App Server LaunchAgent that earlier releases installed; open Codex sessions reconnect to Codex's server with their conversations intact.
 

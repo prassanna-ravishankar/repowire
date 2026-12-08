@@ -450,7 +450,10 @@ func (h *Hub) resolveMail(ctx context.Context, caller, id string) (mailRef, *pro
 	if id == "" {
 		return mailRef{}, nil, routeErr(http.StatusUnprocessableEntity, "message_id is required")
 	}
-	me, _ := h.reg.ResolvePeer(caller, nil)
+	me, err := h.reg.ResolvePeer(caller, nil)
+	if err != nil {
+		return mailRef{}, nil, routeErr(http.StatusConflict, err.Error())
+	}
 	if strings.HasPrefix(id, "msg-") {
 		if h.messages == nil {
 			return mailRef{}, nil, routeErr(http.StatusServiceUnavailable, "message store not configured")

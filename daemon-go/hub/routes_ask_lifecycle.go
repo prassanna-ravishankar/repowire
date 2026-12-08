@@ -113,7 +113,7 @@ func (h *Hub) traceAsk(ctx context.Context, cid, stage, status string, ask *serv
 }
 
 // traceAskClosed records the terminal stages. The closing reply text is kept
-// on the closed stage (bounded) so `repowire why` can replay a thread from the
+// on the closed stage (bounded) so `repowire advanced why` can replay a thread from the
 // ledger after the in-memory ask has been evicted.
 func (h *Hub) traceAskClosed(ctx context.Context, ask *service.Ask, reason, reply string) {
 	if ask == nil {
@@ -2058,7 +2058,7 @@ func derefOr(p *string, fallback string) string {
 
 // AskHistoryResponse lists the closed ask threads a peer took part in since a
 // point in time, plus the peer's durable session id. Backs the git-trailer
-// PreToolUse hook and `repowire why`.
+// PreToolUse hook and `repowire advanced why`.
 type AskHistoryResponse struct {
 	PeerID            string   `json:"peer_id"`
 	RepowireSessionID *string  `json:"repowire_session_id"`

@@ -10,10 +10,10 @@ Memory is for durable operational lessons: "next time X comes up, do Y different
 Use Repowire memory for orchestrator lessons:
 
 ```bash
-repowire memory list --scope orchestrator
-repowire memory show <slug> --scope orchestrator
-repowire memory search <query> --scope orchestrator
-repowire memory write <slug> --scope orchestrator --body "..." --type lesson --description "..."
+repowire advanced memory list --scope orchestrator
+repowire advanced memory show <slug> --scope orchestrator
+repowire advanced memory search <query> --scope orchestrator
+repowire advanced memory write <slug> --scope orchestrator --body "..." --type lesson --description "..."
 ```
 
 ## What belongs where

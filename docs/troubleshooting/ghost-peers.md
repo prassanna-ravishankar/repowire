@@ -14,22 +14,22 @@ A ws-hook *process* that outlives its agent exits on its own: it watches the rec
 
 The `session-closed` tmux signal is **evidence-gated**: it offlines peers only after confirming the named session is genuinely gone from `tmux list-panes`, and even then spares any peer whose own pane is still live. A spurious `session-closed` (tmux resolves `#{session_name}` to the surviving session when a transient session exits) is ignored, so a short-lived spawned job finishing cannot mass-offline a populated circle.
 
-If `repowire peer doctor <peer>` reports `HOOK_PEERID_MISMATCH`, the pane's
+If `repowire peers doctor <peer>` reports `HOOK_PEERID_MISMATCH`, the pane's
 persisted ws-hook metadata still names an old peer identity. Run
-`repowire peer rehook <peer> --apply`: for a verified local pane, rehook rewrites
+`repowire peers rehook <peer> --apply`: for a verified local pane, rehook rewrites
 the pane metadata to the registry peer id/display name, drops the stale birth
 certificate, and starts a fresh ws-hook without killing the pane or agent.
 
 A daemon restart does not recreate peers. Live agents return when their ws-hook
 reconnects (it retries without limit and claims its persisted `peer_id`). An
 agent whose hook also died stays off the mesh; find its pane with
-`GET /panes/orphans` and adopt it with `repowire link`. See
+`GET /panes/orphans` and adopt it with `repowire setup link`. See
 [daemon restart](../concepts/peer-identity-lifecycle.md#daemon-restart).
 
 If you need an immediate eviction:
 
 ```bash
-repowire peer prune
+repowire peers prune
 ```
 
 Removes all peers whose `last_seen` exceeds `daemon.prune_max_age_hours` (default 24h). For a faster cleanup, call any MCP tool from another peer — the next routing call will run lazy repair.
@@ -39,7 +39,7 @@ Removes all peers whose `last_seen` exceeds `daemon.prune_max_age_hours` (defaul
 A peer shows `busy` long after the turn that triggered it has ended. The most common causes:
 
 1. **The runtime's stop or idle event didn't fire.** The peer never marked itself `online` again. The next user prompt should reset it; if not, re-run `repowire setup` to rewrite the integration.
-2. **Transport error.** The hook, bridge, plugin, or extension failed before reaching the status update. Check the runtime output and the `repowire serve` foreground output or user-service log.
+2. **Transport error.** The hook, bridge, plugin, or extension failed before reaching the status update. Check the runtime output and the `repowire daemon run` foreground output or user-service log.
 3. **`turn_state=awaiting_input`.** The peer is mid-turn waiting on user input (a permission prompt, a `read -p`, an MCP tool that suspended). This is not stuck — it's correctly reporting state. Send input to unblock it.
 4. **`turn_state=pending_first_turn`.** A spawn-seeded peer whose seed message never reached the agent. Re-send via `notify_peer`.
 
@@ -61,4 +61,4 @@ Repowire should use that instead of a heuristic.
 
 ## Why no polling
 
-Repowire deliberately has no heartbeat or watchdog thread. State catches up on the next routing call. If a fully idle mesh is leaving you with stale state for too long, that's a sign you should reach for `repowire peer prune` rather than ask repowire to poll.
+Repowire deliberately has no heartbeat or watchdog thread. State catches up on the next routing call. If a fully idle mesh is leaving you with stale state for too long, that's a sign you should reach for `repowire peers prune` rather than ask repowire to poll.

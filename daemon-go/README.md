@@ -44,7 +44,7 @@ go test -race ./...
 go vet ./...
 ```
 
-Run the daemon in the foreground with `./repowire serve`. Normal installations
+Run the daemon in the foreground with `./repowire daemon run`. Normal installations
 use `repowire setup`, which configures the local HTTP MCP endpoint, installs the
 identity shim and hooks/plugins for detected runtimes, and installs the user
 service.

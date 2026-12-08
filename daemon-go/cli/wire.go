@@ -50,7 +50,7 @@ func wireCommand(c *client, argv []string) int {
 		return 0
 	case "show":
 		if len(a.pos) < 1 {
-			return usage("wire show THREAD_ID [--json]")
+			return usage("advanced wire show THREAD_ID [--json]")
 		}
 		result, err := c.request(http.MethodGet, "/wire/threads/"+url.PathEscape(a.pos[0]), nil)
 		if err != nil {
@@ -70,7 +70,7 @@ func wireCommand(c *client, argv []string) int {
 		return wireAction(c, argv[0], a)
 	case "visibility":
 		if len(a.pos) != 2 {
-			return usage("wire visibility PEER visible|private")
+			return usage("advanced wire visibility PEER visible|private")
 		}
 		result, err := c.request(http.MethodPost, "/peers/"+url.PathEscape(a.pos[0])+"/wire-visibility", map[string]any{"mode": a.pos[1]})
 		if err != nil {
@@ -79,7 +79,7 @@ func wireCommand(c *client, argv []string) int {
 		printJSON(result)
 		return 0
 	}
-	return usage("wire ls|show|reassign|nudge|cancel|visibility")
+	return usage("advanced wire ls|show|reassign|nudge|cancel|visibility")
 }
 
 // wireAction runs an operator action on a thread (rfcs/wire-actions.md).
@@ -94,7 +94,7 @@ func wireAction(c *client, action string, a args) int {
 	case action == "nudge" && len(a.pos) == 1:
 		body["note"] = a.string("note", "")
 	default:
-		return usage("wire reassign THREAD_ID PEER --reason R | wire cancel THREAD_ID --reason R | wire nudge THREAD_ID [--note N]")
+		return usage("advanced wire reassign THREAD_ID PEER --reason R | advanced wire cancel THREAD_ID --reason R | advanced wire nudge THREAD_ID [--note N]")
 	}
 	result, err := c.request(http.MethodPost, "/wire/threads/"+url.PathEscape(a.pos[0])+"/"+action, body)
 	if err != nil {

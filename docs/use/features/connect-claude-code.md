@@ -98,7 +98,7 @@ repowire status
 
 Shows whether Claude Code is detected, whether hooks are installed, and whether the channel transport is on.
 
-To confirm hooks fire, open a new Claude Code session in tmux and watch `repowire peer list`. The peer should appear within a few seconds of the first prompt.
+To confirm hooks fire, open a new Claude Code session in tmux and watch `repowire peers list`. The peer should appear within a few seconds of the first prompt.
 
 ## Troubleshooting
 

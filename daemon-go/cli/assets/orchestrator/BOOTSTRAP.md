@@ -12,7 +12,7 @@ Before anything else, confirm you can actually do the work. A fresh orchestrator
 
 ```bash
 # Is the daemon reachable?
-curl -fsS http://127.0.0.1:8377/health || echo "(daemon not running — run 'repowire serve')"
+curl -fsS http://127.0.0.1:8377/health || echo "(daemon not running — run 'repowire daemon run')"
 
 # What peers are already online?
 # Use the list_peers MCP tool, not curl — your registration may not be visible yet via HTTP cache.

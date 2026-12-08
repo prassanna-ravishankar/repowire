@@ -1,6 +1,6 @@
 # Daemon unreachable
 
-Symptoms: MCP tools return errors, `repowire peer list` is empty even when agents are running, the dashboard won't load.
+Symptoms: MCP tools return errors, `repowire peers list` is empty even when agents are running, the dashboard won't load.
 
 ## Is the daemon running?
 
@@ -11,7 +11,7 @@ repowire status
 Looks for the daemon on `127.0.0.1:8377`. If it's down, start it:
 
 ```bash
-repowire serve
+repowire daemon run
 ```
 
 That runs the daemon in the foreground. Useful for seeing errors directly. The installed user service (launchd on macOS, systemd on Linux) should auto-restart the daemon at login; if it doesn't, re-run `repowire setup` to reinstall the service.
@@ -31,7 +31,7 @@ Browser-side errors that mention origin or CORS: the daemon restricts CORS to lo
 ## Logs
 
 ```bash
-repowire serve  # foreground, all logs to stderr
+repowire daemon run  # foreground, all logs to stderr
 ```
 
 Or check the user-service log location reported by `repowire status`. Native route and transport errors are usually visible in the first 20 lines.
