@@ -181,8 +181,8 @@ reply(message_id: str, message: str | None = None, option_id: str | None = None,
 ```
 
 Reply to a message you received, by its `message_id` (a thread id also
-works, if you hold that thread; anyone outside it gets 403, and its asker
-adds to it with `send` and `in_reply_to` instead). It goes to the sender:
+works, if you hold that thread; anyone outside it gets 403). It goes to the
+sender:
 
 - on a thread you hold open, it closes it: `option_id` (or text, for a
   structured question) answers the question, a message replies to it, and
@@ -193,6 +193,22 @@ adds to it with `send` and `in_reply_to` instead). It goes to the sender:
   the human's message threads under it on every surface.
 
 To decline, reply with the reason. Reply only when a reply is useful.
+
+**Reply on what you sent to withdraw it** (#1036), once it no longer needs its
+recipient. Use the id `send` printed: its `thread_id`, its `msg-...` id, or the
+human's `inbox_item`. Your message is the reason:
+
+- a send with `expect_reply` is withdrawn: it is cancelled on your authority,
+  even when the human holds it, and an agent holding it is told to stop. The
+  result reads `withdrawn <id>: it no longer waits on its recipient`;
+- mail to the human is resolved, the same way (`resolved <id>: ...`).
+
+The human's item leaves what needs them and their unread list on every
+surface, and stays in history as `withdrawn` or `resolved`, with you as who
+closed it and your message as why. Plain mail to an agent has nothing waiting
+on it, so withdrawing it is a 409; add to it with `send` and `in_reply_to`.
+A thread with nothing left open (answered, expired, or settled on another
+machine) is a 422. This is the sender's `ack` (#732) in the mail verbs.
 
 ### `forward`
 

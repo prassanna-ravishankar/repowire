@@ -1,7 +1,8 @@
 package hub
 
 // Closing what you sent (#732): ack, called by the sender rather than the
-// holder, closes something that no longer needs an answer. The asker acking
+// holder, closes something that no longer needs an answer. In the mail model
+// the sender's reply on what it sent does the same (#1036, replyOwn). The asker acking
 // its own open ask withdraws it (cancelled on the asker's authority); the
 // sender acking its own notice to the human resolves it. Either way the
 // human's item leaves needs-reply and unread on every surface and stays in
@@ -41,6 +42,36 @@ func (h *Hub) senderPeer(from *string) *proto.Peer {
 		return p
 	}
 	return nil
+}
+
+// replyOwn is reply called by the sender of id (#1036): on its own open
+// thread, or its own message to the human, it withdraws it with the reply as
+// the reason, as the sender's ack did. id is a thread id or the msg-... id
+// send returned. handled is false when id is not the caller's to close, so
+// the ordinary reply runs.
+func (h *Hub) replyOwn(ctx context.Context, from, id string, message *string, attachments []map[string]any) (closed string, handled bool, err error) {
+	caller := h.senderPeer(&from)
+	if caller == nil {
+		return "", false, nil
+	}
+	id = strings.TrimPrefix(strings.TrimSpace(id), "#")
+	if strings.HasPrefix(id, "msg-") {
+		if h.messages == nil {
+			return "", false, nil
+		}
+		msg, err := h.messages.Get(ctx, id)
+		if err != nil || msg == nil || msg.FromPeerID != string(caller.PeerID) || msg.PeerID == string(caller.PeerID) {
+			return "", false, nil
+		}
+		// The thread it opened, else its delivery: what closeOwn knows.
+		id = firstNonempty(msg.CorrelationID, msg.TraceID)
+		closed, handled, err := h.closeOwn(ctx, caller, id, message, attachments)
+		if handled || err != nil {
+			return closed, true, err
+		}
+		return "", true, routeErr(http.StatusConflict, "you sent "+msg.ID+" to @"+msg.PeerName+" as mail, and nothing on it waits for them: send to them with in_reply_to to add to it")
+	}
+	return h.closeOwn(ctx, caller, id, message, attachments)
 }
 
 // closeOwn handles an ack by the sender of id: its own open ask (not one it

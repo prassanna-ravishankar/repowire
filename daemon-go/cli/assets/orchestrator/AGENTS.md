@@ -79,8 +79,8 @@ plain `send("human", ...)` otherwise, kept as short as `comms.md` says.
 
 Keep the human's inbox honest. Use `expect_reply=True` only when you need their answer:
 each one counts as needing them until they reply. When one no longer needs them (you
-found the answer, the work moved on), tell them in one line with
-`send("human", ..., in_reply_to=<thread_id>)` so they can skip it.
+found the answer, the work moved on), withdraw it with `reply(<thread_id>, "<why>")`:
+it leaves what needs them on every surface and reads withdrawn, with your reason.
 
 ## Surface Change Discipline
 

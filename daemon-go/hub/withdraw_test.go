@@ -213,3 +213,89 @@ func TestAskerAckOfAnAnsweredAskWithdrawsNothing(t *testing.T) {
 		t.Fatal("a refused close closed the ask")
 	}
 }
+
+// The sender's reply on what it sent withdraws it (#1036), as its ack did
+// (#732): with legacy ack gone (#1039), reply is how a sender keeps the
+// human's inbox honest. Its message is the reason.
+func TestSenderReplyWithdrawsWhatItSent(t *testing.T) {
+	s := newMailStack(t)
+	alpha, beta := s.agent(t, "alpha"), s.agent(t, "beta")
+	from := string(alpha.id)
+	reply := func(id, message string, want int) map[string]any {
+		t.Helper()
+		body := map[string]any{"from_peer": from, "message_id": id}
+		if message != "" {
+			body["message"] = message
+		}
+		return s.mail(t, "reply", want, body)
+	}
+
+	// A send to the human that expects a reply, withdrawn by the id send
+	// named it by (the human's item).
+	asked := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": from, "to": "human", "message": "build it?", "expect_reply": true})
+	cid, _ := asked["thread_id"].(string)
+	msgID, _ := firstRecipient(t, asked)["inbox_item"].(string)
+	if cid == "" || msgID == "" {
+		t.Fatalf("send = %+v", asked)
+	}
+	if got := reply(msgID, "found it myself", http.StatusOK); got["outcome"] != "withdrawn" {
+		t.Fatalf("reply on its own question = %+v", got)
+	}
+	if ask, _ := s.asks.Get(cid); !ask.Closed || ask.CloseReason != "cancelled" {
+		t.Fatalf("ask = %+v", ask)
+	}
+	item := s.itemFor(t, cid)
+	if item.Resolution != "withdrawn" || item.ResolvedBy != from || item.ResolutionReason != "found it myself" || item.ReadAt == "" {
+		t.Fatalf("the human's item = %+v", item)
+	}
+	if open := decodeBody(t, httpGet(t, s.srv.URL+"/inbox?needs_reply=1")); len(anyList(open["items"])) != 0 {
+		t.Fatalf("needs_reply still lists it: %+v", open)
+	}
+	// Nothing is left open on it: a second reply is refused, not sent.
+	reply(cid, "again", http.StatusUnprocessableEntity)
+
+	// Mail to the human, resolved by its sender; twice is a conflict.
+	note := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": from, "to": "human", "message": "CI is red"})
+	noteID, _ := firstRecipient(t, note)["inbox_item"].(string)
+	if got := reply(noteID, "", http.StatusOK); got["outcome"] != "resolved" {
+		t.Fatalf("reply on its own notice = %+v", got)
+	}
+	reply(noteID, "", http.StatusConflict)
+
+	// A question another agent holds, withdrawn by its thread id: the
+	// holder is told to stop.
+	held := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": from, "to": string(beta.id), "message": "look at this", "expect_reply": true})
+	thread, _ := held["thread_id"].(string)
+	beta.waitFrame(func(f map[string]any) bool { return f["correlation_id"] == thread })
+	if got := reply(thread, "", http.StatusOK); got["outcome"] != "withdrawn" {
+		t.Fatalf("reply on its own thread = %+v", got)
+	}
+	beta.waitFrame(func(f map[string]any) bool {
+		text, _ := f["text"].(string)
+		return strings.Contains(text, "cancelled by @alpha") && strings.Contains(text, "Stop work")
+	})
+
+	// The same by the message id send printed for it.
+	again := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": from, "to": string(beta.id), "message": "and this", "expect_reply": true})
+	againID, _ := firstRecipient(t, again)["message_id"].(string)
+	if !strings.HasPrefix(againID, "msg-") {
+		t.Fatalf("send = %+v", again)
+	}
+	if got := reply(againID, "", http.StatusOK); got["outcome"] != "withdrawn" {
+		t.Fatalf("reply on its own message = %+v", got)
+	}
+	if ask, _ := s.asks.Get(again["thread_id"].(string)); !ask.Closed {
+		t.Fatal("the reply by message id left the question open")
+	}
+
+	// Plain mail to an agent leaves nothing to withdraw.
+	mail := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": from, "to": string(beta.id), "message": "fyi"})
+	reply(firstRecipient(t, mail)["message_id"].(string), "", http.StatusConflict)
+
+	// Another's mail is not the caller's to withdraw: beta's reply on what
+	// it received is an ordinary reply.
+	got := s.mail(t, "reply", http.StatusOK, map[string]any{"from_peer": string(beta.id), "message_id": firstRecipient(t, mail)["message_id"], "message": "thanks"})
+	if got["outcome"] != "sent" {
+		t.Fatalf("the recipient's reply = %+v", got)
+	}
+}
