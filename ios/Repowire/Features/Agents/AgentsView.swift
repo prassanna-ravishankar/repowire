@@ -235,14 +235,20 @@ struct PeerRow: View {
                 }
                 // Only the state carries the colour; where and on what stay muted.
                 Text(
-                    "\(Text(state).foregroundStyle(waitsOnYou ? Theme.Palette.accent : Theme.Palette.muted))\(Text(place).foregroundStyle(Theme.Palette.muted))"
+                    "\(Text(state).foregroundStyle(waitsOnYou ? Theme.Palette.accent : Theme.Palette.muted))\(Text(place).foregroundStyle(Theme.Palette.muted))\(lines)"
                 )
                 .font(.caption)
             }
         }
         .padding(.vertical, Theme.Space.xxs)
         .accessibilityElement(children: .combine)
-        .accessibilityValue(peer.activityLabel)
+        .accessibilityValue(spoken)
+    }
+
+    /// Its activity, then what it changed, in words: "Working, 120 lines added, 34 removed".
+    private var spoken: String {
+        guard let changes = model.changes[peer.peerId], !changes.isEmpty else { return peer.activityLabel }
+        return "\(peer.activityLabel), \(changes.added) lines added, \(changes.removed) removed"
     }
 
     /// Its open questions for you, from the daemon's conversation row.
@@ -261,6 +267,16 @@ struct PeerRow: View {
             return "Last seen \(seen.ago())"
         }
         return peer.activityLabel
+    }
+
+    /// What it changed this session, last: " · +120 −34", only the numbers
+    /// tinted. Nothing before its first edit.
+    private var lines: Text {
+        guard let changes = model.changes[peer.peerId], !changes.isEmpty else { return Text("") }
+        let added = Text("+\(changes.added)").foregroundStyle(Theme.Palette.success)
+        let removed = Text("\u{2212}\(changes.removed)").foregroundStyle(Theme.Palette.danger)
+        // A no-break space: the pair wraps as one, never "+120" on one line and "−34" on the next.
+        return Text("\(Text(" · ").foregroundStyle(Theme.Palette.muted))\(added)\u{00A0}\(removed)").monospacedDigit()
     }
 
     /// Where it runs and on what, after the state: " · studio · Claude Code".

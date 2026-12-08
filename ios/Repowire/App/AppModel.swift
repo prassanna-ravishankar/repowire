@@ -488,7 +488,10 @@ final class AppModel {
         async let peers = loadPeers(service)
         async let events = service.events(since: nil)
         var failure: Error?
-        do { apply(peers: try await peers, read: peersRead) } catch {
+        do {
+            apply(peers: try await peers, read: peersRead)
+            await reloadChanges(service)
+        } catch {
             if peersRead >= peersReadShown { peersError = error.localizedDescription }
             failure = error
         }
@@ -652,7 +655,26 @@ final class AppModel {
     private func reloadPeers() async {
         guard let service else { return }
         let read = startPeersRead()
-        if let peers = try? await loadPeers(service) { apply(peers: peers, read: read) }
+        if let peers = try? await loadPeers(service) {
+            apply(peers: peers, read: read)
+            await reloadChanges(service)
+        }
+    }
+
+    /// Each live agent's +N −M this session, by peer id: home's, then each
+    /// other machine's. A machine that can't say keeps what it said last.
+    private(set) var changes: [String: SessionChanges] = [:]
+
+    private func reloadChanges(_ service: any MeshService) async {
+        var next: [String: SessionChanges] = [:]
+        for machine in [nil] + machines.filter({ !$0.isHome }).map(\.id) {
+            if let read = try? await service.sessionChanges(machine: machine) {
+                next.merge(read) { $1 }
+            } else {
+                next.merge(changes.filter { id, _ in peers.contains { $0.peerId == id && $0.machineId == machine } }) { $1 }
+            }
+        }
+        if next != changes { changes = next }
     }
 
     /// Agent reads overlap: each is numbered as it starts, and only an answer

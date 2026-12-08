@@ -204,6 +204,16 @@ public struct RelayAPI: MeshService {
         _ = try await client.data(for: client.request("peers/\(peerId)/approval-grants/\(grantId)", method: "DELETE"))
     }
 
+    public func sessionChanges(machine: String?) async throws -> [String: SessionChanges] {
+        let client = on(machine)
+        do {
+            let data = try await client.data(for: client.request("peers/changes"))
+            return try SessionChangesWire.decoder.decode(SessionChangesWire.self, from: data).changes
+        } catch MeshError.server(status: 404, _) {
+            return [:]  // A daemon before line counts: none to show.
+        }
+    }
+
     /// Through the tunnel with the header: the app's stream is URLSession, not
     /// EventSource, so it never needs `?machine=`.
     public func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error> {
