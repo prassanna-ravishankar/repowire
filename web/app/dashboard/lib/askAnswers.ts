@@ -1,7 +1,7 @@
 // The quick answers to an open ask to the human, one rule for every surface
 // (the app's AskAnswer.all): an approval is Deny or one of its options; any
-// other question is one of its options, or "Got it" for an update that only
-// needs closing. A written answer is a reply, not a chip.
+// other question is one of its options, or Done for one that only needs
+// closing: an empty reply, which closes it without words. A written answer is a reply, not a chip.
 
 import { DASHBOARD_SURFACE } from "./utils";
 
@@ -21,12 +21,12 @@ export interface AskShape {
   options: { id: string; title: string; description?: string | null }[];
 }
 
-export const GOT_IT: AskAnswer = { title: "Got it", text: "Got it.", hint: 'Replies "Got it." and closes the ask' };
+export const DONE: AskAnswer = { title: "Done", text: "", hint: "Closes it without a reply" };
 
 export function askAnswers(ask: AskShape): AskAnswer[] {
   const options = ask.options.map((o) => ({ title: o.title, option_id: o.id, hint: o.description ?? undefined }));
   if (ask.approval) return [{ title: "Deny", outcome: "denied", danger: true }, ...options];
-  return options.length > 0 ? options : [GOT_IT];
+  return options.length > 0 ? options : [DONE];
 }
 
 /**

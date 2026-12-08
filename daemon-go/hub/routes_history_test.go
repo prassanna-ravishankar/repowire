@@ -115,3 +115,11 @@ func TestHistoryReadsOnlyThePeersOwnSession(t *testing.T) {
 		t.Fatalf("a peer with no known session read %d turns (%s)", len(got.Turns), got.Status)
 	}
 }
+
+// A runtime with no readable local history is named as a person reads it.
+func TestHistoryUnsupportedNamesTheRuntime(t *testing.T) {
+	got := loadHistory(&proto.Peer{Backend: "opencode"}, nil, "")
+	if got.Status != "unsupported" || got.Backend != "opencode" || got.Message != "OpenCode local history is not supported." {
+		t.Fatalf("history = %+v", got)
+	}
+}

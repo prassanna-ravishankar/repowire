@@ -108,14 +108,20 @@ export function MessageRow({
           <div className={cn("mb-0.5 flex flex-wrap items-center gap-2 font-mono text-[10px] text-fg-subtle", canReply && "pr-7")}>
             <span className={cn("font-semibold", item.unread ? "text-fg" : "text-fg-muted")}>{partyName(name, item.from)}</span>
             {mine && isParty(item.to) && <span>→ {partyName(name, item.to)}</span>}
-            {item.kind === "ask" && <span className="rounded border border-warning/40 px-1 uppercase text-warning">{approval ? "approval" : "ask"}</span>}
+            {item.kind === "ask" && <span className="rounded border border-warning/40 px-1 uppercase text-warning">{approval ? "approval" : "question"}</span>}
             {item.kind === "notice" && <span className="rounded border border-border px-1 uppercase">notice</span>}
-            {label && <span className="uppercase">{label}</span>}
+            {label && !mine && <span className="uppercase">{label}</span>}
             {item.surface && <span>via {item.surface}</span>}
             {!turn && <span className={cn(card || mine ? "ml-auto" : "")} title={item.created_at}>{timeAgo(item.created_at)}</span>}
           </div>
         )}
         <MessageBody text={body ?? item.text ?? item.excerpt} className={cn("text-[14px] leading-6 text-fg", !header && canReply && "pr-7")} />
+        {/* Your send's state, quietly under it: sent, then read. */}
+        {mine && label && (
+          <p data-testid="send-state" title={item.read_at} className={cn("mt-0.5 text-right font-mono text-[10px] uppercase tracking-[0.08em]", state === "failed" ? "text-danger" : "text-fg-subtle")}>
+            {label}
+          </p>
+        )}
         {body === null && isCut(item) && (
           <button onClick={() => void expand()} disabled={expanding} className="mt-1 block font-mono text-[10px] uppercase tracking-[0.12em] text-accent hover:underline">
             {expanding ? "Loading" : expandFailed ? "Couldn't load it. Try again" : "Show all"}
@@ -204,13 +210,13 @@ function useTurnClock(turn: AgentTurn): number {
   return now;
 }
 
-/** How the human answered an ask, in a word or their own; an empty answer is "Got it". */
+/** How the human answered a question, in a word or their own; an empty answer is "Done". */
 function answerText(item: ConvItem): string {
   const a = item.answer;
   if (!a) return "";
   if (a.text) return a.text;
   if (a.option_id) return item.options?.find((o) => o.id === a.option_id)?.title ?? a.option_id;
-  return "Got it";
+  return "Done";
 }
 
 /** How an item closed, when that needs saying. */

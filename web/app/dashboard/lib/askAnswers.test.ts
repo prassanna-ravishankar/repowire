@@ -13,7 +13,7 @@ describe("askAnswers", () => {
     expect(askAnswers({ approval: false, options }).map((a) => a.option_id)).toEqual(["allow", "always"]);
   });
 
-  it("offers Got it for an ask with no options", () => {
-    expect(askAnswers({ approval: false, options: [] })).toEqual([expect.objectContaining({ title: "Got it", text: "Got it." })]);
+  it("offers Done for a question with no options: an empty reply closes it", () => {
+    expect(askAnswers({ approval: false, options: [] })).toEqual([expect.objectContaining({ title: "Done", text: "" })]);
   });
 });
