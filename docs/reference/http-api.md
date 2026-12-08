@@ -285,6 +285,31 @@ the same shape, to any depth.
   before the turn ends, and a live turn shows history's tree in place of the
   names its event carried.
 
+## Lines each agent changed
+
+`GET /peers/changes` returns, for each live agent, what its edit tools changed in
+its current session, keyed by peer id:
+
+```json
+{"changes": {"8f3c…": {"session_id": "s1", "added": 120, "removed": 34, "files": 5}}}
+```
+
+`added` and `removed` sum the `+` and `-` lines of the session's edits, as
+[one tool call](#one-tool-call-read-whole) reads them. They include the edits
+of its subagents (Claude Code) and its threads (Codex), and count every line,
+past that route's cap. `files` counts the distinct paths. A failed edit counts
+nothing. Claude Code and Codex agents with a known session are listed; an
+offline agent, a runtime without local history, and a session not known yet are
+left out. A new session starts at zero.
+
+These counts come from the agent's edits, not from git, so they attribute
+changes to each agent even when two share a worktree. It follows that an edit
+later undone counts both ways, and a change made through a shell command (sed,
+`git checkout`, a formatter) doesn't count. The daemon reads transcripts only
+when asked, and on later requests reads only what was written since. Auth is
+the bearer token, or the local dashboard. The route is under `/peers`, so the
+relay tunnel carries it. It answers even when an agent is named `changes`.
+
 ## One tool call, read whole
 
 `GET /peers/{peer}/tool-calls/{call_id}?session_id=…` returns one call from the
