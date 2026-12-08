@@ -47,6 +47,7 @@ func (h *Hub) registerHistoryRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /peers/{name}/timeline", h.requireAuth(h.handlePeerTimeline))
 	mux.HandleFunc("GET /peers/{name}/timeline/search", h.requireAuth(h.handleSearchPeerTimeline))
 	mux.HandleFunc("GET /peers/{name}/transcript", h.requireAuth(h.handlePeerTranscript))
+	mux.HandleFunc("GET /peers/{name}/tool-calls/{call_id}", h.requireAuth(h.handlePeerToolCall))
 }
 
 func (h *Hub) historyPeer(w http.ResponseWriter, r *http.Request) (*proto.Peer, *state.SessionBinding, bool) {
