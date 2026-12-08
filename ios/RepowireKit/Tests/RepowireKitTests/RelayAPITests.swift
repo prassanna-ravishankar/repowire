@@ -246,6 +246,22 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(try await older.conversations() == ConversationList(conversations: []))
     }
 
+    @Test func `an agent's session grants read, and an older daemon has none`() async throws {
+        let current = StubProtocol.api("grants.test") { request in
+            #expect(request.url?.path.hasSuffix("/peers/p-backend/approval-grants") == true)
+            return (
+                200,
+                json(
+                    #"{"grants":[{"id":"grant-1","peer_id":"p-backend","session_id":"s-1","tool":"Bash","granted_at":"2026-12-08T10:00:00Z","granted_via":"ios"}]}"#
+                )
+            )
+        }
+        let grants = try await current.approvalGrants(peerId: "p-backend", machine: nil)
+        #expect(grants.map(\.tool) == ["Bash"] && grants.first?.grantedVia == "ios" && grants.first?.grantedDate != nil)
+        let older = StubProtocol.api("grants-old.test") { _ in (404, json(#"{"error":"not found"}"#)) }
+        #expect(try await older.approvalGrants(peerId: "p-backend", machine: nil).isEmpty)
+    }
+
     @Test func `a daemon without conversations says it needs an update`() async throws {
         let old = StubProtocol.api("conv-old.test") { _ in (404, Data("404 page not found\n".utf8)) }
         await #expect(throws: ConversationUnsupported.self) {

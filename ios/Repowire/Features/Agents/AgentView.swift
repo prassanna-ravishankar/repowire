@@ -687,6 +687,17 @@ private struct AgentInfo: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let peer: Peer
+    /// Tools its session runs without asking: the human's "for this session".
+    @State private var grants: [ApprovalGrant] = []
+
+    private func revoke(_ grant: ApprovalGrant) async {
+        do {
+            try await model.revoke(grant, of: peer)
+        } catch {
+            model.lastError = (error as? MeshError)?.said ?? error.localizedDescription
+        }
+        grants = (try? await model.approvalGrants(of: peer)) ?? grants.filter { $0.id != grant.id }
+    }
 
     var body: some View {
         NavigationStack {
@@ -721,7 +732,26 @@ private struct AgentInfo: View {
                         Text(peer.address ?? "@\(peer.wireName)").font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
                     }
                 }
+                if !grants.isEmpty {
+                    Section {
+                        ForEach(grants) { grant in
+                            LabeledContent {
+                                Button("Revoke", role: .destructive) { Task { await revoke(grant) } }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityIdentifier("grant.revoke.\(grant.tool)")
+                            } label: {
+                                Text(grant.tool).font(Theme.Typeface.mono(.body)).accessibilityIdentifier("grant.\(grant.tool)")
+                                if let date = grant.grantedDate { Text("Since \(date.formatted(date: .omitted, time: .shortened))") }
+                            }
+                        }
+                    } header: {
+                        Text("Allowed this session")
+                    } footer: {
+                        Text("It runs these without asking you until its session ends.")
+                    }
+                }
             }
+            .task { grants = (try? await model.approvalGrants(of: peer)) ?? [] }
             .pageBackground()
             .navigationTitle(model.name(peer))
             .navigationBarTitleDisplayMode(.inline)

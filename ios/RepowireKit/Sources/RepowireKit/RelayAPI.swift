@@ -187,6 +187,23 @@ public struct RelayAPI: MeshService {
             ToolCallDetail.self, from: await client.data(for: client.request("peers/\(peerId)/tool-calls/\(callId)", query: query)))
     }
 
+    public func approvalGrants(peerId: String, machine: String?) async throws -> [ApprovalGrant] {
+        guard Self.isPathSegment(peerId) else { throw MeshError.invalidURL }
+        let client = on(machine)
+        do {
+            let data = try await client.data(for: client.request("peers/\(peerId)/approval-grants"))
+            return try Self.decoder.decode(ApprovalGrantsWire.self, from: data).grants
+        } catch MeshError.server(status: 404, _) {
+            return []  // A daemon before grants: none to show.
+        }
+    }
+
+    public func revokeApprovalGrant(peerId: String, grantId: String, machine: String?) async throws {
+        guard Self.isPathSegment(peerId), Self.isPathSegment(grantId) else { throw MeshError.invalidURL }
+        let client = on(machine)
+        _ = try await client.data(for: client.request("peers/\(peerId)/approval-grants/\(grantId)", method: "DELETE"))
+    }
+
     /// Through the tunnel with the header: the app's stream is URLSession, not
     /// EventSource, so it never needs `?machine=`.
     public func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error> {
