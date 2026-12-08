@@ -431,9 +431,16 @@ func runPreToolUse(backend string) int {
 		timeout = 30 * time.Second
 	}
 	cid := "pretool-" + randomHex(12)
+	options := []map[string]string{{"id": "allow", "title": "Allow " + tool}}
+	// With a session to scope it to, the human may allow the tool for the rest
+	// of it; the daemon keeps the grant and answers its next approval at once.
+	if stringValue(raw, "session_id") != "" {
+		options[0]["title"] = "Allow once"
+		options = append(options, map[string]string{"id": "allow_session", "title": "Allow " + tool + " for this session"})
+	}
 	status, body := daemonRequest(http.MethodPost, "/questions/ask-blocking", map[string]any{
 		"prompt":  strings.TrimSpace("Allow " + tool + "? " + summary),
-		"options": []map[string]string{{"id": "allow", "title": "Allow " + tool}},
+		"options": options,
 		"scope":   "tool_permission", "timeout_seconds": int(timeout.Seconds()),
 		"correlation_id": cid, "origin": "pretooluse", "from_peer": getDisplayName(),
 		"metadata": map[string]any{"tool_name": tool, "tool_input": summary, "session_id": stringValue(raw, "session_id"), "cwd": stringValue(raw, "cwd"), "pane_id": getPaneID()},
