@@ -307,7 +307,7 @@ func TestTelegramInboxButtonsReplyAndMarkRead(t *testing.T) {
 		"ix:o:inb-7:1": {path: "/inbox/inb-7/reply", payload: map[string]any{"surface": "telegram", "option_id": "no"}},
 		"ix:s:inb-7":   {path: "/inbox/inb-7/read", payload: map[string]any{"surface": "telegram"}},
 	} {
-		if err := bot.onCallback(context.Background(), data); err != nil {
+		if err := bot.onCallback(context.Background(), data, 0); err != nil {
 			t.Fatal(err)
 		}
 		got := <-requests
@@ -319,7 +319,9 @@ func TestTelegramInboxButtonsReplyAndMarkRead(t *testing.T) {
 	}
 }
 
-func TestTelegramRendersButtonsOnlyForChoices(t *testing.T) {
+// A choice question shows its options, and any other question one Done,
+// which closes it without words (mail PR 6, as on the web).
+func TestTelegramRendersChoicesAndDone(t *testing.T) {
 	bot, _ := newSurfaceBot(t, "http://127.0.0.1:1", "http://127.0.0.1:1")
 	choice := map[string]any{"kind": "choice", "options": []any{map[string]any{"id": "yes", "title": "Yes"}}}
 	permission := map[string]any{"kind": "choice", "scope": "tool_permission", "options": []any{map[string]any{"id": "allow", "title": "Allow"}}}
@@ -330,11 +332,11 @@ func TestTelegramRendersButtonsOnlyForChoices(t *testing.T) {
 		"notify":          {map[string]any{"kind": "notify"}, nil},
 		"answer":          {map[string]any{"kind": "answer"}, nil},
 		"broadcast":       {map[string]any{"kind": "broadcast"}, nil},
-		"free-text ask":   {map[string]any{"kind": "ask", "correlation_id": "c1"}, nil},
+		"free-text ask":   {map[string]any{"kind": "ask", "correlation_id": "c1"}, []string{"ix:a:inb-1"}},
 		"choice ask":      {map[string]any{"kind": "ask", "question": choice}, []string{"ix:o:inb-1:0"}},
 		"permission ask":  {map[string]any{"kind": "ask", "correlation_id": "c2", "question": permission}, []string{"ix:o:inb-1:0", "deny:c2"}},
 		"optionless ask":  {map[string]any{"kind": "ask", "question": map[string]any{"kind": "choice"}}, nil},
-		"structured text": {map[string]any{"kind": "ask", "question": map[string]any{"kind": "text"}}, nil},
+		"structured text": {map[string]any{"kind": "ask", "question": map[string]any{"kind": "text"}}, []string{"ix:a:inb-1"}},
 		"acknowledge ask": {map[string]any{"kind": "ask", "question": map[string]any{"kind": "acknowledge"}}, []string{"ix:a:inb-1"}},
 	} {
 		markup := bot.inboxMarkup("inb-1", tc.item)

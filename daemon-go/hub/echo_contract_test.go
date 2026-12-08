@@ -45,6 +45,10 @@ func TestHumanSendEchoContract(t *testing.T) {
 	if out["item_id"] != id || out["action"] != "replied" {
 		t.Fatalf("reply to the echo = %v", out)
 	}
+	// It names the human's own reply as their item, for the read receipt.
+	if sent, _ := out["sent_item"].(string); sent == "" || sent == id {
+		t.Fatalf("reply names no sent item of its own: %v", out)
+	}
 	carol.waitFrame(func(f map[string]any) bool {
 		return f["text"] != nil && f["from_role"] == "human" && strings.Contains(fmt.Sprint(f["text"]), "and the docs")
 	})
@@ -72,4 +76,28 @@ func TestPushedItemsCarryLabels(t *testing.T) {
 	if item := f["item"].(map[string]any); item["from_label"] != "Carol" {
 		t.Fatalf("pushed item = %v", item)
 	}
+}
+
+// The read receipt contract the bridges build on (mail PR 6): a send written
+// on Telegram, once its agent has it, is announced as read with the surface
+// it came from and the id POST /conversation returned, so the bridge can put
+// 👀 on the human's own message.
+func TestHumanSendReadReceiptContract(t *testing.T) {
+	s := newInboxStack(t)
+	messages := service.NewMessages(s.store)
+	s.h.WithMessages(messages)
+	s.mcpDel.WithMessages(messages)
+	carol := s.connect(t, map[string]any{"display_name": "carol", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/carol"}, nil)
+	stream := s.openStream(t, "")
+
+	sent := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"to": string(carol.id), "text": "ship it", "idempotency_key": "telegram:77", "surface": "telegram", "ref": "77"}))
+	id, _ := sent["id"].(string)
+	if id == "" {
+		t.Fatalf("the send names no item: %v", sent)
+	}
+	carol.waitFrame(func(f map[string]any) bool { return strings.Contains(fmt.Sprint(f["text"]), "ship it") })
+	stream.waitEvent(t, func(e map[string]any) bool {
+		return e["type"] == "conversation_item" && e["item_id"] == id && e["from_role"] == "human" &&
+			e["surface"] == "telegram" && e["state"] == "read"
+	})
 }

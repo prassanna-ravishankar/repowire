@@ -6,7 +6,7 @@ The Slack bot is one of your surfaces: a way for you, the `human` peer, to reach
 
 ## When to use it
 
-Use Slack when a team channel should be the Direct view of every conversation, as the Telegram chat is: asks, answers and notices for you, each labelled with its agent. Every message you send is tracked until it is answered (there is no notify or FYI) and waits for an agent that is offline.
+Use Slack when a team channel should be the Direct view of every conversation, as the Telegram chat is: asks, answers and notices for you, each labelled with its agent. Every message you send is mail (there is no notify or FYI): it waits for an agent that is offline, and gets :eyes: once its agent has read it.
 
 An agent's message is shown in Slack's own formatting: bold, italic, strikethrough, inline code, code blocks, links, headings (bold), lists and quotes, with line breaks as written. A table arrives as a code block, as typed, and an image as a link named by its alt text (or its URL). Only http, https and mailto links are links; any other scheme shows as text. Indented and fenced code stay verbatim.
 
@@ -16,7 +16,10 @@ Use Telegram for personal phone control and file uploads. Use the dashboard for 
 
 Create a Slack app with:
 
-- Bot token (`xoxb-...`) with `chat:write`, plus history scopes for the watched channel type. Optional: `reactions:write`, so a message you send gets a 👍 once it is in, as on Telegram; without it the bot confirms in the message's thread.
+- Bot token (`xoxb-...`) with `chat:write` and `reactions:write`, plus history scopes for the watched channel type. `reactions:write` gives a message you send a 👍 once it is in and :eyes: once its agent has read it, as on Telegram. Without it the bot confirms sending in the message's thread, shows no read receipt, and logs that once.
+
+!!! note "Existing installs"
+    A Slack app installed before read receipts lacks `reactions:write`. Add the scope under **OAuth & Permissions** and reinstall the app to the workspace to get receipts.
 - App-level token (`xapp-...`) with `connections:write`.
 - Channel ID (`C...`) for the channel the bot watches.
 
@@ -55,7 +58,7 @@ In the configured channel:
 | `agents` (or `peers`) | Who is online |
 | `help` | What the channel does |
 
-Each message you send gets a 👍 once it is in (or a short confirmation in its thread without `reactions:write`), and the agent's answer is posted in its thread. The old `select`, `switch`, `clear`, `notify` and `fyi` commands, and the peer buttons, are gone; the bot says so instead of sending them.
+Each message you send gets a 👍 once it is in (or a short confirmation in its thread without `reactions:write`) and :eyes: once its agent has read it, the same for a reply in a thread; the agent's answer is posted in its thread. The old `select`, `switch`, `clear`, `notify` and `fyi` commands, and the peer buttons, are gone; the bot says so instead of sending them.
 
 ## Commands and API
 
@@ -73,7 +76,7 @@ The bot declares itself an inbox surface, so the daemon pushes each [inbox](../.
 
 - **Threads.** Each new item starts its own thread. An item on the same ask as an earlier one (an agent's answer to your question, a follow-up) is posted in that item's thread.
 - **Replies.** Reply in a thread to answer it. A Slack thread reply targets the thread, not one message: it answers the thread's open question when there is one (even under a later progress note), and otherwise the newest item posted there. The reply goes through `POST /inbox/reply`: it acks the ask behind the item, marks the item read on every surface, and threads the agent's next answer under it. A reply in any other thread, or a new message in the channel, is a new message to the orchestrator (or to `@name`), and the agent's answer is posted in that message's thread. When an item closes without you (its agent withdrew it, or it expired), or a message you sent expires unanswered, a note in its thread says so.
-- **Buttons.** A choice question shows its options as buttons, an acknowledge question one Got it button, and a tool approval adds Deny. A tap answers through the inbox, and the outcome is posted in the item's thread.
+- **Buttons.** A choice question shows its options as buttons, and a tool approval adds Deny. Any other question shows **✓ Done**, which closes it without a reply. A tap answers through the inbox, and the outcome is posted in the item's thread.
 - **Quiet hours.** The bot declares `inbox_hold`, so `human.surfaces.slack.quiet_hours` holds its pushes in the configured window ([quiet hours](../../concepts/human-inbox.md#quiet-hours)).
 
 No extra scopes are needed beyond the setup above. Thread replies arrive as ordinary channel `message` events, and buttons use Socket Mode interactivity.

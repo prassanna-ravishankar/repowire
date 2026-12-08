@@ -24,7 +24,7 @@ telegram:
 
 ## Common workflows
 
-The chat is your conversation with every agent at once, at the Direct zoom: asks, answers and notices for you, each labelled with its agent. There is no ask/notify choice: every message you send is tracked until its agent answers, and waits for an agent that is offline.
+The chat is your conversation with every agent at once, at the Direct zoom: asks, answers and notices for you, each labelled with its agent. There is no ask/notify choice: every message you send is mail. It waits for an agent that is offline; 👍 on it means it is sent, replaced by 👀 once its agent has read it (a swipe-reply too).
 
 Send a message to the orchestrator, which routes it:
 
@@ -50,13 +50,13 @@ When plain text under an agent's progress note answers an earlier ask, the bot a
 
 This confirmation is best effort: one Bot API attempt, with no automatic retry or replay of the already completed reply if that attempt fails or its outcome is unknown. Cached duplicate updates do not send another confirmation. A lost response, daemon restart or expired receipt cache can leave the confirmation missing; it is not a durable delivery guarantee.
 
-Inbox messages carry buttons only where a bot would offer a choice: a choice question shows its options (plus **✗ Deny** for a tool permission), and an acknowledge question shows **✓ Got it**. A plain message or a free-text ask has no buttons; Reply, or plain text right under it, is the answer. When an agent closes an ask or notice it sent (by acking its own message), its buttons go and a reply under it says who withdrew it; there is nothing left to answer. When a message you sent expires unanswered, a reply under your message says so; an answer arrives under it as usual.
+Inbox messages carry buttons only where a bot would offer a choice: a choice question shows its options (plus **✗ Deny** for a tool permission), and any other question shows **✓ Done**, which closes it without a reply. Once a tap lands, that message's buttons go. A plain message has no buttons; Reply, or plain text right under it, is the answer. An agent's message is headed by its sender, with ❓ in front of a question and no ask id. When an agent closes an ask or notice it sent (by acking its own message), its buttons go and a reply under it says who withdrew it; there is nothing left to answer. When a message you sent expires unanswered, a reply under your message says so; an answer arrives under it as usual.
 
 An agent's message is shown formatted: bold, italic, strikethrough, inline code, code blocks, links, headings (bold), lists and quotes, with line breaks as written. A table arrives as a monospace block, as typed, and an image as a link named by its alt text (or its URL). Only http, https and mailto links are links; any other scheme shows as text. Indented and fenced code stay verbatim. A long message is split between blocks, never inside one. If Telegram refuses the formatting, the same message is sent again as the plain text the agent wrote.
 
-Telegram gives bots no read receipts, so read state is implicit: whenever you send a message or tap a button in the chat, every unread item already in the chat is marked read on every surface. A message reads everything Telegram showed before it; a tap, even on an older message's button, reads everything the bot had sent by the time the tap arrived. An item that arrives afterwards, such as an agent's answer to your tap, stays unread. A message replayed after an outage reads only what preceded it; a replayed tap (Telegram expires them quickly) can also read items sent between the tap and its handling. Items stored while the bot was offline are not sent when it reconnects ([#480](https://github.com/prassanna-ravishankar/repowire/issues/480)); read them on the dashboard or with `repowire inbox`. Buttons on older messages (**✓ Seen**, **✓ Got it**) keep working.
+Telegram gives bots no read receipts, so read state is implicit: whenever you send a message or tap a button in the chat, every unread item already in the chat is marked read on every surface. A message reads everything Telegram showed before it; a tap, even on an older message's button, reads everything the bot had sent by the time the tap arrived. An item that arrives afterwards, such as an agent's answer to your tap, stays unread. A message replayed after an outage reads only what preceded it; a replayed tap (Telegram expires them quickly) can also read items sent between the tap and its handling. Items stored while the bot was offline are not sent when it reconnects ([#480](https://github.com/prassanna-ravishankar/repowire/issues/480)); read them on the dashboard or with `repowire inbox`. Buttons on older messages (**✓ Seen**, **✓ Got it**) keep working. Read state the other way, your messages read by agents, is the 👀 reaction above.
 
-What you send from the app, the web or the CLI shows here too, muted, as "You (from the app) → Orchestrator · waiting for a reply" with the message under it, so the chat reads as the whole conversation. Its last word follows the send (waiting for a reply, answered, declined, withdrawn, expired, closed, lost, not delivered), edited in place when it changes. Your text is shown formatted, as the app shows your own messages: markdown you write renders here too. Swipe-reply to it to continue that message's thread with its agent. A message you send here is not echoed.
+What you send from the app, the web or the CLI shows here too, muted, as "You (from the app) → Orchestrator · sent" with the message under it, so the chat reads as the whole conversation. Its last word follows the send (sent, read, answered, declined, withdrawn, expired, closed, lost, not delivered; waiting for a reply on a question to another machine), edited in place when it changes. Your text is shown formatted, as the app shows your own messages: markdown you write renders here too. Swipe-reply to it to continue that message's thread with its agent. A message you send here is not echoed.
 
 The first message after the bot starts sets the chat's keyboard (📥 inbox, 📋 agents, or none after `/keyboard off`), replacing any keyboard an older version left.
 
@@ -68,7 +68,7 @@ Send a photo when an agent should inspect it: it goes to the orchestrator, or to
 
 | Command | What it does |
 | --- | --- |
-| `message` | Send to the orchestrator (tracked until it answers) |
+| `message` | Send to the orchestrator (👀 once it is read) |
 | `@peer message` | Send to that agent |
 | Swipe-reply | Answer that message; on anything that is not an open ask, a new message to its agent |
 | Swipe-reply `/fwd @peer [note]` | Forward that message to another agent; to `name@machine` it is sent on, quoted, and an open ask stays yours |

@@ -27,9 +27,10 @@ const (
 // surface, an idempotency key from the surface's own message id (so a
 // redelivered event sends once) and ref, where answers thread (the message
 // itself on Telegram, its thread root on Slack). failure is what to tell the
-// human when it was refused; err is an unknown outcome, which the surface
-// may retry under the same key.
-func chatSend(ctx context.Context, d *DaemonPeer, surface, messageID, ref string, payload map[string]any) (failure string, err error) {
+// human when it was refused; item is the send's item once accepted (its read
+// receipt follows it); err is an unknown outcome, which the surface may retry
+// under the same key.
+func chatSend(ctx context.Context, d *DaemonPeer, surface, messageID, ref string, payload map[string]any) (failure, item string, err error) {
 	payload["surface"] = surface
 	key := surface + ":" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	if messageID != "" {
@@ -44,7 +45,7 @@ func chatSend(ctx context.Context, d *DaemonPeer, surface, messageID, ref string
 	}
 	result, resp, err := d.Conversation(ctx, payload)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	switch {
 	case resp.StatusCode == http.StatusRequestEntityTooLarge:
@@ -52,16 +53,16 @@ func chatSend(ctx context.Context, d *DaemonPeer, surface, messageID, ref string
 		if to, _ := payload["to"].(string); to != "" {
 			who = "@" + to
 		}
-		return "Too long to send to " + who + ": " + daemonDetail(result, resp, nil), nil
+		return "Too long to send to " + who + ": " + daemonDetail(result, resp, nil), "", nil
 	case resp.StatusCode >= 300:
 		// The code is flat (#871); an older daemon nests it under detail.
 		detail, _ := result["detail"].(map[string]any)
 		if textField(result, "code") == "no_orchestrator" || textField(result, "error") == "no_orchestrator" || textField(detail, "error") == "no_orchestrator" {
-			return "No orchestrator is running. Start the message with @name to send it to an agent.", nil
+			return "No orchestrator is running. Start the message with @name to send it to an agent.", "", nil
 		}
-		return "Not sent: " + daemonDetail(result, resp, nil), nil
+		return "Not sent: " + daemonDetail(result, resp, nil), "", nil
 	}
-	return "", nil
+	return "", textField(result, "id"), nil
 }
 
 // chatMessage splits a typed message into who it is for ("" is the

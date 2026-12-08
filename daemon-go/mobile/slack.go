@@ -27,6 +27,12 @@ type Slack struct {
 
 	mu      sync.Mutex
 	options map[string][]string // inbox item id → its choice option ids, by button index
+	// receipts pairs the human's sends here with their messages, for
+	// :eyes: once an agent reads them (receipts.go).
+	receipts readReceipts
+	// noReceipts is set once Slack refused a receipt for want of the
+	// reactions:write scope, so the log says so once.
+	noReceipts sync.Once
 
 	// inbox carries inbox_item frames from the daemon read loop to one
 	// worker, so a slow Slack call never stalls the socket and items render
@@ -54,12 +60,20 @@ func NewSlack(botToken, appToken, channel string, daemon *DaemonPeer) *Slack {
 	}
 }
 
+// WithAPIBase points the bridge at another Web API host, such as a test's.
+func (b *Slack) WithAPIBase(url string) *Slack {
+	b.apiBase = url
+	return b
+}
+
 func (b *Slack) Run(ctx context.Context) error {
 	if b.botToken == "" || b.appToken == "" || b.channel == "" {
 		return fmt.Errorf("SLACK_BOT_TOKEN, SLACK_APP_TOKEN, and SLACK_CHANNEL_ID are required")
 	}
 	return runTogether(ctx, func(ctx context.Context) error {
 		go b.inboxWorker(ctx)
+		// The read receipts of the human's sends here (receipts.go).
+		go func() { _ = b.daemon.Events(ctx, func(event map[string]any) { b.markRead(ctx, event) }) }()
 		return b.daemon.Run(ctx, b.onDaemon)
 	}, b.socketLoop)
 }
@@ -138,11 +152,6 @@ func (b *Slack) onDaemon(ctx context.Context, message map[string]any) error {
 	prefix, ok := map[string]string{"notify": "", "query": ":question: ", "ask": ":question: ", "broadcast": ":loudspeaker: "}[typ]
 	if !ok {
 		return nil
-	}
-	if typ == "ask" {
-		if cid := textField(message, "correlation_id"); cid != "" {
-			text += "\n[ask #" + shortID(cid) + "]"
-		}
 	}
 	for _, c := range mdChunks(slackStyle, prefix+"*@"+escapeSlack(from)+"*", "", text, slackMessageLimit) {
 		if err := b.send(ctx, c.rich, nil); err != nil {
@@ -279,12 +288,12 @@ func (b *Slack) onInteraction(ctx context.Context, payload map[string]any) error
 // slackHelp is Slack's wording of Telegram's /help.
 const slackHelp = "Write here to talk to your agents.\n" +
 	"• A message goes to the orchestrator. Start it with `@name` to send it to that agent.\n" +
-	"• Reply in a message's thread to answer it.\n" +
+	"• Reply in a message's thread to answer it; ✓ Done closes a question without words.\n" +
 	"• In a message's thread, `fwd @name [note]` passes it on to another agent.\n" +
 	"• `inbox` lists what needs you. `all [n]` shows the last n messages. `agents` lists the agents."
 
 // slackRetired answers the sticky-target and notify commands (#762).
-const slackRetired = "That command is gone. Every message goes to the orchestrator, or to an agent when it starts with `@name`, and is tracked until it is answered."
+const slackRetired = "That command is gone. Every message goes to the orchestrator, or to an agent when it starts with `@name`. :eyes: on your message means its agent has read it."
 
 // onText handles a human message: a command, or a new message to the
 // orchestrator (or `@name`) through POST /conversation, as on Telegram.
@@ -316,7 +325,7 @@ func (b *Slack) onText(ctx context.Context, text, root, ts string) error {
 // sendConversation sends the human's message (chatSend) and says so in its
 // thread. An unknown outcome is returned.
 func (b *Slack) sendConversation(ctx context.Context, payload map[string]any, root, ts string) error {
-	failure, err := chatSend(ctx, b.daemon, "slack", ts, root, payload)
+	failure, item, err := chatSend(ctx, b.daemon, "slack", ts, root, payload)
 	if detail, ok := TooLong(err); ok {
 		return b.sendThread(ctx, root, "✗ Too long to send: "+escapeSlack(detail))
 	}
@@ -328,6 +337,7 @@ func (b *Slack) sendConversation(ctx context.Context, payload map[string]any, ro
 	if failure != "" {
 		return b.sendThread(ctx, root, "✗ "+escapeSlack(failure))
 	}
+	b.noteSent(ctx, item, ts)
 	// 👍 on the message means it is in, as on Telegram. The reaction needs
 	// the optional reactions:write scope; without it, say so in words.
 	if ts != "" && b.botAPI(ctx, "reactions.add", map[string]any{"channel": b.channel, "timestamp": ts, "name": "+1"}, nil) == nil {
