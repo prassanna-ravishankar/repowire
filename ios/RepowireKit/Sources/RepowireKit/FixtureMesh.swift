@@ -175,6 +175,15 @@ public actor FixtureMesh: MeshService {
                         fromPeerId: "p-orch"))
             }
         }
+        // Mail to infra, for the tour: one it has read, then one still sent,
+        // under its question that closes with Done.
+        humanItems += [
+            Self.humanItem(
+                id: "inb-h-infra-read", to: "p-infra", name: "infra", text: "Keep staging up until the docs ship.", at: stamp(36),
+                state: "read"),
+            Self.humanItem(
+                id: "inb-h-infra-sent", to: "p-infra", name: "infra", text: "Docs ship tomorrow morning.", at: stamp(28), state: "sent"),
+        ]
         transcripts = [
             "orchestrator": [
                 FixtureMesh.turn(
