@@ -249,7 +249,7 @@ func refreshMemoryIndex(dir string) {
 
 func runOrchestrator(argv []string) int {
 	if len(argv) == 0 {
-		return usage("orchestrator <init|diff|start|persona>")
+		return usage("orchestrator <init|diff|update|start|persona>")
 	}
 	if argv[0] == "persona" {
 		return runPersona(argv[1:])
@@ -265,6 +265,8 @@ func runOrchestrator(argv []string) int {
 		return 0
 	case "diff":
 		return diffOrchestrator()
+	case "update":
+		return updateOrchestrator()
 	case "start":
 		workspace := home(".repowire", "orchestrator")
 		if _, err := os.Stat(filepath.Join(workspace, "AGENTS.md")); os.IsNotExist(err) {
@@ -310,7 +312,7 @@ func runOrchestrator(argv []string) int {
 		printJSON(result)
 		return 0
 	default:
-		return usage("orchestrator <init|diff|start|persona>")
+		return usage("orchestrator <init|diff|update|start|persona>")
 	}
 }
 
@@ -326,7 +328,7 @@ func initOrchestrator(force bool) (string, error) {
 			return "", fmt.Errorf("back up orchestrator workspace: %w", err)
 		}
 	}
-	root := "assets/orchestrator"
+	root := orchestratorAssetRoot
 	if err := fs.WalkDir(orchestratorAssets, root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -348,58 +350,157 @@ func initOrchestrator(force bool) (string, error) {
 	if err := os.Symlink("AGENTS.md", filepath.Join(workspace, "CLAUDE.md")); err != nil {
 		return "", err
 	}
+	if err := linkOrchestratorSkills(workspace); err != nil {
+		return "", err
+	}
+	return "orchestrator workspace created at " + workspace, nil
+}
+
+// linkOrchestratorSkills points .claude/skills/NAME at .agents/skills/NAME
+// for every shipped skill, so Claude Code finds the skills Codex and Pi read.
+func linkOrchestratorSkills(workspace string) error {
 	for _, name := range orchestratorSkillNames() {
 		link := filepath.Join(workspace, ".claude", "skills", name)
 		_ = os.MkdirAll(filepath.Dir(link), 0o700)
 		_ = os.RemoveAll(link)
 		if err := os.Symlink(filepath.Join("..", "..", ".agents", "skills", name), link); err != nil {
-			return "", err
+			return err
 		}
 	}
-	return "orchestrator workspace created at " + workspace, nil
+	return nil
 }
 
-func diffOrchestrator() int {
-	workspace := home(".repowire", "orchestrator")
-	if _, err := os.Stat(filepath.Join(workspace, "AGENTS.md")); err != nil {
-		return fatal(fmt.Errorf("workspace not initialized; run repowire orchestrator init"))
-	}
-	changed := 0
-	paths := append([]string{"AGENTS.md", "orchestrator.yaml.example"}, skillPaths()...)
-	for _, rel := range paths {
-		shipped, err := orchestratorAssets.ReadFile(filepath.ToSlash(filepath.Join("assets/orchestrator", rel)))
+// The orchestrator workspace mixes files this release owns with files the
+// user does. The templates are AGENTS.md, orchestrator.yaml.example and
+// everything under .agents/: update rewrites them. SOUL.md, comms.md,
+// projects.md, memory/, orchestrator.yaml and BOOTSTRAP.md are the user's
+// once init has seeded them, and nothing after init touches them.
+const orchestratorAssetRoot = "assets/orchestrator"
+
+// orchestratorTemplates lists the shipped template files, relative to the
+// workspace, in a stable order.
+func orchestratorTemplates() []string {
+	paths := []string{"AGENTS.md", "orchestrator.yaml.example"}
+	_ = fs.WalkDir(orchestratorAssets, orchestratorAssetRoot+"/.agents", func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			paths = append(paths, strings.TrimPrefix(path, orchestratorAssetRoot+"/"))
+		}
+		return nil
+	})
+	return paths
+}
+
+// templateDrift is each template whose workspace copy is missing or differs
+// from the shipped one, with its status.
+type templateDrift struct{ rel, status string }
+
+func orchestratorDrift(workspace string) []templateDrift {
+	var drift []templateDrift
+	for _, rel := range orchestratorTemplates() {
+		shipped, err := orchestratorAssets.ReadFile(orchestratorAssetRoot + "/" + rel)
 		if err != nil {
 			continue
 		}
-		local, err := os.ReadFile(filepath.Join(workspace, rel))
-		status := "missing"
-		if err == nil {
-			status = "differs"
-			if bytes.Equal(local, shipped) {
-				status = "identical"
-			}
-		}
-		if status != "identical" {
-			changed++
-			fmt.Printf("%s: %s\n", rel, status)
+		local, err := os.ReadFile(filepath.Join(workspace, filepath.FromSlash(rel)))
+		switch {
+		case err != nil:
+			drift = append(drift, templateDrift{rel, "missing"})
+		case !bytes.Equal(local, shipped):
+			drift = append(drift, templateDrift{rel, "differs"})
 		}
 	}
-	if changed == 0 {
+	return drift
+}
+
+func orchestratorWorkspace() (string, error) {
+	workspace := home(".repowire", "orchestrator")
+	if _, err := os.Stat(filepath.Join(workspace, "AGENTS.md")); err != nil {
+		return "", fmt.Errorf("workspace not initialized; run repowire orchestrator init")
+	}
+	return workspace, nil
+}
+
+func diffOrchestrator() int {
+	workspace, err := orchestratorWorkspace()
+	if err != nil {
+		return fatal(err)
+	}
+	drift := orchestratorDrift(workspace)
+	for _, d := range drift {
+		fmt.Printf("%s: %s\n", d.rel, d.status)
+	}
+	if len(drift) == 0 {
 		fmt.Println("orchestrator workspace is up to date")
+	} else {
+		fmt.Println("run `repowire orchestrator update` to take this release's templates")
 	}
 	return 0
 }
 
-func orchestratorSkillNames() []string {
-	return []string{"adhd", "cleanup", "coordination", "create-agent", "create-skill", "delegation", "durable-jobs", "handover", "memory", "review-cycle", "worktree-isolation"}
+// updateOrchestrator rewrites the templates that drifted. A copy that
+// differs is first kept as FILE.bak.TIMESTAMP next to it; the user's own
+// files are never read or written.
+func updateOrchestrator() int {
+	workspace, err := orchestratorWorkspace()
+	if err != nil {
+		return fatal(err)
+	}
+	stamp := time.Now().UTC().Format("20060102T150405Z")
+	drift := orchestratorDrift(workspace)
+	for _, d := range drift {
+		target := filepath.Join(workspace, filepath.FromSlash(d.rel))
+		shipped, _ := orchestratorAssets.ReadFile(orchestratorAssetRoot + "/" + d.rel)
+		note := "added"
+		if d.status == "differs" {
+			backup := target + ".bak." + stamp
+			if err := os.Rename(target, backup); err != nil {
+				return fatal(fmt.Errorf("keep %s: %w", d.rel, err))
+			}
+			note = "updated (yours kept as " + filepath.Base(backup) + ")"
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return fatal(err)
+		}
+		if err := os.WriteFile(target, shipped, 0o600); err != nil {
+			return fatal(fmt.Errorf("write %s: %w", d.rel, err))
+		}
+		fmt.Printf("%s: %s\n", d.rel, note)
+	}
+	if err := linkOrchestratorSkills(workspace); err != nil {
+		return fatal(err)
+	}
+	if len(drift) == 0 {
+		fmt.Println("orchestrator workspace is up to date")
+		return 0
+	}
+	fmt.Println("A running orchestrator reads these at session start: restart it to load them (`repowire peers restart NAME`; it resumes with its context).")
+	return 0
 }
 
-func skillPaths() []string {
-	paths := make([]string, 0, len(orchestratorSkillNames()))
-	for _, name := range orchestratorSkillNames() {
-		paths = append(paths, filepath.Join(".agents", "skills", name, "SKILL.md"))
+// orchestratorDriftHint is the one line setup prints when the workspace's
+// templates differ from this release's, or "" when they match or there is
+// no workspace.
+func orchestratorDriftHint() string {
+	workspace, err := orchestratorWorkspace()
+	if err != nil {
+		return ""
 	}
-	return paths
+	if n := len(orchestratorDrift(workspace)); n > 0 {
+		return fmt.Sprintf("orchestrator: %d template file(s) differ from this release; see `repowire orchestrator diff`, then run `repowire orchestrator update`", n)
+	}
+	return ""
+}
+
+// orchestratorSkillNames are the shipped skills, read from the embedded tree.
+func orchestratorSkillNames() []string {
+	entries, _ := fs.ReadDir(orchestratorAssets, orchestratorAssetRoot+"/.agents/skills")
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			names = append(names, entry.Name())
+		}
+	}
+	return names
 }
 
 func orchestratorRuntime() string {

@@ -6,7 +6,7 @@ The relay is the only piece of repowire that can sit between you and your agents
 
 The relay terminates the dashboard's HTTPS, then tunnels HTTP requests over the daemon's outbound WebSocket. **Tunnel payloads are not encrypted end-to-end** — the relay process can read every request body and response body that flows through it, including:
 
-- Agent messages (`ask`, `notify_peer`, `broadcast` text).
+- Agent messages (mail text, `send` and `reply`).
 - Mesh events (chat turns, tool calls).
 - Attachments (uploaded via `POST /attachments`).
 - Peer state (names, paths, descriptions).

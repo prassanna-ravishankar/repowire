@@ -119,6 +119,9 @@ func runSetup(argv []string) int {
 			return fatal(err)
 		}
 	}
+	if hint := orchestratorDriftHint(); hint != "" {
+		fmt.Println(hint)
+	}
 	return 0
 }
 

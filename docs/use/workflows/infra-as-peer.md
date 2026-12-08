@@ -19,10 +19,10 @@ Spawn the infra peer in its repo:
 cd ~/infra && claude
 ```
 
-Give it a clear `set_description`:
+Give it a clear `describe`:
 
 ```text
-set_description("infra peer; owns k8s manifests, helm, cluster DNS")
+describe("infra peer; owns k8s manifests, helm, cluster DNS")
 ```
 
 Now any project peer can address it by name.
@@ -32,18 +32,18 @@ Now any project peer can address it by name.
 A project peer needing a new namespace:
 
 ```text
-ask("infra", "I need a namespace 'docs-staging' with image-pull secret X")
+send("infra", "I need a namespace 'docs-staging' with image-pull secret X", expect_reply=true)
 ```
 
-The infra peer edits its manifests, applies, and acks `"namespace docs-staging up, secret X present, /docs reachable from cluster-internal"`.
+The infra peer edits its manifests, applies, and replies `"namespace docs-staging up, secret X present, /docs reachable from cluster-internal"`.
 
 A project peer notifying after merging:
 
 ```text
-notify_peer("infra", "release/0.13.4 merged, ready to deploy")
+send("infra", "release/0.13.4 merged, ready to deploy")
 ```
 
-The infra peer picks up the notification and runs the deploy on its own schedule.
+The infra peer picks up the message and runs the deploy on its own schedule.
 
 ## When this beats "just edit the infra repo yourself"
 

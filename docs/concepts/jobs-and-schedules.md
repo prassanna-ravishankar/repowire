@@ -8,10 +8,10 @@ Use schedules for reminders, future asks, and recurring check-ins:
 
 ```bash
 repowire advanced schedule self 10m "check CI"
-repowire advanced schedule cron orchestrator "@daily" "review open jobs"
+repowire advanced schedule create orchestrator "@daily" "review open jobs" --cron
 ```
 
-Scheduling is message-oriented: a delivery can be a fire-and-forget notification or a tracked ask that requires an `ack`.
+Scheduling is message-oriented: a delivery is mail, plain or expecting a reply.
 
 ## Jobs
 
@@ -21,9 +21,9 @@ Jobs are durable work records. They are useful when an orchestrator or human nee
 repowire advanced jobs create "Daily brief" --path .repowire/agents/daily-brief --backend codex --cron "@daily" --prompt "Prepare the brief."
 ```
 
-The MCP surface is `job_create(..., path=..., backend=..., cron=...)`; `schedule_cron`
-is only for recurring mesh messages to an existing peer, not durable executor
-jobs.
+Jobs are the CLI's (`repowire advanced jobs`); they left the agent tools. A cron
+schedule is only for recurring mesh messages to an existing peer, not durable
+executor jobs.
 
 For unassigned path/backend jobs, each run uses a short-lived executor process
 by default. Recurring jobs use `continuity=resume` to keep the backend-native
@@ -48,13 +48,13 @@ executor's turn pair as chat turns, and the daemon correlates them:
   daemon-restart reconcile) fails it with `executor_died`.
 
 One fire = one turn. A job that needs a peer's answer must wait *inside* its
-turn with `wait_on_ack`, never by ending the turn. The executor contract is
+turn with `wait`, never by ending the turn. The executor contract is
 spelled out in the dispatch prompt: there is no human at the terminal, and the
 turn ending ends the fire.
 
-`job_update` is optional enrichment — progress notes and structured
+`repowire advanced jobs update` is optional enrichment — progress notes and structured
 `result_data`. The one escape hatch: a fire blocked on something outside the
-mesh can hold itself open across turns with `job_update state=running` and an
+mesh can hold itself open across turns with `jobs update --state running` and an
 explicit `phase`; it must then terminal-report itself.
 
 Only the runner's own `dispatching` phase is lease-bounded. A `delivered`
@@ -67,7 +67,7 @@ Every work state transition emits a `job_state_changed` event. Terminal
 states additionally send a best-effort one-line notify from `@jobs` to the
 job's owner — `owner_peer_id`, falling back to the creator, then the circle's
 orchestrator. Jobs never depend on any of those being alive: cron fires
-regardless, and the durable work row (`job_status` / `job_result`) is the
+regardless, and the durable work row (`jobs show` / `jobs result`) is the
 source of truth whenever someone comes asking.
 
 ## Related

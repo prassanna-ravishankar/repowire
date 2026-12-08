@@ -2,7 +2,7 @@
 
 Stable signatures and exhaustive lists.
 
-- [MCP tools](mcp-tools.md) — `ask`, `ack`, `notify_peer`, `broadcast`, peer identity, review queue, and scheduling tools.
+- [MCP tools](mcp-tools.md) — the ten agent tools: mail (`send`, `reply`, `forward`, `wait`, `inbox`, `read`), `peers`, `spawn`, `stop` and `describe`, and the legacy names.
 - [CLI](cli.md) — every `repowire` subcommand.
 - [Configuration](configuration.md) — `~/.repowire/config.yaml` keys.
 - [HTTP API](http-api.md) — daemon route groups and auth.

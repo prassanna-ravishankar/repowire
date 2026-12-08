@@ -84,7 +84,7 @@ Agents reach you by addressing `human`:
 
 
 ```text
-notify_peer("human", "deploy finished, green across CI")
+send("human", "deploy finished, green across CI")
 # notif-delivery-1a2b3c4d inbox_item=inb-5e6f7a8b surfaces=telegram
 ```
 

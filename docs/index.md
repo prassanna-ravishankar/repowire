@@ -61,7 +61,7 @@ its TUI thread opens, before the first prompt. Confirm both peers with
 
 > Ask project-b what API endpoints they expose.
 
-The agent calls the `ask` MCP tool. `project-b` receives the question and acks back with `ack(corr_id, "...")`. The reply lands in `project-a` framed as `[ack #cid from @project-b] ...`.
+The agent calls the `send` MCP tool with `expect_reply=true`. `project-b` receives the question as mail and answers with `reply("msg-…", "...")`. The reply lands in `project-a` headed `[ack #ask-… from @project-b]`.
 
 Repowire is not a standalone chat UI in this flow. You ask your local agent in natural language, and that agent invokes Repowire's MCP tools.
 

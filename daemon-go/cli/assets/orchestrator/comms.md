@@ -9,7 +9,7 @@ This file is for user/comms memory only: channels, escalation rules, tone, forma
 <!-- Set by BOOTSTRAP.md ritual: Telegram (phone-only) / Dashboard / Both -->
 Primary: _(unset; ask during BOOTSTRAP)_
 
-Address the user as `human` (`ask('human', ...)`, `notify_peer('human', msg)`). Every message to `human` lands in one inbox that the app, the web and Telegram all show; this file only decides how short to keep them. When the user is phone-only, keep updates to Telegram's constraints below.
+Address the user as `human` (`send('human', msg)`, with `expect_reply=True` when you need their answer). Every message to `human` lands in one inbox that the app, the web and Telegram all show; this file only decides how short to keep them. When the user is phone-only, keep updates to Telegram's constraints below.
 
 ## Telegram constraints
 

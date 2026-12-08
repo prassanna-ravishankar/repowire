@@ -77,7 +77,7 @@ In `project-a`, tell your local agent:
 Ask project-b what API endpoints they expose.
 ```
 
-Your local agent invokes Repowire's `ask` MCP tool, the second agent receives the question, and the reply comes back as an `ack` notification. Repowire is the mesh and tool surface around the agents, not a standalone chat UI. The same pattern works across Claude Code, Codex, OpenCode, and Pi when those runtimes are installed.
+Your local agent invokes Repowire's `send` MCP tool, the second agent receives the question as mail, and its `reply` comes back the same way. Repowire is the mesh and tool surface around the agents, not a standalone chat UI. The same pattern works across Claude Code, Codex, OpenCode, and Pi when those runtimes are installed.
 
 
 https://github.com/user-attachments/assets/a9eab9c4-8aea-4dbb-8914-e998311b6d14
@@ -127,11 +127,11 @@ Full docs: [docs.repowire.io](https://docs.repowire.io).
 
 ## What You Get
 
-- **Agent-to-agent asks**: Non-blocking questions with explicit `ack` replies and reminder injection until a thread is closed. A recipient can `delegate` an ask to a better-placed peer; the reply still reaches the asker, once.
+- **Agent-to-agent mail**: ten tools (`send`, `reply`, `forward`, `wait`, `inbox`, `read`, `peers`, `spawn`, `stop`, `describe`). A send that expects a reply opens a thread; nothing needs closing. A recipient can `forward` a question to a better-placed peer; the reply still reaches the asker, once.
 - **Addressable messages**: Every message a peer receives has an id it can list, peek at, or fetch. A peer can choose pull delivery and receive one-line nudges instead of full bodies.
-- **One human, many surfaces**: you are the peer `human`. The iOS app, the browser dashboard, Telegram and Slack are surfaces of you, not peers of their own. Like email, you Send, Reply and Forward; agents still ask and notify you.
+- **One human, many surfaces**: you are the peer `human`. The iOS app, the browser dashboard, Telegram and Slack are surfaces of you, not peers of their own. Like email, you Send, Reply and Forward; agents mail you the same way.
 - **Human inbox**: what agents send you is stored once in a durable inbox, pushed to your live surfaces with receipts, and readable with `repowire inbox`. Open asks are what "needs you", the same count on every surface.
-- **Durable jobs**: Track one-off and recurring work through CLI/MCP, with dashboard visibility and controls for run, retry, and cancel.
+- **Durable jobs**: Track one-off and recurring work through the CLI, with dashboard visibility and controls for run, retry, and cancel.
 - **Orchestrator pattern**: A dedicated peer can dispatch work, check status, coordinate reviews, and keep a queue moving.
 - **Scheduled wake-ups**: Send a future notification or ask to yourself, another peer, or an orchestrator.
 - **Git trailers**: Agent commits carry `Repowire-Thread` and `Repowire-Session` trailers; `repowire advanced why` replays the conversations behind a commit.

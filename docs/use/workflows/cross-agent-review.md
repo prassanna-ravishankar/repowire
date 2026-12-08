@@ -5,8 +5,8 @@ Have a second agent review the first agent's work before you do. Especially usef
 ## The flow
 
 1. **Builder peer** finishes a chunk of work and commits or stages it.
-2. Builder calls `ask("reviewer", "review the diff on feat/foo for the auth path")`.
-3. **Reviewer peer** reads the diff (`git diff`, `gh pr diff`), runs whatever checks it cares about, and acks back with findings.
+2. Builder calls `send("reviewer", "review the diff on feat/foo for the auth path", expect_reply=true)`.
+3. **Reviewer peer** reads the diff (`git diff`, `gh pr diff`), runs whatever checks it cares about, and replies with findings.
 4. Builder addresses the findings in a follow-up turn.
 
 ## Why two agents
@@ -24,18 +24,19 @@ Pair runtimes for an additional check:
 For the builder:
 
 ```text
-ask("reviewer", "I just pushed feat/auth-rework. Review the diff at
+send("reviewer", "I just pushed feat/auth-rework. Review the diff at
   https://github.com/me/repo/pull/42 with a security pass:
-  authentication, authorization, session handling. Skim everything else.")
+  authentication, authorization, session handling. Skim everything else.",
+  expect_reply=true)
 ```
 
 For the reviewer (no special prompt needed — repowire-aware agents will run the review on receipt). Tell the reviewer what to focus on, not just "review this."
 
-## Mark it reviewed
+## Track what still needs a review
 
-The reviewer can call `mark_reviewed(pr_url)` after the pass. The PR drops off the reviewer's `review_queue` at the recorded SHA. If the builder pushes new commits later, the PR resurfaces as `re-review-suggested`.
+Keep the review state where the PR lives: GitHub's review requests (`gh pr list --search "review-requested:@me"`) or your team's tracker. The reviewer's `reply` carries the findings; a new push after it is a new request.
 
 ## See also
 
 - [Orchestrator coordination](orchestrator-coordination.md) for review at fleet scale.
-- [`mark_reviewed`](../../reference/mcp-tools.md#mark_reviewed) and [`review_queue`](../../reference/mcp-tools.md#review_queue) reference.
+- [`send`](../../reference/mcp-tools.md#send) and [`reply`](../../reference/mcp-tools.md#reply) reference.

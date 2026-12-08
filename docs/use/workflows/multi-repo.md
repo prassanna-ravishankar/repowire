@@ -22,9 +22,9 @@ In `project-a`, tell your agent:
 
 > Ask project-b which endpoints accept multipart uploads.
 
-The agent calls `ask("project-b", "...")`. The question lands in `project-b` framed `[ask #cid from @project-a] ...`. `project-b` reads its own code, answers, and calls `ack(cid, "POST /uploads and POST /imports/csv, multipart/form-data, 50 MB cap")`.
+The agent calls `send("project-b", "...", expect_reply=true)`. The question lands in `project-b` as mail ending `↳ reply("msg-…", "...") if a reply is useful`. `project-b` reads its own code, answers, and calls `reply("msg-…", "POST /uploads and POST /imports/csv, multipart/form-data, 50 MB cap")`.
 
-Back in `project-a`, the reply arrives as a notification. The agent integrates it into the work in progress.
+Back in `project-a`, the reply arrives as mail. The agent integrates it into the work in progress.
 
 ## When this beats copy-paste
 
@@ -39,11 +39,11 @@ Back in `project-a`, the reply arrives as a notification. The agent integrates i
 
 ## Variations
 
-- **Quick fact**: bare `ask`, expect a one-line `ack`.
+- **Quick fact**: one `send` with `expect_reply`, expect a one-line reply.
 - **Pull a snippet**: ask for the exact function signature plus where it's defined. The agent returns the path and line range; your agent reads it locally.
-- **Coordinate a change**: `ask("project-b", "if I change the response shape of /users, what breaks on your side?")`. The other agent runs a grep and answers.
+- **Coordinate a change**: `send("project-b", "if I change the response shape of /users, what breaks on your side?", expect_reply=true)`. The other agent runs a grep and answers.
 
 ## See also
 
-- [Message types](../../concepts/message-types.md) for `ask` vs `notify` semantics.
+- [Message types](../../concepts/message-types.md) for plain mail vs mail that expects a reply.
 - [Cross-agent review](cross-agent-review.md) for a related pattern where a second agent reviews work.

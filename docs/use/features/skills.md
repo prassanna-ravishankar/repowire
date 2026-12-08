@@ -54,7 +54,7 @@ The initial pack includes:
 - `repowire-patterns` — ask/ack vs notify, broadcast, peer discovery, and cross-agent workflows.
 - `cross-agent-review` — have a different agent backend review your work.
 - `cross-agent-plan` — get an independent plan from a different backend.
-- `delegate` — hand a task to a peer and track it via ask/ack.
+- `delegate` — hand a task to a peer and track its reply.
 - `repowire-install` — install or update Repowire and the skill pack from inside an agent session.
 
 Cross-agent and delegate skills resolve backends in this order:

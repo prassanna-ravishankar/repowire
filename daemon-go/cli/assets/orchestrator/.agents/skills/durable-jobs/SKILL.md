@@ -5,7 +5,7 @@ description: Use when the user asks for durable or recurring background work, wo
 
 # Durable Jobs
 
-Use `repowire advanced jobs` when work needs durable lifecycle state, recovery after peer death, retry/cancel/result inspection, spawned-on-demand execution, or recurrence. Use `schedule` only for future ask/notify wakeups to an existing target.
+Use `repowire advanced jobs` when work needs durable lifecycle state, recovery after peer death, retry/cancel/result inspection, spawned-on-demand execution, or recurrence. Use your runtime's scheduler, or `repowire advanced schedule`, only for future wakeups that mail an existing target.
 
 Agent folders are a convention, not a registry. Scaffold them with:
 
@@ -45,7 +45,7 @@ repowire advanced jobs create "Inspect billing webhook compatibility" \
 repowire advanced jobs run <job_id>
 ```
 
-Use a job instead of `notify_peer` when the result must survive peer death, be retried, or be inspected later with `repowire advanced jobs result`.
+Use a job instead of `send` when the result must survive peer death, be retried, or be inspected later with `repowire advanced jobs result`.
 
 ## Wake-up reminder
 

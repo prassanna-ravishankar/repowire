@@ -1,6 +1,6 @@
 # Hooks not firing
 
-A peer never registers, or stops appearing in `list_peers` after a session restart. Almost always a hook configuration problem.
+A peer never registers, or stops appearing in `peers` after a session restart. Almost always a hook configuration problem.
 
 ## Quick check
 

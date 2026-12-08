@@ -24,7 +24,7 @@ Useful board columns are simple: Todo, In Progress, Blocked, Review, Done. Entri
 
 ## Mesh roundup
 
-When the user asks where things stand, use `list_peers()` and ask relevant peers in parallel. Ask specific questions: blocker, next merge, needed decision. Compile the reply with the highest-impact item first. Keep Telegram/mobile updates short.
+When the user asks where things stand, use `peers()` and `send` relevant peers your questions in parallel, with `expect_reply=True`. Ask specific questions: blocker, next merge, needed decision. Compile the reply with the highest-impact item first. Keep Telegram/mobile updates short.
 
 ## Anti-patterns
 

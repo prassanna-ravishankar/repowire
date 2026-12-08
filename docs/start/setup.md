@@ -82,4 +82,4 @@ repowire status
 
 Shows what was installed, which agents were detected, and whether the daemon is running. If something looks off, see [troubleshooting](../troubleshooting/index.md).
 
-You only run `repowire setup` once per machine. Next: [open two agents and route an ask](first-ask.md).
+You only run `repowire setup` once per machine. Next: [open two agents and send a message](first-ask.md).

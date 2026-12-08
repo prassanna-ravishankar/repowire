@@ -90,7 +90,7 @@ func groupWithKeys(use, short, keyPrefix string, run func([]string) int, leaves 
 
 func orchestratorCommand() *cobra.Command {
 	cmd := group("orchestrator", "Manage the durable orchestrator", runOrchestrator, []leaf{
-		{"init [--force]", "Initialize the orchestrator workspace"}, {"diff", "Show orchestrator template drift"}, {"start [flags]", "Start the orchestrator"},
+		{"init [--force]", "Initialize the orchestrator workspace"}, {"diff", "Show orchestrator template drift"}, {"update", "Take this release's templates (yours kept as .bak)"}, {"start [flags]", "Start the orchestrator"},
 	})
 	cmd.AddCommand(group("persona", "Manage orchestrator personas", func(args []string) int { return runOrchestrator(append([]string{"persona"}, args...)) }, []leaf{
 		{"list", "List personas"}, {"show NAME", "Show a persona"}, {"use NAME", "Select a persona"}, {"clear", "Clear the selected persona"},

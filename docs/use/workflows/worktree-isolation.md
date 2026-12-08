@@ -27,9 +27,9 @@ Both register as peers (different display names, separate paths). Address them b
 ## The pattern
 
 1. Plan the split. Each worktree is a peer; each peer owns one branch.
-2. Dispatch work with `ask` when you need an explicit closeout, or create a job
-   when you need durable lifecycle/result state. Keep `notify_peer` for FYIs and
-   nudges that do not gate progress.
+2. Dispatch work with `send(..., expect_reply=true)` when you need an answer back,
+   or create a job when you need durable lifecycle/result state. Keep plain `send`
+   for FYIs and nudges that do not gate progress.
 3. Each peer commits and pushes its own branch. No merge conflicts during development; conflicts happen at PR-merge time, not in the working tree.
 4. Spawn a reviewer peer (or use an existing one) to review each PR.
 5. Merge in dependency order.
@@ -39,7 +39,7 @@ Both register as peers (different display names, separate paths). Address them b
 Orchestrators commonly spawn peers on worktrees. The flow:
 
 ```text
-spawn_peer(
+spawn(
     path="/home/me/projects/project-feat-c",
     backend="claude-code",
     circle="features",
@@ -47,7 +47,7 @@ spawn_peer(
 )
 ```
 
-The spawned peer self-registers within seconds. The orchestrator then `ask`s it
+The spawned peer self-registers within seconds. The orchestrator then mails it
 for progress and reviews the PR when it lands.
 
 ## Cleanup
@@ -67,5 +67,5 @@ Or use the [`worktrunk` skill](https://github.com/AtomBeings/worktrunk) if you w
 
 ## See also
 
-- [`spawn_peer`](../../reference/mcp-tools.md#spawn) and the spawn runtime profiles in [configuration](../../reference/configuration.md).
+- [`spawn`](../../reference/mcp-tools.md#spawn) and the spawn runtime profiles in [configuration](../../reference/configuration.md).
 - [Orchestrator coordination](orchestrator-coordination.md) for the dispatch side.

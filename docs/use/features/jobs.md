@@ -8,7 +8,7 @@ Jobs are durable tracked work records. They let humans and agents create work, i
 
 Use jobs when work needs lifecycle state that survives across turns: queued/running/succeeded/failed/canceled state, result summaries, cancellation, retry, dashboard inspection, or recurring path/backend workers.
 
-Use `ask` for one question that needs a reply. Use [Scheduling](scheduling.md) for future mesh messages that do not need durable work state.
+Use `send` with `expect_reply` for one question that needs a reply. Use [Scheduling](scheduling.md) for future mesh messages that do not need durable work state.
 
 ## Setup
 
@@ -64,10 +64,10 @@ Fire completion is automatic: the executor's turn ending ends the run, and its f
 ## Commands and API
 
 - CLI: `repowire advanced jobs create`, `list`, `show`, `update`, `result`, `cancel`.
-- MCP: `job_create`, `job_list`, `job_status`, `job_show`, `job_update`, `job_result`, `job_cancel`.
+- MCP: none. Jobs left the agent tools; agents and people both use the CLI.
 - Dashboard: **Agents → Jobs** for listing durable work and recurring templates, then running, retrying, or canceling eligible records. Its sections (active, needs attention, closed) and counts follow each job's `group` as the daemon gives it, so a failure older than 7 days is closed, not needing attention. Against a daemon too old to send `group`, the dashboard groups by state.
 
-`schedule_cron` is only for recurring mesh messages to an existing peer. Use `job_create(..., cron=...)` or `repowire advanced jobs create --cron ...` for recurring durable executor work.
+A cron schedule is only for recurring mesh messages to an existing peer. Use `repowire advanced jobs create --cron ...` for recurring durable executor work.
 
 ## Inspect recorded runs in the dashboard
 
@@ -90,9 +90,9 @@ Run history requires a daemon with the [recurring run-history endpoint](../../re
 
 ## Limits
 
-- Jobs complement asks and schedules; they do not replace the ask/ack lifecycle for conversations.
-- Per-fire executor cleanup is tied to terminal job lifecycle state, not ack lifecycle, and only applies to the executor the daemon spawned or backend-resumed for that fire.
-- A fire is one executor turn. Executors that must wait on a peer mid-job use `wait_on_ack` inside the turn; a fire blocked on something outside the mesh holds itself open with `jobs update --state running` plus an explicit phase, and must then report its own terminal state.
+- Jobs complement mail and schedules; they do not replace a thread for conversations.
+- Per-fire executor cleanup is tied to terminal job lifecycle state, not to replies, and only applies to the executor the daemon spawned or backend-resumed for that fire.
+- A fire is one executor turn. Executors that must wait on a peer mid-job `send` with `expect_reply` and `wait` inside the turn; a fire blocked on something outside the mesh holds itself open with `jobs update --state running` plus an explicit phase, and must then report its own terminal state.
 - Resume continuity depends on a backend that supports local resume and a captured runtime session id.
 - Nothing is dispatched while the machine sleeps. Deadline waits recheck the wall clock at intervals of at most 30 seconds of awake time, reducing delays after sleep. Dispatch can take longer if deadline computation spans sleep or other work delays the runner. A recurring job that missed several slots creates one occurrence, then continues from the next slot after now.
 
@@ -101,7 +101,7 @@ Run history requires a daemon with the [recurring run-history endpoint](../../re
 - A recurring job did not create another run: inspect the job template with `repowire advanced jobs show` and confirm it was created with `--cron`.
 - A worker did not resume prior context: confirm the job continuity is `resume`, the first run captured a runtime session id, and the backend supports resume.
 - A process stayed alive after work ended: check `jobs show` — the fire should have completed at the executor's turn end; if it is held open by an explicit phase, finish it with `jobs update` or `jobs cancel`.
-- A fire completed early with a question as its result: the executor ended its turn to ask something. Job executors run unattended — fix the job prompt so the executor decides autonomously or waits with `wait_on_ack`.
+- A fire completed early with a question as its result: the executor ended its turn to ask something. Job executors run unattended — fix the job prompt so the executor decides autonomously or waits with `wait`.
 - A fire shows `failed` / `executor_died`: the executor session ended (or the daemon restarted and found it gone) before the fire's turn completed. `jobs show` keeps the attempt trail; retry with `repowire advanced jobs run`.
 
 ## See also

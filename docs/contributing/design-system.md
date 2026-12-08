@@ -14,7 +14,7 @@ A surface imports from `app/ui` and uses the token-backed Tailwind names; it doe
 - Use second person for the reader (you) and third person for the product (Repowire).
 - Write copy in sentence case: page headings, prose, nav, messages, and the text you type into a component (a button's `children`, a dialog's `title`).
 - The product chrome renders short labels in uppercase mono with wide tracking: buttons, field labels, status words, dialog and panel titles. The components apply that styling, so the copy stays in sentence case ("New agent" renders as NEW AGENT). Never uppercase a paragraph, and never put a label above a page heading.
-- Use mono for code, identifiers, paths, commands and inline literals (`ask`, `notify_peer`, `port 8377`), and for the product chrome above. Page headings are never mono.
+- Use mono for code, identifiers, paths, commands and inline literals (`send`, `reply`, `port 8377`), and for the product chrome above. Page headings are never mono.
 - No emoji in product chrome. User-authored content can contain anything the user wrote.
 - No exclamation marks, no superlatives. Prefer "Local by default" to "Blazing fast".
 

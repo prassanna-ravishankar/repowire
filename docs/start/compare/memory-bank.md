@@ -15,7 +15,7 @@ Repowire's job is **letting many live agents address each other while their sess
 ## Architecture difference
 
 - **Memory Bank.** File-based, async, single-agent. The agent reads files; there is no other party in the loop.
-- **Repowire.** Process-based, sync (`ask` is non-blocking but real-time), multi-agent. Routes messages between live sessions; persists nothing about agent *thinking*, only mesh state (peer registry, event log).
+- **Repowire.** Process-based, sync (`send` is non-blocking but real-time), multi-agent. Routes messages between live sessions; persists nothing about agent *thinking*, only mesh state (peer registry, event log).
 
 Different problems: persistent project context vs live cross-agent routing.
 
@@ -36,6 +36,6 @@ Different problems: persistent project context vs live cross-agent routing.
 Yes, and they compose well. A repowire peer can maintain its own Memory Bank for persistent project context, while still using repowire to route asks to other agents during live sessions. The two systems answer different questions:
 
 - *"What did we decide about auth last week?"* → Memory Bank (your notes).
-- *"What does the auth code currently look like?"* → repowire `ask` to the auth-owning peer.
+- *"What does the auth code currently look like?"* → a repowire `send` to the auth-owning peer.
 
 Treat Memory Bank as the agent's notebook and repowire as the agent's phone.

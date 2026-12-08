@@ -15,7 +15,7 @@ Before anything else, confirm you can actually do the work. A fresh orchestrator
 curl -fsS http://127.0.0.1:8377/health || echo "(daemon not running — run 'repowire daemon run')"
 
 # What peers are already online?
-# Use the list_peers MCP tool, not curl — your registration may not be visible yet via HTTP cache.
+# Use the peers MCP tool, not curl — your registration may not be visible yet via HTTP cache.
 
 # What runtimes does the user have? (matters when you later dispatch peers)
 for r in pi claude codex opencode; do command -v "$r" && echo "  $r: available"; done
@@ -23,7 +23,7 @@ for r in pi claude codex opencode; do command -v "$r" && echo "  $r: available";
 
 If the daemon is down, surface that to the user immediately — don't continue the ritual until they fix it. If runtimes are missing, note them; you may need to suggest the user install them when they ask for work in those backends.
 
-Once the mesh is healthy, claim your seat: call `set_description("orchestrator — fresh install, running BOOTSTRAP")` so peers see who's in the seat.
+Once the mesh is healthy, claim your seat: call `describe("orchestrator — fresh install, running BOOTSTRAP")` so peers see who's in the seat.
 
 ### 1. Active projects
 

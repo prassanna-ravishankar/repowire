@@ -10,12 +10,12 @@ Gas Town is built to coordinate 20-30 parallel agents grinding through a backlog
 
 Gas Town's job is **async fleet orchestration at scale**. Agents work autonomously against a queue (beads), communicate via persistent mail, and the mayor agent supervises. The mental model is a town where workers go about their jobs and the mail system holds the team together.
 
-Repowire's job is **live sync routing for a smaller mesh**. Agents talk to each other in real time, threads have explicit lifecycles (`ask` → `ack`), and control surfaces (dashboard, Telegram, Slack) sit in the same routing layer.
+Repowire's job is **live sync routing for a smaller mesh**. Agents talk to each other in real time, a message that expects a reply opens a thread the daemon tracks, and control surfaces (dashboard, Telegram, Slack) sit in the same routing layer.
 
 ## Architecture difference
 
 - **Gas Town.** Async-first. Mail is persistent; beads are the durable work queue. Agents don't need to be online at the same time. State is git-backed.
-- **Repowire.** Sync-first. `ask` opens a thread now; `ack` closes it. Routing requires both peers online (the recipient may not be in-turn at the moment, but their session must exist). State is daemon-resident.
+- **Repowire.** Sync-first. `send` with `expect_reply` opens a thread now; a `reply` answers it. Routing requires both peers online (the recipient may not be in-turn at the moment, but their session must exist). State is daemon-resident.
 
 If repowire is a phone call, Gas Town is email plus a project manager.
 
@@ -37,4 +37,4 @@ If repowire is a phone call, Gas Town is email plus a project manager.
 
 Possibly. Gas Town uses beads as its native work-tracking surface; repowire is tracker-agnostic (the repowire repo itself uses GitHub Issues). A peer in a repowire mesh could still query beads the same way a Gas Town worker does.
 
-The transports don't mix cleanly: Gas Town's mail is its own system and repowire's `ask`/`notify` is its own system, with no bridge in either direction in the MVP. If you want both shapes (sync live mesh + async fleet) at once, run them side by side and treat each tool for what it's good at, rather than trying to make one stand in for the other.
+The transports don't mix cleanly: Gas Town's mail is its own system and repowire's live mail is its own system, with no bridge in either direction in the MVP. If you want both shapes (sync live mesh + async fleet) at once, run them side by side and treat each tool for what it's good at, rather than trying to make one stand in for the other.

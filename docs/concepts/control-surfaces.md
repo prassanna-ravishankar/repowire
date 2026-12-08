@@ -1,6 +1,6 @@
 # Control surfaces
 
-Control surfaces are peers that represent humans or human-facing clients. The dashboard, Telegram bot, and Slack bot all route through the same daemon primitives as agent peers: `ask`, `ack`, `notify_peer`, and `broadcast`.
+Control surfaces are peers that represent humans or human-facing clients. The dashboard, Telegram bot, and Slack bot all route through the same daemon as agent peers: what an agent sends the human is mail, and the human's replies are mail back.
 
 ## Human framing
 
