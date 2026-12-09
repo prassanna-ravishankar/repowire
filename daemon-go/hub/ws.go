@@ -631,7 +631,13 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 			return // row NOT deleted — a later reconnect retries it
 		}
 		if receipts {
-			if err := h.store.CountReplayAttempt(ctx, d.DeliveryID); err != nil {
+			// The frame is on the wire, so its attempt counts even when
+			// shutdown cancels ctx meanwhile: CloseBackground joins this
+			// worker before the store closes.
+			countCtx, cancelCount := context.WithTimeout(context.WithoutCancel(ctx), flushWriteTimeout)
+			err := h.store.CountReplayAttempt(countCtx, d.DeliveryID)
+			cancelCount()
+			if err != nil {
 				log.Printf("ws: %v", err)
 			}
 			if !h.bg.start(func(ctx context.Context) { h.settleHeld(ctx, key, conn, d, awaitAck) }) {
