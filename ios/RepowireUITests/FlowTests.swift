@@ -490,6 +490,26 @@ final class FlowTests: XCTestCase {
 
     // MARK: Stickiness and jump
 
+    /// At the largest text, with the keyboard up, Send and Attach grow with
+    /// their glyphs: each control holds its glyph (a square frame) and sits
+    /// whole above the keyboard, and the field keeps at least a third of the
+    /// width (#936).
+    func testAtTheLargestTextTheComposerControlsHoldTheirGlyphs() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("Ship it after the docs")
+        let keyboard = app.keyboards.firstMatch.waitToAppear()
+        for id in ["composer.send", "composer.attach"] {
+            let control = app.buttons[id].waitToAppear()
+            XCTAssertEqual(control.frame.height, control.frame.width, accuracy: 3, "\(id) holds its glyph: \(control.frame)")
+            XCTAssertGreaterThan(control.frame.height, 60, "\(id) grew with the text")
+            XCTAssertLessThanOrEqual(control.frame.maxY, keyboard.frame.minY, "\(id) sits whole above the keyboard")
+        }
+        XCTAssertGreaterThanOrEqual(field.frame.width, app.frame.width / 3, "The field keeps room to write")
+    }
+
     /// At the largest text the thread rests at its end (the newest turn's
     /// done card) just above the composer, never past it with a blank band (#1002).
     func testAtTheLargestTextTheThreadRestsAtItsEnd() {
