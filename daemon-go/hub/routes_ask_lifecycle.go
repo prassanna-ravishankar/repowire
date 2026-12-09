@@ -36,8 +36,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/routing"
 	"github.com/repowire/repowire/daemon-go/service"
@@ -81,17 +79,18 @@ type descriptionClock interface {
 // askLifecycleDeps bundles the services the ask-lifecycle routes compose. Wired
 // onto the Hub via WithAskLifecycle; nil-safe (handlers 503 when unwired).
 type askLifecycleDeps struct {
-	asks     *service.AskTracker
-	askMany  *service.AskManyTracker
-	delivery *service.PeerDelivery
-	reg      askRoutesRegistry
+	asks      *service.AskTracker
+	askMany   *service.AskManyTracker
+	questions *service.BlockingQuestions
+	delivery  *service.PeerDelivery
+	reg       askRoutesRegistry
 }
 
 // WithAskLifecycle wires the ask-lifecycle route dependencies onto the hub. The
 // concrete *peer.Registry satisfies askRoutesRegistry once the registry port
 // lands; until then a test/fake registry is passed. Returns the receiver.
 func (h *Hub) WithAskLifecycle(asks *service.AskTracker, delivery *service.PeerDelivery, reg askRoutesRegistry) *Hub {
-	h.ask = &askLifecycleDeps{asks: asks, askMany: service.NewAskManyTracker(asks), delivery: delivery, reg: reg}
+	h.ask = &askLifecycleDeps{asks: asks, askMany: service.NewAskManyTracker(asks), questions: service.NewBlockingQuestions(asks, reg, &h.grants), delivery: delivery, reg: reg}
 	if delivery != nil {
 		delivery.OnAskClosed(func(ctx context.Context, ask *service.Ask, reason, reply string, delivered bool) {
 			h.recordAskClosed(ctx, ask, reason, reply, delivered, false)
@@ -266,99 +265,35 @@ func (h *Hub) handleAskBlockingQuestion(w http.ResponseWriter, r *http.Request) 
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	titles := make([]string, 0, len(req.Options))
+	q := service.BlockingQuestion{
+		Prompt: req.Prompt, Scope: req.Scope, Wait: time.Duration(req.TimeoutSeconds * float64(time.Second)),
+		CorrelationID: req.CorrelationID, Origin: req.Origin, From: req.FromPeer, Metadata: req.Metadata,
+	}
 	for _, o := range req.Options {
-		titles = append(titles, o.Title)
+		q.Options = append(q.Options, service.BlockingOption{ID: o.ID, Title: o.Title})
 	}
-	if writeTextTooLong(w, service.CheckMessage(req.Prompt, titles)) {
-		return
-	}
-	if req.Prompt == "" {
-		writeJSONError(w, http.StatusUnprocessableEntity, "prompt is required")
-		return
-	}
-	if req.Scope == "tool_permission" && len(req.Options) == 0 {
-		writeJSONError(w, http.StatusUnprocessableEntity, "tool_permission question requires at least one allow-capable option")
-		return
-	}
-	wait := req.TimeoutSeconds
-	if wait <= 0 {
-		wait = 45
-	}
-	if wait > 55 {
-		wait = 55
-	}
-	cid := req.CorrelationID
-	if cid == "" {
-		cid = "ask-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	}
-	from := req.FromPeer
-	if from == "" {
-		from = "external"
-	}
-	// A grant this session already holds allows it at once, recorded.
-	grantable := false
-	var key grantKey
 	if req.Scope == "tool_permission" {
-		key, grantable = h.grantKeyFor(r.Context(), req.Metadata)
-	}
-	if grantable {
-		if grant, ok := h.grants.find(key); ok {
-			h.ask.reg.AddEvent(r.Context(), "approval_granted", map[string]any{
-				"from": from, "peer_id": key.peer, "tool": key.tool, "session_id": key.session, "grant_id": grant.ID,
-				"correlation_id": cid, "text": req.Prompt,
-			})
-			writeJSON(w, http.StatusOK, map[string]any{
-				"correlation_id": cid, "outcome": "answered", "option_id": allowOption, "message": "allowed for this session",
-				"grant": "session",
-			})
-			return
+		if key, ok := h.grantKeyFor(r.Context(), req.Metadata); ok {
+			q.Grant = &key
 		}
 	}
-	options := make([]any, 0, len(req.Options))
-	for _, option := range req.Options {
-		options = append(options, map[string]any{"id": option.ID, "title": option.Title})
-	}
-	outcome := "timed_out"
-	if req.Scope == "tool_permission" {
-		outcome = "denied"
-	}
-	timeoutMessage := "blocking question timed out"
-	question := map[string]any{"kind": "choice", "prompt": req.Prompt, "options": options, "blocking": true, "timeout_seconds": wait, "default_answer": map[string]any{"outcome": outcome, "message": timeoutMessage}, "scope": req.Scope, "metadata": req.Metadata}
-	registered, err := h.ask.asks.Register(r.Context(), service.RegisterAskParams{FromPeerID: proto.PeerID(from), FromPeerName: proto.DisplayName(from), ToPeerID: proto.PeerID("__repowire_control__"), ToPeerName: proto.DisplayName("human"), Text: req.Prompt, CorrelationID: cid, Question: question, SkipHistory: true})
-	if err != nil {
-		if errors.Is(err, service.ErrQuiesced) {
-			writeJSONError(w, http.StatusConflict, err.Error())
-		} else {
-			writeJSONError(w, http.StatusInternalServerError, err.Error())
-		}
+	answer, err := h.ask.questions.Ask(r.Context(), q)
+	switch {
+	case writeTextTooLong(w, err):
 		return
-	}
-	event := map[string]any{"from": from, "to": "human", "from_peer_id": from, "to_peer_id": "__repowire_control__", "text": req.Prompt, "correlation_id": registered, "question": question}
-	if req.Origin != "" {
-		event["origin"] = req.Origin
-	}
-	h.ask.reg.AddEvent(r.Context(), "ask", event)
-	message := timeoutMessage
-	answer, err := h.ask.asks.WaitForAnswer(r.Context(), registered, time.Duration(wait*float64(time.Second)), &service.Answer{Outcome: outcome, Message: &message})
-	via, intended := h.grants.take(registered)
-	if err != nil {
+	case errors.Is(err, service.ErrPromptRequired), errors.Is(err, service.ErrNoAllowOption):
+		writeJSONError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	case errors.Is(err, service.ErrQuiesced):
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	case err != nil:
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	resp := map[string]any{"correlation_id": registered, "outcome": answer.Outcome, "option_id": answer.OptionID, "message": answer.Message}
-	// The human's allow_session: a grant for this session, and an allow now,
-	// so a hook that only knows "allow" still runs the tool.
-	if answer.Outcome == "answered" && answer.OptionID != nil && *answer.OptionID == allowSessionOption {
-		resp["option_id"] = allowOption
-		if intended && grantable {
-			grant := h.grants.add(key, via)
-			resp["grant"] = "session"
-			h.ask.reg.AddEvent(r.Context(), "approval_grant_created", map[string]any{
-				"peer_id": key.peer, "tool": key.tool, "session_id": key.session, "grant_id": grant.ID, "granted_via": via,
-				"correlation_id": registered,
-			})
-		}
+	resp := map[string]any{"correlation_id": answer.CorrelationID, "outcome": answer.Outcome, "option_id": answer.OptionID, "message": answer.Message}
+	if answer.Grant != "" {
+		resp["grant"] = answer.Grant
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

@@ -37,7 +37,7 @@ type Hub struct {
 
 	reg *peer.Registry
 	// grants: a human's "Allow <Tool> for this session" (approval_grants.go).
-	grants    approvalGrants
+	grants    service.ApprovalGrants
 	transport *service.WebSocketTransport
 	// replaying serializes queue replays per peer (flushQueuedDeliveries).
 	replaying sync.Map
