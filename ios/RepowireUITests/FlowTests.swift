@@ -532,6 +532,29 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["conversation.jump"].exists, "No jump button at the end")
     }
 
+    /// At the end, a message that grows keeps the thread on its newest
+    /// line: Show all on the newest reply, cut to its excerpt, at the
+    /// default and the largest text (#845, as the web's #843).
+    func testShowAllAtTheEndKeepsTheThreadAtItsEnd() {
+        for size in [nil, "UICTContentSizeCategoryAccessibilityXXXL"] {
+            let app = XCUIApplication.fixtures(textSize: size, extra: ["-excerptOnly", "-longNewest"])
+            app.launch()
+            let field = app.textViews["composer.text"].waitToAppear()
+            app.bubble("Rollout note 1:").waitToAppear()
+            // Cut, the row ends at its Show all: the lowest one, as every
+            // reply is cut here.
+            let more = app.buttons.matching(identifier: "item.showAll").allElementsBoundByIndex.filter(\.isHittable)
+                .max { $0.frame.maxY < $1.frame.maxY }
+            guard let more else { return XCTFail("Show all on the newest reply") }
+            app.assertRestsAtEnd(more, above: field, "cut, on opening")
+            more.tap()
+            let whole = app.bubble("That is the whole rollout.").waitToAppear(10)
+            app.assertRestsAtEnd(whole, above: field, "after Show all")
+            XCTAssertFalse(app.buttons["conversation.jump"].exists, "Still at the end: nothing to jump to")
+            app.terminate()
+        }
+    }
+
     /// Scrolled up, a reply that arrives does not move the rows being read.
     func testAReplyWhileScrolledUpLeavesTheReaderInPlace() {
         let app = XCUIApplication.fixtures(extra: ["-trickle"])
