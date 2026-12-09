@@ -1,6 +1,6 @@
 {
   "name": "repowire-remote",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Talk to your local coding agents through the Repowire relay. Discover agents, delegate work, and retrieve replies.",
   "author": {
     "name": "Repowire"

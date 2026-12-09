@@ -216,18 +216,40 @@ func (s *Server) mcpWait(ctx context.Context, g oauthGrant, conn *daemonConn, id
 
 // mcpOpenThreads is this app connection's open asks on conn.
 func (s *Server) mcpOpenThreads(ctx context.Context, g oauthGrant, conn *daemonConn) ([]map[string]any, error) {
-	data, err := s.mcpDaemonCall(ctx, g, conn, http.MethodGet, "/asks/pending", url.Values{"peer_id": {relaySender(g)}, "direction": {"outbound"}}, nil)
-	if err != nil {
-		return nil, err
+	rows, _, err := s.mcpThreads(ctx, g, conn, false)
+	return rows, err
+}
+
+// mcpThreads is this app connection's asks on conn: the open ones, and with
+// answered (a daemon with ask_answered_listing) also the closed ones the
+// daemon still holds, open first, then each newest first, bounded by the
+// daemon. truncated says the bound left some out.
+func (s *Server) mcpThreads(ctx context.Context, g oauthGrant, conn *daemonConn, answered bool) (rows []map[string]any, truncated bool, err error) {
+	query := url.Values{"peer_id": {relaySender(g)}, "direction": {"outbound"}}
+	if answered {
+		query.Set("include", "answered")
 	}
-	rows := []map[string]any{}
+	data, err := s.mcpDaemonCall(ctx, g, conn, http.MethodGet, "/asks/pending", query, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	rows = []map[string]any{}
 	asks, _ := data["asks"].([]any)
 	for _, raw := range asks {
-		if ask, ok := raw.(map[string]any); ok {
-			rows = append(rows, map[string]any{"id": ask["correlation_id"], "to": ask["to_peer"], "message": ask["text"], "created_at": ask["created_at"]})
+		ask, ok := raw.(map[string]any)
+		if !ok {
+			continue
 		}
+		row := map[string]any{"id": ask["correlation_id"], "to": ask["to_peer"], "message": ask["text"], "created_at": ask["created_at"]}
+		for _, key := range []string{"status", "close_reason", "responder", "reply_preview"} {
+			if v, ok := ask[key].(string); ok && v != "" {
+				row[key] = v
+			}
+		}
+		rows = append(rows, row)
 	}
-	return rows, nil
+	truncated, _ = data["truncated"].(bool)
+	return rows, truncated, nil
 }
 
 func (s *Server) registerRelayMCP() {
@@ -282,20 +304,40 @@ func (s *Server) registerRelayMCP() {
 		data["machine"], data["message_id"] = conn.daemonID, a.MessageID
 		return toolResult(data)
 	})
-	mcp.AddTool(srv, relayTool("inbox", "List the open threads this app started on one of the user's Repowire machines: messages sent with expect_reply that are not answered yet, including after a client timeout. A thread leaves the list once answered; call wait with its message_id for the reply. An empty list after reauthorizing does not prove earlier work was undelivered.", true), func(ctx context.Context, _ *mcp.CallToolRequest, a machineArgs) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(srv, relayTool("inbox", "List the threads this app started on one of the user's Repowire machines (messages sent with expect_reply), including after a client timeout: open ones first (status pending), then recently answered or closed ones (status answered or closed, with a reply_preview), each newest first. An answered thread stays listed for about a day after it was sent, as long as wait can return its full reply. An empty list after reauthorizing does not prove earlier work was undelivered.", true), func(ctx context.Context, _ *mcp.CallToolRequest, a machineArgs) (*mcp.CallToolResult, any, error) {
 		g, conn, err := s.mcpCall(ctx, false, a.Machine)
 		if err != nil {
 			return nil, nil, err
 		}
-		rows, err := s.mcpOpenThreads(ctx, g, conn)
+		answered, err := s.hasCapability(ctx, g, conn, "ask_answered_listing")
+		if err != nil {
+			return nil, nil, err
+		}
+		rows, truncated, err := s.mcpThreads(ctx, g, conn, answered)
 		if err != nil {
 			return nil, nil, err
 		}
 		threads := make([]map[string]any, len(rows))
 		for i, r := range rows {
-			threads[i] = map[string]any{"message_id": r["id"], "to": r["to"], "message": r["message"], "created_at": r["created_at"], "status": "pending"}
+			thread := map[string]any{"message_id": r["id"], "to": r["to"], "message": r["message"], "created_at": r["created_at"], "status": "pending"}
+			if status, _ := r["status"].(string); status == "answered" || status == "closed" {
+				thread["status"] = status
+				for _, key := range []string{"close_reason", "responder", "reply_preview"} {
+					if v, ok := r[key]; ok {
+						thread[key] = v
+					}
+				}
+			}
+			threads[i] = thread
 		}
-		return toolResult(map[string]any{"machine": conn.daemonID, "threads": threads})
+		out := map[string]any{"machine": conn.daemonID, "threads": threads}
+		if truncated {
+			out["truncated"] = true
+		}
+		if !answered {
+			out["note"] = "This machine's Repowire lists open threads only; update it to also list answered ones."
+		}
+		return toolResult(out)
 	})
 	mcp.AddTool(srv, relayTool("reply", "Add a follow-up through Repowire to a thread this app started (the message_id of a send with expect_reply). It reaches the agent holding the thread, and the thread stays open: wait still returns its answer.", false), func(ctx context.Context, _ *mcp.CallToolRequest, a replyArgs) (*mcp.CallToolResult, any, error) {
 		g, conn, err := s.mcpCall(ctx, true, a.Machine)
@@ -365,14 +407,24 @@ func validID(id string) bool {
 
 // needCapability refuses, saying why, when conn's daemon lacks capability.
 func (s *Server) needCapability(ctx context.Context, g oauthGrant, conn *daemonConn, capability, why string) error {
-	health, err := s.mcpDaemonCall(ctx, g, conn, http.MethodGet, "/health", nil, nil)
+	has, err := s.hasCapability(ctx, g, conn, capability)
 	if err != nil {
 		return err
 	}
-	if caps, _ := health["capabilities"].(map[string]any); caps[capability] != true {
+	if !has {
 		return fmt.Errorf("update Repowire on machine %s: %s", conn.daemonID, why)
 	}
 	return nil
+}
+
+// hasCapability reports whether conn's daemon advertises capability.
+func (s *Server) hasCapability(ctx context.Context, g oauthGrant, conn *daemonConn, capability string) (bool, error) {
+	health, err := s.mcpDaemonCall(ctx, g, conn, http.MethodGet, "/health", nil, nil)
+	if err != nil {
+		return false, err
+	}
+	caps, _ := health["capabilities"].(map[string]any)
+	return caps[capability] == true, nil
 }
 
 // mcpCall is a tool call's grant (write when the tool sends) and machine.

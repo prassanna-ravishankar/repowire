@@ -82,9 +82,13 @@ func TestMCPOlderDaemon(t *testing.T) {
 			raw, _ := base64.StdEncoding.DecodeString(stringValue(request["body"]))
 			var body map[string]any
 			_ = json.Unmarshal(raw, &body)
-			requests <- map[string]any{"path": request["path"], "body": body}
+			requests <- map[string]any{"path": request["path"], "query": request["query_string"], "body": body}
 			answer := `{"status":"ok","capabilities":{"ask_pull_delivery":true}}`
-			if request["path"] != "/health" {
+			switch request["path"] {
+			case "/health":
+			case "/asks/pending":
+				answer = `{"asks":[{"correlation_id":"ask-1","to_peer":"w","text":"q","created_at":"t"}]}`
+			default:
 				answer = `{"status":"pending"}`
 			}
 			_ = wsjson.Write(context.Background(), conn, map[string]any{
@@ -116,5 +120,17 @@ func TestMCPOlderDaemon(t *testing.T) {
 	case extra := <-requests:
 		t.Fatalf("a refused wait reached the daemon: %v", extra)
 	default:
+	}
+	// inbox on a daemon from before #1114: open threads only, asked as before.
+	if has, err := relay.hasCapability(context.Background(), g, m1, "ask_answered_listing"); err != nil || has {
+		t.Fatalf("older daemon has ask_answered_listing: %v %v", has, err)
+	}
+	<-requests
+	rows, truncated, err := relay.mcpThreads(context.Background(), g, m1, false)
+	if err != nil || truncated || len(rows) != 1 || rows[0]["status"] != nil {
+		t.Fatalf("older daemon threads %v %v %v", rows, truncated, err)
+	}
+	if got := <-requests; got["path"] != "/asks/pending" || strings.Contains(stringValue(got["query"]), "include") {
+		t.Fatalf("older daemon asked %v", got)
 	}
 }

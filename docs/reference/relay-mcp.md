@@ -50,7 +50,7 @@ claude plugin validate ./plugins/repowire-remote
 | `peers(machine?, circle?)` | Online, addressable agents and their current work | `agents:read` |
 | `send(machine?, to, message, expect_reply?)` | Send a message; with `expect_reply=true`, a request to wait on | `agents:write` |
 | `wait(machine?, message_id, timeout_seconds?)` | Get a request's reply; optionally wait 0 to 20 seconds | `agents:read` |
-| `inbox(machine?)` | This app connection's open requests | `agents:read` |
+| `inbox(machine?)` | This app connection's requests: open ones (`status: pending`), then recently answered or closed ones (`answered`, `closed`, with `reply_preview`, `close_reason` and `responder`), each newest first | `agents:read` |
 | `reply(machine?, message_id, message)` | Add a follow-up to an open request this app sent | `agents:write` |
 
 `machine` is optional on every tool. Left out, it is the home machine, or the
@@ -75,8 +75,13 @@ nothing and the tool says to update it. Another app connection's request is
 refused.
 
 If a send times out or its connection drops, delivery may already have happened.
-Inspect `inbox` before considering a retry. It lists open requests only, so
-absence is not evidence of non-delivery. There is no automatic resend or
+Inspect `inbox` before considering a retry. It lists open requests and, from
+a daemon that advertises `ask_answered_listing`, those answered or closed while
+the daemon still holds them (about a day after they were sent, as long as
+`wait` returns their full reply). An older daemon lists open requests only and
+the result carries a `note` saying so. The list is bounded, open requests first,
+and says `truncated` when it left some out. Absence is not evidence of
+non-delivery. There is no automatic resend or
 exactly-once guarantee. A request answered and closed takes no more replies;
 start a new `send` that includes the prior context. Tools expose no spawn, kill,
 shell, file-read, broadcast, or approval capability.
@@ -100,7 +105,7 @@ a text block naming its replacement:
 | `ask_agent(daemon_id, peer_id, message)` | `send` with `expect_reply=true`; `request_id` is now `message_id` |
 | `send_message(daemon_id, peer_id, message)` | `send` |
 | `get_reply(daemon_id, request_id, wait_seconds?)` | `wait`, with `message_id` and `timeout_seconds` |
-| `list_requests(daemon_id)` | `inbox` |
+| `list_requests(daemon_id)` | `inbox` (open requests only) |
 
 ## OAuth contract
 
