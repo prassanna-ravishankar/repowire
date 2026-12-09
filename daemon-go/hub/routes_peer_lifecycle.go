@@ -482,7 +482,7 @@ func (h *Hub) handleValidateRuntimeIdentity(w http.ResponseWriter, r *http.Reque
 		Circle: circle, Backend: proto.AgentType(cert.Backend), Path: &cert.ProjectPath,
 		PaneID: cert.PaneID, TmuxSocket: req.TmuxSocket, Machine: machine, Role: role, ClaimedPeerID: &peerID,
 		Metadata: metadata, AgentPID: cert.AgentPID, ParentPID: cert.ParentPID,
-		RuntimeIdentityVerified: true,
+		RuntimeIdentityVerified: true, IdentityProof: true,
 	})
 	if allocErr != nil {
 		writeError(w, http.StatusConflict, "Runtime identity certificate could not rehydrate peer: "+allocErr.Error())

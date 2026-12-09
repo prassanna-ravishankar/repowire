@@ -280,6 +280,59 @@ func TestValidatedRuntimeCertificateRecoversOnlySoftRetirement(t *testing.T) {
 	}
 }
 
+// A shim proves its peer on every tool call, mid-turn included: that is not
+// a restart, so a busy peer stays busy (#1167). A real re-register, a hook
+// starting again, still resets a stale busy.
+func TestValidatingACertificateMidTurnKeepsThePeerBusy(t *testing.T) {
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
+	h := newTestHub(t)
+	h.store = store
+	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	path := "/work/busy"
+	registered := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{
+		Name: "busy-claude", Path: &path, Backend: proto.AgentClaudeCode, Circle: strptr("0"),
+	})
+	if registered.Code != http.StatusOK {
+		t.Fatalf("register: %d %s", registered.Code, registered.Body.String())
+	}
+	var first RegisterResponse
+	if err := json.Unmarshal(registered.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	var envelope state.CertEnvelope
+	raw, _ := json.Marshal(first.BirthCertificate)
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	id := proto.PeerID(first.PeerID)
+	busy, working := proto.StatusBusy, proto.TurnWorking
+	if err := h.reg.ReportStatus(context.Background(), id, &busy, &working); err != nil {
+		t.Fatal(err)
+	}
+
+	validated := postLifecycleJSON(t, mux, "/peers/identity/validate", validateBirthCertificateRequest{
+		BirthCertificate: envelope, Backend: proto.AgentClaudeCode, Path: &path,
+	})
+	if validated.Code != http.StatusOK {
+		t.Fatalf("validate: %d %s", validated.Code, validated.Body.String())
+	}
+	if p, _ := h.reg.GetPeer(id); p.Status != proto.StatusBusy || p.TurnState != proto.TurnWorking {
+		t.Fatalf("after a mid-turn validate: %s/%s, want busy/working", p.Status, p.TurnState)
+	}
+
+	again := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{
+		PeerID: &first.PeerID, Name: "busy-claude", Path: &path, Backend: proto.AgentClaudeCode, Circle: strptr("0"),
+	})
+	if again.Code != http.StatusOK {
+		t.Fatalf("re-register: %d %s", again.Code, again.Body.String())
+	}
+	if p, _ := h.reg.GetPeer(id); p.Status != proto.StatusOnline {
+		t.Fatalf("after a re-register: %s, want online", p.Status)
+	}
+}
+
 func TestRegisterPeerRequiresCircleButAcceptsLiteralDefault(t *testing.T) {
 	h := newTestHub(t)
 	mux := http.NewServeMux()

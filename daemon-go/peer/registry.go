@@ -116,6 +116,10 @@ type AllocateParams struct {
 	// session-native runtimes without a per-thread PID recover a soft retirement;
 	// hard operator retirement remains final.
 	RuntimeIdentityVerified bool
+	// IdentityProof marks a running runtime proving who it is (its MCP shim,
+	// on each tool call), not a (re)start: the peer's turn goes on, so a busy
+	// peer stays busy (#1167).
+	IdentityProof bool
 }
 
 // ErrPeerRetired is returned by AllocateAndRegister when a claim names a retired
@@ -501,6 +505,9 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 				target = n
 			}
 		case StateBusy:
+			if params.IdentityProof {
+				break // a tool call mid-turn: the turn is still running
+			}
 			if n, err := Apply(StateBusy, EventStop); err == nil {
 				target = n
 			}
