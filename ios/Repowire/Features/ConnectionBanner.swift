@@ -8,6 +8,8 @@ import SwiftUI
 struct ConnectionBanner: View {
     @Environment(AppModel.self) private var model
     @State private var shown: String?
+    @State private var replacing = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private static let grace: Duration = .seconds(5)
 
@@ -15,7 +17,7 @@ struct ConnectionBanner: View {
         content
             .task(id: text) {
                 // A rejected key needs the human at once; anything else waits out the grace.
-                if case .failed = model.connection {
+                if model.connection == .keyRejected {
                     shown = text
                     return
                 }
@@ -31,20 +33,36 @@ struct ConnectionBanner: View {
 
     @ViewBuilder private var content: some View {
         if let text = shown {
-            HStack(spacing: Theme.Space.s) {
-                Image(systemName: icon)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                    Text(text).lineLimit(2)
-                    if let updated = model.lastUpdated {
-                        Text("Showing what loaded \(updated.formatted(.relative(presentation: .named)))")
-                            .font(.caption2)
-                            .foregroundStyle(Theme.Palette.muted)
+            // At the accessibility sizes the button goes under the words, which
+            // keep the width; a refused key's sentence shows whole, as it is
+            // the one thing to read.
+            let large = dynamicTypeSize.isAccessibilitySize
+            let layout =
+                large
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.s)) : AnyLayout(HStackLayout(spacing: Theme.Space.s))
+            layout {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                    Image(systemName: icon)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                        Text(text).lineLimit(model.connection == .keyRejected ? nil : 2)
+                        if let updated = model.lastUpdated {
+                            Text("Showing what loaded \(updated.formatted(.relative(presentation: .named)))")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.Palette.muted)
+                        }
                     }
                 }
-                Spacer(minLength: 0)
-                Button("Try again") { Task { await model.refresh() } }
-                    .font(.footnote.weight(.semibold))
+                if !large { Spacer(minLength: 0) }
+                // A refused key won't pass on a retry: it needs a new one.
+                if model.connection == .keyRejected {
+                    Button("Enter a new key") { replacing = true }
+                        .font(.footnote.weight(.semibold))
+                        .accessibilityIdentifier("connection.replaceKey")
+                } else {
+                    Button("Try again") { Task { await model.refresh() } }
+                        .font(.footnote.weight(.semibold))
+                }
             }
             .font(.footnote.weight(.medium))
             .foregroundStyle(tint)
@@ -54,6 +72,7 @@ struct ConnectionBanner: View {
             .background(.bar)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("connection.banner")
+            .sheet(isPresented: $replacing) { ReplaceKeySheet() }
         }
     }
 
@@ -62,7 +81,7 @@ struct ConnectionBanner: View {
         case .live: homeOffline ?? model.unreadMachinesText ?? model.lastError
         case .connecting: model.lastUpdated == nil ? "Connecting to the relay" : nil
         case .reconnecting: "Reconnecting…"
-        case .failed(let message): message
+        case .keyRejected: "The relay no longer accepts this key. It may have been rotated."
         }
     }
 
@@ -76,14 +95,14 @@ struct ConnectionBanner: View {
 
     private var icon: String {
         switch model.connection {
-        case .live, .failed: "exclamationmark.triangle"
+        case .live, .keyRejected: "exclamationmark.triangle"
         case .connecting, .reconnecting: "arrow.triangle.2.circlepath"
         }
     }
 
     private var tint: Color {
         switch model.connection {
-        case .live, .failed: Theme.Palette.danger
+        case .live, .keyRejected: Theme.Palette.danger
         case .connecting, .reconnecting: Theme.Palette.warning
         }
     }

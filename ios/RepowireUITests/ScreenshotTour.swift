@@ -88,7 +88,19 @@ final class ScreenshotTour: XCTestCase {
             app.buttons["agents.settings"].waitToAppear().tap()
             app.navigationBars["Settings"].waitToAppear()
             capture(app, variant.name, "10-settings")
+            app.reveal(app.buttons["settings.disconnect"])
+            capture(app, variant.name, "10-settings-key")
+            app.buttons["settings.replaceKey"].tap()
+            app.secureTextFields["replaceKey.key"].waitToAppear()
+            capture(app, variant.name, "11-replace-key")
             app.terminate()
+
+            // A relay that refuses the key it once took: the banner asks for a new one.
+            let rejected = XCUIApplication.fixtures(appearance: variant.appearance, textSize: variant.textSize, extra: ["-keyRejected"])
+            rejected.launch()
+            rejected.buttons["connection.replaceKey"].waitToAppear()
+            capture(rejected, variant.name, "11-key-rejected")
+            rejected.terminate()
         }
     }
 

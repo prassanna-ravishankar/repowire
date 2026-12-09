@@ -19,7 +19,9 @@ final class AppModel {
         case connecting
         case live
         case reconnecting
-        case failed(String)
+        /// The relay refused the key it once took (a 401): rotated, or
+        /// revoked. Nothing retries; the human enters a new key.
+        case keyRejected
     }
 
     /// A message on its way to an agent, shown at the end of its thread until
@@ -315,9 +317,11 @@ final class AppModel {
     // MARK: Connection
 
     /// `-noMachines`: fixtures as a relay without the machine registry.
-    private static func fixtureMesh() -> FixtureMesh {
+    /// `-keyRejected`: a relay that refuses the key, until it is replaced.
+    private static func fixtureMesh(keyRejected: Bool = ProcessInfo.processInfo.arguments.contains("-keyRejected")) -> FixtureMesh {
         let arguments = ProcessInfo.processInfo.arguments
         return FixtureMesh(
+            keyRejected: keyRejected,
             registry: !arguments.contains("-noMachines"), nameless: arguments.contains("-namelessAgent"),
             excerptOnly: arguments.contains("-excerptOnly"), trickle: arguments.contains("-trickle"),
             oldAsk: arguments.contains("-oldAsk"), longWork: arguments.contains("-longWork"), mail: !arguments.contains("-noMail"))
@@ -332,6 +336,24 @@ final class AppModel {
             return
         }
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let api = RelayAPI(baseURL: relay, key: key)
+        try await api.validate()
+        store.save(Credentials(relayURL: relay, key: key))
+        attach(api, host: relay.host() ?? "relay")
+    }
+
+    /// A new key for the same relay, after a rotation or a leak: validated
+    /// first, then kept in the same Keychain item. The relay, the
+    /// conversations and push stay; they belong to the tenant, not the key.
+    func replaceKey(_ key: String) async throws {
+        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if fixtures {
+            try await Task.sleep(for: .milliseconds(300))
+            guard key.hasSuffix("demo") else { throw MeshError.unauthorized }
+            attach(Self.fixtureMesh(keyRejected: false), host: "relay.repowire.io")
+            return
+        }
+        guard let relay = store.load()?.relayURL else { throw MeshError.invalidURL }
         let api = RelayAPI(baseURL: relay, key: key)
         try await api.validate()
         store.save(Credentials(relayURL: relay, key: key))
@@ -422,7 +444,7 @@ final class AppModel {
                 guard generation == connectionGeneration else { return }
                 log.error("stream dropped: \(error.localizedDescription, privacy: .public)")
                 if case MeshError.unauthorized = error {
-                    connection = .failed(error.localizedDescription)
+                    connection = .keyRejected
                     return
                 }
                 if let opened, ContinuousClock.now - opened > .seconds(5) {
@@ -504,7 +526,7 @@ final class AppModel {
         await reloadConversations()
         if let failure {
             lastError = failure.localizedDescription
-            if case MeshError.unauthorized = failure { connection = .failed(failure.localizedDescription) }
+            if case MeshError.unauthorized = failure { connection = .keyRejected }
         } else {
             lastError = nil
             lastUpdated = .now
