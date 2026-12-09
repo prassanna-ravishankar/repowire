@@ -102,18 +102,6 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(StubProtocol.requests("events.test").first?.url?.query() == "since=0")
     }
 
-    @Test func `posts ask as the dashboard surface and returns the correlation id`() async throws {
-        let api = StubProtocol.api("send.test") { _ in (200, json(#"{"correlation_id":"ask-9"}"#)) }
-        let sent = try await api.send("ship it", to: "p1", mode: .ask, attachments: [], inReplyTo: nil)
-        #expect(sent == SendResult(correlationId: "ask-9"))
-        let request = try #require(StubProtocol.requests("send.test").first)
-        let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
-        #expect(request.httpMethod == "POST")
-        #expect(request.url?.path() == "/ask")
-        #expect(body["from_peer"] as? String == "dashboard")
-        #expect(body["to_peer"] as? String == "p1")
-    }
-
     @Test func `maps relay failures to readable errors`() async throws {
         await #expect(throws: MeshError.unauthorized) {
             try await StubProtocol.api("e401.test") { _ in (401, json(#"{"detail":"Invalid API key"}"#)) }.peers()
@@ -148,27 +136,19 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(JobGroup.attention.contains(complete.work[0]))
     }
 
-    @Test func `uploads a file as multipart and sends its reference`() async throws {
-        let api = StubProtocol.api("upload.test") { request in
-            request.url?.path() == "/attachments"
-                ? (
-                    200,
-                    json(
-                        #"{"id":"a1","path":"/home/u/.repowire/attachments/a1.png","filename":"shot.png","size":3,"content_type":"image/png"}"#
-                    )
-                )
-                : (200, json(#"{"correlation_id":"ask-1"}"#))
+    @Test func `uploads a file as multipart`() async throws {
+        let api = StubProtocol.api("upload.test") { _ in
+            (
+                200,
+                json(
+                    #"{"id":"a1","path":"/home/u/.repowire/attachments/a1.png","filename":"shot.png","size":3,"content_type":"image/png"}"#)
+            )
         }
         let ref = try await api.upload(Data([1, 2, 3]), filename: "shot.png", contentType: "image/png")
         #expect(ref.path == "/home/u/.repowire/attachments/a1.png")
-        _ = try await api.send("see this", to: "p1", mode: .ask, attachments: [ref], inReplyTo: nil)
-        let requests = StubProtocol.requests("upload.test")
-        let upload = try #require(requests.first)
+        let upload = try #require(StubProtocol.requests("upload.test").first)
         #expect(upload.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
         #expect(String(decoding: upload.httpBody ?? Data(), as: UTF8.self).contains(#"name="file"; filename="shot.png""#))
-        let body = try #require(try JSONSerialization.jsonObject(with: requests[1].httpBody ?? Data()) as? [String: Any])
-        let sent = try #require(body["attachments"] as? [[String: Any]])
-        #expect(sent.first?["path"] as? String == "/home/u/.repowire/attachments/a1.png")
     }
 
     @Test func `refuses a file over the daemon's limit before sending it`() async throws {
@@ -296,6 +276,19 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
         #expect(request.httpMethod == "POST" && request.url?.path() == "/conversation")
         #expect(body["idempotency_key"] as? String == "k1" && body["surface"] as? String == "ios" && body["to"] == nil)
+    }
+
+    @Test func `a post carries an uploaded file by its reference`() async throws {
+        let api = StubProtocol.api("conv-att.test") { _ in
+            (200, json(#"{"ok":true,"id":"inb-2","peer":"p1","duplicate":false}"#))
+        }
+        let ref = AttachmentRef(
+            id: "a1", path: "/home/u/.repowire/attachments/a1.png", filename: "shot.png", size: 3, contentType: "image/png")
+        _ = try await api.postConversation(ConversationPost(text: "see this", to: "p1", idempotencyKey: "k2", attachments: [ref]))
+        let request = try #require(StubProtocol.requests("conv-att.test").first)
+        let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        let sent = try #require(body["attachments"] as? [[String: Any]])
+        #expect(sent.first?["path"] as? String == "/home/u/.repowire/attachments/a1.png")
     }
 
     @Test func `a forward names the item, the agent and the note`() async throws {
@@ -560,12 +553,6 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         }
         let sent = try await api.postConversation(ConversationPost(text: "", to: "p9@build-box", forward: "inb-3", idempotencyKey: "k3"))
         #expect(sent.forwarded == "sent" && sent.keptAsk == "ask-3")
-    }
-
-    @Test func `a reply that answered an ask says so`() async throws {
-        let api = StubProtocol.api("answered.test") { _ in (200, json(#"{"correlation_id":"ask-7","answered":"acked"}"#)) }
-        let sent = try await api.send("yes", to: "p1", mode: .ask, attachments: [], inReplyTo: "msg-1")
-        #expect(sent == SendResult(correlationId: "ask-7", answered: "acked"))
     }
 
     @Test(arguments: [("data: {\"id\":\"1\"}", "{\"id\":\"1\"}"), (": keepalive", nil), ("data:", nil)] as [(String, String?)])

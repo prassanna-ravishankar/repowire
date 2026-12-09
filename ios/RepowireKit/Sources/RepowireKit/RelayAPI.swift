@@ -311,19 +311,6 @@ public struct RelayAPI: MeshService {
         return try Self.decoder.decode(PeerRecallPage.self, from: await client.data(for: client.request(route, query: parameters)))
     }
 
-    public func send(
-        _ text: String, to peerId: String, mode: SendMode, attachments: [AttachmentRef], inReplyTo: String? = nil
-    ) async throws -> SendResult {
-        var body: [String: Any] = ["from_peer": Self.senderName, "to_peer": peerId, "text": text, "bypass_circle": true]
-        if !attachments.isEmpty { body["attachments"] = attachments.map(\.payload) }
-        // The message it replies to (daemon schema 22); an older daemon ignores it.
-        if let inReplyTo { body["in_reply_to"] = inReplyTo }
-        let data = try await data(for: request(mode.rawValue, method: "POST", body: body))
-        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        if let error = object?["error"] as? String { throw MeshError.server(status: 200, message: error) }
-        return SendResult(correlationId: object?["correlation_id"] as? String, answered: object?["answered"] as? String)
-    }
-
     public func messages(to peerId: String, limit: Int) async throws -> [PeerMessage] {
         struct Page: Decodable { var messages: Lossy<PeerMessage>? }
         do {
