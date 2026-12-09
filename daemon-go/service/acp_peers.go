@@ -120,6 +120,8 @@ const (
 type acpTurn struct {
 	text     string
 	reminder bool
+	// The delivered frame's ids, for the transcript's provenance.
+	messageID, correlationID string
 }
 
 type acpPeer struct {
@@ -134,10 +136,12 @@ type acpPeer struct {
 	stopping atomic.Bool
 	// loading is set while session/load replays the session's history:
 	// those updates are past turns, not this one.
-	loading atomic.Bool
+	loading    atomic.Bool
+	transcript *acpTranscript
 
 	mu      sync.Mutex
 	cert    map[string]any
+	turnID  string // the running turn's, for its transcript lines
 	text    strings.Builder
 	tools   []ChatToolCall
 	touched time.Time
@@ -266,6 +270,12 @@ func (a *ACPPeers) start(ctx context.Context, s ACPSpawn, from *ACPAdoption) (AC
 		claim := from.PeerID
 		params.ClaimedPeerID = &claim
 	}
+	p.transcript = openACPTranscript(p.session)
+	fail = func(err error) (ACPSpawned, error) {
+		p.transcript.close()
+		_ = proc.Stop(acpStopGrace)
+		return ACPSpawned{}, err
+	}
 	pid, idle := proc.PID(), proto.TurnIdle
 	params.AgentPID, params.TurnState = &pid, &idle
 	// Its prompt queue is a runtime inbox: a delivery is accepted while a
@@ -311,8 +321,9 @@ func (a *ACPPeers) bind(ctx context.Context, id proto.PeerID, s ACPSpawn, sessio
 	if ended != "" {
 		metadata["ended"] = ended
 	}
+	source := ACPSourceURI(session)
 	if _, err := a.store.UpsertObservation(ctx, state.Observation{
-		PeerID: &pid, Backend: string(s.Backend), ProjectPath: &path, RuntimeSessionID: &session,
+		PeerID: &pid, Backend: string(s.Backend), ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
 		Provenance: map[string]any{"source_kind": "acp_plug"}, Status: status, Metadata: metadata,
 	}); err != nil {
 		log.Printf("acp: binding for %s: %v", id, err)
@@ -368,6 +379,7 @@ func (p *acpPeer) stop(ctx context.Context) error {
 	cancel()
 	err := p.proc.Stop(acpStopGrace)
 	p.plug.forget(p)
+	p.transcript.close()
 	return err
 }
 
@@ -387,6 +399,7 @@ func (p *acpPeer) watch() {
 	if p.stopping.Load() {
 		return
 	}
+	p.transcript.close()
 	log.Printf("acp: %s exited (%v)", p.id, p.proc.ExitErr())
 	_, _ = p.plug.reg.MarkOfflineWithReason(context.Background(), p.id, false, "acp_exited")
 	p.plug.bind(context.Background(), p.id, p.spec, p.session, state.BindingLost, "acp_exited")
@@ -420,7 +433,8 @@ func (t acpTransport) SendAndWaitDeliveryAck(_ context.Context, id proto.PeerID,
 	if typ != string(proto.FrameAsk) && typ != string(proto.FrameNotify) && typ != "broadcast" {
 		return nil, nil // control frames have no ACP meaning
 	}
-	if !p.enqueue(acpTurn{text: renderFrame(frame)}) {
+	ids := func(k string) string { v, _ := frame[k].(string); return v }
+	if !p.enqueue(acpTurn{text: renderFrame(frame), messageID: ids("message_id"), correlationID: ids("correlation_id")}) {
 		return nil, &DeliveryInjectionError{Status: "rejected", Detail: "the agent's prompt queue is full", HookDelivery: map[string]any{"status": "rejected"}}
 	}
 	return map[string]any{"type": "delivery_ack", "delivery_id": frame["delivery_id"], "message_type": typ, "status": "accepted", "detail": "acp prompt queued"}, nil
@@ -489,7 +503,21 @@ func (p *acpPeer) turn(t acpTurn) {
 	busy, working, online, idle := proto.StatusBusy, proto.TurnWorking, proto.StatusOnline, proto.TurnIdle
 	_ = p.plug.reg.ReportStatus(ctx, p.id, &busy, &working)
 	p.record(ctx, "user", t.text, nil)
+	turnID := "acp-turn-" + uuid.NewString()
+	p.mu.Lock()
+	p.turnID = turnID
+	p.mu.Unlock()
+	kind := "delivery"
+	if t.reminder {
+		kind = "reminder"
+	}
+	p.transcript.write(map[string]any{"type": "prompt", "turn_id": turnID, "kind": kind, "text": t.text, "message_id": t.messageID, "correlation_id": t.correlationID})
 	stop, err := p.proc.Prompt(ctx, p.session, t.text)
+	end := map[string]any{"type": "turn_end", "turn_id": turnID, "stop_reason": stop}
+	if err != nil {
+		end["error"] = err.Error()
+	}
+	p.transcript.write(end)
 	p.mu.Lock()
 	text, tools := p.text.String(), p.tools
 	p.text.Reset()
@@ -547,6 +575,9 @@ func (p *acpPeer) update(u acp.Update) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if !acpNoise[u.Kind] && len(u.Raw) > 0 {
+		p.transcript.write(map[string]any{"type": "update", "turn_id": p.turnID, "update": json.RawMessage(u.Raw)})
+	}
 	if now := time.Now(); now.Sub(p.touched) >= acpTouchEvery {
 		p.touched = now
 		_, _ = p.plug.reg.TouchLastSeen(context.Background(), string(p.id), nil)

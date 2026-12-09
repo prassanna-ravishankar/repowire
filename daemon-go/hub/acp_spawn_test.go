@@ -45,8 +45,10 @@ func newACPStack(t *testing.T) *acpStack {
 	h := NewHubWithTransport(reg, transport, "")
 	h.store = store // as WithReadDeps threads it in main
 	asks := service.NewAskTracker(0)
-	delivery := service.NewPeerDelivery(reg, h.Router(), h.DeliveryTransport(), asks, store)
+	messages := service.NewMessages(store) // as main: deliveries carry a message_id
+	delivery := service.NewPeerDelivery(reg, h.Router(), h.DeliveryTransport(), asks, store).WithMessages(messages)
 	h.WithMessaging(delivery, store).WithAskLifecycle(asks, delivery, reg)
+	h.WithMessages(messages)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

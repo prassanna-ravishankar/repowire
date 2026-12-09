@@ -239,7 +239,10 @@ The design is in `rfcs/text-limits.md`.
 
 `GET /peers/{peer}/transcript` and `GET /peers/{peer}/timeline` return an
 assistant turn's tool calls as a tree, grouped by the daemon so clients only
-render it. A turn's `tool_calls` are its own calls; a call that started a
+render it. The history is read from Claude Code's and Codex's own transcripts,
+and for an agy peer from the transcript the daemon writes for its ACP session
+(`runtime_source_uri` `acp-jsonl:///<file>`; see
+[Antigravity (agy)](../use/features/connect-agy.md)). A turn's `tool_calls` are its own calls; a call that started a
 subagent carries that subagent's run under `subagent`, whose `tool_calls` have
 the same shape, to any depth.
 
