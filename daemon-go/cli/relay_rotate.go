@@ -67,6 +67,7 @@ func runRotateKey(argv []string) int {
 		PreviousExpires string `json:"previous_expires_at"`
 		SharesRevoked   int    `json:"shares_revoked"`
 		GrantsRevoked   int    `json:"grants_revoked"`
+		RevokeError     string `json:"revoke_error"`
 	}
 	if err := relayKeyCall(base, "/api/v1/keys/rotate", cfg.Relay.APIKey, map[string]any{"keep_shares": keepShares}, &rotated); err != nil || rotated.APIKey == "" {
 		if out != nil {
@@ -99,9 +100,14 @@ func runRotateKey(argv []string) int {
 		saved = append([]string{path}, saved...)
 	}
 	fmt.Printf("Rotated the relay key: the new one ends in %s, saved to %s.\n", lastFour(key), strings.Join(saved, " and "))
-	if keepShares {
+	failed := false
+	switch {
+	case keepShares:
 		fmt.Println("Shares and OAuth grants were kept.")
-	} else {
+	case rotated.RevokeError != "":
+		failed = true
+		fmt.Printf("Shares and OAuth grants were NOT all revoked (%s). Run rotate-key again to revoke them.\n", rotated.RevokeError)
+	default:
 		fmt.Printf("Revoked %d share link(s) and %d OAuth grant(s).\n", rotated.SharesRevoked, rotated.GrantsRevoked)
 		if rotated.GrantsRevoked > 0 {
 			fmt.Println("Remote MCP clients will ask for consent again.")
@@ -143,6 +149,9 @@ func runRotateKey(argv []string) int {
 		fmt.Printf("The old key works until %s.\n", rotated.PreviousExpires)
 	}
 	fmt.Println("Give the new key to every other machine on this relay key (relay.api_key, then repowire daemon restart), the iOS app (Settings, Disconnect, paste) and the dashboard (sign in again).")
+	if failed {
+		return 1
+	}
 	return 0
 }
 

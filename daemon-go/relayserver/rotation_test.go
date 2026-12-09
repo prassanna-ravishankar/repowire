@@ -241,3 +241,43 @@ func TestARelayWithoutAStateFileCannotRotate(t *testing.T) {
 		t.Fatalf("the key after a refused rotation = %d, want 200", got)
 	}
 }
+
+// A rotation refused before anything is minted (here the new-key limit)
+// leaves the tenant's shares as they were.
+func TestARefusedRotationKeepsTheShares(t *testing.T) {
+	server, s := rotationRelay(t, time.Hour)
+	s.tokens.keyLimit = newClientLimit(0, 0, 0, 0)
+	old := "rw_rotate-limited-old-key"
+	key, _ := s.tokens.validate(old)
+	if _, err := s.tokens.createShare(key.UserID, "builder", "", "", "read", 0); err != nil {
+		t.Fatal(err)
+	}
+	if status, out := keyCall(t, server.URL, "/api/v1/keys/rotate", old, nil); status != http.StatusTooManyRequests {
+		t.Fatalf("rotate over the limit = %d %v, want 429", status, out)
+	}
+	if shares, _ := s.tokens.listShares(key.UserID); len(shares) != 1 {
+		t.Fatalf("shares after a refused rotation = %v, want the one share kept", shares)
+	}
+	if got := daemonsStatus(t, server.URL, old); got != http.StatusOK {
+		t.Fatalf("the key after a refused rotation = %d, want 200", got)
+	}
+}
+
+// A revocation that fails after the rotation still hands over the new key,
+// and says the shares remain.
+func TestAFailedRevocationStillReturnsTheKey(t *testing.T) {
+	server, s := rotationRelay(t, time.Hour)
+	if err := s.EnableMCP(server.URL, filepath.Join(t.TempDir(), "oauth.db")); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.oauth.store.db.Close() // grants cannot be revoked
+	old := "rw_rotate-failing-revoke-key"
+	status, out := keyCall(t, server.URL, "/api/v1/keys/rotate", old, nil)
+	next, _ := out["api_key"].(string)
+	if status != http.StatusOK || next == "" || out["revoke_error"] == nil {
+		t.Fatalf("rotate with grants failing = %d %v; want 200, the key and revoke_error", status, out)
+	}
+	if got := daemonsStatus(t, server.URL, next); got != http.StatusOK {
+		t.Fatalf("the new key = %d, want 200", got)
+	}
+}

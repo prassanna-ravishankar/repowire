@@ -242,8 +242,12 @@ func (k *keyUse) arm(at time.Time) {
 // rotateKey is POST /api/v1/keys/rotate, authenticated with the key to
 // rotate in a header (never the dashboard cookie: a page must not rotate a
 // key). Unless keep_shares, the tenant's shares and OAuth grants are revoked
-// first: whoever held the old key may have made them. The response carries
-// the successor once, and when the old key stops working.
+// once the successor is stored: whoever held the old key may have made them,
+// and a rotation refused (the limit, a race, the store) must leave them as
+// they were. The response carries the successor once, and when the old key
+// stops working. A revocation that fails after the rotation is reported in
+// revoke_error with the key, never instead of it: the key is in no other
+// place, and the old one is ending.
 func (s *Server) rotateKey(w http.ResponseWriter, r *http.Request) {
 	key, ok := s.headerKey(r)
 	if !ok {
@@ -257,26 +261,6 @@ func (s *Server) rotateKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	if key.ends != nil {
-		writeError(w, http.StatusConflict, errKeyRotated.Error())
-		return
-	}
-	if s.tokens.db == nil {
-		writeError(w, http.StatusServiceUnavailable, errNoStateFile.Error())
-		return
-	}
-	shares, grants := 0, 0
-	if !req.KeepShares {
-		var err error
-		if shares, err = s.tokens.revokeShares(key.UserID); err != nil {
-			writeError(w, http.StatusServiceUnavailable, "share store unavailable; nothing was rotated")
-			return
-		}
-		if grants, err = s.revokeGrants(key.UserID); err != nil {
-			writeError(w, http.StatusServiceUnavailable, "OAuth storage unavailable; shares were revoked, the key was not rotated")
-			return
-		}
-	}
 	next, old, err := s.tokens.rotate(r, key)
 	switch {
 	case errors.Is(err, errKeyRotated):
@@ -285,6 +269,9 @@ func (s *Server) rotateKey(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errRotateLimit):
 		writeError(w, http.StatusTooManyRequests, err.Error())
 		return
+	case errors.Is(err, errNoStateFile):
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
 	case err != nil:
 		log.Printf("relay: key rotation: %v", err)
 		writeError(w, http.StatusServiceUnavailable, "key registry unavailable; the key was not rotated")
@@ -292,10 +279,20 @@ func (s *Server) rotateKey(w http.ResponseWriter, r *http.Request) {
 	}
 	s.keyUses.endAt(old.KeyHash, *old.ExpiresAt)
 	log.Printf("relay: key %s rotated for %s; it expires %s", old.KeyID, key.UserID, old.ExpiresAt.Format(time.RFC3339))
-	writeJSON(w, http.StatusOK, map[string]any{
-		"api_key": next.Key, "previous_expires_at": old.ExpiresAt.Format(time.RFC3339),
-		"shares_revoked": shares, "grants_revoked": grants,
-	})
+	out := map[string]any{"api_key": next.Key, "previous_expires_at": old.ExpiresAt.Format(time.RFC3339), "shares_revoked": 0, "grants_revoked": 0}
+	if !req.KeepShares {
+		shares, err := s.tokens.revokeShares(key.UserID)
+		grants := 0
+		if err == nil {
+			grants, err = s.revokeGrants(key.UserID)
+		}
+		out["shares_revoked"], out["grants_revoked"] = shares, grants
+		if err != nil {
+			log.Printf("relay: key rotation: revoking shares and grants for %s: %v", key.UserID, err)
+			out["revoke_error"] = "the key was rotated, but its shares and OAuth grants were not all revoked: rotate the new key to revoke them"
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // revokePreviousKeys is POST /api/v1/keys/revoke-previous, authenticated
