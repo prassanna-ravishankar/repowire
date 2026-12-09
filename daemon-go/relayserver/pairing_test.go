@@ -88,7 +88,7 @@ func TestPairingNeedsTheOwnersApproval(t *testing.T) {
 	}
 	select {
 	case out := <-woke:
-		if out["state"] != pairClaimed || out["device_name"] != "Prass's iPhone" || out["claim_ip"] == "" {
+		if out["state"] != pairClaimed || out["device_name"] != "Prass's iPhone" || out["claim_ip"] == "" || out["same_network"] != true {
 			t.Fatalf("the owner saw %v", out)
 		}
 	case <-time.After(5 * time.Second):
@@ -358,7 +358,7 @@ func TestDeviceKeysSurviveARestart(t *testing.T) {
 	s.tokens.keyLimit = newClientLimit(1000, 1000, 1000, 1000)
 	ctx := context.Background()
 	owner, _ := s.tokens.validate("rw_pairing-owner-key-six")
-	p, code, err := s.tokens.createPairing(ctx, owner.UserID)
+	p, code, err := s.tokens.createPairing(ctx, owner.UserID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +374,7 @@ func TestDeviceKeysSurviveARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, gone, _ := func() (pairing, APIKey, error) {
-		p, code, _ := s.tokens.createPairing(ctx, owner.UserID)
+		p, code, _ := s.tokens.createPairing(ctx, owner.UserID, "")
 		_, secret, _ := s.tokens.claimPairing(ctx, code, "tablet", "")
 		_, _ = s.tokens.decidePairing(ctx, owner.UserID, p.ID, true)
 		return s.tokens.collectPairing(ctx, secret)
@@ -398,5 +398,47 @@ func TestDeviceKeysSurviveARestart(t *testing.T) {
 	}
 	if devices := again.deviceViews(owner.UserID); len(devices) != 1 || devices[0].Label != "phone" {
 		t.Fatalf("devices after a restart = %+v", devices)
+	}
+}
+
+// The owner judges a claim by where it came from, since its name is the
+// claimer's: the same public IPv4 address, or the same IPv6 /64.
+func TestSameNetworkIsWhereTheOwnerPairedFrom(t *testing.T) {
+	for _, c := range []struct {
+		owner, claim string
+		want         bool
+	}{
+		{"203.0.113.7", "203.0.113.7", true},
+		{"203.0.113.7", "203.0.113.8", false},
+		{"2001:db8:1:2::1", "2001:db8:1:2:abcd::9", true},
+		{"2001:db8:1:2::1", "2001:db8:1:3::1", false},
+		{"203.0.113.7", "2001:db8::1", false},
+		{"", "203.0.113.7", false},
+	} {
+		if got := sameNetwork(c.owner, c.claim); got != c.want {
+			t.Errorf("sameNetwork(%q, %q) = %v, want %v", c.owner, c.claim, got, c.want)
+		}
+	}
+}
+
+// The owner's view of a claim compares it with where the pairing was opened.
+func TestAClaimFromElsewhereReadsSo(t *testing.T) {
+	_, s := rotationRelay(t, time.Hour)
+	ctx := context.Background()
+	for _, c := range []struct {
+		claimIP string
+		want    bool
+	}{{"203.0.113.7", true}, {"198.51.100.9", false}} {
+		p, code, err := s.tokens.createPairing(ctx, "token-owner", "203.0.113.7")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.tokens.claimPairing(ctx, code, "phone", c.claimIP); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := s.tokens.ownPairing(ctx, "token-owner", p.ID)
+		if view := pairView(got); view["same_network"] != c.want || view["claim_ip"] != c.claimIP {
+			t.Fatalf("a claim from %s reads %v", c.claimIP, view)
+		}
 	}
 }

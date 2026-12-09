@@ -35,7 +35,7 @@ import (
 // replaced it) or expired. It ends pairTTL after its code was issued,
 // whatever state it reached.
 
-const pairingsTable = `CREATE TABLE IF NOT EXISTS relay_pairings (pair_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, code_hash TEXT NOT NULL UNIQUE, state TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, device_name TEXT NOT NULL DEFAULT '', claim_ip TEXT NOT NULL DEFAULT '', claim_hash TEXT NOT NULL DEFAULT '', key_id TEXT NOT NULL DEFAULT '')`
+const pairingsTable = `CREATE TABLE IF NOT EXISTS relay_pairings (pair_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, code_hash TEXT NOT NULL UNIQUE, state TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, device_name TEXT NOT NULL DEFAULT '', claim_ip TEXT NOT NULL DEFAULT '', claim_hash TEXT NOT NULL DEFAULT '', key_id TEXT NOT NULL DEFAULT '', owner_ip TEXT NOT NULL DEFAULT '')`
 
 const (
 	pairOpen      = "open"
@@ -77,6 +77,10 @@ type pairing struct {
 	DeviceName string
 	ClaimIP    string
 	KeyID      string
+	// OwnerIP is where the owner opened the pairing from: the claim is
+	// judged by whether it came from the same network, since the device
+	// name is the claimer's to choose.
+	OwnerIP string
 }
 
 // live is the state as of now: an unfinished pairing past its end has
@@ -149,12 +153,12 @@ func normalCode(code string) string {
 	return r.Replace(strings.ToUpper(strings.TrimSpace(code)))
 }
 
-const pairColumns = `pair_id,tenant_id,state,created_at,expires_at,device_name,claim_ip,key_id`
+const pairColumns = `pair_id,tenant_id,state,created_at,expires_at,device_name,claim_ip,key_id,owner_ip`
 
 func scanPairing(row interface{ Scan(...any) error }) (pairing, error) {
 	var p pairing
 	var created, expires int64
-	if err := row.Scan(&p.ID, &p.Tenant, &p.State, &created, &expires, &p.DeviceName, &p.ClaimIP, &p.KeyID); err != nil {
+	if err := row.Scan(&p.ID, &p.Tenant, &p.State, &created, &expires, &p.DeviceName, &p.ClaimIP, &p.KeyID, &p.OwnerIP); err != nil {
 		return pairing{}, err
 	}
 	p.CreatedAt, p.ExpiresAt = time.Unix(0, created).UTC(), time.Unix(0, expires).UTC()
@@ -164,7 +168,7 @@ func scanPairing(row interface{ Scan(...any) error }) (pairing, error) {
 // createPairing issues tenant's one live code; an unfinished earlier one is
 // cancelled. Rows that ended long ago are dropped here, on the next pair,
 // not by a timer.
-func (s *tokenStore) createPairing(ctx context.Context, tenant string) (pairing, string, error) {
+func (s *tokenStore) createPairing(ctx context.Context, tenant, ownerIP string) (pairing, string, error) {
 	if s.db == nil {
 		return pairing{}, "", errNoStateFile
 	}
@@ -195,9 +199,9 @@ func (s *tokenStore) createPairing(ctx context.Context, tenant string) (pairing,
 		s.pairs.wakeLocked(id)
 	}
 	code := newPairCode()
-	p := pairing{ID: randomID("pair_", 12), Tenant: tenant, State: pairOpen, CreatedAt: now, ExpiresAt: now.Add(pairTTL)}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO relay_pairings(pair_id,tenant_id,code_hash,state,created_at,expires_at) VALUES(?,?,?,?,?,?)`,
-		p.ID, p.Tenant, secretHash(normalCode(code)), p.State, p.CreatedAt.UnixNano(), p.ExpiresAt.UnixNano()); err != nil {
+	p := pairing{ID: randomID("pair_", 12), Tenant: tenant, State: pairOpen, CreatedAt: now, ExpiresAt: now.Add(pairTTL), OwnerIP: ownerIP}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO relay_pairings(pair_id,tenant_id,code_hash,state,created_at,expires_at,owner_ip) VALUES(?,?,?,?,?,?,?)`,
+		p.ID, p.Tenant, secretHash(normalCode(code)), p.State, p.CreatedAt.UnixNano(), p.ExpiresAt.UnixNano(), p.OwnerIP); err != nil {
 		return pairing{}, "", err
 	}
 	return p, code, nil
@@ -457,10 +461,28 @@ func (s *Server) ownerKey(w http.ResponseWriter, r *http.Request) (APIKey, bool)
 	return key, true
 }
 
+// sameNetwork reports whether a claim came from where the owner paired
+// from: the same public IPv4 address (one home or office behind its NAT),
+// or the same IPv6 /64. Unknown either side is not the same.
+func sameNetwork(owner, claim string) bool {
+	a, okA := plainIP(owner)
+	b, okB := plainIP(claim)
+	if !okA || !okB || a.Is4() != b.Is4() {
+		return false
+	}
+	if a.Is4() {
+		return a == b
+	}
+	pa, _ := a.Prefix(64)
+	pb, _ := b.Prefix(64)
+	return pa == pb
+}
+
 func pairView(p pairing) map[string]any {
 	out := map[string]any{"pair_id": p.ID, "state": p.live(time.Now()), "expires_at": p.ExpiresAt.Format(time.RFC3339)}
 	if p.DeviceName != "" {
 		out["device_name"], out["claim_ip"] = p.DeviceName, p.ClaimIP
+		out["same_network"] = sameNetwork(p.OwnerIP, p.ClaimIP)
 	}
 	if p.KeyID != "" {
 		out["key_id"] = p.KeyID
@@ -491,7 +513,8 @@ func (s *Server) createPairing(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p, code, err := s.tokens.createPairing(r.Context(), key.UserID)
+	l := s.tokens.pairs.claims
+	p, code, err := s.tokens.createPairing(r.Context(), key.UserID, registrationClientIP(r, l.proxyMode, l.gclbForwardingIP))
 	if err != nil {
 		s.writePairError(w, err)
 		return
