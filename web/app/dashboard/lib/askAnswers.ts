@@ -29,6 +29,10 @@ export function askAnswers(ask: AskShape): AskAnswer[] {
   return options.length > 0 ? options : [DONE];
 }
 
+/** What a failed answer shows: the daemon's detail can name ask ids or chat
+ * commands, so it goes to the console, never the screen (as on iOS). */
+export const ANSWER_FAILED = "Couldn't send your answer. Try again.";
+
 /**
  * Answers an open ask the human holds, as the dashboard surface. Deny goes
  * through /answer with its outcome; anything else is a reply to the inbox item.
@@ -51,9 +55,13 @@ export async function answerAsk(
           body: JSON.stringify({ surface: DASHBOARD_SURFACE, ...(answer.option_id ? { option_id: answer.option_id } : { text: answer.text ?? "" }) }),
         });
     const data = await res.json().catch(() => null);
-    if (!res.ok) return { error: typeof data?.detail === "string" ? data.detail : `Error ${res.status}` };
+    if (!res.ok) {
+      console.warn(`answer ${ask.id} failed: ${res.status}`, typeof data?.detail === "string" ? data.detail : data);
+      return { error: ANSWER_FAILED };
+    }
     return { action: typeof data?.action === "string" ? data.action : answer.outcome };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : "Answer failed" };
+    console.warn(`answer ${ask.id} failed`, err);
+    return { error: ANSWER_FAILED };
   }
 }
