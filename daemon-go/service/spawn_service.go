@@ -469,11 +469,20 @@ func (s *SpawnService) PrepareDaemonOwned(cfg SpawnConfig) (SpawnConfig, error) 
 	if err != nil {
 		return SpawnConfig{}, err
 	}
-	if cfg.Path, err = s.ValidatePath(cfg.Path); err != nil {
-		return SpawnConfig{}, err
-	}
 	if cfg.Circle == "" {
 		return SpawnConfig{}, &SpawnError{Status: 422, Detail: "Circle is required; run inside a tmux session or pass --circle"}
+	}
+	return s.PrepareReadopt(cfg)
+}
+
+// PrepareReadopt re-checks a daemon-owned peer the daemon takes back after a
+// restart: its path must still be allowed, and its environment is derived
+// again from today's config. It keeps the circle it had, whatever tmux holds
+// now: it has no pane.
+func (s *SpawnService) PrepareReadopt(cfg SpawnConfig) (SpawnConfig, error) {
+	var err error
+	if cfg.Path, err = s.ValidatePath(cfg.Path); err != nil {
+		return SpawnConfig{}, err
 	}
 	return s.withEnv(cfg), nil
 }

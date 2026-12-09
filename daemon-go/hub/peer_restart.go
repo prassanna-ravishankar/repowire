@@ -341,6 +341,9 @@ func (h *Hub) restartPeer(ctx context.Context, name string, req RestartPeerReque
 	if run := h.spawn.restarts.get(p.PeerID); run != nil && run.active() {
 		return run.snapshot(), nil
 	}
+	if acpBackend(p.Backend) && h.acp != nil {
+		return h.restartACP(ctx, p, req), nil
+	}
 
 	plan, result := h.prepareRestart(ctx, p, req)
 	if req.DryRun {
@@ -474,7 +477,7 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 		return plan, &RestartFailure{Reason: "unsupported_backend", Hint: string(p.Backend) + " has no launch template."}
 	}
 	if acpBackend(p.Backend) {
-		return plan, &RestartFailure{Reason: "unsupported_backend", Hint: string(p.Backend) + " runs over ACP with no pane, and restart is pane-only; kill it and spawn again."}
+		return plan, &RestartFailure{Reason: "unsupported_backend", Hint: string(p.Backend) + " runs over ACP, which this daemon has not enabled."}
 	}
 
 	in := h.resumeInputsFor(ctx, p)

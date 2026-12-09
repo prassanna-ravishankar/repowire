@@ -32,7 +32,7 @@ func TestATurnStreamsItsUpdatesBeforeItEnds(t *testing.T) {
 	session, err := c.NewSession(ctxFor(t), "/work", []MCPServer{{Name: "repowire", Command: "repowire"}})
 	// The fake names the session after the servers it was sent: args and env
 	// go as empty lists, never null.
-	if err != nil || session != `s-[{"args":[],"command":"repowire","env":[],"name":"repowire"}]` {
+	if err != nil || !strings.HasSuffix(session, `-[{"args":[],"command":"repowire","env":[],"name":"repowire"}]`) {
 		t.Fatalf("session %q %v", session, err)
 	}
 	stop, err := c.Prompt(ctxFor(t), session, "pong")

@@ -353,6 +353,15 @@ func (s *Store) RuntimeSessionOf(ctx context.Context, id proto.PeerID) (string, 
 	return "", nil
 }
 
+// ActiveBindingsOf lists the active bindings whose metadata names container,
+// oldest first: the sessions a daemon-owned container (the ACP plug) ran
+// when the daemon last stopped, to take back at its next start.
+func (s *Store) ActiveBindingsOf(ctx context.Context, container string) ([]*SessionBinding, error) {
+	q := `SELECT ` + sessionBindingColumns + ` FROM session_bindings
+		WHERE status = ? AND json_extract(metadata, '$.container') = ? ORDER BY created_at`
+	return s.querySessionBindings(ctx, q, string(BindingActive), container)
+}
+
 // GetBySourceURI returns the newest binding for a runtime source URI, or nil.
 func (s *Store) GetBySourceURI(ctx context.Context, runtimeSourceURI string) (*SessionBinding, error) {
 	q := `SELECT ` + sessionBindingColumns + ` FROM session_bindings WHERE runtime_source_uri = ? ORDER BY last_seen_at DESC LIMIT 1`

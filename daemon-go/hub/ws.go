@@ -545,57 +545,9 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 				continue
 			}
 		}
-		var frame map[string]any
-		switch d.Kind {
-		case state.DeliveryNotify:
-			frame = map[string]any{
-				"type":        string(proto.FrameNotify),
-				"delivery_id": d.DeliveryID,
-				"from_peer":   d.FromPeerName,
-				"to_peer":     string(toName),
-				"text":        d.Text,
-			}
-		case state.DeliveryAsk:
-			// Only an ask still open with this peer goes out: one that closed
-			// or moved while the peer was away is settled, and its copy is
-			// dropped here rather than raised as an open ask.
-			if d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {
-				ask, ok := h.ask.asks.Get(*d.CorrelationID)
-				if !ok || ask.Closed || ask.ToPeerID != id {
-					if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
-						log.Printf("ws: drop settled ask copy %s for %s failed: %v", d.DeliveryID, id, err)
-					}
-					continue
-				}
-			}
-			question := h.queuedQuestion(d)
-			// The reply hint the live frame carries (router.SendAsk) and the
-			// Stop drain adds, naming the recipient's message.
-			text := d.Text
-			if hintID := firstNonempty(queuedMessageID(d), derefString(d.CorrelationID)); hintID != "" {
-				text += "\n" + proto.AskHint(hintID, question)
-			}
-			frame = map[string]any{
-				"type":        string(proto.FrameAsk),
-				"delivery_id": d.DeliveryID,
-				"from_peer":   d.FromPeerName,
-				"to_peer":     string(toName),
-				"text":        text,
-			}
-			if d.CorrelationID != nil {
-				frame["correlation_id"] = *d.CorrelationID
-			}
-		default:
+		frame, ok := h.queuedFrame(ctx, id, toName, d)
+		if !ok {
 			continue
-		}
-		if role := h.queuedSenderRole(d.FromPeerID); role != "" {
-			frame["from_role"] = role
-		}
-		if len(d.Attachments) > 0 {
-			frame["attachments"] = d.Attachments
-		}
-		if id := queuedMessageID(d); id != "" {
-			frame["message_id"] = id
 		}
 		// The batch is a snapshot; the verdict can change while it is being
 		// written. Re-check before every frame and stop on denial (the rest of
@@ -956,4 +908,65 @@ func paneConfirmedClaim(paneID *string, agentPID *int, claim *proto.PeerID) *pro
 		log.Printf("ws: pane %s last confirmed %s for agent pid %d; claiming it instead of %s", *paneID, confirmed, *agentPID, *claim)
 	}
 	return &confirmed
+}
+
+// queuedFrame is the frame a queued delivery is replayed as: notify rows a
+// notify frame, ask rows an ask frame, the same wire shapes
+// router.SendNotification / router.SendAsk put on the wire. An ask that
+// closed or moved while the peer was away is settled: its row is dropped and
+// there is no frame.
+func (h *Hub) queuedFrame(ctx context.Context, id proto.PeerID, toName proto.DisplayName, d state.QueuedDelivery) (map[string]any, bool) {
+	var frame map[string]any
+	switch d.Kind {
+	case state.DeliveryNotify:
+		frame = map[string]any{
+			"type":        string(proto.FrameNotify),
+			"delivery_id": d.DeliveryID,
+			"from_peer":   d.FromPeerName,
+			"to_peer":     string(toName),
+			"text":        d.Text,
+		}
+	case state.DeliveryAsk:
+		// Only an ask still open with this peer goes out: one that closed
+		// or moved while the peer was away is settled, and its copy is
+		// dropped here rather than raised as an open ask.
+		if d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {
+			ask, ok := h.ask.asks.Get(*d.CorrelationID)
+			if !ok || ask.Closed || ask.ToPeerID != id {
+				if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
+					log.Printf("ws: drop settled ask copy %s for %s failed: %v", d.DeliveryID, id, err)
+				}
+				return nil, false
+			}
+		}
+		question := h.queuedQuestion(d)
+		// The reply hint the live frame carries (router.SendAsk) and the
+		// Stop drain adds, naming the recipient's message.
+		text := d.Text
+		if hintID := firstNonempty(queuedMessageID(d), derefString(d.CorrelationID)); hintID != "" {
+			text += "\n" + proto.AskHint(hintID, question)
+		}
+		frame = map[string]any{
+			"type":        string(proto.FrameAsk),
+			"delivery_id": d.DeliveryID,
+			"from_peer":   d.FromPeerName,
+			"to_peer":     string(toName),
+			"text":        text,
+		}
+		if d.CorrelationID != nil {
+			frame["correlation_id"] = *d.CorrelationID
+		}
+	default:
+		return nil, false
+	}
+	if role := h.queuedSenderRole(d.FromPeerID); role != "" {
+		frame["from_role"] = role
+	}
+	if len(d.Attachments) > 0 {
+		frame["attachments"] = d.Attachments
+	}
+	if mid := queuedMessageID(d); mid != "" {
+		frame["message_id"] = mid
+	}
+	return frame, true
 }
