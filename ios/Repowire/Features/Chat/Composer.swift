@@ -102,6 +102,9 @@ struct Composer: View {
     private var text: String { textBinding.wrappedValue }
     private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
     private var peer: Peer? { model.peer(id: key) }
+    /// An agent on another machine takes text only: the daemon refuses an
+    /// attachment there, so Attach isn't offered.
+    private var textOnly: Bool { key.hasPrefix("remote:") || peer.map(model.isRemote) == true }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
@@ -120,16 +123,18 @@ struct Composer: View {
                     }
                 }
                 HStack(alignment: .bottom, spacing: Theme.Space.s) {
-                    Menu {
-                        Button("Photo library", systemImage: "photo.on.rectangle") { pickingPhoto = true }
-                        Button("Files", systemImage: "folder") { pickingFile = true }
-                    } label: {
-                        RoundGlyph(systemName: "plus", style: .title3, weight: .regular)
-                            .foregroundStyle(Theme.Palette.foreground)
-                            .contentShape(.circle)
+                    if !textOnly {
+                        Menu {
+                            Button("Photo library", systemImage: "photo.on.rectangle") { pickingPhoto = true }
+                            Button("Files", systemImage: "folder") { pickingFile = true }
+                        } label: {
+                            RoundGlyph(systemName: "plus", style: .title3, weight: .regular)
+                                .foregroundStyle(Theme.Palette.foreground)
+                                .contentShape(.circle)
+                        }
+                        .accessibilityLabel("Attach")
+                        .accessibilityIdentifier("composer.attach")
                     }
-                    .accessibilityLabel("Attach")
-                    .accessibilityIdentifier("composer.attach")
 
                     MessageField(text: textBinding, focused: $focused, placeholder: placeholder) { data, name, type in
                         Task { await attachDropped(data, name: name, type: type) }
@@ -239,6 +244,12 @@ struct Composer: View {
     }
 
     private func attach(_ picked: PendingAttachment) {
+        // A pasted or dropped file, where Attach isn't offered.
+        guard !textOnly else {
+            error = "Messages to another machine carry text only."
+            failed += 1
+            return
+        }
         guard picked.data.count <= AttachmentRef.maxBytes else {
             error = MeshError.attachmentTooLarge(bytes: picked.data.count).errorDescription
             failed += 1
