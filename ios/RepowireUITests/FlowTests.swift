@@ -1074,6 +1074,21 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.element("conversation.retry").exists, "Sent to its address")
     }
 
+    /// Expanded reads an agent's work again on its chat turns: the answer
+    /// an agent on another machine gives lands in its Expanded view (#713).
+    func testExpandedShowsAnAgentsNewTurn() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.gpu-runner"]).tap()
+        let field = app.visibleComposer()
+        field.tap()
+        field.typeText("How fast is the relay?")
+        app.descendants(matching: .any).matching(identifier: "composer.send").allElementsBoundByIndex.first { $0.isHittable }?.tap()
+        let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Benchmarks done'")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 15), "The agent's new turn shows in Expanded")
+    }
+
     /// A relay without the machine registry: nothing is on another machine,
     /// and a send goes to the agent's own id.
     func testWithoutTheRegistryEveryAgentIsLocal() {

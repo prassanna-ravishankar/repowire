@@ -187,7 +187,7 @@ struct AgentView: View {
         }
         // Each chat turn event reads it again, coalesced as the web does
         // (TimelineRefetch): trailing, a second apart, never starved by a burst.
-        .onChange(of: model.turnSignal[peer.peerId] ?? 0) {
+        .onTurn(of: peer.peerId) {
             guard let wait = refetch.event(at: .now) else { return }
             Task {
                 try? await Task.sleep(for: .seconds(wait))
@@ -452,6 +452,25 @@ nonisolated private struct Listed: Identifiable {
     let call: TranscriptTurn.ToolCall
     let index: Int
     var id: String { call.id ?? "#\(index)" }
+}
+
+/// Runs action on each chat turn of one agent. Its own view reads the
+/// turn signals, which every agent's turn changes: read in AgentView's body,
+/// any agent's turn redrew the open Expanded view (#713).
+private struct OnTurn: ViewModifier {
+    @Environment(AppModel.self) private var model
+    let peerId: String
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: model.turnSignal[peerId] ?? 0) { action() }
+    }
+}
+
+extension View {
+    fileprivate func onTurn(of peerId: String, _ action: @escaping () -> Void) -> some View {
+        modifier(OnTurn(peerId: peerId, action: action))
+    }
 }
 
 /// One tool call: its state, name and what it acted on, its time; a tap
