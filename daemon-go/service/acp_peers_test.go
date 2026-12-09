@@ -885,3 +885,94 @@ func TestACPTranscriptNamesAreSafe(t *testing.T) {
 		}
 	}
 }
+
+type failingBindings struct{}
+
+func (failingBindings) ActiveBindingsOf(context.Context, string) ([]*state.SessionBinding, error) {
+	return nil, errors.New("locked")
+}
+
+// A transcript stays while its session can come back, then a content
+// lifetime past its last write, whatever ended the session.
+func TestACPTranscriptsExpireWhenTheirSessionCannotComeBack(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
+	ctx := context.Background()
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
+	observe := func(peer, session string, status state.BindingStatus) {
+		path, source := "/w", ACPSourceURI(session)
+		if _, err := store.UpsertObservation(ctx, state.Observation{PeerID: &peer, Backend: "antigravity", ProjectPath: &path, RuntimeSessionID: &session, RuntimeSourceURI: &source,
+			Status: status, Metadata: map[string]any{"container": ACPInProcess}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe("p-run", "running", state.BindingActive)
+	observe("p-kill", "killed", state.BindingArchived)
+	observe("p-lost", "lost", state.BindingLost)
+	dir := ACPTranscriptDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	old := now.Add(-8 * 24 * time.Hour)
+	files := map[string]time.Time{
+		ACPTranscriptName("running"): old, ACPTranscriptName("killed"): old, ACPTranscriptName("lost"): old,
+		ACPTranscriptName("orphan"): old, ACPTranscriptName("fresh"): now.Add(-time.Hour), "notes.txt": old,
+	}
+	for name, at := range files {
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := func() string {
+		entries, _ := os.ReadDir(dir)
+		names := []string{}
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return strings.Join(names, ",")
+	}
+	week := state.RetentionPolicy{Content: 7 * 24 * time.Hour}
+	if got := ExpireACPTranscripts(failingBindings{})(ctx, week, now); got["acp_transcripts.delete"] != 0 || strings.Count(left(), ",") != 5 {
+		t.Fatalf("a failed lookup deleted %v: %s", got, left())
+	}
+	if got := ExpireACPTranscripts(store)(ctx, state.RetentionPolicy{}, now); got["acp_transcripts.delete"] != 0 {
+		t.Fatalf("no retention deleted %v", got)
+	}
+	got := ExpireACPTranscripts(store)(ctx, week, now)
+	if want := strings.Join([]string{ACPTranscriptName("fresh"), "notes.txt", ACPTranscriptName("running")}, ","); got["acp_transcripts.delete"] != 3 || left() != want {
+		t.Fatalf("deleted %v, left %s: want %s", got, left(), want)
+	}
+}
+
+// End to end: a killed peer's transcript stays for the grace period, then
+// the sweep removes it.
+func TestAKilledACPPeersTranscriptGoesAfterTheGrace(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
+	rig := newACPRig(t)
+	ctx := context.Background()
+	spawned, _ := rig.mustSpawn(t)
+	file := filepath.Join(ACPTranscriptDir(), ACPTranscriptName(spawned.SessionID))
+	if err := os.WriteFile(file, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pass, week := ExpireACPTranscripts(rig.store), state.RetentionPolicy{Content: 7 * 24 * time.Hour}
+	later := time.Now().Add(8 * 24 * time.Hour)
+	if pass(ctx, week, later); !exists(file) {
+		t.Fatal("a running session's transcript expired")
+	}
+	if err := rig.plug.StopPeer(ctx, &proto.Peer{PeerID: spawned.PeerID}); err != nil {
+		t.Fatal(err)
+	}
+	if pass(ctx, week, time.Now()); !exists(file) {
+		t.Fatal("a killed session's transcript went before the grace")
+	}
+	if pass(ctx, week, later); exists(file) {
+		t.Fatal("a killed session's transcript outlived the grace")
+	}
+}
+
+func exists(path string) bool { _, err := os.Stat(path); return err == nil }

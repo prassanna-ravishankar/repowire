@@ -37,6 +37,7 @@ When `records_days` is shorter, content goes with its record.
 | `operations` | n/a | delete completed operations |
 | `runtime_identity_certificates` | n/a | delete rows expired before the cutoff, except each peer's newest (a runtime renews from it) |
 | attachments directory | delete file | n/a |
+| `acp/` transcripts | delete file, unless an active binding names it | n/a |
 
 Stripped JSON rows gain `"content_expired": true`, so `repowire why` says
 the text expired rather than showing nothing.
@@ -74,7 +75,12 @@ Each piece lives with what it expires, so its lifecycle has one owner.
   message (`peer_messages`, `inbox_items`, `queued_deliveries`) still names
   by id or path (`Store.AttachmentReferences`). A file nothing names goes
   once its mtime passes the content cutoff. If the lookup fails, every file
-  is kept.
+  is kept. The ACP plug's transcripts are the same kind of pass
+  (`service.ExpireACPTranscripts`), built from the store so it runs whether
+  or not ACP is enabled: an active binding (a session the plug may take
+  back) keeps its file; any other goes once its last write passes the
+  content cutoff, so a killed or lost session's history stays for one
+  content lifetime.
 - **Open asks:** the policy. An open ask still reads its peer message,
   inbox item, refs, attachments and trace, so `RetentionPolicy` never lets
   either class expire anything younger than the ask lifetime
