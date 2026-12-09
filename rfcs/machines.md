@@ -197,7 +197,9 @@ reaches agents in `1` on any machine either way.
   daemon opens an ordinary cross-machine ask as the delegator and binds the
   original ask to that `remote_outbound` row; the row's settlement closes
   the original with the reply, and the human gets a copy. The target sees a
-  normal remote ask, so the protocol does not change.
+  normal remote ask, so the protocol does not change. The reverse works: an
+  ask from another machine handed to an agent here keeps its correlation
+  id, so its close settles back through `/remote/settled` (S3).
 - Attachments across machines (#1134).
 - `daemon.machine_id`, to rename a machine without renaming the host.
 - Offline machines and "last seen" for every machine. Phase 1 covers home
