@@ -217,11 +217,15 @@ func ageOf(ts string) string {
 
 // resolvedNote is what a chat surface posts under an item that closed
 // without the human (inbox_resolved): who withdrew it, or why it expired.
-// For the human's own send that ended unanswered (sent_to), it says so.
+// For the human's own send that ended unanswered (sent_to), it says so, or
+// that it never reached the agent (lost).
 func resolvedNote(message map[string]any) string {
 	reason := textField(message, "reason")
 	if to := textField(message, "sent_to"); to != "" {
 		note := "⚠️ No answer from @" + to
+		if textField(message, "resolution") == "lost" {
+			note = "⚠️ Not delivered to @" + to
+		}
 		if reason != "" {
 			note += ": " + reason
 		}

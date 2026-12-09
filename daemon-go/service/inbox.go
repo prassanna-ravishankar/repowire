@@ -521,10 +521,10 @@ func SendOutcome(ask *Ask, reason string) (outcome, why string) {
 // it sent closed, so every surface can show it (#762 item 5). The settle
 // drainer calls it for every close, in the tracker's order, so evictions and
 // failed sends are recorded too. The first outcome recorded stays. Live
-// clients hear it as inbox_updated. A send that expired unanswered is also
-// announced to the surface the human wrote it on, under their message:
-// otherwise a chat surface, which shows no send state, would stay silent
-// (#762 item 22). An answer needs no notice (it arrives itself), nor does
+// clients hear it as inbox_updated. A send that expired unanswered, or was
+// lost (never taken, #1009), is also announced to the surface the human
+// wrote it on, under their message: otherwise a chat surface, which shows
+// no send state, would stay silent (#762 item 22, #1090). An answer needs no notice (it arrives itself), nor does
 // the human's own withdrawal, nor a send that failed at once (send_failed):
 // the route already told the surface it was not sent.
 func (i *Inbox) recordSendClosed(ctx context.Context, ask *Ask, reason string, cancellation CancelAttribution) {
@@ -537,7 +537,7 @@ func (i *Inbox) recordSendClosed(ctx context.Context, ask *Ask, reason string, c
 		return
 	}
 	outcome, why := SendOutcome(ask, reason)
-	announce := outcome == ResolutionExpired
+	announce := outcome == ResolutionExpired || outcome == ResolutionLost
 	by, byName := daemonResolver, ""
 	switch outcome {
 	case OutcomeAnswered, OutcomeDeclined:
@@ -879,7 +879,8 @@ func (i *Inbox) MarkSentRead(ctx context.Context, traceID string) {
 
 // MarkSentLost records that the human's own mail sent as delivery traceID
 // was given up undelivered (#1009): it reads lost, with why. Live clients
-// hear it as inbox_updated.
+// hear it as inbox_updated, and the surface it was written on is told
+// under the human's message (#1090).
 func (i *Inbox) MarkSentLost(ctx context.Context, traceID, why string) {
 	i.outMu.Lock()
 	defer i.outMu.Unlock()
@@ -890,7 +891,7 @@ func (i *Inbox) MarkSentLost(ctx context.Context, traceID, why string) {
 		}
 		return
 	}
-	if _, err := i.resolve(ctx, item, ResolutionLost, daemonResolver, "", why, false); err != nil {
+	if _, err := i.resolve(ctx, item, ResolutionLost, daemonResolver, "", why, true); err != nil {
 		log.Printf("inbox: lost %s: %v", traceID, err)
 	}
 }
