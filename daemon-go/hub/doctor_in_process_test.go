@@ -1,0 +1,72 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
+)
+
+// The doctor holds a peer to having a WebSocket only when it has one to
+// have: the human lives in the daemon and never connects, so it is not
+// ONLINE_BUT_NO_WS, while an agent online with no socket still is.
+func TestDoctorDoesNotHoldTheHumanToASocket(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // spawn ownership is per HOME: never the live one
+	host, _ := os.Hostname()
+	path, pane := t.TempDir(), "%71"
+	// An agent whose pane is alive stays online through lazy repair with no
+	// socket: the case ONLINE_BUT_NO_WS names.
+	tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{pane: {PaneID: pane, TmuxSession: "mesh:work", CurrentPath: path}}}
+	h := newTestHub(t)
+	h.reg.WithReconciliation(nil, nil, paneAlive{}, 0, 0)
+	h.WithSpawn(service.NewSpawnService(tmux, service.NewFileOwnership(host, tmux.Probe), nil, nil), nil, nil, host, proto.CircleBoundarySession)
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	ctx := context.Background()
+	human, _, err := service.RegisterHumanPeer(ctx, h.reg, "human", host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	circle := "mesh"
+	rec := postLifecycleJSON(t, mux, "/peers", RegisterPeerRequest{Name: "worker", Path: &path, PaneID: &pane, Backend: proto.AgentClaudeCode, Circle: &circle})
+	var registered RegisterResponse
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &registered) != nil {
+		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
+	}
+	agent := proto.PeerID(registered.PeerID)
+	if err := h.reg.UpdateStatus(ctx, agent, proto.StatusOnline); err != nil {
+		t.Fatal(err)
+	}
+	codes := func(id proto.PeerID) map[string]bool {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/peers/"+string(id)+"/doctor", nil))
+		var report struct {
+			Status         string              `json:"status"`
+			Contradictions []map[string]string `json:"contradictions"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &report); err != nil || report.Status != string(proto.StatusOnline) {
+			t.Fatalf("doctor %s: %d %s", id, rec.Code, rec.Body.String())
+		}
+		out := map[string]bool{}
+		for _, c := range report.Contradictions {
+			out[c["code"]] = true
+		}
+		return out
+	}
+	if got := codes(human); got["ONLINE_BUT_NO_WS"] {
+		t.Fatalf("the human's doctor = %v, want no ONLINE_BUT_NO_WS", got)
+	}
+	if got := codes(agent); !got["ONLINE_BUT_NO_WS"] {
+		t.Fatalf("an agent online with no socket = %v, want ONLINE_BUT_NO_WS", got)
+	}
+}
+
+// paneAlive is lazy repair's runtime evidence: every pane is alive.
+type paneAlive struct{}
+
+func (paneAlive) HasRuntimeEvidence(*proto.Peer) bool { return true }
