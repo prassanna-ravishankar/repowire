@@ -18,6 +18,11 @@ type seedRig struct {
 
 func newSeedRig(t *testing.T) *seedRig {
 	t.Helper()
+	// No tmux: holdSpawnSeed asks for the daemon's tmux socket, and with no
+	// server answering that forks tmux on every call, taking longer than the
+	// short timers these tests set (#1118). Unreachable, it fails at once
+	// with the same unknown socket.
+	t.Setenv("PATH", t.TempDir())
 	spawner := peerWith("repow-default-aaaa", "alpha", "default", proto.StatusOnline)
 	reg := newAskFakeRegistry(spawner)
 	f := &fakeTransport{ackFrame: map[string]any{"status": "accepted"}, sessions: []proto.PeerID{spawner.PeerID}, connected: map[proto.PeerID]bool{}}
@@ -192,14 +197,16 @@ func TestHeldSeedExpiresLoudly(t *testing.T) {
 	}
 }
 
-// Shutdown silences the timers.
+// Shutdown silences the timers. Their clock starts inside hold, so the
+// notice must outlast the hold and the cancel after it, with room for a
+// loaded -race run.
 func TestHeldSeedTimersStopWithTheDaemon(t *testing.T) {
-	withSeedTiming(t, 10*time.Millisecond, 20*time.Millisecond)
+	withSeedTiming(t, 50*time.Millisecond, 60*time.Millisecond)
 	r := newSeedRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	r.hold(ctx, "%46", "zeta", "hello")
 	cancel()
-	time.Sleep(80 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond)
 	r.reg.mu.Lock()
 	n := len(r.reg.events)
 	r.reg.mu.Unlock()
