@@ -89,6 +89,19 @@ refusals in between. Other refused keys are not logged.
 A rotation spends the same new-key limit, and a relay without a state file
 refuses to rotate (503).
 
+**Paired devices** (#1143) get keys of their own, minted under the owner's
+tenant (`origin = device`, with the device's name as `label`) after the owner
+approves the device's claim of a one-time code (`POST /api/v1/pair`, see the
+[HTTP API](../reference/http-api.md#relay-key)). A device key is a client
+only: the relay refuses it for a daemon dial (`/ws/relay`), key rotation,
+`revoke-previous`, pairing and listing devices (403). It has no expiry, so a
+rotation of the owner's key leaves it working unless the rotation asks for
+`revoke_devices`. Revoking a device sets its `revoked_at`, closes its streams
+and unbinds the APNs tokens it verified (`push_bindings.key_hash`). Pairings
+live in `relay_pairings`, which keeps only hashes of the code and of the
+device's claim secret. A row is deleted a day after its pairing ended, when
+the next code is issued. A relay without a state file refuses to pair (503).
+
 ### Tunneled frame size
 
 The relay and the daemon each read frames of at most 16 MiB. A frame carries its body base64-encoded, so about 12 MiB of request or response body fits.

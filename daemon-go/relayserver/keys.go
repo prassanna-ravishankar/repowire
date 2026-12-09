@@ -19,7 +19,10 @@ type keyRecord struct {
 	KeyID    string // the key's public id, for shares and grants to name
 	// Origin is "minted" for a key register made, "seen" for one the relay
 	// first met in use: keys from before the registry, or chosen by hand.
-	Origin    string
+	Origin string
+	// Label names a device key to its owner (the device's name); empty
+	// for every other key.
+	Label     string
 	CreatedAt time.Time
 	ExpiresAt *time.Time
 	RevokedAt *time.Time
@@ -28,6 +31,10 @@ type keyRecord struct {
 const (
 	keyMinted = "minted"
 	keySeen   = "seen"
+	// keyDevice is a key the relay minted for a paired device (#1143): a
+	// client of its owner's tenant, never a daemon, and never one that
+	// rotates the tenant's key or pairs another device.
+	keyDevice = "device"
 )
 
 // keyRegistry stores keyRecords. It is the relay's one view of key storage,
@@ -130,13 +137,13 @@ type sqliteKeys struct{ db *sql.DB }
 
 const keysTable = `CREATE TABLE IF NOT EXISTS relay_keys (key_hash TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_id TEXT NOT NULL UNIQUE, origin TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER)`
 
-const keyColumns = `key_hash,tenant_id,key_id,origin,created_at,expires_at,revoked_at`
+const keyColumns = `key_hash,tenant_id,key_id,origin,label,created_at,expires_at,revoked_at`
 
 func scanKey(row interface{ Scan(...any) error }) (keyRecord, error) {
 	var rec keyRecord
 	var created int64
 	var expires, revoked sql.NullInt64
-	if err := row.Scan(&rec.KeyHash, &rec.TenantID, &rec.KeyID, &rec.Origin, &created, &expires, &revoked); err != nil {
+	if err := row.Scan(&rec.KeyHash, &rec.TenantID, &rec.KeyID, &rec.Origin, &rec.Label, &created, &expires, &revoked); err != nil {
 		return keyRecord{}, err
 	}
 	rec.CreatedAt = time.Unix(0, created).UTC()
@@ -156,8 +163,8 @@ func (k sqliteKeys) lookup(ctx context.Context, hash string) (keyRecord, bool, e
 }
 
 func (k sqliteKeys) ensure(ctx context.Context, rec keyRecord) (keyRecord, error) {
-	if _, err := k.db.ExecContext(ctx, `INSERT INTO relay_keys(`+keyColumns+`) VALUES(?,?,?,?,?,?,?) ON CONFLICT(key_hash) DO NOTHING`,
-		rec.KeyHash, rec.TenantID, rec.KeyID, rec.Origin, rec.CreatedAt.UnixNano(), nanos(rec.ExpiresAt), nanos(rec.RevokedAt)); err != nil {
+	if _, err := k.db.ExecContext(ctx, `INSERT INTO relay_keys(`+keyColumns+`) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(key_hash) DO NOTHING`,
+		rec.KeyHash, rec.TenantID, rec.KeyID, rec.Origin, rec.Label, rec.CreatedAt.UnixNano(), nanos(rec.ExpiresAt), nanos(rec.RevokedAt)); err != nil {
 		return keyRecord{}, err
 	}
 	stored, ok, err := k.lookup(ctx, rec.KeyHash)

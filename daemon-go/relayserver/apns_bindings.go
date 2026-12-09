@@ -37,6 +37,10 @@ type pushBindings struct {
 type binding struct {
 	user string
 	at   time.Time
+	// key is the hash of the relay key that verified the binding, so
+	// revoking a paired device drops the tokens it bound (#1143); empty for
+	// a binding from before it was recorded.
+	key string
 }
 
 // challengeKey is per (token, user): one tenant registering a token never
@@ -81,31 +85,35 @@ func openPushBindings(path string) (*pushBindings, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	rows, err := db.Query(`SELECT token, user_id, bound_at FROM push_bindings`)
+	if _, err := db.Exec(`ALTER TABLE push_bindings ADD COLUMN key_hash TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		_ = db.Close()
+		return nil, err
+	}
+	rows, err := db.Query(`SELECT token, user_id, bound_at, key_hash FROM push_bindings`)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var token, user string
+		var token, user, key string
 		var at int64
-		if err := rows.Scan(&token, &user, &at); err != nil {
+		if err := rows.Scan(&token, &user, &at, &key); err != nil {
 			_ = db.Close()
 			return nil, err
 		}
-		b.owners[token] = binding{user: user, at: time.Unix(at, 0)}
+		b.owners[token] = binding{user: user, at: time.Unix(at, 0), key: key}
 	}
 	b.db = db
 	return b, rows.Err()
 }
 
-func (b *pushBindings) bind(token, user string, now time.Time) {
+func (b *pushBindings) bind(token, user, key string, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.owners[token] = binding{user: user, at: now}
-	b.persist(`INSERT INTO push_bindings(token, user_id, bound_at) VALUES (?, ?, ?)
-		ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, bound_at = excluded.bound_at`, token, user, now.Unix())
+	b.owners[token] = binding{user: user, at: now, key: key}
+	b.persist(`INSERT INTO push_bindings(token, user_id, bound_at, key_hash) VALUES (?, ?, ?, ?)
+		ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, bound_at = excluded.bound_at, key_hash = excluded.key_hash`, token, user, now.Unix(), key)
 	var mine []string
 	for t, o := range b.owners {
 		if o.user == user {
@@ -131,6 +139,20 @@ func (b *pushBindings) unbind(token, user string) {
 	if b.owners[token].user == user {
 		b.dropLocked(token)
 	}
+}
+
+// dropKey forgets every token the key with hash bound, and returns how many.
+func (b *pushBindings) dropKey(hash string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for token, o := range b.owners {
+		if hash != "" && o.key == hash {
+			b.dropLocked(token)
+			n++
+		}
+	}
+	return n
 }
 
 func (b *pushBindings) owner(token string) string {
@@ -180,7 +202,7 @@ func (b *pushBindings) open(token, user string, now time.Time) (string, bool) {
 
 // verify binds token to user when user has a live challenge for token and
 // nonce matches it. A matched challenge is spent; a mismatch leaves it open.
-func (b *pushBindings) verify(token, nonce, user string, now time.Time) bool {
+func (b *pushBindings) verify(token, nonce, user, keyHash string, now time.Time) bool {
 	b.mu.Lock()
 	key := challengeKey{token, user}
 	c, ok := b.challenges[key]
@@ -190,7 +212,7 @@ func (b *pushBindings) verify(token, nonce, user string, now time.Time) bool {
 	}
 	b.mu.Unlock()
 	if matched {
-		b.bind(token, user, now)
+		b.bind(token, user, keyHash, now)
 	}
 	return matched
 }

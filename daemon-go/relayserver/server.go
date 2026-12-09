@@ -230,6 +230,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/register", s.registerToken)
 	s.mux.HandleFunc("POST /api/v1/keys/rotate", s.rotateKey)
 	s.mux.HandleFunc("POST /api/v1/keys/revoke-previous", s.revokePreviousKeys)
+	s.mux.HandleFunc("POST /api/v1/pair", s.createPairing)
+	s.mux.HandleFunc("POST /api/v1/pair/claim", s.claimPairing)
+	s.mux.HandleFunc("POST /api/v1/pair/collect", s.collectPairing)
+	s.mux.HandleFunc("GET /api/v1/pair/{pair_id}", s.readPairing)
+	s.mux.HandleFunc("POST /api/v1/pair/{pair_id}/approve", s.approvePairing)
+	s.mux.HandleFunc("GET /api/v1/devices", s.listDevices)
+	s.mux.HandleFunc("DELETE /api/v1/devices/{key_id}", s.revokeDevice)
 	s.mux.HandleFunc("GET /api/v1/daemons", s.listDaemons)
 	s.mux.HandleFunc("GET /api/v1/machines", s.listMachines)
 	s.mux.HandleFunc("PUT /api/v1/machines/home", s.setHomeMachine)
@@ -1037,6 +1044,11 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid api_key or daemon_id", http.StatusUnauthorized)
 		return
 	}
+	if key.device() {
+		// A paired device is a client of its owner's machines, never one.
+		http.Error(w, errDeviceKey.Error(), http.StatusForbidden)
+		return
+	}
 	if s.isDraining() {
 		http.Error(w, restartCloseMsg, http.StatusServiceUnavailable)
 		return
@@ -1260,7 +1272,7 @@ func (s *Server) verifyPushDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "token and nonce are required")
 		return
 	}
-	if !s.pushOwners.verify(normalToken(req.Token), req.Nonce, key.UserID, time.Now()) {
+	if !s.pushOwners.verify(normalToken(req.Token), req.Nonce, key.UserID, key.hash, time.Now()) {
 		writeError(w, http.StatusForbidden, "no matching challenge for this device")
 		return
 	}
@@ -1403,6 +1415,9 @@ func ListenAndServe(ctx context.Context, addr, webOut string) error {
 	// relay without OAuth from starting.
 	if err := relay.tokens.keyLimit.configureProxy(os.Getenv("REPOWIRE_RELAY_OAUTH_PROXY_MODE"), os.Getenv("REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP")); err != nil {
 		log.Printf("relay: key registry limit uses socket addresses: %v", err)
+	}
+	if err := relay.tokens.pairs.claims.configureProxy(os.Getenv("REPOWIRE_RELAY_OAUTH_PROXY_MODE"), os.Getenv("REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP")); err != nil {
+		log.Printf("relay: pairing claim limit uses socket addresses: %v", err)
 	}
 	if issuer := os.Getenv("REPOWIRE_RELAY_OAUTH_ISSUER"); issuer != "" {
 		if err := relay.EnableMCP(issuer, os.Getenv("REPOWIRE_RELAY_OAUTH_DB")); err != nil {

@@ -125,7 +125,7 @@ func bindToken(t *testing.T, s *Server, key string, tokens ...string) {
 		t.Fatalf("key %q not valid", key)
 	}
 	for _, token := range tokens {
-		s.pushOwners.bind(token, apiKey.UserID, time.Now())
+		s.pushOwners.bind(token, apiKey.UserID, "", time.Now())
 	}
 }
 
@@ -420,9 +420,9 @@ func TestPushBindingsPersistAndCapPerUser(t *testing.T) {
 	}
 	start := time.Now()
 	for i := range maxTokensPerUser + 2 {
-		b.bind(strings.Repeat(string(rune('a'+i%6)), 63)+string(rune('0'+i%10)), "u1", start.Add(time.Duration(i)*time.Second))
+		b.bind(strings.Repeat(string(rune('a'+i%6)), 63)+string(rune('0'+i%10)), "u1", "", start.Add(time.Duration(i)*time.Second))
 	}
-	b.bind(liveToken, "u2", start)
+	b.bind(liveToken, "u2", "", start)
 	b.unbind(liveToken, "u1") // not u1's: no effect
 	b.close()
 
