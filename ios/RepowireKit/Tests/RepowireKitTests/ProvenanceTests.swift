@@ -4,8 +4,7 @@ import Testing
 @testable import RepowireKit
 
 /// The daemon's `provenance` (docs/reference/http-api.md, "Who wrote a
-/// transcript turn") decides who wrote a turn; the text is parsed only when a
-/// daemon too old to send it leaves the field out.
+/// transcript turn") decides who wrote a turn; the text never does.
 @Suite struct ProvenanceTests {
     private func turn(_ provenance: String?, text: String = "raw") throws -> TranscriptTurn {
         let field = provenance.map { #", "provenance": \#($0)"# } ?? ""
@@ -69,10 +68,11 @@ import Testing
         #expect(envelope.nudged && envelope.messageId == "msg-2")
     }
 
-    @Test func `without provenance an older daemon's text is parsed, message id or not`() throws {
-        #expect(try turn(nil, text: "@telegram → @backend [msg-ab12]: ship it").envelope?.sender == .human(surface: "telegram"))
-        #expect(try turn(nil, text: "@telegram → @backend [msg-ab12]: ship it").envelope?.body == "ship it")
-        #expect(try turn(nil, text: "@dashboard → @backend: hello").envelope?.body == "hello")
+    /// A daemon before #691 sends no provenance: the turn shows as its text,
+    /// with no sender read out of it, envelope-looking or not.
+    @Test func `without provenance a turn has no envelope`() throws {
+        #expect(try turn(nil, text: "@telegram → @backend [msg-ab12]: ship it").envelope == nil)
+        #expect(try turn(nil, text: "Move the session store to SQLite.").envelope == nil)
     }
 
     @Test func `reply hints never show as part of a message`() throws {

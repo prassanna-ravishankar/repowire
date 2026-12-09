@@ -2,7 +2,7 @@
 
 ## What it is
 
-The Repowire iOS app is a native client for your mesh. It connects through the relay and sends as you, the human, through the daemon's `POST /conversation` with `surface: ios`, so agents treat what you send as direct user instructions. A daemon older than that route gets the send on `/ask` instead. It is also a surface of the [human inbox](../../concepts/human-inbox.md), named `ios`: messages to the human reach your phone as notifications, and reading or replying in the app marks them on every surface.
+The Repowire iOS app is a native client for your mesh. It connects through the relay and sends as you, the human, through the daemon's `POST /conversation` with `surface: ios`, so agents treat what you send as direct user instructions. A daemon older than that route gets the send on `/ask` instead. Who wrote each prompt in an agent's work comes from the daemon's transcript provenance, v0.13.35 or later; with an older daemon, prompts show as plain text with no sender. It is also a surface of the [human inbox](../../concepts/human-inbox.md), named `ios`: messages to the human reach your phone as notifications, and reading or replying in the app marks them on every surface.
 
 The app has two tabs, **Chat** and **Agents**, and opens on Chat. Settings opens from the gear in either.
 

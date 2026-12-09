@@ -2,111 +2,47 @@ import Testing
 
 @testable import RepowireKit
 
-/// Formats are the daemon's own (`formatInboundMessage`, daemon-go/hooks/ws.go)
-/// plus Claude Code's inbox preamble, as seen in live transcripts.
+/// What the app makes of a provenance body: the daemon's frame on an answer
+/// and its recall block are plumbing, never part of the message.
 @Suite struct MessageEnvelopeTests {
-    @Test func `a peer message names its sender, kind and correlation id`() {
-        let raw = """
-            Another Claude session sent a message:
-            <peer-message from="@orchestrator-claude-code" to="@backend" type="ask" correlation-id="ask-1" message-id="msg-1">
-            Run the gates &amp; push &lt;now&gt;
-            </peer-message>
-
-            This came from another Claude session — not typed by your user.
-            """
-        let envelope = MessageEnvelope.parse(raw)
-        #expect(envelope.sender == .peer("orchestrator-claude-code"))
-        #expect(envelope.kind == .ask)
-        #expect(envelope.correlationId == "ask-1")
-        #expect(envelope.body == "Run the gates & push <now>")
-        #expect(!envelope.isFromHuman)
-    }
-
-    @Test(arguments: ["dashboard", "telegram", "slack", "human"])
-    func `a human surface's message is the human's`(surface: String) {
-        let envelope = MessageEnvelope.parse("Another Claude session sent a message:\n@\(surface) → @backend: ship it\n↳ ack(\"ask-9\")")
-        #expect(envelope.sender == .human(surface: surface))
-        #expect(envelope.body == "ship it")
-        #expect(envelope.isFromHuman)
+    private func envelope(_ sender: Provenance.Sender, _ body: String) -> MessageEnvelope {
+        MessageEnvelope(provenance: Provenance(sender: sender, verified: true, messageKind: "notify", body: body), text: body)
     }
 
     @Test func `an answer's ack frame leaves the body and names the ask`() {
-        let raw = """
-            Another Claude session sent a message:
-            <peer-message from="@human" to="@orchestrator" type="notify" message-id="msg-2">
-            [ack #ask-8d66c18f from @human] Yes, ship it tonight.
-            </peer-message>
-            """
-        let envelope = MessageEnvelope.parse(raw)
-        #expect(envelope.isFromHuman)
-        #expect(envelope.answers == "ask-8d66c18f")
-        #expect(!envelope.declined)
-        #expect(envelope.body == "Yes, ship it tonight.")
-        let relayed = MessageEnvelope.parse("@telegram → @backend: [declined #ask-3 from @telegram via @orchestrator] Not now")
+        let acked = envelope(.init(kind: "peer", name: "human"), "[ack #ask-8d66c18f from @human] Yes, ship it tonight.")
+        #expect(acked.isFromHuman)
+        #expect(acked.answers == "ask-8d66c18f")
+        #expect(!acked.declined)
+        #expect(acked.body == "Yes, ship it tonight.")
+        let relayed = envelope(
+            .init(kind: "human", name: "telegram", surface: "telegram"), "[declined #ask-3 from @telegram via @orchestrator] Not now")
         #expect(relayed.answers == "ask-3")
         #expect(relayed.declined)
         #expect(relayed.body == "Not now")
-        #expect(MessageEnvelope.parse("@human: [ack is a word] here").answers == nil)
+        #expect(envelope(.init(kind: "human", name: "human"), "[ack is a word] here").answers == nil)
     }
 
-    @Test func `a human line without a recipient still parses`() {
-        #expect(MessageEnvelope.parse("@telegram: hello").sender == .human(surface: "telegram"))
+    @Test(arguments: ["dashboard", "telegram", "slack", "human"])
+    func `a peer message from a human surface counts as the human's`(surface: String) {
+        let message = envelope(.init(kind: "peer", name: surface), "Hey you")
+        #expect(message.sender == .human(surface: surface))
+        #expect(message.isFromHuman)
     }
 
-    @Test func `a recall folds into its own kind, without the markers`() {
-        let envelope = MessageEnvelope.parse(
-            "Another Claude session sent a message:\n@human → @orchestrator: [repowire recall]\n- memory/a.md: one\n[/repowire recall]")
-        #expect(envelope.kind == .recall)
-        #expect(envelope.body == "- memory/a.md: one")
-    }
-
-    /// The live shape from build 8: the daemon puts the orchestrator's recall in
+    /// The live shape from build 8: the daemon put the orchestrator's recall in
     /// front of the human's message, and the message was dropped.
-    @Test(arguments: ["dashboard", "telegram", "human"])
-    func `a human message after a recall keeps its text`(surface: String) {
-        let raw = """
-            Another Claude session sent a message:
-            @\(surface) → @orchestrator-claude-code: [repowire recall]
-            - memory/dashboard_notify_by_default.md: # Dashboard send defaults to notify
-            [/repowire recall]
-
-            Nice, test
-            ↳ ack("ask-6731225c")
-            """
-        let envelope = MessageEnvelope.parse(raw)
-        #expect(envelope.sender == .human(surface: surface))
-        #expect(envelope.kind == .message)
-        #expect(envelope.body == "Nice, test")
-        #expect(envelope.recall == "- memory/dashboard_notify_by_default.md: # Dashboard send defaults to notify")
-    }
-
-    @Test func `a peer message after a recall keeps its text`() {
-        let raw =
-            "<peer-message from=\"@ios\" type=\"ask\" correlation-id=\"ask-2\">\n[repowire recall]\n- memory/a.md: one\n[/repowire recall]\n\nShip it?\n</peer-message>"
-        let envelope = MessageEnvelope.parse(raw)
-        #expect(envelope.sender == .peer("ios"))
-        #expect(envelope.kind == .ask)
-        #expect(envelope.body == "Ship it?")
-        #expect(envelope.recall == "- memory/a.md: one")
-    }
-
-    @Test func `text without an envelope was typed in the terminal`() {
-        let envelope = MessageEnvelope.parse("Move the session store to SQLite.")
-        #expect(envelope.sender == .terminal)
-        #expect(envelope.kind == .message)
-        #expect(envelope.body == "Move the session store to SQLite.")
-        #expect(envelope.isFromHuman)
-    }
-
-    @Test func `a peer message from a human surface counts as the human's`() {
-        let envelope = MessageEnvelope.parse("<peer-message from=\"@dashboard\" type=\"ask\">\nHey you\n</peer-message>")
-        #expect(envelope.sender == .human(surface: "dashboard"))
-        #expect(envelope.kind == .ask)
+    @Test func `a message after a recall keeps its text`() {
+        let text = "[repowire recall]\n- memory/a.md: one\n[/repowire recall]\n\nNice, test"
+        #expect(MessageEnvelope.withoutRecall(text) == "Nice, test")
+        #expect(MessageEnvelope.withoutRecall("[repowire recall]\n- memory/a.md: one\n[/repowire recall]") == "- memory/a.md: one")
+        #expect(MessageEnvelope.withoutRecall("Ship it?") == "Ship it?")
     }
 
     @Test func `agent turns have no envelope`() {
-        let turn = TranscriptTurn(
+        var turn = TranscriptTurn(
             role: "assistant", text: "@human → @x: not parsed", timestamp: "t", sessionId: "s", turnId: "1", toolCalls: nil)
+        turn.provenance = Provenance(sender: .init(kind: "human", name: "human"))
         #expect(turn.envelope == nil)
     }
 }
