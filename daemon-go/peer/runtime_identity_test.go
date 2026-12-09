@@ -160,7 +160,7 @@ func TestExclusiveEvidence_SessionScopedSiblingsBothSpared(t *testing.T) {
 	pid := 9001
 	a, _, _ := r.AllocateAndRegister(ctx, AllocateParams{Circle: "c", Backend: proto.AgentOpenCode, Path: ptr("/p/x"), Machine: "m", Role: proto.RoleAgent, AgentPID: &pid, Metadata: map[string]any{"runtime_session_id": "s-a"}})
 	b, _, _ := r.AllocateAndRegister(ctx, AllocateParams{Circle: "c", Backend: proto.AgentOpenCode, Path: ptr("/p/x"), Machine: "m", Role: proto.RoleAgent, AgentPID: &pid, Metadata: map[string]any{"runtime_session_id": "s-b"}})
-	r.WithReconciliation(newFakeAsks(), &fakeDelivery{}, fakeProbe{evidence: map[proto.PeerID]bool{a: true, b: true}}, ExperimentsConfig{}, 0, time.Nanosecond)
+	r.WithReconciliation(newFakeAsks(), &fakeDelivery{}, fakeProbe{evidence: map[proto.PeerID]bool{a: true, b: true}}, 0, time.Nanosecond)
 	r.ConfigureDurations(0, time.Nanosecond)
 	old := time.Now().UTC().Add(-time.Hour)
 	for _, id := range []proto.PeerID{a, b} {
@@ -190,7 +190,7 @@ func TestSpareEvent_ReportsAgainAfterPeerWentFresh(t *testing.T) {
 	id, _, _ := r.AllocateAndRegister(ctx, AllocateParams{Circle: "c", Backend: proto.AgentClaudeCode, Path: ptr("/p/z"), Machine: "m", Role: proto.RoleAgent, PaneID: &pane, AgentPID: &pid})
 	// A 30-minute eviction age keeps "fresh" (now) and "stale" (an hour ago)
 	// unambiguous under the race detector's timing.
-	r.WithReconciliation(newFakeAsks(), &fakeDelivery{}, fakeProbe{evidence: map[proto.PeerID]bool{id: true}}, ExperimentsConfig{}, 0, 30*time.Minute)
+	r.WithReconciliation(newFakeAsks(), &fakeDelivery{}, fakeProbe{evidence: map[proto.PeerID]bool{id: true}}, 0, 30*time.Minute)
 	_, _ = r.MarkOffline(ctx, id, false)
 	backdate := func() {
 		old := time.Now().UTC().Add(-time.Hour)
@@ -219,7 +219,7 @@ func TestSpareEvent_EvictPassDoesNotResetReapTransition(t *testing.T) {
 	r, store := newRegistryWith(t, transport, fakeLive{alive: map[int]bool{}})
 	pid := 31337
 	id, _, _ := r.AllocateAndRegister(ctx, AllocateParams{Circle: "c", Backend: proto.AgentClaudeCode, Path: ptr("/p/z"), Machine: "m", Role: proto.RoleAgent, AgentPID: &pid})
-	r.WithReconciliation(newFakeAsks(), &fakeDelivery{}, fakeProbe{evidence: map[proto.PeerID]bool{id: true}}, ExperimentsConfig{}, 0, 2*time.Hour)
+	r.WithReconciliation(newFakeAsks(), &fakeDelivery{}, fakeProbe{evidence: map[proto.PeerID]bool{id: true}}, 0, 2*time.Hour)
 	r.ConfigureDurations(0, 30*time.Minute)
 	_, _ = r.MarkOffline(ctx, id, false)
 	old := time.Now().UTC().Add(-time.Hour)
@@ -269,7 +269,7 @@ func TestEvictStalePeers_SharedPidIsNotEvidenceAndSpareReportsOnce(t *testing.T)
 	r.mu.Unlock()
 
 	probe := fakeProbe{evidence: map[proto.PeerID]bool{ghost: true, lone: true}}
-	r.WithReconciliation(newFakeAsks(), &fakeDelivery{}, probe, ExperimentsConfig{}, 0, time.Nanosecond)
+	r.WithReconciliation(newFakeAsks(), &fakeDelivery{}, probe, 0, time.Nanosecond)
 	for _, id := range []proto.PeerID{ghost, lone} {
 		if _, err := r.MarkOffline(ctx, id, false); err != nil {
 			t.Fatal(err)
@@ -316,7 +316,7 @@ func TestEvictStalePeers_RechecksExclusiveOwnerAfterProbe(t *testing.T) {
 		r.mu.Unlock()
 		return true
 	})
-	r.WithReconciliation(newFakeAsks(), &fakeDelivery{}, probe, ExperimentsConfig{}, 0, time.Nanosecond)
+	r.WithReconciliation(newFakeAsks(), &fakeDelivery{}, probe, 0, time.Nanosecond)
 
 	if n := r.evictStalePeers(ctx); n != 1 {
 		t.Fatalf("evicted %d, want stale peer after runtime changed owners during probe", n)
@@ -342,7 +342,7 @@ func TestExclusiveEvidence_DuplicateStaleHoldersKeepNewestOnly(t *testing.T) {
 	r.mu.Unlock()
 
 	probe := fakeProbe{evidence: map[proto.PeerID]bool{older: true, newer: true}}
-	r.WithReconciliation(newFakeAsks(), &fakeDelivery{}, probe, ExperimentsConfig{}, 0, time.Nanosecond)
+	r.WithReconciliation(newFakeAsks(), &fakeDelivery{}, probe, 0, time.Nanosecond)
 	r.ConfigureDurations(0, time.Nanosecond)
 	for _, id := range []proto.PeerID{older, newer} {
 		if _, err := r.MarkOffline(ctx, id, false); err != nil {

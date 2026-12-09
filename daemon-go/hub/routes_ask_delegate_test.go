@@ -486,21 +486,6 @@ func TestReplyToRespectsDelegation(t *testing.T) {
 	}
 }
 
-// Review #523: a result already waiting for the asker is the reply; a second
-// resolution is refused rather than sent too.
-func TestStashedResultRefusesASecondReply(t *testing.T) {
-	alpha, beta := alphaPeer(), betaPeer()
-	r := newDelegateRig(t, alpha, beta)
-	cid := r.ask(t, alpha, beta, "review?")
-	r.asks.SetPendingReply(context.Background(), cid, "[ack #"+cid+" from @beta] from the runtime", nil, false)
-	if status, _ := r.ack(t, cid, beta, "again"); status != http.StatusConflict {
-		t.Fatalf("second reply over a stashed result: %d", status)
-	}
-	if got := r.wire.received(alpha.PeerID); len(got) != 0 {
-		t.Fatalf("alpha received %v", got)
-	}
-}
-
 // An ask never returns to a peer that held it, and a former holder the
 // registry no longer knows cannot answer it by naming its own id.
 func TestDelegationHasNoWayBackAndFormerHoldersStayRefused(t *testing.T) {

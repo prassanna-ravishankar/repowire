@@ -70,7 +70,6 @@ type WireConfig struct {
 type WireStuckConfig struct {
 	IgnoredTurns       int     `yaml:"ignored_turns"`       // holder turns since assignment with the ask still open
 	SlowMinutes        float64 `yaml:"slow_minutes"`        // assignment age with no holder turn
-	AskerGoneMinutes   float64 `yaml:"asker_gone_minutes"`  // reply stashed for an offline asker
 	UndeliveredMinutes float64 `yaml:"undelivered_minutes"` // notify still queued
 }
 
@@ -261,7 +260,7 @@ func Defaults() Config {
 		},
 		Relay:     RelayConfig{URL: defaultRelayURL},
 		Retention: RetentionConfig{ContentDays: 7, RecordsDays: 180, Copies: 3},
-		Wire:      WireConfig{Stuck: WireStuckConfig{IgnoredTurns: 3, SlowMinutes: 30, AskerGoneMinutes: 60, UndeliveredMinutes: 10}},
+		Wire:      WireConfig{Stuck: WireStuckConfig{IgnoredTurns: 3, SlowMinutes: 30, UndeliveredMinutes: 10}},
 		Human:     HumanConfig{Name: "human"},
 		Approvals: ApprovalsConfig{TimeoutSeconds: 45},
 		Routing:   defaultRouting(),
@@ -812,7 +811,7 @@ func normalize(cfg *Config) {
 	for _, m := range []struct {
 		value    *float64
 		fallback float64
-	}{{&stuck.SlowMinutes, stuckDefaults.SlowMinutes}, {&stuck.AskerGoneMinutes, stuckDefaults.AskerGoneMinutes}, {&stuck.UndeliveredMinutes, stuckDefaults.UndeliveredMinutes}} {
+	}{{&stuck.SlowMinutes, stuckDefaults.SlowMinutes}, {&stuck.UndeliveredMinutes, stuckDefaults.UndeliveredMinutes}} {
 		if !(*m.value > 0) {
 			*m.value = m.fallback
 		}

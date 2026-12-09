@@ -699,14 +699,13 @@ func (h *Hub) openAsk(ctx context.Context, req AskRequest) (AskResponse, error) 
 		}
 		// A follow-up closes the thread it answers as a holder would: under
 		// that ask's claim, held until the close, with ack's former-holder
-		// check. An unknown or closed prior, or one whose result already
-		// waits for its asker, is left as it is.
+		// check. An unknown or closed prior is left as it is.
 		_, err := h.claimAsk(*req.ReplyTo, &req.FromPeer)
 		switch {
 		case err == nil:
 			closePrior = true
 			defer h.ask.asks.Release(*req.ReplyTo)
-		case errors.Is(err, service.ErrAskNotFound), errors.Is(err, service.ErrAlreadyAnswered), errors.Is(err, service.ErrResultWaiting):
+		case errors.Is(err, service.ErrAskNotFound), errors.Is(err, service.ErrAlreadyAnswered):
 		default:
 			return AskResponse{}, resolveClaimErr(*req.ReplyTo, err)
 		}
@@ -1112,12 +1111,6 @@ func (h *Hub) claimAsk(cid string, fromPeer *string) (*service.Ask, error) {
 		h.ask.asks.Release(cid)
 		return nil, err
 	}
-	if ask.PendingReply != nil {
-		// The holder's result already exists and waits for the asker; a
-		// second resolution would send a second reply.
-		h.ask.asks.Release(cid)
-		return nil, service.ErrResultWaiting
-	}
 	return ask, nil
 }
 
@@ -1175,8 +1168,6 @@ func resolveClaimErr(cid string, err error) error {
 		return routeErr(http.StatusGone, fmt.Sprintf("Ask %s is already closed; reply message was not delivered. Send a new notify/ask instead.", cid))
 	case errors.Is(err, service.ErrAskNotFound):
 		return routeErr(http.StatusNotFound, "No open ask with correlation_id: "+cid)
-	case errors.Is(err, service.ErrResultWaiting):
-		return routeErr(http.StatusConflict, fmt.Sprintf("Ask %s already has a result waiting for its asker; it is delivered when the asker reconnects.", cid))
 	default:
 		return err
 	}

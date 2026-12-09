@@ -195,7 +195,7 @@ type mcpWireQueryArgs struct {
 	Circle    string `json:"circle,omitempty" jsonschema:"only threads with a party in this circle"`
 	Peer      string `json:"peer,omitempty" jsonschema:"only threads with this party (display name or peer_id)"`
 	Kind      string `json:"kind,omitempty" jsonschema:"ask or notify"`
-	State     string `json:"state,omitempty" jsonschema:"only this state, for example delivered or reply_stashed"`
+	State     string `json:"state,omitempty" jsonschema:"only this state, for example delivered or delegated"`
 	StuckOnly bool   `json:"stuck_only,omitempty" jsonschema:"only threads with a stuck signal"`
 	Since     string `json:"since,omitempty" jsonschema:"activity window, for example 90m, 24h (default) or 7d"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"at most this many threads (default 50, max 100)"`

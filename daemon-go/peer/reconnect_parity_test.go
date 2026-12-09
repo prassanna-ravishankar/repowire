@@ -3,54 +3,9 @@ package peer
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 )
-
-// TestScheduleRedelivery_FiresOnFreshRegister_NoACPFlag is the regression for the
-// redelivery wiring bug: stashed-reply redelivery was gated on the ACP experiment
-// flag (off in production) and never scheduled from AllocateAndRegister, so owed
-// replies never drained on SessionStart. It must now fire on a fresh registration
-// (pass-2 identity-tuple rebind) regardless of the ACP flag.
-func TestScheduleRedelivery_FiresOnFreshRegister_NoACPFlag(t *testing.T) {
-	ctx := context.Background()
-	r, _ := newRegistry(t)
-	asks := newFakeAsks()
-	delivery := &fakeDelivery{}
-	r.WithReconciliation(asks, delivery, fakeProbe{}, ExperimentsConfig{}, 0, 0) // ACP OFF
-
-	reply := "owed-answer"
-	asks.add(StashedAsk{
-		CorrelationID: "ask-orphan", FromPeerID: "repow-alpha-deadid", FromPeerName: "asker",
-		ToPeerID: "repow-alpha-answerer", ToPeerName: "answerer", PendingReply: &reply,
-		AskerIdentity: &AskerIdentity{
-			DisplayName: "proj-claude-code", Circle: "alpha", Backend: proto.AgentClaudeCode,
-			Path: normalizeIdentityPath("/work/proj"), Machine: "host1",
-		},
-	})
-
-	// Reborn asker registers under a fresh id; scheduleRedelivery must rebind+deliver.
-	if _, _, err := r.AllocateAndRegister(ctx, AllocateParams{
-		Circle: "alpha", Backend: proto.AgentClaudeCode, Path: ptr("/work/proj"), Machine: "host1", Role: proto.RoleAgent,
-	}); err != nil {
-		t.Fatalf("register: %v", err)
-	}
-
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		delivery.mu.Lock()
-		n := len(delivery.calls)
-		delivery.mu.Unlock()
-		if n >= 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("redelivery did not fire on fresh register with ACP flag off")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
 
 // TestTurnState_AppliedOnFreshAndReconnect is the regression for turn_state being
 // dropped: AllocateParams.TurnState must reach the peer on both a fresh register

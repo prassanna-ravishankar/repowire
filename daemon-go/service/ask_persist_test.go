@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -204,6 +205,48 @@ func TestUnrestorableAskRowsAreReportedAndDropped(t *testing.T) {
 	tr.syncPersist()
 	if ids := askRowIDs(t, store); len(ids) != 1 || ids[0] != cid {
 		t.Fatalf("rows = %v, want only %s", ids, cid)
+	}
+}
+
+// A record written before #999 may carry the removed pending-reply stash
+// (PendingReply, PendingReplyAt, AskerIdentity). It still restores as an
+// open ask, and the stash is not written back.
+func TestPreRemovalStashedRecordRestores(t *testing.T) {
+	ctx := context.Background()
+	store := newAskStore(t)
+	record, err := encodeAsk(&Ask{CorrelationID: "ask-old", FromPeerID: "p-a", ToPeerID: "p-b", Text: "q", CreatedAt: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(record), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["PendingReply"] = "[ack #ask-old from @b] done"
+	fields["PendingReplyAt"] = time.Now().UTC()
+	fields["AskerIdentity"] = map[string]any{"DisplayName": "a", "Circle": "c", "Backend": "claude-code", "Path": "/w", "Machine": "m"}
+	old, _ := json.Marshal(fields)
+	if err := store.WriteAskRows(ctx, []state.AskRow{{CorrelationID: "ask-old", Record: string(old)}}, nil, false); err != nil {
+		t.Fatal(err)
+	}
+
+	tr := NewAskTracker(0)
+	got, err := tr.Restore(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Failed) != 0 || len(got.Restored) != 1 {
+		t.Fatalf("restore = %+v", got)
+	}
+	if ask, ok := tr.Get("ask-old"); !ok || ask.Closed || ask.Text != "q" {
+		t.Fatalf("restored ask = %+v, %v", ask, ok)
+	}
+	again, err := encodeAsk(got.Restored[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(again, "PendingReply") || strings.Contains(again, "AskerIdentity") {
+		t.Fatalf("the stash was written back: %s", again)
 	}
 }
 

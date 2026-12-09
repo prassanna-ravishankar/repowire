@@ -28,8 +28,8 @@ func RecallBlock(recall string) string {
 }
 
 // EscapeRecallTags escapes literal recall tags in text a renderer does not
-// otherwise escape (an ACP prompt, a human's message), so only the daemon's
-// own block can be stripped from a transcript.
+// otherwise escape (a human's message), so only the daemon's own block can be
+// stripped from a transcript.
 func EscapeRecallTags(text string) string {
 	if !strings.Contains(text, recallOpen) && !strings.Contains(text, recallClose) {
 		return text

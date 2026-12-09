@@ -66,7 +66,6 @@ wire:
   stuck:
     ignored_turns: 3          # holder turns since assignment with the ask still open
     slow_minutes: 30          # assignment age with no holder turn
-    asker_gone_minutes: 60    # reply stashed for an offline asker
     undelivered_minutes: 10   # notify still queued
 ```
 

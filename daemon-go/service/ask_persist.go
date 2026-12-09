@@ -37,6 +37,10 @@ type askRecord struct {
 	Ask
 	Issued             int    `json:"issued"`
 	RegisteredDelivery string `json:"registered_delivery"`
+	// PendingReply is read, never written: the reply a record from before
+	// #999 stashed for redelivery by the removed ACP broker. Nothing can
+	// deliver it now, so decodeAsk says it is dropped.
+	PendingReply *string `json:"PendingReply,omitempty"`
 }
 
 const askPersistTimeout = 5 * time.Second
@@ -55,6 +59,9 @@ func decodeAsk(row state.AskRow) (*Ask, error) {
 		return nil, fmt.Errorf("record names %q", rec.CorrelationID)
 	}
 	ask := rec.Ask
+	if rec.PendingReply != nil {
+		log.Printf("asks: %s held a reply stashed for redelivery by the removed ACP broker; it is dropped and the ask stays open", rec.CorrelationID)
+	}
 	if ask.Closed {
 		return nil, fmt.Errorf("record is closed (%s)", ask.CloseReason)
 	}

@@ -4,24 +4,23 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
-// reconcile.go extends the Registry with the four Python-parity lazy_repair
-// passes (demote-unsafe-connected, repair-stale-busy, evict-stale, expired-stash
-// emission), the two-pass pending-reply redelivery on reconnect, and the
-// in-process demote exemption. It also defines the three injected seams the
-// passes need: a PaneProbe (runtime evidence for offline peers), an AskTracker
-// (the stash store), and a PeerDelivery (the notify path for stashed replies).
+// reconcile.go extends the Registry with the Python-parity lazy_repair passes
+// (demote-unsafe-connected, repair-stale-busy, evict-stale, ask TTL eviction)
+// and the in-process demote exemption. It also defines the three injected seams
+// the passes need: a PaneProbe (runtime evidence for offline peers), an
+// AskTracker (asks to evict or close with a peer), and a PeerDelivery (the
+// notify path that tells an asker its ask was closed).
 //
-// ponytail: the spec names the stash store `*hub.AskTracker`, but hub imports
-// peer, so a concrete hub type on the Registry would cycle. We invert the
-// dependency exactly like Store: peer DEFINES the AskTracker/PeerDelivery
-// interfaces here, hub IMPLEMENTS them, main WIRES them. The interface surface
+// ponytail: the tracker is `*service.AskTracker`, but importing it here would
+// couple peer to service. We invert the dependency exactly like Store: peer
+// DEFINES the AskTracker/PeerDelivery interfaces here, service IMPLEMENTS them,
+// main WIRES them. The interface surface
 // is the minimal honest subset of the Python AskTracker the reconciler calls —
 // upgrade path is to grow it as new passes need more methods, never to import
 // hub from peer.
@@ -43,64 +42,12 @@ type PaneProbe interface {
 	HasRuntimeEvidence(p *proto.Peer) bool
 }
 
-// StashedAsk is the read-only projection of an AskTracker Ask the reconciler
-// needs. The Ask is NEVER mutated outside AskTracker locks; the reconciler reads
-// these fields and asks the tracker to mutate atomically.
-type StashedAsk struct {
-	CorrelationID  string
-	FromPeerID     proto.PeerID // the asker (redelivery target)
-	FromPeerName   proto.DisplayName
-	ToPeerID       proto.PeerID // the answerer (notify "from")
-	ToPeerName     proto.DisplayName
-	PendingReply   *string
-	PendingReplyAt *time.Time
-	// Asker identity tuple captured at stash time (pass-2 rebind). Empty when the
-	// asker lacked a complete stable identity; only same-id reconnect can then
-	// redeliver.
-	AskerIdentity *AskerIdentity
-}
-
-// AskerIdentity is the asker's stable identity tuple at stash time. Path is the
-// normalized form (normalizeIdentityPath); machine is never "" or "unknown".
-type AskerIdentity struct {
-	DisplayName proto.DisplayName
-	Circle      string
-	Backend     proto.AgentType
-	Path        string
-	Machine     string
-}
-
 // AskTracker is the minimal subset of the Python AskTracker the reconciler uses.
 // All methods are best-effort and must not panic on a missing/closed ask. The
-// Ask is mutated only inside the tracker's own lock via the Mark/Rebind/Evict
-// methods; the Take/Snapshot methods return immutable StashedAsk projections.
+// Ask is mutated only inside the tracker's own lock.
 type AskTracker interface {
-	// TakePendingRepliesForAsker snapshots open asks targeting this asker that
-	// carry a stashed reply (pass-1 same-id reconnect). Snapshot, not drain, so a
-	// failed redelivery leaves the stash for the next reconnect.
-	TakePendingRepliesForAsker(asker proto.PeerID) []StashedAsk
-
-	// TakeOrphanPendingRepliesMatching is the pure pass-2 filter: asks with a
-	// stashed reply whose asker_identity matches the tuple exactly AND whose
-	// from_peer_id is NOT in livePeerIDs (the original asker id is gone). No
-	// liveness lookups, no uniqueness gating — the caller (Registry) owns those.
-	TakeOrphanPendingRepliesMatching(t AskerIdentity, livePeerIDs map[proto.PeerID]struct{}) []StashedAsk
-
-	// MarkPendingReplyDelivered clears a delivered stash and closes the open ask
-	// with reason. newFrom rebinds from_peer_id (pass-2); pass nil for same-id.
-	MarkPendingReplyDelivered(cid string, newFrom *proto.PeerID, reason string) bool
-
-	// SnapshotPendingRepliesForPeer returns asks involving this peer that carry a
-	// stashed reply (reap/evict loss emission). Does not mutate.
-	SnapshotPendingRepliesForPeer(id proto.PeerID) []StashedAsk
-
-	// SnapshotExpiredPendingReplies returns TTL-expired asks still carrying a
-	// stashed reply (single owner of TTL-loss emission). Does not mutate.
-	SnapshotExpiredPendingReplies() []StashedAsk
-
-	// EvictExpired drops TTL-expired asks. includeStashed=true is the
-	// registry-driven sweep (it already emitted the loss events).
-	EvictExpired(includeStashed bool) int
+	// EvictExpired drops TTL-expired asks.
+	EvictExpired() int
 
 	// ForgetPeer drops every ask involving this peer (bounds tracker memory by
 	// the live peer set). Returns count dropped.
@@ -124,19 +71,11 @@ type DeliveryQueue interface {
 	DropDeliveriesForPeer(ctx context.Context, peerID proto.PeerID) (int, error)
 }
 
-// PeerDelivery is the notify seam for redelivering a stashed reply to a
-// reconnected asker. bypassCircle is always true here (the reply is owed to the
-// asker regardless of circle membership). A ValueError/TransportError-equivalent
-// returns a non-nil error and the stash is left in place.
+// PeerDelivery is the notify seam that tells an asker its ask was closed
+// because its recipient went away. bypassCircle is always true here (the notice
+// is owed to the asker regardless of circle membership).
 type PeerDelivery interface {
 	Notify(ctx context.Context, from proto.PeerID, to proto.PeerID, text string, bypassCircle bool) error
-}
-
-// ExperimentsConfig is retired: its one flag was the removed ACP broker's.
-// WithReconciliation still takes it so main.go, a relay input, is unchanged
-// until its next change (#999); it is ignored.
-type ExperimentsConfig struct {
-	ACPBrokerClient bool
 }
 
 // ---------------------------------------------------------------------------
@@ -190,7 +129,6 @@ func (r *Registry) WithReconciliation(
 	asks AskTracker,
 	delivery PeerDelivery,
 	paneProbe PaneProbe,
-	_ ExperimentsConfig,
 	staleBusyTTL, evictMaxAge time.Duration,
 ) {
 	r.rec.asks = asks
@@ -249,105 +187,6 @@ func (r *Registry) clearAllContradictions(id proto.PeerID) {
 		}
 	}
 	rec.contraMu.Unlock()
-}
-
-// ---------------------------------------------------------------------------
-// 1. redeliverPendingReplies — two-pass stash drain on OFFLINE->live.
-// ---------------------------------------------------------------------------
-
-// redeliverPendingReplies drains stashed replies for an asker that just came
-// back live. Scheduled as a background goroutine (via scheduleRedelivery) from
-// fresh registration, same-id reconnect, and the UpdateStatus OFFLINE->live
-// transition whenever a tracker is wired. Per-asker single-flight (claimRedelivery)
-// makes overlapping triggers safe: the loser returns early so a stash is never
-// sent twice. Best-effort: a failure leaves the stash for the next reconnect/sweep.
-func (r *Registry) redeliverPendingReplies(ctx context.Context, asker proto.PeerID) {
-	rec := r.rec
-	if rec.asks == nil || rec.delivery == nil {
-		return
-	}
-
-	// Single-flight per asker: register/reconnect/status can all schedule a worker
-	// for the same asker concurrently. Snapshot-then-send-then-clear means two
-	// overlapping workers would each send the same stash. The loser returns early;
-	// the winner's snapshot already covers everything pending.
-	if !r.claimRedelivery(asker) {
-		return
-	}
-	defer r.releaseRedelivery(asker)
-
-	// PASS 1: same-id reconnect.
-	for _, ask := range rec.asks.TakePendingRepliesForAsker(asker) {
-		r.deliverOneStashed(ctx, ask, asker, false)
-	}
-
-	// PASS 2: identity-tuple rebind. Read the now-live peer + compute the
-	// uniqueness gate under the registry lock so the live-peer snapshot is
-	// consistent with the gate decision.
-	r.mu.RLock()
-	ps, ok := r.peers[asker]
-	if !ok {
-		r.mu.RUnlock()
-		return
-	}
-	p := ps.peer
-	normPath := normalizeIdentityPath(p.Path)
-	if p.DisplayName == "" || p.Circle == "" || p.Backend == "" ||
-		p.Machine == "" || p.Machine == "unknown" || normPath == "" {
-		r.mu.RUnlock()
-		return
-	}
-	tuple := AskerIdentity{
-		DisplayName: p.DisplayName,
-		Circle:      p.Circle,
-		Backend:     p.Backend,
-		Path:        normPath,
-		Machine:     p.Machine,
-	}
-	var matches []proto.PeerID
-	live := make(map[proto.PeerID]struct{}, len(r.peers))
-	for id, other := range r.peers {
-		live[id] = struct{}{}
-		if other.peer.DisplayName == tuple.DisplayName &&
-			other.peer.Circle == tuple.Circle &&
-			other.peer.Backend == tuple.Backend &&
-			other.peer.Machine == tuple.Machine &&
-			normalizeIdentityPath(other.peer.Path) == normPath {
-			matches = append(matches, id)
-		}
-	}
-	r.mu.RUnlock()
-
-	// Uniqueness gate: an ambiguous tuple must never misroute. Refuse rebind
-	// unless exactly one live peer matches and it is the asker itself.
-	if len(matches) != 1 || matches[0] != asker {
-		log.Printf("redeliver pass-2: ambiguous live tuple for %s (%d candidates); refusing rebind", asker, len(matches))
-		return
-	}
-
-	for _, ask := range rec.asks.TakeOrphanPendingRepliesMatching(tuple, live) {
-		r.deliverOneStashed(ctx, ask, asker, true)
-	}
-}
-
-// deliverOneStashed delivers a single stashed reply and, on success, asks the
-// tracker to atomically clear+close (and rebind from_peer_id when rebind=true).
-// The Ask is never mutated outside AskTracker locks. On notify error the stash
-// is left exactly as found.
-func (r *Registry) deliverOneStashed(ctx context.Context, ask StashedAsk, asker proto.PeerID, rebind bool) {
-	rec := r.rec
-	if ask.PendingReply == nil {
-		return
-	}
-	if err := rec.delivery.Notify(ctx, ask.ToPeerID, asker, *ask.PendingReply, true); err != nil {
-		log.Printf("redeliver: %s still undeliverable to %s: %v", ask.CorrelationID, asker, err)
-		return
-	}
-	var newFrom *proto.PeerID
-	if rebind {
-		newFrom = &asker
-	}
-	rec.asks.MarkPendingReplyDelivered(ask.CorrelationID, newFrom, "ack_with_msg")
 }
 
 // ---------------------------------------------------------------------------
@@ -494,7 +333,7 @@ func (r *Registry) repairStaleBusyPeers(ctx context.Context) int {
 }
 
 // ---------------------------------------------------------------------------
-// 4. evictStalePeers + emitAndEvictExpiredStashes.
+// 4. evictStalePeers + evictExpiredAsks.
 // ---------------------------------------------------------------------------
 
 // runtimeEvidenceIDs probes paneProbe.HasRuntimeEvidence for every candidate with
@@ -598,16 +437,8 @@ func (r *Registry) evictStalePeers(ctx context.Context) int {
 		rec.clearSpared(peer.PeerID)
 	}
 
-	// Stash-loss ordering: snapshot -> emit -> forget so observers see the loss
-	// event before the ask disappears. evict simply deletes (no retirement).
+	// evict simply deletes (no retirement).
 	if rec.asks != nil {
-		var lost []StashedAsk
-		for _, peer := range evicted {
-			lost = append(lost, rec.asks.SnapshotPendingRepliesForPeer(peer.PeerID)...)
-		}
-		for _, ask := range lost {
-			r.emitPendingReplyLost(ctx, ask, "stale_evict")
-		}
 		for _, peer := range evicted {
 			rec.asks.ForgetPeer(peer.PeerID)
 		}
@@ -760,19 +591,11 @@ func (rec *reconcileState) clearSpared(id proto.PeerID) {
 	delete(rec.spared, id)
 }
 
-// emitAndEvictExpiredStashes is the single owner of TTL-loss emission: snapshot
-// expired stashes, emit pending_reply_lost, then evict including stashed. The
-// recipient-facing lazy evictor passes includeStashed=false so this path always
-// wins the stashed asks.
-func (r *Registry) emitAndEvictExpiredStashes(ctx context.Context) {
-	rec := r.rec
-	if rec.asks == nil {
-		return
+// evictExpiredAsks drops TTL-expired asks as part of lazy repair.
+func (r *Registry) evictExpiredAsks() {
+	if rec := r.rec; rec.asks != nil {
+		rec.asks.EvictExpired()
 	}
-	for _, ask := range rec.asks.SnapshotExpiredPendingReplies() {
-		r.emitPendingReplyLost(ctx, ask, "ttl_evicted")
-	}
-	rec.asks.EvictExpired(true)
 }
 
 // emitOfflineStillHasEvidence records the spare event for an offline peer that
@@ -809,56 +632,4 @@ func (r *Registry) emitOfflineStillHasEvidence(ctx context.Context, p *proto.Pee
 			"reason":       reason,
 		},
 	})
-}
-
-// emitPendingReplyLost emits a pointer-only pending_reply_lost event. It carries
-// enough to look up the lost correlation and the answerer; never reply text,
-// asker path, or asker machine.
-func (r *Registry) emitPendingReplyLost(ctx context.Context, ask StashedAsk, reason string) {
-	var dn, circle, backend any
-	if ask.AskerIdentity != nil {
-		dn = string(ask.AskerIdentity.DisplayName)
-		circle = ask.AskerIdentity.Circle
-		backend = string(ask.AskerIdentity.Backend)
-	}
-	var at any
-	if ask.PendingReplyAt != nil {
-		at = ask.PendingReplyAt.Format(time.RFC3339)
-	}
-	r.appendEvent(ctx, Event{
-		Type:      "pending_reply_lost",
-		Timestamp: time.Now().UTC(),
-		PeerID:    ask.FromPeerID,
-		PeerName:  ask.FromPeerName,
-		SessionID: ask.FromPeerID,
-		Payload: map[string]any{
-			"correlation_id":     ask.CorrelationID,
-			"answerer_peer_id":   string(ask.ToPeerID),
-			"answerer_name":      string(ask.ToPeerName),
-			"asker_name":         string(ask.FromPeerName),
-			"asker_display_name": dn,
-			"asker_circle":       circle,
-			"asker_backend":      backend,
-			"asker_peer_id":      string(ask.FromPeerID),
-			"reason":             reason,
-			"pending_reply_at":   at,
-		},
-	})
-}
-
-// normalizeIdentityPath is the canonical path form for identity matching
-// (mirrors registry_identity.normalize_identity_path). filepath.Clean is the
-// Go equivalent of os.path.normpath; symlink realpath resolution is deferred.
-//
-// ponytail: Python also realpath()s the symlink chain; we Clean only. Upgrade
-// path is filepath.EvalSymlinks with a Clean fallback when the path doesn't
-// exist on disk — deferred until a symlinked-workspace rebind is observed.
-func normalizeIdentityPath(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	if resolved, err := filepath.EvalSymlinks(raw); err == nil {
-		return filepath.Clean(resolved)
-	}
-	return filepath.Clean(raw)
 }

@@ -24,7 +24,7 @@ func TestDemoteDisconnectedRechecksTheSocketAfterTheProbe(t *testing.T) {
 		transport.connected[id] = true // the socket attaches mid-probe
 		transport.mu.Unlock()
 		return false
-	}), ExperimentsConfig{}, 0, 0)
+	}), 0, 0)
 
 	r.LazyRepair(ctx)
 
