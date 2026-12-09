@@ -212,6 +212,13 @@ final class AccessibilityAuditTests: XCTestCase {
             if issue.auditType == .textClipped, ["agents", "switcher"].contains(screen), frame.height < 44 {
                 return "a row preview cut at two lines by design"
             }
+            // Chat's turn line is a plain button with a tap-target height. The
+            // audit calls its one line clipped, though it wraps whole at the
+            // largest size (largest--2-chat in the screenshot tour). A wrapped
+            // line taller than the tap target still counts.
+            if issue.auditType == .textClipped, element?.identifier == "turn.line", frame.height <= 44 {
+                return "a turn line on one line, whole in the screenshot tour"
+            }
             // A prompt shows its first three lines until tapped, which shows it all.
             if issue.auditType == .textClipped, screen == "agent", element?.identifier == "turn.prompt" {
                 return "a prompt's preview cut at three lines by design; a tap shows all of it"

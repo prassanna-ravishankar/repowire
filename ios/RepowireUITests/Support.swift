@@ -54,14 +54,23 @@ extension XCUIApplication {
     /// The thread comes to rest at its end: the newest row ends just above
     /// the composer, with no blank band between them. `slack` is the room
     /// the screen's own padding leaves there (an agent's tree pads more).
+    /// The end of the orchestrator's thread: its newest turn's done card,
+    /// which ends with the PR chip.
+    func threadEnd() -> XCUIElement {
+        descendants(matching: .any)["turn.pr"].waitToAppear()
+    }
+
     func assertRestsAtEnd(
         _ newest: XCUIElement, above field: XCUIElement, _ moment: String, slack: CGFloat = 30, file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        // The newest row ends at its turn line, when its turn has one.
+        // The newest row ends at its turn line, or its done card, when its
+        // turn has them.
         let bottom = { () -> CGFloat in
             let row = newest.frame
-            let lines = self.buttons.matching(identifier: "turn.line").allElementsBoundByIndex.map(\.frame)
+            let lines = ["turn.line", "turn.result", "turn.pr"].flatMap {
+                self.descendants(matching: .any).matching(identifier: $0).allElementsBoundByIndex.map(\.frame)
+            }
             return lines.filter { $0.minY >= row.minY && $0.maxY <= field.frame.minY + 1 }.map(\.maxY).reduce(row.maxY, max)
         }
         let atEnd = NSPredicate { _, _ in
