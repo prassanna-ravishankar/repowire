@@ -379,6 +379,9 @@ func project(item *state.InboxItem, peer string, look Lookup) Item {
 			if item.ReadSurface == state.ReadByRecipient {
 				out.State, out.ReadAt = MailRead, item.ReadAt
 			}
+			if item.Resolution == "lost" {
+				out.State = "lost" // given up undelivered (#1009)
+			}
 		}
 		if item.Resolution != "" {
 			out.Resolution = &Resolution{

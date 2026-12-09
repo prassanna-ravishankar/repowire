@@ -123,6 +123,12 @@ type wsClient struct {
 
 func (s *inboxStack) connect(t *testing.T, frame map[string]any, receipt func(map[string]any, int) map[string]any) *wsClient {
 	t.Helper()
+	return s.connectAcking(t, frame, receipt, nil)
+}
+
+// connectAcking is connect with the client's ack set before it reads a frame.
+func (s *inboxStack) connectAcking(t *testing.T, frame map[string]any, receipt func(map[string]any, int) map[string]any, ack func(map[string]any) string) *wsClient {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(s.srv.URL, "http")+"/ws", nil)
@@ -137,7 +143,7 @@ func (s *inboxStack) connect(t *testing.T, frame map[string]any, receipt func(ma
 	if err := wsjson.Read(ctx, conn, &connected); err != nil || connected.Type != proto.FrameConnected {
 		t.Fatalf("connect: %+v %v", connected, err)
 	}
-	c := &wsClient{t: t, conn: conn, id: connected.SessionID, receipt: receipt}
+	c := &wsClient{t: t, conn: conn, id: connected.SessionID, receipt: receipt, ack: ack}
 	go c.loop()
 	t.Cleanup(func() { _ = conn.CloseNow() })
 	deadline := time.Now().Add(2 * time.Second)

@@ -372,6 +372,7 @@ func (h *Hub) queuedQuestion(d state.QueuedDelivery) bool {
 // same transaction; *state.Store is one.
 type readableDrainer interface {
 	DrainReadable(ctx context.Context, peerID string, maxResults int, now time.Time,
+		held func(state.QueuedDelivery) bool,
 		unreadable func(state.QueuedDelivery) (int, bool)) (drained, parked []state.QueuedDelivery, err error)
 }
 
@@ -390,7 +391,10 @@ func (h *Hub) drainReadable(ctx context.Context, id proto.PeerID, maxResults int
 		return h.session.store.DrainDeliveries(ctx, string(id), maxResults, time.Time{})
 	}
 	causes := map[string]error{}
-	drained, parked, err := store.DrainReadable(ctx, string(id), maxResults, time.Time{}, func(d state.QueuedDelivery) (int, bool) {
+	// A row replayed over the socket and awaiting its receipt stays: the
+	// runtime may be taking it now.
+	held := func(d state.QueuedDelivery) bool { return h.held(id, d.DeliveryID) }
+	drained, parked, err := store.DrainReadable(ctx, string(id), maxResults, time.Time{}, held, func(d state.QueuedDelivery) (int, bool) {
 		_, err := proto.EncodeFrame(h.pendingDelivery(d))
 		if err == nil {
 			return 0, false

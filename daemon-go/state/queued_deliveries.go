@@ -187,8 +187,9 @@ func (s *Store) DrainDeliveries(
 
 // DrainReadable is DrainDeliveries for a reader that cannot take every row:
 // in one transaction it walks the peer's unexpired, unparked rows in order,
-// parks each one unreadable reports (with the size it gives), and drains up
-// to maxResults of the rest. A row is never handed out unchecked, and if
+// leaves each one held reports (a replayed frame awaiting its receipt), parks
+// each one unreadable reports (with the size it gives), and drains up to
+// maxResults of the rest. A row is never handed out unchecked, and if
 // parking fails nothing is drained. It returns the drained rows and the rows
 // this call parked.
 func (s *Store) DrainReadable(
@@ -196,6 +197,7 @@ func (s *Store) DrainReadable(
 	peerID string,
 	maxResults int,
 	now time.Time,
+	held func(QueuedDelivery) bool,
 	unreadable func(QueuedDelivery) (size int, bad bool),
 ) (drained, parked []QueuedDelivery, err error) {
 	if now.IsZero() {
@@ -222,6 +224,9 @@ func (s *Store) DrainReadable(
 	for _, d := range rows {
 		if len(drained) == maxResults {
 			break
+		}
+		if held != nil && held(d) {
+			continue
 		}
 		if size, bad := unreadable(d); bad {
 			if _, err := parkTx(ctx, tx, d.DeliveryID, size); err != nil {
@@ -338,7 +343,42 @@ const (
 	QueueDequeued = "dequeued" // handed to the reconnected peer (replayed or drained); not a receipt
 	QueueExpired  = "expired"  // its TTL passed first
 	QueueDropped  = "dropped"  // removed undelivered: the per-peer cap, or a peer that cannot take input
+	QueueLost     = "lost"     // replayed MaxReplayAttempts times and never taken
 )
+
+// MaxReplayAttempts bounds how often one row is replayed to a client that
+// reports receipts: a frame it refuses or never acks every time is given up
+// as lost after this many, rather than replayed forever (#1009).
+const MaxReplayAttempts = 5
+
+// ReplayAttempts is how many times d has been replayed and not taken.
+func ReplayAttempts(d QueuedDelivery) int {
+	n, _ := d.Metadata["replay_attempts"].(float64)
+	return int(n)
+}
+
+// CountReplayAttempt records one more replay of a row whose frame went out
+// and awaits its receipt.
+func (s *Store) CountReplayAttempt(ctx context.Context, deliveryID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE queued_deliveries
+		SET metadata_json = json_set(`+validMetadata+`, '$.replay_attempts',
+			COALESCE(json_extract(`+validMetadata+`, '$.replay_attempts'), 0) + 1)
+		WHERE delivery_id = ?`, deliveryID)
+	if err != nil {
+		return fmt.Errorf("count replay of %s: %w", deliveryID, err)
+	}
+	return nil
+}
+
+// LoseDelivery removes a row given up after MaxReplayAttempts, recording
+// lost on a traced notify. It reports whether this call removed it.
+func (s *Store) LoseDelivery(ctx context.Context, deliveryID string) (bool, error) {
+	n, err := s.removeQueued(ctx, QueueLost, "not taken after "+fmt.Sprint(MaxReplayAttempts)+" replays", "delivery_id = ?", deliveryID)
+	if err != nil {
+		return false, fmt.Errorf("lose delivery %s: %w", deliveryID, err)
+	}
+	return n > 0, nil
+}
 
 // removeQueued is removeQueuedTx in its own transaction.
 func (s *Store) removeQueued(ctx context.Context, outcome, reason, where string, args ...any) (int, error) {

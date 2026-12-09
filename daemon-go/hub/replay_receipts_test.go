@@ -1,0 +1,198 @@
+package hub
+
+import (
+	"context"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/repowire/repowire/daemon-go/peer"
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
+)
+
+// receiptsAgent registers an agent that is away, so mail to it queues, and
+// returns a connect for it: a client that reports receipts and has a native
+// inbox, as the Claude ws-hook does. ack answers each frame ("" sends none).
+func receiptsAgent(t *testing.T, s *inboxStack, name string) (proto.PeerID, func(ack func(map[string]any) string) *wsClient) {
+	t.Helper()
+	path := "/work/" + name
+	id, display, err := s.h.reg.AllocateAndRegister(context.Background(), peer.AllocateParams{
+		Circle: "1", Backend: proto.AgentType("claude-code"), Path: &path, Role: proto.RoleAgent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, func(ack func(map[string]any) string) *wsClient {
+		t.Helper()
+		return s.connectAcking(t, map[string]any{"peer_id": string(id), "display_name": string(display), "circle": "1",
+			"backend": "claude-code", "role": "agent", "path": path,
+			"capabilities": []string{proto.CapDeliveryReceipts, proto.CapRuntimeInbox}}, nil, ack)
+	}
+}
+
+// queuedFor is the peer's queue, by delivery id.
+func queuedFor(t *testing.T, s *inboxStack, id proto.PeerID) map[string]state.QueuedDelivery {
+	t.Helper()
+	rows, err := s.store.ListDeliveries(context.Background(), string(id), 10, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]state.QueuedDelivery{}
+	for _, d := range rows {
+		out[d.DeliveryID] = d
+	}
+	return out
+}
+
+// framesOf counts the frames c was handed for message mid.
+func framesOf(c *wsClient, mid string) int {
+	return len(c.framesWhere(func(f map[string]any) bool { return f["message_id"] == mid }))
+}
+
+// anyHeld reports whether any of id's rows awaits its receipt.
+func anyHeld(h *Hub, id proto.PeerID) bool {
+	found := false
+	h.holding.Range(func(k, _ any) bool {
+		found = found || k.(heldKey).peer == id
+		return !found
+	})
+	return found
+}
+
+func until(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("never: %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A replayed row is deleted only when its client takes the frame (#1009): a
+// refusal and a missing receipt both keep it, and the next replay sends it
+// again; once taken it is gone and the mail is read.
+func TestReplayDeletesARowOnlyWhenItIsTaken(t *testing.T) {
+	s := newMailStack(t)
+	s.h.replayAckTimeout = 200 * time.Millisecond
+	ctx := context.Background()
+	alpha := s.agent(t, "alpha")
+	id, connect := receiptsAgent(t, s, "beta")
+	sent := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": string(id), "message": "hello"})
+	mid := firstRecipient(t, sent)["message_id"].(string)
+	if len(queuedFor(t, s, id)) != 1 {
+		t.Fatalf("the mail did not queue: %+v", queuedFor(t, s, id))
+	}
+
+	var status atomic.Value
+	status.Store("failed")
+	beta := connect(func(map[string]any) string { return status.Load().(string) })
+	beta.waitFrame(func(f map[string]any) bool { return f["message_id"] == mid })
+	until(t, "the refusal settles", func() bool { return !anyHeld(s.h, id) })
+	for _, d := range queuedFor(t, s, id) {
+		if state.ReplayAttempts(d) != 1 {
+			t.Fatalf("attempts after a refusal = %d, want 1", state.ReplayAttempts(d))
+		}
+	}
+
+	status.Store("") // no receipt: kept once the wait runs out
+	s.h.replayQueue(ctx, id)
+	until(t, "a second frame", func() bool { return framesOf(beta, mid) == 2 })
+	until(t, "the wait runs out", func() bool { return !anyHeld(s.h, id) })
+	if len(queuedFor(t, s, id)) != 1 {
+		t.Fatal("a frame with no receipt lost its row")
+	}
+	if rec, _ := s.h.messages.Get(ctx, mid); rec == nil || rec.ReadAt != "" {
+		t.Fatalf("mail not taken reads read: %+v", rec)
+	}
+
+	status.Store("accepted")
+	s.h.replayQueue(ctx, id)
+	until(t, "the taken row leaves", func() bool { return len(queuedFor(t, s, id)) == 0 })
+	until(t, "the mail reads read", func() bool { rec, _ := s.h.messages.Get(ctx, mid); return rec != nil && rec.ReadAt != "" })
+}
+
+// A row awaiting its receipt is not sent again on the same connection, nor
+// handed to the Stop drain; a new connection sends it again, since the
+// frame died with the old socket.
+func TestAHeldRowIsNotSentTwice(t *testing.T) {
+	s := newMailStack(t)
+	s.h.replayAckTimeout = 5 * time.Second
+	ctx := context.Background()
+	alpha := s.agent(t, "alpha")
+	id, connect := receiptsAgent(t, s, "beta")
+	sent := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": string(id), "message": "hello"})
+	mid := firstRecipient(t, sent)["message_id"].(string)
+
+	first := connect(func(map[string]any) string { return "" })
+	first.waitFrame(func(f map[string]any) bool { return f["message_id"] == mid })
+	s.h.replayQueue(ctx, id)
+	if n := framesOf(first, mid); n != 1 {
+		t.Fatalf("a held row went out %d times on one connection", n)
+	}
+	if rows, err := s.h.drainReadable(ctx, id, 10); err != nil || len(rows) != 0 {
+		t.Fatalf("the Stop drain took a held row: %+v %v", rows, err)
+	}
+
+	_ = first.conn.CloseNow()
+	second := connect(func(map[string]any) string { return "accepted" })
+	second.waitFrame(func(f map[string]any) bool { return f["message_id"] == mid })
+	until(t, "the taken row leaves", func() bool { return len(queuedFor(t, s, id)) == 0 })
+}
+
+// A row its client never takes is replayed state.MaxReplayAttempts times,
+// then given up: the next replay sends nothing, the row leaves as lost and
+// is journaled, and the human's own mail reads lost.
+func TestARowNeverTakenIsGivenUpAsLost(t *testing.T) {
+	s := newMailStack(t)
+	s.h.replayAckTimeout = 200 * time.Millisecond
+	ctx := context.Background()
+	id, connect := receiptsAgent(t, s, "beta")
+	sent := decodeBody(t, postJSON(t, s.srv.URL+"/conversation", map[string]any{"text": "ship it", "to": string(id), "idempotency_key": "k1", "surface": "web"}))
+	itemID, mid := sent["id"].(string), sent["message_id"].(string)
+	if len(queuedFor(t, s, id)) != 1 {
+		t.Fatalf("the human's mail did not queue: %+v", sent)
+	}
+
+	beta := connect(func(map[string]any) string { return "failed" })
+	for n := 1; n <= state.MaxReplayAttempts; n++ {
+		if n > 1 {
+			s.h.replayQueue(ctx, id)
+		}
+		until(t, "replay settles", func() bool { return framesOf(beta, mid) == n && !anyHeld(s.h, id) })
+	}
+	if len(queuedFor(t, s, id)) != 1 {
+		t.Fatal("the row left before its last replay")
+	}
+
+	s.h.replayQueue(ctx, id) // the 6th: given up, not sent
+	if n := framesOf(beta, mid); n != state.MaxReplayAttempts {
+		t.Fatalf("frames = %d, want %d", n, state.MaxReplayAttempts)
+	}
+	if len(queuedFor(t, s, id)) != 0 {
+		t.Fatal("the row given up is still queued")
+	}
+	lost := 0
+	for _, e := range s.h.reg.GetEvents() {
+		if e["type"] == "delivery_lost" {
+			lost++
+		}
+	}
+	if lost != 1 {
+		t.Fatalf("delivery_lost events = %d, want 1", lost)
+	}
+	item := s.conversationItem(t, string(id), itemID)
+	if item["state"] != "lost" {
+		t.Fatalf("the human's mail reads %v, want lost: %+v", item["state"], item)
+	}
+}
+
+// An ask given up undelivered reads lost to its sender.
+func TestAnUndeliveredAskReadsLost(t *testing.T) {
+	if outcome, _ := service.SendOutcome(&service.Ask{}, service.CloseUndelivered); outcome != service.ResolutionLost {
+		t.Fatalf("outcome = %q, want lost", outcome)
+	}
+}
