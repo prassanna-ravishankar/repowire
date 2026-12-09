@@ -4,7 +4,8 @@ import Testing
 
 struct RuntimeTests {
     static let cases = [
-        ("claude-code", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"), ("pi", "Pi"), ("gemini-cli", "gemini-cli"),
+        ("claude-code", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"), ("pi", "Pi"), ("antigravity", "Antigravity"),
+        ("gemini-cli", "gemini-cli"),
     ]
 
     @Test(arguments: cases)
