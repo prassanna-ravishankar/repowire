@@ -42,6 +42,8 @@ type Hub struct {
 	// delivering is what the router, delivery and the inbox send through: a
 	// peer-owning plug for its peers, else transport (routed_transport.go).
 	delivering *service.RoutedTransport
+	// acp runs the peers whose runtime speaks ACP (acp_spawn.go).
+	acp *service.ACPPeers
 	// replaying serializes queue replays per peer (flushQueuedDeliveries).
 	replaying sync.Map
 	// replayAckTimeout, when set, replaces defaultReplayAckTimeout and

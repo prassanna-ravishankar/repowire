@@ -154,7 +154,9 @@ func enableDaemonMCP(relay bool) error {
 		daemon["auth_token"] = randomToken()
 	}
 	commands := mapChild(mapChild(daemon, "spawn"), "commands")
-	for _, backend := range []string{"gemini", "antigravity", "agy"} {
+	// Retired keys. antigravity is a backend again (over ACP) and opt-in, so
+	// a user's entry for it stays.
+	for _, backend := range []string{"gemini", "agy"} {
 		delete(commands, backend)
 	}
 	for backend, command := range service.DefaultSpawnCommands {

@@ -8,6 +8,7 @@ Feature pages are the active-user source of truth for Repowire capabilities. Eac
 - [Codex](connect-codex.md) — hooks, MCP, late registration, and first-turn behavior.
 - [OpenCode](connect-opencode.md) — plugin transport and setup checks.
 - [Pi](connect-pi.md) — native extension lifecycle, tools, and delivery.
+- [Antigravity (agy)](connect-agy.md): experimental; the daemon runs agy over ACP, with no tmux pane.
 
 ## Drive the mesh
 

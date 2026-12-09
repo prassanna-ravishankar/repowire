@@ -537,6 +537,13 @@ func runDaemon() {
 			WithExitWatch(exitWatch))
 	// Reviews defaults its JSON store at Routes() time if unset; leave it.
 
+	// Runtimes the daemon runs itself over ACP (agy): no pane and no hooks.
+	// A previous daemon's are gone with it: take them offline first.
+	selfExe, _ := os.Executable()
+	acpPeers := service.NewACPPeers(reg, store, asks, h.BlockingQuestions(), h.RecordChatTurn, selfExe)
+	h.WithACPPeers(acpPeers)
+	acpPeers.ReleaseOrphans(ctx)
+
 	// Restored remote-origin asks settle durably on close even with the relay
 	// off, so a later relay-on start cannot bring an answered one back (#729).
 	h.GuardRemoteCloses()
@@ -668,6 +675,9 @@ func runDaemon() {
 	// it requires a hub-level socket sweep, which is out of scope for this fix.
 	// The hub's replay workers and receipt waits write to the store and can
 	// mark the human's mail read through the inbox: joined first (#1099).
+	// ACP agents are daemon children: stop them while the registry and the
+	// store can still record them offline.
+	acpPeers.Close(context.Background())
 	h.CloseBackground()
 	inbox.Close() // joins in-flight surface pushes before the store closes
 	delivery.Close()

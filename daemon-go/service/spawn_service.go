@@ -461,6 +461,23 @@ func (s *SpawnService) PrepareSpawn(cfg SpawnConfig) (SpawnConfig, error) {
 	return cfg, nil
 }
 
+// PrepareDaemonOwned applies the checks a tmux spawn gets, the circle
+// boundary, the allowed paths and the spawn environment, for a runtime a plug
+// runs instead of tmux (an ACP agent).
+func (s *SpawnService) PrepareDaemonOwned(cfg SpawnConfig) (SpawnConfig, error) {
+	cfg, err := s.PrepareSpawn(cfg)
+	if err != nil {
+		return SpawnConfig{}, err
+	}
+	if cfg.Path, err = s.ValidatePath(cfg.Path); err != nil {
+		return SpawnConfig{}, err
+	}
+	if cfg.Circle == "" {
+		return SpawnConfig{}, &SpawnError{Status: 422, Detail: "Circle is required; run inside a tmux session or pass --circle"}
+	}
+	return s.withEnv(cfg), nil
+}
+
 // Spawn validates, launches through tmux, and records durable pane ownership.
 func (s *SpawnService) Spawn(cfg SpawnConfig) (SpawnResult, error) {
 	var err error

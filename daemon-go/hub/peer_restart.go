@@ -473,6 +473,9 @@ func (h *Hub) planRestart(ctx context.Context, p *proto.Peer, req RestartPeerReq
 	if !supportedSpawnBackend(p.Backend) {
 		return plan, &RestartFailure{Reason: "unsupported_backend", Hint: string(p.Backend) + " has no launch template."}
 	}
+	if acpBackend(p.Backend) {
+		return plan, &RestartFailure{Reason: "unsupported_backend", Hint: string(p.Backend) + " runs over ACP with no pane, and restart is pane-only; kill it and spawn again."}
+	}
 
 	in := h.resumeInputsFor(ctx, p)
 	binding, cwd := in.binding, in.cwd

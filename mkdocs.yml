@@ -108,6 +108,7 @@ nav:
               - Codex: use/features/connect-codex.md
               - OpenCode: use/features/connect-opencode.md
               - Pi: use/features/connect-pi.md
+              - Antigravity (agy): use/features/connect-agy.md
           - Dashboard: use/features/dashboard.md
           - Telegram: use/features/telegram.md
           - Slack: use/features/slack.md

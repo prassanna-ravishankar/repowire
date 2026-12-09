@@ -8,6 +8,7 @@ var runtimeNames = map[string]string{
 	"codex":       "Codex",
 	"opencode":    "OpenCode",
 	"pi":          "Pi",
+	"antigravity": "Antigravity",
 }
 
 // RuntimeName is a backend id as its product's name ("Claude Code"); an id

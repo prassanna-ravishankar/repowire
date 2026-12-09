@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 	"github.com/repowire/repowire/daemon-go/state"
 )
 
@@ -104,7 +105,30 @@ func (h *Hub) ingestChatTurn(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusUnprocessableEntity, "role must be one of: user, assistant")
 		return
 	}
+	h.recordChatTurn(r.Context(), req)
+	writeJSON(w, http.StatusOK, okResponse{OK: true})
+}
 
+// RecordChatTurn records a finished turn of a runtime the daemon drives
+// itself (service.ChatRecorder), with every effect of a hook's chat post.
+func (h *Hub) RecordChatTurn(ctx context.Context, peerID proto.PeerID, role, text, sessionID string, tools []service.ChatToolCall) {
+	id := string(peerID)
+	req := chatTurnRequest{Peer: id, PeerID: &id, Role: role, Text: text}
+	if p, ok := h.reg.GetPeer(peerID); ok {
+		req.Peer = string(p.DisplayName)
+	}
+	if sessionID != "" {
+		req.SessionID = &sessionID
+	}
+	for _, t := range tools {
+		req.ToolCalls = append(req.ToolCalls, toolCallInfo{Name: t.Name, Input: t.Input})
+	}
+	h.recordChatTurn(ctx, req)
+}
+
+// recordChatTurn resolves the turn's peer, then records it: the session
+// binding, durable-job completion, and the chat_turn event.
+func (h *Hub) recordChatTurn(ctx context.Context, req chatTurnRequest) {
 	// data is the event payload; pane_id is resolution-only and excluded (Python
 	// model_dump(exclude={"pane_id"})).
 	data := map[string]any{
@@ -162,14 +186,13 @@ func (h *Hub) ingestChatTurn(w http.ResponseWriter, r *http.Request) {
 		if req.SessionID != nil {
 			provenance["source_kind"] = "runtime_transcript"
 		}
-		_, _ = h.store.UpsertObservation(r.Context(), state.Observation{PeerID: &peerID, Backend: string(resolved.Backend), ProjectPath: &project, RuntimeSessionID: req.SessionID, RuntimeSourceURI: sourceURI, Provenance: provenance, Status: state.BindingActive, Metadata: map[string]any{"last_turn_id": req.TurnID, "last_role": req.Role}})
+		_, _ = h.store.UpsertObservation(ctx, state.Observation{PeerID: &peerID, Backend: string(resolved.Backend), ProjectPath: &project, RuntimeSessionID: req.SessionID, RuntimeSourceURI: sourceURI, Provenance: provenance, Status: state.BindingActive, Metadata: map[string]any{"last_turn_id": req.TurnID, "last_role": req.Role}})
 	}
 	if resolved != nil && h.jobCompletion != nil {
-		h.jobCompletion.OnChatTurn(r.Context(), resolved.PeerID, req.Role, req.Text)
+		h.jobCompletion.OnChatTurn(ctx, resolved.PeerID, req.Role, req.Text)
 	}
 
-	h.reg.AddEvent(r.Context(), "chat_turn", data)
-	writeJSON(w, http.StatusOK, okResponse{OK: true})
+	h.reg.AddEvent(ctx, "chat_turn", data)
 }
 
 // stampPeerID gives a chat event posted by name alone its peer's id, so an
