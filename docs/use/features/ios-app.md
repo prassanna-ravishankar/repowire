@@ -48,8 +48,14 @@ The app is not on the App Store yet. Build it onto your iPhone from Xcode: see [
     repowire setup --relay
     ```
 
-2. Copy `relay.api_key` from `~/.repowire/config.yaml`.
-3. In the app, enter the relay host (`relay.repowire.io` for the hosted relay) and paste the key. The app checks the key against the relay before saving it to the Keychain.
+2. Pair the phone. Run this on the same machine:
+
+    ```bash
+    repowire advanced relay pair
+    ```
+
+    In the app, tap **Pair with your computer** and scan the QR code it shows, or type its code (`XXXXX-XXXXX`; case, dashes and spaces don't matter). The computer then shows where the claim came from and asks you to approve the phone. Once you approve, the relay mints a key for this phone alone. The app checks it against the relay, then saves it to the Keychain. The code works once and ends after 5 minutes. To type the code, enter the relay host first; a scanned code names its relay.
+3. Or paste the key: copy `relay.api_key` from `~/.repowire/config.yaml`, enter the relay host in the app (`relay.repowire.io` for the hosted relay), and paste it. The app checks it the same way.
 
 An app that offers **Pair with your computer** can pair without the key instead. Run `repowire advanced relay pair` on the computer, scan the code it shows (or type it), then approve the phone in the terminal. The phone gets a key of its own, which survives `rotate-key` and which `repowire advanced relay devices revoke` signs out ([CLI](../../reference/cli.md#advanced-relay)).
 
@@ -89,7 +95,7 @@ After you [rotate the relay key](../../troubleshooting/relay-keys.md), the phone
 
 ## Disconnecting
 
-**Settings → Disconnect** removes the key from the device. The daemon and agents keep running. The device's push token stays registered until APNs reports it invalid, which removes it automatically. To remove it sooner:
+**Settings → Disconnect** removes the key from the device. A paired phone first revokes its own key on the relay, which also unbinds its push token; `repowire advanced relay devices` lists paired phones, and revokes one from the computer. The daemon and agents keep running. The device's push token stays registered until APNs reports it invalid, which removes it automatically. To remove it sooner:
 
 ```bash
 curl -s http://127.0.0.1:8377/push/devices

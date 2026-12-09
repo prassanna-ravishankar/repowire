@@ -131,7 +131,7 @@ struct OnboardingView: View {
                             Image(systemName: "1.circle")
                         }
                         Label {
-                            Text("Run `repowire relay pair` there and scan its code, then approve this phone on the computer.")
+                            Text("Run `repowire advanced relay pair` there and scan its code, then approve this phone on the computer.")
                         } icon: {
                             Image(systemName: "2.circle")
                         }

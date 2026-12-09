@@ -13,7 +13,7 @@ struct PairingSheet: View {
     /// The relay a typed code goes to; a scanned code names its own.
     let relay: URL?
 
-    enum Step: Equatable {
+    nonisolated enum Step: Equatable {
         case entering
         case claiming
         case waiting(code: String)
@@ -68,7 +68,7 @@ struct PairingSheet: View {
         if scanner {
             Section {
                 CodeScanner { pair($0) }
-                    .frame(height: 260)
+                    .frame(height: Theme.Size.scanner)
                     .clipShape(.rect(cornerRadius: Theme.Radius.control))
                     .listRowInsets(EdgeInsets())
                     .accessibilityLabel("Camera, pointed at the pairing code")
@@ -93,8 +93,10 @@ struct PairingSheet: View {
         } header: {
             Text(scanner ? "Or type the code" : "Code")
         } footer: {
-            Text("Run `repowire relay pair` on the computer running your agents. It shows a code, then asks you to approve this phone.")
-                .textSelection(.enabled)
+            Text(
+                "Run `repowire advanced relay pair` on the computer running your agents. It shows a code, then asks you to approve this phone."
+            )
+            .textSelection(.enabled)
         }
     }
 

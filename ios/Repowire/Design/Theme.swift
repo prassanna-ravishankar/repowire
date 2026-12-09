@@ -105,6 +105,8 @@ nonisolated enum Theme {
         /// The breathing dot itself: small beside a name, ChatGPT-sized in a thread.
         static let dotCompact: CGFloat = 8
         static let orbLarge: CGFloat = 14
+        /// The camera reading a pairing code.
+        static let scanner: CGFloat = 260
         /// The landing mark's width; matches the relay landing page.
         static let relayMark: CGFloat = 220
     }

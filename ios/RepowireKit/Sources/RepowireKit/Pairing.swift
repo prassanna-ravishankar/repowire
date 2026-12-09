@@ -1,6 +1,6 @@
 import Foundation
 
-/// A one-time pairing code (#1143): `repowire relay pair` shows it, as text
+/// A one-time pairing code (#1143): `repowire advanced relay pair` shows it, as text
 /// and as a QR of `repowire-pair:v1?relay=<base>&code=<XXXXX-XXXXX>`. Ten
 /// Crockford base32 symbols; case, dashes and spaces don't matter, and O, I
 /// and L read as 0, 1 and 1, as the relay reads them.
@@ -79,7 +79,7 @@ public enum PairingFailure: Error, Equatable, LocalizedError {
         case .ended(let state):
             switch state {
             case "denied": "Pairing was declined on your computer."
-            case "expired": "The code expired. Run `repowire relay pair` again for a new one."
+            case "expired": "The code expired. Run `repowire advanced relay pair` again for a new one."
             case "cancelled": "Pairing was cancelled on your computer."
             case "collected": "This pairing was already used."
             default: "That pairing has ended. Start again with a new code."
