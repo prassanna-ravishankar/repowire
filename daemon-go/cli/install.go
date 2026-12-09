@@ -1022,6 +1022,17 @@ func mobileServiceRunning(name string) bool {
 
 const obsoleteServiceLabel = "com.repowire.daemon"
 
+// daemonStopTimeout is how long the service manager waits after SIGTERM
+// before it kills the daemon: longer than the daemon's own shutdown (a 10s
+// connection drain, then the hub, inbox, routing history and ask flush), so a
+// stop never cuts the final state write short. launchd's default is 20s.
+const daemonStopTimeout = 30 * time.Second
+
+// daemonSystemdUnit is the daemon's systemd user unit.
+func daemonSystemdUnit() string {
+	return fmt.Sprintf("[Unit]\nDescription=Repowire daemon\n[Service]\nExecStart=%s serve\nRestart=always\nTimeoutStopSec=%d\n[Install]\nWantedBy=default.target\n", executable(), int(daemonStopTimeout.Seconds()))
+}
+
 func installService() error {
 	pathValue := serviceEnvironmentPath(os.Getenv("PATH"))
 	if runtime.GOOS == "darwin" {
@@ -1039,7 +1050,7 @@ func installService() error {
 		if locale == "" {
 			locale = "en_US.UTF-8"
 		}
-		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>%s</string><string>serve</string></array><key>EnvironmentVariables</key><dict><key>PATH</key><string>%s</string><key>LC_ALL</key><string>%s</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>Umask</key><integer>63</integer><key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string></dict></plist>`, serviceLabel(), executable(), html.EscapeString(pathValue), html.EscapeString(locale), logPath, logPath)
+		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>%s</string><string>serve</string></array><key>EnvironmentVariables</key><dict><key>PATH</key><string>%s</string><key>LC_ALL</key><string>%s</string></dict><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ExitTimeOut</key><integer>%d</integer><key>Umask</key><integer>63</integer><key>StandardOutPath</key><string>%s</string><key>StandardErrorPath</key><string>%s</string></dict></plist>`, serviceLabel(), executable(), html.EscapeString(pathValue), html.EscapeString(locale), int(daemonStopTimeout.Seconds()), logPath, logPath)
 		if err := os.WriteFile(path, []byte(plist), 0o600); err != nil {
 			return err
 		}
@@ -1054,8 +1065,7 @@ func installService() error {
 	}
 	dir := home(".config", "systemd", "user")
 	_ = os.MkdirAll(dir, 0o755)
-	unit := fmt.Sprintf("[Unit]\nDescription=Repowire daemon\n[Service]\nExecStart=%s serve\nRestart=always\n[Install]\nWantedBy=default.target\n", executable())
-	if err := os.WriteFile(filepath.Join(dir, "repowire.service"), []byte(unit), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "repowire.service"), []byte(daemonSystemdUnit()), 0o600); err != nil {
 		return err
 	}
 	if err := installCodexBridgeService(pathValue, ""); err != nil {
@@ -1231,7 +1241,8 @@ func launchAgentLoaded(label string) bool {
 func reloadLaunchAgent(label, path string) error {
 	domain := "gui/" + strconv.Itoa(os.Getuid())
 	_ = exec.Command("launchctl", "bootout", domain+"/"+label).Run()
-	for deadline := time.Now().Add(10 * time.Second); launchAgentLoaded(label) && time.Now().Before(deadline); {
+	// The old process may take up to its ExitTimeOut to leave the domain.
+	for deadline := time.Now().Add(daemonStopTimeout + 5*time.Second); launchAgentLoaded(label) && time.Now().Before(deadline); {
 		time.Sleep(200 * time.Millisecond)
 	}
 	var err error

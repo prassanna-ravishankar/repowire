@@ -11,7 +11,9 @@ This is the one-time install step. It runs from your shell, not from inside an a
 For every agent runtime it finds, the Go CLI wires the appropriate Repowire
 transport. Auto-detection covers Claude Code, Codex,
 OpenCode, and Pi. Then it installs the Go daemon as a user service (launchd on
-macOS, systemd on Linux). For Codex, setup turns on its shared App Server
+macOS, systemd on Linux), which gives the daemon 30 seconds to shut down
+cleanly when stopped (`ExitTimeOut`, `TimeoutStopSec`); `repowire update`
+rewrites the service. For Codex, setup turns on its shared App Server
 (`codex features enable daemon_auto_start`) where Codex has the feature and you
 have not turned it off, and installs the thread bridge that delivers to it.
 Codex sessions on the App Server need no Repowire hook.
