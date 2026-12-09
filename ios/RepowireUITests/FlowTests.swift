@@ -490,6 +490,26 @@ final class FlowTests: XCTestCase {
 
     // MARK: Stickiness and jump
 
+    /// At the largest text, with the keyboard up, Send and Attach grow with
+    /// their glyphs: each control holds its glyph (a square frame) and sits
+    /// whole above the keyboard, and the field keeps at least a third of the
+    /// width (#936).
+    func testAtTheLargestTextTheComposerControlsHoldTheirGlyphs() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        let field = app.textViews["composer.text"].waitToAppear()
+        field.tap()
+        field.typeText("Ship it after the docs")
+        let keyboard = app.keyboards.firstMatch.waitToAppear()
+        for id in ["composer.send", "composer.attach"] {
+            let control = app.buttons[id].waitToAppear()
+            XCTAssertEqual(control.frame.height, control.frame.width, accuracy: 3, "\(id) holds its glyph: \(control.frame)")
+            XCTAssertGreaterThan(control.frame.height, 60, "\(id) grew with the text")
+            XCTAssertLessThanOrEqual(control.frame.maxY, keyboard.frame.minY, "\(id) sits whole above the keyboard")
+        }
+        XCTAssertGreaterThanOrEqual(field.frame.width, app.frame.width / 3, "The field keeps room to write")
+    }
+
     /// At the largest text the thread rests at its end (the newest turn's
     /// done card) just above the composer, never past it with a blank band (#1002).
     func testAtTheLargestTextTheThreadRestsAtItsEnd() {
@@ -895,7 +915,7 @@ final class FlowTests: XCTestCase {
             // The bar starts at the approval waiting above the composer, and
             // while you type, at the composer (the cards step aside).
             let needs = app.element("agent.needsYou")
-            func gap() -> CGFloat { (needs.exists ? needs.frame.minY : field.frame.minY) - newest.frame.maxY }
+            func gap() -> CGFloat { (needs.exists ? needs.frame.minY : app.composerTop(field)) - newest.frame.maxY }
             func settled() -> CGFloat {
                 var last = gap()
                 for _ in 0..<10 {
@@ -912,7 +932,7 @@ final class FlowTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(opening, 0, "The newest row clears the composer at \(size)")
             field.tap()
             app.keyboards.firstMatch.waitToAppear()
-            // Typing, the bar's top is the composer, its field 2 pt inside it.
+            // Typing, the bar's top is the composer row, 2 pt inside it.
             XCTAssertEqual(settled(), opening, accuracy: needs.exists ? 1 : 3, "At its end with the keyboard up at \(size)")
             // A tap on the work ends editing; the run's text is not a row's
             // button, so nothing folds.

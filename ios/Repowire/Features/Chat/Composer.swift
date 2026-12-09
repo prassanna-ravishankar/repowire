@@ -124,10 +124,8 @@ struct Composer: View {
                         Button("Photo library", systemImage: "photo.on.rectangle") { pickingPhoto = true }
                         Button("Files", systemImage: "folder") { pickingFile = true }
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.title3.weight(.regular))
+                        RoundGlyph(systemName: "plus", style: .title3, weight: .regular)
                             .foregroundStyle(Theme.Palette.foreground)
-                            .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
                             .contentShape(.circle)
                     }
                     .accessibilityLabel("Attach")
@@ -201,10 +199,8 @@ struct Composer: View {
 
     private var sendButton: some View {
         Button(action: send) {
-            Image(systemName: "arrow.up")
-                .font(.body.weight(.bold))
+            RoundGlyph(systemName: "arrow.up", style: .body, weight: .bold)
                 .foregroundStyle(canSend ? Theme.Palette.onBubble : Theme.Palette.muted)
-                .frame(width: Theme.Size.roundButton, height: Theme.Size.roundButton)
                 .background(canSend ? Theme.Palette.bubble : Theme.Palette.sunken, in: .circle)
                 .animation(Theme.Motion.quick, value: canSend)
         }
@@ -362,5 +358,28 @@ private struct AttachmentDrop: ViewModifier {
                         .allowsHitTesting(false)
                 }
             }
+    }
+}
+
+/// A composer control's glyph in its round control, the circle growing with
+/// the glyph's text style from the 36 pt token: a fixed circle let a scaled
+/// glyph outgrow it at the accessibility sizes (#936).
+private struct RoundGlyph: View {
+    let systemName: String
+    let style: Font.TextStyle
+    let weight: Font.Weight
+    @ScaledMetric private var side: CGFloat
+
+    init(systemName: String, style: Font.TextStyle, weight: Font.Weight) {
+        self.systemName = systemName
+        self.style = style
+        self.weight = weight
+        _side = ScaledMetric(wrappedValue: Theme.Size.roundButton, relativeTo: style)
+    }
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(style, weight: weight))
+            .frame(width: side, height: side)
     }
 }
