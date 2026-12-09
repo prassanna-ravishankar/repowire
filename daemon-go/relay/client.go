@@ -35,10 +35,15 @@ import (
 const (
 	initialBackoff = 1 * time.Second
 	maxBackoff     = 30 * time.Second
-	pingInterval   = 20 * time.Second // WS-level keepalive (Python ping_interval)
-	slowFrameWrite = 5 * time.Second  // a frame write this slow is logged with its size
-	dialTimeout    = 10 * time.Second // Python open_timeout
-	tunnelTimeout  = 30 * time.Second // a tunneled request that names no deadline (Python HTTP_TUNNEL_TIMEOUT)
+	// unavailableBackoff caps the wait while dials get a 5xx: the relay's
+	// load balancer is up and its backend is coming back (a pod rescheduled,
+	// a deploy), usually within a couple of minutes, so a 30s wait would
+	// add up to 30s to the outage. Other failures keep maxBackoff.
+	unavailableBackoff = 10 * time.Second
+	pingInterval       = 20 * time.Second // WS-level keepalive (Python ping_interval)
+	slowFrameWrite     = 5 * time.Second  // a frame write this slow is logged with its size
+	dialTimeout        = 10 * time.Second // Python open_timeout
+	tunnelTimeout      = 30 * time.Second // a tunneled request that names no deadline (Python HTTP_TUNNEL_TIMEOUT)
 	// maxTunnelTimeout caps the deadline a relay asks for in timeout_ms,
 	// matching relayserver's cap (#437): a relay can let a long-poll route
 	// finish, never hold a local connection open indefinitely.
@@ -672,7 +677,7 @@ type reconnectPolicy struct {
 // draining pod, does not extend it). After a 1012 the redial is immediate
 // (jitter only), and every failure inside the window, of any kind, retries
 // after a second; outside it the usual doubling backoff applies, reset by a
-// live connection.
+// live connection, and capped at 10s while dials get a 5xx (30s otherwise).
 func (p *reconnectPolicy) next(err error, connected bool, now time.Time, jitter func() time.Duration) time.Duration {
 	if websocket.CloseStatus(err) == websocket.StatusServiceRestart {
 		if !now.Before(p.restartUntil) {
@@ -689,9 +694,30 @@ func (p *reconnectPolicy) next(err error, connected bool, now time.Time, jitter 
 	}
 	delay := p.backoff
 	if !connected {
-		p.backoff = min(p.backoff*2, maxBackoff)
+		ceiling := maxBackoff
+		if relayUnavailable(err) {
+			ceiling = unavailableBackoff
+		}
+		delay = min(delay, ceiling)
+		p.backoff = min(p.backoff*2, ceiling)
 	}
 	return delay
+}
+
+// dialStatusError is a dial the relay's side answered with an HTTP status
+// instead of the upgrade. Its message is the dial error's.
+type dialStatusError struct {
+	status int
+	err    error
+}
+
+func (e dialStatusError) Error() string { return e.err.Error() }
+func (e dialStatusError) Unwrap() error { return e.err }
+
+// relayUnavailable reports whether err is a dial answered with a 5xx.
+func relayUnavailable(err error) bool {
+	var d dialStatusError
+	return errors.As(err, &d) && d.status >= 500
 }
 
 // reconnectJitter spreads many daemons' redials over a quarter second.
@@ -717,6 +743,9 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 			// Another machine is connected under this one's id (its
 			// hostname); the relay will not let either displace the other.
 			return false, fmt.Errorf("machine_id_taken: another machine is connected to the relay as %q; give this machine another hostname", c.daemonID)
+		}
+		if resp != nil && resp.StatusCode >= 500 {
+			return false, dialStatusError{status: resp.StatusCode, err: c.redact(err)}
 		}
 		return false, c.redact(err)
 	}
