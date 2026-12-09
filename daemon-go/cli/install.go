@@ -368,6 +368,14 @@ func claudeInboxVersionSupported(output string) bool {
 	return len(fields) > 0 && versionAtLeast(fields[0], 2, 1, 224)
 }
 
+// channelMCPSpec is the repowire-channel MCP entry: bun running the channel
+// server, with no env. The server reads the daemon token from the daemon's
+// config itself, so the token is in neither a command line nor
+// ~/.claude.json (#1026); re-running setup replaces an entry that held it.
+func channelMCPSpec(dir string) service.MCPServerSpec {
+	return service.MCPServerSpec{Name: "repowire-channel", Type: "stdio", Command: stringPtr("bun"), Args: []string{filepath.Join(dir, "server.ts")}}
+}
+
 func installChannel() ([]string, error) {
 	if _, err := exec.LookPath("bun"); err != nil {
 		return nil, fmt.Errorf("bun runtime not found")
@@ -401,12 +409,8 @@ func installChannel() ([]string, error) {
 		return nil, fmt.Errorf("bun install: %s", strings.TrimSpace(string(output)))
 	}
 
-	spec := service.MCPServerSpec{Name: "repowire-channel", Type: "stdio", Command: stringPtr("bun"), Args: []string{filepath.Join(dir, "server.ts")}}
-	if cfg, err := config.Load(); err == nil && cfg.Daemon.AuthToken != "" {
-		spec.Env = map[string]string{"REPOWIRE_AUTH_TOKEN": cfg.Daemon.AuthToken}
-	}
 	var changes []string
-	added, err := ensureClaudeMCP(spec)
+	added, err := ensureClaudeMCP(channelMCPSpec(dir))
 	if err != nil {
 		return nil, err
 	}

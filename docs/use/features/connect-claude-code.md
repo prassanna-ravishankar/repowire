@@ -83,7 +83,7 @@ Requirements:
 - claude.ai login (not API/Console key auth).
 - [bun](https://bun.sh) on `PATH`.
 
-The channel transport only replaces the SessionStart / UserPromptSubmit / Notification hooks. The `Stop` and `StopFailure` hooks are kept so the dashboard still sees chat turns and status repair still runs. If the daemon has `daemon.auth_token` configured, setup passes it to the channel server as `REPOWIRE_AUTH_TOKEN` so the WebSocket registration can authenticate.
+The channel transport only replaces the SessionStart / UserPromptSubmit / Notification hooks. The `Stop` and `StopFailure` hooks are kept so the dashboard still sees chat turns and status repair still runs. If the daemon has `daemon.auth_token` configured, the channel server reads it from the daemon's config (`~/.repowire/config.yaml`, or `$REPOWIRE_CONFIG`) when it connects, so the token is never on a command line or in `~/.claude.json`. `REPOWIRE_DAEMON__AUTH_TOKEN` or `REPOWIRE_AUTH_TOKEN` in the server's environment overrides it, as for the daemon. Reading the config needs a bun with `Bun.YAML`; an older bun logs that it cannot read the config, and the daemon refuses the connect.
 
 If `repowire setup --experimental-channels` declines to install:
 

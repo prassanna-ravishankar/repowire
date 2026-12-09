@@ -212,3 +212,46 @@ func decode(t *testing.T, raw string) any {
 	}
 	return value
 }
+
+// The channel server reads the daemon token itself, so setup registers it
+// with no env: the token is in neither the add's command line nor
+// ~/.claude.json, and an entry from before that held it is replaced (#1026).
+func TestChannelEntryCarriesNoToken(t *testing.T) {
+	homeDir, binDir := setupHome(t)
+	writeFile(t, filepath.Join(homeDir, "config.yaml"), "daemon:\n  auth_token: config-secret\n")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/claude.calls"
+case "$1 $2" in
+"mcp remove") printf '{"mcpServers": {}}\n' > "$HOME/.claude.json" ;;
+"mcp add") for last; do :; done
+  printf '{"mcpServers": {"repowire-channel": {"type": "stdio", "command": "bun", "args": ["%s"]}}}\n' "$last" > "$HOME/.claude.json" ;;
+esac
+exit 0
+`
+	writeFile(t, filepath.Join(binDir, "claude"), script)
+	if err := os.Chmod(filepath.Join(binDir, "claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(homeDir, "channel")
+	old := `{"command": "bun", "args": ["` + filepath.Join(dir, "server.ts") + `"], "env": {"REPOWIRE_AUTH_TOKEN": "old-secret"}}`
+	writeFile(t, filepath.Join(homeDir, ".claude.json"), `{"mcpServers": {"repowire-channel": `+old+`}}`)
+
+	spec := channelMCPSpec(dir)
+	if len(spec.Env) != 0 {
+		t.Fatalf("channel spec env = %v", spec.Env)
+	}
+	added, err := ensureClaudeMCP(spec)
+	if err != nil || !added {
+		t.Fatalf("ensureClaudeMCP = %v, %v; want the token-holding entry replaced", added, err)
+	}
+	calls := readFile(t, filepath.Join(homeDir, "claude.calls"))
+	stored := readFile(t, filepath.Join(homeDir, ".claude.json"))
+	for _, secret := range []string{"config-secret", "old-secret", "REPOWIRE_AUTH_TOKEN", " -e "} {
+		if strings.Contains(calls, secret) || strings.Contains(stored, secret) {
+			t.Fatalf("%q in the claude calls or ~/.claude.json:\n%s\n%s", secret, calls, stored)
+		}
+	}
+	if again, err := ensureClaudeMCP(channelMCPSpec(dir)); err != nil || again {
+		t.Fatalf("second setup = %v, %v; want no change", again, err)
+	}
+}
