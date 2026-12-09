@@ -605,11 +605,20 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 		if h.transport != nil {
 			awaitAck, cancelAck = h.transport.ExpectDeliveryAck(id, d.DeliveryID)
 		}
+		// A row whose receipt will be awaited is held before its frame can
+		// arrive, so no other consumer sees it unheld while it is in flight.
+		key := heldKey{id, d.DeliveryID}
+		if receipts {
+			h.holding.Store(key, conn)
+		}
 		writeCtx, cancel := context.WithTimeout(ctx, flushWriteTimeout)
 		err = conn.Write(writeCtx, websocket.MessageText, raw)
 		cancel()
 		if err != nil {
 			cancelAck()
+			if receipts {
+				h.holding.CompareAndDelete(key, conn)
+			}
 			log.Printf("ws: flush-on-connect replay to %s stopped after write failure (%s): %v", id, d.DeliveryID, err)
 			return // row NOT deleted — a later reconnect retries it
 		}
@@ -617,8 +626,6 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 			if err := h.store.CountReplayAttempt(ctx, d.DeliveryID); err != nil {
 				log.Printf("ws: %v", err)
 			}
-			key := heldKey{id, d.DeliveryID}
-			h.holding.Store(key, conn)
 			go h.settleHeld(context.WithoutCancel(ctx), key, conn, d, awaitAck)
 			continue
 		}

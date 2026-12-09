@@ -61,6 +61,21 @@ func anyHeld(h *Hub, id proto.PeerID) bool {
 	return found
 }
 
+// settledAt reports whether id's replay of its one queued row has settled
+// after attempt n: the attempt is counted (after the write) and the row is no
+// longer held (it is held before the write, and released only once its
+// receipt settles or its wait runs out). A row taken and gone counts too.
+func settledAt(t *testing.T, s *inboxStack, id proto.PeerID, n int) bool {
+	t.Helper()
+	if anyHeld(s.h, id) {
+		return false
+	}
+	for _, d := range queuedFor(t, s, id) {
+		return state.ReplayAttempts(d) == n
+	}
+	return true
+}
+
 func until(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -91,7 +106,7 @@ func TestReplayDeletesARowOnlyWhenItIsTaken(t *testing.T) {
 	status.Store("failed")
 	beta := connect(func(map[string]any) string { return status.Load().(string) })
 	beta.waitFrame(func(f map[string]any) bool { return f["message_id"] == mid })
-	until(t, "the refusal settles", func() bool { return !anyHeld(s.h, id) })
+	until(t, "the refusal settles", func() bool { return settledAt(t, s, id, 1) })
 	for _, d := range queuedFor(t, s, id) {
 		if state.ReplayAttempts(d) != 1 {
 			t.Fatalf("attempts after a refusal = %d, want 1", state.ReplayAttempts(d))
@@ -101,7 +116,7 @@ func TestReplayDeletesARowOnlyWhenItIsTaken(t *testing.T) {
 	status.Store("") // no receipt: kept once the wait runs out
 	s.h.replayQueue(ctx, id)
 	until(t, "a second frame", func() bool { return framesOf(beta, mid) == 2 })
-	until(t, "the wait runs out", func() bool { return !anyHeld(s.h, id) })
+	until(t, "the wait runs out", func() bool { return settledAt(t, s, id, 2) })
 	if len(queuedFor(t, s, id)) != 1 {
 		t.Fatal("a frame with no receipt lost its row")
 	}
@@ -162,7 +177,7 @@ func TestARowNeverTakenIsGivenUpAsLost(t *testing.T) {
 		if n > 1 {
 			s.h.replayQueue(ctx, id)
 		}
-		until(t, "replay settles", func() bool { return framesOf(beta, mid) == n && !anyHeld(s.h, id) })
+		until(t, "replay settles", func() bool { return framesOf(beta, mid) == n && settledAt(t, s, id, n) })
 	}
 	if len(queuedFor(t, s, id)) != 1 {
 		t.Fatal("the row left before its last replay")
@@ -252,5 +267,31 @@ func TestAReconnectDuringAStuckReplayGetsEverythingOnTheNewConnection(t *testing
 	}
 	if n := len(old.framesWhere(func(f map[string]any) bool { return f["text"] == "never reached" })); n != 0 {
 		t.Fatal("the closed connection got the row queued after it")
+	}
+}
+
+// A replayed row is held before its frame can reach the client, so no other
+// consumer (the Stop drain, another replay) sees it unheld while it is in
+// flight.
+func TestAReplayedRowIsHeldBeforeItsFrameArrives(t *testing.T) {
+	s := newMailStack(t)
+	alpha := s.agent(t, "alpha")
+	id, connect := receiptsAgent(t, s, "beta")
+	for range 5 {
+		s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": string(id), "message": "hello"})
+	}
+	var unheld atomic.Int32
+	beta := connect(func(f map[string]any) string {
+		if d, _ := f["delivery_id"].(string); !s.h.held(id, d) {
+			unheld.Add(1)
+		}
+		return "accepted"
+	})
+	until(t, "every row is taken", func() bool { return len(queuedFor(t, s, id)) == 0 })
+	if n := len(beta.framesWhere(func(f map[string]any) bool { return f["delivery_id"] != nil })); n != 5 {
+		t.Fatalf("frames = %d, want 5", n)
+	}
+	if n := unheld.Load(); n != 0 {
+		t.Fatalf("%d of 5 frames arrived while their row was not held", n)
 	}
 }
