@@ -9,6 +9,7 @@ struct ConnectionBanner: View {
     @Environment(AppModel.self) private var model
     @State private var shown: String?
     @State private var replacing = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private static let grace: Duration = .seconds(5)
 
@@ -32,18 +33,27 @@ struct ConnectionBanner: View {
 
     @ViewBuilder private var content: some View {
         if let text = shown {
-            HStack(spacing: Theme.Space.s) {
-                Image(systemName: icon)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                    Text(text).lineLimit(2)
-                    if let updated = model.lastUpdated {
-                        Text("Showing what loaded \(updated.formatted(.relative(presentation: .named)))")
-                            .font(.caption2)
-                            .foregroundStyle(Theme.Palette.muted)
+            // At the accessibility sizes the button goes under the words, which
+            // keep the width; a refused key's sentence shows whole, as it is
+            // the one thing to read.
+            let large = dynamicTypeSize.isAccessibilitySize
+            let layout =
+                large
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Theme.Space.s)) : AnyLayout(HStackLayout(spacing: Theme.Space.s))
+            layout {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                    Image(systemName: icon)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                        Text(text).lineLimit(model.connection == .keyRejected ? nil : 2)
+                        if let updated = model.lastUpdated {
+                            Text("Showing what loaded \(updated.formatted(.relative(presentation: .named)))")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.Palette.muted)
+                        }
                     }
                 }
-                Spacer(minLength: 0)
+                if !large { Spacer(minLength: 0) }
                 // A refused key won't pass on a retry: it needs a new one.
                 if model.connection == .keyRejected {
                     Button("Enter a new key") { replacing = true }

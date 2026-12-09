@@ -361,12 +361,17 @@ private struct JumpButton: View {
     }
 }
 
-/// A failure in plain words, with a retry.
+/// A failure in plain words, with a retry. Not for a refused key: a retry
+/// can't fix that, and the connection banner already says it, with the fix.
 struct ErrorNote: View {
     let error: MeshError
     let retry: () -> Void
 
     var body: some View {
+        if error != .unauthorized { note }
+    }
+
+    private var note: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             Label(error.errorDescription ?? "Something went wrong.", systemImage: "exclamationmark.triangle")
                 .font(.subheadline)

@@ -47,6 +47,8 @@ final class FlowTests: XCTestCase {
         app.launch()
         let banner = app.element("connection.banner").waitToAppear()
         XCTAssertTrue(banner.label.contains("It may have been rotated"), banner.label)
+        let retry = NSPredicate(format: "label CONTAINS %@", "Check it in Settings")
+        XCTAssertFalse(app.staticTexts.containing(retry).firstMatch.exists, "Only the banner speaks for a refused key")
         app.buttons["connection.replaceKey"].waitToAppear().tap()
         let key = app.secureTextFields["replaceKey.key"].waitToAppear()
         let replace = app.buttons["replaceKey.replace"]
