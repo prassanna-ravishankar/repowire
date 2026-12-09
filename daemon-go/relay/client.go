@@ -210,16 +210,66 @@ func (p framePace) writeGrace(size int64) time.Duration {
 	return p.graceBase + p.atRate(size)
 }
 
-// keepalive pings the relay every interval and closes the link when it is
-// dead: the relay does not ping the daemon, and a closed socket breaks the
-// read loop, which reconnects. Bytes on their way out are progress, not
-// silence (#680): a ping would only queue behind them, and if its control
-// frame then blocks past the library's 5s write timeout the library closes
-// the connection itself. So:
+// keepalivePace is when the keepalive pings and how long it waits for the
+// pong.
+type keepalivePace struct {
+	interval time.Duration // between pings on a quiet link
+	check    time.Duration // how often it looks: a write past its grace, a wake, a ping due
+	early    time.Duration // the first ping after connecting
+	quick    time.Duration // the pong wait for the early ping and a ping after a wake
+	slept    time.Duration // wall time beyond monotonic time between two looks that means the host slept
+}
+
+// defaultKeepalive finds a link that died while the host slept, or one that
+// never worked (the first link to a relay pod mid-rollout), in seconds:
+// before #1081 both took a ping interval plus a ping wait, about 40s, in
+// which no surface could reach this daemon.
+var defaultKeepalive = keepalivePace{interval: pingInterval, check: 2 * time.Second, early: 3 * time.Second, quick: 5 * time.Second, slept: 3 * time.Second}
+
+// pingClock decides when the keepalive pings, from two readings of time: the
+// wall clock, and monotonic time, which stops while the host sleeps (macOS
+// and Linux alike). Wall time that ran ahead of monotonic time between two
+// looks is a sleep, and a socket from before a sleep is likely dead.
+type pingClock struct {
+	pace     keepalivePace
+	lastWall time.Time
+	lastMono time.Duration
+	due      time.Duration // monotonic time the next ping is due
+	wait     time.Duration // that ping's pong wait
+}
+
+func newPingClock(pace keepalivePace, wall time.Time, mono time.Duration) *pingClock {
+	return &pingClock{pace: pace, lastWall: wall, lastMono: mono, due: mono + pace.early, wait: pace.quick}
+}
+
+// look reports, at one look, whether a ping is due, its pong wait, and
+// whether the host slept since the last look (which makes a ping due now).
+func (c *pingClock) look(wall time.Time, mono time.Duration) (due bool, wait time.Duration, woke bool) {
+	slept := wall.Sub(c.lastWall) - (mono - c.lastMono)
+	c.lastWall, c.lastMono = wall, mono
+	if slept >= c.pace.slept {
+		c.due, c.wait, woke = mono, c.pace.quick, true
+	}
+	return mono >= c.due, c.wait, woke
+}
+
+// answered records a pong: the next ping is a regular one.
+func (c *pingClock) answered(mono time.Duration) {
+	c.due, c.wait = mono+c.pace.interval, c.pace.interval
+}
+
+// keepalive pings the relay and closes the link when it is dead: the relay
+// does not ping the daemon, and a closed socket breaks the read loop, which
+// reconnects. When it pings is pingClock's: soon after connecting, at once
+// after a sleep, then every interval. Bytes on their way out are progress,
+// not silence (#680): a ping would only queue behind them, and if its
+// control frame then blocks past the library's 5s write timeout the library
+// closes the connection itself. So:
 //   - while a frame is being written, there is no ping; a write past its
 //     grace closes the link;
 //   - while the bytes written may still be draining (at most maxBuffered at
-//     the minimum rate after the last write), there is no ping;
+//     the minimum rate after the last write), there is no ping, and a ping
+//     due waits for the next look;
 //   - otherwise the ping holds the session's writer, so no frame can get in
 //     front of it, and an unanswered ping closes the link. That delays new
 //     frames by one ping round trip, taken only on an idle writer.
@@ -227,41 +277,59 @@ func (p framePace) writeGrace(size int64) time.Duration {
 // It closes without a handshake: the close frame would queue behind the
 // stalled write, or wait on a peer that no longer answers. ping is the WS
 // ping (conn.Ping); tests pass their own.
-func keepalive(ctx context.Context, session *relaySession, interval time.Duration, ping func(context.Context) error) {
-	t := time.NewTicker(interval)
+func keepalive(ctx context.Context, session *relaySession, pace keepalivePace, ping func(context.Context) error) {
+	start := time.Now()
+	clock := newPingClock(pace, start.Round(0), 0)
+	t := time.NewTicker(pace.check)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
-		}
-		if since, size := session.writing(); !since.IsZero() {
-			if took := time.Since(since); took >= session.pace.writeGrace(size) {
-				log.Printf("relay: a %d-byte frame has been writing for %s; closing the link", size, took.Round(time.Millisecond))
-				session.conn.CloseNow() // a dead link cannot complete a close handshake
+		case at := <-t.C:
+			// A tick carries both readings: Round(0) drops the monotonic one,
+			// leaving the wall clock.
+			if keepaliveLook(ctx, session, clock, at.Round(0), at.Sub(start), ping) {
 				return
 			}
-			continue
 		}
-		if !session.writeMu.TryLock() {
-			continue // a frame is about to be written: next beat
-		}
-		if session.draining() {
-			session.writeMu.Unlock()
-			continue
-		}
-		pc, cancel := context.WithTimeout(ctx, interval)
-		err := ping(pc)
-		cancel()
-		session.writeMu.Unlock()
-		if err == nil || ctx.Err() != nil {
-			continue
-		}
-		log.Printf("relay: ping timeout (%v); closing the link", err)
-		session.conn.CloseNow() // a dead link cannot complete a close handshake
-		return
 	}
+}
+
+// keepaliveLook is one look at the link, at the given wall and monotonic
+// times; it reports whether it closed the link. Tests call it with a fake
+// clock.
+func keepaliveLook(ctx context.Context, session *relaySession, clock *pingClock, wall time.Time, mono time.Duration, ping func(context.Context) error) bool {
+	due, wait, woke := clock.look(wall, mono)
+	if woke {
+		log.Printf("relay: the host slept; checking the link now")
+	}
+	if since, size := session.writing(); !since.IsZero() {
+		if took := time.Since(since); took >= session.pace.writeGrace(size) {
+			log.Printf("relay: a %d-byte frame has been writing for %s; closing the link", size, took.Round(time.Millisecond))
+			session.conn.CloseNow() // a dead link cannot complete a close handshake
+			return true
+		}
+		return false
+	}
+	if !due || !session.writeMu.TryLock() {
+		return false // not due, or a frame is about to be written: next look
+	}
+	if session.draining() {
+		session.writeMu.Unlock()
+		return false
+	}
+	pc, cancel := context.WithTimeout(ctx, wait)
+	err := ping(pc)
+	cancel()
+	session.writeMu.Unlock()
+	if err == nil || ctx.Err() != nil {
+		clock.answered(mono)
+		return false
+	}
+	log.Printf("relay: ping timeout (%v); closing the link", err)
+	session.conn.CloseNow() // a dead link cannot complete a close handshake
+	return true
 }
 
 func (s *relaySession) addStream(id string, cancel context.CancelFunc) {
@@ -694,7 +762,7 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 
 	pingCtx, pingCancel := context.WithCancel(ctx)
 	defer pingCancel()
-	go keepalive(pingCtx, session, pingInterval, conn.Ping)
+	go keepalive(pingCtx, session, defaultKeepalive, conn.Ping)
 
 	// Ordinary requests remain sequential. Streaming requests run in their own
 	// goroutine so the read loop can receive cancellation frames; relaySession
