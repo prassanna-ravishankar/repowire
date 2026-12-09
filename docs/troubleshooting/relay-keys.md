@@ -12,7 +12,16 @@ The relay mints a new key under the same tenant, so your machines, conversations
 
 1. saves the new key to `config.yaml`, and with `--out-file` to a new file (mode 0600) you can move into a password manager and then delete;
 2. tells the running daemon to reconnect with it, with no restart;
-3. prints only the new key's last four characters, never the key.
+3. prints only the new key's last four characters, never the key;
+4. lists the phones registered for push on this daemon. A rotation keeps them, so check for one you don't recognise:
+
+```text
+2 phone(s) registered for push on this daemon keep getting notifications after a rotation. Remove one you don't recognise with DELETE /push/devices/{token}:
+  iPhone (production), last registered 2026-12-08T10:00:00Z, token 3f9a…
+  (no name) (sandbox), last registered 2026-12-01T09:00:00Z, token 81c2…
+```
+
+"Last registered" is refreshed each time the app starts. Nothing is removed for you.
 
 The old key keeps working for 24 hours. Within that window, give the new key to everything else that uses the old one:
 
@@ -32,7 +41,7 @@ If the key was exposed (committed to a public repo, pasted in a screenshot), rot
 repowire advanced relay rotate-key --now --out-file ~/new-relay-key
 ```
 
-The old key is revoked as soon as this daemon holds the new one, and its other connections are closed at once. Phones registered for push stay bound to your relay account, not the key: check the daemon's `GET /push/devices` and remove any you don't know (`DELETE /push/devices/{token}`). If the daemon could not take the new key, the old one is left working (otherwise this machine would be cut off): restart the daemon and run `rotate-key --now` again, which also ends any earlier key still in its overlap.
+The old key is revoked as soon as this daemon holds the new one, and its other connections are closed at once. Phones registered for push stay bound to your relay account, not the key, so a phone someone registered with the leaked key keeps getting notifications: remove any phone in the command's push list that you don't know (`DELETE /push/devices/{token}` on the daemon, as in [the iOS app page](../use/features/ios-app.md)). If the daemon could not take the new key, the old one is left working (otherwise this machine would be cut off): restart the daemon and run `rotate-key --now` again, which also ends any earlier key still in its overlap.
 
 The relay terminates TLS and reads the tunneled HTTP requests and responses it routes. It does not carry traffic between daemons. The dashboard tunnel exposes your local HTTP API to anyone authenticated with the key, on every machine connected with it.
 

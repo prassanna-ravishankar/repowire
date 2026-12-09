@@ -116,19 +116,26 @@ func runRotateKey(argv []string) int {
 	// The daemon must hold the new key before --now revokes the old one, or
 	// this machine is cut off until a restart. A daemon that is not running
 	// starts with the new key.
-	reloaded := true
-	if c, err := newClient(); err == nil {
+	reloaded, running := true, false
+	c, err := newClient()
+	if err == nil {
 		_, err := c.request(http.MethodPost, "/relay/reload-key", map[string]any{})
 		var refused *daemonError
 		switch {
 		case err == nil:
+			running = true
 			fmt.Println("The daemon reconnected with the new key.")
 		case errors.As(err, &refused):
-			reloaded = false
+			running, reloaded = true, false
 			fmt.Printf("The daemon did not take the new key (%v); restart it: repowire daemon restart\n", err)
 		default:
 			fmt.Println("The daemon is not running; it will use the new key when it starts.")
 		}
+	}
+	if running {
+		printPushDevices(c)
+	} else {
+		fmt.Println("Push devices could not be listed: check the daemon's GET /push/devices once it runs.")
 	}
 	switch {
 	case now && reloaded:
@@ -153,6 +160,35 @@ func runRotateKey(argv []string) int {
 		return 1
 	}
 	return 0
+}
+
+// printPushDevices lists the phones registered for push on this daemon.
+// They belong to the relay account, not the key, so a rotation keeps them:
+// a phone registered with a leaked key keeps getting notifications until it
+// is removed. Nothing is removed here; the list is for the user to check.
+func printPushDevices(c *client) {
+	out, err := c.request(http.MethodGet, "/push/devices", nil)
+	if err != nil {
+		fmt.Printf("Push devices could not be listed (%v): check the daemon's GET /push/devices.\n", err)
+		return
+	}
+	devices, _ := out["devices"].([]any)
+	if len(devices) == 0 {
+		fmt.Println("No phones are registered for push on this daemon.")
+		return
+	}
+	fmt.Printf("%d phone(s) registered for push on this daemon keep getting notifications after a rotation. Remove one you don't recognise with DELETE /push/devices/{token}:\n", len(devices))
+	for _, raw := range devices {
+		device, _ := raw.(map[string]any)
+		name, _ := device["name"].(string)
+		if name == "" {
+			name = "(no name)"
+		}
+		env, _ := device["environment"].(string)
+		at, _ := device["registered_at"].(string)
+		token, _ := device["token"].(string)
+		fmt.Printf("  %s (%s), last registered %s, token %s\n", name, env, at, token)
+	}
 }
 
 // relayHTTPBase is the relay's HTTP base for its ws(s) URL.

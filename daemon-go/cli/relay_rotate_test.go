@@ -180,3 +180,46 @@ func TestWriteConfigMapKeepsTheRest(t *testing.T) {
 		t.Fatalf("temporary files left: %v", leftovers)
 	}
 }
+
+// The rotation lists the phones registered for push, which it keeps, so an
+// unknown one stands out; it removes none. A daemon that is not running
+// cannot list them, and the output says where to look.
+func TestRotateKeyListsPushDevices(t *testing.T) {
+	const devices = `{"devices":[{"token":"aa11","environment":"production","name":"Test iPhone","registered_at":"2026-12-08T10:00:00Z"},{"token":"bb22","environment":"sandbox","name":"","registered_at":"2026-12-01T09:00:00Z"}]}`
+	for _, body := range []string{devices, `{"devices":[]}`} {
+		var deleted atomic.Int32
+		daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodDelete:
+				deleted.Add(1)
+			case r.URL.Path == "/relay/reload-key":
+				_, _ = w.Write([]byte(`{"changed":true}`))
+			case r.Method == http.MethodGet && r.URL.Path == "/push/devices":
+				_, _ = w.Write([]byte(body))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		rotateSetup(t, daemon.URL)
+		var code int
+		stdout, stderr := captureOutput(t, func() { code = runRotateKey(nil) })
+		daemon.Close()
+		if code != 0 || deleted.Load() != 0 {
+			t.Fatalf("rotate-key = %d, deletes %d\n%s%s", code, deleted.Load(), stdout, stderr)
+		}
+		if body == devices {
+			for _, want := range []string{"2 phone(s) registered for push", "Test iPhone (production), last registered 2026-12-08T10:00:00Z, token aa11", "(no name) (sandbox), last registered 2026-12-01T09:00:00Z, token bb22", "DELETE /push/devices/{token}"} {
+				if !strings.Contains(stdout, want) {
+					t.Fatalf("output lacks %q:\n%s", want, stdout)
+				}
+			}
+		} else if !strings.Contains(stdout, "No phones are registered for push") {
+			t.Fatalf("output lacks the empty list:\n%s", stdout)
+		}
+	}
+	rotateSetup(t, "")
+	stdout, _ := captureOutput(t, func() { runRotateKey(nil) })
+	if !strings.Contains(stdout, "Push devices could not be listed: check the daemon's GET /push/devices") {
+		t.Fatalf("no daemon: output lacks where to look:\n%s", stdout)
+	}
+}
