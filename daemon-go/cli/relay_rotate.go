@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +18,7 @@ import (
 )
 
 // rotateKeyUsage is advanced relay rotate-key's synopsis.
-const rotateKeyUsage = "advanced relay rotate-key [--overlap DURATION] [--keep-shares] [--out-file PATH] | --end-overlap"
+const rotateKeyUsage = "advanced relay rotate-key [--overlap DURATION] [--keep-shares] [--revoke-devices] [--out-file PATH] | --end-overlap"
 
 // maxOverlap is the longest --overlap, the relay's own cap.
 const maxOverlap = 24 * time.Hour
@@ -41,13 +42,13 @@ var relayRotateClient = &http.Client{Timeout: 20 * time.Second}
 // immediate revoke, is now the default and stays as a hidden alias for one
 // release.
 func runRotateKey(argv []string) int {
-	a := parse(argv, "now", "keep-shares", "end-overlap")
+	a := parse(argv, "now", "keep-shares", "end-overlap", "revoke-devices")
 	if len(a.pos) > 0 {
 		return usage(rotateKeyUsage)
 	}
-	keepShares, outFile, overlapFlag := a.bool("keep-shares"), a.string("out-file", ""), a.string("overlap", "")
+	keepShares, outFile, overlapFlag, revokeDevices := a.bool("keep-shares"), a.string("out-file", ""), a.string("overlap", ""), a.bool("revoke-devices")
 	if a.bool("end-overlap") {
-		if a.bool("now") || keepShares || outFile != "" || overlapFlag != "" {
+		if a.bool("now") || keepShares || outFile != "" || overlapFlag != "" || revokeDevices {
 			return usage(rotateKeyUsage)
 		}
 		return runEndOverlap()
@@ -101,12 +102,17 @@ func runRotateKey(argv []string) int {
 		SharesRevoked   int    `json:"shares_revoked"`
 		GrantsRevoked   int    `json:"grants_revoked"`
 		RevokeError     string `json:"revoke_error"`
+		// Paired devices (#1143): those that still work, and how many were
+		// revoked. A relay from before pairing sends neither.
+		Devices           []pairedDevice `json:"devices"`
+		DevicesRevoked    int            `json:"devices_revoked"`
+		DeviceRevokeError string         `json:"device_revoke_error"`
 	}
 	asked := overlap
 	if revokeNow {
 		asked = fallbackOverlap
 	}
-	body := map[string]any{"keep_shares": keepShares, "overlap_seconds": int64(asked / time.Second)}
+	body := map[string]any{"keep_shares": keepShares, "overlap_seconds": int64(asked / time.Second), "revoke_devices": revokeDevices}
 	if err := relayKeyCall(base, "/api/v1/keys/rotate", cfg.Relay.APIKey, body, &rotated); err != nil || rotated.APIKey == "" {
 		if out != nil {
 			_ = os.Remove(outFile)
@@ -150,6 +156,9 @@ func runRotateKey(argv []string) int {
 		if rotated.GrantsRevoked > 0 {
 			fmt.Println("Remote MCP clients will ask for consent again.")
 		}
+	}
+	if printRotatedDevices(revokeDevices, rotated.Devices, rotated.DevicesRevoked, rotated.DeviceRevokeError) {
+		failed = true
 	}
 	// The daemon must hold the new key before --now revokes the old one, or
 	// this machine is cut off until a restart. A daemon that is not running
@@ -196,7 +205,7 @@ func runRotateKey(argv []string) int {
 			fmt.Println("This relay does not take --overlap yet, so it kept its own 24h overlap.")
 		}
 	}
-	fmt.Println("Give the new key to every other machine on this relay key (relay.api_key, then repowire daemon restart), the iOS app (Settings, Disconnect, paste) and the dashboard (sign in again).")
+	fmt.Println("Give the new key to every other machine on this relay key (relay.api_key, then repowire daemon restart), an iOS app set up by pasting the key (Settings, Disconnect, paste; a paired app keeps its own key) and the dashboard (sign in again).")
 	if failed {
 		return 1
 	}
@@ -226,6 +235,27 @@ func runEndOverlap() int {
 	}
 	fmt.Printf("Revoked %d old key(s); only the key ending in %s works now.\n", revoked.Revoked, lastFour(cfg.Relay.APIKey))
 	return 0
+}
+
+// printRotatedDevices says what a rotation did to the paired devices
+// (#1143): each keeps its own key unless --revoke-devices, so the owner sees
+// which ones still work. It reports whether a revocation failed.
+func printRotatedDevices(asked bool, devices []pairedDevice, revoked int, revokeErr string) bool {
+	if asked {
+		fmt.Printf("Revoked %d paired device(s).\n", revoked)
+	}
+	if revokeErr != "" {
+		fmt.Printf("Paired devices were NOT all revoked (%s).\n", revokeErr)
+	}
+	if len(devices) == 0 {
+		return revokeErr != ""
+	}
+	fmt.Printf("%d paired device(s) keep working with their own keys:\n", len(devices))
+	for _, d := range devices {
+		fmt.Printf("  %s (%s, paired %s)\n", d.Label, d.KeyID, d.CreatedAt)
+	}
+	fmt.Println("Revoke one with `repowire relay devices revoke KEY_ID`, or all of them with rotate-key --revoke-devices.")
+	return revokeErr != ""
 }
 
 // printPushDevices lists the phones registered for push on this daemon.
@@ -265,11 +295,20 @@ func relayHTTPBase(raw string) string {
 }
 
 // relayKeyCall posts body to a relay key route with key in a header and
-// decodes the answer into out. The relay's error text is returned, never
-// the key.
+// decodes the answer into out.
 func relayKeyCall(base, path, key string, body, out any) error {
-	raw, _ := json.Marshal(body)
-	req, err := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(raw))
+	return relayRequest(context.Background(), http.MethodPost, base, path, key, body, out)
+}
+
+// relayRequest sends body to a relay route with key in a header and decodes
+// the answer into out. The relay's error text is returned, never the key.
+func relayRequest(ctx context.Context, method, base, path, key string, body, out any) error {
+	var reader io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		reader = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+path, reader)
 	if err != nil {
 		return err
 	}

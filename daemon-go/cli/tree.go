@@ -241,9 +241,11 @@ func advancedChildren() []*cobra.Command {
 			{"path", "Print the config path"}, {"show", "Print the config file"}, {"get KEY", "Read one config value"},
 			{"check [--file PATH] [--require relay,telegram,slack]", "Load a config the way the daemon will (also `status --check`)"},
 		}),
-		group("relay", "Run the hosted relay server, or rotate this machine's relay key", runRelay, []leaf{
+		group("relay", "Run the hosted relay server, rotate this machine's relay key, or pair a phone", runRelay, []leaf{
 			{"start [flags]", "Start the relay server"}, {"generate-key [--user-id ID]", "Generate a relay API key"},
-			{"rotate-key [--overlap DURATION] [--keep-shares] [--out-file PATH] | --end-overlap", "Replace this machine's relay key and revoke the old one, or keep it beside the new one for --overlap"},
+			{"rotate-key [--overlap DURATION] [--keep-shares] [--revoke-devices] [--out-file PATH] | --end-overlap", "Replace this machine's relay key and revoke the old one, or keep it beside the new one for --overlap"},
+			{"pair", "Pair a phone: show a one-time code to scan, then approve the device that claims it"},
+			{"devices [revoke KEY_ID]", "List the phones paired with this relay account, or revoke one"},
 		}),
 	}
 }

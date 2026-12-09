@@ -614,13 +614,17 @@ The routing config is [`routing`](configuration.md#routing). The offline researc
 ```bash
 repowire advanced relay start [--host HOST] [--port PORT]
 repowire advanced relay generate-key [--user-id ID]
-repowire advanced relay rotate-key [--overlap DURATION] [--keep-shares] [--out-file PATH]
+repowire advanced relay rotate-key [--overlap DURATION] [--keep-shares] [--revoke-devices] [--out-file PATH]
 repowire advanced relay rotate-key --end-overlap
+repowire advanced relay pair
+repowire advanced relay devices [revoke KEY_ID]
 ```
 
-Run the hosted relay server, or print a new relay API key.
+Run the hosted relay server, print a new relay API key, rotate this machine's key, or pair a phone. `repowire relay ...` is short for `repowire advanced relay ...`.
 
-`rotate-key` replaces this machine's relay key. The relay mints a successor under the same tenant, the command saves it to `config.yaml` and, with `--out-file`, to a new file (mode 0600, refused if it exists), and the running daemon reconnects with it. The key is never printed, only its last four characters. The old key is revoked once the daemon holds the new one; if the daemon cannot take it, the old key is left working for an hour. `--overlap DURATION` (1s to 24h, such as `2h`) keeps the old key working beside the new one, so the owner's other machines, the iOS app and the dashboard can move over; `--end-overlap` ends that overlap early, without making a new key. `--now`, the old opt-in for the immediate revoke, is the default and stays accepted for one release. Share links and OAuth grants made under the old key are revoked, so remote MCP clients ask for consent again; `--keep-shares` keeps both. A key set in the environment is refused: rotate it where it is set. See [Relay key rotation](../troubleshooting/relay-keys.md).
+`rotate-key` replaces this machine's relay key. The relay mints a successor under the same tenant, the command saves it to `config.yaml` and, with `--out-file`, to a new file (mode 0600, refused if it exists), and the running daemon reconnects with it. The key is never printed, only its last four characters. The old key is revoked once the daemon holds the new one; if the daemon cannot take it, the old key is left working for an hour. `--overlap DURATION` (1s to 24h, such as `2h`) keeps the old key working beside the new one, so the owner's other machines, the iOS app and the dashboard can move over; `--end-overlap` ends that overlap early, without making a new key. `--now`, the old opt-in for the immediate revoke, is the default and stays accepted for one release. Share links and OAuth grants made under the old key are revoked, so remote MCP clients ask for consent again; `--keep-shares` keeps both. A key set in the environment is refused: rotate it where it is set. Paired phones keep their own keys through a rotation, and the command lists them; `--revoke-devices` revokes them too. See [Relay key rotation](../troubleshooting/relay-keys.md).
+
+`pair` pairs a phone without showing the relay key (#1143). It prints a QR code and the same one-time code to type (`XXXXX-XXXXX`). The code works once and ends 5 minutes after it was issued. When a device claims it, the command shows where the claim came from first: its IP address, and whether that is the network this computer is on. Then it shows the name the device gave itself, which the device chooses. It asks `Pair this device? [y/N]`; anything but `y` denies it, and so does Ctrl-C. Only an approved device gets a key, its own, under this relay account. `pair` runs only at a terminal (not through a pipe or into a file), and it never prints a relay key. `devices` lists the paired phones (key id, name, when paired, whether connected now); `devices revoke KEY_ID` signs one out at once and stops its notifications. A paired phone's key cannot connect a machine, rotate the account's key or pair another device.
 
 ## Old names
 
