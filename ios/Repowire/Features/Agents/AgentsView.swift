@@ -70,7 +70,7 @@ struct AgentsView: View {
 
     private func rows(_ peers: [Peer]) -> some View {
         ForEach(peers) { peer in
-            NavigationLink(value: AgentLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
+            NavigationLink(value: AgentLink(peerId: peer.peerId)) { PeerRow(peer: peer, changes: model.changes[peer.peerId]) }
                 .listRowBackground(Theme.Palette.surface)
                 .accessibilityIdentifier("peer.\(peer.name)")
         }
@@ -82,9 +82,11 @@ struct AgentsView: View {
                 if !liveOrchestrators.isEmpty {
                     Section {
                         ForEach(liveOrchestrators) { peer in
-                            NavigationLink(value: AgentLink(peerId: peer.peerId)) { PeerRow(peer: peer) }
-                                .listRowBackground(Theme.Palette.surface)
-                                .accessibilityIdentifier("peer.\(peer.name)")
+                            NavigationLink(value: AgentLink(peerId: peer.peerId)) {
+                                PeerRow(peer: peer, changes: model.changes[peer.peerId])
+                            }
+                            .listRowBackground(Theme.Palette.surface)
+                            .accessibilityIdentifier("peer.\(peer.name)")
                         }
                     } header: {
                         Text("Orchestrator")
@@ -212,6 +214,10 @@ struct PeerRow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
     let peer: Peer
+    /// Its +N −M this session, passed in: read here from the model, one
+    /// agent's edit redrew every row (#713). A value, so an unchanged row
+    /// is skipped.
+    let changes: SessionChanges?
 
     /// Identity, the actual question or task, then state and machine context.
     /// Technical badges belong in Agent info rather than narrowing the name.
@@ -247,7 +253,7 @@ struct PeerRow: View {
 
     /// Its activity, then what it changed, in words: "Working, 120 lines added, 34 removed".
     private var spoken: String {
-        guard let changes = model.changes[peer.peerId], !changes.isEmpty else { return peer.activityLabel }
+        guard let changes, !changes.isEmpty else { return peer.activityLabel }
         return "\(peer.activityLabel), \(changes.added) lines added, \(changes.removed) removed"
     }
 
@@ -272,7 +278,7 @@ struct PeerRow: View {
     /// What it changed this session, last: " · +120 −34", only the numbers
     /// tinted. Nothing before its first edit.
     private var lines: Text {
-        guard let changes = model.changes[peer.peerId], !changes.isEmpty else { return Text("") }
+        guard let changes, !changes.isEmpty else { return Text("") }
         let added = Text("+\(changes.added)").foregroundStyle(Theme.Palette.success)
         let removed = Text("\u{2212}\(changes.removed)").foregroundStyle(Theme.Palette.danger)
         // A no-break space: the pair wraps as one, never "+120" on one line and "−34" on the next.
