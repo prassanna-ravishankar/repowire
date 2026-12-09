@@ -19,46 +19,85 @@ import { join } from "node:path";
 
 // -- Config --
 
-const DAEMON_URL = process.env.REPOWIRE_DAEMON_URL ?? "ws://127.0.0.1:8377";
 // Proposed name for initial connect; daemon assigns the canonical display_name
 const PROPOSED_NAME = process.env.REPOWIRE_DISPLAY_NAME ?? "channel";
 const PROJECT_PATH = process.cwd();
 
+type Env = Record<string, string | undefined>;
+type DaemonSection = { host?: unknown; port?: unknown; auth_token?: unknown };
+
 /**
- * The daemon's auth token, read the way the daemon's own config loader reads
- * it: REPOWIRE_DAEMON__AUTH_TOKEN or REPOWIRE_AUTH_TOKEN when set, else
- * daemon.auth_token in $REPOWIRE_CONFIG or ~/.repowire/config.yaml. Setup
- * registers this server without the token, so it is in neither a command line
- * nor ~/.claude.json (#1026). Read at each use: a rotated token is picked up
- * on the next connect. "" when there is none (an open daemon).
+ * The daemon section of the daemon's own config file, $REPOWIRE_CONFIG or
+ * ~/.repowire/config.yaml, read the way the daemon reads it. {} when there is
+ * no file (defaults apply). A bun without Bun.YAML, or a file that does not
+ * parse, logs why and reads as {}.
  */
-export function daemonAuthToken(
-  env: Record<string, string | undefined> = process.env,
-  home: string = homedir(),
-): string {
-  const fromEnv = env.REPOWIRE_DAEMON__AUTH_TOKEN || env.REPOWIRE_AUTH_TOKEN;
-  if (fromEnv) return fromEnv;
+function daemonSection(env: Env, home: string): DaemonSection {
   const path = env.REPOWIRE_CONFIG || join(home, ".repowire", "config.yaml");
   let text: string;
   try {
     text = readFileSync(path, "utf8");
   } catch {
-    return ""; // no config file: no token configured
+    return {};
   }
   const yaml = (globalThis as { Bun?: { YAML?: { parse(s: string): unknown } } }).Bun?.YAML;
   if (!yaml) {
-    console.error(`repowire: this bun cannot read ${path} (no Bun.YAML); update bun, or the daemon refuses an unauthenticated connect`);
-    return "";
+    console.error(`repowire: this bun cannot read ${path} (no Bun.YAML); update bun, or the daemon's address and token fall back to their defaults`);
+    return {};
   }
   try {
-    const token = (yaml.parse(text) as { daemon?: { auth_token?: unknown } } | null)?.daemon?.auth_token;
-    // A bare number reads as its text, as the daemon's YAML decoder gives it.
-    if (typeof token === "number") return String(token);
-    return typeof token === "string" ? token : "";
+    const daemon = (yaml.parse(text) as { daemon?: unknown } | null)?.daemon;
+    return daemon && typeof daemon === "object" ? (daemon as DaemonSection) : {};
   } catch (error) {
     console.error(`repowire: could not parse ${path}: ${error}`);
-    return "";
+    return {};
   }
+}
+
+/** A YAML scalar as the daemon's decoder gives it to a string field. */
+function scalarText(value: unknown): string {
+  if (typeof value === "number") return String(value);
+  return typeof value === "string" ? value : "";
+}
+
+/**
+ * The daemon's auth token, read the way the daemon's own config loader reads
+ * it: REPOWIRE_DAEMON__AUTH_TOKEN or REPOWIRE_AUTH_TOKEN when set, else
+ * daemon.auth_token in the config. Setup registers this server without the
+ * token, so it is in neither a command line nor ~/.claude.json (#1026). Read
+ * at each use: a rotated token is picked up on the next connect. "" when
+ * there is none (an open daemon).
+ */
+export function daemonAuthToken(env: Env = process.env, home: string = homedir()): string {
+  return env.REPOWIRE_DAEMON__AUTH_TOKEN || env.REPOWIRE_AUTH_TOKEN || scalarText(daemonSection(env, home).auth_token);
+}
+
+/**
+ * The daemon's base URL (http form): REPOWIRE_DAEMON_URL when set, else
+ * daemon.host and daemon.port as the daemon reads them
+ * (REPOWIRE_DAEMON__HOST / REPOWIRE_DAEMON_HOST and REPOWIRE_DAEMON__PORT /
+ * REPOWIRE_DAEMON_PORT over the config, defaults 127.0.0.1:8377). A wildcard
+ * bind address (0.0.0.0, ::) is reached on 127.0.0.1, as the phone bridges do.
+ */
+export function daemonUrl(env: Env = process.env, home: string = homedir()): string {
+  if (env.REPOWIRE_DAEMON_URL) return env.REPOWIRE_DAEMON_URL;
+  const file = daemonSection(env, home);
+  let host = env.REPOWIRE_DAEMON__HOST || env.REPOWIRE_DAEMON_HOST || scalarText(file.host);
+  if (!host || host === "0.0.0.0" || host === "::") host = "127.0.0.1";
+  if (host.includes(":") && !host.startsWith("[")) host = `[${host}]`;
+  let port = 0;
+  for (const candidate of [env.REPOWIRE_DAEMON__PORT || env.REPOWIRE_DAEMON_PORT, file.port]) {
+    const n = Number(candidate);
+    if (candidate !== undefined && candidate !== "" && Number.isInteger(n) && n > 0 && n < 65536) {
+      port = n;
+      break;
+    }
+  }
+  return `http://${host}:${port || 8377}`;
+}
+
+function httpForm(url: string): string {
+  return url.replace("ws://", "http://").replace("wss://", "https://");
 }
 
 function authHeader(): Record<string, string> {
@@ -84,7 +123,7 @@ async function tmuxPlacement(): Promise<TmuxPlacement> {
 
   let boundary: "session" | "window" = "session";
   try {
-    const httpUrl = DAEMON_URL.replace("ws://", "http://").replace("wss://", "https://");
+    const httpUrl = httpForm(daemonUrl());
     const response = await fetch(`${httpUrl}/spawn/config`, {
       headers: authHeader(),
     });
@@ -221,7 +260,7 @@ export class DaemonSession {
 
   /** daemonUrl and reconnectMs default to the environment and 2s; tests set them. */
   constructor(opts: { daemonUrl?: string; reconnectMs?: number } = {}) {
-    this.daemonUrl = opts.daemonUrl ?? DAEMON_URL;
+    this.daemonUrl = opts.daemonUrl ?? daemonUrl();
     this.reconnectMs = opts.reconnectMs ?? 2000;
   }
 
@@ -346,7 +385,7 @@ export class DaemonSession {
    * which leaves Claude Code's own prompt to decide.
    */
   async askPermission(req: { requestId: string; toolName: string; description: string; inputPreview: string }): Promise<"allow" | "deny" | null> {
-    const httpUrl = this.daemonUrl.replace("ws://", "http://").replace("wss://", "https://");
+    const httpUrl = httpForm(this.daemonUrl);
     try {
       const resp = await fetch(`${httpUrl}/questions/ask-blocking`, {
         method: "POST",
@@ -363,11 +402,7 @@ export class DaemonSession {
   /** Fetch a human-readable peer-list summary for MCP instructions. */
   async fetchPeerContext(): Promise<string> {
     try {
-      const httpUrl = DAEMON_URL.replace("ws://", "http://").replace(
-        "wss://",
-        "https://"
-      );
-      const resp = await fetch(`${httpUrl}/peers`);
+      const resp = await fetch(`${httpForm(this.daemonUrl)}/peers`, { headers: authHeader() });
       const data = (await resp.json()) as { peers?: Array<Record<string, any>> };
       const peers = data.peers ?? [];
       const online = peers.filter(

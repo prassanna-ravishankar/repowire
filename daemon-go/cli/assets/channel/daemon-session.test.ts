@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterRefusal, attachmentText, connectFrame, daemonAuthToken, formatInboundContent, permissionQuestion, permissionVerdict, type InboundMessage } from "./daemon-session";
+import { afterRefusal, attachmentText, connectFrame, daemonAuthToken, daemonUrl, formatInboundContent, permissionQuestion, permissionVerdict, type InboundMessage } from "./daemon-session";
 
 const placement = { circle: "1", circleSource: "tmux" as const, pane: "%3" };
 const opts = { proposedName: "channel", projectPath: "/work/app", authToken: "" };
@@ -118,6 +118,45 @@ describe("daemonAuthToken", () => {
 
   test("a bare number reads as its text, as the daemon's decoder gives it", () => {
     expect(daemonAuthToken({ REPOWIRE_CONFIG: withConfig("daemon:\n  auth_token: 12345\n").path }, "/nowhere")).toBe("12345");
+  });
+});
+
+// The daemon's address comes from the same config, with REPOWIRE_DAEMON_URL
+// still overriding it.
+describe("daemonUrl", () => {
+  const cfg = (text: string) => {
+    const path = join(mkdtempSync(join(tmpdir(), "rw-url-")), "config.yaml");
+    writeFileSync(path, text);
+    return path;
+  };
+
+  test("defaults to 127.0.0.1:8377 with no config", () => {
+    expect(daemonUrl({ REPOWIRE_CONFIG: "/nowhere/config.yaml" }, "/nowhere")).toBe("http://127.0.0.1:8377");
+  });
+
+  test("reads daemon.host and daemon.port", () => {
+    expect(daemonUrl({ REPOWIRE_CONFIG: cfg("daemon:\n  host: 10.0.0.5\n  port: 18477\n") }, "/nowhere")).toBe("http://10.0.0.5:18477");
+  });
+
+  test("REPOWIRE_DAEMON_URL overrides the config", () => {
+    expect(daemonUrl({ REPOWIRE_CONFIG: cfg("daemon:\n  port: 18477\n"), REPOWIRE_DAEMON_URL: "ws://h:1" }, "/nowhere")).toBe("ws://h:1");
+  });
+
+  test("the host and port env names override the file, as in the daemon", () => {
+    const path = cfg("daemon:\n  host: 10.0.0.5\n  port: 18477\n");
+    expect(daemonUrl({ REPOWIRE_CONFIG: path, REPOWIRE_DAEMON_HOST: "a", REPOWIRE_DAEMON_PORT: "2" }, "/nowhere")).toBe("http://a:2");
+    expect(daemonUrl({ REPOWIRE_CONFIG: path, REPOWIRE_DAEMON_HOST: "a", REPOWIRE_DAEMON__HOST: "b", REPOWIRE_DAEMON_PORT: "2", REPOWIRE_DAEMON__PORT: "3" }, "/nowhere")).toBe("http://b:3");
+  });
+
+  test("a wildcard bind address is reached on 127.0.0.1; an IPv6 host is bracketed", () => {
+    expect(daemonUrl({ REPOWIRE_CONFIG: cfg("daemon:\n  host: 0.0.0.0\n  port: 9000\n") }, "/nowhere")).toBe("http://127.0.0.1:9000");
+    expect(daemonUrl({ REPOWIRE_CONFIG: cfg("daemon:\n  host: '::'\n") }, "/nowhere")).toBe("http://127.0.0.1:8377");
+    expect(daemonUrl({ REPOWIRE_CONFIG: cfg("daemon:\n  host: '::1'\n") }, "/nowhere")).toBe("http://[::1]:8377");
+  });
+
+  test("an invalid env port falls back to the file's, then the default", () => {
+    expect(daemonUrl({ REPOWIRE_CONFIG: cfg("daemon:\n  port: 18477\n"), REPOWIRE_DAEMON__PORT: "nope" }, "/nowhere")).toBe("http://127.0.0.1:18477");
+    expect(daemonUrl({ REPOWIRE_CONFIG: cfg("daemon:\n  port: 0\n") }, "/nowhere")).toBe("http://127.0.0.1:8377");
   });
 });
 

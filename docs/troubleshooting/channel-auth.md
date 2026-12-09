@@ -24,6 +24,7 @@ The channel server starts but immediately exits with an auth error.
 The channel server is running but messages never reach Claude:
 
 - Confirm the `repowire-channel` MCP server entry in `~/.claude.json` points at the channel server. The normal `repowire` MCP server should still be present separately: it carries the mail tools (`send`, `reply`, `forward`, `wait`).
+- The channel server reaches the daemon at `daemon.host`/`daemon.port` from `~/.repowire/config.yaml` (or `REPOWIRE_DAEMON_URL` when set). A daemon started on another port by flag alone is not found: set the port in the config.
 - Restart the Claude Code session. The channel server connects once at session start; if it disconnected, a restart re-establishes the WebSocket.
 
 ## Switching back to default transport

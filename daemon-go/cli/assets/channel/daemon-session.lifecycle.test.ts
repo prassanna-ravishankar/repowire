@@ -97,3 +97,27 @@ describe("DaemonSession refusals (#628)", () => {
     expect(notices).toEqual([]);
   });
 });
+
+// GET /peers needs the daemon token; without it the peer context the
+// channel server gives Claude came back empty on any daemon with a token.
+describe("DaemonSession peer context", () => {
+  test("asks for /peers with the daemon token", async () => {
+    const saved = process.env.REPOWIRE_AUTH_TOKEN;
+    process.env.REPOWIRE_AUTH_TOKEN = "peer-ctx-token";
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        if (req.headers.get("authorization") !== "Bearer peer-ctx-token") return new Response("{}", { status: 401 });
+        return Response.json({ peers: [{ display_name: "beta", path: "/w/beta", status: "online" }] });
+      },
+    });
+    try {
+      const context = await new DaemonSession({ daemonUrl: `http://127.0.0.1:${server.port}` }).fetchPeerContext();
+      expect(context).toContain("beta (beta)");
+    } finally {
+      server.stop(true);
+      if (saved === undefined) delete process.env.REPOWIRE_AUTH_TOKEN;
+      else process.env.REPOWIRE_AUTH_TOKEN = saved;
+    }
+  });
+});

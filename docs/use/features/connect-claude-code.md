@@ -83,7 +83,12 @@ Requirements:
 - claude.ai login (not API/Console key auth).
 - [bun](https://bun.sh) on `PATH`.
 
-The channel transport only replaces the SessionStart / UserPromptSubmit / Notification hooks. The `Stop` and `StopFailure` hooks are kept so the dashboard still sees chat turns and status repair still runs. If the daemon has `daemon.auth_token` configured, the channel server reads it from the daemon's config (`~/.repowire/config.yaml`, or `$REPOWIRE_CONFIG`) when it connects, so the token is never on a command line or in `~/.claude.json`. `REPOWIRE_DAEMON__AUTH_TOKEN` or `REPOWIRE_AUTH_TOKEN` in the server's environment overrides it, as for the daemon. Reading the config needs a bun with `Bun.YAML`; an older bun logs that it cannot read the config, and the daemon refuses the connect.
+The channel transport only replaces the SessionStart / UserPromptSubmit / Notification hooks. The `Stop` and `StopFailure` hooks are kept so the dashboard still sees chat turns and status repair still runs. The channel server finds the daemon the way the daemon reads its own config (`~/.repowire/config.yaml`, or `$REPOWIRE_CONFIG`):
+
+- **Address:** `daemon.host` and `daemon.port` (default `127.0.0.1:8377`; a wildcard bind such as `0.0.0.0` is reached on `127.0.0.1`). `REPOWIRE_DAEMON_URL` overrides both, and `REPOWIRE_DAEMON__HOST` / `REPOWIRE_DAEMON__PORT` override each, as for the daemon.
+- **Token:** `daemon.auth_token`, read at each connect, so the token is never on a command line or in `~/.claude.json`. `REPOWIRE_DAEMON__AUTH_TOKEN` or `REPOWIRE_AUTH_TOKEN` overrides it.
+
+Reading the config needs a bun with `Bun.YAML`. An older bun logs that it cannot read the config and falls back to the default address with no token.
 
 If `repowire setup --experimental-channels` declines to install:
 
