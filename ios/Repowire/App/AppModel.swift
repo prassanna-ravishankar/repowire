@@ -324,7 +324,8 @@ final class AppModel {
             keyRejected: keyRejected,
             registry: !arguments.contains("-noMachines"), nameless: arguments.contains("-namelessAgent"),
             excerptOnly: arguments.contains("-excerptOnly"), trickle: arguments.contains("-trickle"),
-            oldAsk: arguments.contains("-oldAsk"), longWork: arguments.contains("-longWork"), mail: !arguments.contains("-noMail"))
+            oldAsk: arguments.contains("-oldAsk"), buriedAsk: arguments.contains("-buriedAsk"), longWork: arguments.contains("-longWork"),
+            mail: !arguments.contains("-noMail"))
     }
 
     /// Validates credentials against the relay before keeping them.
@@ -821,16 +822,26 @@ final class AppModel {
 
     /// Answers an open ask in one tap: an option, an approval's outcome, or
     /// Done: an empty reply that closes it (with `mail`; "Got it." before).
-    func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async {
+    /// An option or an outcome answers a question with a schema (`/answer`).
+    /// Words alone are the human's reply to the item (`/inbox/{id}/reply`),
+    /// which closes a plain ask and answers a structured one: `/answer`
+    /// refuses a plain ask. A failure says so in plain words; the
+    /// daemon's own text, ids and all, goes to the log.
+    func answer(correlationId: String, itemId: String? = nil, optionId: String?, outcome: String?, text: String?) async {
         guard let service else { return }
         answering.insert(correlationId)
         defer { answering.remove(correlationId) }
         do {
-            try await service.answer(correlationId: correlationId, optionId: optionId, outcome: outcome, text: text)
+            if optionId == nil, outcome == nil, let itemId {
+                try await service.reply(itemId: itemId, text: text ?? "", optionId: nil)
+            } else {
+                try await service.answer(correlationId: correlationId, optionId: optionId, outcome: outcome, text: text)
+            }
             conversationSignal += 1
             await reloadConversations()
         } catch {
-            lastError = (error as? MeshError)?.said ?? error.localizedDescription
+            log.error("answer \(correlationId, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            lastError = "Couldn't send your answer. Try again."
         }
     }
 

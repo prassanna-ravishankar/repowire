@@ -5,40 +5,24 @@ import SwiftUI
 /// composer replies to, and text to read in a sheet. One object in the
 /// environment, so a long-press menu reaches it without closures.
 @MainActor @Observable final class ChatContext {
-    /// The message the next send replies to (`in_reply_to`).
+    /// The message the next send replies to (`in_reply_to`), chosen with
+    /// Reply. Never set on its own: an open question waits for its own Reply
+    /// or chips, and a send is a plain message until then.
     var replyTo: ConversationItem?
-    /// The newest open ask the reader chose not to answer from the composer.
-    var dismissedAsk: String?
     /// Select text, in a sheet.
     var reading: ReadText?
     var composing = false
 
     func reply(to item: ConversationItem) {
         replyTo = item
-        dismissedAsk = nil
         composing = true
     }
 
-    /// What the next send replies to, in an agent's conversation: the
-    /// message chosen, else its newest open ask that takes a written answer,
-    /// unless set aside. Chat and the agent's Expanded view answer the same
-    /// way, as the web does.
-    func replyTarget(in items: [ConversationItem]) -> ConversationItem? { replyTo ?? openAsk(in: items) }
+    /// The reply chip's dismiss.
+    func dismissReply() { replyTo = nil }
 
-    /// The reply chip's dismiss: the message chosen, else the open ask.
-    func dismissReply(in items: [ConversationItem]) {
-        if replyTo != nil { replyTo = nil } else { dismissedAsk = openAsk(in: items)?.id }
-    }
-
-    /// Another conversation: nothing chosen, nothing set aside.
-    func reset() {
-        replyTo = nil
-        dismissedAsk = nil
-    }
-
-    private func openAsk(in items: [ConversationItem]) -> ConversationItem? {
-        items.last { $0.isOpenAsk && !$0.takesChips && $0.id != dismissedAsk }
-    }
+    /// Another conversation: nothing chosen.
+    func reset() { replyTo = nil }
 }
 
 /// Text shown in a sheet, for selecting part of it.

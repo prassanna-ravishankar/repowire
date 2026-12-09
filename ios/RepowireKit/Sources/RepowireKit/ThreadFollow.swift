@@ -74,6 +74,13 @@ public struct ThreadFollow: Equatable, Sendable {
         unseen = 0
     }
 
+    /// The reader asked for an earlier message (the open pill): the thread
+    /// stays there, as if they had scrolled up by hand.
+    public mutating func jumpedBack() {
+        holding = true
+        atBottom = false
+    }
+
     /// The rows that arrived at the end, from the ids shown before and after
     /// a change. Anchored on the last row shown before that is still there:
     /// your send settles (its row leaves) in the same read that brings the

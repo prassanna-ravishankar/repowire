@@ -32,6 +32,8 @@ struct ChatView: View {
     /// An older page is going in above: the size-change anchor lets go, so
     /// the rows on screen stay where they are, even on a thread that fits.
     @State private var prepending = false
+    /// The open ask the open pill went to last, so the next tap goes on.
+    @State private var lastOpen: String?
 
     private var key: String? { model.chatKey }
     private var peer: Peer? { key.flatMap(model.peer(id:)) }
@@ -46,9 +48,17 @@ struct ChatView: View {
                 .environment(\.askRoom, room)
                 // The agent's Simplified view; Expanded opens its work.
                 .safeAreaBar(edge: .top) {
-                    if let key, let peer = model.peer(id: key) {
-                        ViewSwitch(current: .simplified) { _ in model.showAgent(peer.peerId) }
+                    VStack(spacing: 0) {
+                        if let key, let peer = model.peer(id: key) {
+                            ViewSwitch(current: .simplified) { _ in model.showAgent(peer.peerId) }
+                        }
+                        if openCount > 0 {
+                            OpenPill(count: openCount) { nextOpen() }
+                                .padding(.bottom, Theme.Space.xs)
+                                .transition(.opacity)
+                        }
                     }
+                    .animation(Theme.Motion.quick, value: openCount)
                 }
                 .toolbar { toolbar }
                 .navigationBarTitleDisplayMode(.inline)
@@ -68,6 +78,7 @@ struct ChatView: View {
             landed = false
             marked = []
             chat.reset()
+            lastOpen = nil
             await feed.reload(model)
         }
         .onChange(of: model.conversationSignal) { Task { await feed.reload(model) } }
@@ -213,6 +224,35 @@ struct ChatView: View {
         }
     }
 
+    // MARK: Open asks
+
+    /// Questions and approvals waiting on the human in this thread: in it,
+    /// or pinned above the composer when older than the pages loaded.
+    private var openCount: Int {
+        Set(feed.items.openAsks.map(\.id)).union(feed.pinned.map(\.id)).count
+    }
+
+    /// The open pill's tap: the oldest open ask in the thread, then the
+    /// next on each tap, round again after the newest. One pinned above the
+    /// composer is already in view.
+    private func nextOpen() {
+        guard let next = feed.items.nextOpenAsk(after: lastOpen) else { return }
+        lastOpen = next.id
+        follow.jumpedBack()
+        withAnimation(Theme.Motion.standard) { position.scrollTo(id: next.id, anchor: .top) }
+        // The lazy stack aims by its estimates for rows it has not drawn,
+        // and falls short at large text (frames: short by a screen, then by
+        // a message). Each try draws the rows on the way, so it aims again
+        // until the ask is the top row, a few times at most.
+        Task {
+            for _ in 0..<6 {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard lastOpen == next.id, visible.first != next.id else { return }
+                position.scrollTo(id: next.id, anchor: .top)
+            }
+        }
+    }
+
     // MARK: Bottom bar
 
     private var bottomBar: some View {
@@ -224,8 +264,8 @@ struct ChatView: View {
             }
             if let key {
                 Composer(
-                    key: key, focused: $chat.composing, attachments: $attachments, replyTo: chat.replyTarget(in: feed.items),
-                    dismissReply: { chat.dismissReply(in: feed.items) }
+                    key: key, focused: $chat.composing, attachments: $attachments, replyTo: chat.replyTo,
+                    dismissReply: { chat.dismissReply() }
                 ) {
                     chat.replyTo = nil
                 }
@@ -327,6 +367,36 @@ private struct ReadWhenSeen: ViewModifier {
 
 /// Back to the newest message: a round glass chip, with how many arrived
 /// while you read.
+/// "2 open": the questions and approvals waiting on you in this thread. A
+/// tap goes to the next one.
+private struct OpenPill: View {
+    let count: Int
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("\(count) open", systemImage: "questionmark.bubble")
+                .font(.footnote.weight(.semibold))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .foregroundStyle(Theme.Palette.onAccent)
+                .padding(.horizontal, Theme.Space.m)
+                .padding(.vertical, Theme.Space.xs)
+                .background(Theme.Palette.accentFill, in: .capsule)
+                .frame(minHeight: Theme.Size.tapTarget)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        // Chrome beside the view switch: at the largest sizes it would take
+        // a third of the thread.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .accessibilityLabel("\(count) open")
+        .accessibilityHint("Goes to the next question waiting on you")
+        .accessibilityIdentifier("conversation.open")
+        .animation(Theme.Motion.quick, value: count)
+    }
+}
+
 private struct JumpButton: View {
     let unseen: Int
     let action: () -> Void

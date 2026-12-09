@@ -80,6 +80,21 @@ import Testing
         #expect(unloaded.map(\.id) == ["inb-1"], "loaded asks show in the thread, other agents' in theirs")
     }
 
+    @Test func `the open pill steps through open asks oldest first and wraps`() {
+        func item(_ id: String, _ kind: ConversationItem.Kind, _ state: String?) -> ConversationItem {
+            ConversationItem(
+                id: id, source: "inbox", kind: kind, peer: "p-a", peerName: "a", from: Party(peerId: "p-a", name: "a", role: "agent"),
+                to: nil, excerpt: id, createdAt: "2026-12-01T00:00:00Z", state: state)
+        }
+        let items = [item("q1", .ask, "open"), item("m", .message, nil), item("q2", .ask, "answered"), item("q3", .ask, "open")]
+        #expect(items.openAsks.map(\.id) == ["q1", "q3"])
+        #expect(items.nextOpenAsk(after: nil)?.id == "q1")
+        #expect(items.nextOpenAsk(after: "q1")?.id == "q3")
+        #expect(items.nextOpenAsk(after: "q3")?.id == "q1", "past the newest, back to the oldest")
+        #expect(items.nextOpenAsk(after: "gone")?.id == "q1", "an answered stop starts over")
+        #expect([item("m", .message, nil)].nextOpenAsk(after: nil) == nil)
+    }
+
     @Test func `oldest first`() {
         let asks = [ask("b", "p", "2026-12-02T00:00:00Z"), ask("a", "p", "2026-12-01T00:00:00Z")]
         #expect(OpenAsk.unloaded(asks, peer: "p", loaded: []).map(\.id) == ["a", "b"])

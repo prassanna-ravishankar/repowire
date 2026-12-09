@@ -110,10 +110,10 @@ import RepowireKit
         pinned = next.filter { open.contains($0.id) && $0.isOpenAsk }
     }
 
-    /// Every open ask answered by chips, loaded or pinned, oldest first:
-    /// what Expanded shows above its composer.
-    var needsChips: [ConversationItem] {
-        (pinned + items.filter { item in !pinned.contains { $0.id == item.id } }).filter { $0.isOpenAsk && $0.takesChips }
+    /// Every open ask, loaded or pinned, oldest first: what Expanded shows
+    /// above its composer, each answered by its own chips or Reply.
+    var needsYou: [ConversationItem] {
+        (pinned + items.filter { item in !pinned.contains { $0.id == item.id } }).filter(\.isOpenAsk)
     }
 
     /// What a bubble shows: the full text once pulled, else the body the

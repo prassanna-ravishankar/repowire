@@ -407,3 +407,16 @@ public struct ConversationSent: Codable, Hashable, Sendable {
         self.duplicate = duplicate
     }
 }
+
+extension [ConversationItem] {
+    /// Questions and approvals waiting on the human, oldest first.
+    public var openAsks: [ConversationItem] { filter(\.isOpenAsk) }
+
+    /// The open pill's next stop: the oldest open ask after the one it last
+    /// went to, else the oldest again.
+    public func nextOpenAsk(after id: String?) -> ConversationItem? {
+        let open = openAsks
+        guard let id, let index = open.firstIndex(where: { $0.id == id }), index + 1 < open.count else { return open.first }
+        return open[index + 1]
+    }
+}

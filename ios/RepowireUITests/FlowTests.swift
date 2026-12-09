@@ -228,21 +228,47 @@ final class FlowTests: XCTestCase {
         pinned.waitToDisappear(10)
     }
 
-    /// A question without options takes a written answer: the composer
-    /// replies to it until you say otherwise.
-    func testTheComposerAnswersAnOpenQuestion() {
+    /// The composer never answers a question by itself: a send is a plain
+    /// message, and the question stays open. Its Reply attaches it, with a
+    /// chip to dismiss, and then a send answers it.
+    func testTheComposerAnswersAQuestionOnlyAfterItsReply() {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.chat(with: "infra")
         let card = app.element("question.ask-infra-1").waitToAppear()
-        app.element("composer.replyTo").waitToAppear()
+        XCTAssertFalse(app.element("composer.replyTo").waitForExistence(timeout: 2), "No question is attached by default")
         let field = app.textViews["composer.text"]
         field.tap()
+        field.typeText("Unrelated: is the backup done?")
+        app.buttons["composer.send"].tap()
+        app.bubble("Unrelated: is the backup done?").waitToAppear(10)
+        XCTAssertTrue(card.exists, "A plain send leaves the question open")
+        app.reveal(card.buttons["question.reply"]).tap()
+        app.element("composer.replyTo").waitToAppear()
+        app.element("composer.reply.dismiss").waitToAppear()
         field.typeText("Yes, after nine")
         app.buttons["composer.send"].tap()
         card.waitToDisappear(10)
         app.bubble("Yes, after nine").waitToAppear()
         app.element("composer.replyTo").waitToDisappear()
+    }
+
+    /// "1 open" under the view switch counts the questions and approvals
+    /// waiting on you here; a tap goes to the oldest, scrolled off or not,
+    /// and the pill leaves once nothing waits.
+    func testTheOpenPillGoesToWhatWaitsOnYou() {
+        let app = XCUIApplication.fixtures(extra: ["-buriedAsk"])
+        app.launch()
+        app.bubble("Release step 12 of 12 is done, and the next one is under way.").waitToAppear()
+        let card = app.element("question.ask-orch-buried")
+        XCTAssertFalse(card.exists && card.isHittable, "The question starts scrolled off")
+        let pill = app.buttons["conversation.open"].waitToAppear()
+        XCTAssertEqual(pill.label, "1 open")
+        pill.tap()
+        let shown = NSPredicate { _, _ in card.exists && card.isHittable }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: shown, object: nil)], timeout: 5), .completed)
+        card.buttons["question.ack"].tap()
+        pill.waitToDisappear(10)
     }
 
     /// Expanded shows a waiting approval above its composer as Chat's card,
@@ -323,10 +349,10 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.element("composer.replyTo").isHittable, "Nor does Expanded's")
     }
 
-    /// Expanded's composer answers as Chat's does: the agent's open question
-    /// that takes a written answer, until you dismiss it to send a new
-    /// message; the answer settles it in Chat.
-    func testExpandedAnswersAnOpenQuestionAsChatDoes() {
+    /// Expanded lists a plain question with the rest that need you; its
+    /// composer sends plain messages until the question's Reply attaches it,
+    /// and the answer settles it in Chat.
+    func testExpandedAnswersAnOpenQuestionByItsReply() {
         let app = XCUIApplication.fixtures()
         app.launch()
         app.tab("Agents")
@@ -338,19 +364,14 @@ final class FlowTests: XCTestCase {
             _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: found, object: nil)], timeout: 10)
             return query.allElementsBoundByIndex.first { $0.isHittable } ?? query.firstMatch
         }
-        XCTAssertTrue(shown("composer.replyTo").isHittable, "Expanded replies to the open question")
-        // Dismissed, the next send is a new message; back, it answers again.
-        shown("composer.reply.dismiss").tap()
-        let gone = NSPredicate { _, _ in
-            !app.descendants(matching: .any).matching(identifier: "composer.replyTo").allElementsBoundByIndex.contains { $0.isHittable }
-        }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: nil)], timeout: 5), .completed)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.reveal(app.buttons["peer.infra"]).tap()
-        XCTAssertTrue(shown("composer.replyTo").isHittable, "A new visit replies to it again")
-        field.tap()
+        let pinned = app.element("agent.needsYou").waitToAppear()
+        let attached = app.descendants(matching: .any).matching(identifier: "composer.replyTo")
+        XCTAssertFalse(attached.allElementsBoundByIndex.contains { $0.isHittable }, "Nothing is attached by default")
+        pinned.buttons["question.reply"].tap()
+        XCTAssertTrue(shown("composer.replyTo").isHittable, "Reply attaches the question")
         field.typeText("Yes, after nine")
         shown("composer.send").tap()
+        let gone = NSPredicate { _, _ in !attached.allElementsBoundByIndex.contains { $0.isHittable } }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: nil)], timeout: 10), .completed)
         app.viewSwitch("Simplified").tap()
         app.bubble("Yes, after nine").waitToAppear(10)

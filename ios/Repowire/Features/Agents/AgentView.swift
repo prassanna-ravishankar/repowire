@@ -129,21 +129,20 @@ struct AgentView: View {
         .safeAreaBar(edge: .top) {
             ViewSwitch(current: .expanded) { _ in model.showChat(model.conversationKey(peer)) }
         }
-        // Chat's composer, answering as Chat does: the agent's newest open
-        // ask that takes a written answer, unless dismissed. A send brings
-        // the reader to the newest work, where it lands as a prompt.
-        // Above it, as on the web: each choice or approval waiting on you, as
-        // Chat's card, answered by its chips; it leaves once answered. While
+        // Chat's composer: a plain send unless a question's Reply attached
+        // it. A send brings the reader to the newest work, where it lands as
+        // a prompt. Above it: each question or approval waiting on you, as
+        // Chat's card, answered by its chips or Reply; it leaves once answered. While
         // you type it steps aside: with the keyboard up it would leave the
         // work no room at large text.
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: Theme.Space.xs) {
-                if !feed.needsChips.isEmpty && !typing {
-                    PinnedAsks(title: "Needs you", items: feed.needsChips, feed: feed, identifier: "agent.needsYou", room: room)
+                if !feed.needsYou.isEmpty && !typing {
+                    PinnedAsks(title: "Needs you", items: feed.needsYou, feed: feed, identifier: "agent.needsYou", room: room)
                 }
                 Composer(
                     key: model.conversationKey(peer), focused: $chat.composing, attachments: $attachments,
-                    replyTo: chat.replyTarget(in: feed.items), dismissReply: { chat.dismissReply(in: feed.items) }
+                    replyTo: chat.replyTo, dismissReply: { chat.dismissReply() }
                 ) {
                     chat.replyTo = nil
                     follow.jumped()
