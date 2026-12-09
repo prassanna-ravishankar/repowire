@@ -51,7 +51,7 @@ The app is not on the App Store yet. Build it onto your iPhone from Xcode: see [
 2. Copy `relay.api_key` from `~/.repowire/config.yaml`.
 3. In the app, enter the relay host (`relay.repowire.io` for the hosted relay) and paste the key. The app checks the key against the relay before saving it to the Keychain.
 
-An app that offers **Scan pairing code** can pair without the key instead. Run `repowire relay pair` on the computer, scan the code it shows (or type it), then approve the phone in the terminal. The phone gets a key of its own, which survives `rotate-key` and which `repowire relay devices revoke` signs out ([CLI](../../reference/cli.md#advanced-relay)).
+An app that offers **Pair with your computer** can pair without the key instead. Run `repowire advanced relay pair` on the computer, scan the code it shows (or type it), then approve the phone in the terminal. The phone gets a key of its own, which survives `rotate-key` and which `repowire advanced relay devices revoke` signs out ([CLI](../../reference/cli.md#advanced-relay)).
 
 To receive notifications, open **Settings (the gear in Chat or Agents) → Turn on notifications**. The app asks for permission there, not at launch. Once permitted, it re-registers its device token on every launch, which keeps the relay's record of whose phone it is current.
 

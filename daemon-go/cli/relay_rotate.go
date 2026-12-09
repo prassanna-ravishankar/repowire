@@ -254,7 +254,7 @@ func printRotatedDevices(asked bool, devices []pairedDevice, revoked int, revoke
 	for _, d := range devices {
 		fmt.Printf("  %s (%s, paired %s)\n", d.Label, d.KeyID, d.CreatedAt)
 	}
-	fmt.Println("Revoke one with `repowire relay devices revoke KEY_ID`, or all of them with rotate-key --revoke-devices.")
+	fmt.Println("Revoke one with `repowire advanced relay devices revoke KEY_ID`, or all of them with rotate-key --revoke-devices.")
 	return revokeErr != ""
 }
 

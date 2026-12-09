@@ -95,6 +95,9 @@ func TestPairApprovesTheDeviceThatClaims(t *testing.T) {
 	if from < 0 || name < from || !strings.Contains(stdout, "If you did not just scan or type this code on your own phone, answer N.") {
 		t.Fatalf("the claim must read where it came from first, then the name, then the warning:\n%s", stdout)
 	}
+	if !strings.Contains(stdout, "Repowire app (Pair with your computer)") || !strings.Contains(stdout, "repowire advanced relay devices revoke ") || strings.Contains(stdout, "repowire relay ") {
+		t.Fatalf("pair must name the app's button and the advanced command:\n%s", stdout)
+	}
 	if !strings.Contains(stdout, "\x1b[38;5;16;48;5;231m") || !strings.Contains(stdout, "Paired \"Prass's iPhone\"") {
 		t.Fatalf("pair output:\n%s", stdout)
 	}

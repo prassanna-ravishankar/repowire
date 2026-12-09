@@ -25,8 +25,8 @@ import (
 // its first claim and grants nothing without the approval below.
 
 const (
-	pairUsage    = "relay pair"
-	devicesUsage = "relay devices [revoke KEY_ID]"
+	pairUsage    = "advanced relay pair"
+	devicesUsage = "advanced relay devices [revoke KEY_ID]"
 	// pairPoll is one long-poll; it stays under relayRotateClient's timeout.
 	pairPoll = 15
 )
@@ -87,7 +87,7 @@ func runPair(argv []string) int {
 	if err := relayRequest(ctx, http.MethodPost, base, "/api/v1/pair", key, nil, &p); err != nil {
 		return fatal(fmt.Errorf("pair: %w", err))
 	}
-	fmt.Println("Scan this with the Repowire app (Scan pairing code). It holds a one-time code, not your relay key.")
+	fmt.Println("Scan this with the Repowire app (Pair with your computer). It holds a one-time code, not your relay key.")
 	printQR(os.Stdout, pairPayload(base, p.Code))
 	fmt.Printf("Or type the code: %s\nIt works once and ends in 5 minutes. Waiting for your phone; Ctrl-C cancels.\n", p.Code)
 
@@ -107,7 +107,7 @@ func runPair(argv []string) int {
 		return fatal(fmt.Errorf("pair: %w", err))
 	}
 	if !yes {
-		fmt.Println("Denied: that device got nothing, and the code is spent. Run `repowire relay pair` again to pair your phone.")
+		fmt.Println("Denied: that device got nothing, and the code is spent. Run `repowire advanced relay pair` again to pair your phone.")
 		return 1
 	}
 	fmt.Println("Approved. Waiting for the device to collect its key...")
@@ -117,7 +117,7 @@ func runPair(argv []string) int {
 	if p.State != "collected" {
 		return pairEnded(p)
 	}
-	fmt.Printf("Paired %q. It has its own key (%s); revoke it any time: repowire relay devices revoke %s\n", p.DeviceName, p.KeyID, p.KeyID)
+	fmt.Printf("Paired %q. It has its own key (%s); revoke it any time: repowire advanced relay devices revoke %s\n", p.DeviceName, p.KeyID, p.KeyID)
 	return 0
 }
 
@@ -184,9 +184,9 @@ func pairStopped(base, key string, p pairState, err error) int {
 func pairEnded(p pairState) int {
 	switch p.State {
 	case "expired":
-		fmt.Println("The pairing expired; nothing was paired. Run `repowire relay pair` again.")
+		fmt.Println("The pairing expired; nothing was paired. Run `repowire advanced relay pair` again.")
 	case "cancelled":
-		fmt.Println("A newer `repowire relay pair` replaced this one; nothing was paired here.")
+		fmt.Println("A newer `repowire advanced relay pair` replaced this one; nothing was paired here.")
 	default:
 		fmt.Printf("The pairing ended (%s); nothing was paired.\n", p.State)
 	}
@@ -266,7 +266,7 @@ func runDevices(argv []string) int {
 
 func printDevices(devices []pairedDevice) {
 	if len(devices) == 0 {
-		fmt.Println("No paired devices. Pair one with: repowire relay pair")
+		fmt.Println("No paired devices. Pair one with: repowire advanced relay pair")
 		return
 	}
 	fmt.Printf("%-18s  %-24s  %-20s  %s\n", "KEY_ID", "NAME", "PAIRED", "CONNECTED")
