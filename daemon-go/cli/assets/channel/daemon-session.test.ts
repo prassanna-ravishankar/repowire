@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterRefusal, attachmentText, connectFrame, formatInboundContent, permissionQuestion, permissionVerdict, type InboundMessage } from "./daemon-session";
+import { afterRefusal, attachmentText, connectFrame, daemonAuthToken, formatInboundContent, permissionQuestion, permissionVerdict, type InboundMessage } from "./daemon-session";
 
 const placement = { circle: "1", circleSource: "tmux" as const, pane: "%3" };
 const opts = { proposedName: "channel", projectPath: "/work/app", authToken: "" };
@@ -76,3 +77,47 @@ describe("permission relay", () => {
     expect(permissionVerdict({ outcome: "cancelled" })).toBeNull();
   });
 });
+
+// #1026: the token comes from the daemon's config, the way the daemon's own
+// loader reads it, not from env that setup put on a command line.
+describe("daemonAuthToken", () => {
+  const home = () => mkdtempSync(join(tmpdir(), "rw-token-"));
+  const withConfig = (text: string) => {
+    const dir = home();
+    const path = join(dir, "config.yaml");
+    writeFileSync(path, text);
+    return { dir, path };
+  };
+
+  test("reads daemon.auth_token from REPOWIRE_CONFIG", () => {
+    const { path } = withConfig("daemon:\n  port: 8377\n  auth_token: from-file\n");
+    expect(daemonAuthToken({ REPOWIRE_CONFIG: path }, "/nowhere")).toBe("from-file");
+  });
+
+  test("reads ~/.repowire/config.yaml by default", () => {
+    const dir = home();
+    const { path } = withConfig("daemon:\n  auth_token: from-home\n");
+    const repowire = join(dir, ".repowire");
+    mkdirSync(repowire);
+    writeFileSync(join(repowire, "config.yaml"), readFileSync(path));
+    expect(daemonAuthToken({}, dir)).toBe("from-home");
+  });
+
+  test("the env overrides the file, as in the daemon", () => {
+    const { path } = withConfig("daemon:\n  auth_token: from-file\n");
+    expect(daemonAuthToken({ REPOWIRE_CONFIG: path, REPOWIRE_AUTH_TOKEN: "legacy" }, "/nowhere")).toBe("legacy");
+    expect(daemonAuthToken({ REPOWIRE_CONFIG: path, REPOWIRE_AUTH_TOKEN: "legacy", REPOWIRE_DAEMON__AUTH_TOKEN: "nested" }, "/nowhere")).toBe("nested");
+  });
+
+  test("no file, no token key, an empty file or a map is no token", () => {
+    expect(daemonAuthToken({ REPOWIRE_CONFIG: "/nowhere/config.yaml" }, "/nowhere")).toBe("");
+    expect(daemonAuthToken({ REPOWIRE_CONFIG: withConfig("daemon:\n  port: 8377\n").path }, "/nowhere")).toBe("");
+    expect(daemonAuthToken({ REPOWIRE_CONFIG: withConfig("").path }, "/nowhere")).toBe("");
+    expect(daemonAuthToken({ REPOWIRE_CONFIG: withConfig("daemon:\n  auth_token: {a: 1}\n").path }, "/nowhere")).toBe("");
+  });
+
+  test("a bare number reads as its text, as the daemon's decoder gives it", () => {
+    expect(daemonAuthToken({ REPOWIRE_CONFIG: withConfig("daemon:\n  auth_token: 12345\n").path }, "/nowhere")).toBe("12345");
+  });
+});
+

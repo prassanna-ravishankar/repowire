@@ -13,14 +13,58 @@
 
 import WebSocket from "ws";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 // -- Config --
 
 const DAEMON_URL = process.env.REPOWIRE_DAEMON_URL ?? "ws://127.0.0.1:8377";
-const AUTH_TOKEN = process.env.REPOWIRE_AUTH_TOKEN ?? "";
 // Proposed name for initial connect; daemon assigns the canonical display_name
 const PROPOSED_NAME = process.env.REPOWIRE_DISPLAY_NAME ?? "channel";
 const PROJECT_PATH = process.cwd();
+
+/**
+ * The daemon's auth token, read the way the daemon's own config loader reads
+ * it: REPOWIRE_DAEMON__AUTH_TOKEN or REPOWIRE_AUTH_TOKEN when set, else
+ * daemon.auth_token in $REPOWIRE_CONFIG or ~/.repowire/config.yaml. Setup
+ * registers this server without the token, so it is in neither a command line
+ * nor ~/.claude.json (#1026). Read at each use: a rotated token is picked up
+ * on the next connect. "" when there is none (an open daemon).
+ */
+export function daemonAuthToken(
+  env: Record<string, string | undefined> = process.env,
+  home: string = homedir(),
+): string {
+  const fromEnv = env.REPOWIRE_DAEMON__AUTH_TOKEN || env.REPOWIRE_AUTH_TOKEN;
+  if (fromEnv) return fromEnv;
+  const path = env.REPOWIRE_CONFIG || join(home, ".repowire", "config.yaml");
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return ""; // no config file: no token configured
+  }
+  const yaml = (globalThis as { Bun?: { YAML?: { parse(s: string): unknown } } }).Bun?.YAML;
+  if (!yaml) {
+    console.error(`repowire: this bun cannot read ${path} (no Bun.YAML); update bun, or the daemon refuses an unauthenticated connect`);
+    return "";
+  }
+  try {
+    const token = (yaml.parse(text) as { daemon?: { auth_token?: unknown } } | null)?.daemon?.auth_token;
+    // A bare number reads as its text, as the daemon's YAML decoder gives it.
+    if (typeof token === "number") return String(token);
+    return typeof token === "string" ? token : "";
+  } catch (error) {
+    console.error(`repowire: could not parse ${path}: ${error}`);
+    return "";
+  }
+}
+
+function authHeader(): Record<string, string> {
+  const token = daemonAuthToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
 
 export interface TmuxPlacement {
   circle: string;
@@ -42,7 +86,7 @@ async function tmuxPlacement(): Promise<TmuxPlacement> {
   try {
     const httpUrl = DAEMON_URL.replace("ws://", "http://").replace("wss://", "https://");
     const response = await fetch(`${httpUrl}/spawn/config`, {
-      headers: AUTH_TOKEN ? { Authorization: `Bearer ${AUTH_TOKEN}` } : {},
+      headers: authHeader(),
     });
     if (response.ok) {
       const config = (await response.json()) as { circle_boundary?: string };
@@ -86,7 +130,7 @@ export function connectFrame(
   claimedPeerId: string | null,
   opts: { proposedName?: string; projectPath?: string; authToken?: string } = {},
 ): Record<string, unknown> {
-  const authToken = opts.authToken ?? AUTH_TOKEN;
+  const authToken = opts.authToken ?? daemonAuthToken();
   return {
     type: "connect",
     display_name: opts.proposedName ?? PROPOSED_NAME,
@@ -306,7 +350,7 @@ export class DaemonSession {
     try {
       const resp = await fetch(`${httpUrl}/questions/ask-blocking`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...(AUTH_TOKEN ? { Authorization: `Bearer ${AUTH_TOKEN}` } : {}) },
+        headers: { "Content-Type": "application/json", ...authHeader() },
         body: JSON.stringify(permissionQuestion(this.displayName, this.sessionId, req)),
       });
       if (!resp.ok) return null;

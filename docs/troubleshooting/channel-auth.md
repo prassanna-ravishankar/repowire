@@ -16,7 +16,8 @@ The channel server starts but immediately exits with an auth error.
 
 - Run `claude /status` and confirm you're signed in via claude.ai, not via API key. If it shows an API key, sign out and back in with `claude /login`.
 - Tokens can rotate. Re-running `claude /login` refreshes them; the channel server picks up the new token on next start.
-- If the daemon is configured with `daemon.auth_token`, re-run `repowire setup --experimental-channels` so the `repowire-channel` entry includes `REPOWIRE_AUTH_TOKEN`.
+- If the daemon is configured with `daemon.auth_token`, the channel server reads it from `~/.repowire/config.yaml` (or `$REPOWIRE_CONFIG`) at each connect. Check that the file is readable by your user and that the token there matches the daemon's. If the server's log says it cannot read the config (no `Bun.YAML`), update bun.
+- An entry written by an older `repowire setup` holds the token as `REPOWIRE_AUTH_TOKEN` in `~/.claude.json`. Re-run `repowire setup --experimental-channels` to replace it with an entry that holds no token.
 
 ## Messages not arriving
 
