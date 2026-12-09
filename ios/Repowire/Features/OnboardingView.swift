@@ -48,6 +48,7 @@ struct OnboardingView: View {
                     pairing = true
                 } label: {
                     Label("Pair with your computer", systemImage: "qrcode.viewfinder")
+                        .foregroundStyle(Theme.Palette.onAccent)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
