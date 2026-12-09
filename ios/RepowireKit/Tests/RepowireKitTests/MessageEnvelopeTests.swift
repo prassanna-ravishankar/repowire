@@ -54,6 +54,15 @@ import Testing
         #expect(error.detail?.contains("/jobs") == true)
     }
 
+    /// Every 409 read as a shared name; one on an ask held on another
+    /// machine told the human the wrong thing (#1146).
+    @Test func `a conflict reads as the daemon's own sentence`() {
+        let held = "Ask ask-1 is held on machine beta (@bob); it closes when answered there."
+        #expect(MeshError.server(status: 409, message: held).errorDescription == held)
+        #expect(MeshError.server(status: 409, message: "").errorDescription == "More than one agent has that name.")
+        #expect(MeshError.server(status: 409, message: "held_elsewhere").errorDescription == "More than one agent has that name.")
+    }
+
     @Test(arguments: [502, 503, 504, 500])
     func `gateway failures never surface raw relay text`(status: Int) {
         let error = MeshError.server(
