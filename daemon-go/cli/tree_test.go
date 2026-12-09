@@ -207,7 +207,9 @@ func TestAnAgentWithoutAPaneNeverActsAsTheHuman(t *testing.T) {
 	asPerson(t)
 	t.Setenv("TMUX_PANE", "")
 	c, got := fakeDaemon(t, http.StatusNotFound)
-	for _, marker := range agentMarkers {
+	// Named here, not read from agentMarkers, so dropping one fails: Claude
+	// Code, Codex, OpenCode, Pi, and the cross-runtime AI_AGENT (#1035).
+	for _, marker := range []string{"CLAUDECODE", "CODEX_CI", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "OPENCODE", "PI_CODING_AGENT", "AI_AGENT"} {
 		t.Setenv(marker, "1")
 		_, stderr := captureOutput(t, func() {
 			if code := replyAs(c, []string{"inb-1", "yes"}); code == 0 {
