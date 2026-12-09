@@ -395,6 +395,10 @@ func (t *WebSocketTransport) Ping(ctx context.Context, id proto.PeerID, timeout 
 
 // ResolvePong hands a pong frame to every Ping waiting on the peer: a pong
 // answers whichever ping it follows, and proves the same liveness to all.
+// A pong may have been produced before a later ping was sent, so its payload
+// can be state from just before that ping. Of today's callers, the spawn
+// readiness check reads none of it; the reconcile sweep reads pane_alive, and
+// acts on a dead pane only after strikes across separate sweeps.
 func (t *WebSocketTransport) ResolvePong(id proto.PeerID, data map[string]any) {
 	t.mu.Lock()
 	waiting := t.pongs[id]
