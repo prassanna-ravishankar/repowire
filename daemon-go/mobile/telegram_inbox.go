@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -332,22 +331,62 @@ func (b *Telegram) clearKeyboard(ctx context.Context, messageID int64) {
 // rendered. handled is false when the message is not an inbox item (or the
 // daemon has no inbox), so the caller treats the text as an ordinary message.
 func (b *Telegram) onReply(ctx context.Context, replyTo int64, text string, messageID int64) (handled bool, err error) {
-	return b.replyOn(ctx, replyTo, text, messageID, false, nil)
+	return b.replyOn(ctx, replyTo, text, messageID, nil)
 }
 
-// onPlainAnswer answers the ask the human just read: plain text answers an
-// open ask only when that ask is the newest message in the chat, the one right
-// before the human's own (message ids in a private chat count both sides).
-// Anything else between them, a later push or the human's own message, means
-// the text is new, so it is a new message to the orchestrator.
-func (b *Telegram) onPlainAnswer(ctx context.Context, text string, messageID int64) (handled bool, err error) {
-	if messageID <= 1 {
-		return false, nil
+// sendPlain sends untargeted text as a new message to the orchestrator. Plain
+// text never answers an ask: only a swipe-Reply on the ask's own message does,
+// as on iOS (#737). When an open ask was the message right above, which plain
+// text used to answer, the bridge says where the text went and how to answer.
+func (b *Telegram) sendPlain(ctx context.Context, text string, messageID int64) error {
+	above := b.openAskAbove(ctx, messageID)
+	sent, err := b.sendConversationSent(ctx, map[string]any{"text": text}, messageID)
+	if err != nil || !sent || above == nil {
+		return err
 	}
-	return b.replyOn(ctx, messageID-1, text, messageID, true, nil)
+	how := "swipe-Reply on it"
+	if question, _ := above["question"].(map[string]any); textField(question, "kind") == "choice" {
+		how = "tap one of its options"
+	}
+	note := "Sent to the orchestrator as a new message. To answer #" + textField(above, "correlation_id") + ", " + how + "."
+	if err := b.call(ctx, "sendMessage", map[string]any{"chat_id": b.chatID, "text": note, "reply_parameters": map[string]any{"message_id": messageID, "allow_sending_without_reply": true}}, nil); err != nil {
+		log.Printf("telegram: not-an-answer note failed: %v", err)
+	}
+	return nil
 }
 
-func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, messageID int64, answerOnly bool, attachments []map[string]any) (handled bool, err error) {
+// openAskAbove is the inbox item rendered as the message right before
+// messageID (message ids in a private chat count both sides) when it is an
+// ask still waiting on the human; nil otherwise, or when the daemon cannot
+// say. It only reads.
+func (b *Telegram) openAskAbove(ctx context.Context, messageID int64) map[string]any {
+	if messageID <= 1 {
+		return nil
+	}
+	above := strconv.FormatInt(messageID-1, 10)
+	var list struct {
+		Items []map[string]any `json:"items"`
+	}
+	resp, err := b.daemon.JSON(ctx, http.MethodGet, "/inbox?surface=telegram&through_ref="+above+"&limit=1", nil, &list)
+	if err != nil || resp.StatusCode >= 300 || len(list.Items) == 0 {
+		return nil
+	}
+	item := list.Items[0]
+	rendered := false
+	pushes, _ := item["pushes"].([]any)
+	for _, raw := range pushes {
+		if push, ok := raw.(map[string]any); ok && textField(push, "surface") == "telegram" && textField(push, "surface_ref") == above {
+			rendered = true
+		}
+	}
+	// answerable is the daemon's one rule for an ask the human can answer now.
+	if !rendered || textField(item, "kind") != "ask" || textField(item, "correlation_id") == "" || item["answerable"] != true {
+		return nil
+	}
+	return item
+}
+
+func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, messageID int64, attachments []map[string]any) (handled bool, err error) {
 	if replyTo == 0 {
 		return false, nil
 	}
@@ -363,17 +402,12 @@ func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, mess
 		// back rather than answering twice or opening a new ask (#725).
 		payload["message_ref"] = strconv.FormatInt(messageID, 10)
 	}
-	if answerOnly {
-		payload["answer_only"] = true
-	}
 	var result map[string]any
 	resp, err := b.daemon.JSON(ctx, http.MethodPost, "/inbox/reply", payload, &result)
 	if err != nil {
 		return true, err
 	}
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusServiceUnavailable || answerOnly && resp.StatusCode >= 300 {
-		// A guessed answer that did not land must not lose the message: it
-		// goes on as ordinary text.
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusServiceUnavailable {
 		return false, nil
 	}
 	if resp.StatusCode >= 300 {
@@ -382,66 +416,8 @@ func (b *Telegram) replyOn(ctx context.Context, replyTo int64, text string, mess
 	if messageID != 0 {
 		_ = b.react(ctx, messageID, reactionSent)
 		b.noteSent(ctx, textField(result, "sent_item"), messageID)
-		if answerOnly {
-			b.confirmEarlierAnswer(ctx, result, replyTo, messageID)
-		}
 	}
 	return true, nil
-}
-
-// confirmEarlierAnswer consumes only the successful operation's snapshot, never
-// a later lookup/cache. Confirmation is one best-effort attempt, not part of the
-// reply transaction: a failed/ambiguous Bot API call must not replay the reply.
-func (b *Telegram) confirmEarlierAnswer(ctx context.Context, result map[string]any, adjacentRef, messageID int64) {
-	if messageID <= 1 || adjacentRef <= 0 || adjacentRef >= messageID || result["ok"] != true {
-		return
-	}
-	action := textField(result, "action")
-	if action != "acked" && action != "answered" {
-		return
-	}
-	if raw, exists := result["duplicate"]; exists {
-		duplicate, valid := raw.(bool)
-		if !valid || duplicate {
-			return
-		}
-	}
-	snapshot, ok := result["answered_earlier"].(map[string]any)
-	if !ok {
-		return
-	}
-	id, cid := textField(snapshot, "item_id"), textField(snapshot, "correlation_id")
-	safeID := func(s string, max int) bool {
-		return s != "" && len(s) <= max && utf8.ValidString(s) && strings.IndexFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
-	}
-	if !safeID(id, 128) || !strings.HasPrefix(id, "inb-") || !safeID(cid, 256) || id != textField(result, "item_id") || cid != textField(result, "correlation_id") {
-		return
-	}
-	excerpt, ok := snapshot["excerpt"].(string)
-	if !ok || len(excerpt) > 800 || !utf8.ValidString(excerpt) || utf8.RuneCountInString(excerpt) > 200 {
-		return
-	}
-	preview := []rune(strings.Join(strings.Fields(excerpt), " "))
-	if len(preview) > 80 {
-		preview = append(preview[:79], '…')
-	}
-	text := "✓ Answered #" + cid
-	if len(preview) > 0 {
-		text += ": " + string(preview)
-	}
-	anchor := messageID
-	if ref, err := strconv.ParseInt(textField(snapshot, "surface_ref"), 10, 64); err == nil && ref > 0 && ref < adjacentRef {
-		anchor = ref
-	}
-	payload := map[string]any{"chat_id": b.chatID, "text": text, "reply_parameters": map[string]any{"message_id": anchor, "allow_sending_without_reply": true}}
-	if err := b.call(ctx, "sendMessage", payload, nil); err != nil {
-		class := "unknown"
-		var te *telegramError
-		if errors.As(err, &te) {
-			class = te.class
-		}
-		log.Printf("telegram: earlier-answer confirmation failed (%s)", class)
-	}
 }
 
 func (b *Telegram) noteShown(id int64) {

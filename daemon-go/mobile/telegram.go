@@ -344,9 +344,7 @@ func (b *Telegram) onUpdate(ctx context.Context, update map[string]any) error {
 			return err
 		}
 	} else if plainText(text) {
-		if handled, err := b.onPlainAnswer(ctx, text, messageID); handled || err != nil {
-			return err
-		}
+		return b.sendPlain(ctx, text, messageID)
 	}
 	return b.onText(ctx, text, messageID)
 }
@@ -464,22 +462,29 @@ var retiredCommands = map[string]bool{"/select": true, "/switch": true, "/clear"
 // once it is in. An unknown outcome is returned, so Telegram redelivers the
 // update and the idempotency key sends it at most once.
 func (b *Telegram) sendConversation(ctx context.Context, payload map[string]any, messageID int64) error {
+	_, err := b.sendConversationSent(ctx, payload, messageID)
+	return err
+}
+
+// sendConversationSent is sendConversation that also says whether the
+// message went in.
+func (b *Telegram) sendConversationSent(ctx context.Context, payload map[string]any, messageID int64) (sent bool, err error) {
 	ref := ""
 	if messageID != 0 {
 		ref = strconv.FormatInt(messageID, 10)
 	}
 	failure, item, err := chatSend(ctx, b.daemon, "telegram", ref, ref, payload)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if failure != "" {
-		return b.send(ctx, "✗ "+failure, nil)
+		return false, b.send(ctx, "✗ "+failure, nil)
 	}
 	if messageID != 0 {
 		_ = b.react(ctx, messageID, reactionSent)
 		b.noteSent(ctx, item, messageID)
 	}
-	return nil
+	return true, nil
 }
 
 // onForward passes the item the human swipe-replied to on to another agent
@@ -520,7 +525,7 @@ func (b *Telegram) onPhoto(ctx context.Context, fileID, caption string, messageI
 	}
 	// A swipe-reply with a photo replies on that item, as text does; one the
 	// bot did not render goes on as a new message.
-	if handled, err := b.replyOn(ctx, replyTo, strings.TrimSpace(caption), messageID, false, []map[string]any{attachment}); handled || err != nil {
+	if handled, err := b.replyOn(ctx, replyTo, strings.TrimSpace(caption), messageID, []map[string]any{attachment}); handled || err != nil {
 		return err
 	}
 	// A photo is a message like any other: to the orchestrator, or to @name

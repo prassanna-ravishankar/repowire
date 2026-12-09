@@ -562,76 +562,154 @@ func plainUpdate(messageID int64, text string) map[string]any {
 	}}
 }
 
-// Plain text right under an ask answers it: the bridge names the message
-// before the human's own and asks the daemon to act only on an open ask.
-func TestTelegramPlainTextAnswersTheAskRightAboveIt(t *testing.T) {
+// aboveDaemon is a daemon whose inbox has item rendered as Telegram message
+// 500 when item is not nil; it records every request.
+func aboveDaemon(t *testing.T, item string) (*httptest.Server, <-chan capturedRequest) {
+	t.Helper()
+	requests := make(chan capturedRequest, 20)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		requests <- capturedRequest{method: r.Method, path: r.URL.RequestURI(), payload: payload}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/inbox" && r.URL.Query().Get("through_ref") == "500" && item != "":
+			_, _ = w.Write([]byte(`{"items":[` + item + `]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/inbox":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		case r.URL.Path == "/conversation":
+			_, _ = w.Write([]byte(`{"id":"inb-sent"}`))
+		default:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server, requests
+}
+
+const openAskAt500 = `{"id":"inb-q","kind":"ask","correlation_id":"ask-7","text":"merge it?","replied":false,"answerable":true,"pushes":[{"surface":"telegram","status":"pushed","surface_ref":"500"}]}`
+
+// drain returns every request the daemon saw.
+func drain(requests <-chan capturedRequest) []capturedRequest {
+	var out []capturedRequest
+	for len(requests) > 0 {
+		out = append(out, <-requests)
+	}
+	return out
+}
+
+// #737: plain text right under an open ask does not answer it, as on iOS.
+// It goes to the orchestrator as a new message, and the bot says so and how
+// to answer.
+func TestTelegramPlainTextUnderAnAskIsANewMessageAndSaysSo(t *testing.T) {
 	api := newFakeTelegramAPI(t, nil)
-	daemon, requests := fakeInboxDaemon(t, http.StatusOK)
+	daemon, requests := aboveDaemon(t, openAskAt500)
 	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
 	if err := bot.onUpdate(context.Background(), plainUpdate(501, "go")); err != nil {
 		t.Fatal(err)
 	}
-	req := nextAction(requests)
-	if req.path != "/inbox/reply" || req.payload["surface_ref"] != "500" || req.payload["ref"] != "501" ||
-		req.payload["answer_only"] != true || req.payload["text"] != "go" {
-		t.Fatalf("plain answer = %+v", req)
-	}
-	for len(requests) > 0 {
-		if extra := <-requests; extra.path == "/ask" {
-			t.Fatalf("an answered ask must not also send an ask: %+v", extra)
+	var sends int
+	for _, req := range drain(requests) {
+		if req.path == "/inbox/reply" || req.payload["answer_only"] != nil {
+			t.Fatalf("plain text tried to answer: %+v", req)
 		}
-	}
-}
-
-// When the message above is not an open ask, plain text is a new message to
-// the orchestrator.
-func TestTelegramPlainTextWithNoAskAboveIsANewMessage(t *testing.T) {
-	api := newFakeTelegramAPI(t, nil)
-	daemon, requests := fakeInboxDaemon(t, http.StatusNotFound)
-	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
-	if err := bot.onUpdate(context.Background(), plainUpdate(501, "new topic")); err != nil {
-		t.Fatal(err)
-	}
-	if req := nextAction(requests); req.path != "/inbox/reply" || req.payload["answer_only"] != true {
-		t.Fatalf("first request = %+v", req)
-	}
-	if send := nextAction(requests); send.path != "/conversation" || send.payload["to"] != nil || send.payload["text"] != "new topic" {
-		t.Fatalf("fallback = %+v", send)
-	}
-}
-
-// A plain answer the daemon refuses for any reason (a choice question needs
-// an option) never loses the message: it goes on as a new message.
-func TestTelegramRefusedPlainAnswerStillSendsTheMessage(t *testing.T) {
-	api := newFakeTelegramAPI(t, nil)
-	daemon, requests := fakeInboxDaemon(t, http.StatusUnprocessableEntity)
-	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
-	if err := bot.onUpdate(context.Background(), plainUpdate(501, "what's the status?")); err != nil {
-		t.Fatal(err)
-	}
-	if req := nextAction(requests); req.path != "/inbox/reply" {
-		t.Fatalf("first request = %+v", req)
-	}
-	if send := nextAction(requests); send.path != "/conversation" || send.payload["text"] != "what's the status?" {
-		t.Fatalf("fallback = %+v", send)
-	}
-}
-
-// Addressed text, commands and a swipe-reply that matched nothing never try
-// the message above.
-func TestTelegramPlainAnswerSkipsAddressedText(t *testing.T) {
-	for _, update := range []map[string]any{plainUpdate(501, "@beta hi"), plainUpdate(501, "/peers"), replyUpdate(9)} {
-		api := newFakeTelegramAPI(t, nil)
-		daemon, requests := fakeInboxDaemon(t, http.StatusNotFound)
-		bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
-		if err := bot.onUpdate(context.Background(), update); err != nil {
-			t.Fatal(err)
-		}
-		for len(requests) > 0 {
-			if req := <-requests; req.payload["answer_only"] != nil {
-				t.Fatalf("%v tried a plain answer: %+v", update["message"], req)
+		if req.path == "/conversation" {
+			sends++
+			if req.payload["text"] != "go" || req.payload["to"] != nil {
+				t.Fatalf("send = %+v", req.payload)
 			}
 		}
+	}
+	if sends != 1 {
+		t.Fatalf("sends = %d, want 1", sends)
+	}
+	sent := api.sent()
+	if len(sent) != 1 {
+		t.Fatalf("bot messages = %+v", sent)
+	}
+	reply, _ := sent[0].payload["reply_parameters"].(map[string]any)
+	if text, _ := sent[0].payload["text"].(string); text != "Sent to the orchestrator as a new message. To answer #ask-7, swipe-Reply on it." || reply["message_id"] != float64(501) {
+		t.Fatalf("note = %+v", sent[0].payload)
+	}
+}
+
+// A choice question is answered by its options, so the note says that.
+func TestTelegramPlainTextUnderAChoiceNamesItsOptions(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	choice := strings.Replace(openAskAt500, `"replied":false,`, `"replied":false,"question":{"kind":"choice"},`, 1)
+	daemon, _ := aboveDaemon(t, choice)
+	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
+	if err := bot.onUpdate(context.Background(), plainUpdate(501, "go")); err != nil {
+		t.Fatal(err)
+	}
+	if sent := api.sent(); len(sent) != 1 || !strings.HasSuffix(sent[0].payload["text"].(string), "To answer #ask-7, tap one of its options.") {
+		t.Fatalf("note = %+v", sent)
+	}
+}
+
+// Anything else right above (nothing the inbox rendered, an answered ask, a
+// note, an item whose own message is further up) leaves the send quiet: the
+// 👍 only.
+func TestTelegramPlainTextWithNoOpenAskAboveStaysQuiet(t *testing.T) {
+	for name, item := range map[string]string{
+		"nothing":   "",
+		"answered":  strings.Replace(openAskAt500, `"replied":false,"answerable":true`, `"replied":true,"answerable":false`, 1),
+		"withdrawn": strings.Replace(openAskAt500, `"answerable":true`, `"answerable":false,"resolution":"withdrawn"`, 1),
+		"note":      strings.Replace(openAskAt500, `"kind":"ask"`, `"kind":"notify"`, 1),
+		"older":     strings.Replace(openAskAt500, `"surface_ref":"500"`, `"surface_ref":"498"`, 1),
+	} {
+		api := newFakeTelegramAPI(t, nil)
+		daemon, requests := aboveDaemon(t, item)
+		bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
+		if err := bot.onUpdate(context.Background(), plainUpdate(501, "new topic")); err != nil {
+			t.Fatal(err)
+		}
+		var sends int
+		for _, req := range drain(requests) {
+			if req.path == "/conversation" {
+				sends++
+			}
+		}
+		if sends != 1 || len(api.sent()) != 0 {
+			t.Fatalf("%s: sends=%d bot messages=%+v", name, sends, api.sent())
+		}
+	}
+}
+
+// A send the daemon refused gets its failure, never the not-an-answer note.
+func TestTelegramRefusedPlainSendGetsNoNote(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Query().Get("through_ref") == "500":
+			_, _ = w.Write([]byte(`{"items":[` + openAskAt500 + `]}`))
+		case r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"code":"no_orchestrator"}`))
+		}
+	}))
+	t.Cleanup(daemon.Close)
+	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
+	if err := bot.onUpdate(context.Background(), plainUpdate(501, "go")); err != nil {
+		t.Fatal(err)
+	}
+	if sent := api.sent(); len(sent) != 1 || !strings.Contains(sent[0].payload["text"].(string), "No orchestrator") {
+		t.Fatalf("bot messages = %+v", sent)
+	}
+}
+
+// A swipe-Reply on the ask's own message still answers it.
+func TestTelegramSwipeReplyStillAnswersTheAsk(t *testing.T) {
+	api := newFakeTelegramAPI(t, nil)
+	daemon, requests := fakeInboxDaemon(t, http.StatusOK)
+	bot, _ := newSurfaceBot(t, api.URL, daemon.URL)
+	if err := bot.onUpdate(context.Background(), replyUpdate(499)); err != nil {
+		t.Fatal(err)
+	}
+	req := nextAction(requests)
+	if req.path != "/inbox/reply" || req.payload["surface_ref"] != "499" || req.payload["answer_only"] != nil {
+		t.Fatalf("reply = %+v", req)
 	}
 }
 
