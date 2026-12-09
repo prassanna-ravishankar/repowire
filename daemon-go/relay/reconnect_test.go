@@ -101,3 +101,50 @@ func TestDaemonReconnectsQuicklyAfterARelayRestart(t *testing.T) {
 		t.Fatalf("reconnect after 1012 took %s", took)
 	}
 }
+
+// While dials get a 5xx (the load balancer is up, its backend is coming
+// back) the backoff stops at 10s; other failures still reach 30s.
+func TestReconnectPolicyCapsA5xxDialAt10s(t *testing.T) {
+	now := time.Now()
+	unavailable := dialStatusError{status: http.StatusServiceUnavailable, err: errors.New("expected handshake response status code 101 but got 503")}
+	p := reconnectPolicy{backoff: initialBackoff}
+	var got []time.Duration
+	for range 7 {
+		got = append(got, p.next(unavailable, false, now, noJitter))
+	}
+	want := []time.Duration{1 * time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second, 10 * time.Second, 10 * time.Second}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("5xx backoff = %v, want %v", got, want)
+		}
+	}
+	// A backoff grown on other failures drops to the cap at the first 5xx.
+	p = reconnectPolicy{backoff: initialBackoff}
+	for range 6 {
+		p.next(errors.New("connection refused"), false, now, noJitter)
+	}
+	if d := p.next(errors.New("connection refused"), false, now, noJitter); d != maxBackoff {
+		t.Fatalf("other failures reach %s, want %s", d, maxBackoff)
+	}
+	if d := p.next(unavailable, false, now, noJitter); d != unavailableBackoff {
+		t.Fatalf("first 5xx after a long backoff waits %s, want %s", d, unavailableBackoff)
+	}
+	// A 4xx is not the relay coming back.
+	if relayUnavailable(dialStatusError{status: http.StatusForbidden, err: errors.New("403")}) {
+		t.Fatal("a 403 counted as unavailable")
+	}
+}
+
+// A dial the relay's side answers with a 503 is reported with its status,
+// and its message is the dial's own.
+func TestADial503IsReportedAsUnavailable(t *testing.T) {
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "unconditional drop overload", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(relay.Close)
+	c := NewClient("ws"+strings.TrimPrefix(relay.URL, "http"), "rw_test", "d1", "http://127.0.0.1:1")
+	connected, err := c.connectAndServe(context.Background())
+	if connected || !relayUnavailable(err) || !strings.Contains(err.Error(), "503") {
+		t.Fatalf("connected=%v err=%v", connected, err)
+	}
+}
