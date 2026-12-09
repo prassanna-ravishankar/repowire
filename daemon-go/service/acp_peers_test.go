@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/acp"
 	"github.com/repowire/repowire/daemon-go/birthcert"
 	"github.com/repowire/repowire/daemon-go/internal/acptest"
 	"github.com/repowire/repowire/daemon-go/internal/statetest"
@@ -45,16 +46,6 @@ func (r *acpRegistryFake) GetPeer(id proto.PeerID) (*proto.Peer, bool) {
 	defer r.mu.Unlock()
 	p, ok := r.peers[id]
 	return p, ok
-}
-
-func (r *acpRegistryFake) GetAllPeers() []*proto.Peer {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := []*proto.Peer{}
-	for _, p := range r.peers {
-		out = append(out, p)
-	}
-	return out
 }
 
 func (r *acpRegistryFake) ReportStatus(_ context.Context, id proto.PeerID, s *proto.PeerStatus, ts *proto.TurnState) error {
@@ -157,6 +148,7 @@ func acpWait(t *testing.T, what string, ok func() bool) {
 }
 
 type acpRig struct {
+	grants *ApprovalGrants
 	plug   *ACPPeers
 	reg    *acpRegistryFake
 	asks   *AskTracker
@@ -170,7 +162,8 @@ func newACPRig(t *testing.T) *acpRig {
 	t.Setenv("HOME", t.TempDir())
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	rig := &acpRig{reg: newACPRegistryFake(), asks: NewAskTracker(0), events: &acpEvents{}, chat: &chatLog{}, dir: t.TempDir()}
-	questions := NewBlockingQuestions(rig.asks, rig.events, &ApprovalGrants{})
+	rig.grants = &ApprovalGrants{}
+	questions := NewBlockingQuestions(rig.asks, rig.events, rig.grants)
 	rig.plug = NewACPPeers(rig.reg, store, rig.asks, questions, rig.chat.record, "/usr/bin/true")
 	t.Cleanup(func() { rig.plug.Close(context.Background()) })
 	return rig
@@ -274,20 +267,23 @@ func TestACPPermissionIsTheHumansChoice(t *testing.T) {
 	}{
 		{"allowed", Answer{Outcome: "answered", OptionID: optionID("yes")}, `"optionId":"yes"`},
 		{"denied", Answer{Outcome: "denied"}, `"optionId":"no"`},
-		{"an option the agent never offered", Answer{Outcome: "answered", OptionID: optionID(AllowSessionOption)}, `"optionId":"no"`},
+		{"for this session, from no human, allows once", Answer{Outcome: "answered", OptionID: optionID(AllowSessionOption)}, `"optionId":"yes"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newACPRig(t)
-			_, p := rig.mustSpawn(t)
+			spawned, p := rig.mustSpawn(t)
 			p.enqueue(acpTurn{text: "permission"})
 			cid := rig.events.question(t)
 			ask, ok := rig.asks.Get(cid)
 			if !ok || ask.Question["scope"] != "tool_permission" || ask.Text != "Allow Run tests?" {
 				t.Fatalf("question %+v", ask)
 			}
-			if tc.answer.OptionID != nil && *tc.answer.OptionID == AllowSessionOption {
-				// Not one of the agent's options: offer it the way a caller could.
-				ask.Question["options"] = append(ask.Question["options"].([]any), map[string]any{"id": AllowSessionOption, "title": "Session"})
+			var ids []string
+			for _, o := range ask.Question["options"].([]any) {
+				ids = append(ids, o.(map[string]any)["id"].(string))
+			}
+			if strings.Join(ids, ",") != "yes,no,"+AllowSessionOption {
+				t.Fatalf("options %v: the agent's own, then allow for this session", ids)
 			}
 			if _, err := rig.asks.Answer(context.Background(), cid, tc.answer); err != nil {
 				t.Fatalf("answer: %v", err)
@@ -296,7 +292,37 @@ func TestACPPermissionIsTheHumansChoice(t *testing.T) {
 			if !strings.Contains(turns[1], tc.want) {
 				t.Fatalf("the agent got %q, want %s", turns[1], tc.want)
 			}
+			if grants := rig.grants.List(string(spawned.PeerID)); len(grants) != 0 {
+				t.Fatalf("only the human grants a session: %v", grants)
+			}
 		})
+	}
+}
+
+// The human's "for this session" allows the tool now and answers its later
+// requests in the session without asking again.
+func TestACPAHumansSessionGrantAnswersTheToolsNextRequest(t *testing.T) {
+	rig := newACPRig(t)
+	spawned, p := rig.mustSpawn(t)
+	p.enqueue(acpTurn{text: "permission"})
+	cid := rig.events.question(t)
+	rig.grants.Intend(cid, "dashboard") // as the answer route does for the human
+	if _, err := rig.asks.Answer(context.Background(), cid, Answer{Outcome: "answered", OptionID: optionID(AllowSessionOption)}); err != nil {
+		t.Fatal(err)
+	}
+	p.enqueue(acpTurn{text: "permission"})
+	turns := rig.chat.waitFor(t, 4)
+	if !strings.Contains(turns[1], `"optionId":"yes"`) || !strings.Contains(turns[3], `"optionId":"yes"`) {
+		t.Fatalf("turns %q: both requests allowed", turns)
+	}
+	rig.events.mu.Lock()
+	asked := len(rig.events.asks)
+	rig.events.mu.Unlock()
+	if asked != 1 {
+		t.Fatalf("the human was asked %d times, want once", asked)
+	}
+	if grants := rig.grants.List(string(spawned.PeerID)); len(grants) != 1 || grants[0].Tool != "Run tests" {
+		t.Fatalf("grants %+v", grants)
 	}
 }
 
@@ -391,8 +417,8 @@ func TestACPSignInIsTheUsersToDo(t *testing.T) {
 	if _, err := rig.spawn(t, dir); !errors.Is(err, ErrACPSignIn) {
 		t.Fatalf("spawn: %v", err)
 	}
-	if peers := rig.reg.GetAllPeers(); len(peers) != 0 {
-		t.Fatalf("a failed spawn registered %v", peers)
+	if len(rig.reg.peers) != 0 {
+		t.Fatalf("a failed spawn registered %v", rig.reg.peers)
 	}
 }
 
@@ -406,18 +432,6 @@ func TestACPCloseTakesEveryPeerOfflineAndRefusesNewOnes(t *testing.T) {
 	}
 	if _, err := rig.spawn(t, rig.dir); err == nil {
 		t.Fatal("a closed plug must refuse to spawn")
-	}
-}
-
-func TestACPReleaseOrphansOfflinesOnlyAPreviousDaemonsAgents(t *testing.T) {
-	rig := newACPRig(t)
-	rig.reg.peers["orphan"] = &proto.Peer{PeerID: "orphan", Status: proto.StatusOnline, Metadata: map[string]any{"in_process": ACPInProcess}}
-	rig.reg.peers["gone"] = &proto.Peer{PeerID: "gone", Status: proto.StatusOffline, Metadata: map[string]any{"in_process": ACPInProcess}}
-	rig.reg.peers["hooked"] = &proto.Peer{PeerID: "hooked", Status: proto.StatusOnline}
-	spawned, _ := rig.mustSpawn(t)
-	rig.plug.ReleaseOrphans(context.Background())
-	if _, off := rig.reg.seen(); off != "orphan:false:daemon_restarted" {
-		t.Fatalf("offline %q; %s must stay", off, spawned.PeerID)
 	}
 }
 
@@ -486,5 +500,39 @@ func TestACPArgvPutsAcpAfterTheProgram(t *testing.T) {
 		if _, err := acpArgv(bad); err == nil {
 			t.Errorf("%q must not parse", bad)
 		}
+	}
+}
+
+func TestACPShimTalksToTheDaemonThatStartedIt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("REPOWIRE_CONFIG", filepath.Join(home, "daemon.yaml"))
+	got := map[string]string{}
+	for _, v := range shimEnv(proto.AgentAntigravity) {
+		got[v.Name] = v.Value
+	}
+	if got["REPOWIRE_BACKEND"] != "antigravity" || got["REPOWIRE_CONFIG"] != filepath.Join(home, "daemon.yaml") || got["HOME"] != home || len(got) != 3 {
+		t.Fatalf("shim env %v", got)
+	}
+}
+
+// "For this session" is the daemon's grant, never the agent's own
+// allow_always, which would outlive the session the human chose.
+func TestACPSessionAllowIsTheAgentsAllowOnce(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	got := make(chan acp.PermissionOutcome, 1)
+	go func() {
+		got <- p.permission(context.Background(), acp.PermissionRequest{
+			SessionID: p.session, ToolCall: acp.ToolCall{ID: "t9", Title: "Edit file"},
+			Options: []acp.PermissionOption{{ID: "always", Name: "Always", Kind: "allow_always"}, {ID: "once", Name: "Once", Kind: "allow_once"}, {ID: "no", Name: "No", Kind: "reject_once"}},
+		})
+	}()
+	cid := rig.events.question(t)
+	if _, err := rig.asks.Answer(context.Background(), cid, Answer{Outcome: "answered", OptionID: optionID(AllowSessionOption)}); err != nil {
+		t.Fatal(err)
+	}
+	if out := <-got; out.OptionID != "once" {
+		t.Fatalf("the agent got %q, want its allow_once", out.OptionID)
 	}
 }

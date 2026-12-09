@@ -538,11 +538,9 @@ func runDaemon() {
 	// Reviews defaults its JSON store at Routes() time if unset; leave it.
 
 	// Runtimes the daemon runs itself over ACP (agy): no pane and no hooks.
-	// A previous daemon's are gone with it: take them offline first.
 	selfExe, _ := os.Executable()
 	acpPeers := service.NewACPPeers(reg, store, asks, h.BlockingQuestions(), h.RecordChatTurn, selfExe)
 	h.WithACPPeers(acpPeers)
-	acpPeers.ReleaseOrphans(ctx)
 
 	// Restored remote-origin asks settle durably on close even with the relay
 	// off, so a later relay-on start cannot bring an answered one back (#729).

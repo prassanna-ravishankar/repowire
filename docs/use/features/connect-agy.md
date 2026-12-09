@@ -29,14 +29,14 @@ Repowire runs agy itself, over the Agent Client Protocol (ACP). **An agy peer ha
 - **Identity.** The daemon issues the peer's birth certificate, bound to the agy process id. The MCP shim is a child of that process and finds the certificate by its parent pid. At the start of a turn, the daemon issues a fresh certificate once the current one is past half its 24-hour life.
 - **Delivery.** A message becomes the peer's next prompt. It is accepted as soon as it is queued (`acp prompt queued`) and runs when the current turn ends; it never interrupts a turn. The queue holds 64 messages; past that, a delivery is rejected and the sender is told.
 - **Status and chat.** The peer is busy while a prompt runs and online when it ends. The prompt and the reply, with the names of the tools it called, appear on the dashboard as chat turns.
-- **Permissions.** When agy asks to run a tool, the request becomes a blocking `tool_permission` question for the human (dashboard, Telegram or Slack), offering agy's own options. With no answer within 45 seconds, agy gets its reject option. If agy cancels the turn, the question is withdrawn.
+- **Permissions.** agy asks before every tool call, including Repowire's own tools. Each request becomes a blocking `tool_permission` question for the human (dashboard, Telegram or Slack). It offers agy's own options plus **Allow for this session**. That choice allows the call once on agy's side (never agy's own "always"). It also records an approval grant, so later requests for the same tool in the session are allowed without asking. Only the human can grant a session; from anyone else it allows once. Grants are listed and revoked through `/peers/{name}/approval-grants`. With no answer within 45 seconds, agy gets its reject option. If agy cancels the turn, the question is withdrawn.
 - **Open asks.** A turn that ends with asks still open gets one reminder prompt, as Claude's Stop hook gives.
 
 ## Lifecycle
 
 - **Kill** stops the process group: SIGTERM, then SIGKILL after 5 seconds.
 - **An agy process that exits on its own** takes the peer offline (`acp_exited`). The peer can be reclaimed.
-- **Stopping the daemon** stops every agy peer. When the daemon starts again, it marks the previous daemon's agy peers offline (`daemon_restarted`). It does not resume them.
+- **Stopping the daemon** stops every agy peer and takes it offline. If the daemon dies without stopping, agy exits too, because its stdin closes. Either way the peer is not resumed when the daemon starts again; spawn it again.
 - **Restart is refused.** Restart is a pane operation. Kill the peer and spawn it again.
 
 ## Trust

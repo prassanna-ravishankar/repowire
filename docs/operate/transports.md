@@ -51,9 +51,9 @@ agy runs over the Agent Client Protocol, and it is the one runtime the daemon ru
 
 - A delivery is queued as the peer's next ACP prompt and acknowledged `accepted` once queued. It runs when the current turn ends and never interrupts one.
 - Busy and online come from the prompt's start and end. Chat turns come from the session's own updates.
-- An ACP permission request becomes a blocking `tool_permission` question for the human. No answer within 45 seconds gives the agent its reject option.
+- An ACP permission request becomes a blocking `tool_permission` question for the human, offering the agent's options plus "Allow for this session", which records an approval grant. No answer within 45 seconds gives the agent its reject option.
 - The daemon issues the peer's birth certificate, bound to the agent's process id. The agent's `repowire mcp` shim finds it by its parent pid.
-- There is no hook, WebSocket or liveness ping. The process is the evidence: when it exits, the peer goes offline (`acp_exited`). When the daemon stops, it stops these agents. At its next start it marks the previous daemon's ACP peers offline (`daemon_restarted`) without resuming them. Restart is refused, since it needs a pane.
+- There is no hook, WebSocket or liveness ping. The process is the evidence: when it exits, the peer goes offline (`acp_exited`). When the daemon stops, it stops these agents, and an agent whose daemon dies exits as its stdin closes. They are not resumed when the daemon starts again. Restart is refused, since it needs a pane.
 
 See [Antigravity (agy)](../use/features/connect-agy.md).
 

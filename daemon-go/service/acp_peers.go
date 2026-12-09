@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/repowire/repowire/daemon-go/acp"
+	"github.com/repowire/repowire/daemon-go/config"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/state"
@@ -47,7 +48,6 @@ const ACPInProcess = "acp"
 type acpRegistry interface {
 	AllocateAndRegister(ctx context.Context, p peer.AllocateParams) (proto.PeerID, proto.DisplayName, error)
 	GetPeer(id proto.PeerID) (*proto.Peer, bool)
-	GetAllPeers() []*proto.Peer
 	ReportStatus(ctx context.Context, id proto.PeerID, status *proto.PeerStatus, ts *proto.TurnState) error
 	MarkOfflineWithReason(ctx context.Context, id proto.PeerID, terminal bool, reason string) (int, error)
 	TouchLastSeen(ctx context.Context, identifier string, circle *string) (bool, error)
@@ -153,7 +153,7 @@ func (a *ACPPeers) Spawn(ctx context.Context, s ACPSpawn) (ACPSpawned, error) {
 	if _, err := proc.Initialize(startCtx); err != nil {
 		return fail(fmt.Errorf("acp initialize: %w", err))
 	}
-	server := acp.MCPServer{Name: "repowire", Command: a.mcp, Args: []string{"mcp"}, Env: []acp.EnvVariable{{Name: "REPOWIRE_BACKEND", Value: string(s.Backend)}}}
+	server := acp.MCPServer{Name: "repowire", Command: a.mcp, Args: []string{"mcp"}, Env: shimEnv(s.Backend)}
 	session, err := proc.NewSession(startCtx, s.Path, []acp.MCPServer{server})
 	if err != nil {
 		return fail(fmt.Errorf("acp session/new: %w", err))
@@ -210,7 +210,8 @@ func (a *ACPPeers) StopPeer(ctx context.Context, p *proto.Peer) error {
 }
 
 // Close stops every peer as the daemon shuts down; each goes offline,
-// reclaimable, since its process does not outlive the daemon.
+// reclaimable. A daemon that dies without Close takes its agents with it:
+// their stdin closes, and the next daemon starts with no live peers.
 func (a *ACPPeers) Close(ctx context.Context) {
 	a.mu.Lock()
 	a.closed = true
@@ -222,18 +223,6 @@ func (a *ACPPeers) Close(ctx context.Context) {
 	for _, p := range peers {
 		_ = p.stop(ctx)
 		_, _ = a.reg.MarkOfflineWithReason(ctx, p.id, false, "daemon_stopped")
-	}
-}
-
-// ReleaseOrphans takes offline the plug's peers a previous daemon left
-// registered: their processes ended with it, and with no WebSocket nothing
-// else would notice.
-func (a *ACPPeers) ReleaseOrphans(ctx context.Context) {
-	for _, p := range a.reg.GetAllPeers() {
-		if p.Metadata["in_process"] != ACPInProcess || a.get(p.PeerID) != nil || p.Status == proto.StatusOffline {
-			continue
-		}
-		_, _ = a.reg.MarkOfflineWithReason(ctx, p.PeerID, false, "daemon_restarted")
 	}
 }
 
@@ -441,14 +430,19 @@ func (p *acpPeer) update(u acp.Update) {
 }
 
 // permission asks the human, as a blocking tool-permission question, which
-// of the agent's options to take. Nobody answering denies; a cancelled turn
-// withdraws the question.
+// of the agent's options to take. Where the agent can be allowed once, the
+// human may also allow the tool for this session: a grant (ApprovalGrants)
+// that answers the same tool's later requests at once. Nobody answering
+// denies; a cancelled turn withdraws the question.
 func (p *acpPeer) permission(ctx context.Context, req acp.PermissionRequest) acp.PermissionOutcome {
-	reject := ""
-	options := make([]BlockingOption, 0, len(req.Options))
+	allow, reject := "", ""
+	options := make([]BlockingOption, 0, len(req.Options)+1)
 	for _, o := range req.Options {
 		options = append(options, BlockingOption{ID: o.ID, Title: o.Name})
-		if reject == "" && (o.Kind == "reject_once" || o.Kind == "reject_always") {
+		switch {
+		case allow == "" && o.Kind == "allow_once":
+			allow = o.ID
+		case reject == "" && (o.Kind == "reject_once" || o.Kind == "reject_always"):
 			reject = o.ID
 		}
 	}
@@ -456,23 +450,31 @@ func (p *acpPeer) permission(ctx context.Context, req acp.PermissionRequest) acp
 	if title == "" {
 		title = req.ToolCall.Kind
 	}
-	cid := "ask-acp-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-	answer, err := p.plug.questions.Ask(ctx, BlockingQuestion{
-		Prompt: "Allow " + title + "?", Options: options, Scope: "tool_permission", CorrelationID: cid,
-		Origin: "acp", From: string(p.id), Metadata: map[string]any{"tool_name": title, "session_id": p.session},
-	})
+	q := BlockingQuestion{
+		Prompt: "Allow " + title + "?", Options: options, Scope: "tool_permission",
+		CorrelationID: "ask-acp-" + strings.ReplaceAll(uuid.NewString()[:8], "-", ""),
+		Origin:        "acp", From: string(p.id), Metadata: map[string]any{"tool_name": title, "session_id": p.session},
+	}
+	if allow != "" {
+		q.Options = append(q.Options, BlockingOption{ID: AllowSessionOption, Title: "Allow for this session"})
+		q.Grant = &GrantKey{Peer: string(p.id), Session: p.session, Tool: title}
+	}
+	answer, err := p.plug.questions.Ask(ctx, q)
 	if ctx.Err() != nil {
-		p.plug.asks.Close(context.Background(), cid, "the agent cancelled the turn")
+		p.plug.asks.Close(context.Background(), q.CorrelationID, "the agent cancelled the turn")
 		return acp.PermissionOutcome{}
 	}
-	if err == nil && answer.Outcome == "answered" && answer.OptionID != nil {
-		for _, o := range req.Options {
-			if o.ID == *answer.OptionID {
-				return acp.PermissionOutcome{OptionID: o.ID}
-			}
+	if err != nil || answer.Outcome != "answered" || answer.OptionID == nil {
+		return acp.PermissionOutcome{OptionID: reject} // denied or timed out; with no reject option, cancelled
+	}
+	for _, o := range req.Options {
+		if o.ID == *answer.OptionID {
+			return acp.PermissionOutcome{OptionID: o.ID}
 		}
 	}
-	return acp.PermissionOutcome{OptionID: reject} // denied, timed out, or not one of the agent's options; no reject option cancels
+	// Not one of the agent's own: allow_session, which BlockingQuestions
+	// answers as AllowOption (a grant when the human gave it).
+	return acp.PermissionOutcome{OptionID: allow}
 }
 
 // --- identity ---------------------------------------------------------------
@@ -511,6 +513,17 @@ func pastHalfLife(cert map[string]any, now time.Time) bool {
 		return true
 	}
 	return !now.Before(issued.Add(expires.Sub(issued) / 2))
+}
+
+// shimEnv pins the agent's MCP shim to this daemon: its config (so its
+// address and token) and its HOME (where IssueBirthCertificate keeps the
+// certificate), whatever environment the agent itself runs with.
+func shimEnv(backend proto.AgentType) []acp.EnvVariable {
+	env := []acp.EnvVariable{{Name: "REPOWIRE_BACKEND", Value: string(backend)}, {Name: "REPOWIRE_CONFIG", Value: config.Path()}}
+	if home, err := os.UserHomeDir(); err == nil {
+		env = append(env, acp.EnvVariable{Name: "HOME", Value: home})
+	}
+	return env
 }
 
 // acpArgv is the spawn command with "acp" after its program, the word
