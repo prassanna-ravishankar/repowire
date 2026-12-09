@@ -1793,6 +1793,13 @@ func (r *Registry) LazyRepair(ctx context.Context) {
 	r.pruneRetired(ctx)
 }
 
+// InProcess reports whether p lives inside the daemon (the human, @jobs):
+// its liveness is the daemon's, so it never has a WebSocket and is never
+// held to having one (repowire#206).
+func InProcess(p *proto.Peer) bool {
+	return p != nil && p.Metadata != nil && p.Metadata["in_process"] != nil
+}
+
 // demoteDisconnected marks Online/Busy transport-owned peers OFFLINE when they
 // have no live WebSocket. Two sub-passes mirror Python:
 //
@@ -1819,9 +1826,6 @@ func (r *Registry) demoteDisconnected(ctx context.Context) {
 			r.clearContradiction(id, ContradictionAgentPIDDead)
 		}
 	}
-	exempt := func(p *proto.Peer) bool {
-		return p.Metadata != nil && p.Metadata["in_process"] != nil
-	}
 	var candidates []proto.PeerID
 	var paneCandidates []*proto.Peer
 	for id, ps := range r.peers {
@@ -1831,7 +1835,7 @@ func (r *Registry) demoteDisconnected(ctx context.Context) {
 		if ps.attaching || r.transport.IsConnected(id) {
 			continue
 		}
-		if exempt(ps.peer) {
+		if InProcess(ps.peer) {
 			continue
 		}
 		if ps.peer.PaneID != nil && *ps.peer.PaneID != "" {

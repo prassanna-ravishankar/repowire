@@ -11,6 +11,7 @@ import (
 	"time"
 
 	clienthooks "github.com/repowire/repowire/daemon-go/hooks"
+	peerstate "github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 )
@@ -166,7 +167,7 @@ func (h *Hub) getPeerDoctor(w http.ResponseWriter, r *http.Request) {
 		report["ws_pane_id"] = pane
 	}
 	contradictions := []map[string]string{}
-	if local && (peer.Status == proto.StatusOnline || peer.Status == proto.StatusBusy) && !h.transport.IsConnected(peer.PeerID) {
+	if local && (peer.Status == proto.StatusOnline || peer.Status == proto.StatusBusy) && !h.transport.IsConnected(peer.PeerID) && !peerstate.InProcess(peer) {
 		contradictions = append(contradictions, contradiction("ONLINE_BUT_NO_WS", "error", fmt.Sprintf("peer is %s but has no live WebSocket connection", peer.Status)))
 	}
 	if local && !h.transport.IsConnected(peer.PeerID) && h.codexOffAppServer(peer) {
