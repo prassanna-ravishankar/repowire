@@ -4,6 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -180,6 +183,19 @@ func TestACallEndsWhenTheAgentGoes(t *testing.T) {
 	case <-c.Done():
 	default:
 		t.Fatal("Done not closed")
+	}
+}
+
+// brokenStream fails every read, as a stdout the agent broke would.
+type brokenStream struct{}
+
+func (brokenStream) Read([]byte) (int, error) { return 0, errors.New("stream broke") }
+
+func TestAStreamThatBreaksStillReadsAsClosed(t *testing.T) {
+	c := NewClient(brokenStream{}, io.Discard, Handler{})
+	_, err := c.Initialize(ctxFor(t))
+	if !errors.Is(err, ErrClosed) || !strings.Contains(fmt.Sprint(err), "stream broke") {
+		t.Fatalf("err %v, want ErrClosed wrapping the read error", err)
 	}
 }
 

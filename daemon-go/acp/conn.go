@@ -190,11 +190,13 @@ func (c *conn) request(e envelope) {
 	go c.onRequest(c.ctx, e.Method, e.Params, reply)
 }
 
+// closedErr is ErrClosed, wrapping the read error that ended the stream if
+// there was one, so a caller can always tell a gone agent with errors.Is.
 func (c *conn) closedErr() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.err != nil {
-		return c.err
+		return fmt.Errorf("%w: %w", ErrClosed, c.err)
 	}
 	return ErrClosed
 }
