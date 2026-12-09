@@ -448,7 +448,7 @@ private struct CallList: View {
 }
 
 /// A call in its run, known by the daemon's id, else by its place in the run.
-private struct Listed: Identifiable {
+nonisolated private struct Listed: Identifiable {
     let call: TranscriptTurn.ToolCall
     let index: Int
     var id: String { call.id ?? "#\(index)" }
