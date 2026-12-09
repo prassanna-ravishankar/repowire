@@ -324,7 +324,8 @@ final class AppModel {
             keyRejected: keyRejected,
             registry: !arguments.contains("-noMachines"), nameless: arguments.contains("-namelessAgent"),
             excerptOnly: arguments.contains("-excerptOnly"), trickle: arguments.contains("-trickle"),
-            oldAsk: arguments.contains("-oldAsk"), buriedAsk: arguments.contains("-buriedAsk"), longWork: arguments.contains("-longWork"),
+            oldAsk: arguments.contains("-oldAsk"), buriedAsk: arguments.contains("-buriedAsk"),
+            longNewest: arguments.contains("-longNewest"), longWork: arguments.contains("-longWork"),
             mail: !arguments.contains("-noMail"))
     }
 

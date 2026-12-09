@@ -60,7 +60,7 @@ public actor FixtureMesh: MeshService {
         rowSamples: Bool = false,
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
         filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil, trickle: Bool = false,
-        oldAsk: Bool = false, buriedAsk: Bool = false, longWork: Bool = false, mail: Bool = true
+        oldAsk: Bool = false, buriedAsk: Bool = false, longNewest: Bool = false, longWork: Bool = false, mail: Bool = true
     ) {
         self.keyRejected = keyRejected
         self.trickle = trickle
@@ -373,6 +373,16 @@ public actor FixtureMesh: MeshService {
                         text: "Release step \(index) of 12 is done, and the next one is under way.",
                         createdAt: stamp(Double(19) - Double(index) / 2), read: true, fromPeerId: "p-orch"))
             }
+        }
+        if longNewest {
+            // The thread's newest message is a long reply: with excerptOnly
+            // it is cut, and Show all grows it at the end (#845).
+            inboxItems.append(
+                InboxItem(
+                    id: "inb-long-newest", kind: "notify", from: "orchestrator",
+                    text: (1...12).map { "Rollout note \($0): the step passed its checks and the next one has started." }
+                        .joined(separator: " ") + " That is the whole rollout.",
+                    createdAt: stamp(0.2), read: true, fromPeerId: "p-orch"))
         }
         if nameless {
             // A record home holds no name for (daemon #829): its naming items
