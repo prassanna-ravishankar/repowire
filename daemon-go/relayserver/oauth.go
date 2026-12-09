@@ -271,7 +271,7 @@ func (s *Server) oauthConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	key, ok := s.cookieKey(r)
 	if secret := r.PostForm.Get("relay_secret"); secret != "" {
-		key, ok = s.tokens.validate(secret)
+		key, ok = s.keyFor(r, secret)
 	}
 	decision := r.PostForm.Get("decision")
 	if decision != "allow" && decision != "deny" {

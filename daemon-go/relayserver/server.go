@@ -196,6 +196,8 @@ type Server struct {
 	// keyUses are the live daemon connections and streams of each key, cut
 	// when a rotated key ends (rotation.go).
 	keyUses *keyUses
+	// retiredLog rate-limits the log lines of refused retired keys (#1087).
+	retiredLog *retiredLog
 }
 
 func New(webOut string) *Server {
@@ -205,6 +207,7 @@ func New(webOut string) *Server {
 		pending:     map[string]*pendingRequest{},
 		tokens:      newTokenStore(),
 		keyUses:     newKeyUses(),
+		retiredLog:  newRetiredLog(),
 		pushOwners:  newPushBindings(),
 		webOut:      webOut,
 		timeout:     defaultTunnelTimeout,
@@ -388,7 +391,7 @@ func (s *Server) deliverPending(from *daemonConn, msg map[string]any) {
 
 func (s *Server) landing(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie("rw_token"); err == nil {
-		if _, ok := s.tokens.validate(cookie.Value); ok {
+		if _, ok := s.keyFor(r, cookie.Value); ok {
 			http.Redirect(w, r, "/dashboard", http.StatusFound)
 			return
 		}
@@ -407,7 +410,7 @@ func (s *Server) auth(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/?error=missing_token", http.StatusSeeOther)
 		return
 	}
-	key, ok := s.tokens.validate(token)
+	key, ok := s.keyFor(r, token)
 	if !ok {
 		http.Redirect(w, r, "/?error=invalid_key", http.StatusSeeOther)
 		return
@@ -526,14 +529,14 @@ func (s *Server) registerToken(w http.ResponseWriter, r *http.Request) {
 // Authorization: Bearer.
 func (s *Server) headerKey(r *http.Request) (APIKey, bool) {
 	if key := r.Header.Get("X-API-Key"); key != "" {
-		return s.tokens.validate(key)
+		return s.keyFor(r, key)
 	}
 	// The auth scheme is case-insensitive (RFC 7235).
 	header := r.Header.Get("Authorization")
 	if len(header) < 7 || !strings.EqualFold(header[:7], "bearer ") {
 		return APIKey{}, false
 	}
-	return s.tokens.validate(strings.TrimSpace(header[7:]))
+	return s.keyFor(r, strings.TrimSpace(header[7:]))
 }
 
 // sendsHeaderKey reports whether r carries a key in a header, valid or not.
@@ -554,7 +557,7 @@ func (s *Server) cookieKey(r *http.Request) (APIKey, bool) {
 	if err != nil {
 		return APIKey{}, false
 	}
-	return s.tokens.validate(cookie.Value)
+	return s.keyFor(r, cookie.Value)
 }
 
 func (s *Server) listDaemons(w http.ResponseWriter, r *http.Request) {
@@ -719,7 +722,7 @@ func isTunnelPath(path string) bool {
 }
 
 func (s *Server) legacyTunnel(w http.ResponseWriter, r *http.Request) {
-	key, ok := s.tokens.validate(r.PathValue("token"))
+	key, ok := s.keyFor(r, r.PathValue("token"))
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "Invalid API key")
 		return
@@ -1016,7 +1019,7 @@ func (s *Server) daemonKey(r *http.Request, daemonID string) (APIKey, bool) {
 	if sendsHeaderKey(r) {
 		return s.headerKey(r)
 	}
-	key, ok := s.tokens.validate(r.URL.Query().Get("api_key"))
+	key, ok := s.keyFor(r, r.URL.Query().Get("api_key"))
 	if ok {
 		if _, seen := s.urlKeyDaemons.LoadOrStore(key.UserID+"\x00"+daemonID, struct{}{}); !seen {
 			log.Printf("relay: daemon %q sent its relay key in the URL; upgrade it", daemonID)

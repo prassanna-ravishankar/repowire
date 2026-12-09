@@ -103,8 +103,13 @@ func secretHash(value string) string {
 // validate accepts a well-formed key under its tenant: its own hash's, or
 // for a successor the tenant of the key it replaced. A rotated key works
 // until its expiry or revocation, then never again.
+// validKeyShape: a relay key is rw_ and 10 to 512 characters.
+func validKeyShape(key string) bool {
+	return strings.HasPrefix(key, "rw_") && len(key) >= 10 && len(key) <= 512
+}
+
 func (s *tokenStore) validate(key string) (APIKey, bool) {
-	if !strings.HasPrefix(key, "rw_") || len(key) < 10 || len(key) > 512 {
+	if !validKeyShape(key) {
 		return APIKey{}, false
 	}
 	hash := secretHash(key)
