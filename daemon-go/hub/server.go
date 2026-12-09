@@ -41,6 +41,10 @@ type Hub struct {
 	// replayAckTimeout, when set, replaces defaultReplayAckTimeout and
 	// defaultHeldAckTimeout.
 	replayAckTimeout time.Duration
+	// replayers holds each peer's replay worker (*replayer).
+	replayers sync.Map
+	// replayWait, when set, replaces defaultReplayWait.
+	replayWait time.Duration
 	// holding maps a replayed row awaiting its receipt (heldKey) to the
 	// connection it was written on.
 	holding   sync.Map

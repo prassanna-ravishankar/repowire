@@ -362,17 +362,75 @@ func (h *Hub) lockQueue(id proto.PeerID) (unlock func()) {
 // meanwhile. A hook session's Stop drains the queue before it reports, so
 // this finds it empty; a runtime with no turn-end drain (OpenCode, Pi, a
 // session without a pane) gets its mail here rather than at its next
-// reconnect. Synchronous: one report, at most one replay, never a pile-up.
+// reconnect. The replays run on the peer's replay worker, never on the
+// caller (the peer's socket read loop): the first is waited on for at most
+// replayWait, so a blocked socket delays the flip by that much and never
+// stalls the read loop's acks and pongs (#1010).
 func (h *Hub) reportStatus(ctx context.Context, id proto.PeerID, status *proto.PeerStatus, turn *proto.TurnState,
 	report func(context.Context, proto.PeerID, *proto.PeerStatus, *proto.TurnState) error) {
 	endsTurn := (status == nil || *status == proto.StatusOnline) && (turn == nil || *turn != proto.TurnWorking) &&
 		(status != nil || (turn != nil && *turn == proto.TurnIdle))
 	if endsTurn {
-		h.replayQueue(ctx, id)
+		wait := time.NewTimer(cmp.Or(h.replayWait, defaultReplayWait))
+		select {
+		case <-h.requestReplay(id):
+		case <-wait.C:
+			log.Printf("ws: replay for %s still running after %s; reporting its status anyway", id, cmp.Or(h.replayWait, defaultReplayWait))
+		case <-ctx.Done():
+		}
+		wait.Stop()
 	}
 	_ = report(ctx, id, status, turn)
 	if endsTurn {
-		h.replayQueue(ctx, id)
+		h.requestReplay(id)
+	}
+}
+
+// defaultReplayWait bounds how long a turn-ending report waits for its
+// replay before the peer reads idle (Hub.replayWait overrides it).
+const defaultReplayWait = 2 * time.Second
+
+// replayer is one peer's replay worker: at most one replay runs, and the
+// requests made meanwhile share the one run after it.
+type replayer struct {
+	mu      sync.Mutex
+	running bool
+	next    chan struct{} // closed when the run serving the pending requests ends; nil when none is pending
+}
+
+// requestReplay asks id's replay worker for a replay of its queue and
+// returns a channel closed once a replay that started after this request
+// has finished. Requests made while one runs coalesce into a single run
+// after it. The worker exits when nothing is pending: no goroutine idles.
+func (h *Hub) requestReplay(id proto.PeerID) <-chan struct{} {
+	v, _ := h.replayers.LoadOrStore(id, &replayer{})
+	r := v.(*replayer)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.next == nil {
+		r.next = make(chan struct{})
+	}
+	done := r.next
+	if !r.running {
+		r.running = true
+		go h.runReplays(r, id)
+	}
+	return done
+}
+
+func (h *Hub) runReplays(r *replayer, id proto.PeerID) {
+	for {
+		r.mu.Lock()
+		done := r.next
+		if done == nil {
+			r.running = false
+			r.mu.Unlock()
+			return
+		}
+		r.next = nil
+		r.mu.Unlock()
+		h.replayQueue(context.Background(), id)
+		close(done)
 	}
 }
 
@@ -610,13 +668,13 @@ func (h *Hub) settleHeld(ctx context.Context, key heldKey, conn *websocket.Conn,
 	defer h.holding.CompareAndDelete(key, conn)
 	ack := awaitAck(ctx, cmp.Or(h.replayAckTimeout, defaultHeldAckTimeout))
 	if ack == nil {
-		log.Printf("ws: no receipt for replayed %s %s from %s, kept for the next replay", d.Kind, d.DeliveryID, key.peer)
+		log.Printf("ws: no receipt for replayed %s %s from %s on that connection; it goes again on the next replay unless taken meanwhile", d.Kind, d.DeliveryID, key.peer)
 		return
 	}
 	recordDeliveryOutcome(ctx, h.deliveryTraces, d.DeliveryID, string(d.Kind), string(key.peer), derefString(d.FromPeerID), "ws_replay", ack)
 	if service.ReceiptFailed(ack) {
 		detail, _ := ack["detail"].(string)
-		log.Printf("ws: replayed %s %s refused by %s, kept for the next replay: %s", d.Kind, d.DeliveryID, key.peer, detail)
+		log.Printf("ws: replayed %s %s refused by %s, left queued for the next replay or its Stop hook: %s", d.Kind, d.DeliveryID, key.peer, detail)
 		return
 	}
 	if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
