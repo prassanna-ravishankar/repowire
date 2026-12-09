@@ -127,7 +127,7 @@ func Agent(r io.Reader, w io.Writer) {
 				switch text {
 				case "permission":
 					got := ask("perm-"+session, "session/request_permission", map[string]any{
-						"sessionId": session, "toolCall": map[string]any{"toolCallId": "t1", "title": "Run tests", "kind": "execute"},
+						"sessionId": session, "toolCall": map[string]any{"toolCallId": "t1", "title": "go test ./...", "kind": "execute", "name": "run_command", "rawInput": map[string]any{"CommandLine": "go test ./..."}}, // as agy asks
 						"options": []any{map[string]any{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, map[string]any{"optionId": "no", "name": "Reject", "kind": "reject_once"}},
 					})
 					chunk(session, string(got))

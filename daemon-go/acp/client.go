@@ -35,7 +35,17 @@ type Update struct {
 type ToolCall struct {
 	ID    string `json:"toolCallId"`
 	Title string `json:"title"`
-	Kind  string `json:"kind,omitempty"`
+	Kind  string `json:"kind,omitempty"` // read, edit, delete, move, search, execute, think, fetch, other
+	// Name is the agent's own tool name (agy: read_file, run_command), when
+	// it sends one; ACP does not define it.
+	Name      string          `json:"name,omitempty"`
+	Locations []Location      `json:"locations,omitempty"`
+	RawInput  json.RawMessage `json:"rawInput,omitempty"`
+}
+
+// Location is a file a tool call touches.
+type Location struct {
+	Path string `json:"path"`
 }
 
 // PermissionOption is one answer the agent offers.

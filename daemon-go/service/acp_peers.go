@@ -441,19 +441,18 @@ func (p *acpPeer) permission(ctx context.Context, req acp.PermissionRequest) acp
 	if allow == "" {
 		return acp.PermissionOutcome{OptionID: reject} // nothing the human could allow
 	}
-	title := req.ToolCall.Title
-	if title == "" {
-		title = req.ToolCall.Kind
-	}
+	action := permissionAction(req.ToolCall)
 	q := BlockingQuestion{
-		Prompt: "Allow " + title + "?", Scope: "tool_permission",
+		Prompt: action + "?", Scope: "tool_permission",
 		Options: []BlockingOption{
 			{ID: AllowOption, Title: "Allow once"},
-			{ID: AllowSessionOption, Title: "Allow " + title + " for this session"},
+			{ID: AllowSessionOption, Title: "Allow for this session"},
 		},
-		Grant:         &GrantKey{Peer: string(p.id), Session: p.session, Tool: title},
+		// The grant is the action itself: reading a file never allows
+		// editing it, nor one command another.
+		Grant:         &GrantKey{Peer: string(p.id), Session: p.session, Tool: action},
 		CorrelationID: "ask-acp-" + strings.ReplaceAll(uuid.NewString()[:8], "-", ""),
-		Origin:        "acp", From: string(p.id), Metadata: map[string]any{"tool_name": title, "session_id": p.session},
+		Origin:        "acp", From: string(p.id), Metadata: map[string]any{"tool_name": firstNonEmpty(req.ToolCall.Name, req.ToolCall.Kind, "tool"), "tool_kind": req.ToolCall.Kind, "session_id": p.session},
 	}
 	answer, err := p.plug.questions.Ask(ctx, q)
 	if ctx.Err() != nil {
@@ -466,6 +465,53 @@ func (p *acpPeer) permission(ctx context.Context, req acp.PermissionRequest) acp
 		return acp.PermissionOutcome{OptionID: allow}
 	}
 	return acp.PermissionOutcome{OptionID: reject} // with no reject option: cancelled
+}
+
+// acpVerbs names what a tool call of each ACP kind does.
+var acpVerbs = map[string]string{
+	"read": "Read", "edit": "Edit", "delete": "Delete", "move": "Move",
+	"search": "Search", "execute": "Run:", "fetch": "Fetch",
+}
+
+// permissionAction is what a permission request asks to do, as the human
+// reads it on a phone: its verb from the call's kind, then the command for
+// execute, else the absolute paths from locations, else agy's title (a
+// path relative to its cwd). A kind with no verb is the title alone.
+func permissionAction(call acp.ToolCall) string {
+	var input map[string]any
+	_ = json.Unmarshal(call.RawInput, &input)
+	subject := ""
+	if call.Kind == "execute" {
+		subject = firstString(input, "CommandLine", "command", "cmd")
+	} else {
+		paths := []string{}
+		for _, l := range call.Locations {
+			if l.Path != "" {
+				paths = append(paths, l.Path)
+			}
+		}
+		subject = strings.Join(paths, ", ")
+		if subject == "" && call.Kind == "fetch" {
+			subject = firstString(input, "url", "Url", "URL")
+		}
+	}
+	verb := acpVerbs[call.Kind]
+	switch {
+	case verb != "" && subject != "":
+		return verb + " " + subject
+	case verb != "" && call.Title != "":
+		return verb + " " + call.Title
+	}
+	return "Allow " + firstNonEmpty(call.Title, call.Name, call.Kind, "a tool call")
+}
+
+func firstString(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := m[k].(string); ok && v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // pickOption is the id of the agent's first option of the first kind listed.

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -276,14 +277,14 @@ func TestACPPermissionIsTheHumansChoice(t *testing.T) {
 			p.enqueue(acpTurn{text: "permission"})
 			cid := rig.events.question(t)
 			ask, ok := rig.asks.Get(cid)
-			if !ok || ask.Question["scope"] != "tool_permission" || ask.Text != "Allow Run tests?" {
+			if !ok || ask.Question["scope"] != "tool_permission" || ask.Text != "Run: go test ./...?" || ask.Question["metadata"].(map[string]any)["tool_name"] != "run_command" {
 				t.Fatalf("question %+v", ask)
 			}
 			var options []string
 			for _, o := range ask.Question["options"].([]any) {
 				options = append(options, o.(map[string]any)["id"].(string)+"="+o.(map[string]any)["title"].(string))
 			}
-			if got := strings.Join(options, ","); got != "allow=Allow once,allow_session=Allow Run tests for this session" {
+			if got := strings.Join(options, ","); got != "allow=Allow once,allow_session=Allow for this session" {
 				t.Fatalf("options %s: a Claude-shaped approval, allow once first", got)
 			}
 			if _, err := rig.asks.Answer(context.Background(), cid, tc.answer); err != nil {
@@ -322,7 +323,7 @@ func TestACPAHumansSessionGrantAnswersTheToolsNextRequest(t *testing.T) {
 	if asked != 1 {
 		t.Fatalf("the human was asked %d times, want once", asked)
 	}
-	if grants := rig.grants.List(string(spawned.PeerID)); len(grants) != 1 || grants[0].Tool != "Run tests" {
+	if grants := rig.grants.List(string(spawned.PeerID)); len(grants) != 1 || grants[0].Tool != "Run: go test ./..." {
 		t.Fatalf("grants %+v", grants)
 	}
 }
@@ -587,5 +588,52 @@ func TestACPConfiguredAgyIsUsedVerbatimAndNeverFilledIn(t *testing.T) {
 	var spawnErr *SpawnError
 	if command, err := missing.ResolveCommand(proto.AgentAntigravity, nil); !errors.As(err, &spawnErr) || spawnErr.Status != 422 || command != "" {
 		t.Fatalf("no antigravity entry resolved %q, %v; want 422, not the default", command, err)
+	}
+}
+
+// A permission question says what the call does, as agy asks it: the
+// kind's verb, then the command or the absolute paths, never agy's title
+// (relative to its cwd, with no verb) unless nothing else is there.
+func TestACPPermissionSaysWhatTheCallDoes(t *testing.T) {
+	raw := func(s string) json.RawMessage { return json.RawMessage(s) }
+	at := func(paths ...string) []acp.Location {
+		out := []acp.Location{}
+		for _, p := range paths {
+			out = append(out, acp.Location{Path: p})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name string
+		call acp.ToolCall
+		want string
+	}{
+		{"read outside its cwd", acp.ToolCall{Kind: "read", Name: "read_file", Title: "File ../home/.repowire/attachments/a1.txt", Locations: at("/h/.repowire/attachments/a1.txt"), RawInput: raw(`{"Path":"/h/.repowire/attachments/a1.txt"}`)}, "Read /h/.repowire/attachments/a1.txt"},
+		{"edit", acp.ToolCall{Kind: "edit", Name: "edit_file", Title: "File notes.txt", Locations: at("/w/notes.txt")}, "Edit /w/notes.txt"},
+		{"an empty location", acp.ToolCall{Kind: "edit", Title: "File a.txt", Locations: at("", "/w/a.txt")}, "Edit /w/a.txt"},
+		{"delete", acp.ToolCall{Kind: "delete", Title: "File old.txt", Locations: at("/w/old.txt")}, "Delete /w/old.txt"},
+		{"move", acp.ToolCall{Kind: "move", Title: "a to b", Locations: at("/w/a", "/w/b")}, "Move /w/a, /w/b"},
+		{"search", acp.ToolCall{Kind: "search", Title: "grep TODO", Locations: at("/w")}, "Search /w"},
+		{"execute", acp.ToolCall{Kind: "execute", Name: "run_command", Title: "echo hi > made.txt", RawInput: raw(`{"CommandLine":"echo hi > made.txt","toolSummary":"Write hi"}`)}, "Run: echo hi > made.txt"},
+		{"execute, command elsewhere", acp.ToolCall{Kind: "execute", Title: "tests", RawInput: raw(`{"command":"go test"}`)}, "Run: go test"},
+		{"execute, no input", acp.ToolCall{Kind: "execute", Title: "go vet"}, "Run: go vet"},
+		{"fetch", acp.ToolCall{Kind: "fetch", Title: "docs", RawInput: raw(`{"url":"https://example.com/a"}`)}, "Fetch https://example.com/a"},
+		{"a kind with no verb", acp.ToolCall{Kind: "think", Title: "Plan the change"}, "Allow Plan the change"},
+		{"an unknown kind", acp.ToolCall{Kind: "other", Name: "mcp_tool", Locations: at("/w/x")}, "Allow mcp_tool"},
+		{"nothing at all", acp.ToolCall{}, "Allow a tool call"},
+	} {
+		if got := permissionAction(tc.call); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A session grant for reading a file does not answer an edit of it, nor
+// one command another: the grant is the action, not agy's title.
+func TestACPSessionGrantIsTheAction(t *testing.T) {
+	read := acp.ToolCall{Kind: "read", Title: "File notes.txt", Locations: []acp.Location{{Path: "/w/notes.txt"}}}
+	edit := acp.ToolCall{Kind: "edit", Title: "File notes.txt", Locations: []acp.Location{{Path: "/w/notes.txt"}}}
+	if permissionAction(read) == permissionAction(edit) {
+		t.Fatal("a read and an edit of one file share a grant")
 	}
 }

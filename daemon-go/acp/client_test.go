@@ -79,7 +79,7 @@ func TestAPermissionIsAnsweredWithTheChosenOption(t *testing.T) {
 	if _, err := c.Prompt(ctxFor(t), "s1", "permission"); err != nil {
 		t.Fatal(err)
 	}
-	if asked.SessionID != "s1" || asked.ToolCall.Title != "Run tests" || len(asked.Options) != 2 || asked.Options[1].Kind != "reject_once" {
+	if asked.SessionID != "s1" || asked.ToolCall.Title != "go test ./..." || asked.ToolCall.Name != "run_command" || !strings.Contains(string(asked.ToolCall.RawInput), "CommandLine") || len(asked.Options) != 2 || asked.Options[1].Kind != "reject_once" {
 		t.Fatalf("asked %+v", asked)
 	}
 	if !strings.Contains(tr.String(), `{"outcome":{"optionId":"yes","outcome":"selected"}}`) {
