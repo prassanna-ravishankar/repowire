@@ -368,3 +368,51 @@ func (b *syncBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+// #737, at the Bot API against this daemon: plain text typed right under an
+// open question does not answer it. It goes to the orchestrator, the bot
+// says so and how to answer, and the question stays open until a
+// swipe-Reply on it answers it.
+func TestTelegramPlainTextUnderAQuestionIsANewMessage(t *testing.T) {
+	s := mailStack(t)
+	carol := s.connect(t, map[string]any{"display_name": "carol", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/carol"}, nil)
+	orch := s.connect(t, map[string]any{"display_name": "orch", "circle": "1", "backend": "claude-code", "role": "orchestrator", "path": "/work/orch"}, nil)
+	api := newFakeTelegram(t)
+	bot := mobile.NewTelegram("TEST-TOKEN", "42", mobile.NewDaemonPeer(s.srv.URL, "", "telegram", "/telegram", "default")).WithAPIBase(api.URL)
+	runBridge(t, s, "telegram", bot.Run)
+	chat := map[string]any{"id": 42}
+
+	asked := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(carol.id), "to_peer": "human", "text": "deploy now?"}))
+	cid, _ := asked["correlation_id"].(string)
+	pushed := api.find(t, "the question", func(c apiCall) bool {
+		return c.method == "sendMessage" && strings.Contains(fmt.Sprint(c.payload["text"]), "deploy now?")
+	})
+	question := 0
+	_, _ = fmt.Sscan(pushed.id, &question)
+
+	api.updates <- map[string]any{"message": map[string]any{"message_id": question + 1, "text": "what's the weather", "chat": chat}}
+	orch.waitFrame(func(f map[string]any) bool { return strings.Contains(fmt.Sprint(f["text"]), "what's the weather") })
+	note := api.find(t, "the not-an-answer note", func(c apiCall) bool {
+		return c.method == "sendMessage" && strings.HasPrefix(fmt.Sprint(c.payload["text"]), "Sent to the orchestrator")
+	})
+	if want := "Sent to the orchestrator as a new message. To answer #" + cid + ", swipe-Reply on it."; note.payload["text"] != want {
+		t.Fatalf("note = %q, want %q", note.payload["text"], want)
+	}
+	if ask, ok := s.asks.Get(cid); !ok || ask.Closed {
+		t.Fatalf("plain text closed the question: %+v", ask)
+	}
+
+	api.updates <- map[string]any{"message": map[string]any{"message_id": question + 10, "text": "yes, deploy", "chat": chat,
+		"reply_to_message": map[string]any{"message_id": question}}}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if ask, ok := s.asks.Get(cid); !ok || ask.Closed {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ask, ok := s.asks.Get(cid); ok && !ask.Closed {
+		t.Fatalf("a swipe-Reply on the question did not answer it: %+v", ask)
+	}
+	carol.waitFrame(func(f map[string]any) bool { return strings.Contains(fmt.Sprint(f["text"]), "yes, deploy") })
+}
