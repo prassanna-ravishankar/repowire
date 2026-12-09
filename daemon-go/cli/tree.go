@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/logfile"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/spf13/cobra"
 )
@@ -462,14 +463,17 @@ func runDaemonLogs(argv []string) int {
 	}
 	lines := strconv.Itoa(a.integer("n", 50))
 	if runtime.GOOS == "darwin" {
-		if _, err := os.Stat(home(".repowire", file[0])); err != nil {
-			return fatal(fmt.Errorf("no %s log at %s; the services write it once `repowire daemon start` has run", name, home(".repowire", file[0])))
+		path := logfile.Path(file[0])
+		if _, err := os.Stat(path); err != nil {
+			return fatal(fmt.Errorf("no %s log at %s; the services write it once `repowire daemon start` has run", name, path))
 		}
 		cmd := []string{"-n", lines}
 		if a.bool("f") {
-			cmd = append(cmd, "-f")
+			// -F follows the name: the log is moved aside when it grows
+			// past its limit, and -f would stay on the old file.
+			cmd = append(cmd, "-F")
 		}
-		return runExternal("tail", append(cmd, home(".repowire", file[0]))...)
+		return runExternal("tail", append(cmd, path)...)
 	}
 	cmd := []string{"--user", "-u", file[1], "-n", lines, "--no-pager"}
 	if a.bool("f") {

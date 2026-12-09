@@ -161,7 +161,7 @@ protected user folders (`Desktop`, `Documents`, `Downloads`, `Movies`, `Music`,
 and `Pictures`) and ephemeral Codex shim directories. This prevents an unrelated
 PATH lookup from causing macOS Files & Folders prompts under a service's name.
 
-`logs` shows a service's log: the file under `~/.repowire/` on macOS, the user journal (`journalctl --user`) elsewhere. `-n` sets how many lines (default 50); `-f` follows.
+`logs` shows a service's log: the file under `~/.repowire/` on macOS, the user journal (`journalctl --user`) elsewhere. `-n` sets how many lines (default 50); `-f` follows, across rotations. On macOS each service keeps its log file to 10 MB: a line that would take it past that first moves it to `NAME.log.1` (and `.1` to `.2`, `.2` to `.3`), so at most three older files are kept and the oldest is dropped. The service rotates its own file on the write that needs it, with no timer, and anything written straight to its output after that, a panic included, goes to the new file. A file that something else has replaced is left alone, and the service says once in its log that it stopped rotating. The journal manages its own size.
 
 `run` runs the daemon in the foreground, for debugging hooks or running outside the installed service. It listens on `127.0.0.1:8377` by default. `start --foreground` does the same.
 
