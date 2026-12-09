@@ -88,10 +88,9 @@ struct ThreadRowView: View {
                 default: MessageRow(item: item, feed: feed)
                 }
                 if let turn = item.turn, !item.isFromHuman {
-                    let peerId = model.peer(id: item.peer)?.peerId
-                    TurnLine(turn: turn, peerId: peerId)
+                    TurnLine(turn: turn, peerId: model.peer(id: item.peer)?.peerId)
                     if let result = turn.result, !turn.isRunning {
-                        DoneCard(result: result, turn: turn, peerId: peerId)
+                        DoneCard(result: result)
                     }
                 }
             }
@@ -117,6 +116,7 @@ private struct TurnLine: View {
                     model.showAgent(peerId, at: turn.anchor)
                 } label: {
                     Text("\(text) \(Image(systemName: "chevron.right"))")
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Opens its work at this turn")
@@ -140,30 +140,21 @@ private struct TurnLine: View {
 }
 
 /// What a finished turn did, from its own tool calls: what it changed, its
-/// last test run, the PR it opened. Quiet, under its turn line; it opens the
-/// turn's work as the line does, and the PR opens on GitHub (the app when
-/// installed, through the link).
+/// last test run, the PR it opened. Quiet, under its turn line, which opens
+/// the turn's work. The card itself reads only: at the largest sizes it fills
+/// the thread, and a tap there to put the keyboard away must not leave Chat.
+/// The PR opens on GitHub (the app when installed, through the link).
 private struct DoneCard: View {
-    @Environment(AppModel.self) private var model
     let result: AgentTurn.Result
-    let turn: AgentTurn
-    let peerId: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
-            Button {
-                if let peerId { model.showAgent(peerId, at: turn.anchor) }
-            } label: {
-                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                    if let changes = result.changes { changesLine(changes) }
-                    if let tests = result.tests { testsLine(tests) }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(.rect)
+            VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                if let changes = result.changes { changesLine(changes) }
+                if let tests = result.tests { testsLine(tests) }
             }
-            .buttonStyle(.plain)
-            .disabled(peerId == nil || result.changes == nil && result.tests == nil)
-            .accessibilityHint(peerId == nil ? "" : "Opens its work at this turn")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
             .accessibilityIdentifier("turn.result")
             if let pr = result.pr, let url = URL(string: pr) {
                 Link(destination: url) {
@@ -186,6 +177,7 @@ private struct DoneCard: View {
         let files = changes.files == 1 ? "1 file" : "\(changes.files) files"
         return Text("\(added)\u{00A0}\(removed) \(Text("in \(files)").foregroundStyle(Theme.Palette.muted))")
             .monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
             .accessibilityLabel("\(changes.added) lines added, \(changes.removed) removed, in \(files)")
     }
 
@@ -196,7 +188,9 @@ private struct DoneCard: View {
         let command = Text(tests.command).font(Theme.Typeface.mono(.footnote)).foregroundStyle(Theme.Palette.muted)
         return HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
             Image(systemName: verdict.symbol).foregroundStyle(verdict.tint)
-            Text("\(Text(verdict.word).foregroundStyle(verdict.tint)) \(command)").lineLimit(2)
+            // The whole command (the daemon caps it at 200 characters).
+            Text("\(Text(verdict.word).foregroundStyle(verdict.tint)) \(command)")
+                .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
     }

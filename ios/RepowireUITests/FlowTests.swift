@@ -428,13 +428,13 @@ final class FlowTests: XCTestCase {
 
     // MARK: Stickiness and jump
 
-    /// At the largest text the thread rests at its end, the newest message
-    /// just above the composer, never past it with a blank band (#1002).
+    /// At the largest text the thread rests at its end (the newest turn's
+    /// done card) just above the composer, never past it with a blank band (#1002).
     func testAtTheLargestTextTheThreadRestsAtItsEnd() {
         let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
         app.launch()
         let field = app.textViews["composer.text"].waitToAppear()
-        let newest = app.bubble("Slice 2 is the conversation view").waitToAppear()
+        let newest = app.threadEnd()
         app.assertRestsAtEnd(newest, above: field, "on opening")
     }
 
@@ -445,7 +445,7 @@ final class FlowTests: XCTestCase {
             let app = XCUIApplication.fixtures(textSize: size)
             app.launch()
             let field = app.textViews["composer.text"].waitToAppear()
-            let newest = app.bubble("Slice 2 is the conversation view").waitToAppear()
+            let newest = app.threadEnd()
             app.assertRestsAtEnd(newest, above: field, "on opening at \(size)")
             field.tap()
             app.keyboards.firstMatch.waitToAppear()
@@ -463,7 +463,7 @@ final class FlowTests: XCTestCase {
         let app = XCUIApplication.fixtures()
         app.launch()
         let field = app.textViews["composer.text"].waitToAppear()
-        let newest = app.bubble("Slice 2 is the conversation view").waitToAppear()
+        let newest = app.threadEnd()
         app.assertRestsAtEnd(newest, above: field, "on opening")
         app.scrollViews.firstMatch.swipeUp(velocity: .fast)
         app.assertRestsAtEnd(newest, above: field, "after the flick")
@@ -857,14 +857,14 @@ final class FlowTests: XCTestCase {
     func testAFinishedTurnShowsItsDoneCard() {
         let app = XCUIApplication.fixtures()
         app.launch()
-        let card = app.buttons["turn.result"].waitToAppear()
+        let card = app.element("turn.result").waitToAppear()
         XCTAssertTrue(card.label.contains("120 lines added, 34 removed, in 5 files"), card.label)
         XCTAssertTrue(card.label.contains("Tests passed"), card.label)
         XCTAssertEqual(app.descendants(matching: .any)["turn.pr"].waitToAppear().label, "Pull request #1072")
         // A running turn has none yet.
         app.chat(with: "backend")
         app.element("question.ask-backend-1").waitToAppear()
-        XCTAssertFalse(app.buttons["turn.result"].exists, "A running turn has no done card")
+        XCTAssertFalse(app.element("turn.result").exists, "A running turn has no done card")
     }
 
     /// Tapping a turn line opens the agent's Expanded view at that turn,
