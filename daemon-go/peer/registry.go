@@ -177,13 +177,6 @@ type Registry struct {
 	repairMu   sync.Mutex
 	lastRepair time.Time
 
-	// redeliverActive single-flights stashed-reply redelivery per asker. Multiple
-	// triggers (register + reconnect + OFFLINE->live status) can fire concurrently
-	// for the same asker; without this, two workers snapshot the same un-cleared
-	// stash and BOTH send it (snapshot happens before MarkPendingReplyDelivered).
-	redeliverMu     sync.Mutex
-	redeliverActive map[proto.PeerID]struct{}
-
 	retiredTTL        time.Duration
 	reapTTL           time.Duration
 	heartbeatInterval time.Duration
@@ -216,7 +209,7 @@ type Registry struct {
 	OnTerminalOffline func(proto.PeerID, string)
 
 	// closeMu/closed/wg track detached goroutines spawned via spawnTracked
-	// (redelivery, LazyRepairAsync) so Close can join them before the caller
+	// (LazyRepairAsync) so Close can join them before the caller
 	// closes the underlying Store. See spawnTracked and Close.
 	closeMu sync.Mutex
 	closed  bool
@@ -250,7 +243,6 @@ func NewRegistry(ctx context.Context, store Store, live Liveness, transport Tran
 		mappings:          make(map[proto.PeerID]*proto.SessionMapping),
 		retired:           make(map[proto.PeerID]Retirement),
 		legacyPaneLogged:  make(map[proto.PeerID]bool),
-		redeliverActive:   make(map[proto.PeerID]struct{}),
 		store:             store,
 		live:              live,
 		transport:         transport,
@@ -589,7 +581,6 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 		}
 		r.deciding.kind = "reconnect"
 		r.appendEvent(ctx, Event{Type: "peer_online", Timestamp: now, PeerID: id, PeerName: existing.peer.DisplayName, SessionID: id, Payload: withPeerStatus(r.decisionRefLocked(), existing.peer)})
-		r.scheduleRedelivery(ctx, id)
 		return id, existing.peer.DisplayName, nil
 	}
 
@@ -745,29 +736,11 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 
 	r.deciding.kind = "registered"
 	r.appendEvent(ctx, Event{Type: "peer_online", Timestamp: now, PeerID: id, PeerName: displayName, SessionID: id, Payload: withPeerStatus(r.decisionRefLocked(), p)})
-	r.scheduleRedelivery(ctx, id)
 	return id, displayName, nil
 }
 
 func circleSourceOverridesMapping(source string) bool {
 	return source == "tmux" || source == "tmux_window" || source == "spawn_hint"
-}
-
-// scheduleRedelivery drains any stashed replies owed to a just-(re)registered
-// asker — same-id reconnect (pass-1) and fresh-id identity-tuple rebind (pass-2).
-// Safe to call while holding r.mu: it launches an async goroutine that re-acquires
-// the lock. Overlapping calls (e.g. register + a later UpdateStatus in the same
-// flow) are made safe by the per-asker single-flight in redeliverPendingReplies
-// (claimRedelivery), not by snapshotting alone. No tracker → no-op.
-func (r *Registry) scheduleRedelivery(ctx context.Context, id proto.PeerID) {
-	if rec := r.rec; rec.asks != nil {
-		// Detach from the triggering request/WS context: a one-shot register or
-		// status request returns immediately, and a canceled ctx would strand the
-		// owed reply (the stash stays in place until some later reconnect). Keep
-		// any context values for tracing, drop cancellation. (Python's
-		// asyncio.create_task is likewise not bound to the request scope.)
-		r.spawnTracked(func() { r.redeliverPendingReplies(context.WithoutCancel(ctx), id) })
-	}
 }
 
 // spawnTracked runs f in a background goroutine that Close can join. No-op
@@ -802,8 +775,7 @@ func (r *Registry) LazyRepairAsync(ctx context.Context) {
 	r.spawnTracked(func() { r.LazyRepair(ctx) })
 }
 
-// Close joins every goroutine spawned via spawnTracked (redelivery,
-// LazyRepairAsync). Call after stopping the dispatch loops and PeerDelivery,
+// Close joins every goroutine spawned via spawnTracked (LazyRepairAsync). Call after stopping the dispatch loops and PeerDelivery,
 // before store.Close() — a tracked goroutine racing a closed SQLite store would
 // panic or error mid-write.
 func (r *Registry) Close() {
@@ -812,26 +784,6 @@ func (r *Registry) Close() {
 	r.closeMu.Unlock()
 	r.wg.Wait()
 	r.persistMappings(context.Background())
-}
-
-// claimRedelivery returns true if the caller won the single-flight slot for this
-// asker (and must releaseRedelivery when done); false if a worker is already
-// redelivering for this asker — the loser returns early so the same stash is
-// never sent twice by overlapping workers.
-func (r *Registry) claimRedelivery(id proto.PeerID) bool {
-	r.redeliverMu.Lock()
-	defer r.redeliverMu.Unlock()
-	if _, busy := r.redeliverActive[id]; busy {
-		return false
-	}
-	r.redeliverActive[id] = struct{}{}
-	return true
-}
-
-func (r *Registry) releaseRedelivery(id proto.PeerID) {
-	r.redeliverMu.Lock()
-	delete(r.redeliverActive, id)
-	r.redeliverMu.Unlock()
 }
 
 // claimMatchesIdentity reports whether a claimed peer_id may be reused for an
@@ -1451,7 +1403,6 @@ func (r *Registry) updateStatus(ctx context.Context, id proto.PeerID, status pro
 		r.mu.Unlock()
 		return false, nil
 	}
-	old := ps.state
 	next, err := Apply(ps.state, event)
 	if err != nil {
 		r.emitContradiction(ctx, id, ps.peer.DisplayName, ps.state, event)
@@ -1468,12 +1419,6 @@ func (r *Registry) updateStatus(ctx context.Context, id proto.PeerID, status pro
 	r.mu.Unlock()
 
 	r.appendEvent(ctx, Event{Type: "peer_status", Timestamp: now, PeerID: id, PeerName: name, SessionID: id, Payload: statusPayload(string(status), turn)})
-
-	// OFFLINE->(ONLINE|BUSY) drains any stashed replies owed to this asker.
-	// Gate only on a tracker being wired; no-tracker path has zero overhead.
-	if old == StateOffline && (next == StateOnline || next == StateBusy) {
-		r.scheduleRedelivery(ctx, id)
-	}
 	return true, nil
 }
 
@@ -1843,7 +1788,7 @@ func (r *Registry) LazyRepair(ctx context.Context) {
 	r.repairStaleBusyPeers(ctx)
 	r.reapDangling(ctx)
 	r.evictStalePeers(ctx)
-	r.emitAndEvictExpiredStashes(ctx)
+	r.evictExpiredAsks()
 	r.persistMappings(ctx)
 	r.pruneRetired(ctx)
 }
@@ -1964,8 +1909,7 @@ func (r *Registry) demoteDisconnected(ctx context.Context) {
 // evidence is SPARED and emits offline_peer_still_has_runtime_evidence; a peer
 // WITHOUT is reaped: it drives Apply(Offline,Reap)->Retired, records the
 // retirement (so an orphan ws-hook cannot resurrect it), severs its transport,
-// and forgets its asks. Stash-loss ordering: snapshot -> emit -> forget so
-// observers see pending_reply_lost before the ask disappears.
+// and forgets its asks.
 func (r *Registry) reapDangling(ctx context.Context) {
 	rec := r.rec
 
@@ -2024,17 +1968,6 @@ func (r *Registry) reapDangling(ctx context.Context) {
 	}
 	for _, d := range done {
 		rec.clearSpared(d.id)
-	}
-
-	// Stash-loss ordering: snapshot -> emit -> close transport -> forget.
-	if rec.asks != nil {
-		var lost []StashedAsk
-		for _, d := range done {
-			lost = append(lost, rec.asks.SnapshotPendingRepliesForPeer(d.id)...)
-		}
-		for _, ask := range lost {
-			r.emitPendingReplyLost(ctx, ask, "offline_ttl_reap")
-		}
 	}
 
 	for _, d := range done {

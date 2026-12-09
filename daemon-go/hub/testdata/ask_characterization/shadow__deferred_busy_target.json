@@ -272,7 +272,6 @@
   "tracker": [
     {
       "Answer": null,
-      "AskerIdentity": null,
       "Attachments": null,
       "CloseReason": "",
       "Closed": false,
@@ -285,8 +284,6 @@
       "Generation": 0,
       "InReplyTo": "",
       "ParentID": null,
-      "PendingReply": null,
-      "PendingReplyAt": null,
       "Question": null,
       "RepliedAt": null,
       "ReplyAttachments": null,

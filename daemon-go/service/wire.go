@@ -457,8 +457,6 @@ func (w *Wire) reduceAsk(t *WireThread, rows []state.TraceRow, ask *Ask, tracked
 		}
 	case !tracked:
 		t.State = "unknown" // the tracker lost it (eviction, restart) with no closed stage
-	case ask.PendingReply != nil:
-		t.State, t.Open = "reply_stashed", true
 	default:
 		t.Open = true
 		t.State = "sent"
@@ -546,12 +544,6 @@ func (w *Wire) reduceNotify(ctx context.Context, t *WireThread, id string, rows 
 // askStuck computes an open ask's stuck signals now (never on a timer).
 func (w *Wire) askStuck(ctx context.Context, t *WireThread, ask *Ask) {
 	now := w.now()
-	if t.State == "reply_stashed" {
-		if ask != nil && ask.PendingReplyAt != nil && now.Sub(*ask.PendingReplyAt) >= minutes(w.stuck.AskerGoneMinutes) {
-			t.Stuck = append(t.Stuck, "asker_gone")
-		}
-		return
-	}
 	holder := t.Holder
 	if !holder.Known || holder.Status == proto.StatusOffline {
 		t.Stuck = append(t.Stuck, "holder_offline")

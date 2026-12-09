@@ -257,11 +257,6 @@ func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (W
 		return WireActionResult{}, resolveClaimErr(cid, err)
 	}
 	defer h.ask.asks.Release(cid)
-	if claimed.PendingReply != nil {
-		// The stash's redelivery runs outside the claim: a cancel could race
-		// it into both a reply and a cancellation.
-		return WireActionResult{}, resolveClaimErr(cid, service.ErrResultWaiting)
-	}
 	// The asker may always withdraw its own ask (#732); anyone else needs the
 	// operator's or an orchestrator's standing.
 	if a.peer == nil || a.peer.PeerID != claimed.FromPeerID {
@@ -334,9 +329,6 @@ func (h *Hub) nudgeAsk(ctx context.Context, a wireActor, cid, note string) (Wire
 		return WireActionResult{}, resolveClaimErr(cid, err)
 	}
 	defer h.ask.asks.Release(cid)
-	if ask.PendingReply != nil {
-		return WireActionResult{}, resolveClaimErr(cid, service.ErrResultWaiting)
-	}
 	if err := h.authorize(ctx, a, cid, nil); err != nil {
 		return WireActionResult{}, err
 	}

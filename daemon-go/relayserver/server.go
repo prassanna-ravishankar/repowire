@@ -67,7 +67,7 @@ func (s *Server) tunnelDeadline(r *http.Request) time.Duration {
 }
 
 var tunnelRoots = []string{
-	"/ack", "/acp", "/answer", "/ask", "/ask-many", "/asks", "/attachments",
+	"/ack", "/answer", "/ask", "/ask-many", "/asks", "/attachments",
 	"/broadcast", "/circles", "/conversation", "/conversations", "/deliveries", "/events", "/health", "/hooks", "/inbox",
 	"/jobs", "/kill-peer", "/machines", "/messages", "/notify", "/panes", "/peer", "/peers", "/push", "/query",
 	"/questions", "/reviews", "/schedules", "/session", "/sessions",

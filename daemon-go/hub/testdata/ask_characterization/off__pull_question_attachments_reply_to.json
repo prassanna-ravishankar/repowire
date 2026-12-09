@@ -88,7 +88,6 @@
   "tracker": [
     {
       "Answer": null,
-      "AskerIdentity": null,
       "Attachments": [
         {
           "kind": "file",
@@ -106,8 +105,6 @@
       "Generation": 0,
       "InReplyTo": "",
       "ParentID": null,
-      "PendingReply": null,
-      "PendingReplyAt": null,
       "Question": {
         "options": [
           "a",
@@ -127,7 +124,6 @@
     },
     {
       "Answer": null,
-      "AskerIdentity": null,
       "Attachments": null,
       "CloseReason": "reply_to",
       "Closed": true,
@@ -140,8 +136,6 @@
       "Generation": 0,
       "InReplyTo": "",
       "ParentID": null,
-      "PendingReply": null,
-      "PendingReplyAt": null,
       "Question": null,
       "RepliedAt": null,
       "ReplyAttachments": null,

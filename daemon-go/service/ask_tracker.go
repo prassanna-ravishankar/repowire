@@ -11,9 +11,7 @@ package service
 // Open asks targeting a peer are surfaced on every Stop-hook poll via
 // PendingForPeer (the /asks/pending source), so an agent that hasn't acked is
 // reminded on every subsequent turn until they do. Reply delivery is handled by
-// the notification pipeline; the tracker only owns lifecycle + the pending-reply
-// stash. The stash's only producer was the removed ACP broker; it and its
-// redelivery go with the next main.go change (#999).
+// the notification pipeline; the tracker only owns lifecycle.
 //
 // All mutating methods take the internal mutex; reads return snapshot copies so
 // callers never observe a half-mutated Ask.
@@ -48,7 +46,6 @@ var (
 	ErrQuiesceHasOpen  = errors.New("ask: peer has open asks; cannot quiesce")
 	ErrAskResolving    = errors.New("ask: another resolution is in progress")
 	ErrNotClaimed      = errors.New("ask: operation requires the ask's claim")
-	ErrResultWaiting   = errors.New("ask: a result is already waiting for the asker")
 	ErrNotHolder       = errors.New("ask: only its current recipient may hand it on")
 	ErrDelegateTarget  = errors.New("ask: cannot delegate to its asker or current recipient")
 	ErrDelegationLimit = errors.New("ask: delegation chain is full")
@@ -80,17 +77,6 @@ type Delegation struct {
 	fromSessionID *string // restored if the hop is undone
 }
 
-// AskerIdentity is the asker's stable identity tuple at stash time; captured only
-// when the asker peer has every field present and non-default (machine !=
-// "unknown", normalized non-empty path). Drives the registry's pass-2 rebind.
-type AskerIdentity struct {
-	DisplayName proto.DisplayName
-	Circle      string
-	Backend     proto.AgentType
-	Path        string // os.path.normpath(realpath(...)) equivalent
-	Machine     string
-}
-
 // Answer is the typed resolution of a structured-question ask (rides on the ack).
 type Answer struct {
 	Outcome  string // "answered" | "denied" | "timed_out" | "cancelled" | "acknowledged"
@@ -102,10 +88,7 @@ type Answer struct {
 // Ask is one open ask thread.
 //
 // closeReason ∈ {ack, ack_with_msg, declined, reply_to, answered, evicted, send_failed}.
-// PendingReply is the durable home of a daemon-completed reply whose first
-// delivery failed (asker offline; nothing sets it since the ACP broker was
-// removed, #999); AskerIdentity is captured alongside it for
-// identity-tuple rebind. ReplyDelivery ∈ {"push","pull"}.
+// ReplyDelivery ∈ {"push","pull"}.
 type Ask struct {
 	CorrelationID         string
 	FromPeerID            proto.PeerID
@@ -120,9 +103,6 @@ type Ask struct {
 	CreatedAt             time.Time
 	Closed                bool
 	CloseReason           string
-	PendingReply          *string
-	PendingReplyAt        *time.Time
-	AskerIdentity         *AskerIdentity
 	ReplyText             *string
 	RepliedAt             *time.Time
 	ReplyDelivery         string // "push" | "pull"
@@ -664,10 +644,6 @@ func (t *AskTracker) handOff(cid string, p DelegateParams, by, reason string) (*
 		return nil, Delegation{}, ErrFormerHolder
 	case len(ask.Delegations) >= MaxDelegations:
 		return nil, Delegation{}, ErrDelegationLimit
-	case ask.PendingReply != nil:
-		// The holder's result exists and waits for the asker; moving the ask
-		// would send it under the new holder's name.
-		return nil, Delegation{}, ErrResultWaiting
 	}
 	if _, q := t.quiescing[p.To]; q {
 		return nil, Delegation{}, ErrQuiesced
@@ -968,160 +944,6 @@ func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout 
 	return leave(), nil
 }
 
-// SetPendingReply stashes a completed reply for later redelivery (asker
-// offline). Returns true if the ask exists and was open (or an already-answered
-// question when allowAnsweredQuestion). Captures the identity tuple for rebind.
-func (t *AskTracker) SetPendingReply(ctx context.Context, cid, framedReply string, identity *AskerIdentity, allowAnsweredQuestion bool) bool {
-	t.mu.Lock()
-	t.markChanged()
-	defer t.unlock()
-	ask, ok := t.asks[cid]
-	if !ok {
-		return false
-	}
-	if ask.Closed {
-		// Escape hatch: an already-answered structured question may carry a
-		// pending redelivery without reopening. Arbitrary closed asks may not.
-		answeredQuestion := allowAnsweredQuestion &&
-			ask.Question != nil &&
-			ask.Answer != nil &&
-			ask.CloseReason == "answered"
-		if !answeredQuestion {
-			return false
-		}
-	}
-	reply := framedReply
-	ask.PendingReply = &reply
-	ask.AskerIdentity = identity
-	now := time.Now().UTC()
-	ask.PendingReplyAt = &now
-	return true
-}
-
-// MarkPendingReplyDelivered marks a stashed reply delivered and clears it. Open
-// asks are closed with reason; an already-answered structured question stays
-// closed as "answered" and only its transient stash is cleared. newFrom (the
-// pass-1/generic rebind) rewrites FromPeerID when non-nil.
-func (t *AskTracker) MarkPendingReplyDelivered(ctx context.Context, cid string, newFrom *proto.PeerID, reason string) bool {
-	t.mu.Lock()
-	t.markChanged()
-	defer t.unlock()
-	ask, ok := t.asks[cid]
-	if !ok || ask.PendingReply == nil {
-		return false
-	}
-	if newFrom != nil {
-		ask.FromPeerID = *newFrom
-	}
-	t.closeLocked(ask, reason)
-	ask.PendingReply = nil
-	return true
-}
-
-// RebindAndClose atomically rewrites FromPeerID→newFrom, closes, and clears the
-// stash (pass-2 success). Returns true if the ask was open and the mutation
-// applied; false if missing or already closed (no mutation).
-func (t *AskTracker) RebindAndClose(ctx context.Context, cid string, newFrom proto.PeerID, reason string) bool {
-	t.mu.Lock()
-	t.markChanged()
-	defer t.unlock()
-	ask, ok := t.asks[cid]
-	if !ok || ask.Closed {
-		return false
-	}
-	ask.FromPeerID = newFrom
-	t.closeLocked(ask, reason)
-	ask.PendingReply = nil
-	return true
-}
-
-// ClearPendingReply drops the stashed reply from an ask (idempotent), so a closed
-// Ask doesn't retain reply text it can never use again.
-func (t *AskTracker) ClearPendingReply(ctx context.Context, cid string) {
-	t.mu.Lock()
-	t.markChanged()
-	defer t.unlock()
-	if ask, ok := t.asks[cid]; ok {
-		ask.PendingReply = nil
-	}
-}
-
-// TakePendingRepliesForAsker snapshots (no mutation) asks whose FromPeerID==id
-// and carry a stash — pass-1 same-id redelivery. We snapshot rather than drain so
-// a failed redelivery leaves the reply in place for the next reconnect.
-func (t *AskTracker) TakePendingRepliesForAsker(id proto.PeerID) []*Ask {
-	t.mu.Lock()
-	defer t.unlock()
-	var out []*Ask
-	for _, ask := range t.asks {
-		if ask.FromPeerID == id && ask.PendingReply != nil {
-			out = append(out, ask.clone())
-		}
-	}
-	return out
-}
-
-// TakeOrphanPendingRepliesMatching is the pure filter for pass-2 identity rebind:
-// asks with a stash whose AskerIdentity matches the tuple exactly and whose
-// FromPeerID is NOT in livePeerIDs. No liveness/uniqueness gating here.
-func (t *AskTracker) TakeOrphanPendingRepliesMatching(id AskerIdentity, livePeerIDs map[proto.PeerID]struct{}) []*Ask {
-	t.mu.Lock()
-	defer t.unlock()
-	var out []*Ask
-	for _, ask := range t.asks {
-		if ask.PendingReply == nil {
-			continue
-		}
-		ident := ask.AskerIdentity
-		if ident == nil {
-			continue
-		}
-		if ident.DisplayName != id.DisplayName ||
-			ident.Circle != id.Circle ||
-			ident.Backend != id.Backend ||
-			ident.Path != id.Path ||
-			ident.Machine != id.Machine {
-			continue
-		}
-		if _, live := livePeerIDs[ask.FromPeerID]; live {
-			continue
-		}
-		out = append(out, ask.clone())
-	}
-	return out
-}
-
-// SnapshotPendingRepliesForPeer is a pure read: asks involving this peer (either
-// endpoint) that carry a stashed reply. The registry emits pending_reply_lost
-// from this before forget/evict.
-func (t *AskTracker) SnapshotPendingRepliesForPeer(id proto.PeerID) []*Ask {
-	t.mu.Lock()
-	defer t.unlock()
-	var out []*Ask
-	for _, ask := range t.asks {
-		if ask.PendingReply != nil && (ask.ToPeerID == id || ask.FromPeerID == id) {
-			out = append(out, ask.clone())
-		}
-	}
-	return out
-}
-
-// SnapshotExpiredPendingReplies is a pure read: TTL-expired asks that still carry
-// a stashed reply. The registry emits pending_reply_lost from this before
-// EvictExpired deletes the entries (single owner of TTL-loss emission).
-func (t *AskTracker) SnapshotExpiredPendingReplies() []*Ask {
-	cutoff := time.Now().UTC().Add(-t.ttl)
-	t.mu.Lock()
-	defer t.unlock()
-	var out []*Ask
-	for _, ask := range t.asks {
-		if ask.CreatedAt.Before(cutoff) && ask.PendingReply != nil {
-			out = append(out, ask.clone())
-		}
-	}
-	return out
-}
-
 // PendingForPeer returns open asks for a peer, newest first, capped. direction ∈
 // {"inbound","outbound","both"}. Opportunistically evicts TTL-expired asks at
 // most once per evictionInterval (skipping stashed-reply asks — those are the
@@ -1161,10 +983,7 @@ func (t *AskTracker) PendingForPeer(ctx context.Context, id proto.PeerID, maxRes
 }
 
 // maybeEvictExpired runs TTL eviction if enough wall time has passed since the
-// last sweep. Skips stashed-reply asks: those are owned exclusively by the
-// registry's lazy_repair (snapshot → emit pending_reply_lost → evict). If this
-// Stop-hook-triggered path dropped stashed-expired asks first, the loss would be
-// silent.
+// last sweep.
 func (t *AskTracker) maybeEvictExpired(ctx context.Context) {
 	now := time.Now()
 	t.mu.Lock()
@@ -1174,7 +993,7 @@ func (t *AskTracker) maybeEvictExpired(ctx context.Context) {
 	}
 	t.lastEviction = now
 	t.unlock()
-	t.EvictExpired(ctx, false)
+	t.EvictExpired(ctx)
 }
 
 // ForgetPeer drops every ask involving id (registry prune path). Returns count.
@@ -1234,18 +1053,16 @@ func (t *AskTracker) ForgetPeer(ctx context.Context, id proto.PeerID) int {
 	return len(doomed)
 }
 
-// EvictExpired drops asks older than ttl; includeStashed=false leaves
-// stashed-reply asks for the registry-owned loss path. Closes them as 'evicted'
-// before removal so any holder of a reference sees why they vanished. Returns
-// count.
-func (t *AskTracker) EvictExpired(ctx context.Context, includeStashed bool) int {
+// EvictExpired drops asks older than ttl. Closes them as 'evicted' before
+// removal so any holder of a reference sees why they vanished. Returns count.
+func (t *AskTracker) EvictExpired(ctx context.Context) int {
 	cutoff := time.Now().UTC().Add(-t.ttl)
 	t.mu.Lock()
 	t.markChanged()
 	defer t.unlock()
 	var expired []string
 	for cid, ask := range t.asks {
-		if ask.CreatedAt.Before(cutoff) && (includeStashed || ask.PendingReply == nil) && t.guardLocked(ask, "evicted") {
+		if ask.CreatedAt.Before(cutoff) && t.guardLocked(ask, "evicted") {
 			expired = append(expired, cid)
 		}
 	}

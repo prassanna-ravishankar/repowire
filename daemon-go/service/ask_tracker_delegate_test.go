@@ -248,16 +248,6 @@ func TestQuestionTimeoutCommitsTheDefaultAfterAClaim(t *testing.T) {
 	}
 }
 
-// Review #523: a holder's result waiting for an offline asker pins the ask.
-func TestStashedResultCannotBeDelegated(t *testing.T) {
-	tr := NewAskTracker(0)
-	cid := openAsk(t, tr)
-	tr.SetPendingReply(context.Background(), cid, "[ack #x from @beta] done", nil, false)
-	if _, _, err := delegateClaimed(t, tr, cid, DelegateParams{By: "repow-b", To: "repow-c", ToName: "gamma"}); !errors.Is(err, ErrResultWaiting) {
-		t.Fatalf("delegating a stashed result: %v", err)
-	}
-}
-
 // Review #523: every waiter on an ask learns its terminal state, not just
 // the first; the shared one-value channel used to strand the rest.
 func TestEveryWaiterReturnsTheRecordedAnswer(t *testing.T) {

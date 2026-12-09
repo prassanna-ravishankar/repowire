@@ -26,7 +26,7 @@ A reply reaches the asker at most once: a reply claims the ask before it is sent
 
 The daemon also closes asks on its own:
 
-- **Age.** Asks older than `daemon.prune_max_age_hours` (default 24) are closed as `evicted`. This runs lazily, at most once every 5 minutes when any peer's pending asks are read, and during lazy repair. An ask holding a stashed reply for an offline asker is left to [lazy repair](lazy-repair.md), which emits `pending_reply_lost` before evicting it.
+- **Age.** Asks older than `daemon.prune_max_age_hours` (default 24) are closed as `evicted`. This runs lazily, at most once every 5 minutes when any peer's pending asks are read, and during lazy repair.
 - **Peer reap or eviction.** When a peer is reaped or evicted, every open ask to or from it is closed as `evicted`.
 - **Non-addressable demotion.** Open asks to a peer demoted to non-addressable are closed with `peer_not_addressable` (see [addressability](peers-and-circles.md)).
 - **Job completion.** A job's dispatch ask closes with `fire_completed` when the job finishes, or `executor_died` when its executor goes away.
@@ -77,7 +77,7 @@ In channel mode (`repowire setup --experimental-channels`), the channel server r
 
 The OpenCode plugin raises each OpenCode permission prompt as the same `tool_permission` question, so the human can answer it from the app, the web or Telegram while OpenCode's own prompt stays up. The first answer wins: **Allow** approves it once, **Deny** rejects it, and an answer at OpenCode's prompt withdraws the question. A question nobody answers within 55 seconds closes and decides nothing; OpenCode's prompt is still waiting.
 
-A plain thread takes a reply with a message; `option_id` on one is refused, so a reply cannot bypass its delivery and retry contract. Structured answers are recorded before the human-readable reply is delivered back to the asking peer; if that peer is temporarily offline, Repowire stashes the reply and redelivers it when the peer reconnects.
+A plain thread takes a reply with a message; `option_id` on one is refused, so a reply cannot bypass its delivery and retry contract. Structured answers are recorded before the human-readable reply is delivered back to the asking peer; if that peer is temporarily offline, the reply waits in the delivery queue and is delivered when the peer reconnects (see [`daemon.delivery_queue_*`](../reference/configuration.md#daemondelivery_queue_)).
 
 ## Misroute refusal
 

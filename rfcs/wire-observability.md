@@ -66,11 +66,9 @@ ledger:
 | `delivered` | a successful delivery stage for the current assignment: `thread_input_accepted`, or the historical `pane_injected` |
 | `deferred` | holder was busy; waiting for its Stop reminder |
 | `delegated` | latest hop in the tracker chain not rolled back |
-| `reply_stashed` | `PendingReply` set, asker offline |
 | `acked`, `declined`, `answered`, `cancelled`, `expired`, `send_failed` | `closed` stage reason |
 
-Precedence, first match wins: `closed` (terminal), then `reply_stashed`,
-then the current assignment's delivery state (`delivered` or `deferred`,
+Precedence, first match wins: `closed` (terminal), then the current assignment's delivery state (`delivered` or `deferred`,
 counting only stages after the last hop not rolled back), then `delegated`
 (handed off, not yet confirmed delivered), then `unknown`.
 
@@ -216,7 +214,6 @@ ask's creation:
 | `ignored` | ask open, holder idle (online, not busy), holder posted 3 or more assistant turns since assignment (`AssistantTurnsBetween` counts `chat_turn` rows with assistant text; Stop posts only non-empty turns). A backend that never posts chat turns cannot raise `ignored`; the per-backend capability table records which do, and those holders get only `slow` |
 | `holder_offline` | ask open, holder offline |
 | `slow` | current assignment (the last hop not rolled back, else creation) 30 minutes old or more with no holder turn since it, so a reassigned ask starts the clock again |
-| `asker_gone` | reply stashed for an offline asker for 1 hour or more |
 | `undelivered` | notify queued for 10 minutes or more |
 
 **Alerts (later), event-driven.** The natural trigger for "ignored" is the
@@ -249,12 +246,11 @@ machinery the tracker does not have yet. Common rules:
   in that circle. This is its own predicate, not `CheckAccess`: the
   orchestrator role bypasses circles for sending, and that dispatch rule
   grants nothing here. The checks run again on the claimed snapshot.
-- An ask with a pending result (a reply stashed for an offline asker, or a
-  stash being redelivered) is refused, as delegation already refuses it.
-  Redelivery sends the stash before `MarkPendingReplyDelivered`, outside
-  the claim, so an intervention racing it could produce both a reply and a
-  cancellation. Supporting that case needs a redelivery reservation and
-  commit, which is out of scope.
+- (Removed with #999.) This revision also refused an ask whose reply was
+  stashed for an offline asker. That stash's only producer was the ACP
+  broker; with the broker gone the stash, its redelivery, the
+  `reply_stashed` state and the `asker_gone` signal were removed. A reply
+  to an offline asker now waits in the delivery queue like any notify.
 
 **Assignment generations.** Each successful hop increments a generation on
 the ask. Every resolution (ack, decline, answer) and every runtime callback
@@ -281,8 +277,7 @@ fix both and are a prerequisite for either intervention.
 - **Cancel** `cancel_ask(cid, reason)`: commits a `cancelled` result on the
   ask under the claim (close reason, actor, reason), separately from
   delivering it. Pull and `wait_on_ack` readers see the committed result;
-  push delivery uses the reply path's stash-and-redeliver for an offline
-  asker. So the promise is one committed outcome, not one delivered frame.
+  push delivery to an offline asker waits in the delivery queue. So the promise is one committed outcome, not one delivered frame.
   The holder gets a notify. Cancel ends the protocol thread; it does not
   stop work the holder's runtime has already started.
 

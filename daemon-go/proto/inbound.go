@@ -10,7 +10,7 @@ import (
 
 // inbound.go is the one renderer for a message delivered into a runtime's
 // session, and its parser (rfcs/transcript-provenance.md). The hooks, the
-// codex bridge, ACP and read_message render through FormatInbound; the daemon
+// codex bridge and read_message render through FormatInbound; the daemon
 // reads transcripts back with ParseInbound. A human's message is a plain
 // line; anything else is a <peer-message> whose body is escaped, so a peer
 // cannot write an envelope inside one.

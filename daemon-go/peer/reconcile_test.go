@@ -11,15 +11,20 @@ import (
 
 // --- reconcile test doubles ---
 
-// fakeAsks is an in-memory AskTracker double. Asks are stored by correlation_id;
-// the Take/Snapshot methods return StashedAsk projections and the Mark/Forget/
-// Evict methods mutate under the lock (mirroring the real tracker's invariant
-// that the Ask is mutated only inside tracker locks).
+// fakeAsk is one open ask the fake tracker holds.
+type fakeAsk struct {
+	CorrelationID string
+	FromPeerID    proto.PeerID
+	FromPeerName  proto.DisplayName
+	ToPeerID      proto.PeerID
+	ToPeerName    proto.DisplayName
+}
+
+// fakeAsks is an in-memory AskTracker double. Asks are stored by
+// correlation_id and mutated under the lock, as the real tracker does.
 type fakeAsks struct {
 	mu            sync.Mutex
-	asks          map[string]*StashedAsk
-	closed        map[string]string // cid -> reason (MarkPendingReplyDelivered)
-	rebound       map[string]proto.PeerID
+	asks          map[string]*fakeAsk
 	forgotten     []proto.PeerID
 	evictedTo     int
 	closedInbound []ClosedAsk
@@ -28,30 +33,16 @@ type fakeAsks struct {
 
 func newFakeAsks() *fakeAsks {
 	return &fakeAsks{
-		asks:    map[string]*StashedAsk{},
-		closed:  map[string]string{},
-		rebound: map[string]proto.PeerID{},
+		asks:    map[string]*fakeAsk{},
 		expired: map[string]bool{},
 	}
 }
 
-func (f *fakeAsks) add(a StashedAsk) {
+func (f *fakeAsks) add(a fakeAsk) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	cp := a
 	f.asks[a.CorrelationID] = &cp
-}
-
-func (f *fakeAsks) TakePendingRepliesForAsker(asker proto.PeerID) []StashedAsk {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []StashedAsk
-	for _, a := range f.asks {
-		if a.FromPeerID == asker && a.PendingReply != nil {
-			out = append(out, *a)
-		}
-	}
-	return out
 }
 
 func (f *fakeAsks) CloseInboundForPeer(id proto.PeerID, reason string) []ClosedAsk {
@@ -68,75 +59,12 @@ func (f *fakeAsks) CloseInboundForPeer(id proto.PeerID, reason string) []ClosedA
 	return out
 }
 
-func (f *fakeAsks) TakeOrphanPendingRepliesMatching(t AskerIdentity, live map[proto.PeerID]struct{}) []StashedAsk {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []StashedAsk
-	for _, a := range f.asks {
-		if a.PendingReply == nil || a.AskerIdentity == nil {
-			continue
-		}
-		id := *a.AskerIdentity
-		if id != t {
-			continue
-		}
-		if _, isLive := live[a.FromPeerID]; isLive {
-			continue
-		}
-		out = append(out, *a)
-	}
-	return out
-}
-
-func (f *fakeAsks) MarkPendingReplyDelivered(cid string, newFrom *proto.PeerID, reason string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	a, ok := f.asks[cid]
-	if !ok || a.PendingReply == nil {
-		return false
-	}
-	f.closed[cid] = reason
-	if newFrom != nil {
-		f.rebound[cid] = *newFrom
-		a.FromPeerID = *newFrom
-	}
-	a.PendingReply = nil
-	return true
-}
-
-func (f *fakeAsks) SnapshotPendingRepliesForPeer(id proto.PeerID) []StashedAsk {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []StashedAsk
-	for _, a := range f.asks {
-		if a.PendingReply != nil && (a.ToPeerID == id || a.FromPeerID == id) {
-			out = append(out, *a)
-		}
-	}
-	return out
-}
-
-func (f *fakeAsks) SnapshotExpiredPendingReplies() []StashedAsk {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []StashedAsk
-	for cid, a := range f.asks {
-		if a.PendingReply != nil && f.expired[cid] {
-			out = append(out, *a)
-		}
-	}
-	return out
-}
-
-func (f *fakeAsks) EvictExpired(includeStashed bool) int {
+func (f *fakeAsks) EvictExpired() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	n := 0
 	for cid := range f.expired {
-		if a, ok := f.asks[cid]; ok {
-			if !includeStashed && a.PendingReply != nil {
-				continue
-			}
+		if _, ok := f.asks[cid]; ok {
 			delete(f.asks, cid)
 			n++
 		}
@@ -237,177 +165,6 @@ func eventsOfType(s *memStore, typ string) []Event {
 	return out
 }
 
-// --- 1. two-pass redelivery uniqueness gate ---
-
-// waitRedeliveryIdle blocks until no redelivery worker holds the single-flight
-// slot for asker (claim-then-release succeeds), so a test can call
-// redeliverPendingReplies directly without racing a register/status-triggered one.
-func waitRedeliveryIdle(t *testing.T, r *Registry, asker proto.PeerID) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if r.claimRedelivery(asker) {
-			r.releaseRedelivery(asker)
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("redelivery slot never went idle")
-		}
-		time.Sleep(time.Millisecond)
-	}
-}
-
-// TestRedeliver_SingleFlight_NoDuplicate proves overlapping redelivery workers
-// for the same asker deliver a stash exactly once. Without single-flight, two
-// workers snapshot the same un-cleared stash and both send it.
-func TestRedeliver_SingleFlight_NoDuplicate(t *testing.T) {
-	ctx := context.Background()
-	r, _ := newRegistry(t)
-	asks := newFakeAsks()
-	delivery := &fakeDelivery{}
-	r.WithReconciliation(asks, delivery, fakeProbe{}, ExperimentsConfig{}, 0, 0)
-
-	asker, _, err := r.AllocateAndRegister(ctx, AllocateParams{
-		Circle: "a", Backend: proto.AgentClaudeCode, Path: ptr("/w"), Machine: "h", Role: proto.RoleAgent,
-	})
-	if err != nil {
-		t.Fatalf("register: %v", err)
-	}
-	waitRedeliveryIdle(t, r, asker)
-
-	reply := "ans"
-	asks.add(StashedAsk{
-		CorrelationID: "ask1", FromPeerID: asker, FromPeerName: "a",
-		ToPeerID: "repow-a-answerer", ToPeerName: "answerer", PendingReply: &reply,
-	})
-
-	var wg sync.WaitGroup
-	for i := 0; i < 20; i++ {
-		wg.Add(1)
-		go func() { defer wg.Done(); r.redeliverPendingReplies(ctx, asker) }()
-	}
-	wg.Wait()
-
-	delivery.mu.Lock()
-	got := len(delivery.calls)
-	delivery.mu.Unlock()
-	if got != 1 {
-		t.Fatalf("single-flight: expected exactly 1 delivery for 1 stash across 20 workers, got %d", got)
-	}
-}
-
-func TestRedeliverPendingReplies_TwoPass_UniquenessGate(t *testing.T) {
-	ctx := context.Background()
-	r, _ := newRegistry(t)
-	asks := newFakeAsks()
-	delivery := &fakeDelivery{}
-	r.WithReconciliation(asks, delivery, fakeProbe{}, ExperimentsConfig{ACPBrokerClient: true}, 0, 0)
-
-	// Asker comes back under a NEW peer_id (clean takeover): register it.
-	asker, _, err := r.AllocateAndRegister(ctx, AllocateParams{
-		Circle: "alpha", Backend: proto.AgentClaudeCode, Path: ptr("/work/proj"), Machine: "host1", Role: proto.RoleAgent,
-	})
-	if err != nil {
-		t.Fatalf("register asker: %v", err)
-	}
-
-	// Pass-1 stash: keyed to the live asker id directly.
-	reply1 := "answer-1"
-	asks.add(StashedAsk{
-		CorrelationID: "ask-same", FromPeerID: asker, FromPeerName: "asker",
-		ToPeerID: "repow-alpha-answerer", ToPeerName: "answerer", PendingReply: &reply1,
-	})
-
-	// Pass-2 orphan stash: original asker id is GONE; identity tuple matches the
-	// reborn asker. normalizeIdentityPath of "/work/proj" is what's stored.
-	reply2 := "answer-2"
-	asks.add(StashedAsk{
-		CorrelationID: "ask-orphan", FromPeerID: "repow-alpha-deadid", FromPeerName: "asker",
-		ToPeerID: "repow-alpha-answerer", ToPeerName: "answerer", PendingReply: &reply2,
-		AskerIdentity: &AskerIdentity{
-			DisplayName: "proj-claude-code", Circle: "alpha", Backend: proto.AgentClaudeCode,
-			Path: normalizeIdentityPath("/work/proj"), Machine: "host1",
-		},
-	})
-
-	// AllocateAndRegister also schedules an async redelivery; it may run before the
-	// stashes above existed (delivering 0) and briefly hold the single-flight slot.
-	// Poll the direct call until both passes have delivered. Single-flight + the
-	// tracker clearing PendingReply on delivery cap the total at 2, so this
-	// converges deterministically and still fails loud on any OVER-delivery.
-	var got int
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		r.redeliverPendingReplies(ctx, asker)
-		delivery.mu.Lock()
-		got = len(delivery.calls)
-		delivery.mu.Unlock()
-		if got >= 2 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if got != 2 {
-		t.Fatalf("expected 2 redeliveries (pass-1 + pass-2), got %d", got)
-	}
-	asks.mu.Lock()
-	_, sameClosed := asks.closed["ask-same"]
-	rebound, orphanRebound := asks.rebound["ask-orphan"]
-	asks.mu.Unlock()
-	if !sameClosed {
-		t.Fatalf("pass-1 ask not marked delivered")
-	}
-	if !orphanRebound || rebound != asker {
-		t.Fatalf("pass-2 ask not rebound to %s (rebound=%v to=%s)", asker, orphanRebound, rebound)
-	}
-
-	// Uniqueness gate: register a SECOND live peer with the identical identity
-	// tuple. A fresh orphan must now be REFUSED (ambiguous -> never misroute).
-	r.UpdateDisplayName(ctx, asker, "shared-name") // detach asker's name first
-	idA, _, _ := r.AllocateAndRegister(ctx, AllocateParams{
-		Circle: "beta", Backend: proto.AgentOpenCode, Path: ptr("/work/dup"), Machine: "host2", Role: proto.RoleAgent,
-	})
-	idB, _, _ := r.AllocateAndRegister(ctx, AllocateParams{
-		Circle: "beta", Backend: proto.AgentOpenCode, Path: ptr("/work/dup"), Machine: "host2", Role: proto.RoleAgent,
-	})
-	// Allocation now auto-suffixes the second peer's display_name ("dup-2-opencode")
-	// so distinct live peers never collide via the registration path. The
-	// uniqueness gate still has to defend against a TRANSIENT duplicate (a
-	// reborn peer overlapping a not-yet-evicted ghost, or external rename racing
-	// the snapshot), so force both live peers onto the identical tuple directly
-	// to exercise the gate's ambiguity refusal.
-	r.mu.Lock()
-	r.peers[idB].peer.DisplayName = r.peers[idA].peer.DisplayName // both "dup-opencode"
-	r.mu.Unlock()
-	reply3 := "answer-3"
-	asks.add(StashedAsk{
-		CorrelationID: "ask-ambiguous", FromPeerID: "repow-beta-deadid", FromPeerName: "asker",
-		ToPeerID: "repow-beta-answerer", ToPeerName: "answerer", PendingReply: &reply3,
-		AskerIdentity: &AskerIdentity{
-			DisplayName: "dup-opencode", Circle: "beta", Backend: proto.AgentOpenCode,
-			Path: normalizeIdentityPath("/work/dup"), Machine: "host2",
-		},
-	})
-	delivery.mu.Lock()
-	before := len(delivery.calls)
-	delivery.mu.Unlock()
-
-	r.redeliverPendingReplies(ctx, idA)
-
-	delivery.mu.Lock()
-	after := len(delivery.calls)
-	delivery.mu.Unlock()
-	if after != before {
-		t.Fatalf("ambiguous tuple was delivered (gate failed): before=%d after=%d", before, after)
-	}
-	asks.mu.Lock()
-	_, ambiguousClosed := asks.closed["ask-ambiguous"]
-	asks.mu.Unlock()
-	if ambiguousClosed {
-		t.Fatalf("ambiguous orphan ask was closed despite uniqueness-gate refusal")
-	}
-}
-
 // --- 2. three-strike PANE_MISSING terminal demotion ---
 
 func TestDemoteUnsafeConnectedPeers_ThreeStrikes(t *testing.T) {
@@ -419,7 +176,7 @@ func TestDemoteUnsafeConnectedPeers_ThreeStrikes(t *testing.T) {
 		pongs:     map[proto.PeerID][]map[string]any{},
 	}
 	r, store := newRegistryWith(t, transport, fakeLive{alive: map[int]bool{9001: true}})
-	r.WithReconciliation(nil, nil, fakeProbe{}, ExperimentsConfig{}, 0, 0)
+	r.WithReconciliation(nil, nil, fakeProbe{}, 0, 0)
 
 	id, _, err := r.AllocateAndRegister(ctx, AllocateParams{
 		Circle: "alpha", Backend: proto.AgentClaudeCode, Path: ptr("/work/x"), Machine: "m",
@@ -502,7 +259,7 @@ func TestEvictStalePeers_EvidenceGate_SparesLivePeer(t *testing.T) {
 	probe := fakeProbe{evidence: map[proto.PeerID]bool{spared: true, doomed: false}}
 	asks := newFakeAsks()
 	// evictMaxAge tiny so both peers are immediately past it once OFFLINE.
-	r.WithReconciliation(asks, &fakeDelivery{}, probe, ExperimentsConfig{}, 0, time.Nanosecond)
+	r.WithReconciliation(asks, &fakeDelivery{}, probe, 0, time.Nanosecond)
 
 	// Drive both OFFLINE (non-terminal) and backdate last_seen past the cutoff.
 	for _, id := range []proto.PeerID{spared, doomed} {
@@ -516,11 +273,10 @@ func TestEvictStalePeers_EvidenceGate_SparesLivePeer(t *testing.T) {
 	r.peers[doomed].peer.LastSeen = &old
 	r.mu.Unlock()
 
-	// A stash owed by the doomed peer must emit pending_reply_lost before forget.
-	reply := "lost-reply"
-	asks.add(StashedAsk{
+	// An ask the doomed peer opened is forgotten with it.
+	asks.add(fakeAsk{
 		CorrelationID: "ask-doomed", FromPeerID: doomed, FromPeerName: "asker",
-		ToPeerID: "repow-alpha-ans", ToPeerName: "ans", PendingReply: &reply,
+		ToPeerID: "repow-alpha-ans", ToPeerName: "ans",
 	})
 
 	n := r.evictStalePeers(ctx)
@@ -534,13 +290,9 @@ func TestEvictStalePeers_EvidenceGate_SparesLivePeer(t *testing.T) {
 		t.Fatalf("peer with no runtime evidence survived; must be evicted")
 	}
 
-	// Spared peer emits the evidence event; doomed peer emits pending_reply_lost
-	// (snapshot -> emit -> forget) before its ask is forgotten.
+	// Spared peer emits the evidence event; the doomed peer's asks are forgotten.
 	if len(eventsOfType(store, "offline_peer_still_has_runtime_evidence")) != 1 {
 		t.Fatalf("expected one offline_peer_still_has_runtime_evidence event")
-	}
-	if len(eventsOfType(store, "pending_reply_lost")) != 1 {
-		t.Fatalf("expected one pending_reply_lost event for the doomed stash")
 	}
 	asks.mu.Lock()
 	forgot := append([]proto.PeerID(nil), asks.forgotten...)
@@ -560,5 +312,28 @@ func TestEvictStalePeers_EvidenceGate_SparesLivePeer(t *testing.T) {
 	store.mu.Unlock()
 	if retired {
 		t.Fatalf("evictStalePeers retired %s; evict must delete without retirement", doomed)
+	}
+}
+
+// Lazy repair evicts TTL-expired asks and leaves the rest.
+func TestLazyRepairEvictsExpiredAsks(t *testing.T) {
+	r, _ := newRegistry(t)
+	asks := newFakeAsks()
+	r.WithReconciliation(asks, &fakeDelivery{}, fakeProbe{}, 0, 0)
+	asks.add(fakeAsk{CorrelationID: "ask-old", FromPeerID: "repow-a", ToPeerID: "repow-b"})
+	asks.add(fakeAsk{CorrelationID: "ask-new", FromPeerID: "repow-a", ToPeerID: "repow-b"})
+	asks.mu.Lock()
+	asks.expired["ask-old"] = true
+	asks.mu.Unlock()
+
+	r.LazyRepair(context.Background())
+
+	asks.mu.Lock()
+	defer asks.mu.Unlock()
+	if _, ok := asks.asks["ask-old"]; ok || asks.evictedTo != 1 {
+		t.Fatalf("expired ask not evicted (evicted %d)", asks.evictedTo)
+	}
+	if _, ok := asks.asks["ask-new"]; !ok {
+		t.Fatal("an unexpired ask was evicted")
 	}
 }

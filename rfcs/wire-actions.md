@@ -22,9 +22,8 @@ read-only wire view (`service.Wire`) and on `delegate`
 ## Common rules
 
 Refused for every action: a closed ask, an ask with a remote end, a job's
-dispatch ask (use the job tools), and an ask whose reply is stashed for an
-offline asker (the stash's redelivery is not claimed, so acting on it could
-produce both a reply and a cancellation; delegate refuses this already).
+dispatch ask (use the job tools). (An ask whose reply was stashed for an
+offline asker was refused too, until the stash was removed with #999.)
 
 Two actors:
 
@@ -139,10 +138,9 @@ characters), and recorded on the thread.
 
 - **Ownership.** The ask closes. Cancel reuses the resolution path
   (`deliverAskResolution`, `AskTracker.Resolve` with reason `cancelled`, the
-  actor and the reason), so it gets the commit, the stash for an offline
-  asker and `wait_on_ack` for free: `wait_on_ack` and pull readers see the
-  committed outcome, and the push to an offline asker uses the reply path's
-  stash and redelivery. The promise is one committed outcome, not one
+  actor and the reason), so it gets the commit and `wait_on_ack` for free:
+  `wait_on_ack` and pull readers see the committed outcome, and the push to
+  an offline asker waits in the delivery queue. The promise is one committed outcome, not one
   delivered frame. Every `close_reason` consumer (the hooks, the channel
   server, the bridges, `repowire why`) must accept the new value
   `cancelled`; the implementation checks each.

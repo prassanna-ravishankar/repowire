@@ -372,120 +372,22 @@ func TestBeginQuiesceRefusesWithOpenAsks(t *testing.T) {
 	}
 }
 
-func TestPendingReplyStashAndRedeliver(t *testing.T) {
-	tr := NewAskTracker(0)
-	cid := reg(t, tr, defaultAsk("alice", "bob"))
-	id := &AskerIdentity{DisplayName: "alice", Circle: "c", Backend: proto.AgentClaudeCode, Path: "/p", Machine: "m"}
-	if !tr.SetPendingReply(context.Background(), cid, "[ack] hi", id, false) {
-		t.Fatal("stash on open ask should succeed")
-	}
-	// snapshot for asker (pass-1)
-	if got := tr.TakePendingRepliesForAsker("alice"); len(got) != 1 {
-		t.Fatalf("pass-1 snapshot = 1, got %d", len(got))
-	}
-	// pass-2 identity match, original peer not live
-	matches := tr.TakeOrphanPendingRepliesMatching(*id, map[proto.PeerID]struct{}{})
-	if len(matches) != 1 {
-		t.Fatalf("orphan match = 1, got %d", len(matches))
-	}
-	// if original peer is live, it is NOT an orphan
-	live := map[proto.PeerID]struct{}{"alice": {}}
-	if len(tr.TakeOrphanPendingRepliesMatching(*id, live)) != 0 {
-		t.Fatal("live asker must not be treated as orphan")
-	}
-	// rebind + close
-	if !tr.RebindAndClose(context.Background(), cid, "alice2", "ack_with_msg") {
-		t.Fatal("rebind should apply on open ask")
-	}
-	ask, _ := tr.Get(cid)
-	if ask.FromPeerID != "alice2" || !ask.Closed || ask.PendingReply != nil {
-		t.Fatalf("rebind must rewrite from, close, clear stash; got %+v", ask)
-	}
-	if tr.RebindAndClose(context.Background(), cid, "alice3", "x") {
-		t.Fatal("rebind on closed ask must be false")
-	}
-}
-
-func TestSetPendingReplyOnClosedAskRejectedUnlessAnsweredQuestion(t *testing.T) {
-	tr := NewAskTracker(0)
-	// plain ask, closed -> rejected even with allowAnsweredQuestion
-	cid := reg(t, tr, defaultAsk("alice", "bob"))
-	tr.Close(context.Background(), cid, "ack")
-	if tr.SetPendingReply(context.Background(), cid, "x", nil, true) {
-		t.Fatal("closed plain ask must reject stash")
-	}
-	// answered structured question -> allowed only with the escape hatch
-	p := defaultAsk("alice", "bob")
-	p.Question = map[string]any{"kind": "acknowledge"}
-	qcid := reg(t, tr, p)
-	tr.Answer(context.Background(), qcid, Answer{Outcome: "acknowledged"})
-	if tr.SetPendingReply(context.Background(), qcid, "x", nil, false) {
-		t.Fatal("answered question stash must be refused without the flag")
-	}
-	if !tr.SetPendingReply(context.Background(), qcid, "x", nil, true) {
-		t.Fatal("answered question stash must be allowed with the flag")
-	}
-}
-
-func TestMarkPendingReplyDelivered(t *testing.T) {
-	tr := NewAskTracker(0)
-	cid := reg(t, tr, defaultAsk("alice", "bob"))
-	// no stash yet
-	if tr.MarkPendingReplyDelivered(context.Background(), cid, nil, "ack_with_msg") {
-		t.Fatal("mark without a stash must be false")
-	}
-	tr.SetPendingReply(context.Background(), cid, "r", nil, false)
-	newID := proto.PeerID("alice2")
-	if !tr.MarkPendingReplyDelivered(context.Background(), cid, &newID, "ack_with_msg") {
-		t.Fatal("mark with stash should succeed")
-	}
-	ask, _ := tr.Get(cid)
-	if ask.FromPeerID != "alice2" || !ask.Closed || ask.PendingReply != nil {
-		t.Fatalf("mark must rebind, close, clear; got %+v", ask)
-	}
-}
-
-func TestSnapshotsForLossEmission(t *testing.T) {
-	tr := NewAskTracker(0)
-	cid := reg(t, tr, defaultAsk("alice", "bob"))
-	tr.SetPendingReply(context.Background(), cid, "r", nil, false)
-	if got := tr.SnapshotPendingRepliesForPeer("bob"); len(got) != 1 {
-		t.Fatalf("snapshot for involved peer = 1, got %d", len(got))
-	}
-	if got := tr.SnapshotPendingRepliesForPeer("zzz"); len(got) != 0 {
-		t.Fatalf("snapshot for uninvolved peer = 0, got %d", len(got))
-	}
-}
-
-func TestEvictExpiredRespectsStashed(t *testing.T) {
+func TestEvictExpiredDropsOnlyExpired(t *testing.T) {
 	tr := NewAskTracker(time.Hour)
-	cid := reg(t, tr, defaultAsk("alice", "bob"))
-	stashCid := reg(t, tr, defaultAsk("carol", "bob"))
-	tr.SetPendingReply(context.Background(), stashCid, "r", nil, false)
-	// force both asks past TTL
+	oldCid := reg(t, tr, defaultAsk("alice", "bob"))
+	freshCid := reg(t, tr, defaultAsk("carol", "bob"))
 	tr.mu.Lock()
-	old := time.Now().UTC().Add(-2 * time.Hour)
-	tr.asks[cid].CreatedAt = old
-	tr.asks[stashCid].CreatedAt = old
+	tr.asks[oldCid].CreatedAt = time.Now().UTC().Add(-2 * time.Hour)
 	tr.mu.Unlock()
 
-	// expired snapshot only counts stashed
-	if got := tr.SnapshotExpiredPendingReplies(); len(got) != 1 {
-		t.Fatalf("expired stashed snapshot = 1, got %d", len(got))
+	if n := tr.EvictExpired(context.Background()); n != 1 {
+		t.Fatalf("evicted %d, want 1", n)
 	}
-	// include_stashed=false leaves the stashed ask
-	if n := tr.EvictExpired(context.Background(), false); n != 1 {
-		t.Fatalf("evict(includeStashed=false) should drop only the plain ask, got %d", n)
+	if _, ok := tr.Get(oldCid); ok {
+		t.Fatal("expired ask survived")
 	}
-	if _, ok := tr.Get(stashCid); !ok {
-		t.Fatal("stashed-expired ask must survive includeStashed=false")
-	}
-	// include_stashed=true reaps it
-	if n := tr.EvictExpired(context.Background(), true); n != 1 {
-		t.Fatalf("evict(includeStashed=true) should drop the stashed ask, got %d", n)
-	}
-	if _, ok := tr.Get(stashCid); ok {
-		t.Fatal("stashed ask must be gone after includeStashed=true")
+	if _, ok := tr.Get(freshCid); !ok {
+		t.Fatal("fresh ask was evicted")
 	}
 }
 
@@ -584,7 +486,7 @@ func TestCloseGuardHoldsTheAskOpen(t *testing.T) {
 		func(cid string) { tr.Close(ctx, cid, "ack") },
 		func(string) { tr.CloseInboundForPeer("to", "evicted") },
 		func(string) { tr.ForgetPeer(ctx, "to") },
-		func(string) { time.Sleep(2 * time.Millisecond); tr.EvictExpired(ctx, true) },
+		func(string) { time.Sleep(2 * time.Millisecond); tr.EvictExpired(ctx) },
 	} {
 		cid, _ := tr.Register(ctx, RegisterAskParams{FromPeerID: "from", ToPeerID: "to", Text: "q"})
 		close(cid)

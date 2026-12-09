@@ -2,7 +2,6 @@ package hub
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -18,32 +17,6 @@ func TestWithdrawnToolPermissionReturnsCancelled(t *testing.T) {
 			"correlation_id": "oc-perm-1", "outcome": "cancelled", "message": "answered in OpenCode",
 		})
 	})
-}
-
-// An OpenCode plugin installed before the ACP broker's removal still
-// withdraws through the deprecated /acp/permissions route, now an alias of
-// the cancel above for one release (#999). Only a withdrawal is accepted.
-func TestDeprecatedACPPermissionRouteWithdraws(t *testing.T) {
-	s := newInboxStack(t)
-	mux := http.NewServeMux()
-	s.h.registerACPPermissionAlias(mux)
-	alias := httptest.NewServer(mux)
-	defer alias.Close()
-	withdrawToolPermission(t, s, "oc-perm-2", func() *http.Response {
-		resp := postJSON(t, alias.URL+"/acp/permissions/oc-perm-2/decision", map[string]any{
-			"outcome": "cancelled", "message": "answered in OpenCode",
-		})
-		if resp.Header.Get("Deprecation") != "true" {
-			t.Errorf("Deprecation header = %q", resp.Header.Get("Deprecation"))
-		}
-		return resp
-	})
-	if resp := postJSON(t, alias.URL+"/acp/permissions/oc-perm-3/decision", map[string]any{"outcome": "allowed", "option_id": "once"}); resp.StatusCode != http.StatusUnprocessableEntity {
-		t.Fatalf("allowed through the alias: %d, want 422", resp.StatusCode)
-	}
-	if resp := postJSON(t, alias.URL+"/acp/permissions/oc-perm-gone/decision", map[string]any{"outcome": "cancelled"}); resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("unknown question: %d, want 404", resp.StatusCode)
-	}
 }
 
 // withdrawToolPermission opens a blocking tool-permission question cid,

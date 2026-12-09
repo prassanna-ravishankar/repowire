@@ -52,7 +52,7 @@ func TestDemotionFailsPendingInboundWorkLoudly(t *testing.T) {
 			asks := newFakeAsks()
 			delivery := &fakeDelivery{}
 			queue := &fakeQueue{}
-			r.WithReconciliation(asks, delivery, fakeProbe{}, ExperimentsConfig{}, 0, 0)
+			r.WithReconciliation(asks, delivery, fakeProbe{}, 0, 0)
 			r.WithDeliveryQueue(queue)
 			ctx := context.Background()
 			path := "/p"
@@ -65,8 +65,8 @@ func TestDemotionFailsPendingInboundWorkLoudly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			asks.add(StashedAsk{CorrelationID: "ask-in", FromPeerID: askerID, ToPeerID: childID})
-			asks.add(StashedAsk{CorrelationID: "ask-out", FromPeerID: childID, ToPeerID: askerID})
+			asks.add(fakeAsk{CorrelationID: "ask-in", FromPeerID: askerID, ToPeerID: childID})
+			asks.add(fakeAsk{CorrelationID: "ask-out", FromPeerID: childID, ToPeerID: askerID})
 
 			denied := proto.Provenance{Source: proto.SourceCodexAppServer, Addressable: false, AddressableReason: "subagent_direct_input_denied"}
 			switch via {

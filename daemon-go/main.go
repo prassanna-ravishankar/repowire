@@ -134,43 +134,16 @@ func (realProcessProbe) PaneRootPID(paneID string) (int, bool) {
 // Reconciliation seam adapters.
 //
 // reg.WithReconciliation takes peer.AskTracker + peer.PeerDelivery interface
-// values, which are NARROWER, StashedAsk-projection variants of the concrete
-// *service.AskTracker / *service.PeerDelivery (the service types return
-// []*service.Ask and a NotifyParams-shaped Notify; the peer seams want
-// []peer.StashedAsk and a positional Notify). These adapters bridge the two so
-// the OFFLINE→live stash-redelivery pass and stash-loss emission run against
-// the real tracker.
-//
-// ponytail: pure shape conversion. If the peer package later imports the
-// service projection directly (or the service tracker exposes StashedAsk
-// variants), these collapse away.
+// values, narrower than the concrete *service.AskTracker / *service.PeerDelivery
+// (background contexts, peer.ClosedAsk results, a positional Notify). These
+// adapters bridge the two.
 // ----------------------------------------------------------------------------
 
 // reconcileAsks adapts *service.AskTracker to peer.AskTracker.
 type reconcileAsks struct{ t *service.AskTracker }
 
-func (a reconcileAsks) TakePendingRepliesForAsker(asker proto.PeerID) []peer.StashedAsk {
-	return toStashed(a.t.TakePendingRepliesForAsker(asker))
-}
-
-func (a reconcileAsks) TakeOrphanPendingRepliesMatching(id peer.AskerIdentity, live map[proto.PeerID]struct{}) []peer.StashedAsk {
-	return toStashed(a.t.TakeOrphanPendingRepliesMatching(service.AskerIdentity(id), live))
-}
-
-func (a reconcileAsks) MarkPendingReplyDelivered(cid string, newFrom *proto.PeerID, reason string) bool {
-	return a.t.MarkPendingReplyDelivered(context.Background(), cid, newFrom, reason)
-}
-
-func (a reconcileAsks) SnapshotPendingRepliesForPeer(id proto.PeerID) []peer.StashedAsk {
-	return toStashed(a.t.SnapshotPendingRepliesForPeer(id))
-}
-
-func (a reconcileAsks) SnapshotExpiredPendingReplies() []peer.StashedAsk {
-	return toStashed(a.t.SnapshotExpiredPendingReplies())
-}
-
-func (a reconcileAsks) EvictExpired(includeStashed bool) int {
-	return a.t.EvictExpired(context.Background(), includeStashed)
+func (a reconcileAsks) EvictExpired() int {
+	return a.t.EvictExpired(context.Background())
 }
 
 func (a reconcileAsks) CloseInboundForPeer(id proto.PeerID, reason string) []peer.ClosedAsk {
@@ -193,34 +166,8 @@ func (a reconcileAsks) ForgetPeer(id proto.PeerID) int {
 	return a.t.ForgetPeer(context.Background(), id)
 }
 
-// toStashed projects service Asks to the read-only peer.StashedAsk shape the
-// reconciler consumes.
-func toStashed(asks []*service.Ask) []peer.StashedAsk {
-	if len(asks) == 0 {
-		return nil
-	}
-	out := make([]peer.StashedAsk, 0, len(asks))
-	for _, a := range asks {
-		s := peer.StashedAsk{
-			CorrelationID:  a.CorrelationID,
-			FromPeerID:     a.FromPeerID,
-			FromPeerName:   a.FromPeerName,
-			ToPeerID:       a.ToPeerID,
-			ToPeerName:     a.ToPeerName,
-			PendingReply:   a.PendingReply,
-			PendingReplyAt: a.PendingReplyAt,
-		}
-		if a.AskerIdentity != nil {
-			id := peer.AskerIdentity(*a.AskerIdentity)
-			s.AskerIdentity = &id
-		}
-		out = append(out, s)
-	}
-	return out
-}
-
 // reconcileDelivery adapts *service.PeerDelivery to peer.PeerDelivery (the
-// positional Notify the reconciler calls to redeliver a stashed reply).
+// positional Notify the registry uses to tell an asker its ask was closed).
 type reconcileDelivery struct{ d *service.PeerDelivery }
 
 func (r reconcileDelivery) Notify(ctx context.Context, from, to proto.PeerID, text string, bypassCircle bool) error {
@@ -334,7 +281,6 @@ func runDaemon() {
 	defer cancelDaemon()
 	liveness := realLiveness{}
 	transport := service.NewWebSocketTransport()
-	transport.EnableACP(cfg.Experiments.ACPBrokerClient)
 
 	reg, err := peer.NewRegistry(ctx, store, liveness, transport)
 	if err != nil {
@@ -375,9 +321,6 @@ func runDaemon() {
 	}
 	messages := service.NewMessages(store).WithDefaultMode(cfg.Daemon.MessageDelivery)
 	delivery := service.NewPeerDelivery(reg, h.Router(), transport, asks, store).WithQueueConfig(cfg.Daemon.DeliveryQueueTTLSeconds, cfg.Daemon.DeliveryQueueMaxPerPeer).WithOperationStore(store).WithOrchestratorRecall(cfg.Daemon.OrchestratorRecall).WithMessages(messages)
-	if recovered := service.ReconcileACPInflight(ctx, store, cfg.Daemon.DeliveryQueueTTLSeconds, cfg.Daemon.DeliveryQueueMaxPerPeer); recovered > 0 {
-		log.Printf("acp reconcile: closed %d ask(s) lost across restart", recovered)
-	}
 	// (6b) The human peer and its inbox (#466). Registration is in-memory, so
 	// it never delays startup; a failure leaves the daemon without a human
 	// peer (phone bridges stay plain service peers) rather than stopping it.
@@ -395,20 +338,13 @@ func runDaemon() {
 		delivery.WithInbox(inbox)
 		h.WithInbox(inbox)
 	}
-	transport.SetACPPermissionHandler(service.NewACPPermissionHandler(asks, func(kind string, data map[string]any) {
-		reg.AddEvent(ctx, kind, data)
-	}))
 
-	// (7) Reconciliation seams. Inject AskTracker + PeerDelivery (via the shape
-	// adapters) so the OFFLINE->live stash-redelivery pass and stash-loss
-	// emission are LIVE (no longer the nil/dormant spike path). The PaneProbe is
-	// the production ps/tmux runtime-evidence gate; the experiment flag and TTLs
-	// are defaults until config wiring lands.
+	// (7) Reconciliation seams: AskTracker + PeerDelivery (via the shape
+	// adapters) and the production ps/tmux runtime-evidence PaneProbe.
 	reg.WithReconciliation(
 		reconcileAsks{asks},
 		reconcileDelivery{delivery},
 		realPaneProbe{},
-		peer.ExperimentsConfig{ACPBrokerClient: cfg.Experiments.ACPBrokerClient},
 		time.Duration(cfg.Daemon.StaleBusyTimeoutSeconds*float64(time.Second)),
 		time.Duration(cfg.Daemon.PruneMaxAgeHours*float64(time.Hour)),
 	)
@@ -715,8 +651,8 @@ func runDaemon() {
 	// delivery.Close() before reg.Close() is load-bearing: closing PeerDelivery's
 	// closeCh unblocks any deferBroadcastUntilSeedSettled goroutine parked in the
 	// (up to 25s) seed-gate poll, so the registry's Close (which joins
-	// redelivery/LazyRepairAsync goroutines, some of which call back into
-	// delivery) doesn't itself wait out that poll. Both must finish before
+	// LazyRepairAsync goroutines, which can call back into delivery) doesn't
+	// itself wait out that poll. Both must finish before
 	// store.Close() — either can still touch the DB.
 	//
 	// Known limitation (tracked as repowire-fk4): per-connection WS handler
@@ -729,7 +665,6 @@ func runDaemon() {
 	h.CloseBackground()
 	inbox.Close() // joins in-flight surface pushes before the store closes
 	delivery.Close()
-	transport.CloseACP()
 	exitWatch.Close()
 	reg.Close()
 	// Last before the store closes: the open asks as they stand once every
