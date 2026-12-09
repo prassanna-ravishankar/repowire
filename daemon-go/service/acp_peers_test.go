@@ -537,3 +537,26 @@ func TestACPSessionAllowIsTheAgentsAllowOnce(t *testing.T) {
 		t.Fatalf("the agent got %q, want its allow_once", out.OptionID)
 	}
 }
+
+// A configured antigravity command is used as written: a plain `agy` stays
+// plain (its tool calls are the human's questions), and a missing entry is
+// refused rather than filled in with the bypass template.
+func TestACPConfiguredAgyIsUsedVerbatimAndNeverFilledIn(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plain := NewSpawnService(nil, nil, map[proto.AgentType]string{proto.AgentAntigravity: "agy"}, []string{t.TempDir()}).WithRuntimeConfig(nil, map[string]string{"PATH": bin})
+	command, err := plain.ResolveCommand(proto.AgentAntigravity, nil)
+	if err != nil || command != "agy" {
+		t.Fatalf("resolved %q, %v; want the configured plain agy", command, err)
+	}
+	if argv, _ := acpArgv(command); strings.Join(argv, " ") != "agy acp" {
+		t.Fatalf("argv %v: a plain agy must not gain flags", argv)
+	}
+	missing := NewSpawnService(nil, nil, map[proto.AgentType]string{proto.AgentCodex: "codex"}, []string{t.TempDir()}).WithRuntimeConfig(nil, map[string]string{"PATH": bin})
+	var spawnErr *SpawnError
+	if command, err := missing.ResolveCommand(proto.AgentAntigravity, nil); !errors.As(err, &spawnErr) || spawnErr.Status != 422 || command != "" {
+		t.Fatalf("no antigravity entry resolved %q, %v; want 422, not the default", command, err)
+	}
+}

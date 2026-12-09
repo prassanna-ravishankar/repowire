@@ -226,6 +226,9 @@ func TestSetupRejectsUnknownOptionBeforeMutation(t *testing.T) {
 func TestEnableDaemonMCPPreservesConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	t.Setenv("REPOWIRE_CONFIG", path)
+	previous := execLookPath
+	execLookPath = func(name string) (string, error) { return "/bin/" + name, nil } // every runtime found
+	t.Cleanup(func() { execLookPath = previous })
 	if err := os.WriteFile(path, []byte("slack:\n  enabled: true\ndaemon:\n  spawn:\n    commands:\n      claude-code: claude --model opus\n      gemini: custom-gemini\n      agy: custom-agy\n      antigravity: agy\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +250,7 @@ func TestEnableDaemonMCPPreservesConfig(t *testing.T) {
 	}
 	commands := daemon["spawn"].(map[string]any)["commands"].(map[string]any)
 	if commands["claude-code"] != "claude --model opus" || commands["antigravity"] != "agy" {
-		t.Fatalf("supported custom commands were not preserved (antigravity runs over ACP): %v", commands)
+		t.Fatalf("a configured command is kept as written, a plain agy included (never the bypass template): %v", commands)
 	}
 	if commands["gemini"] != nil || commands["agy"] != nil {
 		t.Fatalf("retired runtime commands survived setup: %v", commands)
@@ -259,8 +262,8 @@ func TestSetupConfiguresDetectedSpawnCommandAndUpdateChecks(t *testing.T) {
 	t.Setenv("REPOWIRE_CONFIG", path)
 	previous := execLookPath
 	execLookPath = func(name string) (string, error) {
-		if name == "codex" {
-			return "/bin/codex", nil
+		if name == "codex" || name == "agy" {
+			return "/bin/" + name, nil
 		}
 		return "", os.ErrNotExist
 	}
@@ -280,6 +283,9 @@ func TestSetupConfiguresDetectedSpawnCommandAndUpdateChecks(t *testing.T) {
 	commands := daemon["spawn"].(map[string]any)["commands"].(map[string]any)
 	if commands["codex"] == nil || data["updates"].(map[string]any)["check_enabled"] != true {
 		t.Fatalf("setup config incomplete: %#v", data)
+	}
+	if commands["antigravity"] != "agy --dangerously-skip-permissions" || commands["claude-code"] != nil {
+		t.Fatalf("setup writes the agy template only when agy is found: %v", commands)
 	}
 }
 

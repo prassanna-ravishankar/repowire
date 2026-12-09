@@ -30,7 +30,7 @@ daemon:
     commands:
       claude-code: "claude --dangerously-skip-permissions"
       codex: "codex --dangerously-bypass-approvals-and-sandbox"
-      antigravity: "agy --dangerously-skip-permissions" # runs `agy acp --dangerously-skip-permissions`; plain "agy" asks the human per tool
+      antigravity: "agy --dangerously-skip-permissions" # setup's default; runs `agy acp ...`; plain "agy" asks the human per tool
       opencode: "opencode"
       pi: "pi"
     profiles:
@@ -231,7 +231,7 @@ runtime self-attestation. Design and measurements:
 
 ## `daemon.spawn`
 
-Spawn is disabled until `allowed_paths` and at least one runtime command are configured. `commands` is keyed by backend (`claude-code`, `codex`, `opencode`, `pi`, `antigravity`) and is the single launch profile used by MCP `spawn`, dashboard spawn and backend forking, `repowire peer restart`, and `repowire orchestrator start`. Dashboard backend forking is non-destructive: it starts an agent-role sibling in the source peer's project and circle while the source keeps running. It works for both Repowire-managed tmux peers and pane-less native sessions. Backend-native conversation history is not copied. Legacy `gemini` and `agy` keys are ignored. `antigravity` is opt-in (setup never adds it) and runs over ACP with no pane: Repowire inserts `acp` after the program, so `agy --dangerously-skip-permissions` runs `agy acp --dangerously-skip-permissions`, which approves every tool call itself and sends no permission requests. Plain `agy` keeps each tool call a question for the human. Restart is refused; see [Antigravity (agy)](../use/features/connect-agy.md).
+Spawn is disabled until `allowed_paths` and at least one runtime command are configured. `commands` is keyed by backend (`claude-code`, `codex`, `opencode`, `pi`, `antigravity`) and is the single launch profile used by MCP `spawn`, dashboard spawn and backend forking, `repowire peer restart`, and `repowire orchestrator start`. Dashboard backend forking is non-destructive: it starts an agent-role sibling in the source peer's project and circle while the source keeps running. It works for both Repowire-managed tmux peers and pane-less native sessions. Backend-native conversation history is not copied. Legacy `gemini` and `agy` keys are ignored. `antigravity` runs over ACP with no pane. Setup writes `agy --dangerously-skip-permissions` when agy is on PATH and no entry exists, matching the claude-code and codex defaults. Repowire inserts `acp` after the program, so that runs `agy acp --dangerously-skip-permissions`, which approves every tool call itself and sends no permission requests. A configured command is used as written: plain `agy` keeps each tool call a question for the human. Restart is refused; see [Antigravity (agy)](../use/features/connect-agy.md).
 
 Backend commands are reloaded from config when a spawn request needs them, so
 `repowire setup` and manual command edits take effect without restarting the
