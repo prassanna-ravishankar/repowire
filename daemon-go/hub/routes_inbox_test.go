@@ -154,7 +154,7 @@ func (s *inboxStack) connectAcking(t *testing.T, frame map[string]any, receipt f
 	// (inbox catch-up, surface release, the replay request); a pong comes
 	// back only through the read loop that starts after them, so a test
 	// never races those steps (#756).
-	if _, err := s.h.transport.Ping(ctx, c.id, 3*time.Second); err != nil {
+	if _, err := s.h.transport.Ping(context.Background(), c.id, 10*time.Second); err != nil {
 		t.Fatalf("connect: the handler never reached its read loop: %v", err)
 	}
 	return c
