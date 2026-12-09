@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -87,7 +88,7 @@ type ackKey struct {
 type WebSocketTransport struct {
 	mu    sync.RWMutex
 	conns map[proto.PeerID]*ConnectionInfo
-	pongs map[proto.PeerID]chan map[string]any
+	pongs map[proto.PeerID][]chan map[string]any // every Ping waiting on the peer
 	acks  map[ackKey]chan map[string]any
 }
 
@@ -97,7 +98,7 @@ var _ peer.Transport = (*WebSocketTransport)(nil)
 func NewWebSocketTransport() *WebSocketTransport {
 	return &WebSocketTransport{
 		conns: make(map[proto.PeerID]*ConnectionInfo),
-		pongs: make(map[proto.PeerID]chan map[string]any),
+		pongs: make(map[proto.PeerID][]chan map[string]any),
 		acks:  make(map[ackKey]chan map[string]any),
 	}
 }
@@ -365,11 +366,17 @@ func (t *WebSocketTransport) Ping(ctx context.Context, id proto.PeerID, timeout 
 		t.mu.Unlock()
 		return nil, fmt.Errorf("%w: %s", ErrNotConnected, id)
 	}
-	t.pongs[id] = ch
+	// Each Ping waits on its own channel: concurrent pings to one peer (the
+	// reconcile sweep, a spawn's readiness check) must not take each other's
+	// pong.
+	t.pongs[id] = append(t.pongs[id], ch)
 	t.mu.Unlock()
 	defer func() {
 		t.mu.Lock()
-		delete(t.pongs, id)
+		t.pongs[id] = slices.DeleteFunc(t.pongs[id], func(c chan map[string]any) bool { return c == ch })
+		if len(t.pongs[id]) == 0 {
+			delete(t.pongs, id)
+		}
 		t.mu.Unlock()
 	}()
 
@@ -386,16 +393,15 @@ func (t *WebSocketTransport) Ping(ctx context.Context, id proto.PeerID, timeout 
 	}
 }
 
-// ResolvePong hands a pong frame to whoever is waiting on Ping.
+// ResolvePong hands a pong frame to every Ping waiting on the peer: a pong
+// answers whichever ping it follows, and proves the same liveness to all.
 func (t *WebSocketTransport) ResolvePong(id proto.PeerID, data map[string]any) {
 	t.mu.Lock()
-	ch, ok := t.pongs[id]
-	if ok {
-		delete(t.pongs, id)
-	}
+	waiting := t.pongs[id]
+	delete(t.pongs, id)
 	t.mu.Unlock()
-	if ok {
-		ch <- data
+	for _, ch := range waiting {
+		ch <- data // buffered 1, and removed from the map before the send
 	}
 }
 
