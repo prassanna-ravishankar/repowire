@@ -437,11 +437,21 @@ private struct CallList: View {
                     .frame(minHeight: Theme.Size.tapTarget)
                     .accessibilityIdentifier("calls.earlier")
             }
-            ForEach(Array(calls.dropFirst(hidden).enumerated()), id: \.offset) { _, call in
-                CallRow(call: call, depth: depth, session: session)
+            // By the call's id, so a row keeps its state (a subagent opened)
+            // when earlier calls unfold above it; an older daemon sends no
+            // ids, and its rows go by position in the whole run.
+            ForEach(calls.indices.dropFirst(hidden).map { Listed(call: calls[$0], index: $0) }) { listed in
+                CallRow(call: listed.call, depth: depth, session: session)
             }
         }
     }
+}
+
+/// A call in its run, known by the daemon's id, else by its place in the run.
+nonisolated private struct Listed: Identifiable {
+    let call: TranscriptTurn.ToolCall
+    let index: Int
+    var id: String { call.id ?? "#\(index)" }
 }
 
 /// One tool call: its state, name and what it acted on, its time; a tap

@@ -226,6 +226,10 @@ public actor FixtureMesh: MeshService {
                     "backend", 4, "assistant",
                     "Done with the migration and the import. Running the race tests next; I need approval to clear old fixtures.", stamp(2),
                     tools: [
+                        // Seven calls: the first folds under "1 earlier call".
+                        .init(
+                            id: "tc-plan", name: "Read", input: #"{"file_path":"state/schema.sql"}"#, status: .done,
+                            startedAt: stamp(11), endedAt: stamp(11)),
                         .init(
                             id: "tc-edit", name: "Edit", input: #"{"file_path":"state/session_bindings.go"}"#, status: .done,
                             startedAt: stamp(10), endedAt: stamp(10)),
