@@ -194,7 +194,8 @@ public actor FixtureMesh: MeshService {
         transcripts = [
             "orchestrator": [
                 FixtureMesh.turn(
-                    "orchestrator", 1, "user", "@telegram → @orchestrator: Can you get the iPhone app onto TestFlight today?", stamp(70)),
+                    "orchestrator", 1, "user", "@telegram → @orchestrator: Can you get the iPhone app onto TestFlight today?", stamp(70),
+                    from: .human("telegram", "Can you get the iPhone app onto TestFlight today?")),
                 FixtureMesh.turn(
                     "orchestrator", 2, "assistant",
                     "On it. Signing goes to the iOS agent; I'll keep you posted here and on Telegram.", stamp(69),
@@ -202,16 +203,18 @@ public actor FixtureMesh: MeshService {
                 FixtureMesh.turn(
                     "orchestrator", 3, "user",
                     "Another Claude session sent a message:\n@human → @orchestrator: [repowire recall]\n- memory/feedback_versioning.md: patch for fixes, minor for features\n- memory/feedback_wait_for_ci_before_merge.md: never merge before CI is green\n[/repowire recall]",
-                    stamp(40)),
+                    stamp(40), from: .recall),
                 FixtureMesh.turn(
                     "orchestrator", 4, "user",
                     "Another Claude session sent a message:\n<peer-message from=\"@ios\" to=\"@orchestrator\" type=\"notify\" message-id=\"msg-7\">\nBuild 3 is processed and live for internal testing.\n</peer-message>",
-                    stamp(25)),
+                    stamp(25), from: .peer("ios", "Build 3 is processed and live for internal testing.", id: "msg-7")),
                 FixtureMesh.turn(
                     "orchestrator", 5, "assistant",
                     "Build 3 is live for internal testing. Told Prass; the relay fix ships with the next daemon switch.",
                     stamp(24), tools: [.init(name: "notify_peer", input: "telegram")]),
-                FixtureMesh.turn("orchestrator", 6, "user", "@dashboard → @orchestrator: What's left before the redesign ships?", stamp(3)),
+                FixtureMesh.turn(
+                    "orchestrator", 6, "user", "@dashboard → @orchestrator: What's left before the redesign ships?", stamp(3),
+                    from: .human("dashboard", "What's left before the redesign ships?")),
             ],
             "backend": [
                 FixtureMesh.turn(
@@ -289,7 +292,7 @@ public actor FixtureMesh: MeshService {
                 FixtureMesh.turn(
                     "web", 3, "user",
                     "Another Claude session sent a message:\n<peer-message from=\"@human\" to=\"@web\" type=\"notify\" message-id=\"msg-9\">\n[ack #ask-web-1 from @human] Yes, ship it.\n</peer-message>",
-                    stamp(47)),
+                    stamp(47), from: .peer("human", "[ack #ask-web-1 from @human] Yes, ship it.", id: "msg-9")),
                 FixtureMesh.turn(
                     "web", 2, "assistant",
                     "Added an empty state with the `repowire up` command and a link to the quickstart. Screenshots are in the PR.",
@@ -565,7 +568,7 @@ public actor FixtureMesh: MeshService {
                 role: index % 2 == 0 ? "assistant" : "user",
                 text: "Recall \(index) on \(owner): compatibility café / 修正 & regression. "
                     + (index == 0 ? String(repeating: "Retained full matching context. ", count: 40) : "Neighbor text."),
-                toolCalls: nil, eventIds: [], provenance: nil)
+                toolCalls: nil, eventIds: [], provenance: index % 2 == 0 ? nil : .typed)
         }
         let recent = mode == .unavailable ? [] : (1...100).map(item)
         let candidates = [item(0), item(50)]
@@ -640,17 +643,13 @@ public actor FixtureMesh: MeshService {
         append(MeshEvent(id: nextID(), type: "conversation_item", timestamp: FixtureMesh.iso(.now)))
         var turns = transcripts[peer.name] ?? []
         // The daemon's envelope for a human sender (formatInboundMessage).
-        var turn = FixtureMesh.turn(
-            peer.name, turns.count + 1, "user", "@\(RelayAPI.senderName) → @\(peer.name): \(text)", FixtureMesh.iso(.now))
         // The daemon's record of who wrote it and what it replies to (#691, #717).
-        if let inReplyTo {
-            let json: [String: Any] = [
-                "sender": ["kind": "human", "name": RelayAPI.senderName], "verified": true, "message_kind": mode.rawValue,
-                "in_reply_to": inReplyTo, "body": text,
-            ]
-            turn.provenance = try? RelayAPI.decoder.decode(Provenance.self, from: JSONSerialization.data(withJSONObject: json))
-        }
-        turns.append(turn)
+        var from = Provenance.human(RelayAPI.senderName, text, kind: mode.rawValue)
+        from.inReplyTo = inReplyTo
+        turns.append(
+            FixtureMesh.turn(
+                peer.name, turns.count + 1, "user", "@\(RelayAPI.senderName) → @\(peer.name): \(text)", FixtureMesh.iso(.now),
+                from: from))
         transcripts[peer.name] = turns
         append(
             MeshEvent(
@@ -725,7 +724,7 @@ public actor FixtureMesh: MeshService {
         let cid = "ask-\(nextID())"
         let remoteId = "remote:build-box:\(peer.peerId)"
         let ref = RemoteRef(machine: "build-box", peerId: peer.peerId, address: "\(peer.peerId)@build-box")
-        chat(peer, "user", "@\(RelayAPI.senderName) → @\(peer.name): \(text)")
+        chat(peer, "user", "@\(RelayAPI.senderName) → @\(peer.name): \(text)", from: .human(RelayAPI.senderName, text, kind: "ask"))
         var query = MeshEvent(
             id: nextID(), type: "query", timestamp: FixtureMesh.iso(.now), from: RelayAPI.senderName, to: peer.name, text: text,
             correlationId: cid)
@@ -749,9 +748,9 @@ public actor FixtureMesh: MeshService {
 
     /// A turn in a build-box agent's transcript, and its `chat_turn` on that
     /// machine's stream only.
-    private func chat(_ peer: Peer, _ role: String, _ text: String) {
+    private func chat(_ peer: Peer, _ role: String, _ text: String, from: Provenance? = nil) {
         var turns = transcripts[peer.name] ?? []
-        turns.append(FixtureMesh.turn(peer.name, turns.count + 1, role, text, FixtureMesh.iso(.now)))
+        turns.append(FixtureMesh.turn(peer.name, turns.count + 1, role, text, FixtureMesh.iso(.now), from: from))
         transcripts[peer.name] = turns
         var event = MeshEvent(id: nextID(), type: "chat_turn", timestamp: FixtureMesh.iso(.now), from: peer.name, text: text)
         event.peerId = peer.peerId
@@ -1351,9 +1350,30 @@ public actor FixtureMesh: MeshService {
         return peer
     }
 
+    /// A turn; a user turn says who wrote it, as a current daemon does (#691),
+    /// and one that names no one was typed in the agent's own terminal.
     static func turn(
-        _ peer: String, _ index: Int, _ role: String, _ text: String, _ timestamp: String, tools: [TranscriptTurn.ToolCall] = []
+        _ peer: String, _ index: Int, _ role: String, _ text: String, _ timestamp: String, tools: [TranscriptTurn.ToolCall] = [],
+        from: Provenance? = nil
     ) -> TranscriptTurn {
-        TranscriptTurn(role: role, text: text, timestamp: timestamp, sessionId: "s-\(peer)", turnId: "t\(index)", toolCalls: tools)
+        var turn = TranscriptTurn(
+            role: role, text: text, timestamp: timestamp, sessionId: "s-\(peer)", turnId: "t\(index)", toolCalls: tools)
+        if role == "user" { turn.provenance = from ?? .typed }
+        return turn
+    }
+}
+
+/// The daemon's provenance for the fixture's user turns.
+extension Provenance {
+    static let typed = Provenance(sender: Sender(kind: "terminal"))
+    static let recall = Provenance(sender: Sender(kind: "system"), systemKind: "recall")
+
+    static func human(_ surface: String, _ body: String, kind: String = "notify") -> Provenance {
+        Provenance(sender: Sender(kind: "human", name: surface, surface: surface), verified: true, messageKind: kind, body: body)
+    }
+
+    static func peer(_ name: String, _ body: String, kind: String = "notify", id: String) -> Provenance {
+        Provenance(
+            sender: Sender(kind: "peer", name: name), verified: true, messageKind: kind, messageId: id, deliveredAs: "push", body: body)
     }
 }

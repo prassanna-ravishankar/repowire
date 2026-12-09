@@ -591,7 +591,7 @@ public struct PeerMessage: Decodable, Hashable, Sendable, Identifiable {
     }
 
     /// The text without a recall block the daemon put in front of it.
-    public var text: String? { body.map { MessageEnvelope.make(sender: .terminal, kind: .message, body: $0).body } }
+    public var text: String? { body.map(MessageEnvelope.withoutRecall) }
 }
 
 /// A file the daemon stored from `POST /attachments`, sent along with a message.
