@@ -483,9 +483,10 @@ func optionID(id string) *string { return &id }
 
 func TestACPArgvPutsAcpAfterTheProgram(t *testing.T) {
 	for command, want := range map[string]string{
-		"agy":                        "agy acp",
-		"agy --model 'gemini 3'":     "agy acp --model|gemini 3",
-		"env FOO=1 BAR=2 agy --fast": "env FOO=1 BAR=2 agy acp --fast",
+		"agy":                                "agy acp",
+		"agy --dangerously-skip-permissions": "agy acp --dangerously-skip-permissions",
+		"agy --model 'gemini 3'":             "agy acp --model|gemini 3",
+		"env FOO=1 BAR=2 agy --fast":         "env FOO=1 BAR=2 agy acp --fast",
 	} {
 		argv, err := acpArgv(command)
 		got := strings.Join(argv, " ")

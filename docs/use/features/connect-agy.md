@@ -21,6 +21,14 @@ Repowire runs agy itself, over the Agent Client Protocol (ACP). **An agy peer ha
 
     Repowire inserts `acp` after the program, so `agy --flag` runs `agy acp --flag`. Profile args are appended the same way.
 
+    Plain `agy` is the safe choice: every tool call agy wants to make becomes a question for the human (see Permissions below). To let spawned agy peers act without asking, as the usual Claude Code and Codex lines do, configure the bypass flag:
+
+    ```yaml
+    antigravity: agy --dangerously-skip-permissions
+    ```
+
+    That runs `agy acp --dangerously-skip-permissions`. agy then approves every tool call itself and sends Repowire no permission requests.
+
 3. Spawn it like any backend: the MCP `spawn` tool, the dashboard, or `POST /spawn` with `"backend": "antigravity"`. The opening message is its first prompt.
 
 ## How it works
@@ -29,7 +37,7 @@ Repowire runs agy itself, over the Agent Client Protocol (ACP). **An agy peer ha
 - **Identity.** The daemon issues the peer's birth certificate, bound to the agy process id. The MCP shim is a child of that process and finds the certificate by its parent pid. At the start of a turn, the daemon issues a fresh certificate once the current one is past half its 24-hour life.
 - **Delivery.** A message becomes the peer's next prompt. It is accepted as soon as it is queued (`acp prompt queued`) and runs when the current turn ends; it never interrupts a turn. The queue holds 64 messages; past that, a delivery is rejected and the sender is told.
 - **Status and chat.** The peer is busy while a prompt runs and online when it ends. The prompt and the reply, with the names of the tools it called, appear on the dashboard as chat turns.
-- **Permissions.** agy asks before every tool call, including Repowire's own tools. Each request becomes a blocking `tool_permission` question for the human (dashboard, Telegram or Slack). It offers agy's own options plus **Allow for this session**. That choice allows the call once on agy's side (never agy's own "always"). It also records an approval grant, so later requests for the same tool in the session are allowed without asking. Only the human can grant a session; from anyone else it allows once. Grants are listed and revoked through `/peers/{name}/approval-grants`. With no answer within 45 seconds, agy gets its reject option. If agy cancels the turn, the question is withdrawn.
+- **Permissions.** Without `--dangerously-skip-permissions`, agy asks before every tool call, including Repowire's own tools. Each request becomes a blocking `tool_permission` question for the human (dashboard, Telegram or Slack). It offers agy's own options plus **Allow for this session**. That choice allows the call once on agy's side (never agy's own "always"). It also records an approval grant, so later requests for the same tool in the session are allowed without asking. Only the human can grant a session; from anyone else it allows once. Grants are listed and revoked through `/peers/{name}/approval-grants`. With no answer within 45 seconds, agy gets its reject option. If agy cancels the turn, the question is withdrawn.
 - **Open asks.** A turn that ends with asks still open gets one reminder prompt, as Claude's Stop hook gives.
 
 ## Lifecycle
