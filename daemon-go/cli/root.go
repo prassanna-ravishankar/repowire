@@ -203,6 +203,7 @@ var documentedFlags = map[string][]documentedFlag{
 	"daemon start":        {{name: "foreground", usage: "Run in the foreground", boolean: true}},
 	"relay start":         {{name: "host", usage: "Bind host"}, {name: "port", usage: "Bind port"}},
 	"relay generate-key":  {{name: "user-id", usage: "User id embedded in the key"}},
+	"relay rotate-key":    {{name: "now", usage: "Revoke the old key once the new one is saved, instead of after 24h", boolean: true}, {name: "keep-shares", usage: "Keep share links and OAuth grants made under the old key", boolean: true}, {name: "out-file", usage: "Also write the new key to this new file (mode 0600)"}},
 	"agents create":       {{name: "path", usage: "Workspace path"}, {name: "backend", usage: "Default backend"}, {name: "force", usage: "Overwrite an existing workspace", boolean: true}, {name: "json", usage: "Emit JSON", boolean: true}},
 	"memory list":         {{name: "scope", usage: "Memory scope"}, {name: "project", usage: "Project scope name"}, {name: "persona", usage: "Persona scope name"}},
 	"memory search":       {{name: "all", usage: "Search every memory scope", boolean: true}, {name: "scope", usage: "Memory scope"}, {name: "project", usage: "Project scope name"}, {name: "persona", usage: "Persona scope name"}},

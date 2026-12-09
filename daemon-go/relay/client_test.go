@@ -422,3 +422,47 @@ func TestClient_DialSendsTheKeyInAHeaderNotTheURL(t *testing.T) {
 		t.Fatalf("LastError = %q, want the upgrade hint without the key", got)
 	}
 }
+
+// SetKey ends the live connection, and the redial carries the new key.
+func TestClient_SetKeyRedialsWithTheNewKey(t *testing.T) {
+	auths := make(chan string, 8)
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auths <- r.Header.Get("Authorization")
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			if _, _, err := conn.Read(r.Context()); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(relay.Close)
+	c := NewClient(wsURL(relay.URL), "rw_client-old-key-with-entropy", "d1", "http://127.0.0.1:1")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.Start(ctx)
+	defer c.Stop()
+	next := func() string {
+		select {
+		case auth := <-auths:
+			return auth
+		case <-time.After(5 * time.Second):
+			t.Fatal("the client never dialled")
+			return ""
+		}
+	}
+	if got := next(); got != "Bearer rw_client-old-key-with-entropy" {
+		t.Fatalf("first dial = %q, want the old key", got)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !c.Status().Connected && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	c.SetKey("rw_client-new-key-with-entropy")
+	if got := next(); got != "Bearer rw_client-new-key-with-entropy" {
+		t.Fatalf("dial after SetKey = %q, want the new key", got)
+	}
+}

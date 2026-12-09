@@ -193,6 +193,9 @@ type Server struct {
 	// urlKeyDaemons holds each daemon that dialled with its key in the URL,
 	// so daemonKey logs it once.
 	urlKeyDaemons sync.Map
+	// keyUses are the live daemon connections and streams of each key, cut
+	// when a rotated key ends (rotation.go).
+	keyUses *keyUses
 }
 
 func New(webOut string) *Server {
@@ -201,6 +204,7 @@ func New(webOut string) *Server {
 		users:       map[string]map[string]*daemonConn{},
 		pending:     map[string]*pendingRequest{},
 		tokens:      newTokenStore(),
+		keyUses:     newKeyUses(),
 		pushOwners:  newPushBindings(),
 		webOut:      webOut,
 		timeout:     defaultTunnelTimeout,
@@ -221,6 +225,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /events/stream", s.eventsStream)
 	s.mux.HandleFunc("GET /peers/{peer}/pane/stream", s.paneStream)
 	s.mux.HandleFunc("POST /api/v1/register", s.registerToken)
+	s.mux.HandleFunc("POST /api/v1/keys/rotate", s.rotateKey)
+	s.mux.HandleFunc("POST /api/v1/keys/revoke-previous", s.revokePreviousKeys)
 	s.mux.HandleFunc("GET /api/v1/daemons", s.listDaemons)
 	s.mux.HandleFunc("GET /api/v1/machines", s.listMachines)
 	s.mux.HandleFunc("PUT /api/v1/machines/home", s.setHomeMachine)
@@ -838,7 +844,9 @@ func (s *Server) eventsStream(w http.ResponseWriter, r *http.Request) {
 	if conn == nil {
 		return
 	}
-	s.streamTunnel(w, r, conn, nil, "/events/stream", r.URL.RawQuery)
+	ctx, release := s.keyUses.hold(r.Context(), key)
+	defer release()
+	s.streamTunnel(w, r.WithContext(ctx), conn, nil, "/events/stream", r.URL.RawQuery)
 }
 
 // paneStream tunnels a peer's read-only pane view (#665) to its owner. It is
@@ -861,7 +869,9 @@ func (s *Server) paneStream(w http.ResponseWriter, r *http.Request) {
 	if conn == nil {
 		return
 	}
-	s.streamTunnel(w, r, conn, nil, "/peers/"+url.PathEscape(peer)+"/pane/stream", r.URL.RawQuery)
+	ctx, release := s.keyUses.hold(r.Context(), key)
+	defer release()
+	s.streamTunnel(w, r.WithContext(ctx), conn, nil, "/peers/"+url.PathEscape(peer)+"/pane/stream", r.URL.RawQuery)
 }
 
 func (s *Server) shareStream(w http.ResponseWriter, r *http.Request) {
@@ -1056,6 +1066,16 @@ func (s *Server) relayWebSocket(w http.ResponseWriter, r *http.Request) {
 	if old != nil {
 		_ = old.ws.Close(websocket.StatusCode(4000), "Replaced by new connection")
 	}
+	// A rotated key's end closes the connection, with 4001 saying why: a
+	// connected daemon never makes the next request validate would refuse.
+	keyLife, release := s.keyUses.hold(r.Context(), key)
+	defer release()
+	stopKeyClose := context.AfterFunc(keyLife, func() {
+		if r.Context().Err() == nil {
+			_ = conn.Close(websocket.StatusCode(4001), "relay key expired or revoked")
+		}
+	})
+	defer stopKeyClose()
 	ctx := r.Context()
 	work := s.startMachineWorkers(ctx, daemon)
 	pushes := s.startPushWorkers(ctx, daemon)
@@ -1337,6 +1357,10 @@ func (s *Server) EnableShareStore(path string) error {
 		return fmt.Errorf("share store: %w", err)
 	}
 	s.tokens.db, s.tokens.keys = db, sqliteKeys{db}
+	if err := s.tokens.loadChangedKeys(context.Background()); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("share store: rotated keys: %w", err)
+	}
 	return nil
 }
 

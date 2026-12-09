@@ -66,6 +66,7 @@ Restart the daemon after changing the relay URL.
 - `repowire setup --relay` configures hosted relay startup.
 - `repowire daemon run --relay` starts the daemon with relay enabled.
 - `repowire advanced relay start --port 8000` starts a self-hosted relay process.
+- `repowire advanced relay rotate-key` replaces this machine's relay key ([Relay key rotation](../../troubleshooting/relay-keys.md)).
 - `repowire status` reports relay configuration and connection state.
 
 The relay serves the dashboard static export. API and SSE traffic tunnel back to the daemon over the outbound relay WebSocket.

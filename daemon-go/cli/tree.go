@@ -231,8 +231,9 @@ func advancedChildren() []*cobra.Command {
 			{"path", "Print the config path"}, {"show", "Print the config file"}, {"get KEY", "Read one config value"},
 			{"check [--file PATH] [--require relay,telegram,slack]", "Load a config the way the daemon will (also `status --check`)"},
 		}),
-		group("relay", "Run the hosted relay server", runRelay, []leaf{
+		group("relay", "Run the hosted relay server, or rotate this machine's relay key", runRelay, []leaf{
 			{"start [flags]", "Start the relay server"}, {"generate-key [--user-id ID]", "Generate a relay API key"},
+			{"rotate-key [--now] [--keep-shares] [--out-file PATH]", "Replace this machine's relay key; the old one works for 24h, or --now ends it"},
 		}),
 	}
 }

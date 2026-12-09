@@ -64,7 +64,7 @@ var strippedForwardHeaders = map[string]bool{
 // Client maintains the outbound relay connection and tunnels frames.
 type Client struct {
 	relayURL     string // ws(s):// base (no trailing slash)
-	apiKey       string
+	apiKey       string // guarded by mu: SetKey swaps it while connected
 	daemonID     string
 	localBaseURL string // http://127.0.0.1:<port>
 	authToken    string
@@ -388,11 +388,8 @@ func (c *Client) WithAuthToken(token string) *Client {
 // Start launches the reconnect loop. Idempotent; no-op when the api key is empty
 // or a loop is already running. The parent ctx bounds the loop; Stop also cancels.
 func (c *Client) Start(parent context.Context) {
-	if c.apiKey == "" {
-		return
-	}
 	c.mu.Lock()
-	if c.running || c.stopping {
+	if c.apiKey == "" || c.running || c.stopping {
 		c.mu.Unlock()
 		return
 	}
@@ -461,6 +458,26 @@ func stringList(raw any) []string {
 	return out
 }
 
+// key is the relay key the next dial sends.
+func (c *Client) key() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.apiKey
+}
+
+// SetKey makes key the relay key, after a rotation, and ends the live
+// connection so the loop redials with it at once. Work in flight on the old
+// connection fails, as on any reconnect.
+func (c *Client) SetKey(key string) {
+	c.mu.Lock()
+	c.apiKey = key
+	session := c.session
+	c.mu.Unlock()
+	if session != nil {
+		_ = session.conn.Close(websocket.StatusNormalClosure, "relay key rotated")
+	}
+}
+
 // Stop signals shutdown and blocks until the loop exits.
 func (c *Client) Stop() {
 	c.mu.Lock()
@@ -515,7 +532,8 @@ func (c *Client) buildURL() string {
 // is insurance.
 func (c *Client) redact(err error) error {
 	text := err.Error()
-	for _, form := range []string{url.QueryEscape(c.apiKey), c.apiKey} {
+	key := c.key()
+	for _, form := range []string{url.QueryEscape(key), key} {
 		if form != "" {
 			text = strings.ReplaceAll(text, form, "REDACTED")
 		}
@@ -544,6 +562,13 @@ func (c *Client) runLoop(ctx context.Context) {
 		switch {
 		case websocket.CloseStatus(err) == websocket.StatusServiceRestart:
 			log.Printf("relay: relay restarting, reconnecting in %s", delay.Round(time.Millisecond))
+		case websocket.CloseStatus(err) == websocket.StatusNormalClosure:
+			// SetKey's own close after a rotation, or a relay closing cleanly:
+			// not an error to report.
+			log.Printf("relay: closed cleanly, reconnecting in %s", delay.Round(time.Millisecond))
+		case websocket.CloseStatus(err) == keyEnded:
+			c.recordErr(errors.New("relay key expired or was revoked (it was rotated); copy the new key into relay.api_key"))
+			log.Printf("relay: the relay key expired or was revoked (it was rotated); reconnecting in %s", delay.Round(time.Millisecond))
 		case err != nil:
 			c.recordErr(err)
 			log.Printf("relay: connection lost, reconnecting in %s: %v", delay.Round(time.Millisecond), err)
@@ -557,6 +582,10 @@ func (c *Client) runLoop(ctx context.Context) {
 		}
 	}
 }
+
+// keyEnded is the relay's close when the connection's key expired or was
+// revoked by a rotation (relayserver/rotation.go).
+const keyEnded websocket.StatusCode = 4001
 
 // restartWindow is how long after the relay says it is restarting (close
 // status 1012) a daemon keeps redialling every second rather than backing off
@@ -609,12 +638,12 @@ func (c *Client) connectAndServe(ctx context.Context) (bool, error) {
 	// The key goes in a header: a URL is written to proxy and load balancer
 	// logs. There is no retry with the key in the URL, which would leak it.
 	conn, resp, err := websocket.Dial(dialCtx, c.buildURL(), &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + c.apiKey}},
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + c.key()}},
 	})
 	cancel()
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
-			return false, fmt.Errorf("relay refused the key (401): check relay.api_key; a self-hosted relay older than v0.23.6 wants the key in the URL, so upgrade the relay")
+			return false, fmt.Errorf("relay refused the key (401): check relay.api_key; it may have been rotated (repowire relay rotate-key), so copy the new key here; a self-hosted relay older than v0.23.6 wants the key in the URL, so upgrade the relay")
 		}
 		if resp != nil && resp.StatusCode == http.StatusConflict {
 			// Another machine is connected under this one's id (its

@@ -125,6 +125,10 @@ type Hub struct {
 	// via WithShares. nil (or disabled) → POST/DELETE 503, GET returns []
 	// (matches Python when relay is not configured).
 	relay *RelayConfig
+	// relayMu guards relay's key, which reloadRelayKey swaps after a
+	// rotation; relayKeySwap hands the new key to the relay client.
+	relayMu      sync.RWMutex
+	relayKeySwap func(key string)
 
 	// remote joins this daemon to its owner's other machines through the
 	// relay (rfcs/cross-machine-circles.md), wired via WithRemote. nil →
@@ -327,6 +331,7 @@ func (h *Hub) Routes(mux *http.ServeMux) {
 	}
 	h.registerReviewRoutes(mux)
 	h.registerShareRoutes(mux)
+	mux.HandleFunc("POST /relay/reload-key", h.requireAuth(h.reloadRelayKey))
 	h.registerAttachmentRoutes(mux)
 	h.registerTraceRoutes(mux)
 	h.registerWireRoutes(mux)

@@ -56,6 +56,19 @@ The relay serves the same registry to an owner's surfaces:
 
 A request through the relay goes to the machine its `X-Repowire-Machine` header names, or its `machine` query parameter (for `EventSource`, which cannot send headers; the header wins, and the relay removes the parameter). An offline machine answers 404 `{error: "machine_offline"}`. A daemon reached directly (not through the relay) refuses a request whose header or parameter names another machine with 421 `{error: "machine_mismatch", self}`, and never acts on it. A request that names none goes to the home machine; while home is offline it answers 503 `{error: "home_offline", home_id, machines}` and never goes to another machine. The home machine is the first machine with an inbox to connect, and stays home through restarts and reconnects. It follows its own install when the host is renamed, and never moves to another machine by itself: while it is offline, requests that name no machine get 503 `home_offline` (with `home_seen_at`), and the human moves it on purpose with `repowire machines home MACHINE_ID` (the daemon's `PUT /machines/home`, which forwards to the relay's `PUT /api/v1/machines/home`). Share links go to the machine that made them. A daemon connects with its install id; a second install with a connected machine's id is refused with 409 `machine_id_taken` (rename the host).
 
+## Relay key
+
+`repowire advanced relay rotate-key` replaces a machine's relay key (see [Relay key rotation](../troubleshooting/relay-keys.md)).
+
+| Route | Purpose |
+| --- | --- |
+| `POST /relay/reload-key` | The daemon reads `relay.api_key` from `config.yaml` again and, when it changed, uses it for the shares proxy and reconnects the relay with it, without a restart: `{changed}`. The key is never in the request or the response. 409 when the relay is not enabled on this daemon or the key is empty. |
+
+| Relay route | Purpose |
+| --- | --- |
+| `POST /api/v1/keys/rotate` | Authenticated with the key to rotate, in `Authorization: Bearer` or `X-API-Key` (never the dashboard cookie). Body `{keep_shares?}`. Mints a successor under the same tenant, so namespaces, homes and push bindings stay; the old key keeps working for 24 hours, and the relay closes its daemon connections and event streams (close code 4001) when it ends. Unless `keep_shares`, the tenant's share links and OAuth grants are revoked once the new key is stored; a refused rotation leaves them as they were. Answers `{api_key, previous_expires_at, shares_revoked, grants_revoked}`, the only time the new key is sent; when revoking fails after the rotation, `revoke_error` says so beside the key (rotate the new key to revoke them). 401 for a key that expired or was revoked, 409 for a key already rotated (rotate its successor), 429 over the new-key limit, 503 on a relay without a state file or when storage fails (nothing rotated). |
+| `POST /api/v1/keys/revoke-previous` | Authenticated with a successor: revokes now every key of its tenant still in its overlap, and closes what uses them. `{revoked}`. 409 for a key that was itself rotated. |
+
 ## Jobs Execution Policy
 
 `POST /jobs` accepts `process_scope` and `continuity` for path/backend durable
