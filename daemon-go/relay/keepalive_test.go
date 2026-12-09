@@ -71,7 +71,9 @@ func runKeepalive(t *testing.T, session *relaySession, interval time.Duration) c
 func runKeepaliveWith(t *testing.T, session *relaySession, interval time.Duration, ping func(context.Context) error) chan struct{} {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { keepalive(ctx, session, interval, ping); close(done) }()
+	// The old one-beat pace: look, ping and wait at every interval.
+	pace := keepalivePace{interval: interval, check: interval, early: interval, quick: interval, slept: time.Hour}
+	go func() { keepalive(ctx, session, pace, ping); close(done) }()
 	t.Cleanup(func() { cancel(); <-done })
 	return done
 }
