@@ -23,6 +23,10 @@ type acpStack struct {
 	store *state.Store
 	plug  *service.ACPPeers
 	root  string
+	exe   string
+	// commands is the spawn service's daemon.spawn.commands; a test edits
+	// it between steps as a user edits the config.
+	commands map[proto.AgentType]string
 }
 
 // newACPStack wires an ACP-capable daemon as main does: delivery on the
@@ -48,9 +52,10 @@ func newACPStack(t *testing.T) *acpStack {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
+	commands := map[proto.AgentType]string{proto.AgentAntigravity: service.ShellQuote(exe)}
 	svc := service.NewSpawnService(&fakeTmux{}, service.NewFileOwnership("test-host", (&fakeTmux{}).Probe),
-		map[proto.AgentType]string{proto.AgentAntigravity: service.ShellQuote(exe)}, []string{root}).
-		WithRuntimeConfig(nil, map[string]string{acptest.Env: "plain"})
+		commands, []string{root}).
+		WithRuntimeConfig(map[proto.AgentType]map[string][]string{proto.AgentAntigravity: {"fast": {"--fast"}}}, map[string]string{acptest.Env: "plain"})
 	h.WithSpawn(svc, reg, asks, "test-host", proto.CircleBoundarySession)
 	plug := service.NewACPPeers(reg, store, asks, h.BlockingQuestions(), h.RecordChatTurn, "/usr/bin/true")
 	h.WithACPPeers(plug)
@@ -64,7 +69,7 @@ func newACPStack(t *testing.T) *acpStack {
 		reg.Close()
 		_ = store.Close()
 	})
-	return &acpStack{h: h, reg: reg, store: store, plug: plug, root: root}
+	return &acpStack{h: h, reg: reg, store: store, plug: plug, root: root, exe: service.ShellQuote(exe), commands: commands}
 }
 
 func (s *acpStack) chatTurns(t *testing.T, peerID proto.PeerID, n int) []string {
@@ -305,5 +310,86 @@ func TestAnAgySessionTodaysSpawnConfigRefusesIsNotTakenBack(t *testing.T) {
 	}
 	if !failed {
 		t.Fatal("no acp_adopt_failed event")
+	}
+}
+
+// A session started under the bypass template is not taken back, nor
+// restarted, once the user has configured plain agy: the older, broader
+// command never runs again. It is marked lost and journaled.
+func TestAnAgySessionUnderAnOlderCommandIsNotTakenBack(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	s.commands[proto.AgentAntigravity] = s.exe + " --dangerously-skip-permissions"
+	id := s.spawnAgy(t)
+	s.commands[proto.AgentAntigravity] = s.exe // the user switched to plain agy
+
+	p, _ := s.reg.GetPeer(id)
+	result, err := s.h.restartPeer(ctx, string(p.DisplayName), RestartPeerRequest{})
+	if err != nil || result.Failed == nil || result.Failed.Reason != "spawn_command_changed" {
+		t.Fatalf("restart %+v %v: refused before anything stops", result, err)
+	}
+	if !s.plug.Owns(p) {
+		t.Fatal("a refused restart stopped the peer")
+	}
+
+	s.plug.Close(ctx)
+	next := service.NewACPPeers(s.reg, s.store, s.h.ask.asks, s.h.BlockingQuestions(), s.h.RecordChatTurn, "/usr/bin/true")
+	s.h.WithACPPeers(next)
+	t.Cleanup(func() { next.Close(context.Background()) })
+	s.h.AdoptACPPeers(ctx)
+	if p, _ := s.reg.GetPeer(id); p.Status != proto.StatusOffline || next.Owns(p) {
+		t.Fatalf("peer %+v was taken back under the older command", p)
+	}
+	bindings, _ := s.store.ListBindingsByPeer(ctx, string(id))
+	if len(bindings) != 1 || bindings[0].Status != state.BindingLost || bindings[0].Metadata["ended"] != "spawn_command_changed" {
+		t.Fatalf("bindings %+v, want one lost with spawn_command_changed", bindings)
+	}
+	journaled := false
+	for _, e := range s.reg.GetEvents() {
+		detail, _ := e["detail"].(string)
+		journaled = journaled || (e["type"] == "acp_adopt_failed" && e["peer_id"] == string(id) && strings.Contains(detail, "spawn_command_changed"))
+	}
+	if !journaled {
+		t.Fatal("no acp_adopt_failed naming spawn_command_changed")
+	}
+}
+
+// The same command under today's config is taken back.
+func TestAnAgySessionUnderTodaysCommandIsTakenBack(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	s.commands[proto.AgentAntigravity] = s.exe + " --dangerously-skip-permissions"
+	id := s.spawnAgy(t)
+	s.plug.Close(ctx)
+	next := service.NewACPPeers(s.reg, s.store, s.h.ask.asks, s.h.BlockingQuestions(), s.h.RecordChatTurn, "/usr/bin/true")
+	s.h.WithACPPeers(next)
+	t.Cleanup(func() { next.Close(context.Background()) })
+	s.h.AdoptACPPeers(ctx)
+	if p, _ := s.reg.GetPeer(id); !next.Owns(p) {
+		t.Fatalf("peer %+v not taken back", p)
+	}
+}
+
+// A session spawned with a profile is taken back while the profile still
+// resolves to the command it ran.
+func TestAnAgySessionWithAProfileIsTakenBack(t *testing.T) {
+	s := newACPStack(t)
+	ctx := context.Background()
+	backend, profile := proto.AgentAntigravity, "fast"
+	resp, err := s.h.spawnPeer(ctx, SpawnRequest{Path: s.root, Backend: &backend, Circle: "dev", Profile: &profile})
+	if err != nil || resp.PeerID == nil {
+		t.Fatalf("spawn: %+v %v", resp, err)
+	}
+	id := proto.PeerID(*resp.PeerID)
+	if spec, _, _ := s.plug.Spec(id); !strings.HasSuffix(spec.Command, " --fast") || spec.Profile != "fast" {
+		t.Fatalf("spec %+v", spec)
+	}
+	s.plug.Close(ctx)
+	next := service.NewACPPeers(s.reg, s.store, s.h.ask.asks, s.h.BlockingQuestions(), s.h.RecordChatTurn, "/usr/bin/true")
+	s.h.WithACPPeers(next)
+	t.Cleanup(func() { next.Close(context.Background()) })
+	s.h.AdoptACPPeers(ctx)
+	if p, _ := s.reg.GetPeer(id); !next.Owns(p) {
+		t.Fatalf("profiled peer %+v not taken back", p)
 	}
 }

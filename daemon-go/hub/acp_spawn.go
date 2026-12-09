@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -39,7 +40,7 @@ func (h *Hub) spawnACP(ctx context.Context, req SpawnRequest, backend proto.Agen
 		return SpawnResponse{}, err
 	}
 	spawned, err := h.acp.Spawn(ctx, service.ACPSpawn{
-		Backend: backend, Command: command, Path: cfg.Path, Circle: cfg.Circle, Role: req.Role, Machine: h.spawn.selfMachine, Env: cfg.Env,
+		Backend: backend, Command: command, Profile: derefString(req.Profile), Path: cfg.Path, Circle: cfg.Circle, Role: req.Role, Machine: h.spawn.selfMachine, Env: cfg.Env,
 	})
 	if errors.Is(err, service.ErrACPSignIn) {
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusConflict, Detail: map[string]any{"error": "sign_in_required", "backend": string(backend), "hint": err.Error()}}
@@ -97,6 +98,10 @@ func (h *Hub) adoptACP(ctx context.Context, ad service.ACPAdoption) (service.ACP
 		h.reg.AddEvent(ctx, "acp_adopt_failed", map[string]any{"peer_id": string(ad.PeerID), "runtime_session_id": ad.SessionID, "detail": err.Error()})
 		return service.ACPSpawned{}, err
 	}
+	if err := h.acpCommandCurrent(ad.Spawn); err != nil {
+		h.acp.Abandon(ctx, ad, "spawn_command_changed")
+		return fail(err)
+	}
 	cfg, err := h.spawn.svc.PrepareReadopt(service.SpawnConfig{Path: ad.Spawn.Path, Circle: ad.Spawn.Circle, Backend: ad.Spawn.Backend, Command: ad.Spawn.Command, Role: ad.Spawn.Role})
 	if err != nil {
 		h.acp.Abandon(ctx, ad, "spawn_refused")
@@ -110,6 +115,25 @@ func (h *Hub) adoptACP(ctx context.Context, ad service.ACPAdoption) (service.ACP
 	h.reg.AddEvent(ctx, "acp_peer_adopted", map[string]any{"peer_id": string(spawned.PeerID), "runtime_session_id": spawned.SessionID})
 	h.replayToACP(ctx, spawned.PeerID, spawned.DisplayName)
 	return spawned, nil
+}
+
+// acpCommandCurrent reports whether s.Command is still what today's
+// daemon.spawn.commands (and its profile) resolve to, byte for byte. A
+// session started under another command, say the bypass template before the
+// user configured plain agy, is never taken back with the older one.
+func (h *Hub) acpCommandCurrent(s service.ACPSpawn) error {
+	var profile *string
+	if s.Profile != "" {
+		profile = &s.Profile
+	}
+	today, err := h.spawn.svc.ResolveCommand(s.Backend, profile)
+	if err != nil {
+		return fmt.Errorf("spawn_command_changed: %s no longer resolves: %w", s.Backend, err)
+	}
+	if today != s.Command {
+		return fmt.Errorf("spawn_command_changed: it ran %q, and daemon.spawn.commands now says %q; spawn it again", s.Command, today)
+	}
+	return nil
 }
 
 // replayToACP hands an ACP peer that is back the mail queued for it while it
@@ -171,6 +195,13 @@ func (h *Hub) restartACP(ctx context.Context, p *proto.Peer, req RestartPeerRequ
 	if !h.acp.Owns(p) {
 		result.Outcome, result.FinishedAt = restartOutcomeFailed, nowISO()
 		result.Failed = &RestartFailure{Stage: restartStagePrepare, Reason: "not_running", Hint: "this daemon is not running " + string(p.DisplayName) + "; spawn it again"}
+		h.recordFinishedRestart(p.PeerID, result)
+		return result
+	}
+	spec, _, _ := h.acp.Spec(p.PeerID)
+	if err := h.acpCommandCurrent(spec); err != nil {
+		result.Outcome, result.FinishedAt = restartOutcomeFailed, nowISO()
+		result.Failed = &RestartFailure{Stage: restartStagePrepare, Reason: "spawn_command_changed", Hint: err.Error()}
 		h.recordFinishedRestart(p.PeerID, result)
 		return result
 	}

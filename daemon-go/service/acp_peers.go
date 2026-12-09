@@ -74,6 +74,9 @@ func NewACPPeers(reg acpRegistry, store *state.Store, asks *AskTracker, question
 type ACPSpawn struct {
 	Backend proto.AgentType
 	Command string
+	// Profile is the spawn profile Command was resolved with, if any: a
+	// session is taken back only while it still resolves to Command.
+	Profile string
 	Path    string
 	Circle  string
 	Role    proto.PeerRole
@@ -164,7 +167,7 @@ func (a *ACPPeers) Adoptable(ctx context.Context, machine string) ([]ACPAdoption
 			continue
 		}
 		out = append(out, ACPAdoption{PeerID: proto.PeerID(*b.PeerID), SessionID: *b.RuntimeSessionID, Spawn: ACPSpawn{
-			Backend: proto.AgentType(b.Backend), Command: str("command"), Path: b.ProjectPath,
+			Backend: proto.AgentType(b.Backend), Command: str("command"), Profile: str("profile"), Path: b.ProjectPath,
 			Circle: str("circle"), Role: proto.PeerRole(str("role")), Machine: machine,
 		}})
 	}
@@ -188,8 +191,18 @@ func (a *ACPPeers) Abandon(ctx context.Context, ad ACPAdoption, reason string) {
 	a.bind(ctx, ad.PeerID, ad.Spawn, ad.SessionID, state.BindingLost, reason)
 }
 
+// Spec is what the plug runs id with, and its session.
+func (a *ACPPeers) Spec(id proto.PeerID) (ACPSpawn, string, bool) {
+	p := a.get(id)
+	if p == nil {
+		return ACPSpawn{}, "", false
+	}
+	return p.spec, p.session, true
+}
+
 // Restart ends the peer's process and takes its session back in a new one,
 // with the command it ran: the conversation goes on under the same peer_id.
+// The caller checks that command is still today's (Hub.restartACP).
 func (a *ACPPeers) Restart(ctx context.Context, id proto.PeerID) (ACPSpawned, error) {
 	p := a.get(id)
 	if p == nil {
@@ -294,7 +307,7 @@ func (a *ACPPeers) bind(ctx context.Context, id proto.PeerID, s ACPSpawn, sessio
 		return
 	}
 	pid, path := string(id), s.Path
-	metadata := map[string]any{"container": ACPInProcess, "command": s.Command, "circle": s.Circle, "role": string(s.Role), "machine": s.Machine}
+	metadata := map[string]any{"container": ACPInProcess, "command": s.Command, "profile": s.Profile, "circle": s.Circle, "role": string(s.Role), "machine": s.Machine}
 	if ended != "" {
 		metadata["ended"] = ended
 	}
