@@ -13,7 +13,8 @@ import (
 
 // blockReplays installs a gate that, once armed, makes every replay of the
 // hub stop until release is closed, as a write to a blocked socket would,
-// and counts those replays. Install it before any client connects.
+// and counts those replays. Install it before any client connects, and arm
+// it after settle.
 func blockReplays(h *Hub) (arm func(), release chan struct{}, runs *atomic.Int32) {
 	release, runs = make(chan struct{}), &atomic.Int32{}
 	var armed atomic.Bool
@@ -31,12 +32,28 @@ func blockReplays(h *Hub) (arm func(), release chan struct{}, runs *atomic.Int32
 // replayWait before the peer reads idle, and the peer's read loop goes on:
 // a later frame on the same socket is applied while the replay still waits
 // (#1010).
+// settle returns once c's connect-time replay has run. Connect returns when
+// the transport is ready, which can be before that replay; the replay runs
+// before the read loop starts, so a frame the read loop applies proves it
+// done. A busy report triggers no replay.
+func settle(t *testing.T, s *inboxStack, c *wsClient) {
+	t.Helper()
+	if err := wsjson.Write(context.Background(), c.conn, map[string]any{"type": "status", "status": "busy", "turn_state": "working"}); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "the read loop runs", func() bool {
+		p, _ := s.h.reg.GetPeer(c.id)
+		return p.Status == proto.StatusBusy
+	})
+}
+
 func TestABlockedReplayNeverStallsTheReadLoop(t *testing.T) {
 	s := newMailStack(t)
 	s.h.replayWait = 100 * time.Millisecond
 	ctx := context.Background()
 	arm, release, _ := blockReplays(s.h)
 	oc := s.runtime(t, "oc-opencode", "opencode", "")
+	settle(t, s, oc)
 	arm()
 	defer close(release)
 
@@ -62,6 +79,7 @@ func TestReplayRequestsCoalesce(t *testing.T) {
 	s := newMailStack(t)
 	arm, release, runs := blockReplays(s.h)
 	oc := s.runtime(t, "oc-opencode", "opencode", "")
+	settle(t, s, oc)
 	arm()
 
 	first := s.h.requestReplay(oc.id)
