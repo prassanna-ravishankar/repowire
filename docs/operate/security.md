@@ -49,7 +49,7 @@ Cross-machine trust: a machine id is the label a daemon connects with (its hostn
 ## Hardening recommendations
 
 - **Set `daemon.auth_token`** if you share the machine with other users.
-- **Rotate `relay.api_key`** on suspected compromise: `repowire advanced relay rotate-key --now`. It revokes the old key, its share links and OAuth grants. Phones registered for push stay bound to your relay account, not to the key, so a phone someone registered with the leaked key keeps receiving inbox notifications: the command lists the daemon's push devices; remove any you don't know from `/push/devices`. See [relay key rotation](../troubleshooting/relay-keys.md).
+- **Rotate `relay.api_key`** on suspected compromise: `repowire advanced relay rotate-key`. It revokes the old key once the daemon holds the new one, and the old key's share links and OAuth grants. Phones registered for push stay bound to your relay account, not to the key, so a phone someone registered with the leaked key keeps receiving inbox notifications: the command lists the daemon's push devices; remove any you don't know from `/push/devices`. See [relay key rotation](../troubleshooting/relay-keys.md).
 - **Prefer the self-hosted relay** for sensitive workloads. The trust model is the same; the operator is you. See [Relay access](../use/features/relay-access.md#common-workflows).
 - **CORS**: the daemon restricts CORS to localhost origins and `repowire.io` when the relay is enabled. Don't widen this unless you've thought about what's behind the new origin.
 

@@ -3,6 +3,7 @@ package relayserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"sync"
@@ -15,8 +16,23 @@ import (
 // key keeps working for keyOverlap so the tenant's other daemons, the phone
 // and the dashboard can move over. Ending the overlap early revokes it.
 
-// keyOverlap is how long a rotated key keeps working beside its successor.
+// keyOverlap is how long a rotated key keeps working beside its successor
+// when the rotation names no overlap, and the longest one it may name.
 var keyOverlap = 24 * time.Hour // a var so tests can shorten it
+
+// overlapFor is the overlap a rotation asked for in overlap_seconds: absent,
+// keyOverlap (a client before the field); otherwise 1s to keyOverlap.
+func overlapFor(seconds *int64) (time.Duration, bool) {
+	if seconds == nil {
+		return keyOverlap, true
+	}
+	// Bounded before the multiply: a huge value would wrap time.Duration to
+	// any value, a past expiry or a short one that passes the cap.
+	if *seconds < 1 || *seconds > int64(keyOverlap/time.Second) {
+		return 0, false
+	}
+	return time.Duration(*seconds) * time.Second, true
+}
 
 var (
 	// errKeyRotated is a rotation, or an end of overlap, asked for with a
@@ -57,12 +73,12 @@ func (s *tokenStore) noteChanged(records ...keyRecord) {
 }
 
 // rotate mints a successor for caller under caller's tenant and sets the
-// caller to expire after keyOverlap. The caller is recorded first: the
+// caller to expire after overlap. The caller is recorded first: the
 // registry records keys only at a daemon's dial, under a limit, so it may
 // have no row yet. Every write lands before the successor is returned; a
 // failure leaves the caller as it was (a successor minted but never
 // returned is a row no one holds).
-func (s *tokenStore) rotate(r *http.Request, caller APIKey) (APIKey, keyRecord, error) {
+func (s *tokenStore) rotate(r *http.Request, caller APIKey, overlap time.Duration) (APIKey, keyRecord, error) {
 	if caller.ends != nil {
 		return APIKey{}, keyRecord{}, errKeyRotated
 	}
@@ -91,7 +107,7 @@ func (s *tokenStore) rotate(r *http.Request, caller APIKey) (APIKey, keyRecord, 
 	if err != nil {
 		return APIKey{}, keyRecord{}, err
 	}
-	expires := now.Add(keyOverlap)
+	expires := now.Add(overlap)
 	old.ExpiresAt = &expires
 	if err := s.keys.retire(ctx, old); err != nil {
 		return APIKey{}, keyRecord{}, err
@@ -255,13 +271,19 @@ func (s *Server) rotateKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		KeepShares bool `json:"keep_shares"`
+		KeepShares     bool   `json:"keep_shares"`
+		OverlapSeconds *int64 `json:"overlap_seconds"`
 	}
 	if r.ContentLength != 0 && decodeJSON(r, &req) != nil {
 		writeError(w, http.StatusBadRequest, "invalid body")
 		return
 	}
-	next, old, err := s.tokens.rotate(r, key)
+	overlap, ok := overlapFor(req.OverlapSeconds)
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("overlap_seconds must be 1 to %d", int64(keyOverlap/time.Second)))
+		return
+	}
+	next, old, err := s.tokens.rotate(r, key, overlap)
 	switch {
 	case errors.Is(err, errKeyRotated):
 		writeError(w, http.StatusConflict, err.Error())

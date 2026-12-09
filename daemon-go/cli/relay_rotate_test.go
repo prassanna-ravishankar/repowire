@@ -16,6 +16,9 @@ import (
 
 const rotateOldKey = "rw_cli-rotate-old-key-with-entropy"
 
+// relayUA is the User-Agent of the last key call the test relay served.
+var relayUA atomic.Value
+
 // rotateSetup writes a config whose relay is an in-process relay and whose
 // daemon is daemonURL (empty: nothing listening), and returns the relay's
 // base URL and a count of the requests it served.
@@ -25,6 +28,7 @@ func rotateSetup(t *testing.T, daemonURL string) (string, string, *atomic.Int32)
 		t.Setenv(name, "")
 	}
 	var calls atomic.Int32
+	relayUA.Store("")
 	server := relayserver.New("")
 	if err := server.EnableShareStore(filepath.Join(t.TempDir(), "relay.db")); err != nil {
 		t.Fatal(err)
@@ -32,6 +36,9 @@ func rotateSetup(t *testing.T, daemonURL string) (string, string, *atomic.Int32)
 	handler := server.Handler()
 	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		if strings.HasPrefix(r.URL.Path, "/api/v1/keys/") {
+			relayUA.Store(r.Header.Get("User-Agent"))
+		}
 		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(relay.Close)
@@ -75,14 +82,15 @@ func keyWorks(t *testing.T, relay, key string) bool {
 }
 
 // The new key goes to config.yaml and the --out-file (both 0600) and is
-// never printed, only its last four characters. Without --now the old key
-// keeps working through the overlap. With no daemon running there is
-// nothing to reload.
+// never printed, only its last four characters. With --overlap the old key
+// keeps working through it. With no daemon running there is nothing to
+// reload. The calls name the CLI (the relay's edge refuses some generic
+// client names).
 func TestRotateKeySavesTheNewKeyAndNeverPrintsIt(t *testing.T) {
 	relay, path, _ := rotateSetup(t, "")
 	outFile := filepath.Join(t.TempDir(), "new-key")
 	var code int
-	stdout, stderr := captureOutput(t, func() { code = runRotateKey([]string{"--out-file", outFile}) })
+	stdout, stderr := captureOutput(t, func() { code = runRotateKey([]string{"--overlap", "2h", "--out-file", outFile}) })
 	if code != 0 {
 		t.Fatalf("rotate-key = %d\n%s%s", code, stdout, stderr)
 	}
@@ -108,6 +116,58 @@ func TestRotateKeySavesTheNewKeyAndNeverPrintsIt(t *testing.T) {
 	if !keyWorks(t, relay, rotateOldKey) || !keyWorks(t, relay, key) {
 		t.Fatal("both keys must work during the overlap")
 	}
+	if !strings.Contains(stdout, "--end-overlap") || strings.Contains(stdout, "does not take --overlap") {
+		t.Fatalf("output = %s; want how to end the overlap, and a relay that took it", stdout)
+	}
+	if ua, _ := relayUA.Load().(string); ua != "repowire/"+Version {
+		t.Fatalf("User-Agent = %q, want repowire/%s", ua, Version)
+	}
+}
+
+// Rotate is rotate: with no flag the old key is revoked once the new one is
+// saved (no daemon running: it starts with the new key).
+func TestRotateKeyRevokesTheOldKeyByDefault(t *testing.T) {
+	relay, path, _ := rotateSetup(t, "")
+	var code int
+	stdout, stderr := captureOutput(t, func() { code = runRotateKey(nil) })
+	key := savedRelayKey(t, path)
+	if code != 0 || !strings.Contains(stdout, "The old key is revoked") {
+		t.Fatalf("rotate-key = %d\n%s%s", code, stdout, stderr)
+	}
+	if keyWorks(t, relay, rotateOldKey) || !keyWorks(t, relay, key) {
+		t.Fatal("the old key must be revoked and the new one work")
+	}
+}
+
+// --end-overlap ends an earlier --overlap; run again, there is none to end.
+func TestRotateKeyEndOverlap(t *testing.T) {
+	relay, path, _ := rotateSetup(t, "")
+	captureOutput(t, func() { runRotateKey([]string{"--overlap", "30m"}) })
+	if !keyWorks(t, relay, rotateOldKey) {
+		t.Fatal("the old key must work during the overlap")
+	}
+	var code int
+	stdout, stderr := captureOutput(t, func() { code = runRotateKey([]string{"--end-overlap"}) })
+	if code != 0 || !strings.Contains(stdout, "Revoked 1 old key") || keyWorks(t, relay, rotateOldKey) || !keyWorks(t, relay, savedRelayKey(t, path)) {
+		t.Fatalf("--end-overlap = %d, old key works %v\n%s%s", code, keyWorks(t, relay, rotateOldKey), stdout, stderr)
+	}
+	stdout, _ = captureOutput(t, func() { code = runRotateKey([]string{"--end-overlap"}) })
+	if code != 0 || !strings.Contains(stdout, "no overlap to end") {
+		t.Fatalf("second --end-overlap = %d\n%s", code, stdout)
+	}
+}
+
+// A bad --overlap, or flags that don't go together, are refused before the
+// relay is called.
+func TestRotateKeyRefusesBadFlags(t *testing.T) {
+	for _, argv := range [][]string{{"--overlap", "25h"}, {"--overlap", "0s"}, {"--overlap", "soon"}, {"--overlap", "1h", "--now"}, {"--end-overlap", "--keep-shares"}, {"--end-overlap", "--overlap", "1h"}} {
+		relay, _, calls := rotateSetup(t, "")
+		var code int
+		captureOutput(t, func() { code = runRotateKey(argv) })
+		if code == 0 || calls.Load() != 0 || !keyWorks(t, relay, rotateOldKey) {
+			t.Fatalf("%v = %d after %d relay calls; want refused before any", argv, code, calls.Load())
+		}
+	}
 }
 
 // --now revokes the old key once the daemon has taken the new one; when the
@@ -129,7 +189,11 @@ func TestRotateKeyNowWaitsForTheDaemon(t *testing.T) {
 		}))
 		relay, path, _ := rotateSetup(t, daemon.URL)
 		var code int
-		stdout, stderr := captureOutput(t, func() { code = runRotateKey([]string{"--now"}) })
+		argv := []string{}
+		if accepts {
+			argv = []string{"--now"} // the hidden alias of the default, for one release
+		}
+		stdout, stderr := captureOutput(t, func() { code = runRotateKey(argv) })
 		daemon.Close()
 		key := savedRelayKey(t, path)
 		if !keyWorks(t, relay, key) {

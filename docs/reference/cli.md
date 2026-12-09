@@ -611,12 +611,13 @@ The routing config is [`routing`](configuration.md#routing). The offline researc
 ```bash
 repowire advanced relay start [--host HOST] [--port PORT]
 repowire advanced relay generate-key [--user-id ID]
-repowire advanced relay rotate-key [--now] [--keep-shares] [--out-file PATH]
+repowire advanced relay rotate-key [--overlap DURATION] [--keep-shares] [--out-file PATH]
+repowire advanced relay rotate-key --end-overlap
 ```
 
 Run the hosted relay server, or print a new relay API key.
 
-`rotate-key` replaces this machine's relay key. The relay mints a successor under the same tenant, the command saves it to `config.yaml` and, with `--out-file`, to a new file (mode 0600, refused if it exists), and the running daemon reconnects with it. The key is never printed, only its last four characters. The old key keeps working for 24 hours, so the owner's other machines, the iOS app and the dashboard can move over; `--now` revokes it once the daemon holds the new one. Share links and OAuth grants made under the old key are revoked, so remote MCP clients ask for consent again; `--keep-shares` keeps both. A key set in the environment is refused: rotate it where it is set. See [Relay key rotation](../troubleshooting/relay-keys.md).
+`rotate-key` replaces this machine's relay key. The relay mints a successor under the same tenant, the command saves it to `config.yaml` and, with `--out-file`, to a new file (mode 0600, refused if it exists), and the running daemon reconnects with it. The key is never printed, only its last four characters. The old key is revoked once the daemon holds the new one; if the daemon cannot take it, the old key is left working for an hour. `--overlap DURATION` (1s to 24h, such as `2h`) keeps the old key working beside the new one, so the owner's other machines, the iOS app and the dashboard can move over; `--end-overlap` ends that overlap early, without making a new key. `--now`, the old opt-in for the immediate revoke, is the default and stays accepted for one release. Share links and OAuth grants made under the old key are revoked, so remote MCP clients ask for consent again; `--keep-shares` keeps both. A key set in the environment is refused: rotate it where it is set. See [Relay key rotation](../troubleshooting/relay-keys.md).
 
 ## Old names
 

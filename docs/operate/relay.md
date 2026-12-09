@@ -74,7 +74,7 @@ limit still connects, and a key whose row cannot be written is still accepted.
 
 **Rotation** (`repowire advanced relay rotate-key`, `POST /api/v1/keys/rotate`)
 adds a row for the successor under the old key's tenant, and sets the old key's
-`expires_at` to 24 hours later; ending the overlap early sets `revoked_at`. The
+`expires_at` to the overlap the rotation asked for (`overlap_seconds`, at most 24 hours, and 24 hours when it names none); ending the overlap early sets `revoked_at`. The
 relay loads the rows that differ from a plain key (a successor, a key with an
 expiry or a revocation) when it starts, and refuses to start if it cannot read
 them, so a rotated key never works again after a restart. When a key ends, the
