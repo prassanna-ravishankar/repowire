@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"sync"
 	"time"
 
@@ -439,10 +440,12 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 	// peer's queue (another replay, the Stop drain) may run meanwhile.
 	unlock := h.lockQueue(id)
 	defer unlock()
-	// List-then-delete-after-success, NOT drain-then-replay: deleting on read
-	// loses an owed delivery if the replay write then fails on a dropping socket.
-	// A row is removed only once its frame has been written. (Parity with the
-	// Python list_for_peer -> send -> delete split.)
+	// List, write, then delete; never drain-then-replay, which loses a row
+	// whose write fails. A client that reports receipts (delivery_receipts)
+	// has its row deleted only once it takes the frame: one it refuses, or
+	// never acks, stays for the next replay or its Stop hook, up to
+	// state.MaxReplayAttempts, and is then given up as lost (#1009). A
+	// client without receipts has its row deleted once the frame is written.
 	// Replay is inbound delivery, so it obeys the same gate as a fresh notify.
 	// Demotion drops the queue asynchronously; checking the live verdict here
 	// makes the replay safe whichever lands first, and drops what it finds.
@@ -452,8 +455,12 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 	// A client that refuses every frame would turn each replayed row into a
 	// failed receipt after its row was deleted: the mail would be lost. Its
 	// rows wait for its Stop hook, the one way that session takes mail.
-	if p, ok := h.reg.GetPeer(id); ok && service.RefusesFrames(p.Metadata) {
-		return
+	receipts := false
+	if p, ok := h.reg.GetPeer(id); ok {
+		if service.RefusesFrames(p.Metadata) {
+			return
+		}
+		receipts = h.transport != nil && proto.HasCapability(p.Metadata, proto.CapDeliveryReceipts)
 	}
 	pending, err := h.store.ListDeliveries(ctx, string(id), defaultQueueMax, time.Time{})
 	if err != nil {
@@ -461,6 +468,15 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 		return
 	}
 	for _, d := range pending {
+		if receipts {
+			if h.heldOn(id, d.DeliveryID, conn) {
+				continue // already on this connection, its receipt awaited
+			}
+			if state.ReplayAttempts(d) >= state.MaxReplayAttempts {
+				h.loseQueued(ctx, id, d)
+				continue
+			}
+		}
 		var frame map[string]any
 		switch d.Kind {
 		case state.DeliveryNotify:
@@ -538,6 +554,15 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 			log.Printf("ws: flush-on-connect replay to %s stopped after write failure (%s): %v", id, d.DeliveryID, err)
 			return // row NOT deleted — a later reconnect retries it
 		}
+		if receipts {
+			if err := h.store.CountReplayAttempt(ctx, d.DeliveryID); err != nil {
+				log.Printf("ws: %v", err)
+			}
+			key := heldKey{id, d.DeliveryID}
+			h.holding.Store(key, conn)
+			go h.settleHeld(context.WithoutCancel(ctx), key, conn, d, awaitAck)
+			continue
+		}
 		// Delete only after the frame is on the wire.
 		if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
 			log.Printf("ws: flush-on-connect delete after replay to %s failed (%s): %v", id, d.DeliveryID, err)
@@ -549,6 +574,83 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 		// The receipt comes in on the read loop this replay runs on, so it is
 		// awaited beside it, never here.
 		go h.settleReplayed(context.WithoutCancel(ctx), id, d, awaitAck)
+	}
+}
+
+// defaultHeldAckTimeout bounds the wait for the receipt of a frame whose row
+// is kept until it comes: long enough for a slow runtime inbox, so a frame
+// being taken is not replayed again.
+const defaultHeldAckTimeout = 30 * time.Second
+
+// heldKey names a replayed row awaiting its receipt.
+type heldKey struct {
+	peer     proto.PeerID
+	delivery string
+}
+
+// held reports whether a replayed row of id awaits its receipt on any
+// connection.
+func (h *Hub) held(id proto.PeerID, deliveryID string) bool {
+	_, ok := h.holding.Load(heldKey{id, deliveryID})
+	return ok
+}
+
+// heldOn reports whether the row awaits its receipt on conn. One held on an
+// earlier connection is replayed again: that frame died with its socket.
+func (h *Hub) heldOn(id proto.PeerID, deliveryID string, conn *websocket.Conn) bool {
+	c, ok := h.holding.Load(heldKey{id, deliveryID})
+	return ok && c == conn
+}
+
+// settleHeld settles a replayed row once its receipt comes. Taken: the row is
+// deleted and the mail read. Refused, or no receipt in time: the row stays
+// for the next replay or the Stop drain, and a refusal is journaled as
+// injection_failed, as a refused live send is.
+func (h *Hub) settleHeld(ctx context.Context, key heldKey, conn *websocket.Conn, d state.QueuedDelivery, awaitAck func(context.Context, time.Duration) map[string]any) {
+	defer h.holding.CompareAndDelete(key, conn)
+	ack := awaitAck(ctx, cmp.Or(h.replayAckTimeout, defaultHeldAckTimeout))
+	if ack == nil {
+		log.Printf("ws: no receipt for replayed %s %s from %s, kept for the next replay", d.Kind, d.DeliveryID, key.peer)
+		return
+	}
+	recordDeliveryOutcome(ctx, h.deliveryTraces, d.DeliveryID, string(d.Kind), string(key.peer), derefString(d.FromPeerID), "ws_replay", ack)
+	if service.ReceiptFailed(ack) {
+		detail, _ := ack["detail"].(string)
+		log.Printf("ws: replayed %s %s refused by %s, kept for the next replay: %s", d.Kind, d.DeliveryID, key.peer, detail)
+		return
+	}
+	if _, err := h.store.DeleteDelivery(ctx, d.DeliveryID); err != nil {
+		log.Printf("ws: delete taken replay %s for %s failed: %v", d.DeliveryID, key.peer, err)
+	}
+	h.queuedDelivered(ctx, d)
+}
+
+// loseQueued gives up a row replayed state.MaxReplayAttempts times and never
+// taken: it leaves the queue as lost, is journaled (delivery_lost), and its
+// sender learns it: an ask closes as undelivered, and the human's own mail
+// reads lost. A row's own expiry still removes it first when that comes
+// sooner, as expired.
+func (h *Hub) loseQueued(ctx context.Context, id proto.PeerID, d state.QueuedDelivery) {
+	lost, err := h.store.LoseDelivery(ctx, d.DeliveryID)
+	if err != nil || !lost {
+		if err != nil {
+			log.Printf("ws: %v", err)
+		}
+		return
+	}
+	log.Printf("ws: gave up %s %s for %s after %d replays", d.Kind, d.DeliveryID, id, state.ReplayAttempts(d))
+	h.reg.AddEvent(ctx, "delivery_lost", map[string]any{
+		"delivery_id": d.DeliveryID, "peer_id": string(id), "kind": string(d.Kind),
+		"from_peer_id": d.FromPeerID, "attempts": state.ReplayAttempts(d), "message_id": queuedMessageID(d),
+	})
+	if d.Kind == state.DeliveryAsk && d.CorrelationID != nil && h.ask != nil && h.ask.asks != nil {
+		h.ask.asks.Close(ctx, *d.CorrelationID, service.CloseUndelivered)
+	}
+	if h.inbox == nil || h.messages == nil {
+		return
+	}
+	if msg, _ := h.messages.Get(ctx, queuedMessageID(d)); msg != nil && msg.TraceID != "" && h.lookup().IsHuman(msg.FromPeerID) {
+		h.inbox.MarkSentLost(ctx, msg.TraceID, "not taken after "+strconv.Itoa(state.MaxReplayAttempts)+" tries")
 	}
 }
 

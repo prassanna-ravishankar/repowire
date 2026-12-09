@@ -86,7 +86,7 @@ func fromHuman(m *state.PeerMessage, look Lookup) bool {
 // thread_input_accepted, inbox_*, ...) is internal and never shown.
 var traceLabels = map[string]string{
 	"pending": "queued for its next turn", "queued": "queued for its next turn", "deferred": "queued for its next turn", "remote_queued": "queued for its next turn",
-	"send_failed": "not delivered", "not_delivered": "not delivered", "route_failed": "not delivered",
+	"send_failed": "not delivered", "not_delivered": "not delivered", "undelivered": "not delivered", "route_failed": "not delivered",
 	"no_connection": "not delivered", "injection_failed": "not delivered", "delivery_parked": "not delivered",
 	"uncertain": "not delivered", "restore_failed": "not delivered", "pending_reply_lost": "not delivered",
 	"delegated": "handed to another agent", "reassigned": "reassigned", "nudged": "nudged", "cancelled": "withdrawn",

@@ -481,6 +481,10 @@ const (
 // one-time step at upgrade): nothing was waiting on it any more.
 const CloseMail = "mail"
 
+// CloseUndelivered closes an ask whose queued copy was replayed to its holder
+// state.MaxReplayAttempts times and never taken (#1009): it reads lost.
+const CloseUndelivered = "undelivered"
+
 // SendOutcome is how the human's own send reads once its ask closed with
 // reason, and why. A cancel reads withdrawn (the human took it back); a
 // cancel by anyone else carries attribution on its accepted settle event.
@@ -507,6 +511,8 @@ func SendOutcome(ask *Ask, reason string) (outcome, why string) {
 		return ResolutionClosed, "superseded by a follow-up"
 	case "send_failed", "not_delivered":
 		return ResolutionClosed, "could not be delivered"
+	case CloseUndelivered:
+		return ResolutionLost, "its agent never took it"
 	}
 	return ResolutionClosed, reason
 }
@@ -618,6 +624,8 @@ func closeResolution(ask *Ask, reason string, held bool) (resolution, why string
 		return ResolutionClosed, "superseded by a follow-up"
 	case "send_failed", "not_delivered":
 		return ResolutionClosed, "could not be delivered"
+	case CloseUndelivered:
+		return ResolutionLost, "its agent never took it"
 	}
 	return ResolutionClosed, reason
 }
@@ -866,6 +874,24 @@ func (i *Inbox) MarkSentRead(ctx context.Context, traceID string) {
 	}
 	if changed {
 		i.reg.AddEvent(ctx, "inbox_updated", map[string]any{"item_id": id, "read_by_recipient": true})
+	}
+}
+
+// MarkSentLost records that the human's own mail sent as delivery traceID
+// was given up undelivered (#1009): it reads lost, with why. Live clients
+// hear it as inbox_updated.
+func (i *Inbox) MarkSentLost(ctx context.Context, traceID, why string) {
+	i.outMu.Lock()
+	defer i.outMu.Unlock()
+	item, err := i.store.OutboundItemByTrace(ctx, traceID)
+	if err != nil || item == nil {
+		if err != nil {
+			log.Printf("inbox: lost %s: %v", traceID, err)
+		}
+		return
+	}
+	if _, err := i.resolve(ctx, item, ResolutionLost, daemonResolver, "", why, false); err != nil {
+		log.Printf("inbox: lost %s: %v", traceID, err)
 	}
 }
 

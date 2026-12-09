@@ -95,11 +95,11 @@ func TestDrainReadableChecksEveryRowItHandsOut(t *testing.T) {
 		}
 	}
 	unreadable := func(d QueuedDelivery) (int, bool) { return 99, strings.HasPrefix(d.DeliveryID, "huge") }
-	drained, parked, err := store.DrainReadable(ctx, "p", 1, time.Time{}, unreadable)
+	drained, parked, err := store.DrainReadable(ctx, "p", 1, time.Time{}, nil, unreadable)
 	if err != nil || len(drained) != 1 || drained[0].DeliveryID != "ok-1" || len(parked) != 2 {
 		t.Fatalf("drained %v, parked %v, %v", drained, parked, err)
 	}
-	if drained, parked, _ := store.DrainReadable(ctx, "p", 1, time.Time{}, unreadable); len(drained) != 1 || drained[0].DeliveryID != "ok-2" || len(parked) != 0 {
+	if drained, parked, _ := store.DrainReadable(ctx, "p", 1, time.Time{}, nil, unreadable); len(drained) != 1 || drained[0].DeliveryID != "ok-2" || len(parked) != 0 {
 		t.Fatalf("second drain %v, parked again %v", drained, parked)
 	}
 	for _, id := range []string{"huge-1", "huge-2"} {

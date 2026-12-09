@@ -38,10 +38,14 @@ type Hub struct {
 	transport *service.WebSocketTransport
 	// replaying serializes queue replays per peer (flushQueuedDeliveries).
 	replaying sync.Map
-	// replayAckTimeout, when set, replaces defaultReplayAckTimeout.
+	// replayAckTimeout, when set, replaces defaultReplayAckTimeout and
+	// defaultHeldAckTimeout.
 	replayAckTimeout time.Duration
-	router           *service.MessageRouter
-	authToken        string
+	// holding maps a replayed row awaiting its receipt (heldKey) to the
+	// connection it was written on.
+	holding   sync.Map
+	router    *service.MessageRouter
+	authToken string
 	// replyOnce makes inbox replies idempotent by the surface's message ref (#725).
 	replyOnce replyOnce
 	// beforeConnect, when set by a test, runs between a peer's registration
