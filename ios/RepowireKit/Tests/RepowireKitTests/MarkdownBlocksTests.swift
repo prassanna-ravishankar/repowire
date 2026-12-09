@@ -65,6 +65,13 @@ import Testing
         #expect(code == [path])
     }
 
+    @Test func `a block holding code says so, so its breaks never add a hyphen`() throws {
+        #expect(try #require(MarkdownBlocks.parse("Add a `session_bindings` table.").first).hasCode)
+        #expect(try #require(MarkdownBlocks.parse("## The `state` package").first).hasCode)
+        #expect(try #require(MarkdownBlocks.parse("<details>raw</details>").first).hasCode)
+        #expect(try #require(MarkdownBlocks.parse("Plain prose, **bold** and *soft*.").first).hasCode == false)
+    }
+
     @Test func `an image is a link to it, never loaded`() throws {
         let text = try #require(block(containing: "relay diagram")).text
         #expect(text.runs.allSatisfy { $0.imageURL == nil })

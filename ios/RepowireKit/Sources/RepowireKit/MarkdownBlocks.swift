@@ -26,6 +26,13 @@ public struct MarkdownBlock: Hashable, Sendable {
     public var quoteDepth: Int
     /// The list marker on an item's first block: "•", or "3." in an ordered list.
     public var marker: String?
+
+    /// It holds code in its text (a code span, or raw HTML's source): an
+    /// identifier or path that a line break must not hyphenate.
+    public var hasCode: Bool {
+        if case .html = kind { return true }
+        return text.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true }
+    }
 }
 
 public enum MarkdownBlocks {
