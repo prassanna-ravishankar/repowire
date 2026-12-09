@@ -420,9 +420,11 @@ func (h *Hub) loadDirect(ctx context.Context, rows []state.InboxIndexRow, ix con
 		return nil, nil, err
 	}
 	// An answer to the human's ask replies to the human's item, so a client
-	// draws the reply link without matching correlation ids.
+	// draws the reply link without matching correlation ids. Only an answer:
+	// an agent's progress note on that ask carries its correlation id too,
+	// and is not a reply to it (#745).
 	for i := range items {
-		if it := &items[i]; it.InReplyTo == "" && it.From.Role != "human" && it.Kind == "message" && it.CorrelationID != "" {
+		if it := &items[i]; it.InReplyTo == "" && it.From.Role != "human" && it.Kind == "message" && it.CorrelationID != "" && byID[it.ID].Kind == "answer" {
 			if parent := ix.outByCID[it.CorrelationID]; parent != "" && parent != it.ID {
 				it.InReplyTo = parent
 			}

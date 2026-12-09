@@ -308,6 +308,37 @@ func TestConversationPlacementIsStable(t *testing.T) {
 	}
 }
 
+// #745: an agent's progress note on the human's ask carries the ask's
+// correlation id, but it is not an answer, so it is not drawn as a reply to
+// the ask. The answer still is.
+func TestProgressNoteIsNotAReplyToTheAsk(t *testing.T) {
+	s := newInboxStack(t)
+	ctx := context.Background()
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	human, _ := s.h.humanPeer()
+	insert := func(it *state.InboxItem) string {
+		t.Helper()
+		if err := s.store.InsertInboxItem(ctx, it); err != nil {
+			t.Fatal(err)
+		}
+		return it.ID
+	}
+	out := insert(&state.InboxItem{Direction: state.InboxOut, Kind: "ask", FromPeerID: string(human), FromName: "prass", ToPeerID: string(alpha.id), ToName: "alpha", CorrelationID: "ask-h1", Text: "is CI green?", CreatedAt: "2026-12-01T10:00:00.000Z"})
+	note := insert(&state.InboxItem{Kind: "notify", FromPeerID: string(alpha.id), FromName: "alpha", CorrelationID: "ask-h1", Text: "running the suite", CreatedAt: "2026-12-01T10:01:00.000Z"})
+	ans := insert(&state.InboxItem{Kind: "answer", FromPeerID: string(alpha.id), FromName: "alpha", CorrelationID: "ask-h1", Text: "green", CreatedAt: "2026-12-01T10:02:00.000Z"})
+	byID := map[string]map[string]any{}
+	for _, raw := range anyList(s.conversation(t, "peer="+string(alpha.id))["items"]) {
+		it := raw.(map[string]any)
+		byID[it["id"].(string)] = it
+	}
+	if got := byID[note]; got == nil || got["in_reply_to"] != nil || got["correlation_id"] != "ask-h1" {
+		t.Fatalf("the progress note = %+v", got)
+	}
+	if got := byID[ans]; got == nil || got["in_reply_to"] != out {
+		t.Fatalf("the answer = %+v, want in_reply_to %s", got, out)
+	}
+}
+
 // The human's notify is part of their conversation, like their ask.
 func TestConversationHumanNotify(t *testing.T) {
 	s := newInboxStack(t)
