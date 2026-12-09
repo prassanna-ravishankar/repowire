@@ -684,7 +684,7 @@ func TestRemoteNotifyQueuesOnlyWhatNothingReached(t *testing.T) {
 	queuedBefore, _ := beta.store.ListDeliveries(ctx, string(bob.id), 100, time.Time{})
 	record, _, _ := beta.store.CreateInbound(ctx, state.RemoteInbound{ID: newRemoteID("notif"), Kind: "notify", FromMachine: "alpha", From: state.RemotePrincipal{PeerID: string(asker.id), DisplayName: asker.name, Circle: "proj"}, ToPeerID: string(bob.id), Text: "gone", CreatedAt: time.Now().Unix()})
 	target.Status = proto.StatusOnline // as it was when the create was admitted
-	got, err := beta.h.dispatchRemote(ctx, record, target, "", "")
+	got, _, err := beta.h.dispatchRemote(ctx, record, target, "", "")
 	if err != nil || got.CloseReason != "queued" {
 		t.Fatalf("dispatch to a dropped socket %+v %v, want queued", got, err)
 	}

@@ -127,6 +127,9 @@ type remoteReceipt struct {
 	Reply       *string `json:"reply,omitempty"`
 	Responder   string  `json:"responder,omitempty"`
 	StoreEpoch  string  `json:"store_epoch"`
+	// Read: a note from the human that its agent read while it was being
+	// delivered (#1137).
+	Read bool `json:"read,omitempty"`
 }
 
 type remotePeer struct {
@@ -318,15 +321,18 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		read := false
 		if fresh {
 			// Dispatch is not cut short by the caller going away: a send
 			// abandoned halfway is exactly the ambiguity to avoid.
-			if record, err = h.dispatchRemote(context.WithoutCancel(ctx), record, target, req.Thread, req.InReplyTo); err != nil {
+			if record, read, err = h.dispatchRemote(context.WithoutCancel(ctx), record, target, req.Thread, req.InReplyTo); err != nil {
 				writeJSONError(w, http.StatusInternalServerError, "outcome not recorded: "+err.Error())
 				return
 			}
 		}
-		writeJSON(w, http.StatusOK, h.remote.receipt(record, string(target.DisplayName)))
+		receipt := h.remote.receipt(record, string(target.DisplayName))
+		receipt.Read = read
+		writeJSON(w, http.StatusOK, receipt)
 	}
 }
 
@@ -352,7 +358,7 @@ func deliverySender(from state.RemotePrincipal, machine string) string {
 // stays open for its recipient (the TTL ends it if nothing came through) and
 // a notify settles uncertain. A failed write is an error, so the source
 // treats the outcome as unknown rather than trusting a receipt nobody kept.
-func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, target *proto.Peer, thread, inReplyTo string) (state.RemoteInbound, error) {
+func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, target *proto.Peer, thread, inReplyTo string) (state.RemoteInbound, bool, error) {
 	// Inside the relay's own deadline, so the source hears the outcome.
 	ctx, cancel := context.WithTimeout(ctx, remoteWaitCap)
 	defer cancel()
@@ -378,28 +384,33 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 		case err == nil && res.Queued():
 			// Held for a busy recipient's next turn: accepted here, not yet seen.
 			if _, err := h.store.SettleInbound(ctx, record.ID, "queued", nil, time.Now().Unix()); err != nil {
-				return record, err
+				return record, false, err
 			}
 		case err == nil && res.Delivered():
 			if _, err := h.store.AdvanceInbound(ctx, record.ID, state.RemoteDispatching, state.RemoteDelivered); err != nil {
-				return record, err
+				return record, false, err
 			}
 		case err != nil && ambiguousSend(err):
 			if _, err := h.store.SettleInbound(ctx, record.ID, "uncertain", nil, time.Now().Unix()); err != nil {
-				return record, err
+				return record, false, err
 			}
 		default:
 			if _, err := h.store.SettleInbound(ctx, record.ID, "not_delivered", nil, time.Now().Unix()); err != nil {
-				return record, err
+				return record, false, err
 			}
 		}
-		return h.store.GetInbound(ctx, record.ID)
+		// Pushed into the agent's context, the human's note is read now: its
+		// receipt rides back on the create receipt (#1137).
+		read := err == nil && record.From.IsHuman() && h.messageRead(ctx, res.MessageID)
+		got, err := h.store.GetInbound(ctx, record.ID)
+		return got, read, err
 	}
 	if _, err := h.registerRemoteAsk(ctx, record, target.DisplayName); err != nil {
 		if _, serr := h.store.SettleInbound(ctx, record.ID, "not_delivered", nil, time.Now().Unix()); serr != nil {
-			return record, serr
+			return record, false, serr
 		}
-		return h.store.GetInbound(ctx, record.ID)
+		got, err := h.store.GetInbound(ctx, record.ID)
+		return got, false, err
 	}
 	_, err := h.ask.delivery.DeliverAsk(ctx, service.DeliverAskParams{
 		FromPeer: sender, ToPeer: string(target.PeerID), Text: record.Text,
@@ -411,14 +422,25 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 	if err != nil && !ambiguousSend(err) {
 		// The guard commits not_delivered as the ask closes.
 		if _, closed := h.ask.asks.Close(ctx, record.ID, "not_delivered"); !closed {
-			return record, errors.New("could not record not_delivered")
+			return record, false, errors.New("could not record not_delivered")
 		}
-		return h.store.GetInbound(ctx, record.ID)
+		got, err := h.store.GetInbound(ctx, record.ID)
+		return got, false, err
 	}
 	if _, err := h.store.AdvanceInbound(ctx, record.ID, state.RemoteDispatching, state.RemoteOpen); err != nil {
-		return record, err
+		return record, false, err
 	}
-	return h.store.GetInbound(ctx, record.ID)
+	got, err := h.store.GetInbound(ctx, record.ID)
+	return got, false, err
+}
+
+// messageRead reports whether the agent message id was read.
+func (h *Hub) messageRead(ctx context.Context, id string) bool {
+	if id == "" || h.messages == nil {
+		return false
+	}
+	msg, err := h.store.PeerMessage(ctx, id)
+	return err == nil && msg != nil && msg.ReadAt != ""
 }
 
 // ambiguousSend is a transport error after the frame may have left: a
@@ -487,6 +509,25 @@ func (h *Hub) pushSettled(machine string, settled remoteSettledRequest) {
 		log.Printf("remote %s: settlement push to %s: status %d err %v (source reads it back)", settled.ID, machine, status, err)
 	}
 }
+
+// noteRead is the read receipt of a note from the owner's human that came
+// from another machine (#1137): its agent read it here, after its dispatch
+// (one read by then rides on the create receipt). It is pushed to the
+// sending machine through /remote/settled, best effort, as a settlement is.
+func (h *Hub) noteRead(ctx context.Context, m state.PeerMessage) {
+	if h.remote == nil || h.store == nil || m.TraceID == "" || remoteIDKind(m.TraceID) != "notify" {
+		return
+	}
+	record, err := h.store.GetInbound(ctx, m.TraceID)
+	if err != nil || record.Kind != "notify" || !record.From.IsHuman() {
+		return
+	}
+	h.pushSettled(record.FromMachine, remoteSettledRequest{ID: record.ID, CloseReason: remoteReadReason, StoreEpoch: h.remote.epoch})
+}
+
+// remoteReadReason is a note's read receipt on /remote/settled: a notify's
+// one result is that its recipient read it.
+const remoteReadReason = "read"
 
 // remoteRead is the recorded origin reading its request, optionally waiting
 // for it to settle. An unknown id inside the create horizon is fenced, so a

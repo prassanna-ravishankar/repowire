@@ -331,6 +331,10 @@ func (h *Hub) remoteSettled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if remoteIDKind(req.ID) == "notify" {
+		h.remoteNoteRead(w, r, req)
+		return
+	}
 	row, err := h.store.GetOutbound(ctx, req.ID)
 	if err != nil || row.Machine != relay.RemoteMachine(ctx) {
 		writeJSONError(w, http.StatusNotFound, "no such request from this machine")
@@ -346,6 +350,31 @@ func (h *Hub) remoteSettled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.settleOutbound(ctx, row, req.CloseReason, req.Reply)
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// remoteNoteRead is a note's read receipt (#1137): the agent the human's
+// mail went to read it. Only the machine that mail was sent to may say so.
+// An unknown note is answered 404 and changes nothing.
+func (h *Hub) remoteNoteRead(w http.ResponseWriter, r *http.Request, req remoteSettledRequest) {
+	ctx := r.Context()
+	if req.CloseReason != remoteReadReason {
+		writeJSONError(w, http.StatusUnprocessableEntity, "a note's only result is read")
+		return
+	}
+	var item *state.InboxItem
+	if h.inbox != nil {
+		item, _ = h.store.OutboundItemByTrace(ctx, req.ID)
+	}
+	if item == nil {
+		writeJSONError(w, http.StatusNotFound, "no such note from this machine")
+		return
+	}
+	if machine, _, ok := proto.ParseRemotePeerID(proto.PeerID(item.ToPeerID)); !ok || machine != relay.RemoteMachine(ctx) {
+		writeJSONError(w, http.StatusNotFound, "no such note from this machine")
+		return
+	}
+	h.inbox.MarkSentRead(ctx, req.ID)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -491,9 +520,22 @@ func (h *Hub) sendRemoteNotify(ctx context.Context, from state.RemotePrincipal, 
 }
 
 func (h *Hub) sendRemoteNotifyThread(ctx context.Context, from state.RemotePrincipal, machine string, target remotePeer, epoch, text, thread, inReplyTo string) (string, string, error) {
-	id := newRemoteID("notif")
+	id, outcome, _, err := h.sendRemoteNote(ctx, from, machine, target, epoch, text, thread, inReplyTo)
+	return id, outcome, err
+}
+
+// sendRemoteNote is sendRemoteNotifyThread that also says whether the
+// agent read the note while it was delivered (the human's, #1137).
+func (h *Hub) sendRemoteNote(ctx context.Context, from state.RemotePrincipal, machine string, target remotePeer, epoch, text, thread, inReplyTo string) (id, outcome string, read bool, err error) {
+	id = newRemoteID("notif")
 	var receipt remoteReceipt
 	status, err := h.remote.machineCall(ctx, machine, "/remote/notify", remoteCreateRequest{ID: id, From: from, ToPeer: target.PeerID, Text: text, ExpectedEpoch: epoch, Thread: thread, InReplyTo: inReplyTo}, &receipt)
+	id, outcome, err = noteOutcome(id, status, receipt, err)
+	return id, outcome, receipt.Read, err
+}
+
+// noteOutcome is what a /remote/notify call came to.
+func noteOutcome(id string, status int, receipt remoteReceipt, err error) (string, string, error) {
 	switch {
 	case err == nil && receipt.State == state.RemoteDelivered:
 		return id, "delivered", nil

@@ -341,8 +341,9 @@ func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string
 // humanMail sends the human's message to an agent on another machine as
 // mail (#798), as Send is here: a note through /remote/notify that opens
 // nothing, never an ask. The human's send is in their conversation once the
-// other machine took it; its read receipt does not cross machines, so it
-// stays sent. Only text crosses (#1134).
+// other machine took it, and reads read once its agent has it: on the
+// create receipt, or pushed later through /remote/settled (#1137). Only
+// text crosses (#1134).
 func (h *Hub) humanMail(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
 	if len(attachments) > 0 {
 		return ConversationPostResponse{}, routeErr(http.StatusUnprocessableEntity, "messages to another machine carry text only")
@@ -367,13 +368,18 @@ func (h *Hub) humanMail(ctx context.Context, human proto.PeerID, to, text string
 	if err != nil {
 		return ConversationPostResponse{}, err
 	}
-	id, outcome, err := h.sendRemoteNotifyThread(ctx, from, machine, target, epoch, text, "", inReplyTo)
+	id, outcome, read, err := h.sendRemoteNote(ctx, from, machine, target, epoch, text, "", inReplyTo)
 	if err != nil {
 		return ConversationPostResponse{}, err // refused: nothing was sent
 	}
 	peer := &proto.Peer{PeerID: proto.RemotePeerID(machine, target.PeerID), DisplayName: proto.DisplayName(remoteName(machine, target))}
 	if h.inbox != nil {
 		h.inbox.RecordOutboundNotify(ctx, id, peer, text, surface, ref, inReplyTo)
+		if read {
+			// Pushed into the agent's context while it was delivered: read
+			// before it was recorded here (#1137).
+			h.inbox.MarkSentRead(ctx, id)
+		}
 	}
 	resp := ConversationPostResponse{OK: true, Peer: string(peer.PeerID), Replied: inReplyTo != ""}
 	if outcome == "uncertain" {

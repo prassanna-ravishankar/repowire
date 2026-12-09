@@ -127,6 +127,9 @@ func (h *Hub) observeMessages() {
 			if h.lookup().IsHuman(m.FromPeerID) {
 				h.inbox.MarkSentRead(ctx, m.TraceID)
 			}
+			// The human's mail from another machine is named as the human
+			// here too; its receipt belongs to home (#1137).
+			h.noteRead(ctx, m)
 		})
 	})
 }
