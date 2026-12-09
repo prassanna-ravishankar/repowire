@@ -103,7 +103,7 @@ func (s *Server) machines(userID string) ([]MachineDescriptor, homeView, error) 
 }
 
 // homeView is how every machines answer names home (GET /api/v1/machines,
-// machine_list, the MCP list_machines): its id, and when it was last seen
+// machine_list, the MCP machines tool): its id, and when it was last seen
 // once the relay has seen it go. Answers embed it; the relay's own home
 // record (homeRow, with the install id) never leaves the relay.
 type homeView struct {

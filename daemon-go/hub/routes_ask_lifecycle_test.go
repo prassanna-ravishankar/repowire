@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"github.com/repowire/repowire/daemon-go/internal/statetest"
@@ -615,4 +616,32 @@ func TestRuntimeClosesAreJournaledLikeAcks(t *testing.T) {
 
 func (r *askFakeRegistry) ResolvePeer(identifier string, circle *string) (*proto.Peer, error) {
 	return r.GetPeerByName(identifier, circle)
+}
+
+// A wait of zero only looks: on an open ask it answers pending at once
+// rather than holding the request until its caller gives up (#1017).
+func TestAskWaitZeroOnlyLooks(t *testing.T) {
+	target := peerWith("target-id", "worker", "one", proto.StatusOnline)
+	srv, _ := newAskTestHub(t, newAskFakeRegistry(target), &fakeTransport{ackFrame: map[string]any{"status": "injected"}})
+	response := postJSON(t, srv.URL+"/ask", AskRequest{FromPeer: "external-reader", ToPeer: string(target.PeerID), Text: "question", ReplyDelivery: "pull"})
+	var opened AskResponse
+	if response.StatusCode != 200 || json.NewDecoder(response.Body).Decode(&opened) != nil {
+		t.Fatalf("open: %d", response.StatusCode)
+	}
+	response.Body.Close()
+	zero := float64(0)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	body, _ := json.Marshal(AskWaitRequest{PeerID: "external-reader", TimeoutSeconds: &zero})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/asks/"+opened.CorrelationID+"/wait", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	wait, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("a zero wait on an open ask blocked: %v", err)
+	}
+	defer wait.Body.Close()
+	var result AskWaitResponse
+	if wait.StatusCode != 200 || json.NewDecoder(wait.Body).Decode(&result) != nil || result.Status != "pending" {
+		t.Fatalf("zero wait: %d %+v", wait.StatusCode, result)
+	}
 }

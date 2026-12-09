@@ -425,8 +425,9 @@ func (s *Server) auth(w http.ResponseWriter, r *http.Request) {
 
 // authCheck answers whether the caller's dashboard cookie is valid: 204 or
 // 401, nothing else. The hosted dashboard is served apart from the relay
-// (#768); its server asks here before handing out the page, so the sign-in
-// gate stays the relay's.
+// (#768), by a web server that only checks the cookie is present; the page
+// asks here itself as it opens and sends a refused browser to sign in, so
+// the sign-in gate stays the relay's.
 func (s *Server) authCheck(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if _, ok := s.cookieKey(r); !ok {

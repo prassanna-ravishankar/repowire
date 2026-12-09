@@ -115,13 +115,17 @@ func TestMCPDaemonCallStatesItsWait(t *testing.T) {
 		}
 	}()
 	grant := oauthGrant{UserID: "token-" + secretHash(key)}
-	if _, err := relay.mcpDaemonCall(context.Background(), grant, "m1", http.MethodPost, "/asks/a/wait", nil, map[string]any{}, 15*time.Second); err != nil {
+	m1 := relay.daemon(grant.UserID, "m1")
+	if m1 == nil {
+		t.Fatal("m1 is not connected")
+	}
+	if _, err := relay.mcpDaemonCall(context.Background(), grant, m1, http.MethodPost, "/asks/a/wait", nil, map[string]any{}, 15*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if frame := <-frames; frame["timeout_ms"] != float64((15*time.Second + tunnelWaitMargin).Milliseconds()) {
 		t.Fatalf("waiting call: timeout_ms = %v", frame["timeout_ms"])
 	}
-	if _, err := relay.mcpDaemonCall(context.Background(), grant, "m1", http.MethodGet, "/peers", nil, nil); err != nil {
+	if _, err := relay.mcpDaemonCall(context.Background(), grant, m1, http.MethodGet, "/peers", nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if frame := <-frames; frame["timeout_ms"] != float64(defaultTunnelTimeout.Milliseconds()) {

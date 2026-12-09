@@ -3,19 +3,22 @@ name: cross-agent-review
 description: Ask an existing local coding agent for an independent code, PR, or design review through Repowire remote MCP.
 ---
 
-Discover machines and agents with `list_machines` and `list_agents`. Honor the
-user's chosen reviewer. Otherwise prefer a suitable agent on a different backend
-for a second perspective; clarify if no suitable reviewer is available.
+Discover agents with `peers` (the home machine unless you name another from
+`machines`). Honor the user's chosen reviewer. Otherwise prefer a suitable agent
+on a different backend for a second perspective; clarify if no suitable reviewer
+is available.
 
-Use `ask_agent` with exact daemon and peer IDs. Provide the PR URL, commit or
-branch, concrete diff, or design text that needs review, plus the questions and
-constraints. The agent cannot see this chat. Request findings and evidence;
-a review request does not authorize edits, commits, or merges.
+Use `send` with `expect_reply=true` and the reviewer's exact `peer_id` as `to`.
+Provide the PR URL, commit or branch, concrete diff, or design text that needs
+review, plus the questions and constraints. The agent cannot see this chat.
+Request findings and evidence; a review request does not authorize edits,
+commits, or merges.
 
-Save the returned request ID and use `get_reply` with a bounded wait to retrieve
+Save the returned `message_id` and use `wait` with a bounded wait to retrieve
 findings. A pending result is not a completed review; a closed request without
-findings is not approval. Assess the findings against the user's task, and ask
-focused follow-ups as new requests with enough prior context.
+findings is not approval. Assess the findings against the user's task. Add
+missing context to an open review with `reply`; ask later follow-ups as a new
+`send` with enough prior context.
 
-After a send timeout, inspect `list_requests`; do not automatically send the
-review twice. The remote tools cannot spawn a reviewer or read local files directly.
+After a send timeout, inspect `inbox`; do not automatically send the review
+twice. The remote tools cannot spawn a reviewer or read local files directly.

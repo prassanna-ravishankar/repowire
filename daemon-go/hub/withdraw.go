@@ -79,14 +79,22 @@ func (h *Hub) replyOwn(ctx context.Context, from, id string, message *string, at
 // follow-up to its recipient on the same thread (the holder of an ask, the
 // human's item), as send with in_reply_to. Nothing closes. handled is false
 // when id is not something the caller sent.
+//
+// A caller that is not a registered peer (an HTTP asker such as the relay's
+// MCP app connections, relay-mcp-<grant>) sent nothing but asks, under the
+// from_peer it gave, so only an ask of its own is found for it.
 func (h *Hub) followUpOwn(ctx context.Context, delivery *service.PeerDelivery, req ReplyRequest) (ReplyResult, bool, error) {
 	caller := h.senderPeer(&req.FromPeer)
-	if caller == nil {
+	self := proto.PeerID(strings.TrimSpace(req.FromPeer))
+	if caller != nil {
+		self = caller.PeerID
+	}
+	if self == "" {
 		return ReplyResult{}, false, nil
 	}
 	id := strings.TrimPrefix(strings.TrimSpace(req.MessageID), "#")
 	var to, thread string
-	if strings.HasPrefix(id, "msg-") {
+	if caller != nil && strings.HasPrefix(id, "msg-") {
 		if h.messages == nil {
 			return ReplyResult{}, false, nil
 		}
@@ -95,9 +103,11 @@ func (h *Hub) followUpOwn(ctx context.Context, delivery *service.PeerDelivery, r
 			return ReplyResult{}, false, nil
 		}
 		to, thread = h.senderAddress(msg.PeerID, msg.PeerName), firstNonempty(msg.CorrelationID, msg.ID)
-	} else if ask, ok := h.ask.asks.Get(id); ok && ask.FromPeerID == caller.PeerID && ask.ToPeerID != caller.PeerID {
+	} else if ask, ok := h.ask.asks.Get(id); ok && ask.FromPeerID == self && ask.ToPeerID != self {
 		// The ask's holder now, after any hand-off.
 		to, thread = h.senderAddress(string(ask.ToPeerID), string(ask.ToPeerName)), id
+	} else if caller == nil {
+		return ReplyResult{}, false, nil
 	} else if item := h.ownHumanItem(ctx, caller, id); item != nil {
 		// What send named a send to the human by.
 		to, thread = "human", firstNonempty(item.CorrelationID, item.ID)

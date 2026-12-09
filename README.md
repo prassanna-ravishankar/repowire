@@ -121,7 +121,7 @@ Then, from the remote chat:
 Which of my agents are online? Ask project-b what API endpoints they expose and show me the reply.
 ```
 
-The client finds the agent with `list_agents`, sends the question with `ask_agent`, and collects the answer with `get_reply`. See [Relay MCP](docs/reference/relay-mcp.md) for scopes, expiry, and limits.
+The client finds the agent with `peers`, sends the question with `send` and `expect_reply=true`, and collects the answer with `wait`. See [Relay MCP](docs/reference/relay-mcp.md) for scopes, expiry, and limits.
 
 Full docs: [docs.repowire.io](https://docs.repowire.io).
 
