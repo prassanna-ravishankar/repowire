@@ -44,6 +44,27 @@ import Testing
         #expect(String(text.characters).contains("mailto:team@example.com"))
     }
 
+    @Test(arguments: [
+        (
+            "The word in [d2cc.txt](file:///private/tmp/a/d2cc.txt) is X.", "The word in /private/tmp/a/d2cc.txt is X.",
+            "/private/tmp/a/d2cc.txt"
+        ),
+        (
+            "See [ThreadEnd.swift:42](file:///Users/x/ThreadEnd.swift#L42).", "See /Users/x/ThreadEnd.swift:42.",
+            "/Users/x/ThreadEnd.swift:42"
+        ),
+        ("Lines [a](file:///a/b.go#L3-L9) here", "Lines /a/b.go:3 here", "/a/b.go:3"),
+        ("[my notes](file:///tmp/my%20notes.md)", "/tmp/my notes.md", "/tmp/my notes.md"),
+        ("[**bold** name](file:///a/b)", "/a/b", "/a/b"),
+    ])
+    func `a file link reads as its path, as code, never a link`(markdown: String, shown: String, path: String) throws {
+        let text = try #require(MarkdownBlocks.parse(markdown).first).text
+        #expect(String(text.characters) == shown)
+        #expect(text.runs.allSatisfy { $0.link == nil })
+        let code = text.runs.filter { $0.inlinePresentationIntent?.contains(.code) == true }.map { String(text[$0.range].characters) }
+        #expect(code == [path])
+    }
+
     @Test func `an image is a link to it, never loaded`() throws {
         let text = try #require(block(containing: "relay diagram")).text
         #expect(text.runs.allSatisfy { $0.imageURL == nil })

@@ -32,6 +32,14 @@ public enum MarkdownBlocks {
     /// Links open only for these schemes; others read as plain text.
     static let linkSchemes: Set<String> = ["http", "https", "mailto"]
 
+    /// A link to a file on the agent's machine reads as its path, as code: it
+    /// can't open on the phone, and its text is often only the file's name.
+    /// A line fragment (`#L42`) reads as `:42`, as agents write it.
+    static func filePath(_ url: URL) -> String {
+        let line = url.fragment.flatMap { $0.wholeMatch(of: /L(\d+)(-L?\d+)?/)?.1 }.map { ":\($0)" } ?? ""
+        return url.path(percentEncoded: false) + line
+    }
+
     public static func parse(_ markdown: String) -> [MarkdownBlock] {
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
@@ -207,6 +215,13 @@ public enum MarkdownBlocks {
                 text[run.range].imageURL = nil
                 if text[run.range].link == nil { text[run.range].link = image }
             }
+        }
+        // One link's runs together (its text may be styled), so its path shows once.
+        let files = text.runs[\.link].compactMap { link, range in link.flatMap { $0.isFileURL ? (range, $0) : nil } }
+        for (range, url) in files.reversed() {
+            var path = AttributedString(filePath(url))
+            path.inlinePresentationIntent = .code
+            text.replaceSubrange(range, with: path)
         }
         for run in text.runs {
             guard let link = text[run.range].link else { continue }
