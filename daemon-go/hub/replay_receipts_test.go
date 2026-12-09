@@ -196,3 +196,61 @@ func TestAnUndeliveredAskReadsLost(t *testing.T) {
 		t.Fatalf("outcome = %q, want lost", outcome)
 	}
 }
+
+// A reconnect while a replay is stuck on the old socket: the new
+// connection's request coalesces behind the stuck run; that run, released,
+// writes only to the old socket, which is gone; the run after it goes to the
+// new connection, with the row held on the old one and the row it never got
+// to, and both are taken (#1096).
+func TestAReconnectDuringAStuckReplayGetsEverythingOnTheNewConnection(t *testing.T) {
+	s := newMailStack(t)
+	s.h.replayAckTimeout = 5 * time.Second
+	ctx := context.Background()
+	var armed atomic.Bool
+	var target atomic.Value
+	target.Store(proto.PeerID(""))
+	release, stuck := make(chan struct{}), make(chan struct{}, 8)
+	s.h.replayGateOverride = func(_ context.Context, id proto.PeerID, _ string) bool {
+		if armed.Load() && id == target.Load().(proto.PeerID) {
+			stuck <- struct{}{}
+			<-release
+		}
+		return false
+	}
+	alpha := s.agent(t, "alpha")
+	id, connect := receiptsAgent(t, s, "beta")
+	target.Store(id)
+	sent := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": string(id), "message": "held"})
+	held := firstRecipient(t, sent)["message_id"].(string)
+
+	old := connect(func(map[string]any) string { return "" }) // takes nothing: the row stays held on it
+	old.waitFrame(func(f map[string]any) bool { return f["message_id"] == held })
+	settle(t, s, old)
+
+	armed.Store(true)
+	first := s.h.requestReplay(id)
+	<-stuck // the run is stuck before its writes
+	if _, err := s.store.EnqueueDelivery(ctx, state.QueuedDelivery{PeerID: string(id), Kind: state.DeliveryNotify,
+		FromPeerName: "alpha", ToPeerName: "beta", Text: "never reached"}, 3600, 10, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	_ = old.conn.CloseNow()
+	until(t, "the old socket is gone", func() bool { return !s.h.transport.IsConnected(id) })
+	fresh := connect(func(map[string]any) string { return "accepted" })
+	if n := len(fresh.framesWhere(func(f map[string]any) bool { return f["delivery_id"] != nil })); n != 0 {
+		t.Fatalf("the new connection got %d frames while the replay was stuck", n)
+	}
+
+	released := time.Now()
+	close(release)
+	<-first
+	fresh.waitFrame(func(f map[string]any) bool { return f["message_id"] == held })
+	fresh.waitFrame(func(f map[string]any) bool { return f["text"] == "never reached" })
+	until(t, "both rows are taken", func() bool { return len(queuedFor(t, s, id)) == 0 })
+	if took := time.Since(released); took > 5*time.Second {
+		t.Fatalf("the replays took %s after the release", took)
+	}
+	if n := len(old.framesWhere(func(f map[string]any) bool { return f["text"] == "never reached" })); n != 0 {
+		t.Fatal("the closed connection got the row queued after it")
+	}
+}
