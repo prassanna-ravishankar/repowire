@@ -324,8 +324,10 @@ func mailOwner(c *client, argv []string) (mailbox, []string, error) {
 // ids when there is a thread); OpenCode's OPENCODE=1, set on its process by
 // the CLI for every command and passed to its shell tool with the rest of the
 // environment (1.18); Pi's PI_CODING_AGENT=true, set the same way by its CLI
-// and RPC entry points (0.84).
-var agentMarkers = []string{"CLAUDECODE", "CODEX_CI", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "OPENCODE", "PI_CODING_AGENT"}
+// and RPC entry points (0.84); and AI_AGENT, the cross-runtime convention
+// Claude Code and Pi both set, which catches a runtime not named here. A
+// marker only ever refuses, so a broader one is the safe direction.
+var agentMarkers = []string{"CLAUDECODE", "CODEX_CI", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "OPENCODE", "PI_CODING_AGENT", "AI_AGENT"}
 
 // agentMarker names the first agent-runtime variable set, or "".
 func agentMarker() string {
