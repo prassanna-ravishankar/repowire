@@ -108,12 +108,12 @@ export function RestartPeerControl({ peer, apiBase, onRestarted }: { peer: Peer;
   );
 }
 
-/** Unregister: retires the peer identity, whatever its process is doing. */
+/** Unregister: retires the agent's identity, whatever its process is doing. */
 export function UnregisterPeerControl({ peer, apiBase, onUnregistered }: { peer: Peer; apiBase: string; onUnregistered: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const unregister = async () => {
-    if (!window.confirm(`Unregister @${peerLabel(peer)}? This retires the current peer identity, even if its agent process is still running.`)) return;
+    if (!window.confirm(`Unregister @${peerLabel(peer)}? This retires its identity, even if its process is still running.`)) return;
     setBusy(true);
     setError(null);
     try {
