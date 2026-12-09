@@ -799,6 +799,10 @@ final class FlowTests: XCTestCase {
         for _ in 0..<4 where review.frame.minY < header { app.swipeDown(velocity: .slow) }
         review.tap()
         app.buttons["call.tc-r1"].waitToAppear()
+        // Unfolding the earlier calls above it keeps it open: rows go by id.
+        app.reveal(app.buttons["calls.earlier"].firstMatch, in: app, swipes: 4).tap()
+        app.buttons["call.tc-plan"].waitToAppear()
+        XCTAssertTrue(app.buttons["call.tc-r1"].exists, "The opened subagent is still open after the earlier calls unfold")
         app.buttons["agent.info"].tap()
         app.element("info.machine").waitToAppear()
     }
