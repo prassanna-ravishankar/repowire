@@ -278,3 +278,19 @@ describe("AgentsView search with labels (#832)", () => {
     expect(screen.getByRole("button", { name: /^Open Repowire 3:/ })).toBeTruthy();
   });
 });
+
+describe("AgentsView: lines each agent changed (GET /peers/changes)", () => {
+  it("ends the row with +N −M, only the numbers tinted, as one unit; nothing before the first edit", () => {
+    const changes = { [BUSY.peer_id]: { session_id: "s1", added: 120, removed: 34, files: 5 }, [IDLE.peer_id]: { session_id: "s2", added: 0, removed: 0, files: 0 } };
+    render(<AgentsView peers={[BUSY, IDLE]} changes={changes} onOpen={() => {}} onSettings={() => {}} onSpawn={() => {}} onBroadcast={() => {}} />);
+    const counts = screen.getAllByTestId("change-counts");
+    expect(counts).toHaveLength(1);
+    expect(counts[0].textContent).toBe("+120 −34");
+    expect(counts[0].className).toContain("whitespace-nowrap");
+    expect(counts[0].querySelector(".text-success")?.textContent).toBe("+120");
+    expect(counts[0].querySelector(".text-danger")?.textContent).toBe("−34");
+    const row = screen.getByRole("button", { name: /Open builder/ });
+    expect(row.getAttribute("aria-label")).toContain("120 lines added, 34 removed");
+    expect(row.textContent).toContain("rebasing #749 · +120");
+  });
+});

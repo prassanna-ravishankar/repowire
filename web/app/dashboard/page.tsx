@@ -9,6 +9,7 @@ import { AgentsView } from "./components/AgentsView";
 import { AgentView } from "./components/AgentView";
 import { MachinesView } from "./components/MachinesView";
 import { keepUnread, mergePeers, peersEverywhere, peersOn, targetOf, useMachines } from "./lib/machines";
+import { changesEverywhere, type ChangesByPeer } from "./lib/changes";
 import { LoadedAgents } from "./lib/names";
 import { HomeOfflineBanner, UnreadMachinesNotice } from "./components/HomeOfflineBanner";
 import { MobileTabs } from "./components/MobileTabs";
@@ -102,6 +103,10 @@ function DashboardInner() {
   // where a machine home could not read just now keeps its rows from.
   const lastPeersRef = useRef<Peer[]>([]);
   const [unread, setUnread] = useState<string[]>([]);
+  // Each live agent's lines changed this session, read after each peers read
+  // that lands, as the app does; what a machine can't say now stays as it said last.
+  const [changes, setChanges] = useState<ChangesByPeer>({});
+  const changesRef = useRef<ChangesByPeer>({});
   const fetchPeers = useCallback(async () => {
     const mine = ++peersGen.current;
     let read = await peersEverywhere(API_BASE);
@@ -122,6 +127,10 @@ function DashboardInner() {
     setUnread(read.partial);
     setPeers(peers);
     setPeersLoaded(true);
+    const next = await changesEverywhere(API_BASE, othersRef.current, peers, changesRef.current);
+    if (mine < peersApplied.current) return;
+    changesRef.current = next;
+    setChanges(next);
   }, []);
   // One read of the agents at a time: asked for while one is in flight, it
   // runs once more after it (however many asked), so a burst costs at most
@@ -456,6 +465,7 @@ function DashboardInner() {
               loaded={peersLoaded}
               selfId={machines.selfId}
               rows={conversationRows}
+              changes={changes}
               onOpen={openAgent}
               onMachines={machines.available ? openMachines : undefined}
               onSettings={() => setShowSettings(true)}

@@ -14,7 +14,9 @@ import { cn, newerFirst, runtimeName, timeAgo } from "../lib/utils";
 import type { Peer } from "../types";
 import type { ConversationRow } from "../lib/conversation";
 import { isAgent, targetOf } from "../lib/machines";
+import { changesSpoken, noChanges, type ChangesByPeer, type SessionChanges } from "../lib/changes";
 import { Counts } from "./ChatView";
+import { ChangeCounts } from "./ChangeCounts";
 import { peerName } from "../types";
 import { EmptyState } from "../../ui";
 
@@ -121,6 +123,7 @@ function readGroupBy(): GroupBy {
 export function AgentsView({
   peers,
   rows = [],
+  changes = {},
   onOpen,
   onMachines,
   onSettings,
@@ -137,6 +140,8 @@ export function AgentsView({
   selfId?: string;
   /** The conversation rows: each agent's needs-you and unread counts. */
   rows?: ConversationRow[];
+  /** Each live agent's lines changed this session, by peer id (GET /peers/changes). */
+  changes?: ChangesByPeer;
   onOpen: (peer: Peer) => void;
   /** Opens the Machines page; absent on a daemon without GET /machines. */
   onMachines?: () => void;
@@ -297,6 +302,7 @@ export function AgentsView({
                         <AgentRow
                           peer={peer}
                           counts={counts.get(peer.peer_id) ?? null}
+                          changes={changes[peer.peer_id]}
                           // Several orchestrators look alike: name their circle.
                           circle={section.key === "orchestrator" && section.peers.length > 1 ? circleTitle(peer.circle) : null}
                           onOpen={() => onOpen(peer)}
@@ -382,11 +388,13 @@ function initials(name: string): string {
 function AgentRow({
   peer,
   counts,
+  changes,
   circle,
   onOpen,
 }: {
   peer: Peer;
   counts: { asks: number; unread: number } | null;
+  changes?: SessionChanges;
   circle: string | null;
   onOpen: () => void;
 }) {
@@ -408,11 +416,12 @@ function AgentRow({
     line = peer.description || activityLabel(peer);
   }
   if (circle) line = `${circle} · ${line}`;
+  const changed = noChanges(changes) ? null : changes!;
   return (
     <button
       onClick={onOpen}
       data-agent-row
-      aria-label={`Open ${name}: ${line}${asks > 0 ? `, ${asks} need${asks === 1 ? "s" : ""} you` : ""}`}
+      aria-label={`Open ${name}: ${line}${changed ? `, ${changesSpoken(changed)}` : ""}${asks > 0 ? `, ${asks} need${asks === 1 ? "s" : ""} you` : ""}`}
       className="flex w-full items-center gap-3 border-b border-border-faint px-4 py-2.5 text-left transition-colors hover:bg-surface-container-high md:px-6"
     >
       <span className="relative shrink-0">
@@ -433,7 +442,15 @@ function AgentRow({
         <span className={cn("block truncate text-sm font-semibold", offline ? "text-outline" : "text-on-surface")}>
           {name}
         </span>
-        <span className="line-clamp-2 text-xs text-outline">{line}</span>
+        <span className="line-clamp-2 text-xs text-outline">
+          {line}
+          {changed && (
+            <>
+              {" · "}
+              <ChangeCounts changes={changed} />
+            </>
+          )}
+        </span>
       </span>
       {counts && <Counts asks={counts.asks} unread={counts.unread} />}
       {peer.backend && (

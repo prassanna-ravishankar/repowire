@@ -43,3 +43,51 @@ describe("MessageRow: mail (Read, Done)", () => {
     expect(screen.getByText("Done")).toBeTruthy();
   });
 });
+
+describe("MessageRow: a finished turn's done card", () => {
+  const turn = { session_id: "s", turn_id: "t", started_at: "2026-12-08T10:00:00Z", tools: 6, subagents: 0 };
+  const result = {
+    changes: { added: 120, removed: 34, files: 5 },
+    tests: { command: "go test -race ./...", passed: true },
+    pr: "https://github.com/o/r/pull/1072",
+  };
+
+  it("shows what it changed, its last test run and the PR, under the turn line", () => {
+    render(<MessageRow item={item({ from: agent, to: human, turn: { ...turn, ended_at: "2026-12-08T10:03:00Z", result } })} apiBase="" onReply={() => {}} />);
+    const card = screen.getByTestId("turn-result");
+    expect(card.textContent).toContain("+120 −34 in 5 files");
+    expect(card.textContent).toContain("Tests passed: go test -race ./...");
+    const pr = screen.getByTestId("turn-pr");
+    expect(pr.textContent).toBe("Pull request #1072");
+    expect(pr.getAttribute("href")).toBe(result.pr);
+    expect(pr.getAttribute("target")).toBe("_blank");
+    // Each word is one unit: the command breaks only at its spaces.
+    const words = Array.from(screen.getByTestId("turn-command").querySelectorAll(".inline-block")).map((w) => w.textContent);
+    expect(words).toEqual(["go", "test", "-race", "./..."]);
+    expect(screen.getByTestId("turn-command").textContent).toBe("go test -race ./...");
+  });
+
+  it("says failed, or ran when its result isn't known; 1 file", () => {
+    const { rerender } = render(
+      <MessageRow item={item({ from: agent, turn: { ...turn, ended_at: "2026-12-08T10:03:00Z", result: { tests: { command: "npm test", passed: false } } } })} apiBase="" onReply={() => {}} />,
+    );
+    expect(screen.getByTestId("turn-result").textContent).toBe("Tests failed: npm test");
+    rerender(
+      <MessageRow
+        item={item({ from: agent, turn: { ...turn, ended_at: "2026-12-08T10:03:00Z", result: { changes: { added: 1, removed: 0, files: 1 }, tests: { command: "npm test | tail", passed: null } } } })}
+        apiBase=""
+        onReply={() => {}}
+      />,
+    );
+    expect(screen.getByTestId("turn-result").textContent).toContain("in 1 file");
+    expect(screen.getByTestId("turn-result").textContent).toContain("Tests ran: npm test | tail");
+    expect(screen.queryByTestId("turn-pr")).toBeNull();
+  });
+
+  it("shows none while the turn runs, or without a result", () => {
+    const { rerender } = render(<MessageRow item={item({ from: agent, turn: { ...turn, result } })} apiBase="" onReply={() => {}} />);
+    expect(screen.queryByTestId("turn-result")).toBeNull();
+    rerender(<MessageRow item={item({ from: agent, turn: { ...turn, ended_at: "2026-12-08T10:03:00Z" } })} apiBase="" onReply={() => {}} />);
+    expect(screen.queryByTestId("turn-result")).toBeNull();
+  });
+});
