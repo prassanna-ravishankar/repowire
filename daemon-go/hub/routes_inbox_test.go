@@ -150,6 +150,13 @@ func (s *inboxStack) connectAcking(t *testing.T, frame map[string]any, receipt f
 	for !s.h.transport.IsConnected(c.id) && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
+	// The transport is ready before the handler has done its connect steps
+	// (inbox catch-up, surface release, the replay request); a pong comes
+	// back only through the read loop that starts after them, so a test
+	// never races those steps (#756).
+	if _, err := s.h.transport.Ping(ctx, c.id, 3*time.Second); err != nil {
+		t.Fatalf("connect: the handler never reached its read loop: %v", err)
+	}
 	return c
 }
 
@@ -159,6 +166,10 @@ func (c *wsClient) loop() {
 		var frame map[string]any
 		if err := wsjson.Read(ctx, c.conn, &frame); err != nil {
 			return
+		}
+		if frame["type"] == "ping" { // answered as the ws-hook does, not recorded
+			_ = wsjson.Write(ctx, c.conn, map[string]any{"type": "pong"})
+			continue
 		}
 		c.mu.Lock()
 		c.frames = append(c.frames, frame)
