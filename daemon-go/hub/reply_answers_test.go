@@ -211,3 +211,25 @@ func TestHumanReplyToAnAnswerStaysOnItsThread(t *testing.T) {
 		t.Fatalf("inbox reply to the answer = %+v", thanks)
 	}
 }
+
+// #1129: when the human's send turns out to answer an open ask they hold
+// (the new ask's own answers-check, which a reply to a closed item can reach
+// when an ask became answerable meanwhile), humanAsk names that ask's item
+// and says it answered, never an empty id with the answered ask's cid.
+func TestHumanAskThatAnswersNamesTheAnsweredItem(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	cid := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(alpha.id), "to_peer": "prass", "text": "ship it?"}))["correlation_id"].(string)
+	item := s.itemFor(t, cid)
+	human, _ := s.h.humanPeer()
+	resp, err := s.h.humanAsk(context.Background(), human, string(alpha.id), "yes", nil, cid, "telegram", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Answered != "acked" || resp.CorrelationID != cid || resp.ID != item.ID || resp.Peer != string(alpha.id) {
+		t.Fatalf("humanAsk = %+v, want answered %s as %s", resp, cid, item.ID)
+	}
+	if got, _ := s.asks.Get(cid); !got.Closed {
+		t.Fatal("the ask is still open")
+	}
+}
