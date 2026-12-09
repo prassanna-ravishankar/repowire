@@ -36,12 +36,14 @@ func TestThreadRenameForwardsTheNativeName(t *testing.T) {
 	p := &threadPeer{bridge: b, id: "thread-1", peerID: "repow-1", nativeName: "Old"}
 	b.threads["thread-1"] = p
 	b.handleNotification("thread/name/updated", map[string]any{"threadId": "thread-1", "threadName": "Fix Telegram access"})
+	// The rename is published in the background: wait until the bridge has
+	// adopted the daemon's answer, not just until the daemon got the request.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		mu.Lock()
-		n := len(updates)
-		mu.Unlock()
-		if n > 0 || time.Now().After(deadline) {
+		p.mu.Lock()
+		adopted := p.displayName != ""
+		p.mu.Unlock()
+		if adopted || time.Now().After(deadline) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
