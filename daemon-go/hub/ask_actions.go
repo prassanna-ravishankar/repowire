@@ -16,6 +16,7 @@ import (
 
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
+	"github.com/repowire/repowire/daemon-go/state"
 )
 
 const (
@@ -114,8 +115,9 @@ func actionText(field, value string, required bool) (string, error) {
 }
 
 // actionableAsk checks what every action refuses: an unknown or closed ask,
-// one with a remote end, and a job's dispatch ask.
-func (h *Hub) actionableAsk(ctx context.Context, cid string) (*service.Ask, error) {
+// one with a remote end, and a job's dispatch ask. pullable admits an ask
+// held on another machine, for an action that pulls it back (pullBack).
+func (h *Hub) actionableAsk(ctx context.Context, cid string, pullable bool) (*service.Ask, error) {
 	if err := h.askOperationReady(); err != nil {
 		return nil, err
 	}
@@ -126,7 +128,7 @@ func (h *Hub) actionableAsk(ctx context.Context, cid string) (*service.Ask, erro
 	if ask.Closed {
 		return nil, routeErr(http.StatusGone, fmt.Sprintf("Ask %s is already closed", cid))
 	}
-	if proto.IsRemotePeerID(ask.ToPeerID) {
+	if proto.IsRemotePeerID(ask.ToPeerID) && !pullable {
 		return nil, heldElsewhereErr(ask)
 	}
 	if proto.IsRemotePeerID(ask.FromPeerID) {
@@ -176,7 +178,7 @@ func (h *Hub) reassignAsk(ctx context.Context, a wireActor, cid, to, reason stri
 	if err != nil {
 		return WireActionResult{}, err
 	}
-	ask, err := h.actionableAsk(ctx, cid)
+	ask, err := h.actionableAsk(ctx, cid, true)
 	if err != nil {
 		return WireActionResult{}, err
 	}
@@ -202,12 +204,29 @@ func (h *Hub) reassignAsk(ctx context.Context, a wireActor, cid, to, reason stri
 	if err := h.authorize(ctx, a, cid, target); err != nil {
 		return WireActionResult{}, err
 	}
+	// Held on another machine: that machine lets it go first (#1145), and
+	// only then does it move here.
+	held := proto.IsRemotePeerID(claimed.ToPeerID)
+	var row state.RemoteOutbound
+	if held {
+		if row, err = h.pullBack(ctx, claimed, pullReassigned, a.label(), reason); err != nil {
+			return WireActionResult{}, err
+		}
+	}
 	moved, hop, err := h.ask.asks.Reassign(ctx, cid, service.ReassignParams{
 		By: a.by(), To: target.PeerID, ToName: target.DisplayName,
 		ToSessionID: h.sessionIDForPeer(ctx, string(target.PeerID)), Reason: reason,
 	})
 	if err != nil {
+		if held {
+			// Let go there but not moved here: it closes, and its asker is
+			// told (pulledHere, once this claim is released).
+			h.settleOutbound(ctx, row, pullReassigned, &reason)
+		}
 		return WireActionResult{}, delegateErr(cid, ask, err)
+	}
+	if held {
+		h.settlePulled(ctx, row, pullReassigned, reason)
 	}
 	// The acting orchestrator is recorded as a party: the thread passed
 	// through its circle. The operator is not a peer.
@@ -252,7 +271,7 @@ func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (W
 	if err != nil {
 		return WireActionResult{}, err
 	}
-	if _, err := h.actionableAsk(ctx, cid); err != nil {
+	if _, err := h.actionableAsk(ctx, cid, true); err != nil {
 		return WireActionResult{}, err
 	}
 	claimed, err := h.ask.asks.Claim(cid)
@@ -268,7 +287,20 @@ func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (W
 		}
 	}
 	holder, holderName := claimed.ToPeerID, claimed.ToPeerName
-	if a.peer != nil && a.peer.PeerID == claimed.FromPeerID {
+	asker := a.peer != nil && a.peer.PeerID == claimed.FromPeerID
+	// Held on another machine: that machine closes it first (#1145), and
+	// tells its holder there.
+	held, pullAs := proto.IsRemotePeerID(holder), pullCancelled
+	if asker {
+		pullAs = pullWithdrawn
+	}
+	var row state.RemoteOutbound
+	if held {
+		if row, err = h.pullBack(ctx, claimed, pullAs, a.label(), reason); err != nil {
+			return WireActionResult{}, err
+		}
+	}
+	if asker {
 		// The asker withdrew it: it knows, so nothing is pushed back to it.
 		// Resolve still wakes a pull waiter with the outcome.
 		if _, closed := h.ask.asks.Resolve(ctx, cid, "cancelled", &reason, nil); !closed {
@@ -286,6 +318,9 @@ func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (W
 		}
 	}
 
+	if held {
+		h.settlePulled(ctx, row, pullAs, reason)
+	}
 	result := WireActionResult{CorrelationID: cid, Action: "cancel", Notified: map[string]string{}}
 	result.DroppedQueued = h.dropQueuedCopies(ctx, cid, holder, "cancelled")
 	// The human's unanswered items for the ask read withdrawn on every
@@ -294,7 +329,13 @@ func (h *Hub) cancelAsk(ctx context.Context, a wireActor, cid, reason string) (W
 	if human, _ := h.humanPeer(); human != "" {
 		_, inboxErr = h.inbox.WithdrawAsk(ctx, cid, a.by(), a.label(), reason)
 	}
-	if human, _ := h.humanPeer(); human != "" && holder == human {
+	if held {
+		machine, _, _ := proto.ParseRemotePeerID(holder)
+		result.Notified["@"+string(holderName)] = "told_on_" + machine
+		if inboxErr != nil {
+			log.Printf("cancel %s: inbox: %v", cid, inboxErr)
+		}
+	} else if human, _ := h.humanPeer(); human != "" && holder == human {
 		// The item itself says it was withdrawn; a separate "stop work"
 		// notice would only be one more unread item.
 		result.Notified["@"+string(holderName)] = "inbox_withdrawn"
@@ -324,7 +365,7 @@ func (h *Hub) nudgeAsk(ctx context.Context, a wireActor, cid, note string) (Wire
 	if err != nil {
 		return WireActionResult{}, err
 	}
-	if _, err := h.actionableAsk(ctx, cid); err != nil {
+	if _, err := h.actionableAsk(ctx, cid, false); err != nil {
 		return WireActionResult{}, err
 	}
 	ask, err := h.ask.asks.Claim(cid)

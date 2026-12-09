@@ -276,6 +276,10 @@ func threadText(reason, body string) string {
 // delivered. The push and the mark are separate writes, so a crash between
 // them repeats the reply (at least once, keyed by correlation id).
 func (h *Hub) deliverOutbound(ctx context.Context, row state.RemoteOutbound) {
+	if pullReason(row.CloseReason) {
+		h.pulledHere(ctx, row)
+		return
+	}
 	if row.ReplyDelivery == replyDelegate {
 		h.settleDelegated(ctx, row)
 		return

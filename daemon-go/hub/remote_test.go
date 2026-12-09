@@ -43,10 +43,13 @@ type meshLink struct {
 	// home is the owner's home machine as the relay would answer it
 	// (rfcs/machines.md); "" is not known yet.
 	home *string
+	// old lists the machines whose descriptor lacks remote_cancel: a daemon
+	// from before it (#1145).
+	old map[string]bool
 }
 
 func (l *meshLink) from(self string) *meshLink {
-	return &meshLink{self: self, daemons: l.daemons, extra: l.extra, lose: l.lose, refuse: l.refuse, home: l.home}
+	return &meshLink{self: self, daemons: l.daemons, extra: l.extra, lose: l.lose, refuse: l.refuse, home: l.home, old: l.old}
 }
 
 // Home is the relay client's answer to machine_hello.
@@ -76,6 +79,22 @@ func (l *meshLink) MachineRequest(ctx context.Context, machine, method, path str
 	w := httptest.NewRecorder()
 	target.h.RemoteHandler().ServeHTTP(w, req)
 	return w.Code, w.Body.Bytes(), nil
+}
+
+// MachineDescriptors describes every daemon on the mesh as the relay
+// does: each takes /remote/cancel unless it is listed old.
+func (l *meshLink) MachineDescriptors(context.Context) ([]map[string]any, string, string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var rows []map[string]any
+	for id := range l.daemons {
+		flags := map[string]any{"remote": true}
+		if !l.old[id] {
+			flags[RemoteCancelCapability] = true
+		}
+		rows = append(rows, map[string]any{"id": id, "kind": "daemon", "capabilities": flags})
+	}
+	return rows, "", "", nil
 }
 
 func (l *meshLink) Machines(context.Context) ([]string, error) {
@@ -263,7 +282,9 @@ func (a *testAgent) quiet(t *testing.T, within time.Duration) {
 	}
 }
 
-func newMesh() *meshLink { return &meshLink{daemons: map[string]*remoteDaemon{}, home: new(string)} }
+func newMesh() *meshLink {
+	return &meshLink{daemons: map[string]*remoteDaemon{}, home: new(string), old: map[string]bool{}}
+}
 
 func twoMachines(t *testing.T) (*meshLink, *remoteDaemon, *remoteDaemon) {
 	mesh := newMesh()
@@ -272,7 +293,7 @@ func twoMachines(t *testing.T) (*meshLink, *remoteDaemon, *remoteDaemon) {
 }
 
 func TestRemoteAskRoundTrip(t *testing.T) {
-	_, alpha, beta := twoMachines(t)
+	mesh, alpha, beta := twoMachines(t)
 	asker := alpha.agent(t, "asker", "proj", nil)
 	bob := beta.agent(t, "bob", "proj", nil)
 	carol := beta.agent(t, "carol", "proj", nil)
@@ -292,6 +313,11 @@ func TestRemoteAskRoundTrip(t *testing.T) {
 	if status, _ := beta.post(t, "/ack", map[string]any{"correlation_id": cid, "message": "nope", "from_peer": string(carol.id)}); status != http.StatusForbidden {
 		t.Fatalf("carol ack %d", status)
 	}
+	// (The asker's own ack withdraws it from a target that takes
+	// /remote/cancel, #1145; this one does not.)
+	mesh.mu.Lock()
+	mesh.old["beta"] = true
+	mesh.mu.Unlock()
 	if status, _ := alpha.post(t, "/ack", map[string]any{"correlation_id": cid, "message": "nope", "from_peer": string(asker.id)}); status != http.StatusConflict {
 		t.Fatalf("local ack of the projection %d", status)
 	}

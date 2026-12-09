@@ -168,9 +168,10 @@ func (h *Hub) closeOwn(ctx context.Context, caller *proto.Peer, id string, messa
 	}
 	human, _ := h.humanPeer()
 	if ask, ok := h.ask.asks.Get(id); ok {
-		if ask.FromPeerID != caller.PeerID || ask.ToPeerID == caller.PeerID || proto.IsRemotePeerID(ask.ToPeerID) {
-			// The holder's ack, someone else's ask, or a cross-machine ask
-			// (settled on the other machine): the ordinary ack decides.
+		if ask.FromPeerID != caller.PeerID || ask.ToPeerID == caller.PeerID {
+			// The holder's ack, or someone else's ask: the ordinary ack
+			// decides. One held on another machine is withdrawn there first
+			// (cancelAsk, #1145).
 			return "", false, nil
 		}
 		if err := withReason(); err != nil {

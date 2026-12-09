@@ -84,9 +84,14 @@ but not the human.
 - **Forward and delegate.** Forwarding an item to an agent on another
   machine sends it on, quoted, as a new message from the human. An open
   text ask you hold, or an agent holds, is handed there instead: the answer
-  goes back to its asker. While it is held there, it closes only when
-  answered there; nothing here withdraws or reassigns it, and the refusal
-  says so (#1145 would add that). An ask with attachments or a question
+  goes back to its asker. While it is held there, it closes when answered
+  there, or when it is pulled back from here (#1145): its asker withdraws
+  it, or an orchestrator cancels or reassigns it. The machine holding it
+  closes it first and tells its holder there. Only then does it close or
+  move here. If that machine answered first, the answer stands and reaches
+  the asker. A machine from before this release can't let an ask go, and
+  the refusal says so. If the other machine can't be reached, the ask stays
+  held there and the refusal says why. An ask with attachments or a question
   goes as a copy and stays yours ("Copy sent to @x; still yours to
   answer"). An ask from an agent on another machine can be handed to an
   agent here the same way, and a chain of hand-offs settles back to the

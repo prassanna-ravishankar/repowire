@@ -28,13 +28,22 @@ import (
 // result closes that ask, and is never pushed to the delegator that sent it.
 const replyDelegate = "delegate"
 
-// heldElsewhereErr refuses acting here on an ask held on another machine.
+// heldElsewhereErr refuses acting here on an ask held on another machine:
+// only answering it there, or pulling it back from here (its asker's
+// withdraw, an orchestrator's cancel or reassign, #1145), closes or moves it.
 func heldElsewhereErr(ask *service.Ask) error {
+	return routeErr(http.StatusConflict, heldElsewhereBody(ask, ""))
+}
+
+// heldElsewhereBody is the held_elsewhere refusal; why, when set, says why
+// it could not be pulled back.
+func heldElsewhereBody(ask *service.Ask, why string) map[string]any {
 	machine, _, _ := proto.ParseRemotePeerID(ask.ToPeerID)
-	return routeErr(http.StatusConflict, map[string]any{
-		"error": "held_elsewhere", "correlation_id": ask.CorrelationID, "holder": string(ask.ToPeerName), "machine": machine,
-		"detail": fmt.Sprintf("Ask %s is held on machine %s (@%s); it closes when answered there.", ask.CorrelationID, machine, ask.ToPeerName),
-	})
+	detail := fmt.Sprintf("Ask %s is held on machine %s (@%s); it closes when answered there. Its asker can withdraw it, and an orchestrator can cancel or reassign it, from here.", ask.CorrelationID, machine, ask.ToPeerName)
+	if why != "" {
+		detail = fmt.Sprintf("Ask %s is held on machine %s (@%s) and could not be pulled back: %s. It closes when answered there.", ask.CorrelationID, machine, ask.ToPeerName, why)
+	}
+	return map[string]any{"error": "held_elsewhere", "correlation_id": ask.CorrelationID, "holder": string(ask.ToPeerName), "machine": machine, "detail": detail}
 }
 
 // textOnlyAcross reports whether an ask can be carried to another machine:

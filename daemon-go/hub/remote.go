@@ -110,6 +110,7 @@ func (h *Hub) RemoteHandler() http.Handler {
 	mux.HandleFunc("POST /remote/notify", h.remoteCreate("notify"))
 	mux.HandleFunc("POST /remote/asks/{id}", h.remoteRead)
 	mux.HandleFunc("POST /remote/settled", h.remoteSettled)
+	mux.HandleFunc("POST /remote/cancel", h.remoteCancel)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if h.remote == nil || relay.RemoteMachine(r.Context()) == "" {
 			writeJSONError(w, http.StatusForbidden, "remote requests come only through the relay")
