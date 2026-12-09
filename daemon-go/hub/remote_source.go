@@ -276,6 +276,10 @@ func threadText(reason, body string) string {
 // delivered. The push and the mark are separate writes, so a crash between
 // them repeats the reply (at least once, keyed by correlation id).
 func (h *Hub) deliverOutbound(ctx context.Context, row state.RemoteOutbound) {
+	if row.ReplyDelivery == replyDelegate {
+		h.settleDelegated(ctx, row)
+		return
+	}
 	reason := row.CloseReason
 	body := derefOr(row.Reply, "")
 	var framed string
@@ -403,6 +407,12 @@ func (h *Hub) reconcileRemote(ctx context.Context, asker proto.PeerID) {
 	if h.remote == nil {
 		return
 	}
+	h.reconcileRows(ctx, asker)
+	h.reconcileDelegated(ctx, asker)
+}
+
+// reconcileRows checks and delivers the outbound rows sent as asker.
+func (h *Hub) reconcileRows(ctx context.Context, asker proto.PeerID) {
 	ctx, cancel := context.WithTimeout(ctx, remoteCheckBudget)
 	defer cancel()
 	now := time.Now()

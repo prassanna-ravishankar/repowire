@@ -31,6 +31,11 @@ type DelegateRequest struct {
 	Note     string  `json:"note,omitempty"`
 	FromPeer *string `json:"from_peer,omitempty"`
 	Circle   *string `json:"circle,omitempty"`
+
+	// asHuman is set by the human's own front door (POST /conversation's
+	// Forward), never from a request body: only then does a delegation to
+	// another machine go as the human (remoteCaller).
+	asHuman bool
 }
 
 // DelegateResponse reports the new recipient and the whole chain.
@@ -40,6 +45,9 @@ type DelegateResponse struct {
 	Transport     string           `json:"transport"`
 	MessageID     string           `json:"message_id,omitempty"`
 	Delegations   []DelegationView `json:"delegations"`
+	// Warning: a delegation to another machine whose delivery is not known
+	// yet; it stands, and the next check settles it.
+	Warning string `json:"warning,omitempty"`
 }
 
 func (h *Hub) handleDelegate(w http.ResponseWriter, r *http.Request) {
@@ -80,13 +88,11 @@ func (h *Hub) delegateAsk(ctx context.Context, cid string, req DelegateRequest) 
 	// An ask from another machine moves between holders here: it keeps its
 	// correlation id, so whoever closes it, the close guard settles it back
 	// to its asker's machine (guardRemoteClose). One held on another machine
-	// cannot be moved from here (#812).
+	// closes only when answered there.
 	if proto.IsRemotePeerID(ask.ToPeerID) {
-		return DelegateResponse{}, routeErr(http.StatusUnprocessableEntity, "a cross-machine ask cannot be delegated")
+		return DelegateResponse{}, heldElsewhereErr(ask)
 	}
-	if _, _, err := h.remoteAddress(ctx, req.ToPeer); err == nil {
-		return DelegateResponse{}, routeErr(http.StatusUnprocessableEntity, "an ask cannot be delegated to another machine")
-	}
+	acrossName, acrossMachine, acrossErr := h.remoteAddress(ctx, req.ToPeer)
 	if work := h.jobForAsk(ctx, cid); work != "" {
 		return DelegateResponse{}, routeErr(http.StatusConflict, map[string]any{
 			"error": "job_ask", "correlation_id": cid, "job_id": work,
@@ -112,6 +118,9 @@ func (h *Hub) delegateAsk(ctx context.Context, cid string, req DelegateRequest) 
 			})
 		}
 		return DelegateResponse{}, delegateErr(cid, ask, service.ErrNotHolder)
+	}
+	if acrossErr == nil {
+		return h.delegateRemote(ctx, ask, by, acrossName, acrossMachine, req)
 	}
 	target, err := h.delegateTarget(ctx, ask, req)
 	if err != nil {

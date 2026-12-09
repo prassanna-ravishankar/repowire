@@ -191,15 +191,19 @@ reaches agents in `1` on any machine either way.
   (`home_offline`) while home is offline, whereas the human's sends to an
   offline agent wait. Phase 1 accepts that asymmetry, because the agent
   learns immediately; Phase 2 may hold the ask until home is back.
-- Delegating an open ask across machines (#812 part 2). In Phase 1, a
-  forward of an open ask to `name@machine` sends a quoted copy, and the ask
-  stays the human's (`kept_ask`). Planned: source-side only. The holder's
-  daemon opens an ordinary cross-machine ask as the delegator and binds the
-  original ask to that `remote_outbound` row; the row's settlement closes
-  the original with the reply, and the human gets a copy. The target sees a
-  normal remote ask, so the protocol does not change. The reverse works: an
-  ask from another machine handed to an agent here keeps its correlation
-  id, so its close settles back through `/remote/settled` (S3).
+- Delegating an open ask across machines (#812), done without a protocol
+  change. The holder's daemon opens an ordinary cross-machine ask as the
+  holder (the human principal only from Forward) and links it from the
+  ask's delegation hop (`RemoteRow`, persisted with the ask). That row is
+  marked `reply_delivery = delegate`: its settlement closes the ask through
+  the ordinary close path, so the asker gets the answer, and it is never
+  pushed to the delegator or restored as an ask of its own. While held
+  there the ask is closed only by that settlement (409 `held_elsewhere`
+  here). The reverse, an ask from another machine handed to an agent
+  here, keeps its correlation id and settles back through
+  `/remote/settled`, so chains work. Text only.
+- Withdrawing or reassigning an ask held on another machine
+  (`/remote/cancel`, #1145).
 - Attachments across machines (#1134).
 - `daemon.machine_id`, to rename a machine without renaming the host.
 - Offline machines and "last seen" for every machine. Phase 1 covers home

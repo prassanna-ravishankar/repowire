@@ -385,14 +385,15 @@ func (h *Hub) humanMail(ctx context.Context, human proto.PeerID, to, text string
 // holds is delegated: it keeps its correlation id and its answer goes to its
 // asker, with a copy to the human. Anything else is sent on as a new send
 // that quotes it and links back to it. A held ask from an agent on another
-// machine is delegated here too: its answer settles back to that machine. A
-// held ask is not delegated to an agent on another machine yet (#812): a
-// quoted copy goes and the ask stays the human's (kept_ask).
+// machine is delegated here too: its answer settles back to that machine.
+// A held text ask forwarded to an agent on another machine is delegated
+// there (#812); one with attachments or a question goes as a quoted copy
+// and stays the human's (kept_ask).
 func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto.PeerID, req ConversationPostRequest) (ConversationPostResponse, error) {
 	to := req.To
-	// An agent on another machine: the forward is sent on, quoted, as the
-	// human's cross-machine send. An open ask the human holds stays with
-	// the human (an ask is not delegated across machines yet, #812).
+	// An agent on another machine: an open text ask the human holds is
+	// delegated there; anything else is sent on, quoted, as the human's
+	// cross-machine send.
 	_, _, remoteErr := h.remoteAddress(ctx, to)
 	remote := remoteErr == nil
 	if p := h.senderPeer(&to); !remote && p != nil {
@@ -402,9 +403,9 @@ func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto
 		to = string(p.PeerID)
 	}
 	held := h.heldAsk(ctx, req.Forward, human)
-	if item := held; item != nil && !remote {
+	if item := held; item != nil && (!remote || h.delegableAcross(item.CorrelationID)) {
 		from := string(human)
-		if _, err := h.delegateAsk(ctx, item.CorrelationID, DelegateRequest{ToPeer: to, Note: strings.TrimSpace(req.Text), FromPeer: &from}); err != nil {
+		if _, err := h.delegateAsk(ctx, item.CorrelationID, DelegateRequest{ToPeer: to, Note: strings.TrimSpace(req.Text), FromPeer: &from, asHuman: true}); err != nil {
 			return ConversationPostResponse{}, err
 		}
 		peer := ix.place[item.ID]
@@ -434,6 +435,14 @@ func (h *Hub) conversationForward(ctx context.Context, ix convIndex, human proto
 		resp.KeptAsk = held.CorrelationID
 	}
 	return resp, nil
+}
+
+// delegableAcross reports whether the ask cid can be delegated to another
+// machine: a text ask (only text crosses). Any other the human forwards
+// there goes as a quoted copy, and stays theirs (kept_ask).
+func (h *Hub) delegableAcross(cid string) bool {
+	ask, ok := h.ask.asks.Get(cid)
+	return ok && textOnlyAcross(ask)
 }
 
 // forwardedBody is who wrote an item and its full text: an inbox item or a
