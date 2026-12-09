@@ -281,3 +281,36 @@ func TestAFailedRevocationStillReturnsTheKey(t *testing.T) {
 		t.Fatalf("the new key = %d, want 200", got)
 	}
 }
+
+// A rotation may name a shorter overlap, never a longer one; with none it
+// gets the default (a client before overlap_seconds). A refused overlap
+// rotates nothing.
+func TestARotationNamesItsOverlap(t *testing.T) {
+	server, _ := rotationRelay(t, 24*time.Hour)
+	for _, bad := range []int64{0, -5, 24*3600 + 1} {
+		status, out := keyCall(t, server.URL, "/api/v1/keys/rotate", "rw_overlap-bad-key-with-entropy", map[string]any{"overlap_seconds": bad})
+		if status != http.StatusBadRequest || out["api_key"] != nil {
+			t.Fatalf("overlap_seconds %d = %d %v; want 400 and no key", bad, status, out)
+		}
+	}
+	if daemonsStatus(t, server.URL, "rw_overlap-bad-key-with-entropy") != http.StatusOK {
+		t.Fatal("a refused overlap ended the key")
+	}
+	for _, c := range []struct {
+		body any
+		want time.Duration
+	}{{map[string]any{"overlap_seconds": 3600}, time.Hour}, {map[string]any{}, 24 * time.Hour}} {
+		key := "rw_overlap-" + randomID("", 8) + "-key-with-entropy"
+		before := time.Now()
+		status, out := keyCall(t, server.URL, "/api/v1/keys/rotate", key, c.body)
+		ends, err := time.Parse(time.RFC3339, fmtString(out["previous_expires_at"]))
+		if status != http.StatusOK || err != nil {
+			t.Fatalf("rotate %v = %d %v", c.body, status, out)
+		}
+		if got := ends.Sub(before); got < c.want-2*time.Second || got > c.want+2*time.Second {
+			t.Fatalf("rotate %v: the old key ends in %s, want %s", c.body, got, c.want)
+		}
+	}
+}
+
+func fmtString(v any) string { s, _ := v.(string); return s }

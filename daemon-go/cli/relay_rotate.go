@@ -17,23 +17,56 @@ import (
 )
 
 // rotateKeyUsage is advanced relay rotate-key's synopsis.
-const rotateKeyUsage = "advanced relay rotate-key [--now] [--keep-shares] [--out-file PATH]"
+const rotateKeyUsage = "advanced relay rotate-key [--overlap DURATION] [--keep-shares] [--out-file PATH] | --end-overlap"
+
+// maxOverlap is the longest --overlap, the relay's own cap.
+const maxOverlap = 24 * time.Hour
+
+// fallbackOverlap is how long the old key lasts when a plain rotation cannot
+// revoke it at once (the daemon did not take the new key, or the revoke
+// failed): the relay ends it then even if no one runs --end-overlap.
+const fallbackOverlap = time.Hour
 
 // relayRotateClient calls the relay's key routes.
 var relayRotateClient = &http.Client{Timeout: 20 * time.Second}
 
 // runRotateKey rotates this machine's relay key (credential plan 3, step 2).
-// The relay mints a successor under the same tenant; the old key keeps
-// working for a 24h overlap, or with --now is revoked once the successor is
-// saved. The tenant's shares and OAuth grants are revoked unless
-// --keep-shares. The new key goes to config.yaml, and with --out-file to a
-// new 0600 file, and is never printed: only its last four characters.
+// The relay mints a successor under the same tenant, and the old key is
+// revoked once the successor is saved and the daemon holds it: rotate is
+// rotate. --overlap keeps the old key working beside the new one, up to 24h,
+// for moving several machines; --end-overlap ends that early. The tenant's
+// shares and OAuth grants are revoked unless --keep-shares. The new key goes
+// to config.yaml, and with --out-file to a new 0600 file, and is never
+// printed: only its last four characters. --now, the old opt-in for an
+// immediate revoke, is now the default and stays as a hidden alias for one
+// release.
 func runRotateKey(argv []string) int {
-	a := parse(argv, "now", "keep-shares")
+	a := parse(argv, "now", "keep-shares", "end-overlap")
 	if len(a.pos) > 0 {
 		return usage(rotateKeyUsage)
 	}
-	now, keepShares, outFile := a.bool("now"), a.bool("keep-shares"), a.string("out-file", "")
+	keepShares, outFile, overlapFlag := a.bool("keep-shares"), a.string("out-file", ""), a.string("overlap", "")
+	if a.bool("end-overlap") {
+		if a.bool("now") || keepShares || outFile != "" || overlapFlag != "" {
+			return usage(rotateKeyUsage)
+		}
+		return runEndOverlap()
+	}
+	var overlap time.Duration
+	if overlapFlag != "" {
+		if a.bool("now") {
+			return usage(rotateKeyUsage)
+		}
+		d, err := time.ParseDuration(overlapFlag)
+		if err != nil || d < time.Second || d > maxOverlap {
+			return fatal(fmt.Errorf("--overlap %q: give a duration from 1s to 24h, such as 2h or 30m", overlapFlag))
+		}
+		overlap = d.Truncate(time.Second)
+	}
+	if a.bool("now") {
+		fmt.Fprintln(os.Stderr, "repowire: --now is the default now; it will be removed in a later release.")
+	}
+	revokeNow := overlap == 0
 	cfg, err := config.Load()
 	if err != nil {
 		return fatal(err)
@@ -69,7 +102,12 @@ func runRotateKey(argv []string) int {
 		GrantsRevoked   int    `json:"grants_revoked"`
 		RevokeError     string `json:"revoke_error"`
 	}
-	if err := relayKeyCall(base, "/api/v1/keys/rotate", cfg.Relay.APIKey, map[string]any{"keep_shares": keepShares}, &rotated); err != nil || rotated.APIKey == "" {
+	asked := overlap
+	if revokeNow {
+		asked = fallbackOverlap
+	}
+	body := map[string]any{"keep_shares": keepShares, "overlap_seconds": int64(asked / time.Second)}
+	if err := relayKeyCall(base, "/api/v1/keys/rotate", cfg.Relay.APIKey, body, &rotated); err != nil || rotated.APIKey == "" {
 		if out != nil {
 			_ = os.Remove(outFile)
 		}
@@ -138,27 +176,55 @@ func runRotateKey(argv []string) int {
 		fmt.Println("Push devices could not be listed: check the daemon's GET /push/devices once it runs.")
 	}
 	switch {
-	case now && reloaded:
+	case revokeNow && reloaded:
 		var revoked struct {
 			Revoked int `json:"revoked"`
 		}
 		if err := relayKeyCall(base, "/api/v1/keys/revoke-previous", key, nil, &revoked); err != nil {
-			fmt.Printf("The old key was NOT revoked (%v); it works until %s. Run rotate-key --now again to end it.\n", err, rotated.PreviousExpires)
+			fmt.Printf("The old key was NOT revoked (%v); it works until %s. End it now: repowire advanced relay rotate-key --end-overlap\n", err, rotated.PreviousExpires)
 			return 1
 		}
 		fmt.Println("The old key is revoked.")
-	case now:
+	case revokeNow:
 		// The daemon still holds the old key: revoking it now would cut this
 		// machine off until a restart.
-		fmt.Printf("The old key was NOT revoked, because the daemon did not take the new one; it works until %s. Restart the daemon, then run rotate-key --now again.\n", rotated.PreviousExpires)
+		fmt.Printf("The old key was NOT revoked, because the daemon did not take the new one; it works until %s. Restart the daemon, then end it: repowire advanced relay rotate-key --end-overlap\n", rotated.PreviousExpires)
 		return 1
 	default:
-		fmt.Printf("The old key works until %s.\n", rotated.PreviousExpires)
+		fmt.Printf("The old key works until %s. End it sooner once every machine has the new key: repowire advanced relay rotate-key --end-overlap\n", rotated.PreviousExpires)
+		if ends, err := time.Parse(time.RFC3339, rotated.PreviousExpires); err == nil && time.Until(ends) > overlap+time.Minute {
+			fmt.Println("This relay does not take --overlap yet, so it kept its own 24h overlap.")
+		}
 	}
 	fmt.Println("Give the new key to every other machine on this relay key (relay.api_key, then repowire daemon restart), the iOS app (Settings, Disconnect, paste) and the dashboard (sign in again).")
 	if failed {
 		return 1
 	}
+	return 0
+}
+
+// runEndOverlap ends the overlap of an earlier rotate-key --overlap: the
+// relay revokes every key of this tenant still working beside the key in
+// config.yaml, which must be the new one.
+func runEndOverlap() int {
+	cfg, err := config.Load()
+	if err != nil {
+		return fatal(err)
+	}
+	if !cfg.Relay.Enabled || cfg.Relay.APIKey == "" {
+		return fatal(errors.New("the relay is not set up on this machine (repowire setup --relay)"))
+	}
+	var revoked struct {
+		Revoked int `json:"revoked"`
+	}
+	if err := relayKeyCall(relayHTTPBase(cfg.Relay.URL), "/api/v1/keys/revoke-previous", cfg.Relay.APIKey, nil, &revoked); err != nil {
+		return fatal(fmt.Errorf("end overlap: %w", err))
+	}
+	if revoked.Revoked == 0 {
+		fmt.Println("No old key was still working: there was no overlap to end.")
+		return 0
+	}
+	fmt.Printf("Revoked %d old key(s); only the key ending in %s works now.\n", revoked.Revoked, lastFour(cfg.Relay.APIKey))
 	return 0
 }
 
@@ -209,6 +275,9 @@ func relayKeyCall(base, path, key string, body, out any) error {
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
+	// Named, as the update check is: the relay's edge turns some generic
+	// client names away before the relay sees them (Cloudflare 1010).
+	req.Header.Set("User-Agent", "repowire/"+Version)
 	resp, err := relayRotateClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("relay unreachable: %s", strings.ReplaceAll(err.Error(), key, "REDACTED"))

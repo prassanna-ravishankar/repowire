@@ -233,7 +233,7 @@ func advancedChildren() []*cobra.Command {
 		}),
 		group("relay", "Run the hosted relay server, or rotate this machine's relay key", runRelay, []leaf{
 			{"start [flags]", "Start the relay server"}, {"generate-key [--user-id ID]", "Generate a relay API key"},
-			{"rotate-key [--now] [--keep-shares] [--out-file PATH]", "Replace this machine's relay key; the old one works for 24h, or --now ends it"},
+			{"rotate-key [--overlap DURATION] [--keep-shares] [--out-file PATH] | --end-overlap", "Replace this machine's relay key and revoke the old one, or keep it beside the new one for --overlap"},
 		}),
 	}
 }
