@@ -797,6 +797,15 @@ final class FlowTests: XCTestCase {
         // Clear of the header: the approval under Needs you lifts the work.
         let header = app.navigationBars.firstMatch.frame.maxY + 60
         for _ in 0..<4 where review.frame.minY < header { app.swipeDown(velocity: .slow) }
+        // And clear of Needs you, pinned over the work's end: a row whose
+        // middle sits in the card's bottom padding reads hittable, so the tap
+        // isn't scrolled to it and the card takes it (#1164).
+        let pinned = app.element("agent.needsYou").frame.minY - 24
+        if review.frame.maxY > pinned {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: pinned - review.frame.maxY)))
+        }
+        XCTAssertLessThanOrEqual(review.frame.maxY, app.element("agent.needsYou").frame.minY, "The row is clear of Needs you")
         review.tap()
         app.buttons["call.tc-r1"].waitToAppear()
         // Unfolding the earlier calls above it keeps it open: rows go by id.
