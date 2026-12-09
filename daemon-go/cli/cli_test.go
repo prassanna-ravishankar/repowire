@@ -511,12 +511,22 @@ func TestInstallServicePreservesPath(t *testing.T) {
 	if !strings.Contains(string(raw), "<key>LC_ALL</key><string>C.UTF-8</string>") {
 		t.Fatalf("launchd plist does not preserve the locale: %s", raw)
 	}
+	if !strings.Contains(string(raw), "<key>ExitTimeOut</key><integer>30</integer>") {
+		t.Fatalf("launchd plist does not give the daemon 30s to stop: %s", raw)
+	}
 	bridgeRaw, err := os.ReadFile(filepath.Join(homeDir, "Library", "LaunchAgents", codexBridgeLabel()+".plist"))
 	if err != nil || !strings.Contains(string(bridgeRaw), "<string>codex-bridge</string>") {
 		t.Fatalf("Codex bridge plist missing: %v %s", err, bridgeRaw)
 	}
 	if _, err := os.Stat(filepath.Join(homeDir, "Library", "LaunchAgents", codexAppServerLabel()+".plist")); !os.IsNotExist(err) {
 		t.Fatalf("setup installed a Repowire-owned Codex App Server: %v", err)
+	}
+}
+
+// The systemd unit gives the daemon as long to stop as the launchd plist.
+func TestDaemonSystemdUnitGivesTheDaemon30sToStop(t *testing.T) {
+	if unit := daemonSystemdUnit(); !strings.Contains(unit, "\nTimeoutStopSec=30\n") || !strings.Contains(unit, " serve\nRestart=always\n") {
+		t.Fatalf("unit = %q", unit)
 	}
 }
 
