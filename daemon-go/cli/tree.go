@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/spf13/cobra"
 )
 
@@ -299,7 +300,7 @@ func mailOwner(c *client, argv []string) (mailbox, []string, error) {
 		}
 		return mailbox{}, rest, nil
 	}
-	peer, err := c.request(http.MethodGet, "/peers/by-pane/"+url.PathEscape(pane), nil)
+	peer, err := c.request(http.MethodGet, proto.PaneLookupPath(pane), nil)
 	var de *daemonError
 	if errors.As(err, &de) && de.status == http.StatusNotFound {
 		if agentMarker() != "" {

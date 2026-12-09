@@ -199,7 +199,7 @@ A bare `repowire peers` lists, taking `list`'s flags.
 
 `peers whoami`, `peers asks` and `peers deliveries` are shellable mesh diagnostics. They wrap daemon HTTP endpoints and automatically use the local `daemon.auth_token` when configured. Identity resolves in this order: explicit `--peer-id` → `--pane-id` → `$TMUX_PANE` → `--peer NAME`.
 
-Commands that need a sender identity resolve `$TMUX_PANE` to its registered canonical `peer_id`; they fail with a registration hint instead of lazily creating another runtime identity. Outside tmux they use the explicit `repowire-cli` admin identity.
+Commands that need a sender identity resolve `$TMUX_PANE`, in the tmux server `$TMUX` names, to its registered canonical `peer_id` (a pane id is unique only within one tmux server); they fail with a registration hint instead of lazily creating another runtime identity. Outside tmux they use the explicit `repowire-cli` admin identity.
 
 `peers deliveries` drains one-shot queued deliveries for a peer. Draining deletes the queued rows to avoid duplicate paste/replay. For queued asks, `peers deliveries` shows the original ask text once, with the reply hint. `peers asks` lists, inbound, only the structured questions a peer holds until they are answered.
 

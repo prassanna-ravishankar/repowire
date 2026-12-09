@@ -57,7 +57,7 @@ func prepareCommitMsg(args []string) error {
 	if strings.TrimSpace(string(stripped)) == "" {
 		return nil
 	}
-	query := "pane_id=" + url.QueryEscape(pane)
+	query := paneQuery(pane).Encode()
 	if since := gitOutput("", "log", "-1", "--format=%cI"); since != "" {
 		query += "&since=" + url.QueryEscape(since)
 	}

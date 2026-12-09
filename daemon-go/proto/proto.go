@@ -147,6 +147,9 @@ type Peer struct {
 
 	TmuxSession *string `json:"tmux_session,omitempty"`
 	PaneID      *string `json:"pane_id,omitempty"`
+	// TmuxSocket is the tmux server PaneID belongs to (its canonical socket
+	// path): a pane id names a pane only within one server (#1033).
+	TmuxSocket *string `json:"tmux_socket,omitempty"`
 
 	Backend AgentType `json:"backend"`
 	Model   *string   `json:"model,omitempty"`
@@ -300,6 +303,7 @@ type ConnectFrame struct {
 	Path         *string        `json:"path,omitempty"`
 	TmuxSession  *string        `json:"tmux_session,omitempty"`
 	PaneID       *string        `json:"pane_id,omitempty"`
+	TmuxSocket   *string        `json:"tmux_socket,omitempty"`
 	CircleSource *string        `json:"circle_source,omitempty"`
 	Role         PeerRole       `json:"role"`
 	AuthToken    *string        `json:"auth_token,omitempty"`

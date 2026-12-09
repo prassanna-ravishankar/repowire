@@ -61,9 +61,9 @@ func (r *fakeSpawnRegistry) GetPeer(id proto.PeerID) (*proto.Peer, bool) {
 	return nil, false
 }
 
-func (r *fakeSpawnRegistry) GetPeerByPane(paneID string) (*proto.Peer, bool) {
+func (r *fakeSpawnRegistry) GetPeerByPane(pane proto.Pane) (*proto.Peer, bool) {
 	for _, p := range r.peers {
-		if p.PaneID != nil && *p.PaneID == paneID {
+		if match, _ := proto.PeerPane(p).Matches(pane); match {
 			return p, true
 		}
 	}

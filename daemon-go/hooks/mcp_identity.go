@@ -89,6 +89,7 @@ func resolveMCPIdentity(codexThreadID string) (string, string, string) {
 	}
 	if paneID != "" {
 		body["pane_id"] = paneID
+		setTmuxSocket(body)
 	}
 	if panePeerID != "" {
 		body["peer_id"] = panePeerID
@@ -189,6 +190,7 @@ func validateCertificates(backend, cwd, paneID string, agentPID int, certificate
 		body := map[string]any{"birth_certificate": cert, "backend": backend, "path": cwd, "agent_pid": agentPID}
 		if paneID != "" {
 			body["pane_id"] = paneID
+			setTmuxSocket(body)
 		}
 		status, result := daemonRequest(http.MethodPost, "/peers/identity/validate", body, 2*time.Second)
 		if status >= 200 && status < 300 {

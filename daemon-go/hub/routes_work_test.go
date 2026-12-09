@@ -171,8 +171,8 @@ func (f *fakeControlRegistry) GetPeer(id proto.PeerID) (*proto.Peer, bool) {
 	}
 	return nil, false
 }
-func (f *fakeControlRegistry) GetPeerByPane(pane string) (*proto.Peer, bool) {
-	p, ok := f.byPane[pane]
+func (f *fakeControlRegistry) GetPeerByPane(pane proto.Pane) (*proto.Peer, bool) {
+	p, ok := f.byPane[pane.ID]
 	return p, ok
 }
 func (f *fakeControlRegistry) UnregisterPeer(ctx context.Context, identifier string, circle *string) (bool, error) {

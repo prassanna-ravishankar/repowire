@@ -85,12 +85,15 @@ type AllocateParams struct {
 	Model                *string
 	Path                 *string
 	PaneID               *string
-	TmuxSession          *string
-	Machine              string
-	Role                 proto.PeerRole
-	ClaimedPeerID        *proto.PeerID
-	Metadata             map[string]any
-	AgentPID             *int
+	// TmuxSocket is the tmux server PaneID belongs to; nil from a client
+	// that does not send it (#1033).
+	TmuxSocket    *string
+	TmuxSession   *string
+	Machine       string
+	Role          proto.PeerRole
+	ClaimedPeerID *proto.PeerID
+	Metadata      map[string]any
+	AgentPID      *int
 	// TurnState, when supplied, is applied to the peer on both fresh registration
 	// and same-id reconnect (parity with the Python initial turn_state). nil leaves
 	// the peer's turn_state untouched on reconnect / zero on fresh.
@@ -161,6 +164,9 @@ type Registry struct {
 	mappingsDirty   bool
 	mappingsVersion uint64
 	retired         map[proto.PeerID]Retirement
+	// legacyPaneLogged records the peers a pane match has already been logged
+	// for as resting on an unknown tmux socket (#1033).
+	legacyPaneLogged map[proto.PeerID]bool
 
 	store     Store
 	live      Liveness
@@ -243,6 +249,7 @@ func NewRegistry(ctx context.Context, store Store, live Liveness, transport Tran
 		peers:             make(map[proto.PeerID]*peerState),
 		mappings:          make(map[proto.PeerID]*proto.SessionMapping),
 		retired:           make(map[proto.PeerID]Retirement),
+		legacyPaneLogged:  make(map[proto.PeerID]bool),
 		redeliverActive:   make(map[proto.PeerID]struct{}),
 		store:             store,
 		live:              live,
@@ -290,6 +297,14 @@ func (r *Registry) ConfigureDurations(heartbeatInterval, reapTTL time.Duration) 
 // AllocateAndRegister allocates (or reclaims) a peer identity and registers it
 // ONLINE. Returns the canonical PeerID and the assigned DisplayName.
 func (r *Registry) AllocateAndRegister(ctx context.Context, params AllocateParams) (proto.PeerID, proto.DisplayName, error) {
+	if params.TmuxSocket != nil {
+		// Stored canonical, so every comparison is of one spelling (#1033).
+		socket := proto.CanonicalSocket(*params.TmuxSocket)
+		params.TmuxSocket = &socket
+		if socket == "" {
+			params.TmuxSocket = nil
+		}
+	}
 	id, name, err := r.allocateAndRegister(ctx, params)
 	if err == nil && r.OnRegistered != nil {
 		if p, ok := r.GetPeer(id); ok && p != nil {
@@ -523,10 +538,11 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 		}
 		if params.PaneID != nil {
 			existing.peer.PaneID = params.PaneID
+			existing.peer.TmuxSocket = params.TmuxSocket
 			// Displace any OTHER peer still holding this pane (stale after a
 			// restart in the same tmux pane), parity with PeerRegistry._release_pane.
 			if *params.PaneID != "" {
-				r.releasePaneLocked(ctx, *params.PaneID, id, now)
+				r.releasePaneLocked(ctx, paneOfParams(params), id, now)
 			}
 		}
 		if params.TmuxSession != nil {
@@ -589,7 +605,7 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 		// (1) Direct-child hijack: claimant's parent_pid IS the live holder's agent.
 		if params.ParentPID != nil {
 			for _, ps := range r.peers {
-				if ps.peer.PaneID == nil || *ps.peer.PaneID != pane {
+				if !r.holdsPaneLocked(ps, paneOfParams(params)) {
 					continue
 				}
 				if ps.peer.AgentPID == nil || *ps.peer.AgentPID != *params.ParentPID {
@@ -608,7 +624,7 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 		}
 		// (2) Sticky orchestrator: reuse the configured orchestrator workspace
 		// identity; otherwise do not displace and register pane-less.
-		if h := r.isFreshOrchestratorPaneLocked(pane, now); h != nil {
+		if h := r.isFreshOrchestratorPaneLocked(paneOfParams(params), now); h != nil {
 			// A twin run by another live process is not the orchestrator (#503).
 			twin := params.AgentPID != nil && r.liveElsewhereLocked(h, params)
 			if h.peer.Backend == params.Backend && h.peer.Circle == params.Circle && !twin {
@@ -634,7 +650,7 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 	// (3) Destructive pane-claim proof against a live holder.
 	if effectivePane != nil && *effectivePane != "" {
 		pane := *effectivePane
-		if holder := r.livePaneHolderLocked(pane, now); holder != nil {
+		if holder := r.livePaneHolderLocked(paneOfParams(params), now); holder != nil {
 			if proven, why := r.paneClaimProvenLocked(pane, holder.peer, params.AgentPID); !proven {
 				r.noteLocked(stepPane, "rejected", holder.peer.PeerID, why)
 				log.Printf("repowire: rejecting pane claim for %s: held by live %s (%s); %s — registering pane-less",
@@ -687,6 +703,7 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 		Status:      status,
 		Model:       model,
 		PaneID:      effectivePane,
+		TmuxSocket:  socketIfPane(effectivePane, params.TmuxSocket),
 		TmuxSession: params.TmuxSession,
 		Machine:     params.Machine,
 		Metadata:    params.Metadata,
@@ -705,7 +722,7 @@ func (r *Registry) allocateAndRegister(ctx context.Context, params AllocateParam
 
 	// A proven pane claim displaces any other (non-sticky) peer still holding it.
 	if effectivePane != nil && *effectivePane != "" {
-		r.releasePaneLocked(ctx, *effectivePane, id, now)
+		r.releasePaneLocked(ctx, proto.PeerPane(p), id, now)
 	}
 
 	// Persist mapping in-memory; disk flush is deferred to lazy_repair.
@@ -903,9 +920,9 @@ func recentlySeen(p *proto.Peer, now time.Time) bool {
 // recorded agent_pid still running, and either heartbeat-fresh or transport-
 // connected. A holder whose agent is gone is the legitimate pane-reuse case.
 // Must hold r.mu.
-func (r *Registry) livePaneHolderLocked(paneID string, now time.Time) *peerState {
+func (r *Registry) livePaneHolderLocked(pane proto.Pane, now time.Time) *peerState {
 	for _, ps := range r.peers {
-		if ps.peer.PaneID == nil || *ps.peer.PaneID != paneID {
+		if !r.holdsPaneLocked(ps, pane) {
 			continue
 		}
 		if ps.peer.Status != proto.StatusOnline && ps.peer.Status != proto.StatusBusy {
@@ -925,9 +942,9 @@ func (r *Registry) livePaneHolderLocked(paneID string, now time.Time) *peerState
 // isFreshOrchestratorPaneLocked returns the live orchestrator holding paneID, or
 // nil. Used to make orchestrator pane ownership sticky against displacement by a
 // temporary same-pane peer. Must hold r.mu.
-func (r *Registry) isFreshOrchestratorPaneLocked(paneID string, now time.Time) *peerState {
+func (r *Registry) isFreshOrchestratorPaneLocked(pane proto.Pane, now time.Time) *peerState {
 	for _, ps := range r.peers {
-		if ps.peer.PaneID == nil || *ps.peer.PaneID != paneID {
+		if !r.holdsPaneLocked(ps, pane) {
 			continue
 		}
 		if ps.peer.Role != proto.RoleOrchestrator {
@@ -985,9 +1002,10 @@ func (r *Registry) paneClaimProvenLocked(paneID string, holder *proto.Peer, clai
 // drives that peer OFFLINE through the FSM — losing the pane means its ws-hook is
 // no longer the live owner. A fresh orchestrator is never flipped or detached:
 // pane ownership is sticky for it. Must hold r.mu. Mirrors PeerRegistry._release_pane.
-func (r *Registry) releasePaneLocked(ctx context.Context, paneID string, newID proto.PeerID, now time.Time) {
+func (r *Registry) releasePaneLocked(ctx context.Context, pane proto.Pane, newID proto.PeerID, now time.Time) {
+	paneID := pane.ID
 	for sid, ps := range r.peers {
-		if sid == newID || ps.peer.PaneID == nil || *ps.peer.PaneID != paneID {
+		if sid == newID || !r.holdsPaneLocked(ps, pane) {
 			continue
 		}
 		isFreshOrch := ps.peer.Role == proto.RoleOrchestrator &&
@@ -1007,6 +1025,7 @@ func (r *Registry) releasePaneLocked(ctx context.Context, paneID string, newID p
 			ps.peer.Status = status
 		}
 		ps.peer.PaneID = nil
+		ps.peer.TmuxSocket = nil
 		ps.peer.LastSeen = &now
 		r.appendEvent(ctx, Event{Type: "peer_offline", Timestamp: now, PeerID: ps.peer.PeerID, PeerName: ps.peer.DisplayName, SessionID: ps.peer.PeerID,
 			Payload: withPeerStatus(map[string]any{"reason": "pane_displaced", "pane_id": paneID, "new_peer_id": string(newID)}, ps.peer)})
@@ -1724,22 +1743,79 @@ func (r *Registry) GetPeer(id proto.PeerID) (*proto.Peer, bool) {
 	return clonePeer(ps.peer), true
 }
 
-// GetPeerByPane returns the peer occupying a tmux pane, or (nil,false). pane_id
-// is runtime addressing (a tmux %N), not routing identity — the lookup walks the
-// peers and matches on PaneID. Used by the tmux-lifecycle hooks to resolve a
-// dead/renamed pane back to its peer.
-func (r *Registry) GetPeerByPane(pane string) (*proto.Peer, bool) {
-	if pane == "" {
+// GetPeerByPane returns the peer occupying a tmux pane, or (nil,false). A pane
+// is runtime addressing (a tmux %N in one server), not routing identity: the
+// lookup walks the peers and matches by holdsPaneLocked. Used by the tmux
+// lifecycle hooks, the CLI and the hooks to resolve a pane to its peer. A
+// peer whose pane matches exactly wins over one matched without a socket.
+func (r *Registry) GetPeerByPane(pane proto.Pane) (*proto.Peer, bool) {
+	if pane.ID == "" {
 		return nil, false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	var legacyMatch *peerState
 	for _, ps := range r.peers {
-		if ps.peer.PaneID != nil && *ps.peer.PaneID == pane {
+		match, legacy := proto.PeerPane(ps.peer).Matches(pane)
+		if !match {
+			continue
+		}
+		if !legacy {
 			return clonePeer(ps.peer), true
 		}
+		if legacyMatch == nil {
+			legacyMatch = ps
+		}
 	}
-	return nil, false
+	if legacyMatch == nil {
+		return nil, false
+	}
+	r.noteLegacyPaneLocked(legacyMatch, pane)
+	return clonePeer(legacyMatch.peer), true
+}
+
+// holdsPaneLocked reports whether ps holds pane (proto.Pane.Matches), and
+// logs a match that rested on an unknown socket. Must hold r.mu for writing.
+func (r *Registry) holdsPaneLocked(ps *peerState, pane proto.Pane) bool {
+	match, legacy := proto.PeerPane(ps.peer).Matches(pane)
+	if match && legacy {
+		r.noteLegacyPaneLocked(ps, pane)
+	}
+	return match
+}
+
+// noteLegacyPaneLocked logs, once per peer, a pane match that rested on an
+// unknown tmux socket: when these stop, unknown can refuse (#1033). Must hold
+// r.mu for writing.
+func (r *Registry) noteLegacyPaneLocked(ps *peerState, pane proto.Pane) {
+	if r.legacyPaneLogged[ps.peer.PeerID] {
+		return
+	}
+	r.legacyPaneLogged[ps.peer.PeerID] = true
+	held := proto.PeerPane(ps.peer)
+	log.Printf("repowire: pane %s matched %s (%s) by id alone: the tmux socket is unknown (peer %q, lookup %q); legacy pane rule (#1033)",
+		pane.ID, ps.peer.DisplayName, ps.peer.PeerID, held.Socket, pane.Socket)
+}
+
+// paneOfParams is the pane a registration claims.
+func paneOfParams(params AllocateParams) proto.Pane {
+	var pane proto.Pane
+	if params.PaneID != nil {
+		pane.ID = *params.PaneID
+	}
+	if params.TmuxSocket != nil {
+		pane.Socket = *params.TmuxSocket
+	}
+	return pane
+}
+
+// socketIfPane keeps the socket only with a pane: a claimant registered
+// pane-less holds no server either.
+func socketIfPane(pane, socket *string) *string {
+	if pane == nil || *pane == "" {
+		return nil
+	}
+	return socket
 }
 
 // LazyRepair is demand-driven maintenance: demote ghosts, reap dangling offline

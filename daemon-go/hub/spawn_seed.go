@@ -99,7 +99,7 @@ func (h *Hub) holdSpawnSeed(ctx context.Context, pane, name string, backend prot
 		go h.seedDropped(ctx, old, fmt.Sprintf("replaced by a newer spawn on pane %s", pane))
 	}
 	// The peer may already be on the mesh (a restart registers before this).
-	if p, ok := h.ask.reg.GetPeerByPane(pane); ok && p != nil && h.seedReachable(p.PeerID) {
+	if p, ok := h.ask.reg.GetPeerByPane(proto.LocalPane(pane)); ok && p != nil && h.seedReachable(p.PeerID) {
 		go h.seedConnected(ctx, p.PeerID)
 	}
 }

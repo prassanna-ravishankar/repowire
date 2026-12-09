@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 	"gopkg.in/yaml.v3"
 )
@@ -451,6 +452,9 @@ func peerCommand(c *client, argv []string) int {
 			body := map[string]any{"name": a.string("name", filepath.Base(path)), "path": path, "backend": backend, "circle": circle, "metadata": map[string]any{"repowire_cli_fallback": true}}
 			if pane := os.Getenv("TMUX_PANE"); pane != "" {
 				body["pane_id"] = pane
+				if socket := proto.EnvTmuxSocket(); socket != "" {
+					body["tmux_socket"] = socket
+				}
 			}
 			result, err := c.request(http.MethodPost, "/peers", body)
 			if err != nil {
@@ -462,7 +466,7 @@ func peerCommand(c *client, argv []string) int {
 		id := first(a.string("peer-id", ""), a.string("name", ""))
 		lookup := ""
 		if pane := os.Getenv("TMUX_PANE"); pane != "" && id == "" {
-			lookup = "/peers/by-pane/" + url.PathEscape(pane)
+			lookup = proto.PaneLookupPath(pane)
 		}
 		if lookup == "" {
 			if id == "" {
@@ -585,7 +589,7 @@ func cliPeerIdentity(c *client) (string, error) {
 	if pane == "" {
 		return "repowire-cli", nil
 	}
-	peer, err := c.request(http.MethodGet, "/peers/by-pane/"+url.PathEscape(pane), nil)
+	peer, err := c.request(http.MethodGet, proto.PaneLookupPath(pane), nil)
 	if err != nil {
 		return "", fmt.Errorf("no registered peer for pane %s; run `repowire peers whoami --register --backend BACKEND`: %w", pane, err)
 	}

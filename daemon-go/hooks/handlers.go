@@ -170,6 +170,7 @@ func handleSession(raw map[string]any, backend string, emitContext bool) int {
 	}
 	if info.PaneID != "" {
 		request["pane_id"] = info.PaneID
+		setTmuxSocket(request)
 	}
 	if hint != nil {
 		if info.PaneID != "" {
@@ -377,7 +378,7 @@ func handlePrompt(raw map[string]any, backend string) int {
 	// A peer that pulls its mail hears how much is waiting; nothing else is
 	// added to the prompt.
 	if pane != "" {
-		self := daemonGet("/peers/by-pane/" + url.PathEscape(pane))
+		self := daemonGet(proto.PaneLookupPath(pane))
 		if hint := unreadHint(stringValue(self, "peer_id")); hint != "" {
 			printJSON(map[string]any{"hookSpecificOutput": map[string]any{
 				"hookEventName": "UserPromptSubmit", "additionalContext": hint,
@@ -443,7 +444,7 @@ func runPreToolUse(backend string) int {
 		"options": options,
 		"scope":   "tool_permission", "timeout_seconds": int(timeout.Seconds()),
 		"correlation_id": cid, "origin": "pretooluse", "from_peer": getDisplayName(),
-		"metadata": map[string]any{"tool_name": tool, "tool_input": summary, "session_id": stringValue(raw, "session_id"), "cwd": stringValue(raw, "cwd"), "pane_id": getPaneID()},
+		"metadata": map[string]any{"tool_name": tool, "tool_input": summary, "session_id": stringValue(raw, "session_id"), "cwd": stringValue(raw, "cwd"), "pane_id": getPaneID(), "tmux_socket": proto.EnvTmuxSocket()},
 	}, timeout+5*time.Second)
 	if status != http.StatusOK || body == nil {
 		printJSON(denyDecision("approval unavailable (status=" + strconv.Itoa(status) + ")"))
@@ -487,6 +488,7 @@ func postChatTurn(peer, role, text string, calls []toolCall, paneID, sessionID, 
 	payload := map[string]any{"peer": peer, "role": role, "text": text}
 	if paneID != "" {
 		payload["pane_id"] = paneID
+		setTmuxSocket(payload)
 	}
 	if sessionID != "" {
 		payload["session_id"] = sessionID
@@ -547,7 +549,7 @@ func unreadHint(peerID string) string {
 // queuedDeliveryBlock drains the pane's queue into one block, and records in
 // delivered the correlation id of each ask it shows.
 func queuedDeliveryBlock(paneID string) string {
-	result := daemonGet("/deliveries/pending?pane_id=" + url.QueryEscape(paneID))
+	result := daemonGet("/deliveries/pending?" + paneQuery(paneID).Encode())
 	items, _ := result["deliveries"].([]any)
 	if len(items) == 0 {
 		return ""
@@ -571,7 +573,7 @@ func peerForPane(paneID string) string {
 	if paneID == "" {
 		return ""
 	}
-	return stringValue(daemonGet("/peers/by-pane/"+url.PathEscape(paneID)), "peer_id")
+	return stringValue(daemonGet(proto.PaneLookupPath(paneID)), "peer_id")
 }
 
 // formatIdentity is all a session is told at start: who it is on the mesh,

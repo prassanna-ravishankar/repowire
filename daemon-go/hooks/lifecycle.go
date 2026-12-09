@@ -17,6 +17,7 @@ func RunLifecycle(args []string) int {
 			return 2
 		}
 		body["pane_id"] = args[1]
+		setTmuxSocket(body)
 	case "session-closed", "client-detached":
 		if len(args) < 2 {
 			return 2
@@ -27,11 +28,13 @@ func RunLifecycle(args []string) int {
 			return 2
 		}
 		body["new_name"], body["pane_ids"] = args[1], listHookPanes(true)
+		setTmuxSocket(body)
 	case "window-renamed":
 		if len(args) < 3 {
 			return 2
 		}
 		body["new_name"], body["session_name"], body["pane_ids"] = args[1], args[2], listHookPanes(false)
+		setTmuxSocket(body)
 	default:
 		return 2
 	}

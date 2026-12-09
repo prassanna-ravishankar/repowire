@@ -82,6 +82,8 @@ type chatTurnRequest struct {
 	TurnID    *string        `json:"turn_id,omitempty"`
 	PeerID    *string        `json:"peer_id,omitempty"`
 	PaneID    *string        `json:"pane_id,omitempty"`
+	// TmuxSocket is the server PaneID is in (#1033).
+	TmuxSocket *string `json:"tmux_socket,omitempty"`
 	chatPostMarks
 }
 
@@ -127,7 +129,7 @@ func (h *Hub) ingestChatTurn(w http.ResponseWriter, r *http.Request) {
 	var resolved *proto.Peer
 	switch {
 	case (req.PeerID == nil || *req.PeerID == "") && req.PaneID != nil && *req.PaneID != "":
-		if p, ok := h.reg.GetPeerByPane(*req.PaneID); ok {
+		if p, ok := h.reg.GetPeerByPane(proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID)); ok {
 			resolved = p
 			data["peer_id"] = string(p.PeerID)
 			data["peer"] = string(p.DisplayName) // canonicalise to registered name
@@ -197,6 +199,7 @@ type chatTurnDeltaRequest struct {
 	IsFinal    bool          `json:"is_final"`
 	PeerID     *string       `json:"peer_id,omitempty"`
 	PaneID     *string       `json:"pane_id,omitempty"`
+	TmuxSocket *string       `json:"tmux_socket,omitempty"`
 	chatPostMarks
 }
 
@@ -263,7 +266,7 @@ func (h *Hub) ingestChatTurnDelta(w http.ResponseWriter, r *http.Request) {
 
 	if req.PeerID == nil || *req.PeerID == "" {
 		if req.PaneID != nil && *req.PaneID != "" {
-			if p, ok := h.reg.GetPeerByPane(*req.PaneID); ok {
+			if p, ok := h.reg.GetPeerByPane(proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID)); ok {
 				data["peer_id"] = string(p.PeerID)
 				data["peer"] = string(p.DisplayName)
 			}

@@ -258,6 +258,9 @@ func RunWS() int {
 		if target := tmuxSession(info); target != "" {
 			connect["tmux_session"] = target
 		}
+		if paneID != "" {
+			setTmuxSocket(connect)
+		}
 		if peerID != "" {
 			connect["peer_id"] = peerID
 		}

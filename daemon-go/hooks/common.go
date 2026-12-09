@@ -353,6 +353,7 @@ func updateStatus(identifier, status, turnState, model string, byPane bool, nati
 	}
 	if byPane {
 		payload["pane_id"] = identifier
+		setTmuxSocket(payload)
 		delete(payload, "name")
 	}
 	if turnState != "" {
@@ -781,4 +782,21 @@ func randomHex(n int) string {
 		return strconv.FormatInt(time.Now().UnixNano(), 16)[:n]
 	}
 	return hex.EncodeToString(buf)[:n]
+}
+
+// setTmuxSocket adds the tmux server this hook runs in to a body that names a
+// pane: a pane id is unique only within one server (#1033).
+func setTmuxSocket(body map[string]any) {
+	if socket := proto.EnvTmuxSocket(); socket != "" {
+		body["tmux_socket"] = socket
+	}
+}
+
+// paneQuery is the query naming pane in this hook's tmux server.
+func paneQuery(pane string) url.Values {
+	q := url.Values{"pane_id": {pane}}
+	if socket := proto.EnvTmuxSocket(); socket != "" {
+		q.Set("tmux_socket", socket)
+	}
+	return q
 }
