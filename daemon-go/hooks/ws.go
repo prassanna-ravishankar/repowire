@@ -119,6 +119,17 @@ func maybeRespawn(paneID, backend, cwd string) bool {
 	return startWSHook(paneID, stringValue(meta, "peer_id"), displayName, metaBackend, metaCWD, agentPID, lock) == nil
 }
 
+// ReplaceWSHook replaces a live, healthy pane hook that runs an older binary
+// (#703). Unlike a repair, it stops the running hook only when that hook's
+// own metadata names this peer: the daemon proved the pane, and a hook it
+// cannot place as this peer's is left running.
+func ReplaceWSHook(paneID, peerID, displayName, backend, cwd string, agentPID int) (bool, error) {
+	if owner := stringValue(ReadPaneRuntimeMetadata(paneID), "peer_id"); owner != peerID {
+		return false, fmt.Errorf("the pane's running hook is recorded for peer %q, not %s; it was left running", owner, peerID)
+	}
+	return ReconcileWSHook(paneID, peerID, displayName, backend, cwd, agentPID)
+}
+
 // ReconcileWSHook replaces a disconnected pane hook after the daemon has
 // independently proven pane ownership. It is the apply half of peer rehook.
 func ReconcileWSHook(paneID, peerID, displayName, backend, cwd string, agentPID int) (bool, error) {
@@ -169,6 +180,25 @@ func intFromAny(value any) int {
 		return 0
 	}
 }
+
+// wsConnectFrame is the ws-hook's connect frame before its tmux and
+// identity details: it names the hook's protocol version and its binary's
+// build, which rehook compares with the daemon's (#703).
+func wsConnectFrame(displayName, circle, backend, cwd, paneID, source string) map[string]any {
+	connect := map[string]any{
+		"type": "connect", "display_name": displayName, "circle": circle,
+		"backend": backend, "path": cwd, "pane_id": paneID, "circle_source": source,
+		"hook_version": hookVersion, "capabilities": transportCapabilities(backend),
+	}
+	if Build != "" {
+		connect["hook_build"] = Build
+	}
+	return connect
+}
+
+// Build is the release this binary was built as (cli.Version), set by main
+// before a hook runs; the ws-hook reports it on connect.
+var Build string
 
 func RunWS() int {
 	if fd, err := strconv.Atoi(os.Getenv("REPOWIRE_HOOK_LOCK_FD")); err == nil && fd >= 0 {
@@ -250,11 +280,7 @@ func RunWS() int {
 			continue
 		}
 		conn.SetReadLimit(proto.FrameReadLimit)
-		connect := map[string]any{
-			"type": "connect", "display_name": displayName, "circle": circle,
-			"backend": backend, "path": cwd, "pane_id": paneID, "circle_source": source,
-			"hook_version": hookVersion, "capabilities": transportCapabilities(backend),
-		}
+		connect := wsConnectFrame(displayName, circle, backend, cwd, paneID, source)
 		if target := tmuxSession(info); target != "" {
 			connect["tmux_session"] = target
 		}

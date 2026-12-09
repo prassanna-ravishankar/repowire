@@ -362,8 +362,15 @@ func peerCommand(c *client, argv []string) int {
 		}
 		return contradictionExit(result)
 	case "rehook":
+		if a.bool("stale") {
+			result, err := c.request(http.MethodPost, "/peers/rehook", map[string]any{"apply": a.bool("apply")})
+			if err != nil {
+				return fatal(err)
+			}
+			return printStaleHooks(result)
+		}
 		if len(a.pos) < 1 {
-			return usage("peers rehook NAME_OR_ID [--apply]")
+			return usage("peers rehook NAME_OR_ID [--apply] | rehook --stale [--apply]")
 		}
 		body := map[string]any{"apply": a.bool("apply")}
 		if value := a.string("circle", ""); value != "" {
@@ -1005,8 +1012,53 @@ func runShare(argv []string) int {
 	return 0
 }
 
+// printStaleHooks says, for a person, which agents' hooks run an older
+// binary and what rehook --stale did with each (#703); 1 when one could not
+// be replaced.
+func printStaleHooks(result map[string]any) int {
+	peers, _ := result["peers"].([]any)
+	applied, _ := result["applied"].(bool)
+	if len(peers) == 0 {
+		fmt.Printf("Every agent's hook runs this daemon's build (%v).\n", result["daemon_build"])
+		return 0
+	}
+	code := 0
+	for _, raw := range peers {
+		p, _ := raw.(map[string]any)
+		build, _ := p["hook_build"].(string)
+		if build == "" {
+			build = "an older build"
+		}
+		switch {
+		case p["error"] != nil:
+			code = 1
+			fmt.Printf("  %v: hook on %s; not replaced: %v\n", p["display_name"], build, describeError(p["error"]))
+		case applied:
+			fmt.Printf("  %v: hook on %s, replaced\n", p["display_name"], build)
+		default:
+			fmt.Printf("  %v: hook on %s\n", p["display_name"], build)
+		}
+	}
+	if !applied {
+		fmt.Printf("%d agent hook(s) run an older binary than this daemon (%v). Replace them with: repowire peers rehook --stale --apply\n", len(peers), result["daemon_build"])
+	}
+	return code
+}
+
+// describeError is a refusal's sentence: its detail or hint, else the value.
+func describeError(v any) string {
+	if m, ok := v.(map[string]any); ok {
+		for _, k := range []string{"detail", "hint", "error"} {
+			if s, _ := m[k].(string); s != "" {
+				return s
+			}
+		}
+	}
+	return fmt.Sprint(v)
+}
+
 // peerBoolFlags are the `repowire peer` flags that take no value.
-var peerBoolFlags = []string{"all-machines", "show-offline", "dry-run", "json", "fix", "apply", "register", "force", "fresh", "wait", "status", "cancel", "unread", "peek", "expect-reply", "withdraw"}
+var peerBoolFlags = []string{"all-machines", "show-offline", "dry-run", "json", "fix", "apply", "register", "force", "fresh", "wait", "status", "cancel", "unread", "peek", "expect-reply", "withdraw", "stale"}
 
 // printRestartOutcome summarizes a restart result for a human on stderr (stdout
 // stays the JSON result) and returns the exit code: 1 when it failed.

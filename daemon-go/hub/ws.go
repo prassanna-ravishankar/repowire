@@ -295,6 +295,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		DisplayName: assignedName,
 		ConnectedAt: liveSince,
 		HookVersion: derefInt(cf.HookVersion),
+		HookBuild:   derefString(cf.HookBuild),
 		AwaitReady:  true,
 	})
 	h.reg.SocketAttached(peerID) // registered attaching, so lazy repair could not demote it meanwhile

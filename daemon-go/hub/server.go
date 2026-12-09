@@ -27,6 +27,9 @@ import (
 // proto.PeerID. The hub wires reg.OnOffline to the tracker so a terminal/
 // transport offline cascades query cancellation.
 type Hub struct {
+	// build is the daemon's own release (cli.Version): a ws-hook on another
+	// is stale (#703). "" disables the check.
+	build string
 	// wsHandlers counts HandleWS calls still running, teardown included (a
 	// disconnect marks the peer offline and syncs presence after the socket
 	// is gone), so a test can wait for them before its store closes.
@@ -223,6 +226,13 @@ func (h *Hub) WithLifecycle(lh *LifecycleHandler) *Hub {
 func (h *Hub) WithMessaging(delivery *service.PeerDelivery, traces deliveryTracer) *Hub {
 	h.deliveryTraces = traces
 	h.messaging = NewMessagingRoutes(delivery, h.reg, traces)
+	return h
+}
+
+// WithBuild records the daemon's own release, which rehook compares each
+// ws-hook's build with (#703).
+func (h *Hub) WithBuild(build string) *Hub {
+	h.build = build
 	return h
 }
 

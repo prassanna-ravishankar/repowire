@@ -32,6 +32,7 @@ func topCommands() []*cobra.Command {
 		daemonCommand(),
 		machinesCmd(),
 		peersCommand(),
+		hiddenCmd(leafCmd("rehook [NAME_OR_ID] [flags]", "Short for peers rehook", "peer rehook", prefixed(runPeer, "rehook"))),
 		leafCmd("spawn PATH [flags]", "Start a new agent in PATH", "peer new", prefixed(runPeer, "new")),
 		leafCmd("send TO MESSAGE [flags]", "Send mail; --wait blocks for the reply, --forward MESSAGE_ID hands a message on", "send", runSend),
 		leafCmd("reply MESSAGE_ID [MESSAGE] [flags]", "Reply to a message: as this pane's agent, or as you at a plain terminal; --withdraw withdraws one you sent, MESSAGE as the reason", "reply", runReply),
@@ -39,6 +40,13 @@ func topCommands() []*cobra.Command {
 		orchestratorCommand(),
 		advancedCommand(),
 	}
+}
+
+// hiddenCmd keeps cmd working but out of help: a short form of a command
+// documented elsewhere, so the top level stays small.
+func hiddenCmd(cmd *cobra.Command) *cobra.Command {
+	cmd.Hidden = true
+	return cmd
 }
 
 // leafCmd is a command whose flags its handler parses; flagKey names its
@@ -153,7 +161,7 @@ func machinesCmd() *cobra.Command {
 func peersCommand() *cobra.Command {
 	cmd := groupWithKeys("peers", "List and manage the agents on the mesh", "peer", runPeer, []leaf{
 		{"list [flags]", "List agents (the default)"}, {"describe NAME_OR_ID [flags]", "Show one agent"}, {"whoami [flags]", "Show this pane's agent"},
-		{"restart NAME_OR_ID [flags]", "Restart and resume an agent"}, {"doctor NAME_OR_ID [flags]", "Diagnose an agent"}, {"rehook NAME_OR_ID [flags]", "Repair inbound delivery"},
+		{"restart NAME_OR_ID [flags]", "Restart and resume an agent"}, {"doctor NAME_OR_ID [flags]", "Diagnose an agent"}, {"rehook NAME_OR_ID | --stale [flags]", "Repair inbound delivery; --stale: every hook on an older binary"},
 		{"register [flags]", "Register an agent"}, {"unregister NAME_OR_ID", "Retire an agent"}, {"prune [flags]", "Remove offline agents"},
 		{"claim-role orchestrator [flags]", "Claim the orchestrator role"}, {"delivery push|pull [flags]", "Choose full messages or one-line nudges"},
 		{"asks [flags]", "List an agent's open asks"}, {"deliveries [flags]", "Drain queued deliveries"},

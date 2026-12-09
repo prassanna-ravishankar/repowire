@@ -21,8 +21,10 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -101,6 +103,7 @@ func (h *Hub) registerSpawnRoutes(mux *http.ServeMux) {
 	h.registerPaneViewRoutes(mux)
 	mux.HandleFunc("POST /peers/{name}/fork-backend", h.requireAuth(h.handleForkBackend))
 	mux.HandleFunc("POST /peers/{name}/rehook", h.requireAuth(h.handleRehookPeer))
+	mux.HandleFunc("POST /peers/rehook", h.requireAuth(h.handleRehookStale))
 }
 
 // spawnReady reports whether the spawn deps are wired; 503 otherwise.
@@ -727,6 +730,10 @@ type RehookPeerResponse struct {
 	PaneVerified    bool    `json:"pane_verified"`
 	WSHookRespawned bool    `json:"ws_hook_respawned"`
 	Reason          string  `json:"reason"`
+	// HookBuild is the build the connected ws-hook runs, when it is stale
+	// ("" for a hook older than build reporting); DaemonBuild the daemon's.
+	HookBuild   string `json:"hook_build,omitempty"`
+	DaemonBuild string `json:"daemon_build,omitempty"`
 }
 
 func (h *Hub) handleRehookPeer(w http.ResponseWriter, r *http.Request) {
@@ -746,25 +753,60 @@ func (h *Hub) handleRehookPeer(w http.ResponseWriter, r *http.Request) {
 		h.writeSpawnError(w, err)
 		return
 	}
-	peerCopy := h.peerWithAdoptedOwnership(resolved)
-	wasConnected := h.transport.IsConnected(peerCopy.PeerID)
-	if wasConnected {
+	resp, err := h.rehookPeer(ctx, h.peerWithAdoptedOwnership(resolved), req.Apply)
+	if err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// staleHook reports the build a peer's connected ws-hook runs, and whether
+// it differs from the daemon's own: a hook started from an older binary
+// keeps its code until it is replaced (#703). A hook older than build
+// reporting declares none, and is stale too. Other sockets (bridges,
+// plugins, surfaces) are not ws-hooks and are never stale here.
+func (h *Hub) staleHook(id proto.PeerID) (build string, stale bool) {
+	if h.build == "" {
+		return "", false
+	}
+	if v, ok := h.transport.ConnectionHookVersion(id); !ok || v == 0 {
+		return "", false
+	}
+	build, _ = h.transport.ConnectionHookBuild(id)
+	return build, build != h.build
+}
+
+// rehookPeer repairs one peer's inbound hook: a disconnected or silent one,
+// or a healthy one running an older binary (stale_binary). It acts only
+// with apply, and only after proving the pane is this peer's.
+func (h *Hub) rehookPeer(ctx context.Context, peerCopy *proto.Peer, apply bool) (RehookPeerResponse, error) {
+	resp := RehookPeerResponse{OK: true, PeerID: string(peerCopy.PeerID), DisplayName: string(peerCopy.DisplayName), PaneID: peerCopy.PaneID, DaemonBuild: h.build}
+	resp.WSWasConnected = h.transport.IsConnected(peerCopy.PeerID)
+	stale := false
+	if resp.WSWasConnected {
 		if _, err := h.transport.Ping(ctx, peerCopy.PeerID, 2*time.Second); err == nil {
 			ok := true
-			writeJSON(w, http.StatusOK, RehookPeerResponse{OK: true, Acted: false, PeerID: string(peerCopy.PeerID), DisplayName: string(peerCopy.DisplayName), PaneID: peerCopy.PaneID, WSWasConnected: true, PingOK: &ok, PaneVerified: true, Reason: "already_healthy"})
-			return
+			resp.PingOK = &ok
+			resp.HookBuild, stale = h.staleHook(peerCopy.PeerID)
+			if !stale {
+				resp.PaneVerified, resp.Reason = true, "already_healthy"
+				return resp, nil
+			}
 		}
 	}
 
-	if !h.sameHostOK(w, peerCopy, "Peer rehook is same-host only.") {
-		return
+	if p := peerCopy; p.Machine != "" && p.Machine != "unknown" && p.Machine != h.spawn.selfMachine {
+		return resp, routeErr(http.StatusConflict, map[string]any{
+			"error": "cross_host", "hint": "Peer rehook is same-host only.",
+			"peer_machine": p.Machine, "self_machine": h.spawn.selfMachine,
+		})
 	}
 	if peerCopy.PaneID == nil || *peerCopy.PaneID == "" {
-		writeJSONError(w, http.StatusConflict, map[string]any{
+		return resp, routeErr(http.StatusConflict, map[string]any{
 			"error": "missing_pane",
 			"hint":  "Peer has no recorded pane; nothing to rehook.",
 		})
-		return
 	}
 
 	// Ownership gate: prove the pane is real AND belongs to THIS peer. Accept
@@ -779,47 +821,98 @@ func (h *Hub) handleRehookPeer(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !paneVerified {
-		writeJSONError(w, http.StatusConflict, map[string]any{
+		return resp, routeErr(http.StatusConflict, map[string]any{
 			"error":   "pane_unverified",
 			"hint":    "Could not prove the pane belongs to this peer (no spawn ownership, pane path mismatch).",
 			"pane_id": *peerCopy.PaneID,
 		})
-		return
 	}
+	resp.PaneVerified = true
 
-	if !req.Apply {
-		writeJSON(w, http.StatusOK, RehookPeerResponse{
-			OK:           true,
-			Acted:        false,
-			PeerID:       string(peerCopy.PeerID),
-			DisplayName:  string(peerCopy.DisplayName),
-			PaneID:       peerCopy.PaneID,
-			PaneVerified: true,
-			Reason:       "dry_run",
-		})
-		return
+	if !apply {
+		resp.Reason = "dry_run"
+		if stale {
+			resp.Reason = "stale_binary"
+		}
+		return resp, nil
 	}
 
 	agentPID := 0
 	if peerCopy.AgentPID != nil {
 		agentPID = *peerCopy.AgentPID
 	}
-	respawned, err := clienthooks.ReconcileWSHook(*peerCopy.PaneID, string(peerCopy.PeerID), string(peerCopy.DisplayName), string(peerCopy.Backend), peerCopy.Path, agentPID)
+	repair := rehookPane
+	if stale {
+		repair = replacePane // a healthy hook: only one recorded as this peer's
+	}
+	respawned, err := repair(*peerCopy.PaneID, string(peerCopy.PeerID), string(peerCopy.DisplayName), string(peerCopy.Backend), peerCopy.Path, agentPID)
 	if err != nil {
-		writeJSONError(w, http.StatusConflict, map[string]any{"error": "rehook_failed", "hint": err.Error()})
+		return resp, routeErr(http.StatusConflict, map[string]any{"error": "rehook_failed", "hint": err.Error()})
+	}
+	resp.Acted, resp.WSHookRespawned, resp.Reason = respawned, respawned, "ws_hook_respawned"
+	if stale {
+		resp.Reason = "stale_binary_replaced"
+	}
+	return resp, nil
+}
+
+// rehookPane and replacePane are the pane-side applies, for a dead hook and
+// for a healthy one on an older binary; a test replaces them.
+var (
+	rehookPane  = clienthooks.ReconcileWSHook
+	replacePane = clienthooks.ReplaceWSHook
+)
+
+// RehookStaleResponse lists the peers whose ws-hook runs another build.
+type RehookStaleResponse struct {
+	DaemonBuild string               `json:"daemon_build"`
+	Applied     bool                 `json:"applied"`
+	Peers       []RehookStaleOutcome `json:"peers"`
+}
+
+// RehookStaleOutcome is one stale hook and what rehook did with it.
+type RehookStaleOutcome struct {
+	RehookPeerResponse
+	Error any `json:"error,omitempty"`
+}
+
+// handleRehookStale is rehook for every peer whose connected ws-hook runs an
+// older binary (#703): a dry run by default, replacing them with apply. One
+// that cannot be replaced (an unproven pane, another host) is reported and
+// the rest go on.
+func (h *Hub) handleRehookStale(w http.ResponseWriter, r *http.Request) {
+	if !h.spawnReady(w) {
 		return
 	}
-	writeJSON(w, http.StatusOK, RehookPeerResponse{
-		OK:              true,
-		Acted:           respawned,
-		PeerID:          string(peerCopy.PeerID),
-		DisplayName:     string(peerCopy.DisplayName),
-		PaneID:          peerCopy.PaneID,
-		WSWasConnected:  wasConnected,
-		PaneVerified:    true,
-		WSHookRespawned: respawned,
-		Reason:          "ws_hook_respawned",
-	})
+	var req RehookPeerRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	ctx := r.Context()
+	out := RehookStaleResponse{DaemonBuild: h.build, Applied: req.Apply, Peers: []RehookStaleOutcome{}}
+	for _, id := range h.transport.GetAllSessions() {
+		if _, stale := h.staleHook(id); !stale {
+			continue
+		}
+		p, ok := h.spawn.reg.GetPeer(id)
+		if !ok {
+			continue
+		}
+		resp, err := h.rehookPeer(ctx, h.peerWithAdoptedOwnership(p), req.Apply)
+		outcome := RehookStaleOutcome{RehookPeerResponse: resp}
+		if err != nil {
+			var re *routeError
+			if errors.As(err, &re) {
+				outcome.Error = re.detail
+			} else {
+				outcome.Error = err.Error()
+			}
+			outcome.OK = false
+		}
+		out.Peers = append(out.Peers, outcome)
+	}
+	sort.Slice(out.Peers, func(i, j int) bool { return out.Peers[i].DisplayName < out.Peers[j].DisplayName })
+	writeJSON(w, http.StatusOK, out)
 }
 
 // ---------------------------------------------------------------------------

@@ -48,6 +48,9 @@ type ConnectionInfo struct {
 	// HookVersion is what the connecting ws-hook declared in its connect frame
 	// (0 when it declared none).
 	HookVersion int
+	// HookBuild is the build of the binary the ws-hook runs ("" when it
+	// declared none: a hook older than #703).
+	HookBuild string
 
 	// AwaitReady marks a socket that is not ready for frames until its
 	// owner calls Ready (the hub writes the connected frame first). A frame
@@ -277,6 +280,18 @@ func (t *WebSocketTransport) SendAndWaitDeliveryAck(ctx context.Context, id prot
 			return nil, fmt.Errorf("%w: %s: socket closed before delivery_ack", ErrNotConnected, id)
 		}
 	}
+}
+
+// ConnectionHookBuild reports the build the peer's live socket's ws-hook
+// runs ("" when it declared none); false when it has no live socket.
+func (t *WebSocketTransport) ConnectionHookBuild(id proto.PeerID) (string, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	info, ok := t.conns[id]
+	if !ok {
+		return "", false
+	}
+	return info.HookBuild, true
 }
 
 // ConnectionHookVersion reports the hook version the peer's live socket
