@@ -738,6 +738,7 @@ private struct AgentInfo: View {
                             LabeledContent {
                                 Button("Revoke", role: .destructive) { Task { await revoke(grant) } }
                                     .buttonStyle(.borderless)
+                                    .foregroundStyle(Theme.Palette.danger)
                                     .accessibilityIdentifier("grant.revoke.\(grant.tool)")
                             } label: {
                                 Text(grant.tool).font(Theme.Typeface.mono(.body)).accessibilityIdentifier("grant.\(grant.tool)")

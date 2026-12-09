@@ -95,7 +95,9 @@ struct SettingsView: View {
                     Button("Replace key") { replacing = true }
                         .foregroundStyle(Theme.Palette.accent)
                         .accessibilityIdentifier("settings.replaceKey")
+                    // The role alone draws in pageBackground's foreground, not red.
                     Button("Disconnect", role: .destructive) { confirmSignOut = true }
+                        .foregroundStyle(Theme.Palette.danger)
                         .accessibilityIdentifier("settings.disconnect")
                 } footer: {
                     Text(
