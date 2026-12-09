@@ -255,7 +255,7 @@ func replyOutcome(action string) string {
 	switch action {
 	case "acked", "answered":
 		return "answered"
-	case "asked":
+	case "asked": // a daemon before #798 sent a reply elsewhere as an ask
 		return "sent"
 	}
 	return action

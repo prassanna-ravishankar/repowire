@@ -150,7 +150,7 @@ func (h *Hub) openRemoteAsk(ctx context.Context, req AskRequest, name, machine s
 	if req.ReplyTo != nil || len(req.Attachments) > 0 || req.Question != nil {
 		return AskResponse{}, routeErr(http.StatusUnprocessableEntity, "cross-machine asks carry text only (no reply_to, attachments or questions)")
 	}
-	_, from, err := h.remoteCaller(req.FromPeer, name == remoteHumanName, req.asHuman)
+	_, from, err := h.remoteCaller(req.FromPeer, name == remoteHumanName, false)
 	if err != nil {
 		return AskResponse{}, err
 	}

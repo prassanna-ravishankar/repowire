@@ -484,11 +484,6 @@ func (h *Hub) askReady(w http.ResponseWriter) bool {
 type AskRequest struct {
 	ReplyDelivery string `json:"reply_delivery,omitempty"` // pull callers retrieve replies over HTTP
 
-	// asHuman is set by the human's own front doors (POST /conversation,
-	// an inbox reply), never from a request body: only then does a
-	// cross-machine ask carry the human principal (rfcs/machines.md).
-	asHuman bool
-
 	FromPeer string `json:"from_peer"`
 	// ToPeer names the target. Leaving the key out (ToPeerOmitted) hands
 	// the ask to the configured routing strategy; an empty or null to_peer
@@ -2234,9 +2229,5 @@ func (h *Hub) replyAnswersAsk(ctx context.Context, req AskRequest) (AskResponse,
 	}
 	action, _ := result["action"].(string)
 	cid, _ := result["correlation_id"].(string)
-	if action == "asked" {
-		// The ask closed meanwhile: the reply went out as a new ask.
-		return AskResponse{CorrelationID: cid}, true, nil
-	}
 	return AskResponse{CorrelationID: cid, Answered: action}, true, nil
 }

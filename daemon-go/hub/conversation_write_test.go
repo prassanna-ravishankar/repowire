@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -547,15 +548,16 @@ func TestUnansweredSendIsAnnouncedToItsSurface(t *testing.T) {
 	for s.h.transport.IsConnected(gone.id) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	// The human's asks (a send to an agent on another machine is one; a send
-	// here is mail, which never expires).
+	// The human's explicit asks, written on Telegram (a send is mail, which
+	// never expires).
 	send := func(to proto.PeerID, ref string) string {
 		t.Helper()
-		body, err := s.h.humanAsk(context.Background(), s.human, string(to), "status?", nil, "", "telegram", ref)
-		if err != nil || body.CorrelationID == "" {
-			t.Fatalf("send = %+v, %v", body, err)
+		body := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(s.human), "to_peer": string(to), "text": "status?", "origin": map[string]any{"surface": "telegram", "ref": ref}}))
+		cid, _ := body["correlation_id"].(string)
+		if cid == "" {
+			t.Fatalf("ask = %+v", body)
 		}
-		return body.CorrelationID
+		return cid
 	}
 	answered := send(alpha.id, "700")
 	decodeBody(t, postJSON(t, s.srv.URL+"/ack", map[string]any{"correlation_id": answered, "from_peer": string(alpha.id), "message": "green"}))
@@ -600,5 +602,21 @@ func TestUnansweredSendIsAnnouncedToItsSurface(t *testing.T) {
 	s.h.inbox.MarkSentLost(context.Background(), item.TraceID, "not taken after 5 tries")
 	if frame := lost("703"); frame["resolution"] != "lost" || frame["reason"] != "not taken after 5 tries" {
 		t.Fatalf("the lost mail's announcement = %+v", frame)
+	}
+}
+
+// A hub wired without messaging refuses the human's send loudly: there is
+// no ask to fall back to, since a send is mail (#798).
+func TestHumanSendWithoutMessagingIsRefused(t *testing.T) {
+	s := newInboxStack(t)
+	alpha := s.connect(t, map[string]any{"display_name": "alpha", "circle": "1", "backend": "claude-code", "role": "agent", "path": "/work/alpha"}, nil)
+	s.h.messaging = nil
+	_, err := s.h.humanSend(context.Background(), s.human, string(alpha.id), "hi", nil, "", "dashboard", "")
+	var re *routeError
+	if !errors.As(err, &re) || re.status != http.StatusServiceUnavailable {
+		t.Fatalf("send without messaging = %v, want 503", err)
+	}
+	if open := s.asks.OpenCount(); open != 0 {
+		t.Fatalf("%d asks opened", open)
 	}
 }

@@ -164,9 +164,8 @@ func TestQueuedHumanAskBecomesMail(t *testing.T) {
 	for s.h.transport.IsConnected(gone.id) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	resp, err := s.h.humanAsk(ctx, s.human, string(gone.id), "when you are back", nil, "", "", "")
-	if err != nil || resp.CorrelationID == "" {
-		t.Fatalf("ask = %+v, %v", resp, err)
+	if resp := decodeBody(t, postJSON(t, s.srv.URL+"/ask", map[string]any{"from_peer": string(s.human), "to_peer": string(gone.id), "text": "when you are back"})); resp["correlation_id"] == nil {
+		t.Fatalf("ask = %+v", resp)
 	}
 	if n, err := s.inbox.HumanSendsToMail(ctx); err != nil || n != 1 {
 		t.Fatalf("became mail: %d, %v", n, err)
