@@ -185,14 +185,24 @@ private struct DoneCard: View {
     /// ran", then the command as it ran.
     private func testsLine(_ tests: AgentTurn.Result.Tests) -> some View {
         let verdict = Self.verdict(tests.passed)
-        let command = Text(tests.command).font(Theme.Typeface.mono(.footnote)).foregroundStyle(Theme.Palette.muted)
+        let command = Text(Self.unbroken(tests.command)).font(Theme.Typeface.mono(.footnote)).foregroundStyle(Theme.Palette.muted)
         return HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
             Image(systemName: verdict.symbol).foregroundStyle(verdict.tint)
             // The whole command (the daemon caps it at 200 characters).
-            Text("\(Text(verdict.word).foregroundStyle(verdict.tint)) \(command)")
+            Text("\(Text("\(verdict.word):").foregroundStyle(verdict.tint)) \(command)")
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(verdict.word): \(tests.command)")
+    }
+
+    /// The command wrapping only at its spaces: each word's characters
+    /// joined by a word joiner (U+2060), so `./...` never breaks inside. A
+    /// word wider than the line still breaks.
+    static func unbroken(_ command: String) -> String {
+        command.split(separator: " ", omittingEmptySubsequences: false)
+            .map { $0.map(String.init).joined(separator: "\u{2060}") }
+            .joined(separator: " ")
     }
 
     private static func verdict(_ passed: Bool?) -> (word: String, symbol: String, tint: Color) {

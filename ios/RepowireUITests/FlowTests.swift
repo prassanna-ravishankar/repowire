@@ -859,7 +859,8 @@ final class FlowTests: XCTestCase {
         app.launch()
         let card = app.element("turn.result").waitToAppear()
         XCTAssertTrue(card.label.contains("120 lines added, 34 removed, in 5 files"), card.label)
-        XCTAssertTrue(card.label.contains("Tests passed"), card.label)
+        // Spoken plain: the word joiners that keep `./...` whole aren't read.
+        XCTAssertTrue(card.label.contains("Tests passed: go test -race ./..."), card.label)
         XCTAssertEqual(app.descendants(matching: .any)["turn.pr"].waitToAppear().label, "Pull request #1072")
         // A running turn has none yet.
         app.chat(with: "backend")
