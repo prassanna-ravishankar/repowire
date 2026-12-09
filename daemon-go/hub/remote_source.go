@@ -448,6 +448,24 @@ func (h *Hub) waitRemote(ctx context.Context, row state.RemoteOutbound, caller s
 	return AskWaitResponse{CorrelationID: row.ID, Status: "resolved", Reply: row.Reply, CloseReason: strPtr(row.CloseReason), Responder: strPtr(row.ToName)}, nil
 }
 
+// homeReplyRef is what a note to the human at home replies to, in home's
+// terms: a message here that came from home (the human's mail, #798) is
+// named by the id home gave it, which home knows as its own send. Anything
+// else here means nothing at home, so nothing is sent.
+func (h *Hub) homeReplyRef(ctx context.Context, home, inReplyTo string) string {
+	if inReplyTo == "" || h.store == nil {
+		return ""
+	}
+	m, err := h.store.PeerMessage(ctx, inReplyTo)
+	if err != nil || m == nil || m.TraceID == "" {
+		return ""
+	}
+	if in, err := h.store.GetInbound(ctx, m.TraceID); err == nil && in.FromMachine == home {
+		return in.ID
+	}
+	return ""
+}
+
 // remoteNotify sends one notify to a peer on another machine.
 func (h *Hub) remoteNotify(ctx context.Context, caller, name, machine, text string) (string, string, error) {
 	return h.remoteNotifyThread(ctx, caller, name, machine, text, "", "")
@@ -629,7 +647,7 @@ func (h *Hub) localAddress(to string) string {
 // notifyAddress sends a notify addressed name@machine to another machine.
 // handled is false when the address is not remote, so the caller routes it
 // locally.
-func (h *Hub) notifyAddress(ctx context.Context, caller, address, text string, attachments []map[string]any, thread string) (handled bool, id, outcome string, err error) {
+func (h *Hub) notifyAddress(ctx context.Context, caller, address, text string, attachments []map[string]any, thread, inReplyTo string) (handled bool, id, outcome string, err error) {
 	// A note to the human from a machine that is not home goes home, with
 	// its thread; one with attachments stays in this machine's inbox (only
 	// text crosses machines).
@@ -637,7 +655,7 @@ func (h *Hub) notifyAddress(ctx context.Context, caller, address, text string, a
 		if err := h.homeOnline(ctx, home); err != nil {
 			return true, "", "", err
 		}
-		id, outcome, err = h.remoteNotifyThread(ctx, caller, remoteHumanName, home, text, thread, "")
+		id, outcome, err = h.remoteNotifyThread(ctx, caller, remoteHumanName, home, text, thread, h.homeReplyRef(ctx, home, inReplyTo))
 		if err != nil {
 			return true, id, outcome, fmt.Errorf("notify failed: %w", err)
 		}

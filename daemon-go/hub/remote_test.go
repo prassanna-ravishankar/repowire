@@ -114,6 +114,10 @@ func startDaemon(t *testing.T, mesh *meshLink, id, dbPath string, start daemonSt
 	asks := service.NewAskTracker(0)
 	// The production queue store, so a fallback queue would show up.
 	delivery := service.NewPeerDelivery(reg, h.Router(), transport, asks, store)
+	// Messages as main wires them: each delivered message has its msg- id.
+	messages := service.NewMessages(store)
+	delivery.WithMessages(messages)
+	h.WithMessages(messages)
 	if start.restore {
 		if _, err := asks.Restore(ctx, store); err != nil {
 			t.Fatal(err)

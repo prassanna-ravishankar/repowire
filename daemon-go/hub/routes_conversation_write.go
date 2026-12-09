@@ -308,7 +308,10 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 // back (queued). An agent on another machine still gets an ask: that path
 // does not carry plain mail yet.
 func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
-	if _, _, err := h.remoteAddress(ctx, to); err == nil || proto.IsRemotePeerID(proto.PeerID(to)) || h.messaging == nil {
+	if _, _, err := h.remoteAddress(ctx, to); err == nil || proto.IsRemotePeerID(proto.PeerID(to)) {
+		return h.humanMail(ctx, human, to, text, attachments, inReplyTo, surface, ref)
+	}
+	if h.messaging == nil {
 		return h.humanAsk(ctx, human, to, text, attachments, inReplyTo, surface, ref)
 	}
 	result, deliveryID, err := h.messaging.notifyTraced(ctx, service.NotifyParams{
@@ -335,8 +338,57 @@ func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string
 	return resp, nil
 }
 
-// humanAsk sends the human's message to an agent on another machine as an
-// ask, tracked until the agent replies or acks.
+// humanMail sends the human's message to an agent on another machine as
+// mail (#798), as Send is here: a note through /remote/notify that opens
+// nothing, never an ask. The human's send is in their conversation once the
+// other machine took it; its read receipt does not cross machines, so it
+// stays sent. Only text crosses (#1134).
+func (h *Hub) humanMail(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
+	if len(attachments) > 0 {
+		return ConversationPostResponse{}, routeErr(http.StatusUnprocessableEntity, "messages to another machine carry text only")
+	}
+	if h.remote == nil {
+		return ConversationPostResponse{}, routeErr(http.StatusServiceUnavailable, "cross-machine messages need the relay")
+	}
+	name, machine := "", ""
+	if m, peerID, ok := proto.ParseRemotePeerID(proto.PeerID(to)); ok {
+		name, machine = peerID, m
+	} else {
+		var err error
+		if name, machine, err = h.remoteAddress(ctx, to); err != nil {
+			return ConversationPostResponse{}, err
+		}
+	}
+	_, from, err := h.remoteCaller(string(human), false, true)
+	if err != nil {
+		return ConversationPostResponse{}, err
+	}
+	target, epoch, err := h.resolveRemote(ctx, from, name, machine)
+	if err != nil {
+		return ConversationPostResponse{}, err
+	}
+	id, outcome, err := h.sendRemoteNotifyThread(ctx, from, machine, target, epoch, text, "", inReplyTo)
+	if err != nil {
+		return ConversationPostResponse{}, err // refused: nothing was sent
+	}
+	peer := &proto.Peer{PeerID: proto.RemotePeerID(machine, target.PeerID), DisplayName: proto.DisplayName(remoteName(machine, target))}
+	if h.inbox != nil {
+		h.inbox.RecordOutboundNotify(ctx, id, peer, text, surface, ref, inReplyTo)
+	}
+	resp := ConversationPostResponse{OK: true, Peer: string(peer.PeerID), Replied: inReplyTo != ""}
+	if outcome == "uncertain" {
+		// It may have landed: accepted, and a retry under the same key is
+		// answered from this result, never sent again.
+		resp.Warning = "delivery to " + string(peer.DisplayName) + " is uncertain; do not resend"
+	}
+	if item, p := h.sentItem(ctx, id); item != "" {
+		resp.ID, resp.Peer = item, p
+	}
+	return resp, nil
+}
+
+// humanAsk sends the human's message as an ask, tracked until the agent
+// replies or acks: a hub wired without messaging, and the tests' helper.
 func (h *Hub) humanAsk(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
 	opened, err := h.openAsk(ctx, AskRequest{
 		FromPeer: string(human), ToPeer: to, Text: text, Attachments: attachments,

@@ -461,7 +461,7 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 	if delivery == nil {
 		return MailDelivery{}, service.NotifyResult{}, fmt.Errorf("notify_peer is not wired (no delivery service configured)")
 	}
-	if handled, id, state, err := h.notifyAddress(ctx, fromPeer, args.PeerName, args.Message, args.Attachments, args.CorrelationID); handled {
+	if handled, id, state, err := h.notifyAddress(ctx, fromPeer, args.PeerName, args.Message, args.Attachments, args.CorrelationID, args.InReplyTo); handled {
 		if err != nil {
 			return MailDelivery{}, service.NotifyResult{}, err
 		}
