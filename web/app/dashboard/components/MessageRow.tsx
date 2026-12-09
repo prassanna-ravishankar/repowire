@@ -6,15 +6,16 @@
 // shows the thread of them; Expanded shows the asks that need a chip.
 
 import { useEffect, useState } from "react";
-import { CornerDownRight } from "lucide-react";
+import { CircleCheck, CircleDashed, CircleX, CornerDownRight, GitPullRequest } from "lucide-react";
 import { cn, timeAgo } from "../lib/utils";
-import { fromHuman, isCut, itemBody, stateLabel, type AgentTurn, type ConvItem, type ConvParty } from "../lib/conversation";
+import { fromHuman, isCut, itemBody, prNumber, stateLabel, type AgentTurn, type ConvItem, type ConvParty, type TurnResult } from "../lib/conversation";
 import { useNameOf, type Party } from "../lib/names";
 import { answerAsk, type AskAnswer } from "../lib/askAnswers";
 import { plainPreview } from "../lib/plain";
 import { shortDuration, toolCounts } from "../lib/agentTree";
 import { AskAnswers } from "./AskAnswers";
 import { MessageBody } from "./MessageBody";
+import { ChangeCounts } from "./ChangeCounts";
 
 /** Someone, not an empty `to`: a name, an id, a machine or the human. */
 function isParty(party?: ConvParty): party is ConvParty {
@@ -146,6 +147,7 @@ export function MessageRow({
           </p>
         )}
         {turn && <TurnLine turn={turn} onOpen={onOpenTurn} />}
+        {turn?.ended_at && turn.result && <DoneCard result={turn.result} />}
       </div>
     </div>
   );
@@ -172,6 +174,76 @@ function TurnLine({ turn, onOpen }: { turn: AgentTurn; onOpen?: (turn: AgentTurn
       {text}
     </button>
   );
+}
+
+/**
+ * What a finished turn did, from its own tool calls: what it changed, its
+ * last test run, the PR it opened. Quiet, under its turn line, which opens
+ * the turn's work; the card itself only reads. The same words as the app.
+ */
+export function DoneCard({ result }: { result: TurnResult }) {
+  const { changes, tests, pr } = result;
+  if (!changes && !tests && !pr) return null;
+  const files = changes ? (changes.files === 1 ? "1 file" : `${changes.files} files`) : "";
+  const verdict = tests ? testVerdict(tests.passed) : null;
+  const number = pr ? prNumber(pr) : null;
+  return (
+    <div data-testid="turn-result" className="mt-1.5 flex w-fit max-w-full flex-col gap-1.5 rounded-lg bg-surface-container px-3 py-2 text-xs">
+      {changes && (
+        <p aria-label={`${changes.added} lines added, ${changes.removed} removed, in ${files}`}>
+          <ChangeCounts changes={changes} /> <span className="text-fg-subtle">in {files}</span>
+        </p>
+      )}
+      {tests && verdict && (
+        <p className="flex items-start gap-1.5" aria-label={`${verdict.word}: ${tests.command}`}>
+          <verdict.Icon aria-hidden className={cn("mt-px h-3.5 w-3.5 shrink-0", verdict.tint)} />
+          <span className="min-w-0">
+            <span className={verdict.tint}>{verdict.word}:</span> <WholeWords text={tests.command} />
+          </span>
+        </p>
+      )}
+      {pr && (
+        <a
+          data-testid="turn-pr"
+          href={pr}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex w-fit items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 font-medium text-primary hover:bg-primary/20"
+        >
+          <GitPullRequest aria-hidden className="h-3.5 w-3.5" />
+          {number ? `Pull request ${number}` : "Pull request"}
+        </a>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A command that wraps only at its spaces: each word is one unit, so
+ * `./...` never breaks inside it. A space before "." or "/" is not a break
+ * on its own (UAX #14, LB13), so plain text would keep `-race ./...`
+ * together and break it mid-word; an atomic inline per word lets it break at
+ * every space. A word wider than the line still breaks. Copying it gives
+ * the command as it ran.
+ */
+function WholeWords({ text }: { text: string }) {
+  const words = text.split(" ");
+  return (
+    <span data-testid="turn-command" className="font-mono text-fg-subtle">
+      {words.map((word, i) => (
+        <span key={i}>
+          {i > 0 && " "}
+          <span className="inline-block max-w-full break-all">{word}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function testVerdict(passed: boolean | null) {
+  if (passed === true) return { word: "Tests passed", Icon: CircleCheck, tint: "text-success" };
+  if (passed === false) return { word: "Tests failed", Icon: CircleX, tint: "text-danger" };
+  return { word: "Tests ran", Icon: CircleDashed, tint: "text-fg-subtle" };
 }
 
 /** The line's words at now. */

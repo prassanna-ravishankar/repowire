@@ -67,6 +67,25 @@ export interface AgentTurn {
   /** The turn's own tool calls; a subagent's are not counted. */
   tools: number;
   subagents: number;
+  /** A finished turn's done card, from its own tool calls; absent while it
+   *  runs or when it changed, tested and opened nothing. */
+  result?: TurnResult;
+}
+
+/** What a turn did, each part absent when it didn't. */
+export interface TurnResult {
+  changes?: { added: number; removed: number; files: number };
+  /** The turn's last test run. `passed` is null when its result isn't known
+   *  (a pipe, or a later step after it): it ran, no verdict. */
+  tests?: { command: string; passed: boolean | null };
+  /** The pull request it opened (gh pr create). */
+  pr?: string;
+}
+
+/** The pull request's number, from its URL: "#1072". */
+export function prNumber(pr: string): string | null {
+  const last = pr.replace(/\/+$/, "").split("/").pop() ?? "";
+  return /^\d+$/.test(last) ? `#${last}` : null;
 }
 
 export interface OpenAsk {
