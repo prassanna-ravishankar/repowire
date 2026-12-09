@@ -902,7 +902,12 @@ final class AppModel {
         change(&outbox[index])
     }
 
+    /// A send keeps going for a while if the phone locks mid-upload.
     private func deliver(_ id: String) async {
+        await BackgroundTime.run("Send") { await deliverNow(id) }
+    }
+
+    private func deliverNow(_ id: String) async {
         guard let service, let pending = outbox.first(where: { $0.id == id }) else { return }
         do {
             guard let to = address(key: pending.peerId) else { throw MeshError.unaddressable(name(key: pending.peerId)) }
