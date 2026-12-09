@@ -387,7 +387,7 @@ export function SettingsDialog({ apiBase, isConnected, peers, onClose }: { apiBa
                 <p className="font-mono text-[10px] text-outline">{peer.backend || "service"} · {peer.circle}</p>
               </div>
             )) : (
-              <div className="border border-border-faint bg-surface-container-low p-4 text-sm text-outline">No service-role peers connected</div>
+              <div className="border border-border-faint bg-surface-container-low p-4 text-sm text-outline">No service agents connected</div>
             )}
           </div>
         </section>
