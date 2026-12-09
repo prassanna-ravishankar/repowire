@@ -265,8 +265,9 @@ func TestACPPermissionIsTheHumansChoice(t *testing.T) {
 		answer Answer
 		want   string
 	}{
-		{"allowed", Answer{Outcome: "answered", OptionID: optionID("yes")}, `"optionId":"yes"`},
+		{"allowed once", Answer{Outcome: "answered", OptionID: optionID(AllowOption)}, `"optionId":"yes"`},
 		{"denied", Answer{Outcome: "denied"}, `"optionId":"no"`},
+		{"timed out", Answer{Outcome: "timed_out"}, `"optionId":"no"`},
 		{"for this session, from no human, allows once", Answer{Outcome: "answered", OptionID: optionID(AllowSessionOption)}, `"optionId":"yes"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -278,12 +279,12 @@ func TestACPPermissionIsTheHumansChoice(t *testing.T) {
 			if !ok || ask.Question["scope"] != "tool_permission" || ask.Text != "Allow Run tests?" {
 				t.Fatalf("question %+v", ask)
 			}
-			var ids []string
+			var options []string
 			for _, o := range ask.Question["options"].([]any) {
-				ids = append(ids, o.(map[string]any)["id"].(string))
+				options = append(options, o.(map[string]any)["id"].(string)+"="+o.(map[string]any)["title"].(string))
 			}
-			if strings.Join(ids, ",") != "yes,no,"+AllowSessionOption {
-				t.Fatalf("options %v: the agent's own, then allow for this session", ids)
+			if got := strings.Join(options, ","); got != "allow=Allow once,allow_session=Allow Run tests for this session" {
+				t.Fatalf("options %s: a Claude-shaped approval, allow once first", got)
 			}
 			if _, err := rig.asks.Answer(context.Background(), cid, tc.answer); err != nil {
 				t.Fatalf("answer: %v", err)
@@ -519,22 +520,50 @@ func TestACPShimTalksToTheDaemonThatStartedIt(t *testing.T) {
 
 // "For this session" is the daemon's grant, never the agent's own
 // allow_always, which would outlive the session the human chose.
+// Whatever order agy lists its options in, either allow answers its
+// allow_once (the session grant stands in for allow_always) and a refusal
+// answers its reject_once, never a standing reject_always.
 func TestACPSessionAllowIsTheAgentsAllowOnce(t *testing.T) {
+	for _, tc := range []struct {
+		answer Answer
+		want   string
+	}{
+		{Answer{Outcome: "answered", OptionID: optionID(AllowSessionOption)}, "once"},
+		{Answer{Outcome: "answered", OptionID: optionID(AllowOption)}, "once"},
+		{Answer{Outcome: "denied"}, "no"},
+	} {
+		rig := newACPRig(t)
+		_, p := rig.mustSpawn(t)
+		got := make(chan acp.PermissionOutcome, 1)
+		go func() {
+			got <- p.permission(context.Background(), acp.PermissionRequest{
+				SessionID: p.session, ToolCall: acp.ToolCall{ID: "t9", Title: "Edit file"},
+				Options: []acp.PermissionOption{{ID: "always", Name: "Always", Kind: "allow_always"}, {ID: "never", Name: "Never", Kind: "reject_always"}, {ID: "once", Name: "Once", Kind: "allow_once"}, {ID: "no", Name: "No", Kind: "reject_once"}},
+			})
+		}()
+		cid := rig.events.question(t)
+		if _, err := rig.asks.Answer(context.Background(), cid, tc.answer); err != nil {
+			t.Fatal(err)
+		}
+		if out := <-got; out.OptionID != tc.want {
+			t.Fatalf("%+v: the agent got %q, want %q", tc.answer, out.OptionID, tc.want)
+		}
+	}
+}
+
+// A request with nothing to allow is refused without asking anyone.
+func TestACPRequestWithNoAllowIsRefusedUnasked(t *testing.T) {
 	rig := newACPRig(t)
 	_, p := rig.mustSpawn(t)
-	got := make(chan acp.PermissionOutcome, 1)
-	go func() {
-		got <- p.permission(context.Background(), acp.PermissionRequest{
-			SessionID: p.session, ToolCall: acp.ToolCall{ID: "t9", Title: "Edit file"},
-			Options: []acp.PermissionOption{{ID: "always", Name: "Always", Kind: "allow_always"}, {ID: "once", Name: "Once", Kind: "allow_once"}, {ID: "no", Name: "No", Kind: "reject_once"}},
-		})
-	}()
-	cid := rig.events.question(t)
-	if _, err := rig.asks.Answer(context.Background(), cid, Answer{Outcome: "answered", OptionID: optionID(AllowSessionOption)}); err != nil {
-		t.Fatal(err)
-	}
-	if out := <-got; out.OptionID != "once" {
-		t.Fatalf("the agent got %q, want its allow_once", out.OptionID)
+	out := p.permission(context.Background(), acp.PermissionRequest{
+		SessionID: p.session, ToolCall: acp.ToolCall{ID: "t9", Title: "Edit file"},
+		Options: []acp.PermissionOption{{ID: "no", Name: "No", Kind: "reject_once"}},
+	})
+	rig.events.mu.Lock()
+	asked := len(rig.events.asks)
+	rig.events.mu.Unlock()
+	if out.OptionID != "no" || asked != 0 {
+		t.Fatalf("got %q after %d questions, want a refusal unasked", out.OptionID, asked)
 	}
 }
 

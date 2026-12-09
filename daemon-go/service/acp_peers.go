@@ -429,52 +429,55 @@ func (p *acpPeer) update(u acp.Update) {
 	}
 }
 
-// permission asks the human, as a blocking tool-permission question, which
-// of the agent's options to take. Where the agent can be allowed once, the
-// human may also allow the tool for this session: a grant (ApprovalGrants)
-// that answers the same tool's later requests at once. Nobody answering
-// denies; a cancelled turn withdraws the question.
+// permission asks the human, as a blocking tool-permission question shaped
+// like Claude's PreToolUse approval: "Allow once" first (a lock-screen Allow
+// takes the first option), then "Allow <tool> for this session", a grant
+// (ApprovalGrants) that answers the tool's later requests at once. Either
+// allow answers agy's allow_once: the session grant stands in for its
+// allow_always. Denied, timed out or unanswerable is agy's reject_once; a
+// cancelled turn withdraws the question.
 func (p *acpPeer) permission(ctx context.Context, req acp.PermissionRequest) acp.PermissionOutcome {
-	allow, reject := "", ""
-	options := make([]BlockingOption, 0, len(req.Options)+1)
-	for _, o := range req.Options {
-		options = append(options, BlockingOption{ID: o.ID, Title: o.Name})
-		switch {
-		case allow == "" && o.Kind == "allow_once":
-			allow = o.ID
-		case reject == "" && (o.Kind == "reject_once" || o.Kind == "reject_always"):
-			reject = o.ID
-		}
+	allow, reject := pickOption(req.Options, "allow_once", "allow_always"), pickOption(req.Options, "reject_once", "reject_always")
+	if allow == "" {
+		return acp.PermissionOutcome{OptionID: reject} // nothing the human could allow
 	}
 	title := req.ToolCall.Title
 	if title == "" {
 		title = req.ToolCall.Kind
 	}
 	q := BlockingQuestion{
-		Prompt: "Allow " + title + "?", Options: options, Scope: "tool_permission",
+		Prompt: "Allow " + title + "?", Scope: "tool_permission",
+		Options: []BlockingOption{
+			{ID: AllowOption, Title: "Allow once"},
+			{ID: AllowSessionOption, Title: "Allow " + title + " for this session"},
+		},
+		Grant:         &GrantKey{Peer: string(p.id), Session: p.session, Tool: title},
 		CorrelationID: "ask-acp-" + strings.ReplaceAll(uuid.NewString()[:8], "-", ""),
 		Origin:        "acp", From: string(p.id), Metadata: map[string]any{"tool_name": title, "session_id": p.session},
-	}
-	if allow != "" {
-		q.Options = append(q.Options, BlockingOption{ID: AllowSessionOption, Title: "Allow for this session"})
-		q.Grant = &GrantKey{Peer: string(p.id), Session: p.session, Tool: title}
 	}
 	answer, err := p.plug.questions.Ask(ctx, q)
 	if ctx.Err() != nil {
 		p.plug.asks.Close(context.Background(), q.CorrelationID, "the agent cancelled the turn")
 		return acp.PermissionOutcome{}
 	}
-	if err != nil || answer.Outcome != "answered" || answer.OptionID == nil {
-		return acp.PermissionOutcome{OptionID: reject} // denied or timed out; with no reject option, cancelled
+	// BlockingQuestions answers allow_session as AllowOption (and records the
+	// grant when the human gave it), as for Claude's hook.
+	if err == nil && answer.Outcome == "answered" && answer.OptionID != nil && *answer.OptionID == AllowOption {
+		return acp.PermissionOutcome{OptionID: allow}
 	}
-	for _, o := range req.Options {
-		if o.ID == *answer.OptionID {
-			return acp.PermissionOutcome{OptionID: o.ID}
+	return acp.PermissionOutcome{OptionID: reject} // with no reject option: cancelled
+}
+
+// pickOption is the id of the agent's first option of the first kind listed.
+func pickOption(options []acp.PermissionOption, kinds ...string) string {
+	for _, kind := range kinds {
+		for _, o := range options {
+			if o.Kind == kind {
+				return o.ID
+			}
 		}
 	}
-	// Not one of the agent's own: allow_session, which BlockingQuestions
-	// answers as AllowOption (a grant when the human gave it).
-	return acp.PermissionOutcome{OptionID: allow}
+	return ""
 }
 
 // --- identity ---------------------------------------------------------------
