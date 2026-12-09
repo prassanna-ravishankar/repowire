@@ -947,12 +947,12 @@ func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout 
 		return nil
 	}
 
-	var timer <-chan time.Time
-	if timeout > 0 {
-		tm := time.NewTimer(timeout)
-		defer tm.Stop()
-		timer = tm.C
+	// A wait of zero or less only looks: it never blocks (#1017).
+	if timeout <= 0 {
+		return leave(), nil
 	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case <-ask.done:
 	case <-ctx.Done():
@@ -960,7 +960,7 @@ func (t *AskTracker) WaitForResolution(ctx context.Context, cid string, timeout 
 			return snap, nil
 		}
 		return nil, ctx.Err()
-	case <-timer:
+	case <-timer.C:
 		return leave(), nil
 	}
 	// Resolved: the snapshot of this instance, even if it has since been

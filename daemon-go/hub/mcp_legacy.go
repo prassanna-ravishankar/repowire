@@ -1,18 +1,12 @@
 package hub
 
-import (
-	"context"
-
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-)
-
 // The agent tool surface is ten tools: send, reply, forward, wait, inbox,
 // read, peers, spawn, stop and describe. Every other tool is a legacy name,
 // served for one release so a session started before an update keeps
 // working: never listed by tools/list (the list is what costs an agent
 // context), still callable, and each result ends with a line saying what to
-// use instead. The release after next deletes this table and the tools only
-// it keeps alive.
+// use instead (mcpalias.Hide). The release after next deletes this table and
+// the tools only it keeps alive.
 var legacyTools = map[string]string{
 	"notify_peer":         "notify_peer is now send.",
 	"broadcast":           `broadcast is now send with to="*".`,
@@ -67,39 +61,3 @@ const (
 	scheduleLeaving = "Schedules are leaving the agent tools: use your runtime's scheduler or `repowire advanced schedule`."
 	jobsLeaving     = "Jobs are leaving the agent tools: use `repowire advanced jobs`."
 )
-
-// legacyToolNames hides the legacy names from tools/list and adds the
-// replacement line to each of their results, as a block of its own.
-func legacyToolNames(next mcp.MethodHandler) mcp.MethodHandler {
-	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-		res, err := next(ctx, method, req)
-		if err != nil {
-			return res, err
-		}
-		switch r := res.(type) {
-		case *mcp.ListToolsResult:
-			tools := r.Tools[:0:0]
-			for _, t := range r.Tools {
-				if _, legacy := legacyTools[t.Name]; !legacy {
-					tools = append(tools, t)
-				}
-			}
-			r.Tools = tools
-		case *mcp.CallToolResult:
-			call, _ := req.(*mcp.CallToolRequest)
-			if call == nil || call.Params == nil {
-				break
-			}
-			if line, legacy := legacyTools[call.Params.Name]; legacy {
-				appendLine(r, line)
-			}
-		}
-		return res, err
-	}
-}
-
-// appendLine adds line to a result as its own text block, so a result that
-// is JSON still parses.
-func appendLine(r *mcp.CallToolResult, line string) {
-	r.Content = append(r.Content, &mcp.TextContent{Text: line})
-}

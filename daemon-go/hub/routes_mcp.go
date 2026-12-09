@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/repowire/repowire/daemon-go/config"
+	"github.com/repowire/repowire/daemon-go/mcpalias"
 	"github.com/repowire/repowire/daemon-go/proto"
 	"github.com/repowire/repowire/daemon-go/service"
 )
@@ -88,7 +89,7 @@ func (h *Hub) WithMCP(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) 
 func (h *Hub) newMCPServer(cfg config.MCPHTTPConfig, delivery *service.PeerDelivery) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{Name: "repowire", Version: "0.1"}, nil)
 	registerMCPTools(srv, h, delivery, cfg)
-	srv.AddReceivingMiddleware(h.rejectUnprovenToolCalls, legacyToolNames)
+	srv.AddReceivingMiddleware(h.rejectUnprovenToolCalls, mcpalias.Hide(legacyTools))
 	return srv
 }
 

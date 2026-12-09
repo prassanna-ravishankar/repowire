@@ -46,36 +46,61 @@ claude plugin validate ./plugins/repowire-remote
 
 | Tool | Purpose | Required scope |
 | --- | --- | --- |
-| `list_machines()` | Connected machines, including exact daemon IDs | `agents:read` |
-| `list_agents(daemon_id, circle?)` | Online, addressable agents and current work | `agents:read` |
-| `ask_agent(daemon_id, peer_id, message)` | Send a task/question requiring a reply | `agents:write` |
-| `send_message(daemon_id, peer_id, message)` | Send information without requiring a reply | `agents:write` |
-| `get_reply(daemon_id, request_id, wait_seconds?)` | Retrieve a reply; optionally wait 0–20 seconds | `agents:read` |
-| `list_requests(daemon_id)` | Outstanding asks from this app connection | `agents:read` |
+| `machines()` | Connected machines: each one's `id`, what it can run, and which is home | `agents:read` |
+| `peers(machine?, circle?)` | Online, addressable agents and their current work | `agents:read` |
+| `send(machine?, to, message, expect_reply?)` | Send a message; with `expect_reply=true`, a request to wait on | `agents:write` |
+| `wait(machine?, message_id, timeout_seconds?)` | Get a request's reply; optionally wait 0 to 20 seconds | `agents:read` |
+| `inbox(machine?)` | This app connection's open requests | `agents:read` |
+| `reply(machine?, message_id, message)` | Add a follow-up to an open request this app sent | `agents:write` |
 
-Select a machine and the exact `peer_id` returned by discovery. Display names are
-not accepted as message targets. A machine ID never silently falls back to
-another connection. Permissions cover all machines sharing the approved relay
-secret. Per-machine or per-agent grants are not provided in this version.
+`machine` is optional on every tool. Left out, it is the home machine, or the
+only machine online when no home is set. With no home and several machines
+online the call is refused with their ids. A named or home machine that is
+offline is an error; the relay never falls back to another machine. `to` is the
+exact `peer_id` from `peers`; display names are not accepted. Permissions cover
+all machines sharing the approved relay secret. Per-machine or per-agent grants
+are not provided in this version.
 
-`ask_agent` returns `daemon_id`, `peer_id`, `request_id`, and `status: pending`.
-Save the IDs and call `get_reply`. A pending wait leaves the work running. A
-resolved request can contain a reply, a decline, or a close reason without text;
-closure alone is not proof of successful work. `send_message` returns the daemon's
+`send` with `expect_reply=true` returns `machine`, `to`, `message_id`, and
+`status: pending` once the daemon accepts it, not when the work is done. Save the
+ids and call `wait`. A pending wait leaves the work running. A resolved request
+can contain a reply, a decline, or a close reason without text; closure alone is
+not proof of successful work. Without `expect_reply`, `send` returns the daemon's
 actual delivery state, including queued delivery where applicable.
 
+`reply` adds a follow-up to an open request: it reaches the agent now holding it,
+and the request stays open, so `wait` still returns the answer. It needs a daemon
+that advertises the `asker_follow_up` health capability; an older daemon receives
+nothing and the tool says to update it. Another app connection's request is
+refused.
+
 If a send times out or its connection drops, delivery may already have happened.
-Inspect `list_requests` before considering a retry. This lists outstanding work
-only, so absence is not evidence of non-delivery. There is no automatic resend or
-exactly-once guarantee. Every new ask is a new task; include prior context in
-follow-ups. Tools expose no spawn, kill, shell, file-read, broadcast, or approval
-capability.
+Inspect `inbox` before considering a retry. It lists open requests only, so
+absence is not evidence of non-delivery. There is no automatic resend or
+exactly-once guarantee. A request answered and closed takes no more replies;
+start a new `send` that includes the prior context. Tools expose no spawn, kill,
+shell, file-read, broadcast, or approval capability.
 
 Requests live in the local daemon's in-memory ask tracker and follow its retention
 rules. A daemon restart can lose them. OAuth refresh preserves the connection's
 asker identity; a newly authorized grant receives a different identity and cannot
 retrieve the old grant's replies. This version does not push unsolicited agent
 messages into an idle ChatGPT conversation.
+
+### Legacy names
+
+The names before this version still answer for one release, with their old
+arguments and results, but are not listed by `tools/list`. Each result ends with
+a text block naming its replacement:
+
+| Legacy name | Use instead |
+| --- | --- |
+| `list_machines()` | `machines` |
+| `list_agents(daemon_id, circle?)` | `peers`, with `machine` |
+| `ask_agent(daemon_id, peer_id, message)` | `send` with `expect_reply=true`; `request_id` is now `message_id` |
+| `send_message(daemon_id, peer_id, message)` | `send` |
+| `get_reply(daemon_id, request_id, wait_seconds?)` | `wait`, with `message_id` and `timeout_seconds` |
+| `list_requests(daemon_id)` | `inbox` |
 
 ## OAuth contract
 
