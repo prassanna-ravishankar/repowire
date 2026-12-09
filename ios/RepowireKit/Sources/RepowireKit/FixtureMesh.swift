@@ -60,7 +60,7 @@ public actor FixtureMesh: MeshService {
         rowSamples: Bool = false,
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
         filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil, trickle: Bool = false,
-        oldAsk: Bool = false, longWork: Bool = false, mail: Bool = true
+        oldAsk: Bool = false, buriedAsk: Bool = false, longWork: Bool = false, mail: Bool = true
     ) {
         self.keyRejected = keyRejected
         self.trickle = trickle
@@ -189,7 +189,7 @@ public actor FixtureMesh: MeshService {
                 id: "inb-h-infra-read", to: "p-infra", name: "infra", text: "Keep staging up until the docs ship.", at: stamp(36),
                 state: "read"),
             Self.humanItem(
-                id: "inb-h-infra-sent", to: "p-infra", name: "infra", text: "Docs ship tomorrow morning.", at: stamp(31), state: "sent"),
+                id: "inb-h-infra-sent", to: "p-infra", name: "infra", text: "Docs ship tomorrow morning.", at: stamp(28), state: "sent"),
         ]
         transcripts = [
             "orchestrator": [
@@ -357,6 +357,21 @@ public actor FixtureMesh: MeshService {
                     InboxItem(
                         id: "inb-old-note-\(index)", kind: "notify", from: "orchestrator", text: "Routine note \(index).",
                         createdAt: stamp(Double(800 - index * 10)), read: true, fromPeerId: "p-orch"))
+            }
+        }
+        if buriedAsk {
+            // An open question in the loaded page, scrolled off by a dozen
+            // notes after it: the open pill's jump.
+            inboxItems.append(
+                InboxItem(
+                    id: "inb-buried-ask", kind: "ask", from: "orchestrator", text: "Should the release notes name the relay fix?",
+                    createdAt: stamp(19), correlationId: "ask-orch-buried", answerable: true, fromPeerId: "p-orch"))
+            for index in 1...12 {
+                inboxItems.append(
+                    InboxItem(
+                        id: "inb-buried-note-\(index)", kind: "notify", from: "orchestrator",
+                        text: "Release step \(index) of 12 is done, and the next one is under way.",
+                        createdAt: stamp(Double(19) - Double(index) / 2), read: true, fromPeerId: "p-orch"))
             }
         }
         if nameless {

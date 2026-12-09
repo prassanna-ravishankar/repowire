@@ -94,6 +94,15 @@ import Testing
         #expect(follow.follows)
     }
 
+    @Test func `the open pill's jump holds the thread where it went`() {
+        var follow = scrolling()
+        follow.jumpedBack()
+        #expect(!follow.follows)
+        let scrolled = follow.arrived(1)
+        #expect(!scrolled)
+        #expect(follow.unseen == 1)
+    }
+
     @Test func `the reader's own send always comes into view`() {
         var follow = scrolling()
         follow.reader(moving: true)
