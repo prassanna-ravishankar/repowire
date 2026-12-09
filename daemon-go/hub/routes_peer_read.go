@@ -344,7 +344,7 @@ func (h *Hub) getPeer(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) getPeerByPane(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	paneID := r.PathValue("pane_id")
-	p, ok := h.reg.GetPeerByPane(paneID)
+	p, ok := h.reg.GetPeerByPane(proto.PaneOf(r.URL.Query().Get("tmux_socket"), paneID))
 	if !ok {
 		writeJSONError(w, http.StatusNotFound, "No peer for pane: "+paneID)
 		return

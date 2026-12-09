@@ -45,6 +45,25 @@ func TestCLIPeerIdentityUsesRegisteredPaneWithoutLazyRegistration(t *testing.T) 
 	}
 }
 
+// A pane id is unique only within its tmux server, so the lookup names the
+// server from $TMUX (#1033). The socket path does not exist: nothing here may
+// reach a live tmux server.
+func TestCLIPeerIdentityNamesTheTmuxServer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/peers/by-pane/%25" || r.URL.Query().Get("tmux_socket") != "/no/such/rwsock" {
+			t.Errorf("request = %s %s", r.Method, r.URL.String())
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"peer_id": "repow-3-current"})
+	}))
+	defer server.Close()
+	t.Setenv("TMUX_PANE", "%25")
+	t.Setenv("TMUX", "/no/such/rwsock,1,0")
+
+	if identity, err := cliPeerIdentity(&client{base: server.URL, http: server.Client()}); err != nil || identity != "repow-3-current" {
+		t.Fatalf("identity = %q, err = %v", identity, err)
+	}
+}
+
 func TestCLIPeerIdentityOutsideTmuxIsAdminIdentity(t *testing.T) {
 	t.Setenv("TMUX_PANE", "")
 	identity, err := cliPeerIdentity(&client{})

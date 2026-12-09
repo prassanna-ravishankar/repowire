@@ -56,7 +56,7 @@ type askRoutesRegistry interface {
 	CheckAccess(ctx context.Context, fromPeer, toPeer string, bypassCircle bool, circle *string) (*proto.Peer, *proto.Peer, error)
 	// GetPeerByPane resolves a tmux-pane-keyed transport (Claude Code / Codex
 	// hooks) to its peer. (nil,false) when no peer owns the pane.
-	GetPeerByPane(pane string) (*proto.Peer, bool)
+	GetPeerByPane(pane proto.Pane) (*proto.Peer, bool)
 	// GetPeer resolves by peer_id (the canonical key). (nil,false) when unknown.
 	GetPeer(id proto.PeerID) (*proto.Peer, bool)
 	// GetPeerByName resolves a display_name within an optional circle scope. Used
@@ -1871,7 +1871,7 @@ func (h *Hub) handlePendingAsks(w http.ResponseWriter, r *http.Request) {
 
 	var resolved proto.PeerID
 	if paneID != "" {
-		p, ok := h.ask.reg.GetPeerByPane(paneID)
+		p, ok := h.ask.reg.GetPeerByPane(proto.PaneOf(q.Get("tmux_socket"), paneID))
 		if !ok {
 			writeJSONError(w, http.StatusNotFound, "No peer for pane: "+paneID)
 			return
@@ -2130,7 +2130,7 @@ func (h *Hub) handleAskHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	var resolved proto.PeerID
 	if paneID != "" {
-		p, ok := h.ask.reg.GetPeerByPane(paneID)
+		p, ok := h.ask.reg.GetPeerByPane(proto.PaneOf(q.Get("tmux_socket"), paneID))
 		if !ok {
 			writeJSONError(w, http.StatusNotFound, "No peer for pane: "+paneID)
 			return

@@ -59,6 +59,7 @@ type RegisterPeerRequest struct {
 	Machine      *string          `json:"machine"`
 	TmuxSession  *string          `json:"tmux_session"`
 	PaneID       *string          `json:"pane_id"`
+	TmuxSocket   *string          `json:"tmux_socket"` // the server PaneID is in (#1033)
 	Backend      proto.AgentType  `json:"backend"`
 	Model        *string          `json:"model"`
 	Circle       *string          `json:"circle"`
@@ -94,6 +95,7 @@ type validateBirthCertificateRequest struct {
 	Backend          proto.AgentType    `json:"backend"`
 	Path             *string            `json:"path"`
 	PaneID           *string            `json:"pane_id"`
+	TmuxSocket       *string            `json:"tmux_socket"` // the server PaneID is in (#1033)
 	AgentPID         *int               `json:"agent_pid"`
 }
 
@@ -212,6 +214,7 @@ func (h *Hub) registerPeerImpl(r *http.Request, req RegisterPeerRequest, persist
 		Model:         req.Model,
 		Path:          req.Path,
 		PaneID:        req.PaneID,
+		TmuxSocket:    req.TmuxSocket,
 		TmuxSession:   req.TmuxSession,
 		Machine:       machine,
 		Role:          role,
@@ -477,7 +480,7 @@ func (h *Hub) handleValidateRuntimeIdentity(w http.ResponseWriter, r *http.Reque
 	}
 	id, _, allocErr := h.reg.AllocateAndRegister(r.Context(), peer.AllocateParams{
 		Circle: circle, Backend: proto.AgentType(cert.Backend), Path: &cert.ProjectPath,
-		PaneID: cert.PaneID, Machine: machine, Role: role, ClaimedPeerID: &peerID,
+		PaneID: cert.PaneID, TmuxSocket: req.TmuxSocket, Machine: machine, Role: role, ClaimedPeerID: &peerID,
 		Metadata: metadata, AgentPID: cert.AgentPID, ParentPID: cert.ParentPID,
 		RuntimeIdentityVerified: true,
 	})

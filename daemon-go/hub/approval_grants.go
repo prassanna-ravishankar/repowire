@@ -132,7 +132,8 @@ func (h *Hub) grantKeyFor(ctx context.Context, metadata map[string]any) (grantKe
 // another peer of that name.
 func (h *Hub) askerPeer(ctx context.Context, metadata map[string]any, session string) (string, bool) {
 	if pane, _ := metadata["pane_id"].(string); pane != "" {
-		if p, ok := h.reg.GetPeerByPane(pane); ok {
+		socket, _ := metadata["tmux_socket"].(string)
+		if p, ok := h.reg.GetPeerByPane(proto.PaneOf(socket, pane)); ok {
 			return string(p.PeerID), true
 		}
 	}

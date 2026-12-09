@@ -218,6 +218,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		Model:         cf.Model,
 		Path:          path,
 		PaneID:        cf.PaneID,
+		TmuxSocket:    cf.TmuxSocket,
 		TmuxSession:   cf.TmuxSession,
 		Machine:       machine,
 		Role:          role,

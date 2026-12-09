@@ -29,10 +29,10 @@ func newAskFakeRegistry(peers ...*proto.Peer) *askFakeRegistry {
 	}
 }
 
-func (r *askFakeRegistry) GetPeerByPane(pane string) (*proto.Peer, bool) {
+func (r *askFakeRegistry) GetPeerByPane(pane proto.Pane) (*proto.Peer, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	p, ok := r.byPane[pane]
+	p, ok := r.byPane[pane.ID]
 	return p, ok
 }
 

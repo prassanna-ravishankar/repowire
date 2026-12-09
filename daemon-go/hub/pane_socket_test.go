@@ -1,0 +1,110 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+
+	"github.com/repowire/repowire/daemon-go/internal/tmuxtest"
+	"github.com/repowire/repowire/daemon-go/peer"
+	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
+)
+
+// registerSocketPeer registers a peer on pane id of the tmux server at socket.
+func registerSocketPeer(t *testing.T, reg *peer.Registry, path, socket, pane string) proto.PeerID {
+	t.Helper()
+	id, _, err := reg.AllocateAndRegister(context.Background(), peer.AllocateParams{
+		Circle: "default", Backend: proto.AgentClaudeCode, Role: proto.RoleAgent, Path: &path,
+		PaneID: &pane, TmuxSocket: &socket, Machine: "test",
+	})
+	if err != nil {
+		t.Fatalf("register %s: %v", path, err)
+	}
+	return id
+}
+
+// A pane dying in one tmux server leaves the peer on the same pane id in
+// another server alone, and does not touch the daemon's own spawn state for a
+// pane that is not in its server (#1033).
+func TestPaneDiedInAnotherServerLeavesNamesakeAlone(t *testing.T) {
+	// The daemon's own server is a real sandbox, reached the way the daemon
+	// reaches tmux (a bare tmux, pinned to the sandbox by tmuxtest's shim).
+	own := tmuxtest.New(t)
+	own.Start()
+	local := service.TmuxServerSocket()
+	if local != proto.CanonicalSocket(own.Socket) {
+		t.Fatalf("daemon socket %q, want the sandbox's %q", local, proto.CanonicalSocket(own.Socket))
+	}
+
+	h := newTestHub(t)
+	mux := http.NewServeMux()
+	var forgotten, cleared []string
+	h.WithLifecycle(NewLifecycleHandler(h.reg, h.transport, fakePaneLister{},
+		func(pane string) { forgotten = append(forgotten, pane) },
+		func(pane string) { cleared = append(cleared, pane) }, proto.CircleBoundarySession))
+	h.Routes(mux)
+
+	a := registerSocketPeer(t, h.reg, "/w/a", "/srv/a", "%3")
+	b := registerSocketPeer(t, h.reg, "/w/b", "/srv/b", "%3")
+
+	if rec := postLifecycle(t, mux, "/hooks/lifecycle/pane-died", paneDiedRequest{PaneID: "%3", TmuxSocket: "/srv/b"}); rec.Code != http.StatusOK {
+		t.Fatalf("pane-died: %d %s", rec.Code, rec.Body.String())
+	}
+	if p, _ := h.reg.GetPeer(a); p.Status == proto.StatusOffline {
+		t.Fatal("server A's %3 went offline for a pane that died in server B")
+	}
+	if p, _ := h.reg.GetPeer(b); p.Status != proto.StatusOffline {
+		t.Fatalf("server B's %%3 should be offline, got %s", p.Status)
+	}
+	if len(forgotten) != 0 || len(cleared) != 0 {
+		t.Fatalf("a foreign server's pane touched the daemon's pane state: forgot %v, cleared %v", forgotten, cleared)
+	}
+
+	// A pane of the daemon's own server still clears its state.
+	c := registerSocketPeer(t, h.reg, "/w/c", local, "%5")
+	if rec := postLifecycle(t, mux, "/hooks/lifecycle/pane-died", paneDiedRequest{PaneID: "%5", TmuxSocket: local}); rec.Code != http.StatusOK {
+		t.Fatalf("pane-died: %d %s", rec.Code, rec.Body.String())
+	}
+	if p, _ := h.reg.GetPeer(c); p.Status != proto.StatusOffline {
+		t.Fatalf("local %%5 should be offline, got %s", p.Status)
+	}
+	if len(forgotten) != 1 || forgotten[0] != "%5" || len(cleared) != 1 || cleared[0] != "%5" {
+		t.Fatalf("local pane state not cleared: forgot %v, cleared %v", forgotten, cleared)
+	}
+}
+
+// GET /peers/by-pane/{id}?tmux_socket= resolves the pane in that server.
+func TestGetPeerByPaneNamesTheServer(t *testing.T) {
+	h := newTestHub(t)
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	a := registerSocketPeer(t, h.reg, "/w/a", "/srv/a", "%3")
+	b := registerSocketPeer(t, h.reg, "/w/b", "/srv/b", "%3")
+	for socket, want := range map[string]proto.PeerID{"/srv/a": a, "/srv/b": b} {
+		resp, err := http.Get(srv.URL + "/peers/by-pane/%253?tmux_socket=" + url.QueryEscape(socket))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var info PeerInfo
+		_ = json.NewDecoder(resp.Body).Decode(&info)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || info.PeerID != want {
+			t.Errorf("by-pane in %s: status %d peer %q, want %q", socket, resp.StatusCode, info.PeerID, want)
+		}
+	}
+	resp, err := http.Get(srv.URL + "/peers/by-pane/%253?tmux_socket=" + url.QueryEscape("/srv/c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("a third server's %%3: status %d, want 404", resp.StatusCode)
+	}
+}

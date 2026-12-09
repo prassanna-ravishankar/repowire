@@ -129,7 +129,7 @@ type restartRegistry struct {
 	offline []proto.PeerID
 }
 
-func (r *restartRegistry) GetPeerByPane(paneID string) (*proto.Peer, bool) {
+func (r *restartRegistry) GetPeerByPane(paneID proto.Pane) (*proto.Peer, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.fakeSpawnRegistry.GetPeerByPane(paneID)

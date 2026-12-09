@@ -33,7 +33,7 @@ import (
 // handlers independently testable without SQLite or a live transport.
 type sessionRegistry interface {
 	// GetPeerByPane resolves a tmux-pane-keyed transport to its peer.
-	GetPeerByPane(pane string) (*proto.Peer, bool)
+	GetPeerByPane(pane proto.Pane) (*proto.Peer, bool)
 	// ResolvePeer resolves a peer id or display_name within an optional
 	// circle scope, never through the human's surface aliases (these routes
 	// change a peer's state); err is the ambiguous-name rejection.
@@ -99,12 +99,14 @@ func (h *Hub) sessionReady(w http.ResponseWriter) bool {
 
 // SessionUpdateRequest mirrors messages.py SessionUpdateRequest.
 type SessionUpdateRequest struct {
-	PeerName  *string        `json:"peer_name,omitempty"`
-	PaneID    *string        `json:"pane_id,omitempty"`
-	Status    *string        `json:"status,omitempty"`
-	TurnState *string        `json:"turn_state,omitempty"`
-	Model     *string        `json:"model,omitempty"`
-	Metadata  map[string]any `json:"metadata,omitempty"`
+	PeerName *string `json:"peer_name,omitempty"`
+	PaneID   *string `json:"pane_id,omitempty"`
+	// TmuxSocket is the server PaneID is in (#1033).
+	TmuxSocket *string        `json:"tmux_socket,omitempty"`
+	Status     *string        `json:"status,omitempty"`
+	TurnState  *string        `json:"turn_state,omitempty"`
+	Model      *string        `json:"model,omitempty"`
+	Metadata   map[string]any `json:"metadata,omitempty"`
 	// NativeName is the runtime's own session name (renames the peer);
 	// NativeTitle a runtime-generated title (seeds an empty description).
 	NativeName  *string `json:"native_name,omitempty"`
@@ -166,7 +168,7 @@ func (h *Hub) handleSessionUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		resolved = p.PeerID
 	case req.PaneID != nil && *req.PaneID != "":
-		p, ok := h.session.reg.GetPeerByPane(*req.PaneID)
+		p, ok := h.session.reg.GetPeerByPane(proto.PaneOf(derefString(req.TmuxSocket), *req.PaneID))
 		if !ok {
 			writeJSONError(w, http.StatusNotFound, "No peer for pane: "+*req.PaneID)
 			return
@@ -281,7 +283,7 @@ func (h *Hub) handleDeliveriesPending(w http.ResponseWriter, r *http.Request) {
 
 	var resolved proto.PeerID
 	if paneID != "" {
-		p, ok := h.session.reg.GetPeerByPane(paneID)
+		p, ok := h.session.reg.GetPeerByPane(proto.PaneOf(q.Get("tmux_socket"), paneID))
 		if !ok {
 			writeJSONError(w, http.StatusNotFound, "No peer for pane: "+paneID)
 			return

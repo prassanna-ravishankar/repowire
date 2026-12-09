@@ -141,7 +141,7 @@ func (h *Hub) handleLinkPane(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusUnprocessableEntity, "name contains invalid characters")
 		return
 	}
-	if existing, ok := h.reg.GetPeerByPane(paneID); ok {
+	if existing, ok := h.reg.GetPeerByPane(service.LocalPane(paneID)); ok {
 		writeJSONError(w, http.StatusConflict, map[string]any{"error": "already_linked", "hint": fmt.Sprintf("Pane %s is already bound to peer %s.", paneID, existing.DisplayName), "peer_id": existing.PeerID})
 		return
 	}
@@ -184,7 +184,7 @@ func (h *Hub) handleLinkPane(w http.ResponseWriter, r *http.Request) {
 	if pane != nil {
 		pid = pane.PID
 	}
-	id, displayName, err := h.reg.AllocateAndRegister(r.Context(), peer.AllocateParams{Circle: circle, Backend: request.Backend, Path: &cwd, PaneID: &paneID, TmuxSession: strPtr(tmuxSession), Machine: machine, Role: proto.RoleAgent, AgentPID: intPtrNonzero(pid)})
+	id, displayName, err := h.reg.AllocateAndRegister(r.Context(), peer.AllocateParams{Circle: circle, Backend: request.Backend, Path: &cwd, PaneID: &paneID, TmuxSocket: strPtr(service.TmuxServerSocket()), TmuxSession: strPtr(tmuxSession), Machine: machine, Role: proto.RoleAgent, AgentPID: intPtrNonzero(pid)})
 	if err != nil {
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return

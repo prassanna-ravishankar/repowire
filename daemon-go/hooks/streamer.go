@@ -121,6 +121,7 @@ func tailTranscript(path, peer, paneID, sessionID, pidPath string) int {
 				"peer": peer, "role": "assistant", "turn_id": turnID,
 				"chunk_index": chunkIndex, "kind": kind, "is_final": false, "pane_id": paneID,
 			}
+			setTmuxSocket(payload)
 			switch kind {
 			case "text":
 				text = stringValue(block, "text")

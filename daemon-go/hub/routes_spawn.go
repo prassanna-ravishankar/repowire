@@ -41,7 +41,7 @@ type spawnRegistry interface {
 	ResolvePeerStrict(identifier string, circle *string) []*proto.Peer
 	AllocateAndRegister(ctx context.Context, p peer.AllocateParams) (proto.PeerID, proto.DisplayName, error)
 	GetPeer(id proto.PeerID) (*proto.Peer, bool)
-	GetPeerByPane(paneID string) (*proto.Peer, bool)
+	GetPeerByPane(pane proto.Pane) (*proto.Peer, bool)
 	UnregisterPeer(ctx context.Context, identifier string, circle *string) (bool, error)
 	ClosePeer(ctx context.Context, id proto.PeerID, reason string) (int, error)
 	MarkOffline(ctx context.Context, id proto.PeerID, terminal bool) (int, error)
@@ -350,6 +350,7 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 			Backend:     backend,
 			Path:        &resolvedPath,
 			PaneID:      &paneID,
+			TmuxSocket:  strPtr(service.TmuxServerSocket()), // spawned in the daemon's server
 			TmuxSession: &tmux,
 			Machine:     h.spawn.selfMachine,
 			Role:        req.Role,

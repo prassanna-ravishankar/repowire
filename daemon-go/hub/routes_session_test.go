@@ -54,8 +54,8 @@ func (r *sessionFakeRegistry) lookup(name string) *proto.Peer {
 	return nil
 }
 
-func (r *sessionFakeRegistry) GetPeerByPane(pane string) (*proto.Peer, bool) {
-	p, ok := r.byPane[pane]
+func (r *sessionFakeRegistry) GetPeerByPane(pane proto.Pane) (*proto.Peer, bool) {
+	p, ok := r.byPane[pane.ID]
 	return p, ok
 }
 

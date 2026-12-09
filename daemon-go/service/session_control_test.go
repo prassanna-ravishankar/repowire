@@ -37,8 +37,8 @@ func (r *scRegistry) GetPeer(id proto.PeerID) (*proto.Peer, bool) {
 	}
 	return nil, false
 }
-func (r *scRegistry) GetPeerByPane(pane string) (*proto.Peer, bool) {
-	p, ok := r.byPane[pane]
+func (r *scRegistry) GetPeerByPane(pane proto.Pane) (*proto.Peer, bool) {
+	p, ok := r.byPane[pane.ID]
 	return p, ok
 }
 func (r *scRegistry) UnregisterPeer(context.Context, string, *string) (bool, error) {

@@ -36,6 +36,7 @@ import (
 	clienthooks "github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 )
 
 // nameFieldMax caps the name/pane fields on every lifecycle request, matching
@@ -159,12 +160,21 @@ func NewLifecycleHandler(
 // clears the pane's runtime state. It also forgets the pane from the spawn-
 // ownership set so a reused id after a tmux server restart can't match an
 // externally attached peer. No-peer is fine — still clears state and returns ok.
-func (h *LifecycleHandler) HandlePaneDied(ctx context.Context, paneID string) {
-	h.forgetSpawnedPane(paneID)
+// socket names the tmux server the pane died in (#1033): the spawn and runtime
+// state is the daemon's own server's, so a pane of another server leaves it.
+func (h *LifecycleHandler) HandlePaneDied(ctx context.Context, socket, paneID string) {
+	pane := proto.PaneOf(socket, paneID)
+	own := service.TmuxServerSocket()
+	local := pane.Socket == "" || own == "" || pane.Socket == own
+	if local {
+		h.forgetSpawnedPane(paneID)
+	}
 
-	p, ok := h.reg.GetPeerByPane(paneID)
+	p, ok := h.reg.GetPeerByPane(pane)
 	if !ok {
-		h.clearPaneRuntimeState(paneID)
+		if local {
+			h.clearPaneRuntimeState(paneID)
+		}
 		return
 	}
 
@@ -178,7 +188,9 @@ func (h *LifecycleHandler) HandlePaneDied(ctx context.Context, paneID string) {
 	if h.transport != nil {
 		_ = h.transport.Close(p.PeerID)
 	}
-	h.clearPaneRuntimeState(paneID)
+	if local {
+		h.clearPaneRuntimeState(paneID)
+	}
 	log.Printf("pane_died: %s (%s) marked offline", p.DisplayName, paneID)
 }
 
@@ -273,10 +285,10 @@ func (h *LifecycleHandler) HandleSessionClosed(ctx context.Context, sessionName 
 
 // HandleSessionRenamed refreshes peer tmux locators; session-boundary circles
 // follow the renamed session while window-boundary circles remain stable.
-func (h *LifecycleHandler) HandleSessionRenamed(ctx context.Context, newName string, paneIDs []string) int {
+func (h *LifecycleHandler) HandleSessionRenamed(ctx context.Context, socket, newName string, paneIDs []string) int {
 	count := 0
 	for _, paneID := range paneIDs {
-		p, ok := h.reg.GetPeerByPane(paneID)
+		p, ok := h.reg.GetPeerByPane(proto.PaneOf(socket, paneID))
 		if !ok {
 			continue
 		}
@@ -309,9 +321,9 @@ func (h *LifecycleHandler) HandleSessionRenamed(ctx context.Context, newName str
 
 // HandleWindowRenamed refreshes tmux locators without changing circle or display
 // name; window-boundary circles use the stable window id, not its mutable name.
-func (h *LifecycleHandler) HandleWindowRenamed(ctx context.Context, sessionName, newName string, paneIDs []string) {
+func (h *LifecycleHandler) HandleWindowRenamed(ctx context.Context, socket, sessionName, newName string, paneIDs []string) {
 	for _, paneID := range paneIDs {
-		if p, ok := h.reg.GetPeerByPane(paneID); ok {
+		if p, ok := h.reg.GetPeerByPane(proto.PaneOf(socket, paneID)); ok {
 			tmuxSession := sessionName + ":" + newName
 			h.reg.UpdateTmuxSession(ctx, p.PeerID, tmuxSession)
 			if h.updatePlacement != nil {
@@ -329,7 +341,8 @@ func (h *LifecycleHandler) HandleClientDetached(sessionName string) {
 // ---- HTTP wire models (must match the Python pydantic request shapes) ----
 
 type paneDiedRequest struct {
-	PaneID string `json:"pane_id"`
+	PaneID     string `json:"pane_id"`
+	TmuxSocket string `json:"tmux_socket,omitempty"` // the server it died in (#1033)
 }
 
 type sessionClosedRequest struct {
@@ -337,14 +350,16 @@ type sessionClosedRequest struct {
 }
 
 type sessionRenamedRequest struct {
-	NewName string   `json:"new_name"`
-	PaneIDs []string `json:"pane_ids"`
+	NewName    string   `json:"new_name"`
+	PaneIDs    []string `json:"pane_ids"`
+	TmuxSocket string   `json:"tmux_socket,omitempty"`
 }
 
 type windowRenamedRequest struct {
 	SessionName string   `json:"session_name"`
 	NewName     string   `json:"new_name"`
 	PaneIDs     []string `json:"pane_ids"`
+	TmuxSocket  string   `json:"tmux_socket,omitempty"`
 }
 
 type clientDetachedRequest struct {
@@ -366,7 +381,7 @@ func (lh *LifecycleHandler) servePaneDied(w http.ResponseWriter, r *http.Request
 	if !decode(w, r, &req) || !requireName(w, req.PaneID) {
 		return
 	}
-	lh.HandlePaneDied(r.Context(), req.PaneID)
+	lh.HandlePaneDied(r.Context(), req.TmuxSocket, req.PaneID)
 	writeJSON(w, http.StatusOK, okResponse{OK: true})
 }
 
@@ -388,7 +403,7 @@ func (lh *LifecycleHandler) serveSessionRenamed(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusUnprocessableEntity, "invalid field")
 		return
 	}
-	lh.HandleSessionRenamed(r.Context(), req.NewName, req.PaneIDs)
+	lh.HandleSessionRenamed(r.Context(), req.TmuxSocket, req.NewName, req.PaneIDs)
 	writeJSON(w, http.StatusOK, okResponse{OK: true})
 }
 
@@ -401,7 +416,7 @@ func (lh *LifecycleHandler) serveWindowRenamed(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusUnprocessableEntity, "invalid field")
 		return
 	}
-	lh.HandleWindowRenamed(r.Context(), req.SessionName, req.NewName, req.PaneIDs)
+	lh.HandleWindowRenamed(r.Context(), req.TmuxSocket, req.SessionName, req.NewName, req.PaneIDs)
 	writeJSON(w, http.StatusOK, okResponse{OK: true})
 }
 

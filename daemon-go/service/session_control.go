@@ -24,7 +24,7 @@ type controlRegistry interface {
 	ResolvePeerStrict(identifier string, circle *string) []*proto.Peer
 	GetAllPeers() []*proto.Peer
 	GetPeer(id proto.PeerID) (*proto.Peer, bool)
-	GetPeerByPane(pane string) (*proto.Peer, bool)
+	GetPeerByPane(pane proto.Pane) (*proto.Peer, bool)
 	UnregisterPeer(ctx context.Context, identifier string, circle *string) (bool, error)
 }
 
@@ -392,7 +392,7 @@ func (c *SessionControl) awaitSpawnedPeer(ctx context.Context, displayName, circ
 	deadline := time.Now().Add(spawnRegistrationTimeout)
 	for {
 		if paneID != "" {
-			if p, ok := c.reg.GetPeerByPane(paneID); ok && p.Status != proto.StatusOffline {
+			if p, ok := c.reg.GetPeerByPane(LocalPane(paneID)); ok && p.Status != proto.StatusOffline {
 				return p
 			}
 			if time.Now().After(deadline) {
