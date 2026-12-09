@@ -572,4 +572,33 @@ func TestUnansweredSendIsAnnouncedToItsSurface(t *testing.T) {
 	if n := len(tg.framesWhere(func(f map[string]any) bool { return f["type"] == "inbox_resolved" })); n != 1 {
 		t.Fatalf("%d inbox_resolved frames, want only the expired send's", n)
 	}
+
+	// #1090: a send given up undelivered (#1009) is announced too, as lost:
+	// an ask closed undelivered, and mail never taken.
+	undelivered := send(gone.id, "702")
+	if _, closed := s.asks.Close(context.Background(), undelivered, service.CloseUndelivered); !closed {
+		t.Fatal("could not close the send undelivered")
+	}
+	lost := func(ref string) map[string]any {
+		t.Helper()
+		return tg.waitFrame(func(f map[string]any) bool {
+			refs, _ := f["refs"].([]any)
+			return f["type"] == "inbox_resolved" && len(refs) == 1 && refs[0] == ref
+		})
+	}
+	if frame := lost("702"); frame["resolution"] != "lost" || frame["sent_to"] != "gone-claude-code" {
+		t.Fatalf("the undelivered ask's announcement = %+v", frame)
+	}
+	mail, err := s.h.humanSend(context.Background(), s.human, string(gone.id), "deploy?", nil, "", "telegram", "703")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := s.store.InboxItem(context.Background(), mail.ID)
+	if err != nil || item == nil || item.TraceID == "" {
+		t.Fatalf("the mail's item = %+v, %v", item, err)
+	}
+	s.h.inbox.MarkSentLost(context.Background(), item.TraceID, "not taken after 5 tries")
+	if frame := lost("703"); frame["resolution"] != "lost" || frame["reason"] != "not taken after 5 tries" {
+		t.Fatalf("the lost mail's announcement = %+v", frame)
+	}
 }

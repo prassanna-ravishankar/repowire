@@ -271,3 +271,17 @@ func TestForwardWordIsNotACommand(t *testing.T) {
 		t.Fatalf("forwardCommand = %+v %v", fwd, ok)
 	}
 }
+
+// The human's own send reads "No answer" when it went unanswered and "Not
+// delivered" when its agent never took it (#1090).
+func TestResolvedNoteForTheHumansSend(t *testing.T) {
+	for _, c := range []struct{ resolution, reason, want string }{
+		{"expired", "no answer before it expired", "⚠️ No answer from @gone: no answer before it expired."},
+		{"lost", "not taken after 5 tries", "⚠️ Not delivered to @gone: not taken after 5 tries."},
+	} {
+		got := resolvedNote(map[string]any{"sent_to": "gone", "resolution": c.resolution, "reason": c.reason})
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", c.resolution, got, c.want)
+		}
+	}
+}
