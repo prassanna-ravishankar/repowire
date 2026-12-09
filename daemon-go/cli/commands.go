@@ -19,7 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var Version = "0.23.5"
+var Version = "0.23.6"
 
 func Run(argv []string) int {
 	return executeRoot(argv)
