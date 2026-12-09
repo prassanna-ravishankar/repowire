@@ -561,11 +561,20 @@ A message from the human also records where it was sent from, as `surface` on `G
 mode is set before delivery so an immediate recipient reply is retained for
 `POST /asks/{correlation_id}/wait` when the recipient acks. Callers without a registered peer may list
 their outstanding asks with `GET /asks/pending?peer_id=<sender>&direction=outbound`.
+Adding `include=answered` (outbound only, else 400) also lists that sender's closed
+asks the tracker still holds (until the ask TTL, 24h, after each was created: as long
+as `wait` returns their reply). The list is bounded by `limit` (default 50, at most
+500), open asks first and then closed ones, each newest first, with `truncated: true`
+when the bound left some out. Each row then carries `status` (`open`; `answered` for an
+ack, an answer or a reply; `closed` for a decline, cancel, expiry or failed delivery),
+and a closed row its `close_reason`, `responder` and `reply_preview` (the first 200
+characters of the reply). Without `include=answered` the response is unchanged and
+`limit` is ignored.
 The wait endpoint still requires the original sender identity. Such a caller may
 also add a follow-up to an ask it opened with `POST /reply` (`from_peer` its own
 sender id, `message_id` the correlation id): outcome `added`, and the ask stays open.
 The reply is also recorded as a `reply` message to the asker, unread and never pushed, so an asker that stopped waiting reads it in full with `GET /messages/{id}` (or `read`); it carries the ask's `correlation_id`. A `reply` message's text is the reply body (a decline reads `Declined: <reason>`). The `[ack #cid from @x]` frame is only on the wire, and its facts are the message's `kind`, `correlation_id` and `from`. For a cross-machine ask it is recorded on the asker's machine when the result settles there.
-`GET /health` advertises `capabilities.ask_pull_delivery` and `capabilities.asker_follow_up` (the follow-up above) when ask handling is wired.
+`GET /health` advertises `capabilities.ask_pull_delivery`, `capabilities.asker_follow_up` (the follow-up above) and `capabilities.ask_answered_listing` (`include=answered`) when ask handling is wired.
 
 ## Targetless asks and routing
 

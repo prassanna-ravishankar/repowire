@@ -1786,7 +1786,19 @@ type PendingAsk struct {
 	// MessageID is the holder's message for an inbound ask, the id its
 	// reply hint names.
 	MessageID string `json:"message_id,omitempty"`
+	// With include=answered only: open, answered (acked, answered or replied to, with or
+	// without words) or closed (declined, cancelled, expired, not delivered),
+	// and for a closed ask its close reason, who held it and the start of
+	// the reply.
+	Status       string `json:"status,omitempty"`
+	CloseReason  string `json:"close_reason,omitempty"`
+	Responder    string `json:"responder,omitempty"`
+	ReplyPreview string `json:"reply_preview,omitempty"`
 }
+
+// replyPreviewRunes is how much of a reply include=answered shows; wait
+// returns all of it.
+const replyPreviewRunes = 200
 
 // remindsHolder reports whether an open inbound ask is one its holder is
 // reminded of, and counted as owed: never the human's mail, otherwise
@@ -1827,6 +1839,8 @@ func delegationViews(hops []service.Delegation) []DelegationView {
 // PendingAsksResponse mirrors asks.py PendingAsksResponse.
 type PendingAsksResponse struct {
 	Asks []PendingAsk `json:"asks"`
+	// Truncated says include=answered's limit left threads out.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // handlePendingAsks returns open asks for a peer (newest first): inbound,
@@ -1857,6 +1871,14 @@ func (h *Hub) handlePendingAsks(w http.ResponseWriter, r *http.Request) {
 	case "inbound", "outbound", "both":
 	default:
 		writeJSONError(w, http.StatusBadRequest, "direction must be one of: inbound, outbound, both")
+		return
+	}
+	// include=answered (#1114) adds the asker's closed asks, bounded: open
+	// ones first, then closed, each newest first, up to limit. Without it the
+	// response is as it was, limit and all.
+	answered := q.Get("include") == "answered"
+	if answered && direction != "outbound" {
+		writeJSONError(w, http.StatusBadRequest, "include=answered lists an asker's threads: direction must be outbound")
 		return
 	}
 
@@ -1915,9 +1937,49 @@ func (h *Hub) handlePendingAsks(w http.ResponseWriter, r *http.Request) {
 		if dir == "inbound" && h.messages != nil {
 			row.MessageID, _ = h.messages.AskMessageID(r.Context(), string(resolved), ask.CorrelationID)
 		}
+		if answered {
+			row.Status = "open"
+		}
 		out.Asks = append(out.Asks, row)
 	}
+	if answered {
+		for _, ask := range h.ask.asks.ClosedFromPeer(r.Context(), resolved) {
+			out.Asks = append(out.Asks, closedThread(ask))
+		}
+		limit := pageLimit(queryLimit(q, askThreadsDefault), askThreadsDefault, pageMax)
+		if len(out.Asks) > limit {
+			out.Asks, out.Truncated = out.Asks[:limit], true
+		}
+	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// askThreadsDefault is include=answered's limit when the request names none.
+const askThreadsDefault = 50
+
+// closedThread is a closed outbound ask as include=answered lists it.
+func closedThread(ask *service.Ask) PendingAsk {
+	row := PendingAsk{
+		CorrelationID: ask.CorrelationID, FromPeer: string(ask.FromPeerName), ToPeer: string(ask.ToPeerName),
+		Text: ask.Text, CreatedAt: ask.CreatedAt.Format(time.RFC3339Nano), Direction: "outbound",
+		Delegations: delegationViews(ask.Delegations), Status: "closed", CloseReason: ask.CloseReason,
+		Responder: string(ask.ToPeerName),
+	}
+	reply := ""
+	if ask.ReplyText != nil {
+		reply = *ask.ReplyText
+	} else if ask.Answer != nil && ask.Answer.Text != nil {
+		reply = *ask.Answer.Text
+	}
+	switch ask.CloseReason {
+	case "ack", "ack_with_msg", "answered", "reply_to":
+		row.Status = "answered"
+	}
+	if runes := []rune(reply); len(runes) > replyPreviewRunes {
+		reply = string(runes[:replyPreviewRunes]) + "…"
+	}
+	row.ReplyPreview = reply
+	return row
 }
 
 // ----------------------------------------------------------------------------

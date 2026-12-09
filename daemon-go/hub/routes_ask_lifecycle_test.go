@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/repowire/repowire/daemon-go/internal/statetest"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -585,6 +588,96 @@ func TestPullAskImmediateReplyAndUnregisteredOutbound(t *testing.T) {
 	_ = json.NewDecoder(pending.Body).Decode(&list)
 	if pending.StatusCode != 200 || len(list.Asks) != 1 {
 		t.Fatalf("pending: %d %#v", pending.StatusCode, list)
+	}
+}
+
+// include=answered (#1114) adds an asker's closed asks to its outbound list:
+// open first, then closed, each newest first, bounded by limit, a reply
+// shown only in part. Without it the list is as it was.
+func TestOutboundPendingIncludesAnsweredThreads(t *testing.T) {
+	target := peerWith("target-id", "worker", "one", proto.StatusOnline)
+	reg := newAskFakeRegistry(target)
+	transport := &fakeTransport{ackFrame: map[string]any{"status": "injected"}}
+	srv, asks := newAskTestHub(t, reg, transport)
+	openAs := func(asker, text string) string {
+		t.Helper()
+		response := postJSON(t, srv.URL+"/ask", AskRequest{FromPeer: asker, ToPeer: string(target.PeerID), Text: text, ReplyDelivery: "pull"})
+		defer response.Body.Close()
+		var opened AskResponse
+		if response.StatusCode != 200 || json.NewDecoder(response.Body).Decode(&opened) != nil {
+			t.Fatalf("open %q: %d", text, response.StatusCode)
+		}
+		time.Sleep(2 * time.Millisecond) // distinct created_at
+		return opened.CorrelationID
+	}
+	open := func(text string) string { return openAs("external-reader", text) }
+	// Another app's answered ask is never listed for this one.
+	foreign := openAs("other-reader", "not yours")
+	ack := postJSON(t, srv.URL+"/ack", AckRequest{CorrelationID: foreign})
+	ack.Body.Close()
+	answered, cancelled, older, newer := open("answered one"), open("cancelled one"), open("open one"), open("open two")
+	reply := strings.Repeat("é", 250)
+	ack = postJSON(t, srv.URL+"/ack", AckRequest{CorrelationID: answered, Message: &reply})
+	ack.Body.Close()
+	if _, ok := asks.Close(context.Background(), cancelled, "cancelled"); !ok {
+		t.Fatal("cancel")
+	}
+	list := func(query string) (int, string, PendingAsksResponse) {
+		t.Helper()
+		res, err := http.Get(srv.URL + "/asks/pending?peer_id=external-reader&direction=outbound" + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, _ := io.ReadAll(res.Body)
+		var out PendingAsksResponse
+		_ = json.Unmarshal(raw, &out)
+		return res.StatusCode, string(raw), out
+	}
+	ids := func(out PendingAsksResponse) []string {
+		var got []string
+		for _, a := range out.Asks {
+			got = append(got, a.CorrelationID)
+		}
+		return got
+	}
+
+	// The default is unchanged: open asks only, no new fields, limit ignored.
+	code, raw, plain := list("&limit=1")
+	if code != 200 || !reflect.DeepEqual(ids(plain), []string{newer, older}) || strings.Contains(raw, "status") || strings.Contains(raw, "truncated") {
+		t.Fatalf("default list %d %s", code, raw)
+	}
+
+	code, raw, all := list("&include=answered")
+	if code != 200 || !reflect.DeepEqual(ids(all), []string{newer, older, cancelled, answered}) || all.Truncated {
+		t.Fatalf("include=answered %d %s", code, raw)
+	}
+	if all.Asks[0].Status != "open" || all.Asks[0].ReplyPreview != "" || all.Asks[0].CloseReason != "" {
+		t.Fatalf("open row %+v", all.Asks[0])
+	}
+	if c := all.Asks[2]; c.Status != "closed" || c.CloseReason != "cancelled" || c.ReplyPreview != "" {
+		t.Fatalf("cancelled row %+v", c)
+	}
+	if a := all.Asks[3]; a.Status != "answered" || a.CloseReason != "ack_with_msg" || a.Responder != "worker" ||
+		a.ReplyPreview != strings.Repeat("é", replyPreviewRunes)+"…" {
+		t.Fatalf("answered row %+v", a)
+	}
+
+	// The bound keeps open ones first: old answers never push them out.
+	if _, raw, cut := list("&include=answered&limit=3"); !reflect.DeepEqual(ids(cut), []string{newer, older, cancelled}) || !cut.Truncated {
+		t.Fatalf("limit=3 %s", raw)
+	}
+	if _, raw, cut := list("&include=answered&limit=1"); !reflect.DeepEqual(ids(cut), []string{newer}) || !cut.Truncated {
+		t.Fatalf("limit=1 %s", raw)
+	}
+
+	res, err := http.Get(srv.URL + "/asks/pending?peer_id=external-reader&direction=both&include=answered")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("include=answered with direction=both: %d", res.StatusCode)
 	}
 }
 

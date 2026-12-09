@@ -232,9 +232,26 @@ func TestRelayMCPAgentRoundTrip(t *testing.T) {
 	if _, leaked := reply["correlation_id"]; leaked {
 		t.Fatalf("wait answers under the daemon's name too: %v", reply)
 	}
-	if after := r.call(t, "inbox", map[string]any{}); len(after["threads"].([]any)) != 0 {
-		t.Fatalf("an answered thread stayed in inbox: %v", after)
+	// An answered thread stays in inbox (#1114), with the start of its reply,
+	// after any open one.
+	open := r.call(t, "send", map[string]any{"to": r.agentID, "message": "second question", "expect_reply": true})
+	openID, _ := open["message_id"].(string)
+	if frame := r.frame(t); frame["correlation_id"] != openID {
+		t.Fatalf("the agent got %v, not ask %s", frame, openID)
 	}
+	after := r.call(t, "inbox", map[string]any{})
+	listed := after["threads"].([]any)
+	if len(listed) != 2 || after["note"] != nil || after["truncated"] != nil {
+		t.Fatalf("inbox after the answer %v", after)
+	}
+	first, second := listed[0].(map[string]any), listed[1].(map[string]any)
+	if first["message_id"] != openID || first["status"] != "pending" || first["reply_preview"] != nil {
+		t.Fatalf("the open thread is not first: %v", after)
+	}
+	if second["message_id"] != id || second["status"] != "answered" || second["reply_preview"] != "relay-round-trip" || second["responder"] == nil {
+		t.Fatalf("the answered thread %v", second)
+	}
+	r.answer(t, openID, "second done")
 	// Without expect_reply send is a note, with the daemon's delivery state.
 	note := r.call(t, "send", map[string]any{"to": r.agentID, "message": "follow-up-marker"})
 	if note["delivered"] != true || note["message_id"] != nil {

@@ -982,6 +982,23 @@ func (t *AskTracker) PendingForPeer(ctx context.Context, id proto.PeerID, maxRes
 	return candidates, nil
 }
 
+// ClosedFromPeer is every closed ask id sent that the tracker still holds,
+// newest first: an ask stays until its TTL runs out after it was created, as
+// long as wait can still return its reply.
+func (t *AskTracker) ClosedFromPeer(ctx context.Context, id proto.PeerID) []*Ask {
+	t.maybeEvictExpired(ctx)
+	t.mu.Lock()
+	defer t.unlock()
+	var out []*Ask
+	for _, ask := range t.asks {
+		if ask.FromPeerID == id && ask.Closed {
+			out = append(out, ask.clone())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}
+
 // maybeEvictExpired runs TTL eviction if enough wall time has passed since the
 // last sweep.
 func (t *AskTracker) maybeEvictExpired(ctx context.Context) {
