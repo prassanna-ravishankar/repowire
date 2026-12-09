@@ -39,6 +39,45 @@ final class FlowTests: XCTestCase {
         app.buttons["onboarding.connect"].waitToAppear()
     }
 
+    /// A key the relay stops accepting (rotated) says so, and the banner
+    /// takes a new one in place: a key it refuses too shows why, and one it
+    /// takes brings Chat back, same relay, no onboarding.
+    func testARejectedKeyIsReplacedFromTheBanner() {
+        let app = XCUIApplication.fixtures(extra: ["-keyRejected"])
+        app.launch()
+        let banner = app.element("connection.banner").waitToAppear()
+        XCTAssertTrue(banner.label.contains("It may have been rotated"), banner.label)
+        app.buttons["connection.replaceKey"].waitToAppear().tap()
+        let key = app.secureTextFields["replaceKey.key"].waitToAppear()
+        let replace = app.buttons["replaceKey.replace"]
+        XCTAssertFalse(replace.isEnabled, "Nothing to replace with yet")
+        key.tap()
+        key.typeText("rw_wrong_key")
+        replace.tap()
+        app.element("replaceKey.error").waitToAppear()
+        key.tap()
+        key.typeText(XCUIKeyboardKey.delete.rawValue.repeated(12) + "rw_new_demo")
+        replace.tap()
+        app.bubble("Slice 2 is the conversation view").waitToAppear(10)
+        XCTAssertFalse(app.element("connection.banner").exists, "The new key is taken")
+        XCTAssertFalse(app.buttons["onboarding.connect"].exists, "No onboarding")
+    }
+
+    /// Settings replaces the key beside Disconnect, without signing out.
+    func testSettingsReplacesTheKeyInPlace() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.buttons["chat.settings"].waitToAppear().tap()
+        app.element("settings.machine.studio").waitToAppear()
+        app.reveal(app.buttons["settings.replaceKey"]).tap()
+        let key = app.secureTextFields["replaceKey.key"].waitToAppear()
+        key.tap()
+        key.typeText("rw_rotated_demo")
+        app.buttons["replaceKey.replace"].tap()
+        app.secureTextFields["replaceKey.key"].waitToDisappear()
+        XCTAssertTrue(app.element("settings.machine.studio").waitToAppear().exists, "Still connected, in Settings")
+    }
+
     // MARK: Chat
 
     /// Home is the orchestrator's chat; the title says who else needs you.

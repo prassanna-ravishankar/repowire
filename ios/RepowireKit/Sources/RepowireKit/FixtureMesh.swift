@@ -49,16 +49,20 @@ public actor FixtureMesh: MeshService {
     private let excerptOnly: Bool
     private let jobDetailFixture: JobDetailFixture?
     private let agentsHomeFixture: AgentsHomeFixture?
+    /// Every read answers 401, as a relay does to a rotated key.
+    private let keyRejected: Bool
     private var detailTemplateReads = 0
     private var detailStatusReads = 0
     private var detailReportReads = 0
 
     public init(
-        now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false, rowSamples: Bool = false,
+        keyRejected: Bool = false, now: Date = .now, registry: Bool = true, nameless: Bool = false, excerptOnly: Bool = false,
+        rowSamples: Bool = false,
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
         filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil, trickle: Bool = false,
         oldAsk: Bool = false, longWork: Bool = false, mail: Bool = true
     ) {
+        self.keyRejected = keyRejected
         self.trickle = trickle
         self.mail = mail
         self.filesMetadataFixture = filesMetadataFixture
@@ -471,6 +475,7 @@ public actor FixtureMesh: MeshService {
 
     public func validate() async throws {}
     public func peers() async throws -> [Peer] {
+        if keyRejected { throw MeshError.unauthorized }
         // Without the registry each row still names its host.
         guard !registry else { return peerList }
         return peerList.map { peer in
@@ -486,6 +491,7 @@ public actor FixtureMesh: MeshService {
     }
 
     public func events(since: String?) async throws -> [MeshEvent] {
+        if keyRejected { throw MeshError.unauthorized }
         guard let since, let index = log.firstIndex(where: { $0.id == since }) else { return log }
         return Array(log[(index + 1)...])
     }
@@ -499,6 +505,7 @@ public actor FixtureMesh: MeshService {
     public nonisolated func eventStream(since: String?, machine: String?) -> AsyncThrowingStream<MeshEvent, Error> {
         let machine = machine == "studio" ? nil : machine
         return AsyncThrowingStream { continuation in
+            if keyRejected { return continuation.finish(throwing: MeshError.unauthorized) }
             let id = UUID()
             Task { await self.subscribe(id, machine, continuation) }
             continuation.onTermination = { _ in Task { await self.unsubscribe(id) } }
@@ -791,6 +798,7 @@ public actor FixtureMesh: MeshService {
     public func conversation(
         peer: String, zoom: Zoom, types: [ActivityType], cursor: ConversationCursor, limit: Int
     ) async throws -> ConversationPage {
+        if keyRejected { throw MeshError.unauthorized }
         if let filesMetadataFixture, zoom == .direct {
             return try filesMetadataPage(mode: filesMetadataFixture, peer: peer, zoom: zoom)
         }
@@ -872,6 +880,7 @@ public actor FixtureMesh: MeshService {
     }
 
     public func conversations() async throws -> ConversationList {
+        if keyRejected { throw MeshError.unauthorized }
         let asks = openAsks()
         let unread = inboxItems.filter { !$0.read }
         var rows = [

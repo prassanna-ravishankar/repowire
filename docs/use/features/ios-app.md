@@ -81,6 +81,10 @@ Push requires the relay to be configured for APNs; see [Relay](../../operate/rel
 
 If the app crashes, iOS hands its MetricKit crash report to the app on the next launch. Once connected, the app sends it to the orchestrator as a notification beginning `[crash report]`, with the build, the exception and the signal, and Apple's JSON attached (saved under `~/.repowire/attachments/`). Symbolicate the call stack with that build's dSYM. A report that cannot be sent stays on the phone until the next connect. No third-party SDK is involved.
 
+## Replacing the key
+
+After you [rotate the relay key](../../troubleshooting/relay-keys.md), the phone needs the new one. **Settings → Replace key** takes it: paste `relay.api_key` from `~/.repowire/config.yaml`. The app checks it with the same relay first, then replaces the old key in the Keychain. The relay stays, and so do your conversations and notifications, since the app registers for push again with the new key. If the relay stops accepting the key the app holds, a banner says so ("It may have been rotated") and offers **Enter a new key**, which opens the same sheet. A key the relay refuses there is not saved, and the old one stays.
+
 ## Disconnecting
 
 **Settings → Disconnect** removes the key from the device. The daemon and agents keep running. The device's push token stays registered until APNs reports it invalid, which removes it automatically. To remove it sooner:

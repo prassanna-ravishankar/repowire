@@ -3,13 +3,14 @@ import SwiftUI
 import UserNotifications
 
 /// The Settings sheet: pairing (the relay and its key), your machines,
-/// notifications, which orchestrator is yours, and the version.
-/// Disconnecting asks first.
+/// notifications, which orchestrator is yours, and the version. A new key
+/// replaces the old one in place; disconnecting asks first.
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var notifications: UNAuthorizationStatus = .notDetermined
     @State private var confirmSignOut = false
+    @State private var replacing = false
 
     var body: some View {
         NavigationStack {
@@ -91,10 +92,15 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Button("Replace key") { replacing = true }
+                        .foregroundStyle(Theme.Palette.accent)
+                        .accessibilityIdentifier("settings.replaceKey")
                     Button("Disconnect", role: .destructive) { confirmSignOut = true }
                         .accessibilityIdentifier("settings.disconnect")
                 } footer: {
-                    Text("Removes the relay key from this phone. Your daemon and agents keep running.")
+                    Text(
+                        "Replace key takes a new key for this relay and keeps your conversations and notifications. "
+                            + "Disconnect removes the key from this phone. Your daemon and agents keep running.")
                 }
             }
             .listStyle(.insetGrouped)
@@ -105,6 +111,7 @@ struct SettingsView: View {
                 ToolbarItem(placement: .topBarTrailing) { Button(role: .close) { dismiss() } }
             }
             .task { notifications = await Notifications.status() }
+            .sheet(isPresented: $replacing) { ReplaceKeySheet() }
             .confirmationDialog("Disconnect from the relay?", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("Disconnect", role: .destructive) {
                     dismiss()
@@ -139,7 +146,7 @@ struct SettingsView: View {
         case .live: "Live"
         case .connecting: "Connecting"
         case .reconnecting: "Reconnecting"
-        case .failed: "Failed"
+        case .keyRejected: "Key not accepted"
         }
     }
 
