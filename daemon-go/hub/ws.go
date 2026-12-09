@@ -310,30 +310,31 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	h.syncInboxPresence(peerID)
 	h.catchUpInbox(peerID, liveSince)
 
-	// Flush-on-connect: the moment a polling peer (re)connects, drain its durable
-	// queued-delivery queue and replay each row directly onto this connection.
-	// This is the consumer for service/delivery.go's queueNotify producer — a
+	// Flush-on-connect: the moment a polling peer (re)connects, its durable
+	// queued-delivery queue is replayed onto its connection. This is the
+	// consumer for service/delivery.go's queueNotify producer — a
 	// no-live-transport notify is enqueued, and reconnecting drains it here. The
 	// seed gate already guards live deliveries (service/delivery.go's
 	// gateOnSeedSettled); a peer that just completed the connect handshake is
 	// past pending_first_turn registration, so we replay without re-gating.
-	// Best-effort: a write failure stops the replay (a row is deleted only
-	// after its frame is written, so unsent rows survive for the next
-	// reconnect).
+	// The replay runs on the peer's replay worker, as turn-end replays do, so
+	// the read loop below starts at once: a blocked socket never holds back
+	// the acks, pongs and status this connection sends (#1095). A write
+	// failure stops the replay, and rows not taken survive for the next one.
 	//
 	// A spawn's opening message held for this peer goes first, live, and the
 	// queue replays behind it: a follow-up the spawner sent while the runtime
 	// sat at a first-run prompt must not become its first prompt. The live send
 	// waits for its delivery ack, which only the read loop below receives, so
-	// both run beside it. Nothing the read loop handles assumes the replay has
+	// it runs beside it. Nothing the read loop handles assumes the replay has
 	// run; coder/websocket allows the concurrent writes.
 	if h.seedHeldFor(peerID) {
 		go func() {
 			h.seedConnected(h.seedContext(), peerID)
-			h.flushQueuedDeliveries(ctx, conn, peerID, assignedName)
+			h.requestReplay(peerID)
 		}()
 	} else {
-		h.flushQueuedDeliveries(ctx, conn, peerID, assignedName)
+		h.requestReplay(peerID)
 	}
 
 	admission := h.commandAdmissionFor(ctx, sessionID)
