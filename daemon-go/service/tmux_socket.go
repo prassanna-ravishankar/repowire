@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/repowire/repowire/daemon-go/proto"
 )
@@ -11,29 +12,48 @@ import (
 var ownTmuxSocket struct {
 	sync.Mutex
 	env, socket string
+	unknownAt   time.Time // when tmux last gave no answer for env
 }
+
+// tmuxUnknownTTL is how long an unknown answer stands before tmux is asked
+// again: a server started later is seen within it, and a host with no server
+// forks tmux at most once per it rather than on every pane lookup (#1120).
+const tmuxUnknownTTL = 5 * time.Second
+
+// tmuxSocketNow is the clock TmuxServerSocket reads; tests replace it.
+var tmuxSocketNow = time.Now
 
 // TmuxServerSocket is the canonical socket of the tmux server the daemon's own
 // tmux calls reach (spawn, restart, kill, capture): tmux is asked through the
 // same TmuxCommand, so it cannot disagree with them, under launchd or not.
 // "" while no server answers: unknown, so pane matches fall back to the id
 // alone. A known answer is kept for as long as the environment a bare tmux
-// reads to pick its server is the same (in the daemon, for good).
+// reads to pick its server is the same (in the daemon, for good); an unknown
+// one for tmuxUnknownTTL.
 func TmuxServerSocket() string {
 	env := os.Getenv("TMUX") + "\x00" + os.Getenv("TMUX_TMPDIR") + "\x00" + os.Getenv("PATH")
 	ownTmuxSocket.Lock()
 	defer ownTmuxSocket.Unlock()
-	if ownTmuxSocket.socket != "" && ownTmuxSocket.env == env {
-		return ownTmuxSocket.socket
+	if ownTmuxSocket.env == env {
+		if ownTmuxSocket.socket != "" {
+			return ownTmuxSocket.socket
+		}
+		if !ownTmuxSocket.unknownAt.IsZero() && tmuxSocketNow().Sub(ownTmuxSocket.unknownAt) < tmuxUnknownTTL {
+			return ""
+		}
 	}
 	cmd, cancel := TmuxCommand("display-message", "-p", "#{socket_path}")
 	defer cancel()
 	out, err := cmd.Output()
-	if err != nil {
-		return ""
+	socket := ""
+	if err == nil {
+		socket = proto.CanonicalSocket(strings.TrimSpace(string(out)))
 	}
-	ownTmuxSocket.env, ownTmuxSocket.socket = env, proto.CanonicalSocket(strings.TrimSpace(string(out)))
-	return ownTmuxSocket.socket
+	ownTmuxSocket.env, ownTmuxSocket.socket, ownTmuxSocket.unknownAt = env, socket, time.Time{}
+	if socket == "" {
+		ownTmuxSocket.unknownAt = tmuxSocketNow()
+	}
+	return socket
 }
 
 // LocalPane is pane id in the daemon's own tmux server.
