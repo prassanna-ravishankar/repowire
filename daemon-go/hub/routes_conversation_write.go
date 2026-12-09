@@ -13,6 +13,7 @@ package hub
 // Retries are safe: an idempotency key returns the first result.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -277,6 +278,11 @@ func (h *Hub) conversationPost(ctx context.Context, w http.ResponseWriter, req C
 				resp.ID, _ = h.sentItem(ctx, cid)
 				return resp, nil
 			}
+			if answered, _ := result["item_id"].(string); answered != "" && answered != item.ID {
+				// The reply answered another open ask (#1129): name that one.
+				id, peer := h.answeredItem(ctx, cid, item.FromPeerID)
+				return ConversationPostResponse{OK: true, ID: id, Peer: peer, Answered: action, CorrelationID: cid}, nil
+			}
 			peer := ix.place[item.ID]
 			if peer == "" {
 				peer = item.FromPeerID
@@ -350,10 +356,31 @@ func (h *Hub) humanAsk(ctx context.Context, human proto.PeerID, to, text string,
 		// check settles it.
 		resp.Warning = *opened.Error
 	}
+	if opened.Answered != "" {
+		// The send answered an open ask the human holds instead (#1129): it
+		// names that ask's item, never a sent one it does not have.
+		resp.ID, resp.Peer = h.answeredItem(ctx, opened.CorrelationID, to)
+		return resp, nil
+	}
 	if id, peer := h.sentItem(ctx, opened.CorrelationID); id != "" {
 		resp.ID, resp.Peer = id, peer
 	}
 	return resp, nil
+}
+
+// answeredItem is the human's item for the ask cid, answered or not, and the
+// conversation it is placed in; fallback is the peer when it has none.
+func (h *Hub) answeredItem(ctx context.Context, cid, fallback string) (id, peer string) {
+	ix, err := h.convIndex(ctx)
+	if err != nil {
+		return "", fallback
+	}
+	for _, r := range ix.rows {
+		if r.Direction == state.InboxIn && r.Kind == "ask" && r.CorrelationID == cid {
+			return r.ID, cmp.Or(ix.place[r.ID], r.FromPeerID, fallback)
+		}
+	}
+	return "", fallback
 }
 
 // conversationForward passes an item to another agent. An open ask the human

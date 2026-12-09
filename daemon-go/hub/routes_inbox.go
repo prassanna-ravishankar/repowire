@@ -418,7 +418,16 @@ func (h *Hub) replyToInboxItem(ctx context.Context, item *state.InboxItem, req I
 		// receipt on the message the reply was written in.
 		result["sent_item"] = sent.ID
 	}
-	if !sent.Replied {
+	switch {
+	case sent.Answered != "":
+		// The new ask instead answered an open ask the human holds (#1129):
+		// that is what happened, and to which item.
+		result["action"] = sent.Answered
+		result["correlation_id"] = sent.CorrelationID
+		if sent.ID != "" {
+			result["item_id"] = sent.ID
+		}
+	case !sent.Replied:
 		// An agent on another machine still gets an ask.
 		result["action"] = "asked"
 		result["correlation_id"] = sent.CorrelationID
