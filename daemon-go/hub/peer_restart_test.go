@@ -525,6 +525,7 @@ func TestRestartDryRunBuildsCodexResumeFromBinding(t *testing.T) {
 	f := newRestartFixture(t, map[proto.AgentType]string{proto.AgentCodex: "codex --dangerously-bypass-approvals-and-sandbox"})
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	f.h.store = store
+	t.Cleanup(f.h.CloseBackground) // runs before the store's own cleanup (#1099)
 	f.peer.Backend, f.peer.Metadata = proto.AgentCodex, map[string]any{"hook_version": float64(2)}
 	f.rt.args[101] = "codex --full-auto"
 	pid, runtimeID := string(f.peer.PeerID), "019a0000-0000-7000-8000-00000000c0de"

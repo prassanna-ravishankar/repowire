@@ -169,6 +169,7 @@ func TestMCPLegacyNamesAndPeers(t *testing.T) {
 	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
+	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
 	path := "/work/alpha"
 	id, name, err := reg.AllocateAndRegister(context.Background(), peer.AllocateParams{Path: &path, Circle: "default", Backend: proto.AgentClaudeCode, Role: proto.RoleAgent, Metadata: map[string]any{"in_process": true}})
 	if err != nil {
@@ -326,6 +327,7 @@ func TestMCPToolsCallWhoamiIdentity(t *testing.T) {
 	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, RequireAuth: false, AllowUnauthenticatedLocalhost: true})
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
+	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
 	mux := http.NewServeMux()
 	h.Routes(mux)
 	srv := httptest.NewServer(mux)
@@ -520,6 +522,7 @@ func TestMCPRejectedIdentityProofFailsLoud(t *testing.T) {
 	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, AllowUnauthenticatedLocalhost: true})
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
+	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
 	mux := http.NewServeMux()
 	h.Routes(mux)
 	srv := httptest.NewServer(mux)
@@ -626,6 +629,7 @@ func TestRenewRuntimeIdentityWhileConnected(t *testing.T) {
 	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, AllowUnauthenticatedLocalhost: true})
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
+	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
 	mux := http.NewServeMux()
 	h.Routes(mux)
 	srv := httptest.NewServer(mux)

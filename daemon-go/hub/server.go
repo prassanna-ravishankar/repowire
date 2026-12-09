@@ -43,6 +43,9 @@ type Hub struct {
 	replayAckTimeout time.Duration
 	// replayers holds each peer's replay worker (*replayer).
 	replayers sync.Map
+	// bg joins the goroutines that write to the store after their connection
+	// or request has gone (CloseBackground, #1099).
+	bg background
 	// replayWait, when set, replaces defaultReplayWait.
 	replayWait time.Duration
 	// holding maps a replayed row awaiting its receipt (heldKey) to the

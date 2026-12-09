@@ -233,6 +233,7 @@ func TestValidatedRuntimeCertificateRecoversOnlySoftRetirement(t *testing.T) {
 
 	h := newTestHub(t)
 	h.store = store
+	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
 	mux := http.NewServeMux()
 	h.Routes(mux)
 	path, runtimeID := "/work/native", "thread-native"
@@ -440,6 +441,7 @@ func TestRegisterPeerPersistsResumeCapability(t *testing.T) {
 
 	h := newTestHub(t)
 	h.store = store
+	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
 	mux := http.NewServeMux()
 	h.Routes(mux)
 
@@ -484,6 +486,7 @@ func TestRegisterCodexThreadsKeyIdentityOnSessionBinding(t *testing.T) {
 
 	h := newTestHub(t)
 	h.store = store
+	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
 	h.reg.WithSessionIndex(store)
 	mux := http.NewServeMux()
 	h.Routes(mux)

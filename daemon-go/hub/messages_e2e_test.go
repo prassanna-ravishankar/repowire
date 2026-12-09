@@ -57,6 +57,7 @@ func TestMessagesAndDelegationEndToEnd(t *testing.T) {
 	h := newTestHub(t)
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
+	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
 	asks := service.NewAskTracker(0)
 	messages := service.NewMessages(store)
 	delivery := service.NewPeerDelivery(h.reg, h.Router(), h.Transport(), asks, store).WithMessages(messages)

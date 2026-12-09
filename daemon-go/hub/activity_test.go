@@ -55,6 +55,7 @@ func TestActivityAdmissionBindingAndPersistence(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "activity.db")
 	s := statetest.NewStore(t, dbPath)
 	h.store = s
+	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
 	path := t.TempDir()
 	id, _, err := h.reg.AllocateAndRegister(ctx, peer.AllocateParams{Circle: "test", Backend: proto.AgentCodex, Path: &path, Machine: "test-machine", Role: proto.RoleAgent, Provenance: &proto.Provenance{Source: proto.SourceCodexAppServer, Addressable: true}})
 	if err != nil {

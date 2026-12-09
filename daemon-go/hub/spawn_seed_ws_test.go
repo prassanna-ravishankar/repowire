@@ -90,6 +90,7 @@ func TestHeldSeedGoesBeforeTheQueuedFollowUp(t *testing.T) {
 	}
 	h := NewHubWithTransport(reg, transport, "")
 	h.store = store
+	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
 	tmux := &fakeTmux{evidence: map[string]*service.TmuxPaneEvidence{pane: {PaneID: pane, SessionName: "1", TmuxSession: "1:work", CurrentPath: path}}}
 	h.WithSpawn(service.NewSpawnService(tmux, service.NewFileOwnership("test-host", tmux.Probe), nil, nil), reg, nil, "test-host", proto.CircleBoundarySession)
 	asks := service.NewAskTracker(0)

@@ -94,10 +94,12 @@ func newInboxStackWith(t *testing.T, human config.HumanConfig) *inboxStack {
 	t.Cleanup(func() {
 		// As main shuts down, and before the store closes: the clients have
 		// closed their sockets (their cleanups run first), so wait for each
-		// handler's teardown, then join the inbox, delivery and the
-		// registry's goroutines, which can all still write (#839).
+		// handler's teardown, then join the hub's replay workers and receipt
+		// waits (#1099), the inbox, delivery and the registry's goroutines,
+		// which can all still write (#839).
 		srv.Close()
 		h.wsHandlers.Wait()
+		h.CloseBackground()
 		inbox.Close()
 		delivery.Close()
 		reg.Close()
