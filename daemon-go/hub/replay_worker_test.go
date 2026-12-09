@@ -33,9 +33,11 @@ func blockReplays(h *Hub) (arm func(), release chan struct{}, runs *atomic.Int32
 // a later frame on the same socket is applied while the replay still waits
 // (#1010).
 // settle returns once c's connect-time replay has run. Connect returns when
-// the transport is ready, which can be before that replay; the replay runs
-// before the read loop starts, so a frame the read loop applies proves it
-// done. A busy report triggers no replay.
+// the transport is ready, which can be before that replay is requested; the
+// read loop starts after the request, so a frame it applies proves the
+// request made, and the worker runs replays in order, so a run requested
+// after it ends after the connect-time one. A busy report triggers no
+// replay.
 func settle(t *testing.T, s *inboxStack, c *wsClient) {
 	t.Helper()
 	if err := wsjson.Write(context.Background(), c.conn, map[string]any{"type": "status", "status": "busy", "turn_state": "working"}); err != nil {
@@ -43,6 +45,25 @@ func settle(t *testing.T, s *inboxStack, c *wsClient) {
 	}
 	until(t, "the read loop runs", func() bool {
 		p, _ := s.h.reg.GetPeer(c.id)
+		return p.Status == proto.StatusBusy
+	})
+	<-s.h.requestReplay(c.id)
+}
+
+// The connect-time replay runs on the replay worker, so a connection whose
+// replay is stuck on a blocked socket still reads its frames at once (#1095).
+func TestABlockedConnectReplayNeverHoldsTheReadLoop(t *testing.T) {
+	s := newMailStack(t)
+	arm, release, runs := blockReplays(s.h)
+	defer close(release)
+	arm()
+	oc := s.runtime(t, "oc-opencode", "opencode", "")
+	until(t, "the connect-time replay starts", func() bool { return runs.Load() == 1 })
+	if err := wsjson.Write(context.Background(), oc.conn, map[string]any{"type": "status", "status": "busy", "turn_state": "working"}); err != nil {
+		t.Fatal(err)
+	}
+	until(t, "a frame is read while the connect-time replay is stuck", func() bool {
+		p, _ := s.h.reg.GetPeer(oc.id)
 		return p.Status == proto.StatusBusy
 	})
 }
