@@ -1066,6 +1066,8 @@ final class FlowTests: XCTestCase {
         app.reveal(app.buttons["peer.gpu-runner"]).tap()
         app.viewSwitch("Simplified").waitToAppear().tap()
         let field = app.textViews["composer.text"].waitToAppear()
+        // Only text crosses machines: no Attach to offer.
+        XCTAssertFalse(app.buttons["composer.attach"].exists, "No Attach for an agent on another machine")
         field.tap()
         field.typeText("How fast is the relay?")
         app.buttons["composer.send"].tap()
