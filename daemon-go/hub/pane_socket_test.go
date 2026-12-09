@@ -8,8 +8,10 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/repowire/repowire/daemon-go/internal/tmuxtest"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 )
 
 // registerSocketPeer registers a peer on pane id of the tmux server at socket.
@@ -29,6 +31,15 @@ func registerSocketPeer(t *testing.T, reg *peer.Registry, path, socket, pane str
 // another server alone, and does not touch the daemon's own spawn state for a
 // pane that is not in its server (#1033).
 func TestPaneDiedInAnotherServerLeavesNamesakeAlone(t *testing.T) {
+	// The daemon's own server is a real sandbox, reached the way the daemon
+	// reaches tmux (a bare tmux, pinned to the sandbox by tmuxtest's shim).
+	own := tmuxtest.New(t)
+	own.Start()
+	local := service.TmuxServerSocket()
+	if local != proto.CanonicalSocket(own.Socket) {
+		t.Fatalf("daemon socket %q, want the sandbox's %q", local, proto.CanonicalSocket(own.Socket))
+	}
+
 	h := newTestHub(t)
 	mux := http.NewServeMux()
 	var forgotten, cleared []string
@@ -54,7 +65,6 @@ func TestPaneDiedInAnotherServerLeavesNamesakeAlone(t *testing.T) {
 	}
 
 	// A pane of the daemon's own server still clears its state.
-	local := proto.TmuxServerSocket()
 	c := registerSocketPeer(t, h.reg, "/w/c", local, "%5")
 	if rec := postLifecycle(t, mux, "/hooks/lifecycle/pane-died", paneDiedRequest{PaneID: "%5", TmuxSocket: local}); rec.Code != http.StatusOK {
 		t.Fatalf("pane-died: %d %s", rec.Code, rec.Body.String())

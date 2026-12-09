@@ -392,7 +392,7 @@ func (c *SessionControl) awaitSpawnedPeer(ctx context.Context, displayName, circ
 	deadline := time.Now().Add(spawnRegistrationTimeout)
 	for {
 		if paneID != "" {
-			if p, ok := c.reg.GetPeerByPane(proto.LocalPane(paneID)); ok && p.Status != proto.StatusOffline {
+			if p, ok := c.reg.GetPeerByPane(LocalPane(paneID)); ok && p.Status != proto.StatusOffline {
 				return p
 			}
 			if time.Now().After(deadline) {

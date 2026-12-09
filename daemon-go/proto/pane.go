@@ -1,7 +1,6 @@
 package proto
 
 import (
-	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -79,21 +78,6 @@ func SocketFromTMUX(tmux string) string {
 	return CanonicalSocket(socket)
 }
 
-// TmuxServerSocket is the socket of the tmux server a plain `tmux` command
-// from this process reaches, by tmux's own rule: the one in $TMUX, else
-// "default" in tmux-UID under $TMUX_TMPDIR (or /tmp). Canonical. The daemon's
-// spawned panes live there; a hook or the CLI in a pane names its own server.
-func TmuxServerSocket() string {
-	if socket := SocketFromTMUX(os.Getenv("TMUX")); socket != "" {
-		return socket
-	}
-	dir := os.Getenv("TMUX_TMPDIR")
-	if dir == "" {
-		dir = "/tmp"
-	}
-	return CanonicalSocket(filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), "default"))
-}
-
 // EnvTmuxSocket is the socket of the tmux server this process runs in, from
 // $TMUX, or "" outside tmux. Clients send it with a pane id; unlike
 // TmuxServerSocket it never guesses.
@@ -108,6 +92,3 @@ func PaneLookupPath(id string) string {
 	}
 	return path
 }
-
-// LocalPane is pane id in the server TmuxServerSocket names.
-func LocalPane(id string) Pane { return Pane{Socket: TmuxServerSocket(), ID: id} }

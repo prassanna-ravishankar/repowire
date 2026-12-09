@@ -350,7 +350,7 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 			Backend:     backend,
 			Path:        &resolvedPath,
 			PaneID:      &paneID,
-			TmuxSocket:  strPtr(proto.TmuxServerSocket()), // spawned in the daemon's server
+			TmuxSocket:  strPtr(service.TmuxServerSocket()), // spawned in the daemon's server
 			TmuxSession: &tmux,
 			Machine:     h.spawn.selfMachine,
 			Role:        req.Role,

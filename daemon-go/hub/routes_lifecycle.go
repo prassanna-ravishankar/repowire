@@ -36,6 +36,7 @@ import (
 	clienthooks "github.com/repowire/repowire/daemon-go/hooks"
 	"github.com/repowire/repowire/daemon-go/peer"
 	"github.com/repowire/repowire/daemon-go/proto"
+	"github.com/repowire/repowire/daemon-go/service"
 )
 
 // nameFieldMax caps the name/pane fields on every lifecycle request, matching
@@ -163,7 +164,8 @@ func NewLifecycleHandler(
 // state is the daemon's own server's, so a pane of another server leaves it.
 func (h *LifecycleHandler) HandlePaneDied(ctx context.Context, socket, paneID string) {
 	pane := proto.PaneOf(socket, paneID)
-	local := pane.Socket == "" || pane.Socket == proto.TmuxServerSocket()
+	own := service.TmuxServerSocket()
+	local := pane.Socket == "" || own == "" || pane.Socket == own
 	if local {
 		h.forgetSpawnedPane(paneID)
 	}

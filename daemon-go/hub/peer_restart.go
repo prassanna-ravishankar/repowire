@@ -845,7 +845,7 @@ func (h *Hub) runRestart(ctx context.Context, run *restartRun, plan *restartPlan
 	stage(restartStageRegister)
 	var registered *proto.Peer
 	err = pollUntil(ctx, restartRegisterTimeout, func() bool {
-		p, ok := h.spawn.reg.GetPeerByPane(proto.LocalPane(spawned.PaneID))
+		p, ok := h.spawn.reg.GetPeerByPane(service.LocalPane(spawned.PaneID))
 		if !ok || p.Status == proto.StatusOffline {
 			return false
 		}
