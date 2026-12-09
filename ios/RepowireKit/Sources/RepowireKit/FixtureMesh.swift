@@ -189,7 +189,7 @@ public actor FixtureMesh: MeshService {
                 id: "inb-h-infra-read", to: "p-infra", name: "infra", text: "Keep staging up until the docs ship.", at: stamp(36),
                 state: "read"),
             Self.humanItem(
-                id: "inb-h-infra-sent", to: "p-infra", name: "infra", text: "Docs ship tomorrow morning.", at: stamp(28), state: "sent"),
+                id: "inb-h-infra-sent", to: "p-infra", name: "infra", text: "Docs ship tomorrow morning.", at: stamp(31), state: "sent"),
         ]
         transcripts = [
             "orchestrator": [
@@ -756,6 +756,11 @@ public actor FixtureMesh: MeshService {
     public func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws {
         // The daemon keeps the answer's words: the option's title, as chosen.
         let asked = inboxItems.first { $0.correlationId == correlationId }
+        // As the daemon does: /answer is for a question with a schema; a plain
+        // ask is closed by a reply or an ack.
+        if let asked, asked.question == nil {
+            throw MeshError.server(status: 422, message: "Ask \(correlationId) is not a structured question; use /ack.")
+        }
         // The human's "for this session" leaves a grant, as the daemon does.
         if optionId == "allow_session", let peer = asked?.fromPeerId {
             grants[peer, default: []].append(

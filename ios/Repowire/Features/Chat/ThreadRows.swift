@@ -547,7 +547,9 @@ struct AskCard: View {
 
     private func answer(_ answer: AskAnswer) {
         guard let cid = item.correlationId else { return }
-        Task { await model.answer(correlationId: cid, optionId: answer.optionId, outcome: answer.outcome, text: answer.text) }
+        Task {
+            await model.answer(correlationId: cid, itemId: item.id, optionId: answer.optionId, outcome: answer.outcome, text: answer.text)
+        }
     }
 }
 

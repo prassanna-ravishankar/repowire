@@ -245,6 +245,31 @@ final class FlowTests: XCTestCase {
         app.element("composer.replyTo").waitToDisappear()
     }
 
+    /// The composer answers a question only while it is the newest message.
+    /// Once newer messages bury it, a send is a plain message, even on a new
+    /// visit; the question's own Reply attaches it again.
+    func testABuriedQuestionIsAnsweredOnlyByItsReply() {
+        let app = XCUIApplication.fixtures()
+        app.launch()
+        app.chat(with: "infra")
+        let card = app.element("question.ask-infra-1").waitToAppear()
+        app.element("composer.replyTo").waitToAppear()
+        app.element("composer.reply.dismiss").tap()
+        app.element("composer.replyTo").waitToDisappear()
+        let field = app.textViews["composer.text"]
+        field.tap()
+        field.typeText("Unrelated: is the backup done?")
+        app.buttons["composer.send"].tap()
+        app.bubble("Unrelated: is the backup done?").waitToAppear(10)
+        XCTAssertTrue(card.exists, "A plain send leaves the question open")
+        app.chat(with: "orchestrator")
+        app.chat(with: "infra")
+        app.element("question.ask-infra-1").waitToAppear()
+        XCTAssertFalse(app.element("composer.replyTo").waitForExistence(timeout: 2), "A buried question doesn't take the composer")
+        app.reveal(app.buttons["question.reply"]).tap()
+        app.element("composer.replyTo").waitToAppear()
+    }
+
     /// Expanded shows a waiting approval above its composer as Chat's card,
     /// answered by its chips there; once answered it leaves.
     func testExpandedShowsAnApprovalThatNeedsYouAndItLeavesOnceAnswered() {

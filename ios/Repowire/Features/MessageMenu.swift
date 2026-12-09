@@ -7,7 +7,7 @@ import SwiftUI
 @MainActor @Observable final class ChatContext {
     /// The message the next send replies to (`in_reply_to`).
     var replyTo: ConversationItem?
-    /// The newest open ask the reader chose not to answer from the composer.
+    /// The open ask the reader chose not to answer from the composer.
     var dismissedAsk: String?
     /// Select text, in a sheet.
     var reading: ReadText?
@@ -20,9 +20,10 @@ import SwiftUI
     }
 
     /// What the next send replies to, in an agent's conversation: the
-    /// message chosen, else its newest open ask that takes a written answer,
-    /// unless set aside. Chat and the agent's Expanded view answer the same
-    /// way, as the web does.
+    /// message chosen, else an open ask that takes a written answer when it is
+    /// the newest message, unless set aside. An older one waits for its own
+    /// Reply: the composer never answers a question buried under newer
+    /// messages. Chat and the agent's Expanded view answer the same way.
     func replyTarget(in items: [ConversationItem]) -> ConversationItem? { replyTo ?? openAsk(in: items) }
 
     /// The reply chip's dismiss: the message chosen, else the open ask.
@@ -37,7 +38,8 @@ import SwiftUI
     }
 
     private func openAsk(in items: [ConversationItem]) -> ConversationItem? {
-        items.last { $0.isOpenAsk && !$0.takesChips && $0.id != dismissedAsk }
+        guard let newest = items.last, newest.isOpenAsk, !newest.takesChips, newest.id != dismissedAsk else { return nil }
+        return newest
     }
 }
 
