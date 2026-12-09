@@ -1,0 +1,244 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/repowire/repowire/daemon-go/config"
+	"gopkg.in/yaml.v3"
+)
+
+// rotateKeyUsage is advanced relay rotate-key's synopsis.
+const rotateKeyUsage = "advanced relay rotate-key [--now] [--keep-shares] [--out-file PATH]"
+
+// relayRotateClient calls the relay's key routes.
+var relayRotateClient = &http.Client{Timeout: 20 * time.Second}
+
+// runRotateKey rotates this machine's relay key (credential plan 3, step 2).
+// The relay mints a successor under the same tenant; the old key keeps
+// working for a 24h overlap, or with --now is revoked once the successor is
+// saved. The tenant's shares and OAuth grants are revoked unless
+// --keep-shares. The new key goes to config.yaml, and with --out-file to a
+// new 0600 file, and is never printed: only its last four characters.
+func runRotateKey(argv []string) int {
+	a := parse(argv, "now", "keep-shares")
+	if len(a.pos) > 0 {
+		return usage(rotateKeyUsage)
+	}
+	now, keepShares, outFile := a.bool("now"), a.bool("keep-shares"), a.string("out-file", "")
+	cfg, err := config.Load()
+	if err != nil {
+		return fatal(err)
+	}
+	if !cfg.Relay.Enabled || cfg.Relay.APIKey == "" {
+		return fatal(errors.New("the relay is not set up on this machine (repowire setup --relay)"))
+	}
+	path := config.Path()
+	data, err := readConfigMap(path)
+	if err != nil {
+		return fatal(err)
+	}
+	if saved, _ := mapChild(data, "relay")["api_key"].(string); saved != cfg.Relay.APIKey {
+		return fatal(errors.New("the relay key in use comes from the environment (REPOWIRE_RELAY__API_KEY or REPOWIRE_API_KEY), not config.yaml; rotate it where it is set"))
+	}
+	// Everything that can be checked before the relay mints a key is: once
+	// it has, the old key is on its way out and the new one must be saved.
+	if err := writableDir(filepath.Dir(path)); err != nil {
+		return fatal(fmt.Errorf("config.yaml cannot be saved: %w", err))
+	}
+	var out *os.File
+	if outFile != "" {
+		if out, err = os.OpenFile(outFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err != nil {
+			return fatal(fmt.Errorf("--out-file: %w", err))
+		}
+		defer out.Close()
+	}
+	base := relayHTTPBase(cfg.Relay.URL)
+	var rotated struct {
+		APIKey          string `json:"api_key"`
+		PreviousExpires string `json:"previous_expires_at"`
+		SharesRevoked   int    `json:"shares_revoked"`
+		GrantsRevoked   int    `json:"grants_revoked"`
+	}
+	if err := relayKeyCall(base, "/api/v1/keys/rotate", cfg.Relay.APIKey, map[string]any{"keep_shares": keepShares}, &rotated); err != nil || rotated.APIKey == "" {
+		if out != nil {
+			_ = os.Remove(outFile)
+		}
+		if err == nil {
+			err = errors.New("the relay answered without a key")
+		}
+		return fatal(fmt.Errorf("rotate: %w; nothing changed", err))
+	}
+	key := rotated.APIKey
+	saved := []string{}
+	if out != nil {
+		if _, err := out.WriteString(key + "\n"); err == nil && out.Sync() == nil {
+			saved = append(saved, outFile)
+		} else {
+			fmt.Fprintf(os.Stderr, "repowire: --out-file: %v\n", err)
+		}
+	}
+	mapChild(data, "relay")["api_key"] = key
+	if err := writeConfigMap(path, data); err != nil {
+		if len(saved) == 0 {
+			// The one disaster path: the relay holds a successor no file
+			// does, and the old key ends. Losing it loses the tenant.
+			fmt.Fprintf(os.Stderr, "repowire: could not save the new relay key (%v). It is printed once, below: put it in relay.api_key now.\n%s\n", err, key)
+			return 1
+		}
+		fmt.Fprintf(os.Stderr, "repowire: config.yaml: %v; the new key is only in %s: put it in relay.api_key\n", err, outFile)
+	} else {
+		saved = append([]string{path}, saved...)
+	}
+	fmt.Printf("Rotated the relay key: the new one ends in %s, saved to %s.\n", lastFour(key), strings.Join(saved, " and "))
+	if keepShares {
+		fmt.Println("Shares and OAuth grants were kept.")
+	} else {
+		fmt.Printf("Revoked %d share link(s) and %d OAuth grant(s).\n", rotated.SharesRevoked, rotated.GrantsRevoked)
+		if rotated.GrantsRevoked > 0 {
+			fmt.Println("Remote MCP clients will ask for consent again.")
+		}
+	}
+	// The daemon must hold the new key before --now revokes the old one, or
+	// this machine is cut off until a restart. A daemon that is not running
+	// starts with the new key.
+	reloaded := true
+	if c, err := newClient(); err == nil {
+		_, err := c.request(http.MethodPost, "/relay/reload-key", map[string]any{})
+		var refused *daemonError
+		switch {
+		case err == nil:
+			fmt.Println("The daemon reconnected with the new key.")
+		case errors.As(err, &refused):
+			reloaded = false
+			fmt.Printf("The daemon did not take the new key (%v); restart it: repowire daemon restart\n", err)
+		default:
+			fmt.Println("The daemon is not running; it will use the new key when it starts.")
+		}
+	}
+	switch {
+	case now && reloaded:
+		var revoked struct {
+			Revoked int `json:"revoked"`
+		}
+		if err := relayKeyCall(base, "/api/v1/keys/revoke-previous", key, nil, &revoked); err != nil {
+			fmt.Printf("The old key was NOT revoked (%v); it works until %s. Run rotate-key --now again to end it.\n", err, rotated.PreviousExpires)
+			return 1
+		}
+		fmt.Println("The old key is revoked.")
+	case now:
+		// The daemon still holds the old key: revoking it now would cut this
+		// machine off until a restart.
+		fmt.Printf("The old key was NOT revoked, because the daemon did not take the new one; it works until %s. Restart the daemon, then run rotate-key --now again.\n", rotated.PreviousExpires)
+		return 1
+	default:
+		fmt.Printf("The old key works until %s.\n", rotated.PreviousExpires)
+	}
+	fmt.Println("Give the new key to every other machine on this relay key (relay.api_key, then repowire daemon restart), the iOS app (Settings, Disconnect, paste) and the dashboard (sign in again).")
+	return 0
+}
+
+// relayHTTPBase is the relay's HTTP base for its ws(s) URL.
+func relayHTTPBase(raw string) string {
+	base := strings.Replace(raw, "wss://", "https://", 1)
+	base = strings.Replace(base, "ws://", "http://", 1)
+	return strings.TrimRight(base, "/")
+}
+
+// relayKeyCall posts body to a relay key route with key in a header and
+// decodes the answer into out. The relay's error text is returned, never
+// the key.
+func relayKeyCall(base, path, key string, body, out any) error {
+	raw, _ := json.Marshal(body)
+	req, err := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := relayRotateClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("relay unreachable: %s", strings.ReplaceAll(err.Error(), key, "REDACTED"))
+	}
+	defer resp.Body.Close()
+	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode != http.StatusOK {
+		var detail struct {
+			Detail string `json:"detail"`
+		}
+		_ = json.Unmarshal(answer, &detail)
+		if detail.Detail == "" {
+			detail.Detail = http.StatusText(resp.StatusCode)
+		}
+		return fmt.Errorf("relay answered %d: %s", resp.StatusCode, detail.Detail)
+	}
+	return json.Unmarshal(answer, out)
+}
+
+func lastFour(key string) string {
+	if len(key) <= 4 {
+		return key
+	}
+	return key[len(key)-4:]
+}
+
+func readConfigMap(path string) (map[string]any, error) {
+	data := map[string]any{}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := yaml.Unmarshal(raw, &data); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return data, nil
+}
+
+// writeConfigMap replaces path with data in one rename, mode 0600: a crash
+// leaves the old file or the new one, never half of either.
+func writeConfigMap(path string, data map[string]any) error {
+	raw, err := yaml.Marshal(data)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.yaml")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// writableDir reports whether a file can be created in dir.
+func writableDir(dir string) error {
+	tmp, err := os.CreateTemp(dir, ".rotate-check-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	tmp.Close()
+	return os.Remove(name)
+}

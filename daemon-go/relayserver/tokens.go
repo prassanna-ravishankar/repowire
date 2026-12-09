@@ -18,6 +18,10 @@ import (
 type APIKey struct {
 	Key    string `json:"api_key"`
 	UserID string `json:"user_id"`
+	// hash is sha256(Key); ends is when the key stops working (a rotated
+	// key's expiry or revocation), nil for a key with neither.
+	hash string
+	ends *time.Time
 }
 
 type ShareToken struct {
@@ -58,6 +62,12 @@ type tokenStore struct {
 	keyLimit   *clientLimit // new keys, per client; see record
 	keyLog     keyLog       // store failures
 	limitLog   keyLog       // keys left for a later dial by keyLimit
+	// changedKeys holds the records validate must know (keyRegistry.changed):
+	// successors and rotated keys, a handful per rotation. Loaded when the
+	// store opens and kept current by rotation, so validate reads no store.
+	keysMu      sync.RWMutex
+	changedKeys map[string]keyRecord
+	rotateMu    sync.Mutex // serializes rotations and revocations
 }
 
 // errShareStore is a share database failure; callers answer 503 rather than
@@ -65,7 +75,7 @@ type tokenStore struct {
 var errShareStore = errors.New("share store unavailable")
 
 func newTokenStore() *tokenStore {
-	return &tokenStore{shares: map[string]ShareToken{}, homes: map[string]homeRow{}, keys: newMemoryKeys(), keyLimit: newKeyRecordLimit()}
+	return &tokenStore{shares: map[string]ShareToken{}, homes: map[string]homeRow{}, keys: newMemoryKeys(), keyLimit: newKeyRecordLimit(), changedKeys: map[string]keyRecord{}}
 }
 
 func randomID(prefix string, bytes int) string {
@@ -90,11 +100,25 @@ func secretHash(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// validate accepts a well-formed key under its tenant: its own hash's, or
+// for a successor the tenant of the key it replaced. A rotated key works
+// until its expiry or revocation, then never again.
 func (s *tokenStore) validate(key string) (APIKey, bool) {
 	if !strings.HasPrefix(key, "rw_") || len(key) < 10 || len(key) > 512 {
 		return APIKey{}, false
 	}
-	return APIKey{Key: key, UserID: "token-" + secretHash(key)}, true
+	hash := secretHash(key)
+	out := APIKey{Key: key, UserID: "token-" + hash, hash: hash}
+	s.keysMu.RLock()
+	rec, changed := s.changedKeys[hash]
+	s.keysMu.RUnlock()
+	if changed {
+		if end := rec.ends(); end != nil && !time.Now().Before(*end) {
+			return APIKey{}, false
+		}
+		out.UserID, out.ends = rec.TenantID, rec.ends()
+	}
+	return out, true
 }
 
 // defaultShareTTL is the lifetime of a share made without one. A link used to

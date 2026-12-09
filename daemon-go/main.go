@@ -602,6 +602,7 @@ func runDaemon() {
 	// Cross-machine circles: the relay client serves the /remote API in-process
 	// and carries this daemon's requests to the owner's other machines.
 	if relayClient != nil {
+		h.WithRelayKeySwap(relayClient.SetKey)
 		if err := h.WithRemote(ctx, relayClient, selfMachine); err != nil {
 			log.Printf("WARNING cross-machine circles disabled: %v", err)
 		} else {

@@ -38,6 +38,30 @@ type keyRegistry interface {
 	// ensure stores rec unless its hash is stored already, and returns the
 	// stored record either way: the first record of a key wins.
 	ensure(ctx context.Context, rec keyRecord) (keyRecord, error)
+	// retire stores rec's ExpiresAt and RevokedAt on the stored record of
+	// its hash, which must exist.
+	retire(ctx context.Context, rec keyRecord) error
+	// changed lists the records validate has to know about: a key whose
+	// tenant is not its own hash's (a successor), or that has an expiry or
+	// a revocation. Every other key is valid under its own hash.
+	changed(ctx context.Context) ([]keyRecord, error)
+}
+
+// ends is when a key stops working: its revocation or its expiry,
+// whichever comes first; nil while it has neither.
+func (k keyRecord) ends() *time.Time {
+	switch {
+	case k.RevokedAt == nil:
+		return k.ExpiresAt
+	case k.ExpiresAt == nil || k.RevokedAt.Before(*k.ExpiresAt):
+		return k.RevokedAt
+	}
+	return k.ExpiresAt
+}
+
+// isChanged reports whether validate has to know k (see changed).
+func (k keyRecord) isChanged() bool {
+	return k.TenantID != "token-"+k.KeyHash || k.ExpiresAt != nil || k.RevokedAt != nil
 }
 
 // errKeyIDTaken is a new key whose key_id another key holds.
@@ -74,30 +98,65 @@ func (m *memoryKeys) ensure(_ context.Context, rec keyRecord) (keyRecord, error)
 	return rec, nil
 }
 
+func (m *memoryKeys) retire(_ context.Context, rec keyRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	stored, ok := m.byHash[rec.KeyHash]
+	if !ok {
+		return errKeyUnknown
+	}
+	stored.ExpiresAt, stored.RevokedAt = rec.ExpiresAt, rec.RevokedAt
+	m.byHash[rec.KeyHash] = stored
+	return nil
+}
+
+func (m *memoryKeys) changed(context.Context) ([]keyRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []keyRecord
+	for _, rec := range m.byHash {
+		if rec.isChanged() {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
+}
+
+// errKeyUnknown is a retire of a key the registry has no record of.
+var errKeyUnknown = errors.New("key not recorded")
+
 // sqliteKeys is the registry in the relay's state file, table relay_keys.
 type sqliteKeys struct{ db *sql.DB }
 
 const keysTable = `CREATE TABLE IF NOT EXISTS relay_keys (key_hash TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, key_id TEXT NOT NULL UNIQUE, origin TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER)`
 
-func (k sqliteKeys) lookup(ctx context.Context, hash string) (keyRecord, bool, error) {
-	var stored keyRecord
+const keyColumns = `key_hash,tenant_id,key_id,origin,created_at,expires_at,revoked_at`
+
+func scanKey(row interface{ Scan(...any) error }) (keyRecord, error) {
+	var rec keyRecord
 	var created int64
 	var expires, revoked sql.NullInt64
-	err := k.db.QueryRowContext(ctx, `SELECT key_hash,tenant_id,key_id,origin,created_at,expires_at,revoked_at FROM relay_keys WHERE key_hash=?`, hash).
-		Scan(&stored.KeyHash, &stored.TenantID, &stored.KeyID, &stored.Origin, &created, &expires, &revoked)
+	if err := row.Scan(&rec.KeyHash, &rec.TenantID, &rec.KeyID, &rec.Origin, &created, &expires, &revoked); err != nil {
+		return keyRecord{}, err
+	}
+	rec.CreatedAt = time.Unix(0, created).UTC()
+	rec.ExpiresAt, rec.RevokedAt = timeOf(expires), timeOf(revoked)
+	return rec, nil
+}
+
+func (k sqliteKeys) lookup(ctx context.Context, hash string) (keyRecord, bool, error) {
+	stored, err := scanKey(k.db.QueryRowContext(ctx, `SELECT `+keyColumns+` FROM relay_keys WHERE key_hash=?`, hash))
 	if errors.Is(err, sql.ErrNoRows) {
 		return keyRecord{}, false, nil
 	}
 	if err != nil {
 		return keyRecord{}, false, err
 	}
-	stored.CreatedAt = time.Unix(0, created).UTC()
-	stored.ExpiresAt, stored.RevokedAt = timeOf(expires), timeOf(revoked)
 	return stored, true, nil
 }
 
 func (k sqliteKeys) ensure(ctx context.Context, rec keyRecord) (keyRecord, error) {
-	if _, err := k.db.ExecContext(ctx, `INSERT INTO relay_keys(key_hash,tenant_id,key_id,origin,created_at,expires_at,revoked_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(key_hash) DO NOTHING`,
+	if _, err := k.db.ExecContext(ctx, `INSERT INTO relay_keys(`+keyColumns+`) VALUES(?,?,?,?,?,?,?) ON CONFLICT(key_hash) DO NOTHING`,
 		rec.KeyHash, rec.TenantID, rec.KeyID, rec.Origin, rec.CreatedAt.UnixNano(), nanos(rec.ExpiresAt), nanos(rec.RevokedAt)); err != nil {
 		return keyRecord{}, err
 	}
@@ -106,6 +165,34 @@ func (k sqliteKeys) ensure(ctx context.Context, rec keyRecord) (keyRecord, error
 		err = sql.ErrNoRows
 	}
 	return stored, err
+}
+
+func (k sqliteKeys) retire(ctx context.Context, rec keyRecord) error {
+	res, err := k.db.ExecContext(ctx, `UPDATE relay_keys SET expires_at=?, revoked_at=? WHERE key_hash=?`, nanos(rec.ExpiresAt), nanos(rec.RevokedAt), rec.KeyHash)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return errors.Join(errKeyUnknown, err)
+	}
+	return nil
+}
+
+func (k sqliteKeys) changed(ctx context.Context) ([]keyRecord, error) {
+	rows, err := k.db.QueryContext(ctx, `SELECT `+keyColumns+` FROM relay_keys WHERE tenant_id <> 'token-' || key_hash OR expires_at IS NOT NULL OR revoked_at IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []keyRecord
+	for rows.Next() {
+		rec, err := scanKey(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
 }
 
 func nanos(t *time.Time) any {

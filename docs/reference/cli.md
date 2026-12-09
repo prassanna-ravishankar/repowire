@@ -611,9 +611,12 @@ The routing config is [`routing`](configuration.md#routing). The offline researc
 ```bash
 repowire advanced relay start [--host HOST] [--port PORT]
 repowire advanced relay generate-key [--user-id ID]
+repowire advanced relay rotate-key [--now] [--keep-shares] [--out-file PATH]
 ```
 
 Run the hosted relay server, or print a new relay API key.
+
+`rotate-key` replaces this machine's relay key. The relay mints a successor under the same tenant, the command saves it to `config.yaml` and, with `--out-file`, to a new file (mode 0600, refused if it exists), and the running daemon reconnects with it. The key is never printed, only its last four characters. The old key keeps working for 24 hours, so the owner's other machines, the iOS app and the dashboard can move over; `--now` revokes it once the daemon holds the new one. Share links and OAuth grants made under the old key are revoked, so remote MCP clients ask for consent again; `--keep-shares` keeps both. A key set in the environment is refused: rotate it where it is set. See [Relay key rotation](../troubleshooting/relay-keys.md).
 
 ## Old names
 

@@ -1,29 +1,53 @@
 # Relay key rotation
 
-The hosted relay at `repowire.io` authenticates your daemon via an API key stored in `~/.repowire/config.yaml` under `relay.api_key`. The key is auto-generated the first time you run `repowire daemon run --relay` (or `repowire setup --relay`).
+The daemon authenticates to the relay with the key in `~/.repowire/config.yaml` under `relay.api_key`. `repowire setup --relay` generates it the first time. The key is the tenant: whoever holds it reaches every machine connected with it, through the relay tunnel.
 
 ## Rotating the key
 
-There is no one-shot rotation command in the MVP. Manual steps:
+```bash
+repowire advanced relay rotate-key --out-file ~/new-relay-key
+```
 
-1. Stop the daemon.
-2. Edit `~/.repowire/config.yaml` and remove the `relay.api_key` line (keep `relay.enabled: true` and `relay.url`).
-3. Restart the daemon (`repowire daemon run --relay` or the installed service).
-4. The daemon registers fresh against the relay and writes a new `relay.api_key` back to the config file.
+The relay mints a new key under the same tenant, so your machines, conversations and push notifications stay where they are. The command:
 
-The dashboard cookie tied to the old key is invalidated. Anyone with a stale dashboard session will need to re-enter the key.
+1. saves the new key to `config.yaml`, and with `--out-file` to a new file (mode 0600) you can move into a password manager and then delete;
+2. tells the running daemon to reconnect with it, with no restart;
+3. prints only the new key's last four characters, never the key.
+
+The old key keeps working for 24 hours. Within that window, give the new key to everything else that uses the old one:
+
+- **Each other machine on this key:** put the new key in its `relay.api_key`, then `repowire daemon restart`.
+- **The iOS app:** Settings, Disconnect, then paste the new key. The app has no way to pick it up by itself: anything that handed out the new key to a holder of the old one would hand it to whoever leaked it.
+- **The dashboard:** sign in again with the new key.
+
+After 24 hours the relay refuses the old key and closes whatever still uses it. A daemon still on the old key logs that its key expired or was revoked.
+
+Share links and OAuth grants made under the old key are revoked, so remote MCP clients (such as a claude.ai connector) ask for consent again. Keep them with `--keep-shares`.
 
 ## Key compromised
 
-If you have reason to believe the key was exposed (committed to a public repo, pasted in a screenshot), rotate immediately. Until you do, anyone with the key can reach your local daemon over the relay tunnel.
+If the key was exposed (committed to a public repo, pasted in a screenshot), rotate with `--now`:
+
+```bash
+repowire advanced relay rotate-key --now --out-file ~/new-relay-key
+```
+
+The old key is revoked as soon as this daemon holds the new one, and its other connections are closed at once. Phones registered for push stay bound to your relay account, not the key: check the daemon's `GET /push/devices` and remove any you don't know (`DELETE /push/devices/{token}`). If the daemon could not take the new key, the old one is left working (otherwise this machine would be cut off): restart the daemon and run `rotate-key --now` again, which also ends any earlier key still in its overlap.
 
 The relay terminates TLS and reads the tunneled HTTP requests and responses it routes. It does not carry traffic between daemons. The dashboard tunnel exposes your local HTTP API to anyone authenticated with the key, on every machine connected with it.
 
+## When something goes wrong
+
+- **The key comes from the environment** (`REPOWIRE_RELAY__API_KEY` or `REPOWIRE_API_KEY`): `rotate-key` refuses, since it cannot save the new key there. Rotate where the variable is set.
+- **`config.yaml` cannot be written after the relay minted the key:** the key is in the `--out-file` if you gave one. With neither saved, the command prints the key once, because the old key is about to end: put it in `relay.api_key` straight away.
+- **409 "this key was rotated":** a key in its overlap cannot rotate again. Rotate its successor, the one in `config.yaml`.
+
 ## Self-hosted relay
 
-If you're running your own relay (`repowire advanced relay start`), the same flow applies, just against your relay's config. The hosted relay's behavior is not special — both flows write the same `relay.api_key` field.
+A self-hosted relay (`repowire advanced relay start`) rotates the same way, but only with a state file: `REPOWIRE_RELAY_STATE_DB`, or the OAuth database. A relay without one answers 503, because a restart would forget the rotation, the old key would work again and the new key would start an empty tenant.
 
 ## See also
 
-- [Relay access](../use/features/relay-access.md) — what the relay does and how the tunnel works.
-- [Security posture](../operate/security.md) — what the relay can and can't see.
+- [Relay access](../use/features/relay-access.md): what the relay does and how the tunnel works.
+- [Operate: relay](../operate/relay.md): the key table, limits and storage.
+- [Security posture](../operate/security.md): what the relay can and can't see.

@@ -69,10 +69,18 @@ so new rows are rate-limited per client (3, then one a minute) and overall (20,
 then one a second). Behind Google's load balancer the client address comes from
 the same settings as OAuth registration (`REPOWIRE_RELAY_OAUTH_PROXY_MODE`,
 `REPOWIRE_RELAY_OAUTH_GCLB_FORWARDING_IP`). A key over the limit is recorded on
-a later dial, and a key already in the table costs nothing. The table changes
-nothing yet: the relay accepts and refuses the same keys as before, a dial over
-the limit still connects, and a key whose row cannot be written is still
-accepted. Later releases use it for key rotation and expiry.
+a later dial, and a key already in the table costs nothing. A dial over the
+limit still connects, and a key whose row cannot be written is still accepted.
+
+**Rotation** (`repowire advanced relay rotate-key`, `POST /api/v1/keys/rotate`)
+adds a row for the successor under the old key's tenant, and sets the old key's
+`expires_at` to 24 hours later; ending the overlap early sets `revoked_at`. The
+relay loads the rows that differ from a plain key (a successor, a key with an
+expiry or a revocation) when it starts, and refuses to start if it cannot read
+them, so a rotated key never works again after a restart. When a key ends, the
+relay closes its daemon connections and event streams with close code 4001.
+A rotation spends the same new-key limit, and a relay without a state file
+refuses to rotate (503).
 
 ### Tunneled frame size
 

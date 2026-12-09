@@ -35,6 +35,31 @@ func testKeyRegistry(t *testing.T, reg keyRegistry) {
 	if _, err := reg.ensure(ctx, keyRecord{KeyHash: "h3", TenantID: "token-h3", KeyID: "key_1", Origin: keySeen, CreatedAt: at}); err == nil {
 		t.Fatal("a new key took a key id another key holds")
 	}
+	// changed lists a successor (another tenant) and a retired key, and no
+	// key that is valid under its own hash.
+	if none, err := reg.changed(ctx); err != nil || len(none) != 0 {
+		t.Fatalf("changed before any rotation = %+v, %v; want none", none, err)
+	}
+	successor := keyRecord{KeyHash: "h4", TenantID: "token-h1", KeyID: "key_4", Origin: keyMinted, CreatedAt: at}
+	if _, err := reg.ensure(ctx, successor); err != nil {
+		t.Fatal(err)
+	}
+	expires := at.Add(24 * time.Hour)
+	retired := first
+	retired.ExpiresAt = &expires
+	if err := reg.retire(ctx, retired); err != nil {
+		t.Fatal(err)
+	}
+	if stored, _, _ := reg.lookup(ctx, "h1"); stored.ExpiresAt == nil || !stored.ExpiresAt.Equal(expires) || stored.RevokedAt != nil {
+		t.Fatalf("retired record = %+v; want it to expire at %v", stored, expires)
+	}
+	changed, err := reg.changed(ctx)
+	if err != nil || len(changed) != 2 {
+		t.Fatalf("changed = %+v, %v; want the successor and the retired key", changed, err)
+	}
+	if err := reg.retire(ctx, keyRecord{KeyHash: "nope", ExpiresAt: &expires}); !errors.Is(err, errKeyUnknown) {
+		t.Fatalf("retire of an unknown key = %v, want errKeyUnknown", err)
+	}
 }
 
 func TestKeyRegistryContract(t *testing.T) {

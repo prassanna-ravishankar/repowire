@@ -1592,7 +1592,10 @@ func runUninstall(argv []string) int {
 
 func runRelay(argv []string) int {
 	if len(argv) == 0 {
-		return usage("advanced relay <start|generate-key>")
+		return usage("advanced relay <start|generate-key|rotate-key>")
+	}
+	if argv[0] == "rotate-key" {
+		return runRotateKey(argv[1:])
 	}
 	a := parse(argv[1:])
 	switch argv[0] {
@@ -1611,7 +1614,7 @@ func runRelay(argv []string) int {
 		}
 		return 0
 	default:
-		return usage("advanced relay <start|generate-key>")
+		return usage("advanced relay <start|generate-key|rotate-key>")
 	}
 }
 

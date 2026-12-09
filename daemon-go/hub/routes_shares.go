@@ -51,6 +51,8 @@ func (h *Hub) WithShares(cfg *RelayConfig) *Hub {
 // else ("", "", false). Mirrors Python _relay_http_and_key: wss→https, ws→http,
 // trailing slash trimmed.
 func (h *Hub) relayHTTPAndKey() (string, string, bool) {
+	h.relayMu.RLock()
+	defer h.relayMu.RUnlock()
 	cfg := h.relay
 	if cfg == nil || !cfg.Enabled || cfg.APIKey == "" {
 		return "", "", false
