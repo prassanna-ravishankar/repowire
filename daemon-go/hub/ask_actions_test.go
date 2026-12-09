@@ -139,6 +139,7 @@ func TestWireActionRoutesNeedTheOperatorToken(t *testing.T) {
 	cid := r.ask(t, alpha, beta, "review?")
 	r.h.WithWire(service.NewWire(r.asks, r.store, r.reg, r.store, config.Defaults().Wire.Stuck))
 	r.h.store = r.store
+	t.Cleanup(r.h.CloseBackground) // runs before the store's own cleanup (#1099)
 	route := func(token string) (*httptest.Server, func(headers map[string]string) int) {
 		r.h.authToken = token
 		mux := http.NewServeMux()

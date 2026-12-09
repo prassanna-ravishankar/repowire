@@ -26,6 +26,7 @@ func TestWireViewAuthorizationAndEnvelope(t *testing.T) {
 	h, reg := newMCPTestHub(t, config.MCPHTTPConfig{Enabled: true, AllowUnauthenticatedLocalhost: true})
 	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
 	h.store = store
+	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
 	h.WithWire(service.NewWire(service.NewAskTracker(0), store, reg, store, config.Defaults().Wire.Stuck))
 	mux := http.NewServeMux()
 	h.Routes(mux)

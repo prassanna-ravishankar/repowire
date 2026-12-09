@@ -724,6 +724,9 @@ func runDaemon() {
 	// accepting new connections but does not close already-hijacked sockets. A
 	// live WS read loop can still be running when store.Close() returns; closing
 	// it requires a hub-level socket sweep, which is out of scope for this fix.
+	// The hub's replay workers and receipt waits write to the store and can
+	// mark the human's mail read through the inbox: joined first (#1099).
+	h.CloseBackground()
 	inbox.Close() // joins in-flight surface pushes before the store closes
 	delivery.Close()
 	transport.CloseACP()

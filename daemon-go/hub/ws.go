@@ -329,10 +329,10 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	// it runs beside it. Nothing the read loop handles assumes the replay has
 	// run; coder/websocket allows the concurrent writes.
 	if h.seedHeldFor(peerID) {
-		go func() {
+		h.bg.start(func(context.Context) {
 			h.seedConnected(h.seedContext(), peerID)
 			h.requestReplay(peerID)
-		}()
+		})
 	} else {
 		h.requestReplay(peerID)
 	}
@@ -414,12 +414,19 @@ func (h *Hub) requestReplay(id proto.PeerID) <-chan struct{} {
 	done := r.next
 	if !r.running {
 		r.running = true
-		go h.runReplays(r, id)
+		if !h.bg.start(func(ctx context.Context) { h.runReplays(ctx, r, id) }) {
+			// Shutting down: nothing replays, and nobody waits for it.
+			r.running, r.next = false, nil
+			close(done)
+		}
 	}
 	return done
 }
 
-func (h *Hub) runReplays(r *replayer, id proto.PeerID) {
+// runReplays serves id's pending replay requests, one run at a time. ctx is
+// the hub's background context: CloseBackground cancels it, and a run cut
+// short leaves its rows queued for the next start.
+func (h *Hub) runReplays(ctx context.Context, r *replayer, id proto.PeerID) {
 	for {
 		r.mu.Lock()
 		done := r.next
@@ -430,7 +437,7 @@ func (h *Hub) runReplays(r *replayer, id proto.PeerID) {
 		}
 		r.next = nil
 		r.mu.Unlock()
-		h.replayQueue(context.Background(), id)
+		h.replayQueue(ctx, id)
 		close(done)
 	}
 }
@@ -626,7 +633,10 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 			if err := h.store.CountReplayAttempt(ctx, d.DeliveryID); err != nil {
 				log.Printf("ws: %v", err)
 			}
-			go h.settleHeld(context.WithoutCancel(ctx), key, conn, d, awaitAck)
+			if !h.bg.start(func(ctx context.Context) { h.settleHeld(ctx, key, conn, d, awaitAck) }) {
+				cancelAck()
+				h.holding.CompareAndDelete(key, conn) // kept for the next start
+			}
 			continue
 		}
 		// Delete only after the frame is on the wire.
@@ -639,7 +649,9 @@ func (h *Hub) flushQueuedDeliveries(ctx context.Context, conn *websocket.Conn, i
 		}
 		// The receipt comes in on the read loop this replay runs on, so it is
 		// awaited beside it, never here.
-		go h.settleReplayed(context.WithoutCancel(ctx), id, d, awaitAck)
+		if !h.bg.start(func(ctx context.Context) { h.settleReplayed(ctx, id, d, awaitAck) }) {
+			cancelAck()
+		}
 	}
 }
 

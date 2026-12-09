@@ -546,6 +546,7 @@ func bindSessions(t *testing.T, r *charRig) {
 		r.extra[b.RepowireSessionID] = "<session-" + id + ">"
 	}
 	r.hub.store = store
+	t.Cleanup(r.hub.CloseBackground) // runs before the store's own cleanup (#1099)
 }
 
 func TestAskCharacterization(t *testing.T) {

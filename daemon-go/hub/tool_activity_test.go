@@ -29,6 +29,7 @@ func toolAdmissionMachineFixture(t *testing.T, machine string) (*Hub, *state.Sto
 	path := filepath.Join(t.TempDir(), "tool.db")
 	s := statetest.NewStore(t, path)
 	h.store = s
+	t.Cleanup(h.CloseBackground) // runs before the store's own cleanup (#1099)
 	cwd := t.TempDir()
 	id, _, err := h.reg.AllocateAndRegister(ctx, peer.AllocateParams{Circle: "fixture", Backend: proto.AgentCodex, Path: &cwd, Machine: machine, Role: proto.RoleAgent, Provenance: &proto.Provenance{Source: proto.SourceCodexAppServer, Addressable: true}})
 	if err != nil {

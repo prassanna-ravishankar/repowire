@@ -295,3 +295,45 @@ func TestAReplayedRowIsHeldBeforeItsFrameArrives(t *testing.T) {
 		t.Fatalf("%d of 5 frames arrived while their row was not held", n)
 	}
 }
+
+// CloseBackground ends and joins the hub's store writers before the store
+// closes (#1099): a receipt wait in flight stops at once and keeps its row
+// queued, not held; a replay asked for afterwards runs nothing and is not
+// waited on.
+func TestCloseBackgroundJoinsTheStoreWriters(t *testing.T) {
+	s := newMailStack(t)
+	s.h.replayAckTimeout = 30 * time.Second
+	alpha := s.agent(t, "alpha")
+	id, connect := receiptsAgent(t, s, "beta")
+	sent := s.mail(t, "send", http.StatusOK, map[string]any{"from_peer": string(alpha.id), "to": string(id), "message": "hello"})
+	mid := firstRecipient(t, sent)["message_id"].(string)
+	beta := connect(func(map[string]any) string { return "" }) // no receipt: the wait runs
+	beta.waitFrame(func(f map[string]any) bool { return f["message_id"] == mid })
+	until(t, "the row is held", func() bool { return anyHeld(s.h, id) })
+
+	start := time.Now()
+	s.h.CloseBackground()
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("CloseBackground took %s: it waited out the receipt", took)
+	}
+	if anyHeld(s.h, id) {
+		t.Fatal("the row is still held after CloseBackground")
+	}
+	if n := len(queuedFor(t, s, id)); n != 1 {
+		t.Fatalf("queued = %d, want the row kept for the next start", n)
+	}
+	select {
+	case <-s.h.requestReplay(id):
+	case <-time.After(time.Second):
+		t.Fatal("a replay asked for after CloseBackground is waited on")
+	}
+	// A replay that ran would have counted its attempt before its done.
+	for _, d := range queuedFor(t, s, id) {
+		if n := state.ReplayAttempts(d); n != 1 {
+			t.Fatalf("replay attempts after CloseBackground = %d, want 1", n)
+		}
+	}
+	if n := framesOf(beta, mid); n != 1 {
+		t.Fatalf("frames after CloseBackground = %d, want 1", n)
+	}
+}
