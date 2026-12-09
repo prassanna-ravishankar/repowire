@@ -71,16 +71,28 @@ extension XCUIApplication {
             let lines = ["turn.line", "turn.result", "turn.pr"].flatMap {
                 self.descendants(matching: .any).matching(identifier: $0).allElementsBoundByIndex.map(\.frame)
             }
-            return lines.filter { $0.minY >= row.minY && $0.maxY <= field.frame.minY + 1 }.map(\.maxY).reduce(row.maxY, max)
+            return lines.filter { $0.minY >= row.minY && $0.maxY <= self.composerTop(field) + 1 }.map(\.maxY).reduce(row.maxY, max)
         }
         let atEnd = NSPredicate { _, _ in
-            let gap = field.frame.minY - bottom()
+            let gap = self.composerTop(field) - bottom()
             return gap >= 0 && gap <= slack
         }
         let waited = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: atEnd, object: nil)], timeout: 5)
         XCTAssertEqual(
             waited, .completed, "Not at its end \(moment): newest \(newest.frame) ending at \(bottom()), composer \(field.frame)",
             file: file, line: line)
+    }
+
+    /// The top of the composer's row: its field, or a round control taller
+    /// than the field (Send and Attach grow with the text, #936).
+    func composerTop(_ field: XCUIElement) -> CGFloat {
+        let row = field.frame
+        let controls = ["composer.send", "composer.attach"].flatMap { id in
+            buttons.matching(identifier: id).allElementsBoundByIndex.map(\.frame).filter {
+                abs($0.maxY - row.maxY) < 60 && $0.minY < row.maxY
+            }
+        }
+        return controls.map(\.minY).reduce(row.minY, min)
     }
 
     /// The composer on screen: Chat and an agent's Expanded view each have

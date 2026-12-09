@@ -915,7 +915,7 @@ final class FlowTests: XCTestCase {
             // The bar starts at the approval waiting above the composer, and
             // while you type, at the composer (the cards step aside).
             let needs = app.element("agent.needsYou")
-            func gap() -> CGFloat { (needs.exists ? needs.frame.minY : field.frame.minY) - newest.frame.maxY }
+            func gap() -> CGFloat { (needs.exists ? needs.frame.minY : app.composerTop(field)) - newest.frame.maxY }
             func settled() -> CGFloat {
                 var last = gap()
                 for _ in 0..<10 {
@@ -932,7 +932,7 @@ final class FlowTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(opening, 0, "The newest row clears the composer at \(size)")
             field.tap()
             app.keyboards.firstMatch.waitToAppear()
-            // Typing, the bar's top is the composer, its field 2 pt inside it.
+            // Typing, the bar's top is the composer row, 2 pt inside it.
             XCTAssertEqual(settled(), opening, accuracy: needs.exists ? 1 : 3, "At its end with the keyboard up at \(size)")
             // A tap on the work ends editing; the run's text is not a row's
             // button, so nothing folds.
