@@ -26,14 +26,23 @@ extension XCUIApplication {
             "Chat did not switch to \(name)")
     }
 
-    /// Taps a tab. After scrolling, iOS 26 minimizes the tab bar to the current
-    /// tab only; scrolling back up brings the others back.
+    /// Taps a tab and waits for its screen. After scrolling, iOS 26 minimizes
+    /// the tab bar to the current tab only; scrolling back up brings the others
+    /// back. The wait is on what the screen shows, not the tab button's
+    /// isSelected: on a slow runner that lagged the switch (#1074).
     func tab(_ name: String) {
         let button = tabBars.buttons[name]
         if !button.waitForExistence(timeout: 1) { swipeDown() }
         button.waitToAppear().tap()
-        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: button)
-        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed, "\(name) tab did not become selected after its tap")
+        let screen: XCUIElement
+        switch name {
+        case "Agents": screen = navigationBars["Agents"]
+        case "Chat": screen = buttons["chat.switcher"]
+        default: return XCTFail("No screen known for the \(name) tab")
+        }
+        // Hittable, not just there: a tab's screen can stay in the tree behind another.
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"), object: screen)
+        XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 20), .completed, "\(name) did not show its screen after its tab's tap")
     }
 
     /// Some text of the thread is on screen, between the navigation bar and
