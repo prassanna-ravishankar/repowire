@@ -139,6 +139,11 @@ public enum MeshError: LocalizedError, Equatable {
             case 404: "That isn't there any more."
             case 413: "That file is too big to send. Attachments can be up to 10 MB."
             case 507: "Your computer's attachment space is full. Old attachments clear out after a while."
+            // A conflict says which in its own sentence: an ask held on
+            // another machine (held_elsewhere), one handed on (ask_delegated),
+            // a job's ask, or a name two agents share. A bare code or nothing
+            // keeps the name sentence, the 409 the app met first.
+            case 409 where message.contains(" "): message
             case 409: "More than one agent has that name."
             case 429: "Already nudged in the last 10 minutes."
             case 500..<600: "Something went wrong on your computer's side."
