@@ -197,12 +197,15 @@ private struct DoneCard: View {
     }
 
     /// The command wrapping only at its spaces: each word's characters
-    /// joined by a word joiner (U+2060), so `./...` never breaks inside. A
-    /// word wider than the line still breaks.
+    /// joined by a word joiner (U+2060), so `./...` never breaks inside, and
+    /// a zero-width space after each space. Without it, line breaking never
+    /// breaks before "." or "/" even after a space (UAX #14, LB13), so
+    /// `-race ./...` is one unit and breaks mid-word when it doesn't fit.
+    /// A word wider than the line still breaks.
     static func unbroken(_ command: String) -> String {
         command.split(separator: " ", omittingEmptySubsequences: false)
             .map { $0.map(String.init).joined(separator: "\u{2060}") }
-            .joined(separator: " ")
+            .joined(separator: " \u{200B}")
     }
 
     private static func verdict(_ passed: Bool?) -> (word: String, symbol: String, tint: Color) {
