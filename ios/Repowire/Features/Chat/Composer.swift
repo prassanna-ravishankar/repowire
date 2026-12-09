@@ -11,17 +11,13 @@ nonisolated struct PendingAttachment: Equatable, Identifiable {
     var contentType: String
     var preview: UIImage?
 
-    /// Photos leave the library as JPEG at most 2048 points on the long side:
-    /// what an agent needs to see, a fraction of a camera original. Decoding and
-    /// resizing run off the main thread.
+    /// Photos leave the library as PhotoUpload makes them: JPEG, 2048 pixels on
+    /// the long edge at most, upright, without EXIF. Decoding and resizing run
+    /// off the main thread.
     @concurrent
     nonisolated static func photo(_ data: Data) async -> PendingAttachment? {
-        guard let image = UIImage(data: data) else { return nil }
-        let longSide = max(image.size.width, image.size.height)
-        let scale = min(1, 2048 / longSide)
-        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-        let resized = UIGraphicsImageRenderer(size: size).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
-        guard let jpeg = resized.jpegData(compressionQuality: 0.8) else { return nil }
+        guard let (jpeg, image) = PhotoUpload.jpeg(data) else { return nil }
+        let resized = UIImage(cgImage: image)
         let stamp = Date.now.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false)).replacingOccurrences(
             of: ":", with: "")
         return PendingAttachment(

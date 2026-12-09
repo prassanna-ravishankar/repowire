@@ -393,7 +393,16 @@ public struct RelayAPI: MeshService {
         body.append(data)
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))
         request.httpBody = body
+        request.timeoutInterval = Self.uploadTimeout(bytes: body.count)
         return try Self.decoder.decode(AttachmentRef.self, from: await self.data(for: request))
+    }
+
+    /// How long an upload may wait for its answer. URLSession's request timeout
+    /// counts only data arriving, never data sent, so a steady upload on a weak
+    /// uplink failed at 60 s mid-body (#896). This allows 60 s plus the body at
+    /// 8 KB/s, up to 5 minutes; reads keep the 60 s default.
+    public static func uploadTimeout(bytes: Int) -> TimeInterval {
+        min(300, 60 + Double(bytes) / 8192)
     }
 
     public func answer(correlationId: String, optionId: String?, outcome: String?, text: String?) async throws {
