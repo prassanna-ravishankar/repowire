@@ -66,6 +66,10 @@ The old key is revoked as soon as this daemon holds the new one, and its other c
 
 The relay terminates TLS and reads the tunneled HTTP requests and responses it routes. It does not carry traffic between daemons. The dashboard tunnel exposes your local HTTP API to anyone authenticated with the key, on every machine connected with it.
 
+## Is anything still using the old key?
+
+The relay logs each request that carries a rotated or revoked key, with its tenant, key id, route and the caller's network, never the key: `relay: refused a revoked key: …`. On the hosted relay these lines are what the operator checks after a rotation. On a self-hosted relay, grep its log for `refused a revoked key` or `refused an expired key`. A line from a network that isn't yours means someone else holds the old key: the rotation has already shut them out, so check the push devices listed above.
+
 ## When something goes wrong
 
 - **The key comes from the environment** (`REPOWIRE_RELAY__API_KEY` or `REPOWIRE_API_KEY`): `rotate-key` refuses, since it cannot save the new key there. Rotate where the variable is set.

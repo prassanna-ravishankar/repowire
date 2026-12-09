@@ -79,6 +79,13 @@ relay loads the rows that differ from a plain key (a successor, a key with an
 expiry or a revocation) when it starts, and refuses to start if it cannot read
 them, so a rotated key never works again after a restart. When a key ends, the
 relay closes its daemon connections and event streams with close code 4001.
+A request that later carries a retired key (expired after its overlap, or
+revoked) is refused with 401, as any bad key is, and is also logged:
+`relay: refused a revoked key: key <key_id> of <tenant>, on "<route pattern>",
+from <network>`. The network is a /24 (IPv4) or /48 (IPv6), and the route is
+the pattern, never the path, which can hold a key. The key itself is never
+logged. Each key is logged at most once a minute, and the next line counts the
+refusals in between. Other refused keys are not logged.
 A rotation spends the same new-key limit, and a relay without a state file
 refuses to rotate (503).
 
