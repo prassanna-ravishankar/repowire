@@ -21,7 +21,7 @@ The relay mints a new key under the same tenant, so your machines, conversations
   (no name) (sandbox), last registered 2026-12-01T09:00:00Z, token 81c2…
 ```
 
-"Last registered" is refreshed each time the app starts. Nothing is removed for you.
+"Last registered" is refreshed each time the app starts. Nothing is removed for you. Each daemon keeps its own push registrations, so the list covers only the machine you run the command on: on every other machine of this key, check its `GET /push/devices` too.
 
 The old key keeps working for 24 hours. Within that window, give the new key to everything else that uses the old one:
 
