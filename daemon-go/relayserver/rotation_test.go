@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -287,7 +288,7 @@ func TestAFailedRevocationStillReturnsTheKey(t *testing.T) {
 // rotates nothing.
 func TestARotationNamesItsOverlap(t *testing.T) {
 	server, _ := rotationRelay(t, 24*time.Hour)
-	for _, bad := range []int64{0, -5, 24*3600 + 1} {
+	for _, bad := range []int64{0, -5, 24*3600 + 1, 9e15, math.MaxInt64, math.MinInt64} {
 		status, out := keyCall(t, server.URL, "/api/v1/keys/rotate", "rw_overlap-bad-key-with-entropy", map[string]any{"overlap_seconds": bad})
 		if status != http.StatusBadRequest || out["api_key"] != nil {
 			t.Fatalf("overlap_seconds %d = %d %v; want 400 and no key", bad, status, out)
@@ -314,3 +315,21 @@ func TestARotationNamesItsOverlap(t *testing.T) {
 }
 
 func fmtString(v any) string { s, _ := v.(string); return s }
+
+// overlapFor checks the seconds before multiplying: no value wraps into the
+// accepted range.
+func TestOverlapForNeverWraps(t *testing.T) {
+	was := keyOverlap
+	keyOverlap = 24 * time.Hour
+	t.Cleanup(func() { keyOverlap = was })
+	for _, n := range []int64{9e15, math.MaxInt64, math.MaxInt64 / int64(time.Second), math.MinInt64, 86401} {
+		if d, ok := overlapFor(&n); ok {
+			t.Fatalf("overlapFor(%d) = %s, accepted; want refused", n, d)
+		}
+	}
+	for n, want := range map[int64]time.Duration{1: time.Second, 86400: 24 * time.Hour} {
+		if d, ok := overlapFor(&n); !ok || d != want {
+			t.Fatalf("overlapFor(%d) = %s, %v; want %s", n, d, ok, want)
+		}
+	}
+}

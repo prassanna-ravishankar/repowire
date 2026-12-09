@@ -26,11 +26,12 @@ func overlapFor(seconds *int64) (time.Duration, bool) {
 	if seconds == nil {
 		return keyOverlap, true
 	}
-	d := time.Duration(*seconds) * time.Second
-	if *seconds < 1 || d > keyOverlap {
+	// Bounded before the multiply: a huge value would wrap time.Duration to
+	// any value, a past expiry or a short one that passes the cap.
+	if *seconds < 1 || *seconds > int64(keyOverlap/time.Second) {
 		return 0, false
 	}
-	return d, true
+	return time.Duration(*seconds) * time.Second, true
 }
 
 var (
