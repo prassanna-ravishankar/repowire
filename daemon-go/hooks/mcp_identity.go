@@ -1,13 +1,12 @@
 package hooks
 
 import (
-	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"time"
+
+	"github.com/repowire/repowire/daemon-go/birthcert"
 )
 
 // MCPIdentity resolves or lazily registers the runtime hosting the stdio shim.
@@ -168,14 +167,7 @@ func validateCertificateIdentityWithCert(backend, cwd, paneID string, agentPID i
 	if cert, ok := ReadPaneRuntimeMetadata(paneID)["birth_certificate"].(map[string]any); ok {
 		certificates = append(certificates, cert)
 	}
-	safeBackend := strings.NewReplacer("/", "-", "\\", "-").Replace(backend)
-	paths, _ := filepath.Glob(filepath.Join(paneLogsDir(), "birth-"+safeBackend+"-"+strconv.Itoa(agentPID)+"-*.json"))
-	for _, path := range paths {
-		var cert map[string]any
-		if raw, err := os.ReadFile(path); err == nil && json.Unmarshal(raw, &cert) == nil {
-			certificates = append(certificates, cert)
-		}
-	}
+	certificates = append(certificates, birthcert.ForPID(backend, agentPID)...)
 	return validateCertificates(backend, cwd, paneID, agentPID, certificates)
 }
 

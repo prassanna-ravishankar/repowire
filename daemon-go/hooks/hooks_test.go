@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/repowire/repowire/daemon-go/birthcert"
 	"github.com/repowire/repowire/daemon-go/proto"
 )
 
@@ -693,5 +694,49 @@ func TestDaemonPostLogsAFailure(t *testing.T) {
 	logged, _ := io.ReadAll(read)
 	if result != nil || !strings.Contains(string(logged), "POST /events/chat: daemon answered 413: chat turn is larger than 16777216 bytes") {
 		t.Fatalf("result %v, log %q", result, logged)
+	}
+}
+
+// A runtime the daemon started itself (an ACP agent) has no pane and no hook:
+// the daemon keeps its certificate under the agent's pid, and the MCP shim
+// the agent starts, its child, proves the peer with it by its parent pid.
+func TestMCPIdentityUsesTheCertificateKeptForItsParentAgent(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("TMUX_PANE", "")
+	t.Setenv("TMUX", "")
+	t.Setenv("REPOWIRE_BACKEND", "antigravity")
+	t.Setenv("REPOWIRE_CONFIG", filepath.Join(homeDir, "missing-config.yaml"))
+	cert := map[string]any{"nonce": "agy-proof", "peer_id": "repow-agy", "backend": "antigravity", "project_path": mustGetwd(), "agent_pid": os.Getppid()}
+	if err := birthcert.Write("antigravity", os.Getppid(), "daemon", cert); err != nil {
+		t.Fatal(err)
+	}
+	registrations := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/peers/identity/validate":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			sent, _ := body["birth_certificate"].(map[string]any)
+			if sent["nonce"] != "agy-proof" || body["agent_pid"] != float64(os.Getppid()) || body["backend"] != "antigravity" {
+				http.Error(w, "mismatch", http.StatusConflict)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"peer": map[string]any{"peer_id": "repow-agy"}})
+		case "/peers":
+			registrations++
+			http.Error(w, "unexpected registration", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	port, _ := strconv.Atoi(strings.TrimPrefix(server.URL, "http://127.0.0.1:"))
+	t.Setenv("REPOWIRE_DAEMON__HOST", "127.0.0.1")
+	t.Setenv("REPOWIRE_DAEMON__PORT", strconv.Itoa(port))
+
+	identity, proof, _ := MCPIdentityProof()
+	if identity != "repow-agy" || proof != "agy-proof" || registrations != 0 {
+		t.Fatalf("identity=%q proof=%q registrations=%d", identity, proof, registrations)
 	}
 }

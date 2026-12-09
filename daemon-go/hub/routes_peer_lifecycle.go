@@ -393,7 +393,7 @@ func (h *Hub) persistBinding(
 		})
 		return nil
 	}
-	return certEnvelope(cert)
+	return cert.Envelope()
 }
 
 // unregisterPeerImpl is the shared body for POST /peer/unregister and DELETE
@@ -540,7 +540,7 @@ func (h *Hub) handleRenewRuntimeIdentity(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "birth_certificate": certEnvelope(cert)})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "birth_certificate": cert.Envelope()})
 }
 
 func (h *Hub) handleUnregisterPeerBody(w http.ResponseWriter, r *http.Request) {
@@ -719,25 +719,6 @@ func bindingMetadata(m map[string]any) map[string]any {
 		}
 	}
 	return out
-}
-
-// certEnvelope projects a minted certificate into the wire envelope shape Python
-// clients consume (RuntimeIdentityCertificate.as_envelope).
-func certEnvelope(c *state.RuntimeIdentityCertificate) map[string]any {
-	return map[string]any{
-		"nonce":              c.Nonce,
-		"peer_id":            c.PeerID,
-		"display_name":       c.DisplayName,
-		"backend":            c.Backend,
-		"project_path":       c.ProjectPath,
-		"runtime_session_id": c.RuntimeSessionID,
-		"pane_id":            c.PaneID,
-		"agent_pid":          c.AgentPID,
-		"parent_pid":         c.ParentPID,
-		"issued_at":          c.IssuedAt,
-		"expires_at":         c.ExpiresAt,
-		"metadata":           c.Metadata,
-	}
 }
 
 func derefOrNil(s *string) any {

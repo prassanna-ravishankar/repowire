@@ -158,6 +158,25 @@ func (s *Store) MintBirthCertificate(
 	return cert, nil
 }
 
+// Envelope is the certificate as its holder keeps and presents it (the
+// birth_certificate field of registration and renewal answers).
+func (c *RuntimeIdentityCertificate) Envelope() map[string]any {
+	return map[string]any{
+		"nonce":              c.Nonce,
+		"peer_id":            c.PeerID,
+		"display_name":       c.DisplayName,
+		"backend":            c.Backend,
+		"project_path":       c.ProjectPath,
+		"runtime_session_id": c.RuntimeSessionID,
+		"pane_id":            c.PaneID,
+		"agent_pid":          c.AgentPID,
+		"parent_pid":         c.ParentPID,
+		"issued_at":          c.IssuedAt,
+		"expires_at":         c.ExpiresAt,
+		"metadata":           c.Metadata,
+	}
+}
+
 // ValidateBirthCertificate returns the persisted certificate when the caller
 // proves the same runtime. It is deliberately stricter than path lookup: the
 // nonce must match daemon state, backend/path must match the current process,

@@ -651,7 +651,7 @@ func TestRenewRuntimeIdentityWhileConnected(t *testing.T) {
 	renew := func(cert *state.RuntimeIdentityCertificate) (int, map[string]any) {
 		t.Helper()
 		var body bytes.Buffer
-		_ = json.NewEncoder(&body).Encode(map[string]any{"birth_certificate": certEnvelope(cert), "backend": "codex", "path": path})
+		_ = json.NewEncoder(&body).Encode(map[string]any{"birth_certificate": cert.Envelope(), "backend": "codex", "path": path})
 		resp, err := http.Post(srv.URL+"/peers/identity/renew", "application/json", &body)
 		if err != nil {
 			t.Fatal(err)
