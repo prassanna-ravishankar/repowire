@@ -440,7 +440,7 @@ func TestHumansSendWithAttachmentsThatCannotCrossSendsNothing(t *testing.T) {
 				t.Fatalf("send = %d %+v", code, out)
 			}
 			bob.quiet(t, 200*time.Millisecond)
-			if items, _ := alpha.store.ListInbox(context.Background(), state.InboxFilter{}); len(items) != 0 {
+			if items := humansSends(t, alpha); len(items) != 0 {
 				t.Fatalf("the human's conversation recorded %+v", items)
 			}
 		})
