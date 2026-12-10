@@ -412,7 +412,8 @@ private struct Prompt: View {
             HStack(spacing: Theme.Space.xs) {
                 Image(systemName: "arrow.turn.down.right")
                 ExactText(from).fontWeight(.semibold)
-                if let source { ExactText("· \(source)") }
+                // The dot is drawn, not read.
+                if let source { Text("· \(source)").accessibilityLabel(source) }
                 if let date = turn.date {
                     Text(date, format: .dateTime.hour().minute())
                 }

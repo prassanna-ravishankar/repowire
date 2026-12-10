@@ -1045,6 +1045,10 @@ final class FlowTests: XCTestCase {
         app.launch()
         let finished = app.buttons["turn.line"].waitToAppear()
         XCTAssertTrue(finished.label.hasPrefix("Worked 3m · 3 tools · 1 subagent · "), finished.label)
+        // The chevron is drawn, not read: VoiceOver said "Forward" for it.
+        // XCUITest leaves a symbol's name out of a label, so the trace it
+        // leaves is the space before it.
+        XCTAssertFalse(finished.label.hasSuffix(" "), "No chevron in the label: [\(finished.label)]")
         app.chat(with: "backend")
         app.element("question.ask-backend-1").waitToAppear()
         let running = app.buttons["turn.line"].waitToAppear()
@@ -1080,6 +1084,10 @@ final class FlowTests: XCTestCase {
         let turn = app.element("turn.t5").waitToAppear()
         XCTAssertTrue(turn.isHittable, "Opens at the turn")
         XCTAssertTrue(turn.staticTexts["1 tool · 1 subagent"].exists, "Its header counts as Chat's line does")
+        // A prompt's header reads its parts, not the dot between them.
+        let prompt = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'typed in terminal'")).firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        XCTAssertFalse(prompt.label.contains("·"), "No dot read aloud: \(prompt.label)")
     }
 
     /// A turn the agent's timeline doesn't hold (no transcript here) opens
