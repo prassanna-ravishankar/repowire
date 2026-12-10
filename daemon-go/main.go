@@ -662,39 +662,9 @@ func runDaemon() {
 	if relayClient != nil {
 		relayClient.Stop()
 	}
-	// delivery.Close() before reg.Close() is load-bearing: closing PeerDelivery's
-	// closeCh unblocks any deferBroadcastUntilSeedSettled goroutine parked in the
-	// (up to 25s) seed-gate poll, so the registry's Close (which joins
-	// LazyRepairAsync goroutines, which can call back into delivery) doesn't
-	// itself wait out that poll. Both must finish before
-	// store.Close() — either can still touch the DB.
-	//
-	// Known limitation (tracked as repowire-fk4): per-connection WS handler
-	// goroutines spawned by HandleWS are NOT drained here — srv.Shutdown stops
-	// accepting new connections but does not close already-hijacked sockets. A
-	// live WS read loop can still be running when store.Close() returns; closing
-	// it requires a hub-level socket sweep, which is out of scope for this fix.
-	// The hub's replay workers and receipt waits write to the store and can
-	// mark the human's mail read through the inbox: joined first (#1099).
-	// ACP agents are daemon children: stop them while the registry and the
-	// store can still record them offline.
-	acpPeers.Close(context.Background())
-	h.CloseBackground()
-	inbox.Close() // joins in-flight surface pushes before the store closes
-	delivery.Close()
-	exitWatch.Close()
-	reg.Close()
-	// Last before the store closes: the open asks as they stand once every
-	// component that can still change them has stopped (#718). Write-through
-	// already holds them; this stops it and covers any change it missed.
-	flushCtx, flushDone := context.WithTimeout(context.Background(), 5*time.Second)
-	if err := asks.Flush(flushCtx); err != nil {
-		log.Printf("asks: shutdown flush failed, the next start restores the last written state: %v", err)
-	}
-	flushDone()
-	if err := store.Close(); err != nil {
-		log.Printf("close state db: %v", err)
-	}
+	// The shared shutdown order (#1192): see Hub.Shutdown.
+	h.Shutdown(hub.ShutdownParts{ACP: acpPeers, Inbox: inbox, Delivery: delivery, ExitWatch: exitWatch,
+		Registry: reg, Asks: asks, Store: store})
 	log.Printf("hub stopped")
 }
 

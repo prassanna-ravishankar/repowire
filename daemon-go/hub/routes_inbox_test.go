@@ -119,11 +119,7 @@ func newInboxStackWith(t *testing.T, human config.HumanConfig) *inboxStack {
 		s.closeSockets()
 		srv.Close()
 		s.waitHandlers(t, stackHandlerWait)
-		h.CloseBackground()
-		inbox.Close()
-		delivery.Close()
-		reg.Close()
-		_ = store.Close()
+		h.Shutdown(ShutdownParts{Inbox: inbox, Delivery: delivery, Registry: reg, Store: store})
 	})
 	return s
 }
