@@ -83,8 +83,10 @@ but not the human.
   again when home is back." Nothing is queued.
 - **Forward.** Forwarding an item to an agent on another machine sends it
   on, quoted, as a new message from the human. An open ask you hold is not
-  handed across machines yet: it stays yours to answer, and surfaces say
-  "Copy sent to @x; still yours to answer" (`kept_ask` in the response).
+  handed to another machine yet: it stays yours to answer, and surfaces say
+  "Copy sent to @x; still yours to answer" (`kept_ask` in the response). An
+  ask from an agent on another machine can be handed to an agent here, by
+  the human or by the agent holding it: the answer goes back to the asker.
 - **Broadcasts** do not carry the human across machines. An agent's
   broadcast reaches its own shared circle only.
 

@@ -77,7 +77,11 @@ func (h *Hub) delegateAsk(ctx context.Context, cid string, req DelegateRequest) 
 	if ask.Closed {
 		return DelegateResponse{}, routeErr(http.StatusGone, fmt.Sprintf("Ask %s is already closed", cid))
 	}
-	if proto.IsRemotePeerID(ask.FromPeerID) || proto.IsRemotePeerID(ask.ToPeerID) {
+	// An ask from another machine moves between holders here: it keeps its
+	// correlation id, so whoever closes it, the close guard settles it back
+	// to its asker's machine (guardRemoteClose). One held on another machine
+	// cannot be moved from here (#812).
+	if proto.IsRemotePeerID(ask.ToPeerID) {
 		return DelegateResponse{}, routeErr(http.StatusUnprocessableEntity, "a cross-machine ask cannot be delegated")
 	}
 	if _, _, err := h.remoteAddress(ctx, req.ToPeer); err == nil {
