@@ -111,6 +111,7 @@ func (h *Hub) RemoteHandler() http.Handler {
 	mux.HandleFunc("POST /remote/asks/{id}", h.remoteRead)
 	mux.HandleFunc("POST /remote/settled", h.remoteSettled)
 	mux.HandleFunc("POST /remote/cancel", h.remoteCancel)
+	mux.HandleFunc("POST /remote/attachments", h.remoteAttachment)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if h.remote == nil || relay.RemoteMachine(r.Context()) == "" {
 			writeJSONError(w, http.StatusForbidden, "remote requests come only through the relay")
@@ -159,6 +160,9 @@ type remoteCreateRequest struct {
 	// what it replies to (rfcs/machines.md).
 	Thread    string `json:"thread,omitempty"`
 	InReplyTo string `json:"in_reply_to,omitempty"`
+	// Attachments name files the source uploaded to this machine's store
+	// first (#1134); they ride along at dispatch, as Thread does.
+	Attachments []remoteAttachmentRef `json:"attachments,omitempty"`
 }
 
 type remoteReadRequest struct {
@@ -310,6 +314,11 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 			writeJSONError(w, http.StatusNotFound, "no reachable peer "+req.ToPeer+" for "+req.From.DisplayName)
 			return
 		}
+		attachments, err := h.boundAttachments(req.Attachments)
+		if err != nil {
+			writeJSONError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
 		record, fresh, err := h.store.CreateInbound(ctx, state.RemoteInbound{
 			ID: req.ID, Kind: kind, FromMachine: fromMachine, From: req.From,
 			ToPeerID: string(target.PeerID), Text: req.Text, CreatedAt: created,
@@ -326,7 +335,7 @@ func (h *Hub) remoteCreate(kind string) http.HandlerFunc {
 		if fresh {
 			// Dispatch is not cut short by the caller going away: a send
 			// abandoned halfway is exactly the ambiguity to avoid.
-			if record, read, err = h.dispatchRemote(context.WithoutCancel(ctx), record, target, req.Thread, req.InReplyTo); err != nil {
+			if record, read, err = h.dispatchRemote(context.WithoutCancel(ctx), record, target, req.Thread, req.InReplyTo, attachments); err != nil {
 				writeJSONError(w, http.StatusInternalServerError, "outcome not recorded: "+err.Error())
 				return
 			}
@@ -359,7 +368,7 @@ func deliverySender(from state.RemotePrincipal, machine string) string {
 // stays open for its recipient (the TTL ends it if nothing came through) and
 // a notify settles uncertain. A failed write is an error, so the source
 // treats the outcome as unknown rather than trusting a receipt nobody kept.
-func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, target *proto.Peer, thread, inReplyTo string) (state.RemoteInbound, bool, error) {
+func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, target *proto.Peer, thread, inReplyTo string, attachments []map[string]any) (state.RemoteInbound, bool, error) {
 	// Inside the relay's own deadline, so the source hears the outcome.
 	ctx, cancel := context.WithTimeout(ctx, remoteWaitCap)
 	defer cancel()
@@ -379,7 +388,7 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 				inReplyTo = sent.ID
 			}
 		}
-		res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: sender, ToPeer: string(target.PeerID), Text: record.Text, BypassCircle: true, DeliveryID: record.ID, NoFallbackQueue: true,
+		res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: sender, ToPeer: string(target.PeerID), Text: record.Text, Attachments: attachments, BypassCircle: true, DeliveryID: record.ID, NoFallbackQueue: true,
 			ThreadID: thread, InReplyTo: inReplyTo, SenderID: senderID})
 		switch {
 		case err == nil && res.Queued():
@@ -406,7 +415,7 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 		got, err := h.store.GetInbound(ctx, record.ID)
 		return got, read, err
 	}
-	if _, err := h.registerRemoteAsk(ctx, record, target.DisplayName); err != nil {
+	if _, err := h.registerRemoteAsk(ctx, record, target.DisplayName, attachments); err != nil {
 		if _, serr := h.store.SettleInbound(ctx, record.ID, "not_delivered", nil, time.Now().Unix()); serr != nil {
 			return record, false, serr
 		}
@@ -414,7 +423,7 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 		return got, false, err
 	}
 	_, err := h.ask.delivery.DeliverAsk(ctx, service.DeliverAskParams{
-		FromPeer: sender, ToPeer: string(target.PeerID), Text: record.Text,
+		FromPeer: sender, ToPeer: string(target.PeerID), Text: record.Text, Attachments: attachments,
 		CorrelationID: record.ID, BypassCircle: true, InReplyTo: inReplyTo, SenderID: senderID,
 		// The human's send waits for an agent with no live connection, as
 		// a local one does (#762 item 2).
@@ -457,7 +466,7 @@ func ambiguousSend(err error) bool {
 
 // registerRemoteAsk puts a remote-origin ask in the tracker as a pull ask:
 // the reply stays on the ask for the source to read.
-func (h *Hub) registerRemoteAsk(ctx context.Context, record state.RemoteInbound, toName proto.DisplayName) (string, error) {
+func (h *Hub) registerRemoteAsk(ctx context.Context, record state.RemoteInbound, toName proto.DisplayName, attachments []map[string]any) (string, error) {
 	return h.ask.asks.Register(ctx, service.RegisterAskParams{
 		CorrelationID: record.ID,
 		FromPeerID:    proto.RemotePeerID(record.FromMachine, record.From.PeerID),
@@ -465,6 +474,7 @@ func (h *Hub) registerRemoteAsk(ctx context.Context, record state.RemoteInbound,
 		ToPeerID:      proto.PeerID(record.ToPeerID),
 		ToPeerName:    toName,
 		Text:          record.Text,
+		Attachments:   attachments,
 		ReplyDelivery: "pull",
 		CreatedAt:     time.Unix(record.CreatedAt, 0),
 	})
@@ -586,7 +596,9 @@ func (h *Hub) recoverRemote(ctx context.Context) error {
 		if p, ok := h.reg.GetPeer(proto.PeerID(record.ToPeerID)); ok {
 			name = p.DisplayName
 		}
-		if _, err := h.registerRemoteAsk(ctx, record, name); err != nil {
+		// Delivered at dispatch with its attachments; a restored ask keeps
+		// them, and this registers only one the tracker lost.
+		if _, err := h.registerRemoteAsk(ctx, record, name, nil); err != nil {
 			log.Printf("remote %s: rehydrate: %v", record.ID, err)
 		}
 	}

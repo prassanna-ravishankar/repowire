@@ -423,13 +423,23 @@ func (s *attachmentBindings) publish(ctx context.Context, body io.Reader, filena
 	committed = true
 	return record, nil
 }
-func (s *attachmentBindings) verifiedBytes(id string) ([]byte, attachmentBindingRecord, error) {
+
+// record is this store's record of an instance id, checked, without its
+// bytes.
+func (s *attachmentBindings) record(id string) (attachmentBindingRecord, error) {
 	var r attachmentBindingRecord
 	if !canonicalAttachmentUUID(id) || boundedAttachmentJSON(s.instancesDir, id+".json", &r) != nil {
-		return nil, r, errAttachmentBinding
+		return r, errAttachmentBinding
 	}
 	if r.Version != 1 || r.StoreID != s.id || r.InstanceID != id || r.Basename != id+attachmentExtension(r.Basename) || r.Size < 0 || r.Size > maxAttachmentFileSize || len(r.SHA256) != 64 {
-		return nil, r, errAttachmentBinding
+		return r, errAttachmentBinding
+	}
+	return r, nil
+}
+func (s *attachmentBindings) verifiedBytes(id string) ([]byte, attachmentBindingRecord, error) {
+	r, err := s.record(id)
+	if err != nil {
+		return nil, r, err
 	}
 	f, e := openOwnedAttachment(s.bytesDir, r.Basename, false)
 	if e != nil {

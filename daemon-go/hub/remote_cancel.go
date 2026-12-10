@@ -158,27 +158,39 @@ func (h *Hub) heldRow(ctx context.Context, ask *service.Ask) (state.RemoteOutbou
 // remoteCanCancel reports whether machine takes POST /remote/cancel, from
 // the descriptor it gave the relay.
 func (h *Hub) remoteCanCancel(ctx context.Context, machine string) error {
+	ok, err := h.remoteHas(ctx, machine, RemoteCancelCapability)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%s runs a version that cannot withdraw it", machine)
+	}
+	return nil
+}
+
+// remoteHas reports whether machine's descriptor, as the relay lists it,
+// carries capability; an error when the relay cannot say or the machine is
+// not online.
+func (h *Hub) remoteHas(ctx context.Context, machine, capability string) (bool, error) {
 	link, ok := h.remote.link.(machinesRelay)
 	if !ok {
-		return errors.New("this relay link cannot describe machines")
+		return false, errors.New("this relay link cannot describe machines")
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteListBudget)
 	defer cancel()
 	rows, _, _, err := link.MachineDescriptors(ctx)
 	if err != nil {
-		return fmt.Errorf("the relay did not describe %s (%v)", machine, err)
+		return false, fmt.Errorf("the relay did not describe %s (%v)", machine, err)
 	}
 	for _, row := range rows {
 		if id, _ := row["id"].(string); id != machine {
 			continue
 		}
 		flags, _ := row["capabilities"].(map[string]any)
-		if on, _ := flags[RemoteCancelCapability].(bool); on {
-			return nil
-		}
-		return fmt.Errorf("%s runs a version that cannot withdraw it", machine)
+		on, _ := flags[capability].(bool)
+		return on, nil
 	}
-	return fmt.Errorf("%s is not online", machine)
+	return false, fmt.Errorf("%s is not online", machine)
 }
 
 // pullBack asks the machine holding the claimed ask to close it with reason

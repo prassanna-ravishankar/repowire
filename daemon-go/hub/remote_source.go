@@ -98,6 +98,12 @@ func (m *remoteMesh) machineCall(ctx context.Context, machine, path string, body
 	if err != nil {
 		return 0, err
 	}
+	return m.machineRaw(ctx, machine, path, encoded, out)
+}
+
+// machineRaw is machineCall with the body already encoded, such as an
+// attachment upload's header line and bytes.
+func (m *remoteMesh) machineRaw(ctx context.Context, machine, path string, encoded []byte, out any) (int, error) {
 	status, raw, err := m.link.MachineRequest(ctx, machine, http.MethodPost, path, encoded)
 	if err != nil {
 		return 0, err
@@ -147,8 +153,8 @@ func remoteName(machine string, target remotePeer) string {
 // openRemoteAsk sends an ask to a peer on another machine. The envelope is
 // committed before the send, and an unknown outcome is never resent.
 func (h *Hub) openRemoteAsk(ctx context.Context, req AskRequest, name, machine string) (AskResponse, error) {
-	if req.ReplyTo != nil || len(req.Attachments) > 0 || req.Question != nil {
-		return AskResponse{}, routeErr(http.StatusUnprocessableEntity, "cross-machine asks carry text only (no reply_to, attachments or questions)")
+	if req.ReplyTo != nil || req.Question != nil {
+		return AskResponse{}, routeErr(http.StatusUnprocessableEntity, "cross-machine asks carry text and attachments only (no reply_to or questions)")
 	}
 	_, from, err := h.remoteCaller(req.FromPeer, name == remoteHumanName, false)
 	if err != nil {
@@ -163,6 +169,12 @@ func (h *Hub) openRemoteAsk(ctx context.Context, req AskRequest, name, machine s
 	// one does; the human's waits for it (the other machine defers it).
 	if !from.IsHuman() && target.Status == string(proto.StatusOffline) {
 		return AskResponse{}, routeErr(http.StatusServiceUnavailable, fmt.Sprintf("Peer %s has no live connection.", toName))
+	}
+	// Uploaded before the row is committed: a file that does not arrive
+	// leaves nothing to settle (#1134).
+	refs, err := h.shipAttachments(ctx, from, machine, target, req.Attachments)
+	if err != nil {
+		return AskResponse{}, err
 	}
 	row := state.RemoteOutbound{
 		ID: newRemoteID("ask"), Machine: machine, StoreEpoch: epoch, ToPeerID: target.PeerID, ToName: toName,
@@ -186,7 +198,7 @@ func (h *Hub) openRemoteAsk(ctx context.Context, req AskRequest, name, machine s
 	sendCtx, cancel := context.WithTimeout(ctx, remoteSendTimeout)
 	defer cancel()
 	var receipt remoteReceipt
-	status, err := h.remote.machineCall(sendCtx, machine, "/remote/ask", remoteCreateRequest{ID: row.ID, From: from, ToPeer: target.PeerID, Text: req.Text, ExpectedEpoch: epoch, InReplyTo: req.InReplyTo}, &receipt)
+	status, err := h.remote.machineCall(sendCtx, machine, "/remote/ask", remoteCreateRequest{ID: row.ID, From: from, ToPeer: target.PeerID, Text: req.Text, ExpectedEpoch: epoch, InReplyTo: req.InReplyTo, Attachments: refs}, &receipt)
 	switch {
 	case err == nil:
 		h.applyReceipt(ctx, row, receipt, true)
@@ -510,14 +522,14 @@ func (h *Hub) homeReplyRef(ctx context.Context, home, inReplyTo string) string {
 }
 
 // remoteNotify sends one notify to a peer on another machine.
-func (h *Hub) remoteNotify(ctx context.Context, caller, name, machine, text string) (string, string, error) {
-	return h.remoteNotifyThread(ctx, caller, name, machine, text, "", "")
+func (h *Hub) remoteNotify(ctx context.Context, caller, name, machine, text string, attachments []map[string]any) (string, string, error) {
+	return h.remoteNotifyThread(ctx, caller, name, machine, text, "", "", attachments)
 }
 
 // remoteNotifyThread is remoteNotify carrying a progress thread and an
 // in_reply_to across, as a note to the human at home needs them (the home
 // inbox owns the thread).
-func (h *Hub) remoteNotifyThread(ctx context.Context, caller, name, machine, text, thread, inReplyTo string) (string, string, error) {
+func (h *Hub) remoteNotifyThread(ctx context.Context, caller, name, machine, text, thread, inReplyTo string, attachments []map[string]any) (string, string, error) {
 	_, from, err := h.remoteCaller(caller, name == remoteHumanName, false)
 	if err != nil {
 		return "", "", err
@@ -526,7 +538,12 @@ func (h *Hub) remoteNotifyThread(ctx context.Context, caller, name, machine, tex
 	if err != nil {
 		return "", "", err
 	}
-	return h.sendRemoteNotifyThread(ctx, from, machine, target, epoch, text, thread, inReplyTo)
+	refs, err := h.shipAttachments(ctx, from, machine, target, attachments)
+	if err != nil {
+		return "", "", err
+	}
+	id, outcome, _, err := h.sendRemoteNote(ctx, from, machine, target, epoch, text, thread, inReplyTo, refs)
+	return id, outcome, err
 }
 
 func (h *Hub) sendRemoteNotify(ctx context.Context, from state.RemotePrincipal, machine string, target remotePeer, epoch, text string) (string, string, error) {
@@ -534,16 +551,16 @@ func (h *Hub) sendRemoteNotify(ctx context.Context, from state.RemotePrincipal, 
 }
 
 func (h *Hub) sendRemoteNotifyThread(ctx context.Context, from state.RemotePrincipal, machine string, target remotePeer, epoch, text, thread, inReplyTo string) (string, string, error) {
-	id, outcome, _, err := h.sendRemoteNote(ctx, from, machine, target, epoch, text, thread, inReplyTo)
+	id, outcome, _, err := h.sendRemoteNote(ctx, from, machine, target, epoch, text, thread, inReplyTo, nil)
 	return id, outcome, err
 }
 
 // sendRemoteNote is sendRemoteNotifyThread that also says whether the
 // agent read the note while it was delivered (the human's, #1137).
-func (h *Hub) sendRemoteNote(ctx context.Context, from state.RemotePrincipal, machine string, target remotePeer, epoch, text, thread, inReplyTo string) (id, outcome string, read bool, err error) {
+func (h *Hub) sendRemoteNote(ctx context.Context, from state.RemotePrincipal, machine string, target remotePeer, epoch, text, thread, inReplyTo string, attachments []remoteAttachmentRef) (id, outcome string, read bool, err error) {
 	id = newRemoteID("notif")
 	var receipt remoteReceipt
-	status, err := h.remote.machineCall(ctx, machine, "/remote/notify", remoteCreateRequest{ID: id, From: from, ToPeer: target.PeerID, Text: text, ExpectedEpoch: epoch, Thread: thread, InReplyTo: inReplyTo}, &receipt)
+	status, err := h.remote.machineCall(ctx, machine, "/remote/notify", remoteCreateRequest{ID: id, From: from, ToPeer: target.PeerID, Text: text, ExpectedEpoch: epoch, Thread: thread, InReplyTo: inReplyTo, Attachments: attachments}, &receipt)
 	id, outcome, err = noteOutcome(id, status, receipt, err)
 	return id, outcome, receipt.Read, err
 }
@@ -711,7 +728,7 @@ func (h *Hub) notifyAddress(ctx context.Context, caller, address, text string, a
 		if err := h.homeOnline(ctx, home); err != nil {
 			return true, "", "", err
 		}
-		id, outcome, err = h.remoteNotifyThread(ctx, caller, remoteHumanName, home, text, thread, h.homeReplyRef(ctx, home, inReplyTo))
+		id, outcome, err = h.remoteNotifyThread(ctx, caller, remoteHumanName, home, text, thread, h.homeReplyRef(ctx, home, inReplyTo), nil)
 		if err != nil {
 			return true, id, outcome, fmt.Errorf("notify failed: %w", err)
 		}
@@ -724,13 +741,10 @@ func (h *Hub) notifyAddress(ctx context.Context, caller, address, text string, a
 	if err != nil {
 		return true, "", "", err
 	}
-	if len(attachments) > 0 {
-		return true, "", "", routeErr(http.StatusUnprocessableEntity, "cross-machine notifies carry text only")
-	}
 	if thread != "" {
 		return true, "", "", routeErr(http.StatusUnprocessableEntity, "a cross-machine notify cannot carry a correlation_id: only the local human's inbox threads a notify")
 	}
-	id, outcome, err = h.remoteNotify(ctx, caller, name, machine, text)
+	id, outcome, err = h.remoteNotify(ctx, caller, name, machine, text, attachments)
 	if err != nil {
 		return true, id, outcome, fmt.Errorf("notify failed: %w", err)
 	}

@@ -16,6 +16,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"mime"
 	"net/http"
@@ -115,25 +116,40 @@ func (h *Hub) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 413, "File exceeds 10 MiB limit")
 		return
 	}
+	record, status, detail := h.publishAttachment(r.Context(), store, file, header.Filename, header.Header.Get("Content-Type"))
+	if status != 0 {
+		writeError(w, status, detail)
+		return
+	}
+	writeJSON(w, 200, record.descriptor(store.bytesDir))
+}
+
+// publishAttachment puts one file in the store, as an upload here or from
+// another machine (#1134) does: after retention has run, within its
+// capacity. The caller holds the store's admission (acquire), taken before
+// it reads the body. A non-zero status is the refusal.
+func (h *Hub) publishAttachment(ctx context.Context, store *attachmentBindings, body io.Reader, filename, contentType string) (attachmentBindingRecord, int, string) {
 	// The same owner admission serializes quota/publication with retention.
-	if _, err = expireAttachments(r.Context(), store.bytesDir, h.attachmentRetention.ContentCutoff(time.Now()), h.attachmentRefs); err != nil {
-		writeError(w, 503, "Attachment retention state unavailable")
-		return
+	if _, err := expireAttachments(ctx, store.bytesDir, h.attachmentRetention.ContentCutoff(time.Now()), h.attachmentRefs); err != nil {
+		return attachmentBindingRecord{}, 503, "Attachment retention state unavailable"
 	}
-	if err = store.cleanupBindings(h.attachmentRetention.ContentCutoff(time.Now())); err != nil {
-		writeError(w, 503, "Attachment binding state unavailable")
-		return
+	if err := store.cleanupBindings(h.attachmentRetention.ContentCutoff(time.Now())); err != nil {
+		return attachmentBindingRecord{}, 503, "Attachment binding state unavailable"
 	}
-	record, err := store.publish(r.Context(), file, header.Filename, header.Header.Get("Content-Type"))
+	record, err := store.publish(ctx, body, filename, contentType)
+	if errors.Is(err, errAttachmentCapacity) {
+		return record, 507, "Attachment storage capacity reached"
+	}
 	if err != nil {
-		if errors.Is(err, errAttachmentCapacity) {
-			writeError(w, 507, "Attachment storage capacity reached")
-		} else {
-			writeError(w, 500, "Attachment upload could not be published")
-		}
-		return
+		return record, 500, "Attachment upload could not be published"
 	}
-	writeJSON(w, 200, map[string]any{"id": record.InstanceID, "path": filepath.Join(store.bytesDir, record.Basename), "filename": record.Filename, "size": record.Size, "content_type": record.ContentType, "binding": record.attachmentBindingDescriptor})
+	return record, 0, ""
+}
+
+// descriptor is how a message names a stored file: what an upload answers
+// and what the recipient's frame lists.
+func (r attachmentBindingRecord) descriptor(bytesDir string) map[string]any {
+	return map[string]any{"id": r.InstanceID, "path": filepath.Join(bytesDir, r.Basename), "filename": r.Filename, "size": r.Size, "content_type": r.ContentType, "binding": r.attachmentBindingDescriptor}
 }
 
 func (h *Hub) getAttachment(w http.ResponseWriter, r *http.Request) {
