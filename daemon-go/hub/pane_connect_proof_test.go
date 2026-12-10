@@ -145,3 +145,105 @@ func TestASecondHookClaimingTheIdSupersedesTheFirst(t *testing.T) {
 		t.Fatal("the first socket is still open after a second hook took its id")
 	}
 }
+
+// paneClaimEvents are the journaled pane_claim_rejected events.
+func paneClaimEvents(h *Hub) []map[string]any {
+	var out []map[string]any
+	for _, e := range h.reg.GetEvents() {
+		if e["type"] == "pane_claim_rejected" {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// In shadow mode (#1200) a hook whose agent is not in its pane still
+// connects, and the would-be refusal is journaled and counted for doctor.
+func TestShadowModeJournalsAWouldBeRefusal(t *testing.T) {
+	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{}, root: map[int]int{}})
+	if resp, _ := s.connect(t, "%40", 901, ""); resp["type"] != "connected" {
+		t.Fatalf("connect = %v", resp)
+	}
+	rec := httptest.NewRecorder()
+	s.h.health(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if body := rec.Body.String(); !strings.Contains(body, `"hook_proof":{"mode":"shadow","would_refuse":1}`) {
+		t.Fatalf("health = %s", body)
+	}
+	events := paneClaimEvents(s.h)
+	if len(events) != 1 || events[0]["reason"] != codeAgentNotInPane || events[0]["outcome"] != "shadow_would_refuse" || events[0]["pane_id"] != "%40" {
+		t.Fatalf("events = %v", events)
+	}
+}
+
+// An agent running in its pane leaves no trace.
+func TestAnAgentInItsPaneIsNotCounted(t *testing.T) {
+	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}})
+	s.connect(t, "%40", 901, "")
+	if got := s.h.paneProofHealth(); got["would_refuse"] != int64(0) || len(paneClaimEvents(s.h)) != 0 {
+		t.Fatalf("hook_proof = %v, events %v", got, paneClaimEvents(s.h))
+	}
+}
+
+// A hook with no agent pid can prove nothing: it never takes the socket a
+// live hook holds, even in shadow mode.
+func TestAHookWithoutAnAgentPIDNeverTakesALiveSocket(t *testing.T) {
+	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}})
+	first, _ := s.connect(t, "%40", 901, "")
+	id, _ := first["session_id"].(string)
+	resp, _ := s.connect(t, "%40", 0, id)
+	if resp["type"] != "error" || resp["code"] != codeUnprovenTakeover || resp["final"] != true {
+		t.Fatalf("pid-less takeover = %v", resp)
+	}
+	if !s.h.transport.IsConnected(proto.PeerID(id)) {
+		t.Fatal("the live hook lost its socket")
+	}
+	if _, refused := s.h.hookRefusal(proto.PeerID(id)); refused {
+		t.Fatal("a peer whose live hook kept its socket is reported refused")
+	}
+}
+
+// With no live hook holding the id, a pid-less hook connects (one release
+// of warning before it is refused outright).
+func TestAHookWithoutAnAgentPIDConnectsUnheld(t *testing.T) {
+	s := newPaneConnectHub(t, paneProcs{alive: map[int]bool{}, root: map[int]int{}})
+	if resp, _ := s.connect(t, "%40", 0, ""); resp["type"] != "connected" {
+		t.Fatalf("connect = %v", resp)
+	}
+}
+
+// Enforced, a hook whose agent is gone is refused with a final error, and its
+// peer goes offline with the reason that peers doctor reports.
+func TestEnforcedRefusalLeavesThePeerOfflineWithAReason(t *testing.T) {
+	procs := paneProcs{alive: map[int]bool{901: true}, root: map[int]int{901: 900}}
+	s := newPaneConnectHub(t, procs)
+	first, old := s.connect(t, "%40", 901, "")
+	id := proto.PeerID(first["session_id"].(string))
+	_ = old.Close(websocket.StatusNormalClosure, "agent exited")
+	deadline := time.Now().Add(2 * time.Second)
+	for s.h.transport.IsConnected(id) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	delete(procs.alive, 901)
+	paneProofEnforced = true
+	t.Cleanup(func() { paneProofEnforced = false })
+	resp, _ := s.connect(t, "%40", 901, string(id))
+	if resp["type"] != "error" || resp["code"] != codeAgentNotInPane || resp["final"] != true {
+		t.Fatalf("connect = %v", resp)
+	}
+	if p, _ := s.h.reg.GetPeer(id); p == nil || p.Status != proto.StatusOffline {
+		t.Fatalf("peer after refusal = %+v", p)
+	}
+	if r, ok := s.h.hookRefusal(id); !ok || r.Code != codeAgentNotInPane {
+		t.Fatalf("refusal = %+v %v", r, ok)
+	}
+	if events := paneClaimEvents(s.h); len(events) != 1 || events[0]["outcome"] != "connect_refused" {
+		t.Fatalf("events = %v", events)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/peers/"+string(id)+"/doctor", nil)
+	req.SetPathValue("identifier", string(id))
+	rec := httptest.NewRecorder()
+	s.h.getPeerDoctor(rec, req)
+	if body := rec.Body.String(); !strings.Contains(body, "HOOK_REFUSED") || !strings.Contains(body, codeAgentNotInPane) {
+		t.Fatalf("peers doctor = %s", body)
+	}
+}

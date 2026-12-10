@@ -253,6 +253,12 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params.ClaimedPeerID = paneConfirmedClaim(cf.PaneID, cf.AgentPID, cf.PeerID)
+	if cf.PaneID != nil && *cf.PaneID != "" {
+		if code := h.paneConnectRefusal(ctx, *cf.PaneID, cf.AgentPID, params.ClaimedPeerID, derefString(cf.HookBuild)); code != "" {
+			h.refusePaneConnect(ctx, conn, code, params.ClaimedPeerID)
+			return
+		}
+	}
 
 	peerID, assignedName, err := h.reg.AllocateAndRegister(ctx, params)
 	if err != nil {

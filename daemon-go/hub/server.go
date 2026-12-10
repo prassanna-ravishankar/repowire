@@ -34,6 +34,8 @@ type Hub struct {
 	// disconnect marks the peer offline and syncs presence after the socket
 	// is gone), so a test can wait for them before its store closes.
 	wsHandlers sync.WaitGroup
+	// paneProof is the agent-in-pane check on pane-backed connects (#1200).
+	paneProof paneProof
 
 	reg *peer.Registry
 	// grants: a human's "Allow <Tool> for this session" (approval_grants.go).
@@ -385,6 +387,9 @@ func (h *Hub) health(w http.ResponseWriter, r *http.Request) {
 		"peers":          peers,
 		"schema_version": state.SchemaVersion,
 		"capabilities":   map[string]bool{"ask_pull_delivery": h.ask != nil, "asker_follow_up": h.ask != nil, "ask_answered_listing": h.ask != nil},
+	}
+	if h.spawn != nil {
+		out["hook_proof"] = h.paneProofHealth()
 	}
 	if h.relayStatus != nil {
 		out["relay"] = h.relayStatus() // also triggers relay lazy self-heal

@@ -170,6 +170,10 @@ func (h *Hub) getPeerDoctor(w http.ResponseWriter, r *http.Request) {
 	if local && (peer.Status == proto.StatusOnline || peer.Status == proto.StatusBusy) && !h.transport.IsConnected(peer.PeerID) && !peerstate.InProcess(peer) {
 		contradictions = append(contradictions, contradiction("ONLINE_BUT_NO_WS", "error", fmt.Sprintf("peer is %s but has no live WebSocket connection", peer.Status)))
 	}
+	if refusal, ok := h.hookRefusal(peer.PeerID); ok && !h.transport.IsConnected(peer.PeerID) {
+		contradictions = append(contradictions, contradiction("HOOK_REFUSED", "error", fmt.Sprintf(
+			"the daemon refused this peer's ws-hook at %s (%s) and the hook exited; restart the agent in its pane, or run `repowire peers rehook`", refusal.At.Format(time.RFC3339), refusal.Code)))
+	}
 	if local && !h.transport.IsConnected(peer.PeerID) && h.codexOffAppServer(peer) {
 		contradictions = append(contradictions, contradiction("CODEX_NOT_ON_APP_SERVER", "error", codexNotOnAppServerDetail))
 	}
