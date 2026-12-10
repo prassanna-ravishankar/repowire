@@ -266,7 +266,7 @@ func TestHumanSendsToAPeerIDOnAnotherMachine(t *testing.T) {
 // answer comes back to its asker here; while it is held there, nothing here
 // can close it, and the refusal says why.
 func TestForwardToAnAgentOnAnotherMachine(t *testing.T) {
-	_, alpha, beta := humanMesh(t)
+	mesh, alpha, beta := humanMesh(t)
 	carol := alpha.agent(t, "carol", "proj", nil)
 	bob := beta.agent(t, "bob", "1", nil)
 	note := decodeBody(t, postJSON(t, alpha.srv.URL+"/notify", map[string]any{"from_peer": string(carol.id), "to_peer": "prass", "text": "the build is red on main"}))
@@ -293,9 +293,13 @@ func TestForwardToAnAgentOnAnotherMachine(t *testing.T) {
 	if !ok || ask.Closed || ask.ToPeerID != proto.RemotePeerID("beta", string(bob.id)) {
 		t.Fatalf("the ask after the forward = %+v, want held by bob@beta", ask)
 	}
-	// Held there: the asker cannot withdraw it here, and is told why.
+	// Held on a machine too old to let it go: the asker cannot withdraw it
+	// from here, and is told why (#1145).
+	mesh.mu.Lock()
+	mesh.old["beta"] = true
+	mesh.mu.Unlock()
 	code, out := alpha.post(t, "/ack", map[string]any{"correlation_id": cid, "from_peer": string(carol.id), "message": "never mind"})
-	if code != 409 || out["error"] != "held_elsewhere" || !strings.Contains(fmt.Sprint(out["detail"]), "held on machine beta") {
+	if code != 409 || out["error"] != "held_elsewhere" || !strings.Contains(fmt.Sprint(out["detail"]), "held on machine beta") || !strings.Contains(fmt.Sprint(out["detail"]), "cannot withdraw it") {
 		t.Fatalf("withdraw while held there = %d %+v", code, out)
 	}
 	if code, out := beta.post(t, "/ack", map[string]any{"correlation_id": frame["correlation_id"], "from_peer": string(bob.id), "message": "8377"}); code != 200 {
@@ -870,11 +874,12 @@ func TestDelegationChainAcrossMachinesSettlesBackToTheAsker(t *testing.T) {
 	if carrier == "" || carrier == cid || !strings.Contains(fmt.Sprint(frame["text"]), "for @"+carol.name) {
 		t.Fatalf("bob got %+v", frame)
 	}
-	// An orchestrator cannot reassign it while it is held there.
-	_, err := alpha.h.actionableAsk(context.Background(), cid) // what reassign, nudge and cancel check first
+	// A nudge cannot reach it while it is held there (reassign and cancel
+	// pull it back first, #1145).
+	_, err := alpha.h.actionableAsk(context.Background(), cid, false) // what nudge checks first
 	var re *routeError
 	if !errors.As(err, &re) || re.status != http.StatusConflict || !strings.Contains(fmt.Sprint(re.detail), "held on machine beta") {
-		t.Fatalf("reassign while held there = %v, want 409 held on machine beta", err)
+		t.Fatalf("nudge while held there = %v, want 409 held on machine beta", err)
 	}
 
 	// Restart here: the link is in the ask's record, and the carrier is not
