@@ -82,6 +82,11 @@ struct RootView: View {
         }
         .animation(Theme.Motion.standard, value: model.phase)
         .background(KeyboardDismissal())
+        #if DEBUG
+            .overlay(alignment: .topLeading) {
+                if SpeechAudit.enabled { SpeechAudit().frame(width: 1, height: 1) }
+            }
+        #endif
     }
 }
 

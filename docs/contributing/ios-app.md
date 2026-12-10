@@ -6,7 +6,7 @@ The native client lives in `ios/`. It is a SwiftUI app that reaches a daemon thr
 | --- | --- |
 | `ios/RepowireKit/` | Swift package: models, `RelayAPI`, the SSE event stream, Keychain credentials, and `FixtureMesh` |
 | `ios/Repowire/` | App target: `App/` (model, push), `Design/` (tokens and shared components), `Features/` (screens) |
-| `ios/RepowireUITests/` | `FlowTests` (functional), `ComposerDraftTests`, `AccessibilityAuditTests` and `ScreenshotTour` (design review captures) |
+| `ios/RepowireUITests/` | `FlowTests` (functional), `ComposerDraftTests`, `AccessibilityAuditTests`, `TypesettingTests` (what VoiceOver hears, how rows behave) and `ScreenshotTour` (design review captures) |
 | `ios/Config/` | `Base.xcconfig` (signing defaults) and your gitignored `Local.xcconfig` |
 | `ios/scripts/` | `check.sh`, `live-relay-e2e.sh`, `design-lint.py`, `contact-sheet.py`, `montage.swift`, `mark-dots.py`, `render-icon.swift` |
 
@@ -111,6 +111,8 @@ Tokens live in `ios/Repowire/Design/Theme.swift` and mirror [Design system](desi
 Agent threads use `EndScrollPosition` to select an explicit newest-message target before writing the scroll position. Measured content that fits targets its inset-adjusted origin; overflowing or unmeasured content keeps the bottom edge. Geometry publishes these facts without rewriting requests. The existing reading, following, initial-load lifecycle, and question-ID navigation remain unchanged.
 
 Text the user types goes in `WrappingTextView` (`Design/WrappingTextView.swift`): the composer through `MessageField`, a single value such as the relay URL through `WrappingField`. It wraps instead of scrolling sideways, its placeholder wraps too, and it never adds a hyphen, so a host, path or id typed at the largest sizes reads exactly as typed. Hyphenation is refused at the text layout manager, not by language, so VoiceOver's voice is unchanged.
+
+`TypesettingTests` launch with `-speechAudit`, a debug-only element whose value, read, lists every label VoiceOver would speak in the "zxx" (no language) voice. SwiftUI puts a Text's typesetting language on its label, so `typesettingLanguage(zxx)`, used to stop hyphens, also changes speech; the audit must stay at "zxx: 0". `-manyAgents` adds 60 agents to the fixtures, for measuring the agent list.
 
 `AccessibilityAuditTests` run Apple's accessibility audit on every screen in light and dark: contrast, hit regions, element descriptions, and clipped text. Exemptions are explicit in the test and each states its reason: text under translucent bars, disabled controls, the system search field, hostnames read as written, and Dynamic Type sizing, which the large-text screenshot variant checks instead.
 

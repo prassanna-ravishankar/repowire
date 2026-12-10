@@ -326,6 +326,7 @@ final class AppModel {
     // MARK: Connection
 
     /// `-noMachines`: fixtures as a relay without the machine registry.
+    /// `-manyAgents`: 60 more agents, for measuring the agent list.
     /// `-keyRejected`: a relay that refuses the key, until it is replaced.
     private static func fixtureMesh(keyRejected: Bool = ProcessInfo.processInfo.arguments.contains("-keyRejected")) -> FixtureMesh {
         let arguments = ProcessInfo.processInfo.arguments
@@ -336,7 +337,7 @@ final class AppModel {
             oldAsk: arguments.contains("-oldAsk"), buriedAsk: arguments.contains("-buriedAsk"),
             longNewest: arguments.contains("-longNewest"), longWork: arguments.contains("-longWork"),
             seamWork: arguments.contains("-seamWork"),
-            mail: !arguments.contains("-noMail"))
+            mail: !arguments.contains("-noMail"), manyAgents: arguments.contains("-manyAgents"))
     }
 
     /// Validates credentials against the relay before keeping them.

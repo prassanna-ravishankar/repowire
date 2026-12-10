@@ -66,7 +66,7 @@ public actor FixtureMesh: MeshService {
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
         filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil, trickle: Bool = false,
         oldAsk: Bool = false, buriedAsk: Bool = false, longNewest: Bool = false, longWork: Bool = false, seamWork: Bool = false,
-        mail: Bool = true
+        mail: Bool = true, manyAgents: Bool = false
     ) {
         self.keyRejected = keyRejected
         self.seamWork = seamWork
@@ -96,6 +96,21 @@ public actor FixtureMesh: MeshService {
                 "p-infra", "infra", .online, "platform", "Terraform for the relay deploy", backend: "opencode", model: nil, turn: "idle"),
             FixtureMesh.peer("p-review", "reviewer", .offline, "repowire", nil, backend: "claude-code", model: "opus", turn: nil),
         ]
+        // A big mesh, for measuring the agent list: 60 more agents over three
+        // circles, with long hosts and descriptions.
+        if manyAgents {
+            let circles = ["repowire", "platform", "research"]
+            let states: [(Peer.Status, String?)] = [(.busy, "working"), (.online, "idle"), (.online, "awaiting_input"), (.offline, nil)]
+            peerList += (0..<60).map { index in
+                let (status, turn) = states[index % states.count]
+                var peer = FixtureMesh.peer(
+                    "p-many-\(index)", "worker-\(index)", status, circles[index % circles.count],
+                    "Internationalization pass \(index) over session_bindings and relay.repowire.io routing",
+                    backend: index % 2 == 0 ? "claude-code" : "codex", model: nil, turn: turn)
+                peer.machine = "build-host-\(index % 4).internal.example.com"
+                return peer
+            }
+        }
         log = [
             MeshEvent(
                 id: "e1", type: "notification", timestamp: stamp(42), from: "infra", to: "dashboard",
