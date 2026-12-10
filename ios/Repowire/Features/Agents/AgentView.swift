@@ -32,6 +32,10 @@ struct AgentView: View {
     @State private var loaded = false
     @State private var loadingOlder = false
     @State private var keep = Keep()
+    /// What the reader opened in the rows, and the tool call whose sheet is
+    /// up: the thread's, so a row rebuilt under them keeps them (#1007).
+    @State private var reading = ThreadReading()
+    @State private var openedCall: OpenedCall?
     @State private var error: MeshError?
     @State private var olderError: MeshError?
     @State private var info = false
@@ -66,7 +70,7 @@ struct AgentView: View {
 
     private func work(_ peer: Peer) -> some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: Theme.Space.l) {
+            ThreadStack(items: shown, spacing: Theme.Space.l) {
                 // Older work on request, as on the web: the row in view stays put.
                 if window.older != nil {
                     VStack(spacing: Theme.Space.xxs) {
@@ -91,23 +95,26 @@ struct AgentView: View {
                 } else if !loaded {
                     ProgressView().frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
                 }
-                ForEach(shown) { item in
-                    TurnView(turn: item.turn)
-                        // Marked a little past its edges, so the tint frames the text.
-                        .background {
-                            RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
-                                .fill(opened == item.id ? Theme.Palette.accent.opacity(0.12) : .clear)
-                                .padding(-Theme.Space.s)
-                        }
-                        .animation(Theme.Motion.standard, value: opened)
-                        .modifier(KeepPlace(id: item.id, first: item.id == shown.first?.id, keep: keep, position: $position))
-                }
+            } row: { item in
+                TurnView(turn: item.turn, row: item.id)
+                    // Marked a little past its edges, so the tint frames the text.
+                    .background {
+                        RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
+                            .fill(opened == item.id ? Theme.Palette.accent.opacity(0.12) : .clear)
+                            .padding(-Theme.Space.s)
+                    }
+                    .animation(Theme.Motion.standard, value: opened)
+                    .modifier(KeepPlace(id: item.id, first: item.id == shown.first?.id, keep: keep, position: $position))
             }
             .padding(.vertical, Theme.Space.m)
-            .scrollTargetLayout()
         }
         .contentMargins(.horizontal, Theme.Space.l, for: .scrollContent)
-        .environment(\.toolCallReader, ToolCallReader { id, session in try await model.toolCall(id, of: peer, session: session) })
+        .environment(\.toolCallReader, reader(peer))
+        .environment(\.reading, $reading)
+        .environment(\.openedCall, $openedCall)
+        .sheet(item: $openedCall) { ToolCallSheet(opened: $0).environment(\.toolCallReader, reader(peer)) }
+        // Only for the work still loaded.
+        .onChange(of: window.items.map(\.id)) { _, ids in reading.keep(rows: ids) }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottomLeading, for: .initialOffset)
         .defaultScrollAnchor(.topLeading, for: .alignment)
@@ -207,6 +214,10 @@ struct AgentView: View {
 
     /// What reads as work: prompts and turns, not recalled memory or the
     /// runtime's own notes, and not an empty turn with nothing to show.
+    private func reader(_ peer: Peer) -> ToolCallReader {
+        ToolCallReader { id, session in try await model.toolCall(id, of: peer, session: session) }
+    }
+
     private var shown: [RecallItem] {
         window.items.filter { item in
             let turn = item.turn
@@ -331,10 +342,12 @@ private struct KeepPlace: ViewModifier {
 /// One turn: what the agent was asked, or what it did and said.
 private struct TurnView: View {
     let turn: TranscriptTurn
+    /// Its row in the thread, which keeps what the reader opened in it.
+    let row: String
 
     var body: some View {
         if turn.role == "user" {
-            Prompt(turn: turn)
+            Prompt(turn: turn, row: row)
         } else {
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 if let calls = turn.toolCalls, !calls.isEmpty {
@@ -346,7 +359,7 @@ private struct TurnView: View {
                             .foregroundStyle(Theme.Palette.muted)
                             .accessibilityIdentifier("turn.counts")
                     }
-                    CallList(calls: calls, depth: 0, session: turn.sessionId)
+                    CallList(calls: calls, depth: 0, session: turn.sessionId, row: row, path: "")
                 }
                 if !turn.text.isEmpty {
                     MarkdownBody(turn.text)
@@ -368,8 +381,14 @@ private struct TurnView: View {
 
 /// What the agent was asked: who asked, and the start of it.
 private struct Prompt: View {
+    @Environment(\.reading) private var reading
     let turn: TranscriptTurn
-    @State private var open = false
+    let row: String
+
+    private var open: Bool {
+        get { reading.wrappedValue[row: row, part: "prompt"] ?? false }
+        nonmutating set { reading.wrappedValue[row: row, part: "prompt"] = newValue }
+    }
 
     private var envelope: MessageEnvelope? { turn.envelope }
 
@@ -420,11 +439,20 @@ private struct Prompt: View {
 
 /// A turn's calls, or a subagent's. A long run folds its earlier calls.
 private struct CallList: View {
+    @Environment(\.reading) private var reading
     let calls: [TranscriptTurn.ToolCall]
     let depth: Int
     /// The session they ran in, for reading one whole.
     let session: String?
-    @State private var all = false
+    let row: String
+    /// Where the run is in its turn: "" for the turn's own, a subagent's
+    /// call path for its run.
+    let path: String
+
+    private var all: Bool {
+        get { reading.wrappedValue[row: row, part: "all\(path)"] ?? false }
+        nonmutating set { reading.wrappedValue[row: row, part: "all\(path)"] = newValue }
+    }
 
     private static let shown = 6
 
@@ -441,7 +469,7 @@ private struct CallList: View {
             // when earlier calls unfold above it; an older daemon sends no
             // ids, and its rows go by position in the whole run.
             ForEach(calls.indices.dropFirst(hidden).map { Listed(call: calls[$0], index: $0) }) { listed in
-                CallRow(call: listed.call, depth: depth, session: session)
+                CallRow(call: listed.call, depth: depth, session: session, row: row, path: "\(path)/\(listed.id)")
             }
         }
     }
@@ -467,6 +495,13 @@ private struct OnTurn: ViewModifier {
     }
 }
 
+extension EnvironmentValues {
+    /// The thread's ThreadReading, for its rows to read and change.
+    @Entry var reading: Binding<ThreadReading> = .constant(ThreadReading())
+    /// The tool call whose sheet the thread shows.
+    @Entry var openedCall: Binding<OpenedCall?> = .constant(nil)
+}
+
 extension View {
     fileprivate func onTurn(of peerId: String, _ action: @escaping () -> Void) -> some View {
         modifier(OnTurn(peerId: peerId, action: action))
@@ -478,12 +513,20 @@ extension View {
 /// tap unfolds it in place.
 private struct CallRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.toolCallReader) private var reader
+    @Environment(\.reading) private var reading
+    @Environment(\.openedCall) private var opened
     let call: TranscriptTurn.ToolCall
     let depth: Int
     let session: String?
-    @State private var open: Bool?
-    @State private var opened: OpenedCall?
+    let row: String
+    /// The call's place in its turn, through any subagents' runs.
+    let path: String
+
+    /// Whether the reader opened or closed a subagent's work; nil until then.
+    private var open: Bool? {
+        get { reading.wrappedValue[row: row, part: "open\(path)"] }
+        nonmutating set { reading.wrappedValue[row: row, part: "open\(path)"] = newValue }
+    }
     /// When the row appeared: a still screen (UI tests) shows the time then.
     @State private var shownAt = Date.now
 
@@ -494,7 +537,7 @@ private struct CallRow: View {
         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
             Button {
                 if call.subagent == nil {
-                    opened = OpenedCall(call: call, sessionId: session)
+                    opened.wrappedValue = OpenedCall(call: call, sessionId: session)
                 } else {
                     withAnimation(Theme.Motion.quick) { open = !expanded }
                 }
@@ -547,7 +590,6 @@ private struct CallRow: View {
             }
             if expanded { details }
         }
-        .sheet(item: $opened) { ToolCallSheet(opened: $0).environment(\.toolCallReader, reader) }
     }
 
     private var details: some View {
@@ -559,7 +601,9 @@ private struct CallRow: View {
                     .textSelection(.enabled)
             }
             if let subagent = call.subagent {
-                if let calls = subagent.toolCalls, !calls.isEmpty { CallList(calls: calls, depth: depth + 1, session: session) }
+                if let calls = subagent.toolCalls, !calls.isEmpty {
+                    CallList(calls: calls, depth: depth + 1, session: session, row: row, path: path)
+                }
                 if let text = subagent.text, !text.isEmpty {
                     MarkdownBody(text)
                         .font(.subheadline)

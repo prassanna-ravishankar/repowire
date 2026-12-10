@@ -27,7 +27,9 @@ RULES = [
 # Identity types are nonisolated: SwiftUI reads ids, hashes and equality off
 # the main thread (the lazy stack's async render), and main-actor code inside
 # them traps there (build 18's crash under Entry.id). Checked across the app.
-IDENTITY = re.compile(r"^\s*(?:(?:private|fileprivate|public|internal)\s+)?(?:struct|enum)\s+\w+[^{]*\b(Identifiable|Hashable|Equatable)\b")
+# The type's own conformances, not its generic parameters' (a view generic
+# over an Identifiable item is no identity type).
+IDENTITY = re.compile(r"^\s*(?:(?:private|fileprivate|public|internal)\s+)?(?:struct|enum)\s+\w+(?:<[^>]*>)?[^{<]*\b(Identifiable|Hashable|Equatable)\b")
 
 def lint_identity(path: pathlib.Path):
     for number, line in enumerate(path.read_text().splitlines(), 1):

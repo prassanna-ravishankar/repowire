@@ -32,6 +32,11 @@ public actor FixtureMesh: MeshService {
     /// The daemon has `mail`: your sends read sent, then read; `-noMail` is one before it.
     private let mail: Bool
     private var trickling = false
+    /// `seamWork`: the backend's tool-call turn is the first of the newest
+    /// rows a thread draws whole (ThreadStack), and reading its plan call
+    /// lands one more turn, pushing it into the lazy rows under the sheet.
+    private let seamWork: Bool
+    private var seamMoved = false
     /// Each stream and the machine it follows (nil: home).
     private var continuations: [UUID: (machine: String?, continuation: AsyncThrowingStream<MeshEvent, Error>.Continuation)] = [:]
     private var sequence = 0
@@ -60,9 +65,11 @@ public actor FixtureMesh: MeshService {
         rowSamples: Bool = false,
         compactRecipients: Bool = false, jobDetailFixture: JobDetailFixture? = nil, agentsHomeFixture: AgentsHomeFixture? = nil,
         filesMetadataFixture: FilesMetadataFixture? = nil, recallFixture: RecallFixture? = nil, trickle: Bool = false,
-        oldAsk: Bool = false, buriedAsk: Bool = false, longNewest: Bool = false, longWork: Bool = false, mail: Bool = true
+        oldAsk: Bool = false, buriedAsk: Bool = false, longNewest: Bool = false, longWork: Bool = false, seamWork: Bool = false,
+        mail: Bool = true
     ) {
         self.keyRejected = keyRejected
+        self.seamWork = seamWork
         self.trickle = trickle
         self.mail = mail
         self.filesMetadataFixture = filesMetadataFixture
@@ -495,12 +502,18 @@ public actor FixtureMesh: MeshService {
             inboxItems += [question, note]
         }
         // A long-running agent: 130 earlier turns, more than one timeline page.
-        if longWork {
+        if longWork || seamWork {
             let earlier = (0..<130).map { index in
                 FixtureMesh.turn(
                     "backend", 100 + index, index % 2 == 0 ? "user" : "assistant", "Earlier step \(index)", stamp(400 - Double(index)))
             }
             transcripts["backend"] = earlier + (transcripts["backend"] ?? [])
+        }
+        if seamWork {
+            // After it, its newest turn and these: the rest of the drawn rows.
+            transcripts["backend", default: []] += (0..<ThreadTail.drawn - 2).map { index in
+                FixtureMesh.turn("backend", 300 + index, "assistant", "Later step \(index)", stamp(0.9 - Double(index) / 100))
+            }
         }
 
     }
@@ -748,13 +761,14 @@ public actor FixtureMesh: MeshService {
 
     /// A turn in a build-box agent's transcript, and its `chat_turn` on that
     /// machine's stream only.
-    private func chat(_ peer: Peer, _ role: String, _ text: String, from: Provenance? = nil) {
+    private func chat(_ peer: Peer, _ role: String, _ text: String, from: Provenance? = nil, index: Int? = nil) {
         var turns = transcripts[peer.name] ?? []
-        turns.append(FixtureMesh.turn(peer.name, turns.count + 1, role, text, FixtureMesh.iso(.now), from: from))
+        turns.append(FixtureMesh.turn(peer.name, index ?? turns.count + 1, role, text, FixtureMesh.iso(.now), from: from))
         transcripts[peer.name] = turns
         var event = MeshEvent(id: nextID(), type: "chat_turn", timestamp: FixtureMesh.iso(.now), from: peer.name, text: text)
         event.peerId = peer.peerId
-        append(event, on: "build-box")
+        // On its machine's stream: the second machine's, or home's.
+        append(event, on: remotePeers.contains { $0.peerId == peer.peerId } ? "build-box" : nil)
     }
 
     /// The agent takes your send a moment later: it reads read (mail).
@@ -1213,6 +1227,10 @@ public actor FixtureMesh: MeshService {
     /// backend's edit, failed test, review search and docs lookup, and its
     /// running race test. Any other call is not in history (404).
     public func toolCall(peerId: String, callId: String, sessionId: String?, machine: String?) async throws -> ToolCallDetail {
+        if seamWork, callId == "tc-plan", !seamMoved, let backend = peerList.first(where: { $0.name == "backend" }) {
+            seamMoved = true
+            chat(backend, "assistant", "Later still: the import runs clean.", index: 400)
+        }
         guard let detail = Self.toolCalls[callId] else {
             throw MeshError.server(status: 404, message: "tool call \(callId) is not in this agent's history")
         }
