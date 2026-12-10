@@ -94,10 +94,6 @@ final class AppModel {
     private var pushToken: String?
     private let store: CredentialStore
     private let fixtures: Bool
-    /// The pane view (#665), off until the daemon redacts what a pane shows.
-    /// Only a debug build's fixtures turn it on (`-terminalView`), so no build
-    /// can open a real pane.
-    let showsTerminal: Bool
     private let log = Logger(subsystem: "io.repowire.app", category: "mesh")
 
     private enum Keys {
@@ -110,11 +106,6 @@ final class AppModel {
     init(store: CredentialStore = CredentialStore(), fixtures: Bool = false, onboarding: Bool = false) {
         self.store = store
         self.fixtures = fixtures
-        #if DEBUG
-            showsTerminal = fixtures && ProcessInfo.processInfo.arguments.contains("-terminalView")
-        #else
-            showsTerminal = false
-        #endif
         chosenOrchestratorId = UserDefaults.standard.string(forKey: Keys.orchestrator)
         chatPeerId = fixtures ? nil : UserDefaults.standard.string(forKey: Keys.chatPeer)
         // The network back: an owed read retries at once.
@@ -588,18 +579,6 @@ final class AppModel {
         guard let service else { throw MeshError.noDaemon }
         return try await service.toolCall(
             peerId: peer.peerId, callId: id, sessionId: session, machine: isRemote(peer) ? peer.machineId : nil)
-    }
-
-    /// The agent's pane, read once, on the machine it runs on (#665).
-    func pane(of peer: Peer) async throws -> PaneCapture {
-        guard let service else { throw MeshError.noDaemon }
-        return try await service.pane(peerId: peer.peerId, machine: isRemote(peer) ? peer.machineId : nil)
-    }
-
-    /// The agent's pane while the view holds the stream (#665).
-    func paneStream(of peer: Peer) -> AsyncThrowingStream<PaneCapture, Error> {
-        guard let service else { return AsyncThrowingStream { $0.finish(throwing: MeshError.noDaemon) } }
-        return service.paneStream(peerId: peer.peerId, machine: isRemote(peer) ? peer.machineId : nil)
     }
 
     /// The tools this agent's session runs without asking.
