@@ -38,7 +38,25 @@ type inboxStack struct {
 	inbox  *service.Inbox
 	human  proto.PeerID
 	mcpDel *service.PeerDelivery
+
+	// sockets holds every client socket dial opened, from the moment it
+	// opened: teardown closes them all before it waits for the handlers.
+	socketsMu sync.Mutex
+	sockets   []stackSocket
 }
+
+// stackSocket is one client socket of the stack, the name it dialled as and,
+// once its handshake is done, its peer id.
+type stackSocket struct {
+	name string
+	conn *websocket.Conn
+	id   proto.PeerID
+}
+
+// stackHandlerWait bounds the teardown's wait for the WebSocket handlers once
+// every client socket is closed. A handler still running after it is a hub
+// bug, named in the failure rather than hanging the package (#1192).
+const stackHandlerWait = 10 * time.Second
 
 func newInboxStack(t *testing.T) *inboxStack {
 	t.Helper()
@@ -91,21 +109,73 @@ func newInboxStackWith(t *testing.T, human config.HumanConfig) *inboxStack {
 	h.registerSessionRoutes(mux)
 	h.EventsStreamRoutes(mux)
 	srv := httptest.NewServer(mux)
+	s := &inboxStack{h: h, srv: srv, store: store, asks: asks, inbox: inbox, human: humanID, mcpDel: delivery}
 	t.Cleanup(func() {
-		// As main shuts down, and before the store closes: the clients have
-		// closed their sockets (their cleanups run first), so wait for each
-		// handler's teardown, then join the hub's replay workers and receipt
-		// waits (#1099), the inbox, delivery and the registry's goroutines,
-		// which can all still write (#839).
+		// As main shuts down, and before the store closes: close every client
+		// socket the stack opened, wait (bounded) for each handler's
+		// teardown, then join the hub's replay workers and receipt waits
+		// (#1099), the inbox, delivery and the registry's goroutines, which
+		// can all still write (#839).
+		s.closeSockets()
 		srv.Close()
-		h.wsHandlers.Wait()
+		s.waitHandlers(t, stackHandlerWait)
 		h.CloseBackground()
 		inbox.Close()
 		delivery.Close()
 		reg.Close()
 		_ = store.Close()
 	})
-	return &inboxStack{h: h, srv: srv, store: store, asks: asks, inbox: inbox, human: humanID, mcpDel: delivery}
+	return s
+}
+
+// dial opens a client socket to the stack's /ws, owned by the stack from
+// here on: whatever the test does next, teardown closes it.
+func (s *inboxStack) dial(t *testing.T, ctx context.Context, name string) *websocket.Conn {
+	t.Helper()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(s.srv.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.socketsMu.Lock()
+	s.sockets = append(s.sockets, stackSocket{name: name, conn: conn})
+	s.socketsMu.Unlock()
+	return conn
+}
+
+func (s *inboxStack) closeSockets() {
+	s.socketsMu.Lock()
+	defer s.socketsMu.Unlock()
+	for _, c := range s.sockets {
+		_ = c.conn.CloseNow()
+	}
+}
+
+// waitHandlers waits up to bound (stackHandlerWait in teardown) for every
+// WebSocket handler to return. Past it, it fails naming the sockets the
+// stack dialled, and teardown goes on.
+func (s *inboxStack) waitHandlers(t interface{ Errorf(string, ...any) }, bound time.Duration) {
+	done := make(chan struct{})
+	go func() { s.h.wsHandlers.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(bound):
+		var sockets []string
+		s.socketsMu.Lock()
+		for _, c := range s.sockets {
+			switch {
+			case c.id == "":
+				sockets = append(sockets, c.name+" (no handshake)")
+			case s.h.transport.IsConnected(c.id):
+				sockets = append(sockets, fmt.Sprintf("%s (%s, still on the transport)", c.name, c.id))
+			default:
+				sockets = append(sockets, fmt.Sprintf("%s (%s)", c.name, c.id))
+			}
+		}
+		s.socketsMu.Unlock()
+		t.Errorf("teardown: a WebSocket handler is still running %s after the stack closed every client socket: %v. "+
+			"A handler whose socket is closed should return: look for a connect step or a write it blocks in",
+			bound, sockets)
+	}
 }
 
 // wsClient is one connected peer that records every frame it was handed.
@@ -133,10 +203,7 @@ func (s *inboxStack) connectAcking(t *testing.T, frame map[string]any, receipt f
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(s.srv.URL, "http")+"/ws", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	conn := s.dial(t, ctx, fmt.Sprint(frame["display_name"]))
 	frame["type"] = "connect"
 	if err := wsjson.Write(ctx, conn, frame); err != nil {
 		t.Fatal(err)
@@ -146,8 +213,14 @@ func (s *inboxStack) connectAcking(t *testing.T, frame map[string]any, receipt f
 		t.Fatalf("connect: %+v %v", connected, err)
 	}
 	c := &wsClient{t: t, conn: conn, id: connected.SessionID, receipt: receipt, ack: ack}
+	s.socketsMu.Lock()
+	for i := range s.sockets {
+		if s.sockets[i].conn == conn {
+			s.sockets[i].id = c.id
+		}
+	}
+	s.socketsMu.Unlock()
 	go c.loop()
-	t.Cleanup(func() { _ = conn.CloseNow() })
 	deadline := time.Now().Add(2 * time.Second)
 	for !s.h.transport.IsConnected(c.id) && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
