@@ -338,8 +338,15 @@ final class FlowTests: XCTestCase {
         app.scrollDown(to: app.buttons["call.tc-test"]).tap()
         let output = app.staticTexts["tool.output"].waitToAppear()
         XCTAssertLessThan(app.element("tool.sheet").frame.minY, app.frame.height / 4, "At this size the sheet opens large")
-        // Output never wraps: its widest line runs past the screen, to scroll.
-        XCTAssertGreaterThan(output.frame.width, app.frame.width, "Output is one line per line: \(output.frame)")
+        // At this size output wraps inside the screen rather than scrolling
+        // sideways; it breaks between characters, never with a hyphen.
+        XCTAssertLessThanOrEqual(output.frame.maxX, app.frame.width, "Output wraps within the screen: \(output.frame)")
+        XCTAssertFalse(output.label.contains("-\n"), "No hyphen added")
+        app.closeSheet()
+        // A path with a part wider than the line wraps too: never cut.
+        app.scrollDown(to: app.buttons["call.tc-edit"]).tap()
+        let path = app.descendants(matching: .any)["state/session_bindings.go, 3 added, 2 removed"].waitToAppear()
+        XCTAssertLessThanOrEqual(path.frame.maxX, app.frame.width, "The path wraps within the screen: \(path.frame)")
         app.closeSheet()
         card.descendants(matching: .any)["question.body"].tap()
         XCTAssertTrue(app.staticTexts["readText.body"].waitToAppear().label.contains("state.db fixtures"))
