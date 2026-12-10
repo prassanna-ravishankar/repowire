@@ -94,7 +94,7 @@ func aliasCommands() []*cobra.Command {
 		group("peer", "Inspect and control mesh peers", runPeer, []leaf{
 			{"list [--show-offline]", "List peers"}, {"describe NAME_OR_ID [flags]", "Show one peer"}, {"new PATH [flags]", "Spawn a peer"},
 			{"register [flags]", "Register a peer"}, {"unregister NAME_OR_ID", "Retire a peer"}, {"restart NAME_OR_ID [flags]", "Restart and resume a peer"},
-			{"doctor NAME_OR_ID [flags]", "Diagnose a peer"}, {"rehook NAME_OR_ID [flags]", "Repair inbound delivery"},
+			{"doctor NAME_OR_ID [flags]", "Diagnose a peer"}, {"rehook NAME_OR_ID | --stale [flags]", "Repair inbound delivery; --stale: every hook on an older binary"},
 			{"send TO MESSAGE [flags]", "Send mail"}, {"reply MESSAGE_ID [MESSAGE] [flags]", "Reply to a message you received"},
 			{"forward MESSAGE_ID TO [flags]", "Hand a message to a better-placed peer"}, {"wait ID [flags]", "Block for the reply to a send that expects one"},
 			{"inbox [flags]", "List messages this peer received"}, {"ask NAME QUERY [flags]", "Send and wait for the reply"},

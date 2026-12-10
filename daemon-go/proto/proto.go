@@ -296,18 +296,21 @@ type Envelope struct {
 
 // ConnectFrame is the first client->daemon message. Field names match Python.
 type ConnectFrame struct {
-	Type         FrameType      `json:"type"` // "connect"
-	DisplayName  DisplayName    `json:"display_name"`
-	Circle       string         `json:"circle"`
-	Backend      AgentType      `json:"backend"`
-	Path         *string        `json:"path,omitempty"`
-	TmuxSession  *string        `json:"tmux_session,omitempty"`
-	PaneID       *string        `json:"pane_id,omitempty"`
-	TmuxSocket   *string        `json:"tmux_socket,omitempty"`
-	CircleSource *string        `json:"circle_source,omitempty"`
-	Role         PeerRole       `json:"role"`
-	AuthToken    *string        `json:"auth_token,omitempty"`
-	HookVersion  *int           `json:"hook_version,omitempty"`
+	Type         FrameType   `json:"type"` // "connect"
+	DisplayName  DisplayName `json:"display_name"`
+	Circle       string      `json:"circle"`
+	Backend      AgentType   `json:"backend"`
+	Path         *string     `json:"path,omitempty"`
+	TmuxSession  *string     `json:"tmux_session,omitempty"`
+	PaneID       *string     `json:"pane_id,omitempty"`
+	TmuxSocket   *string     `json:"tmux_socket,omitempty"`
+	CircleSource *string     `json:"circle_source,omitempty"`
+	Role         PeerRole    `json:"role"`
+	AuthToken    *string     `json:"auth_token,omitempty"`
+	HookVersion  *int        `json:"hook_version,omitempty"`
+	// HookBuild is the build (release version) of the binary the ws-hook
+	// runs; absent from hooks older than #703.
+	HookBuild    *string        `json:"hook_build,omitempty"`
 	Capabilities []string       `json:"capabilities,omitempty"`
 	Model        *string        `json:"model,omitempty"`
 	ModelDetails map[string]any `json:"model_details,omitempty"`

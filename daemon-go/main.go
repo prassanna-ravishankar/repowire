@@ -195,6 +195,7 @@ func main() {
 		case "hook":
 			os.Exit(hooks.Run(os.Args[2:]))
 		case "ws-hook":
+			hooks.Build = cli.Version
 			os.Exit(hooks.RunWS())
 		case "chat-stream":
 			os.Exit(hooks.RunChatStream(os.Args[2:]))
@@ -505,6 +506,7 @@ func runDaemon() {
 		WithMessages(messages).
 		StartRoutingHistory(ctx).
 		WithMessaging(delivery, store).
+		WithBuild(cli.Version).
 		WithAskLifecycle(asks, delivery, reg).
 		// The orchestrator's read-only wire view over the tracker, the
 		// trace ledger and the registry, and each peer's wire visibility

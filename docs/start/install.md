@@ -14,6 +14,11 @@ repowire setup
 Homebrew upgrades work through either `brew upgrade repowire` or
 `repowire update`.
 
+Agents that were already running keep their hooks on the old binary until
+those hooks are replaced. `repowire update` tells you when that is the case;
+`repowire peers rehook --stale --apply` replaces them without restarting the
+agents.
+
 ## Native installer
 
 ```bash

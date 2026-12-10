@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -1558,6 +1559,33 @@ func runBuildUI() int {
 	return 0
 }
 func runUpdate() int {
+	code := installUpdate()
+	if code == 0 {
+		hintStaleHooks()
+	}
+	return code
+}
+
+// hintStaleHooks names rehook --stale after an update when agents' hooks
+// still run the old binary (#703): a running hook keeps its code until it
+// is replaced. The restarted daemon may take a few seconds to see the hooks
+// reconnect, so it asks a few times; a daemon it cannot reach says nothing.
+func hintStaleHooks() {
+	c, err := newClient()
+	if err != nil {
+		return
+	}
+	for i := 0; i < 3; i++ {
+		result, err := c.request(http.MethodPost, "/peers/rehook", map[string]any{"apply": false})
+		if peers, _ := result["peers"].([]any); err == nil && len(peers) > 0 {
+			fmt.Printf("\n%d running agent(s) still use hooks from the previous binary. Replace them with: repowire peers rehook --stale --apply\n", len(peers))
+			return
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func installUpdate() int {
 	args := "--non-interactive"
 	if channelConfigured() {
 		args += " --experimental-channels"
