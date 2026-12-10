@@ -43,6 +43,10 @@ type meshLink struct {
 	// home is the owner's home machine as the relay would answer it
 	// (rfcs/machines.md); "" is not known yet.
 	home *string
+	// served, when set, runs after the target answered a request and before
+	// the source hears the answer: what the target does in that window
+	// races the source's handling of the answer (#1150).
+	served func(path string)
 	// old lists the machines whose descriptor lacks remote_cancel and
 	// remote_attachments: a daemon from before them (#1145, #1134).
 	old map[string]bool
@@ -78,6 +82,9 @@ func (l *meshLink) MachineRequest(ctx context.Context, machine, method, path str
 	req := httptest.NewRequestWithContext(relay.WithRemoteMachine(ctx, l.self), method, path, bytes.NewReader(body))
 	w := httptest.NewRecorder()
 	target.h.RemoteHandler().ServeHTTP(w, req)
+	if l.served != nil {
+		l.served(path)
+	}
 	return w.Code, w.Body.Bytes(), nil
 }
 
