@@ -154,6 +154,7 @@ Transport notes:
 - Codex uses an App Server bridge plus MCP; daemon-minted thread certificates preserve identity across soft retirement, while tmux remains optional lifecycle/placement support.
 - OpenCode uses a TypeScript plugin plus WebSocket; its per-session identity and certificate survive plugin reconnects.
 - Pi uses the Repowire extension path when detected by setup, with the same per-session reconnect protection.
+- agy (experimental) is run by the daemon over ACP, with no tmux pane for delivery.
 - Claude Code's Channel bridge delivery is experimental and opt-in.
 - Relay is optional remote access, not a requirement for local routing.
 
@@ -165,6 +166,7 @@ Transport notes:
 | Codex | App Server threads + MCP |
 | OpenCode | Plugin + WebSocket |
 | Pi | Native Repowire extension + WebSocket |
+| agy (experimental) | Daemon-run ACP process + MCP; no tmux pane |
 
 | Human or service surface | Role in the mesh |
 | --- | --- |

@@ -10,8 +10,9 @@ An agent backend is the runtime family Repowire knows how to install, spawn, res
 | `codex` | Codex | App Server threads + MCP |
 | `opencode` | OpenCode | TypeScript plugin + WebSocket |
 | `pi` | Pi | Native Repowire extension + WebSocket |
+| `antigravity` | agy (experimental) | Daemon-run ACP process + MCP; no tmux pane |
 
-Gemini CLI and Antigravity were retired as supported backends. Running `repowire setup` removes only Repowire-owned legacy entries from their configuration; existing persisted peer rows remain readable as historical data but cannot be spawned or resumed.
+Gemini CLI was retired as a supported backend. Antigravity returned as `antigravity`, run by the daemon over ACP instead of the retired hook integration; see [Antigravity (agy)](../use/features/connect-agy.md). Running `repowire setup` removes only Repowire-owned legacy entries; existing persisted Gemini peer rows remain readable as historical data but cannot be spawned or resumed.
 
 ## Why it exists
 

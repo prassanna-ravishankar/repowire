@@ -45,6 +45,18 @@ supported inbound-delivery path.
 
 OpenCode uses a TypeScript plugin with a persistent WebSocket connection and the plugin API's `dispose` lifecycle. Pi uses a native Repowire extension with Pi's session lifecycle and `sendUserMessage`/`steer` delivery APIs. Neither uses tmux for message delivery. Pane-less local sessions authenticate from Repowire's local config, pre-register over HTTP, and share a stable project-derived circle; tmux/spawn placement wins when present.
 
+## ACP transport
+
+agy runs over the Agent Client Protocol, and it is the one runtime the daemon runs itself: `agy acp` is a child process of the daemon, with no tmux pane for delivery. The daemon plugs that process in behind the same delivery path as every other transport (a routed transport), so routing does not branch on it.
+
+- A delivery is queued as the peer's next ACP prompt and acknowledged `accepted` once queued. It runs when the current turn ends and never interrupts one.
+- Busy and online come from the prompt's start and end. Chat turns come from the session's own updates.
+- An ACP permission request becomes a blocking `tool_permission` question for the human, offering the agent's options plus "Allow for this session", which records an approval grant. No answer within 45 seconds gives the agent its reject option.
+- The daemon issues the peer's birth certificate, bound to the agent's process id. The agent's `repowire mcp` shim finds it by its parent pid.
+- There is no hook, WebSocket or liveness ping. The process is the evidence: when it exits, the peer goes offline (`acp_exited`). When the daemon stops, it stops these agents, and an agent whose daemon dies exits as its stdin closes. They are not resumed when the daemon starts again. Restart is refused, since it needs a pane.
+
+See [Antigravity (agy)](../use/features/connect-agy.md).
+
 ## Claude Channel bridge
 
 Claude Code can opt into the embedded TypeScript Channel bridge with `repowire

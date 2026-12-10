@@ -120,7 +120,10 @@ const (
 	AgentOpenCode   AgentType = "opencode"
 	AgentCodex      AgentType = "codex"
 	AgentPi         AgentType = "pi"
-	AgentMCPHTTP    AgentType = "mcp-http"
+	// AgentAntigravity is agy, run by the daemon over ACP: it has no pane and
+	// no hooks (service.ACPPeers).
+	AgentAntigravity AgentType = "antigravity"
+	AgentMCPHTTP     AgentType = "mcp-http"
 	// AgentHuman backs the daemon-owned human peer. Like mcp-http it is never
 	// a WebSocket runtime.
 	AgentHuman AgentType = "human"
@@ -128,7 +131,7 @@ const (
 
 func (a AgentType) Valid() bool {
 	switch a {
-	case AgentClaudeCode, AgentOpenCode, AgentCodex, AgentPi, AgentMCPHTTP, AgentHuman:
+	case AgentClaudeCode, AgentOpenCode, AgentCodex, AgentPi, AgentAntigravity, AgentMCPHTTP, AgentHuman:
 		return true
 	}
 	return false

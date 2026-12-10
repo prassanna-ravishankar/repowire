@@ -25,6 +25,10 @@ var DefaultSpawnCommands = map[proto.AgentType]string{
 	proto.AgentCodex:      "codex --dangerously-bypass-approvals-and-sandbox",
 	proto.AgentOpenCode:   "opencode",
 	proto.AgentPi:         "pi",
+	// Over ACP: the plug runs `agy acp --dangerously-skip-permissions`, so agy
+	// approves its own tool calls, as the claude and codex templates do. A
+	// configured command is used verbatim; plain `agy` asks the human.
+	proto.AgentAntigravity: "agy --dangerously-skip-permissions",
 }
 
 const (

@@ -257,6 +257,15 @@ type askBlockingRequest struct {
 	Metadata       map[string]any      `json:"metadata"`
 }
 
+// BlockingQuestions is the hub's blocking-question service, shared with
+// transport plugs that relay their runtime's permission requests.
+func (h *Hub) BlockingQuestions() *service.BlockingQuestions {
+	if h.ask == nil {
+		return nil
+	}
+	return h.ask.questions
+}
+
 func (h *Hub) handleAskBlockingQuestion(w http.ResponseWriter, r *http.Request) {
 	if !h.askReady(w) {
 		return

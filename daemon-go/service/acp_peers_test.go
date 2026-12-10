@@ -1,0 +1,639 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/repowire/repowire/daemon-go/acp"
+	"github.com/repowire/repowire/daemon-go/birthcert"
+	"github.com/repowire/repowire/daemon-go/internal/acptest"
+	"github.com/repowire/repowire/daemon-go/internal/statetest"
+	"github.com/repowire/repowire/daemon-go/peer"
+	"github.com/repowire/repowire/daemon-go/proto"
+)
+
+// acpRegistryFake records what the plug tells the registry.
+type acpRegistryFake struct {
+	mu      sync.Mutex
+	peers   map[proto.PeerID]*proto.Peer
+	status  []string
+	offline []string
+	touches int
+}
+
+func newACPRegistryFake() *acpRegistryFake {
+	return &acpRegistryFake{peers: map[proto.PeerID]*proto.Peer{}}
+}
+
+func (r *acpRegistryFake) AllocateAndRegister(_ context.Context, p peer.AllocateParams) (proto.PeerID, proto.DisplayName, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := proto.PeerID(fmt.Sprintf("repow-acp-%d", len(r.peers)+1))
+	name := proto.DisplayName(filepath.Base(*p.Path) + "-" + string(p.Backend))
+	r.peers[id] = &proto.Peer{PeerID: id, DisplayName: name, Backend: p.Backend, Circle: p.Circle, Role: p.Role, Path: *p.Path, AgentPID: p.AgentPID, Metadata: p.Metadata, Status: proto.StatusOnline}
+	return id, name, nil
+}
+
+func (r *acpRegistryFake) GetPeer(id proto.PeerID) (*proto.Peer, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.peers[id]
+	return p, ok
+}
+
+func (r *acpRegistryFake) ReportStatus(_ context.Context, id proto.PeerID, s *proto.PeerStatus, ts *proto.TurnState) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.status = append(r.status, string(*s)+"/"+string(*ts))
+	return nil
+}
+
+func (r *acpRegistryFake) MarkOfflineWithReason(_ context.Context, id proto.PeerID, terminal bool, reason string) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.offline = append(r.offline, fmt.Sprintf("%s:%v:%s", id, terminal, reason))
+	if p := r.peers[id]; p != nil {
+		p.Status = proto.StatusOffline
+	}
+	return 1, nil
+}
+
+func (r *acpRegistryFake) TouchLastSeen(context.Context, string, *string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.touches++
+	return true, nil
+}
+
+func (r *acpRegistryFake) seen() (status, offline string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.Join(r.status, ","), strings.Join(r.offline, ",")
+}
+
+// acpEvents keeps the correlation ids of the questions the plug asks.
+type acpEvents struct {
+	mu   sync.Mutex
+	asks []string
+}
+
+func (e *acpEvents) AddEvent(_ context.Context, typ string, data map[string]any) string {
+	if typ == "ask" {
+		e.mu.Lock()
+		e.asks = append(e.asks, fmt.Sprint(data["correlation_id"]))
+		e.mu.Unlock()
+	}
+	return ""
+}
+
+func (e *acpEvents) question(t *testing.T) string {
+	t.Helper()
+	var cid string
+	acpWait(t, "a permission question", func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if len(e.asks) > 0 {
+			cid = e.asks[0]
+		}
+		return cid != ""
+	})
+	return cid
+}
+
+// chatLog collects the turns the plug records.
+type chatLog struct {
+	mu    sync.Mutex
+	turns []string
+	tools []string
+}
+
+func (c *chatLog) record(_ context.Context, _ proto.PeerID, role, text, _ string, tools []ChatToolCall) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.turns = append(c.turns, role+": "+text)
+	for _, tool := range tools {
+		c.tools = append(c.tools, tool.Name)
+	}
+}
+
+func (c *chatLog) waitFor(t *testing.T, n int) []string {
+	t.Helper()
+	var out []string
+	acpWait(t, fmt.Sprintf("%d chat turns", n), func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		out = append([]string(nil), c.turns...)
+		return len(out) >= n
+	})
+	return out
+}
+
+// acpWait is waitFor with room for a child process under -race.
+func acpWait(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+type acpRig struct {
+	grants *ApprovalGrants
+	plug   *ACPPeers
+	reg    *acpRegistryFake
+	asks   *AskTracker
+	events *acpEvents
+	chat   *chatLog
+	dir    string
+}
+
+func newACPRig(t *testing.T) *acpRig {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	store := statetest.NewStore(t, filepath.Join(t.TempDir(), "state.db"))
+	rig := &acpRig{reg: newACPRegistryFake(), asks: NewAskTracker(0), events: &acpEvents{}, chat: &chatLog{}, dir: t.TempDir()}
+	rig.grants = &ApprovalGrants{}
+	questions := NewBlockingQuestions(rig.asks, rig.events, rig.grants)
+	rig.plug = NewACPPeers(rig.reg, store, rig.asks, questions, rig.chat.record, "/usr/bin/true")
+	t.Cleanup(func() { rig.plug.Close(context.Background()) })
+	return rig
+}
+
+// spawn starts the test binary as the fake agent in dir.
+func (r *acpRig) spawn(t *testing.T, dir string) (ACPSpawned, error) {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.plug.Spawn(context.Background(), ACPSpawn{
+		Backend: proto.AgentAntigravity, Command: ShellQuote(exe), Path: dir, Circle: "dev", Role: proto.RoleAgent,
+		Env: map[string]string{acptest.Env: "plain"},
+	})
+}
+
+func (r *acpRig) mustSpawn(t *testing.T) (ACPSpawned, *acpPeer) {
+	t.Helper()
+	spawned, err := r.spawn(t, r.dir)
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	return spawned, r.plug.get(spawned.PeerID)
+}
+
+func TestACPSpawnRegistersTheAgentWithAPidBoundIdentity(t *testing.T) {
+	rig := newACPRig(t)
+	spawned, p := rig.mustSpawn(t)
+	got, ok := rig.reg.GetPeer(spawned.PeerID)
+	if !ok || got.Backend != proto.AgentAntigravity || got.AgentPID == nil || *got.AgentPID != p.proc.PID() {
+		t.Fatalf("registered %+v, want antigravity with the agent's pid %d", got, p.proc.PID())
+	}
+	if got.Metadata["in_process"] != ACPInProcess || !proto.HasCapability(got.Metadata, proto.CapDeliveryReceipts) || RefusesFrames(got.Metadata) || wsRecipientWaits(&proto.Peer{Status: proto.StatusBusy, TurnState: proto.TurnWorking, Metadata: got.Metadata}) {
+		t.Fatalf("metadata %v: the peer is in-process, reports receipts, and takes deliveries while busy", got.Metadata)
+	}
+	if !strings.Contains(spawned.SessionID, `"command":"/usr/bin/true"`) || !strings.Contains(spawned.SessionID, `"REPOWIRE_BACKEND"`) {
+		t.Fatalf("the session was not opened with the repowire MCP server: %s", spawned.SessionID)
+	}
+	certs := birthcert.ForPID(string(proto.AgentAntigravity), p.proc.PID())
+	if len(certs) != 1 || certs[0]["peer_id"] != string(spawned.PeerID) {
+		t.Fatalf("certificate for the agent's pid: %v", certs)
+	}
+	if !rig.plug.Owns(got) || !rig.plug.Transport().Owns(spawned.PeerID) || !rig.plug.Transport().IsConnected(spawned.PeerID) {
+		t.Fatal("the plug must own and carry the peer it spawned")
+	}
+}
+
+func TestACPDeliveryIsTheNextPromptAndItsTurnIsRecorded(t *testing.T) {
+	rig := newACPRig(t)
+	spawned, _ := rig.mustSpawn(t)
+	frame := map[string]any{"type": "notify", "from_peer": "alpha", "to_peer": string(spawned.DisplayName), "text": "build it", "delivery_id": "d1"}
+	ack, err := rig.plug.Transport().SendAndWaitDeliveryAck(context.Background(), spawned.PeerID, frame, time.Second)
+	if err != nil || ack["status"] != "accepted" || ack["delivery_id"] != "d1" {
+		t.Fatalf("ack %v, %v", ack, err)
+	}
+	turns := rig.chat.waitFor(t, 2)
+	rendered := renderFrame(frame)
+	if turns[0] != "user: "+rendered || turns[1] != "assistant: "+rendered {
+		t.Fatalf("turns %q, want the rendered frame echoed", turns)
+	}
+	if !strings.Contains(rendered, "build it") || !strings.Contains(rendered, "alpha") {
+		t.Fatalf("rendered %q lost the sender or the text", rendered)
+	}
+	acpWait(t, "the turn to end", func() bool { s, _ := rig.reg.seen(); return s == "busy/working,online/idle" })
+}
+
+func TestACPControlFramesAreNotPrompts(t *testing.T) {
+	rig := newACPRig(t)
+	spawned, p := rig.mustSpawn(t)
+	ack, err := rig.plug.Transport().SendAndWaitDeliveryAck(context.Background(), spawned.PeerID, map[string]any{"type": "ping"}, time.Second)
+	if ack != nil || err != nil || len(p.queue) != 0 {
+		t.Fatalf("a ping became %v, %v, queue %d", ack, err, len(p.queue))
+	}
+	if _, err := rig.plug.Transport().SendAndWaitDeliveryAck(context.Background(), "nobody", map[string]any{"type": "notify"}, time.Second); !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("an unknown peer: %v", err)
+	}
+}
+
+func TestACPAFullQueueRejectsLoudly(t *testing.T) {
+	rig := newACPRig(t)
+	spawned, p := rig.mustSpawn(t)
+	p.enqueue(acpTurn{text: "hang"}) // holds the worker
+	acpWait(t, "the worker to take the turn", func() bool { return len(p.queue) == 0 })
+	for i := 0; i < acpQueueSize; i++ {
+		p.enqueue(acpTurn{text: "x"})
+	}
+	_, err := rig.plug.Transport().SendAndWaitDeliveryAck(context.Background(), spawned.PeerID, map[string]any{"type": "notify", "text": "one more"}, time.Second)
+	var rejected *DeliveryInjectionError
+	if !errors.As(err, &rejected) || rejected.Status != "rejected" {
+		t.Fatalf("a full queue answered %v", err)
+	}
+}
+
+func TestACPPermissionIsTheHumansChoice(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer Answer
+		want   string
+	}{
+		{"allowed once", Answer{Outcome: "answered", OptionID: optionID(AllowOption)}, `"optionId":"yes"`},
+		{"denied", Answer{Outcome: "denied"}, `"optionId":"no"`},
+		{"timed out", Answer{Outcome: "timed_out"}, `"optionId":"no"`},
+		{"for this session, from no human, allows once", Answer{Outcome: "answered", OptionID: optionID(AllowSessionOption)}, `"optionId":"yes"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newACPRig(t)
+			spawned, p := rig.mustSpawn(t)
+			p.enqueue(acpTurn{text: "permission"})
+			cid := rig.events.question(t)
+			ask, ok := rig.asks.Get(cid)
+			if !ok || ask.Question["scope"] != "tool_permission" || ask.Text != "Run: go test ./...?" || ask.Question["metadata"].(map[string]any)["tool_name"] != "run_command" {
+				t.Fatalf("question %+v", ask)
+			}
+			var options []string
+			for _, o := range ask.Question["options"].([]any) {
+				options = append(options, o.(map[string]any)["id"].(string)+"="+o.(map[string]any)["title"].(string))
+			}
+			if got := strings.Join(options, ","); got != "allow=Allow once,allow_session=Allow for this session" {
+				t.Fatalf("options %s: a Claude-shaped approval, allow once first", got)
+			}
+			if _, err := rig.asks.Answer(context.Background(), cid, tc.answer); err != nil {
+				t.Fatalf("answer: %v", err)
+			}
+			turns := rig.chat.waitFor(t, 2)
+			if !strings.Contains(turns[1], tc.want) {
+				t.Fatalf("the agent got %q, want %s", turns[1], tc.want)
+			}
+			if grants := rig.grants.List(string(spawned.PeerID)); len(grants) != 0 {
+				t.Fatalf("only the human grants a session: %v", grants)
+			}
+		})
+	}
+}
+
+// The human's "for this session" allows the tool now and answers its later
+// requests in the session without asking again.
+func TestACPAHumansSessionGrantAnswersTheToolsNextRequest(t *testing.T) {
+	rig := newACPRig(t)
+	spawned, p := rig.mustSpawn(t)
+	p.enqueue(acpTurn{text: "permission"})
+	cid := rig.events.question(t)
+	rig.grants.Intend(cid, "dashboard") // as the answer route does for the human
+	if _, err := rig.asks.Answer(context.Background(), cid, Answer{Outcome: "answered", OptionID: optionID(AllowSessionOption)}); err != nil {
+		t.Fatal(err)
+	}
+	p.enqueue(acpTurn{text: "permission"})
+	turns := rig.chat.waitFor(t, 4)
+	if !strings.Contains(turns[1], `"optionId":"yes"`) || !strings.Contains(turns[3], `"optionId":"yes"`) {
+		t.Fatalf("turns %q: both requests allowed", turns)
+	}
+	rig.events.mu.Lock()
+	asked := len(rig.events.asks)
+	rig.events.mu.Unlock()
+	if asked != 1 {
+		t.Fatalf("the human was asked %d times, want once", asked)
+	}
+	if grants := rig.grants.List(string(spawned.PeerID)); len(grants) != 1 || grants[0].Tool != "Run: go test ./..." {
+		t.Fatalf("grants %+v", grants)
+	}
+}
+
+func TestACPACancelledTurnWithdrawsItsQuestion(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	p.enqueue(acpTurn{text: "permission"})
+	cid := rig.events.question(t)
+	if err := p.proc.Cancel(p.session); err != nil {
+		t.Fatal(err)
+	}
+	acpWait(t, "the question to close", func() bool { ask, ok := rig.asks.Get(cid); return ok && ask.Closed })
+	turns := rig.chat.waitFor(t, 2)
+	if !strings.Contains(turns[1], `"cancelled"`) {
+		t.Fatalf("the agent got %q, want cancelled", turns[1])
+	}
+}
+
+func TestACPToolCallsAreRecordedWithTheTurn(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	p.enqueue(acpTurn{text: "tool"})
+	turns := rig.chat.waitFor(t, 2)
+	rig.chat.mu.Lock()
+	defer rig.chat.mu.Unlock()
+	if turns[1] != "assistant: done" || strings.Join(rig.chat.tools, ",") != "Read README" {
+		t.Fatalf("turns %q tools %q", turns, rig.chat.tools)
+	}
+	if rig.reg.touches == 0 {
+		t.Fatal("a working turn's updates must refresh last_seen")
+	}
+}
+
+func TestACPOpenAsksAreRemindedOnceWhenATurnEnds(t *testing.T) {
+	rig := newACPRig(t)
+	spawned, p := rig.mustSpawn(t)
+	if _, err := rig.asks.Register(context.Background(), RegisterAskParams{FromPeerID: "alpha", FromPeerName: "alpha", ToPeerID: spawned.PeerID, ToPeerName: spawned.DisplayName, Text: "what changed?", CorrelationID: "ask-open1"}); err != nil {
+		t.Fatal(err)
+	}
+	p.enqueue(acpTurn{text: "hi"})
+	turns := rig.chat.waitFor(t, 4)
+	if !strings.HasPrefix(turns[2], "user: You still have open asks") || !strings.Contains(turns[2], "ask-open1") || !strings.Contains(turns[2], "what changed?") {
+		t.Fatalf("reminder turn %q", turns[2])
+	}
+	time.Sleep(200 * time.Millisecond)
+	if got := rig.chat.waitFor(t, 4); len(got) != 4 {
+		t.Fatalf("the reminder must not remind again: %q", got)
+	}
+}
+
+func TestACPAgentThatExitsGoesOfflineReclaimable(t *testing.T) {
+	rig := newACPRig(t)
+	spawned, p := rig.mustSpawn(t)
+	p.enqueue(acpTurn{text: "exit"})
+	acpWait(t, "the peer to go offline", func() bool { _, off := rig.reg.seen(); return off != "" })
+	time.Sleep(100 * time.Millisecond) // room for a late status report
+	if status, off := rig.reg.seen(); off != string(spawned.PeerID)+":false:acp_exited" || status != "busy/working" {
+		t.Fatalf("offline %q, status %q: an exited agent's turn must not report it idle", off, status)
+	}
+	if rig.plug.Transport().IsConnected(spawned.PeerID) {
+		t.Fatal("an exited agent is not connected")
+	}
+}
+
+func TestACPStopPeerEndsTheAgentWithoutCallingItAnExit(t *testing.T) {
+	rig := newACPRig(t)
+	spawned, p := rig.mustSpawn(t)
+	peerRecord, _ := rig.reg.GetPeer(spawned.PeerID)
+	if err := rig.plug.StopPeer(context.Background(), peerRecord); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-p.proc.Exited():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent is still running")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if _, off := rig.reg.seen(); off != "" || rig.plug.Owns(peerRecord) {
+		t.Fatalf("a stopped peer: offline %q, owned %v (the caller closes it)", off, rig.plug.Owns(peerRecord))
+	}
+	if err := rig.plug.StopPeer(context.Background(), peerRecord); err == nil {
+		t.Fatal("stopping a peer the plug no longer runs must fail")
+	}
+}
+
+func TestACPSignInIsTheUsersToDo(t *testing.T) {
+	rig := newACPRig(t)
+	dir := filepath.Join(t.TempDir(), "needs-auth")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.spawn(t, dir); !errors.Is(err, ErrACPSignIn) {
+		t.Fatalf("spawn: %v", err)
+	}
+	if len(rig.reg.peers) != 0 {
+		t.Fatalf("a failed spawn registered %v", rig.reg.peers)
+	}
+}
+
+func TestACPCloseTakesEveryPeerOfflineAndRefusesNewOnes(t *testing.T) {
+	rig := newACPRig(t)
+	spawned, p := rig.mustSpawn(t)
+	rig.plug.Close(context.Background())
+	<-p.proc.Exited()
+	if _, off := rig.reg.seen(); off != string(spawned.PeerID)+":false:daemon_stopped" {
+		t.Fatalf("offline %q", off)
+	}
+	if _, err := rig.spawn(t, rig.dir); err == nil {
+		t.Fatal("a closed plug must refuse to spawn")
+	}
+}
+
+func TestACPCertificateRenewsPastHalfLife(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	cert := func(issued, expires time.Time) map[string]any {
+		return map[string]any{"issued_at": issued.Format("2006-01-02T15:04:05.000Z"), "expires_at": expires.Format("2006-01-02T15:04:05.000Z")}
+	}
+	if pastHalfLife(cert(now.Add(-11*time.Hour), now.Add(13*time.Hour)), now) {
+		t.Fatal("before half-life")
+	}
+	if !pastHalfLife(cert(now.Add(-12*time.Hour), now.Add(12*time.Hour)), now) {
+		t.Fatal("at half-life")
+	}
+	if !pastHalfLife(nil, now) {
+		t.Fatal("no certificate")
+	}
+}
+
+func TestACPTurnRenewsAnAgingCertificate(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	p.mu.Lock()
+	old := p.cert["nonce"]
+	p.cert["issued_at"] = "2000-01-01T00:00:00.000Z"
+	p.mu.Unlock()
+	p.enqueue(acpTurn{text: "hi"})
+	rig.chat.waitFor(t, 2)
+	p.mu.Lock()
+	renewed := p.cert["nonce"]
+	p.mu.Unlock()
+	if renewed == old || renewed == nil {
+		t.Fatal("the turn must re-issue a certificate past half-life")
+	}
+	certs := birthcert.ForPID(string(proto.AgentAntigravity), p.proc.PID())
+	if len(certs) != 1 || certs[0]["nonce"] != renewed {
+		t.Fatalf("the renewed certificate must replace the kept one: %v", certs)
+	}
+}
+
+func TestACPEnvironDropsTheDaemonsPane(t *testing.T) {
+	got := acpEnviron([]string{"PATH=/bin", "TMUX=/tmp/s,1,0", "TMUX_PANE=%3", "TMUXX=keep"})
+	if strings.Join(got, " ") != "PATH=/bin TMUXX=keep" {
+		t.Fatalf("env %v", got)
+	}
+}
+
+func optionID(id string) *string { return &id }
+
+func TestACPArgvPutsAcpAfterTheProgram(t *testing.T) {
+	for command, want := range map[string]string{
+		"agy":                                "agy acp",
+		"agy --dangerously-skip-permissions": "agy acp --dangerously-skip-permissions",
+		"agy --model 'gemini 3'":             "agy acp --model|gemini 3",
+		"env FOO=1 BAR=2 agy --fast":         "env FOO=1 BAR=2 agy acp --fast",
+	} {
+		argv, err := acpArgv(command)
+		got := strings.Join(argv, " ")
+		if strings.Contains(want, "|") {
+			got = strings.Join(argv[:2], " ") + " " + strings.Join(argv[2:], "|")
+		}
+		if err != nil || got != want {
+			t.Errorf("%q: %q, %v; want %q", command, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "env FOO=1", "agy 'unclosed"} {
+		if _, err := acpArgv(bad); err == nil {
+			t.Errorf("%q must not parse", bad)
+		}
+	}
+}
+
+func TestACPShimTalksToTheDaemonThatStartedIt(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("REPOWIRE_CONFIG", filepath.Join(home, "daemon.yaml"))
+	got := map[string]string{}
+	for _, v := range shimEnv(proto.AgentAntigravity) {
+		got[v.Name] = v.Value
+	}
+	if got["REPOWIRE_BACKEND"] != "antigravity" || got["REPOWIRE_CONFIG"] != filepath.Join(home, "daemon.yaml") || got["HOME"] != home || len(got) != 3 {
+		t.Fatalf("shim env %v", got)
+	}
+}
+
+// "For this session" is the daemon's grant, never the agent's own
+// allow_always, which would outlive the session the human chose.
+// Whatever order agy lists its options in, either allow answers its
+// allow_once (the session grant stands in for allow_always) and a refusal
+// answers its reject_once, never a standing reject_always.
+func TestACPSessionAllowIsTheAgentsAllowOnce(t *testing.T) {
+	for _, tc := range []struct {
+		answer Answer
+		want   string
+	}{
+		{Answer{Outcome: "answered", OptionID: optionID(AllowSessionOption)}, "once"},
+		{Answer{Outcome: "answered", OptionID: optionID(AllowOption)}, "once"},
+		{Answer{Outcome: "denied"}, "no"},
+	} {
+		rig := newACPRig(t)
+		_, p := rig.mustSpawn(t)
+		got := make(chan acp.PermissionOutcome, 1)
+		go func() {
+			got <- p.permission(context.Background(), acp.PermissionRequest{
+				SessionID: p.session, ToolCall: acp.ToolCall{ID: "t9", Title: "Edit file"},
+				Options: []acp.PermissionOption{{ID: "always", Name: "Always", Kind: "allow_always"}, {ID: "never", Name: "Never", Kind: "reject_always"}, {ID: "once", Name: "Once", Kind: "allow_once"}, {ID: "no", Name: "No", Kind: "reject_once"}},
+			})
+		}()
+		cid := rig.events.question(t)
+		if _, err := rig.asks.Answer(context.Background(), cid, tc.answer); err != nil {
+			t.Fatal(err)
+		}
+		if out := <-got; out.OptionID != tc.want {
+			t.Fatalf("%+v: the agent got %q, want %q", tc.answer, out.OptionID, tc.want)
+		}
+	}
+}
+
+// A request with nothing to allow is refused without asking anyone.
+func TestACPRequestWithNoAllowIsRefusedUnasked(t *testing.T) {
+	rig := newACPRig(t)
+	_, p := rig.mustSpawn(t)
+	out := p.permission(context.Background(), acp.PermissionRequest{
+		SessionID: p.session, ToolCall: acp.ToolCall{ID: "t9", Title: "Edit file"},
+		Options: []acp.PermissionOption{{ID: "no", Name: "No", Kind: "reject_once"}},
+	})
+	rig.events.mu.Lock()
+	asked := len(rig.events.asks)
+	rig.events.mu.Unlock()
+	if out.OptionID != "no" || asked != 0 {
+		t.Fatalf("got %q after %d questions, want a refusal unasked", out.OptionID, asked)
+	}
+}
+
+// A configured antigravity command is used as written: a plain `agy` stays
+// plain (its tool calls are the human's questions), and a missing entry is
+// refused rather than filled in with the bypass template.
+func TestACPConfiguredAgyIsUsedVerbatimAndNeverFilledIn(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plain := NewSpawnService(nil, nil, map[proto.AgentType]string{proto.AgentAntigravity: "agy"}, []string{t.TempDir()}).WithRuntimeConfig(nil, map[string]string{"PATH": bin})
+	command, err := plain.ResolveCommand(proto.AgentAntigravity, nil)
+	if err != nil || command != "agy" {
+		t.Fatalf("resolved %q, %v; want the configured plain agy", command, err)
+	}
+	if argv, _ := acpArgv(command); strings.Join(argv, " ") != "agy acp" {
+		t.Fatalf("argv %v: a plain agy must not gain flags", argv)
+	}
+	missing := NewSpawnService(nil, nil, map[proto.AgentType]string{proto.AgentCodex: "codex"}, []string{t.TempDir()}).WithRuntimeConfig(nil, map[string]string{"PATH": bin})
+	var spawnErr *SpawnError
+	if command, err := missing.ResolveCommand(proto.AgentAntigravity, nil); !errors.As(err, &spawnErr) || spawnErr.Status != 422 || command != "" {
+		t.Fatalf("no antigravity entry resolved %q, %v; want 422, not the default", command, err)
+	}
+}
+
+// A permission question says what the call does, as agy asks it: the
+// kind's verb, then the command or the absolute paths, never agy's title
+// (relative to its cwd, with no verb) unless nothing else is there.
+func TestACPPermissionSaysWhatTheCallDoes(t *testing.T) {
+	raw := func(s string) json.RawMessage { return json.RawMessage(s) }
+	at := func(paths ...string) []acp.Location {
+		out := []acp.Location{}
+		for _, p := range paths {
+			out = append(out, acp.Location{Path: p})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name string
+		call acp.ToolCall
+		want string
+	}{
+		{"read outside its cwd", acp.ToolCall{Kind: "read", Name: "read_file", Title: "File ../home/.repowire/attachments/a1.txt", Locations: at("/h/.repowire/attachments/a1.txt"), RawInput: raw(`{"Path":"/h/.repowire/attachments/a1.txt"}`)}, "Read /h/.repowire/attachments/a1.txt"},
+		{"edit", acp.ToolCall{Kind: "edit", Name: "edit_file", Title: "File notes.txt", Locations: at("/w/notes.txt")}, "Edit /w/notes.txt"},
+		{"an empty location", acp.ToolCall{Kind: "edit", Title: "File a.txt", Locations: at("", "/w/a.txt")}, "Edit /w/a.txt"},
+		{"delete", acp.ToolCall{Kind: "delete", Title: "File old.txt", Locations: at("/w/old.txt")}, "Delete /w/old.txt"},
+		{"move", acp.ToolCall{Kind: "move", Title: "a to b", Locations: at("/w/a", "/w/b")}, "Move /w/a, /w/b"},
+		{"search", acp.ToolCall{Kind: "search", Title: "grep TODO", Locations: at("/w")}, "Search /w"},
+		{"execute", acp.ToolCall{Kind: "execute", Name: "run_command", Title: "echo hi > made.txt", RawInput: raw(`{"CommandLine":"echo hi > made.txt","toolSummary":"Write hi"}`)}, "Run: echo hi > made.txt"},
+		{"execute, command elsewhere", acp.ToolCall{Kind: "execute", Title: "tests", RawInput: raw(`{"command":"go test"}`)}, "Run: go test"},
+		{"execute, no input", acp.ToolCall{Kind: "execute", Title: "go vet"}, "Run: go vet"},
+		{"fetch", acp.ToolCall{Kind: "fetch", Title: "docs", RawInput: raw(`{"url":"https://example.com/a"}`)}, "Fetch https://example.com/a"},
+		{"a kind with no verb", acp.ToolCall{Kind: "think", Title: "Plan the change"}, "Allow Plan the change"},
+		{"an unknown kind", acp.ToolCall{Kind: "other", Name: "mcp_tool", Locations: at("/w/x")}, "Allow mcp_tool"},
+		{"nothing at all", acp.ToolCall{}, "Allow a tool call"},
+	} {
+		if got := permissionAction(tc.call); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A session grant for reading a file does not answer an edit of it, nor
+// one command another: the grant is the action, not agy's title.
+func TestACPSessionGrantIsTheAction(t *testing.T) {
+	read := acp.ToolCall{Kind: "read", Title: "File notes.txt", Locations: []acp.Location{{Path: "/w/notes.txt"}}}
+	edit := acp.ToolCall{Kind: "edit", Title: "File notes.txt", Locations: []acp.Location{{Path: "/w/notes.txt"}}}
+	if permissionAction(read) == permissionAction(edit) {
+		t.Fatal("a read and an edit of one file share a grant")
+	}
+}

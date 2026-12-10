@@ -8,6 +8,8 @@ The daemon routes at the peer and message level. A transport handles how a speci
 
 This separation keeps routing transport-neutral: higher-level tools address peers and sessions, not hook files, tmux panes, plugins, or relay sockets.
 
+Transports are normally client-side: the runtime connects to the daemon. The exception is a runtime the daemon starts as its own child process over ACP (agy). There, the daemon holds the transport, plugged in behind the same delivery interface, so routing still does not branch on it. See [ACP transport](../operate/transports.md#acp-transport).
+
 When a runtime exposes a native session API, a [bridge](bridges.md) is the
 runtime-side component that translates that API into the mesh. Bridge names
 describe components; transport names describe the delivery path and its

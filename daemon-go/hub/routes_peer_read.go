@@ -427,7 +427,9 @@ func (h *Hub) peerToInfoWithHealth(ctx context.Context, p *proto.Peer, injection
 		info.Address = proto.Address(string(p.PeerID), h.remote.self)
 	}
 
-	wsConnected := h.transport != nil && h.transport.IsConnected(p.PeerID)
+	// Reachable through the peer's own transport: its WebSocket, or a plug
+	// that runs it (an ACP agent has no socket).
+	wsConnected := h.delivering != nil && h.delivering.IsConnected(p.PeerID) || h.transport != nil && h.transport.IsConnected(p.PeerID)
 
 	advertises := proto.HasCapability(p.Metadata, proto.CapDeliveryReceipts)
 	lastSuccess := newestStage(injectionTimes, p.PeerID, stagePaneInjected, stageThreadInputAccepted)

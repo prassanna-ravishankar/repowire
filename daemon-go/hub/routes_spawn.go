@@ -311,7 +311,7 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 	if !supportedSpawnBackend(backend) {
 		return SpawnResponse{}, &service.SpawnError{Status: http.StatusUnprocessableEntity, Detail: map[string]any{
 			"error": "unsupported_backend", "backend": string(backend),
-			"hint": "Supported runtimes are claude-code, codex, opencode, and pi.",
+			"hint": "Supported runtimes are claude-code, codex, opencode, pi, and antigravity.",
 		}}
 	}
 
@@ -320,6 +320,9 @@ func (h *Hub) spawnPeer(ctx context.Context, req SpawnRequest) (SpawnResponse, e
 	command, err := svc.ResolveCommand(backend, req.Profile)
 	if err != nil {
 		return SpawnResponse{}, err
+	}
+	if acpBackend(backend) {
+		return h.spawnACP(ctx, req, backend, command)
 	}
 	result, err := svc.Spawn(service.SpawnConfig{
 		Path: req.Path, Circle: req.Circle, TargetPane: req.SourcePane,
@@ -634,7 +637,7 @@ func (h *Hub) handleForkBackend(w http.ResponseWriter, r *http.Request) {
 	if !supportedSpawnBackend(req.NewBackend) {
 		writeJSONError(w, http.StatusUnprocessableEntity, map[string]any{
 			"error": "unsupported_backend", "backend": string(req.NewBackend),
-			"hint": "Supported runtimes are claude-code, codex, opencode, and pi.",
+			"hint": "Supported runtimes are claude-code, codex, opencode, pi, and antigravity.",
 		})
 		return
 	}
