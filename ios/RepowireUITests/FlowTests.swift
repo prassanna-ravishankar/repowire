@@ -36,7 +36,8 @@ final class FlowTests: XCTestCase {
         let size = "UICTContentSizeCategoryAccessibilityXXXL"
         let onboarding = XCUIApplication.fixtures(onboarding: true, textSize: size)
         onboarding.launch()
-        let relay = onboarding.element("onboarding.relay").waitToAppear()
+        // Below Pair with your computer, past the fold at this size.
+        let relay = onboarding.reveal(onboarding.element("onboarding.relay").waitToAppear())
         relay.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
         relay.typeText(XCUIKeyboardKey.delete.rawValue.repeated(30))
         let oneLine = relay.frame.height
