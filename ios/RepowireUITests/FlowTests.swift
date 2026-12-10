@@ -855,6 +855,22 @@ final class FlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["agent.terminal"].exists, "No pane, no terminal (an ACP agent)")
     }
 
+    /// Both tabs stay on screen and in the accessibility tree however the
+    /// thread scrolls: at the largest size one swipe used to collapse the
+    /// bar to Chat alone (#1180).
+    func testBothTabsStayAsTheThreadScrolls() {
+        let app = XCUIApplication.fixtures(textSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        app.launch()
+        app.textViews["composer.text"].waitToAppear()
+        for _ in 0..<3 { app.swipeUp() }
+        for _ in 0..<2 { app.swipeDown() }
+        let agents = app.tabBars.buttons["Agents"]
+        XCTAssertTrue(agents.exists && agents.isHittable, "Agents left the tab bar")
+        XCTAssertNotEqual(app.tabBars.buttons["Chat"].value as? String, "Collapsed")
+        agents.tap()
+        app.navigationBars["Agents"].waitToAppear()
+    }
+
     func testWhatYouOpenedInARowStaysOpenAsItLeavesTheNewestRows() {
         let app = XCUIApplication.fixtures(extra: ["-seamWork"])
         app.launch()

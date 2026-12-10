@@ -26,14 +26,11 @@ extension XCUIApplication {
             "Chat did not switch to \(name)")
     }
 
-    /// Taps a tab and waits for its screen. After scrolling, iOS 26 minimizes
-    /// the tab bar to the current tab only; scrolling back up brings the others
-    /// back. The wait is on what the screen shows, not the tab button's
-    /// isSelected: on a slow runner that lagged the switch (#1074).
+    /// Taps a tab and waits for its screen. Every tab is always there: the bar
+    /// never minimizes (#1180). The wait is on what the screen shows, not the
+    /// tab button's isSelected: on a slow runner that lagged the switch (#1074).
     func tab(_ name: String) {
-        let button = tabBars.buttons[name]
-        if !button.waitForExistence(timeout: 1) { swipeDown() }
-        button.waitToAppear().tap()
+        tabBars.buttons[name].waitToAppear().tap()
         let screen: XCUIElement
         switch name {
         case "Agents": screen = navigationBars["Agents"]
