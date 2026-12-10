@@ -330,12 +330,10 @@ func (h *Hub) humanSend(ctx context.Context, human proto.PeerID, to, text string
 // mail (#798), as Send is here: a note through /remote/notify that opens
 // nothing, never an ask. The human's send is in their conversation once the
 // other machine took it, and reads read once its agent has it: on the
-// create receipt, or pushed later through /remote/settled (#1137). Only
-// text crosses (#1134).
+// create receipt, or pushed later through /remote/settled (#1137). Its
+// attachments are uploaded to the other machine first, all or nothing, as
+// an agent's send's are (#1134).
 func (h *Hub) humanMail(ctx context.Context, human proto.PeerID, to, text string, attachments []map[string]any, inReplyTo, surface, ref string) (ConversationPostResponse, error) {
-	if len(attachments) > 0 {
-		return ConversationPostResponse{}, routeErr(http.StatusUnprocessableEntity, "messages to another machine carry text only")
-	}
 	if h.remote == nil {
 		return ConversationPostResponse{}, routeErr(http.StatusServiceUnavailable, "cross-machine messages need the relay")
 	}
@@ -356,7 +354,11 @@ func (h *Hub) humanMail(ctx context.Context, human proto.PeerID, to, text string
 	if err != nil {
 		return ConversationPostResponse{}, err
 	}
-	id, outcome, read, err := h.sendRemoteNote(ctx, from, machine, target, epoch, text, "", inReplyTo, nil)
+	refs, err := h.shipAttachments(ctx, from, machine, target, attachments)
+	if err != nil {
+		return ConversationPostResponse{}, err // nothing was sent
+	}
+	id, outcome, read, err := h.sendRemoteNote(ctx, from, machine, target, epoch, text, "", inReplyTo, refs)
 	if err != nil {
 		return ConversationPostResponse{}, err // refused: nothing was sent
 	}
