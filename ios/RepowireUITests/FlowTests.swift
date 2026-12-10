@@ -853,7 +853,8 @@ final class FlowTests: XCTestCase {
     /// and its open sheet (#1007). With -seamWork the tool-call turn is the
     /// first of the newest rows, and reading its plan call lands a turn.
     /// The pane view (#665) stays off until the daemon redacts panes; with
-    /// it on, only an agent in a pane offers it, live, saying what was hidden.
+    /// it on, only an agent in a pane offers it, live, saying what was hidden,
+    /// readable, and read aloud without its masks' bullets or its frame.
     func testTerminalIsOffAndOnlyAnAgentInAPaneOffersIt() {
         let off = XCUIApplication.fixtures()
         off.launch()
@@ -871,7 +872,13 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.element("terminal.status").waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Live'")).firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '2 values hidden'")).firstMatch.exists)
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'go test -race ./state/...'")).firstMatch.exists)
+        let command = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'go test -race ./state/...'")).firstMatch
+        XCTAssertTrue(command.exists)
+        // Opens readable, not fitted to 80 columns at about 7 pt (#1180).
+        XCTAssertGreaterThan(command.frame.height, 12, "Rows open at a readable size: \(command.frame)")
+        // VoiceOver: a masked value is "hidden value", a frame-only row is skipped.
+        XCTAssertTrue(app.staticTexts["export RELAY_KEY=hidden value"].exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '•' OR label CONTAINS '─'")).firstMatch.exists)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
