@@ -365,6 +365,13 @@ func (h *Hub) dispatchRemote(ctx context.Context, record state.RemoteInbound, ta
 		senderID = proto.RemotePeerID(record.FromMachine, record.From.PeerID)
 	}
 	if record.Kind == "notify" {
+		// A reply to the human's own mail names it by the id this machine
+		// gave it (homeReplyRef): the human's sent item here (#798).
+		if human, _ := h.humanPeer(); inReplyTo != "" && human != "" && target.PeerID == human {
+			if sent, err := h.store.OutboundItemByTrace(ctx, inReplyTo); err == nil && sent != nil {
+				inReplyTo = sent.ID
+			}
+		}
 		res, err := h.ask.delivery.Notify(ctx, service.NotifyParams{FromPeer: sender, ToPeer: string(target.PeerID), Text: record.Text, BypassCircle: true, DeliveryID: record.ID, NoFallbackQueue: true,
 			ThreadID: thread, InReplyTo: inReplyTo, SenderID: senderID})
 		switch {

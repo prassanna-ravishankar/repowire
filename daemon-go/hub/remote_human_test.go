@@ -54,37 +54,35 @@ func waitInbox(t *testing.T, d *remoteDaemon, match func(state.InboxItem) bool) 
 }
 
 // The human sends to an agent on another machine (name@machine), in any
-// circle: the agent hears @human, and its answer comes back to the human's
-// conversation at home with the send's state (rfcs/machines.md slice 2).
+// circle: it is mail, as Send is here (#798), so the agent hears @human and
+// holds no ask. Its reply comes back to the human's conversation at home,
+// under the human's send.
 func TestHumanSendsToAnAgentOnAnotherMachine(t *testing.T) {
 	_, alpha, beta := humanMesh(t)
 	bob := beta.agent(t, "bob", "1", nil) // a reserved, local-only circle
 	status, sent := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "ship it?", "idempotency_key": "k1", "surface": "dashboard"})
-	cid, _ := sent["correlation_id"].(string)
 	sentID, _ := sent["id"].(string)
-	if status != 200 || cid == "" || sentID == "" {
-		t.Fatalf("send = %d %+v", status, sent)
+	if status != 200 || sentID == "" || sent["correlation_id"] != nil || sent["warning"] != nil {
+		t.Fatalf("send = %d %+v, want mail with its item and no ask", status, sent)
 	}
 	frame := bob.next(t, "ship it?")
-	if frame["from_role"] != "human" {
-		t.Fatalf("bob heard %+v, want it from the human", frame)
+	if frame["from_role"] != "human" || frame["correlation_id"] != nil || frame["type"] != string(proto.FrameNotify) {
+		t.Fatalf("bob heard %+v, want mail from the human", frame)
 	}
-	if code, out := beta.post(t, "/ack", map[string]any{"correlation_id": frame["correlation_id"], "from_peer": string(bob.id), "message": "yes, shipped"}); code != 200 {
-		t.Fatalf("ack = %d %+v", code, out)
+	if open, _ := beta.asks.PendingForPeer(context.Background(), bob.id, -1, "inbound"); len(open) != 0 {
+		t.Fatalf("bob holds an ask: %+v", open)
 	}
-	waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Direction == state.InboxIn && it.Text == "yes, shipped" })
-	// The human's own send is in their conversation at home, answered.
-	var sentItem *state.InboxItem
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		sentItem, _ = alpha.store.InboxItem(context.Background(), sentID)
-		if sentItem != nil && sentItem.Resolution == "answered" {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	mid, _ := frame["message_id"].(string)
+	if code, out := beta.post(t, "/reply", map[string]any{"from_peer": string(bob.id), "message_id": mid, "message": "yes, shipped"}); code != 200 {
+		t.Fatalf("bob's reply = %d %+v", code, out)
 	}
-	if sentItem == nil || sentItem.Direction != state.InboxOut || sentItem.Resolution != "answered" {
-		t.Fatalf("the human's send = %+v, want an answered outbound item", sentItem)
+	reply := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Direction == state.InboxIn && it.Text == "yes, shipped" })
+	if reply.InReplyTo != sentID {
+		t.Fatalf("the reply at home replies to %q, want the human's send %s", reply.InReplyTo, sentID)
+	}
+	sentItem, _ := alpha.store.InboxItem(context.Background(), sentID)
+	if sentItem == nil || sentItem.Direction != state.InboxOut || sentItem.Kind != "notify" || sentItem.ToPeerID != string(proto.RemotePeerID("beta", string(bob.id))) {
+		t.Fatalf("the human's send = %+v, want an outbound note to bob@beta", sentItem)
 	}
 	// Nothing of it landed in beta's own inbox.
 	if items, _ := beta.store.ListInbox(context.Background(), state.InboxFilter{}); len(items) != 0 {
@@ -168,41 +166,21 @@ func TestBroadcastNeverReachesTheHumanElsewhere(t *testing.T) {
 	}
 }
 
-// Review of #804 (3): a cross-machine send whose outcome is unknown is
-// accepted, not failed, and a retry under the same key sends nothing new.
+// A send whose outcome is unknown is accepted with a warning, once: a retry
+// under the same key gets the first result, never a second send.
 func TestUncertainHumanSendIsAcceptedOnce(t *testing.T) {
 	_, alpha, beta, losing := humanMeshLosing(t)
 	bob := beta.agent(t, "bob", "1", nil)
-	losing.Store("/remote/ask")
+	losing.Store("/remote/notify")
 	body := map[string]any{"to": bob.name + "@beta", "text": "ship it?", "idempotency_key": "same", "surface": "dashboard"}
 	code, first := alpha.post(t, "/conversation", body)
-	if code != 200 || first["warning"] == nil || first["correlation_id"] == nil {
+	if code != 200 || first["warning"] == nil || first["id"] == nil {
 		t.Fatalf("uncertain send = %d %+v, want accepted with a warning", code, first)
 	}
 	code, again := alpha.post(t, "/conversation", body)
-	if code != 200 || again["correlation_id"] != first["correlation_id"] {
+	if code != 200 || again["id"] != first["id"] || again["duplicate"] != true {
 		t.Fatalf("retry = %d %+v, want the first send back", code, again)
 	}
-}
-
-// Review of #804 (2): the human has no hooks, so a settlement push the
-// human's machine missed is read back when a surface reads the inbox.
-func TestHumanReadRecoversAMissedSettlement(t *testing.T) {
-	_, alpha, beta, losing := humanMeshLosing(t)
-	bob := beta.agent(t, "bob", "1", nil)
-	losing.Store("/remote/settled")
-	_, sent := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "status?", "idempotency_key": "k", "surface": "dashboard"})
-	frame := bob.next(t, "status?")
-	beta.post(t, "/ack", map[string]any{"correlation_id": frame["correlation_id"], "from_peer": string(bob.id), "message": "all green"})
-	time.Sleep(200 * time.Millisecond)
-	if items, _ := alpha.store.ListInbox(context.Background(), state.InboxFilter{}); len(items) != 0 {
-		t.Fatalf("the answer arrived without the push: %+v", items)
-	}
-	losing.Store("")
-	httpGet(t, alpha.srv.URL+"/inbox").Body.Close()
-	waitInbox(t, alpha, func(it state.InboxItem) bool {
-		return it.Text == "all green" && it.CorrelationID == sent["correlation_id"]
-	})
 }
 
 // Review of #804 (4, 5, 6): an orchestrator on a machine that is not home
@@ -220,12 +198,20 @@ func TestHumanAtHomeFromAnyPeerWithThreadsAndReplies(t *testing.T) {
 	bob := beta.agent(t, "bob", "1", nil)
 	_, sent := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "port the tests?", "idempotency_key": "k", "surface": "dashboard"})
 	frame := bob.next(t, "port the tests?")
-	if code, out := beta.post(t, "/notify", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "CI running", "correlation_id": frame["correlation_id"]}); code != 200 {
+	// A note in reply to the human's mail names it; a reference that means
+	// nothing at home is not carried.
+	if code, out := beta.post(t, "/notify", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "CI running", "in_reply_to": frame["message_id"]}); code != 200 {
 		t.Fatalf("threaded note = %d %+v", code, out)
 	}
 	note := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Text == "CI running" })
-	if note.CorrelationID != sent["correlation_id"] {
-		t.Fatalf("note threads under %q, want the human's ask %v", note.CorrelationID, sent["correlation_id"])
+	if note.InReplyTo != sent["id"] {
+		t.Fatalf("note replies to %q, want the human's send %v", note.InReplyTo, sent["id"])
+	}
+	if code, out := beta.post(t, "/notify", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "local ref", "in_reply_to": "msg-not-from-home"}); code != 200 {
+		t.Fatalf("note with a local ref = %d %+v", code, out)
+	}
+	if local := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Text == "local ref" }); local.InReplyTo != "" {
+		t.Fatalf("a reference home cannot read crossed: %q", local.InReplyTo)
 	}
 	if note.FromPeerID != string(proto.RemotePeerID("beta", string(bob.id))) {
 		t.Fatalf("note sender = %q", note.FromPeerID)
@@ -259,12 +245,17 @@ func TestHumanSendsToAPeerIDOnAnotherMachine(t *testing.T) {
 	_, alpha, beta := humanMesh(t)
 	bob := beta.agent(t, "bob", "1", nil)
 	code, sent := alpha.post(t, "/conversation", map[string]any{"to": string(bob.id) + "@beta", "text": "by id?", "idempotency_key": "k", "surface": "dashboard"})
-	if code != 200 || sent["correlation_id"] == nil {
+	if code != 200 || sent["id"] == nil {
 		t.Fatalf("send by peer_id@machine = %d %+v", code, sent)
 	}
 	if frame := bob.next(t, "by id?"); frame["from_role"] != "human" {
 		t.Fatalf("bob heard %+v", frame)
 	}
+	// Only text crosses machines (#1134): refused, not sent without them.
+	if code, out := alpha.post(t, "/conversation", map[string]any{"to": string(bob.id) + "@beta", "text": "see photo", "attachments": []map[string]any{{"name": "a.png"}}, "idempotency_key": "k2", "surface": "dashboard"}); code != 422 {
+		t.Fatalf("a send with attachments elsewhere = %d %+v, want 422", code, out)
+	}
+	bob.quiet(t, 200*time.Millisecond)
 }
 
 // Forward works to an agent on another machine (#812 part 1): a message is
@@ -396,12 +387,8 @@ func TestSendToAnOfflineAgentOnAnotherMachine(t *testing.T) {
 	offline(t, beta, bob)
 
 	code, sent := alpha.post(t, "/conversation", map[string]any{"to": bob.name + "@beta", "text": "when you're back: rebase", "idempotency_key": "off1", "surface": "dashboard"})
-	cid, _ := sent["correlation_id"].(string)
-	if code != 200 || cid == "" {
+	if code != 200 || sent["id"] == nil {
 		t.Fatalf("the human's send to an offline agent elsewhere = %d %+v, want it held", code, sent)
-	}
-	if ask, ok := alpha.asks.Get(cid); !ok || ask.Closed {
-		t.Fatalf("the human's send closed: %+v", ask)
 	}
 
 	code, local := alpha.post(t, "/ask", map[string]any{"from_peer": string(carol.id), "to_peer": dave.name, "text": "ping"})
@@ -648,5 +635,27 @@ func TestQueuedRowShowsOnlyWhileWaiting(t *testing.T) {
 		if from, _ := it["from"].(map[string]any); from["peer_id"] == string(humanID) {
 			t.Fatalf("the human's presence is shown: %+v", it)
 		}
+	}
+}
+
+// A note to the human that cites a message from a third machine carries no
+// reference home: only what home itself sent is named in home's terms.
+func TestReplyRefFromAnotherMachineIsNotCarriedHome(t *testing.T) {
+	mesh, alpha, beta := humanMesh(t)
+	gamma := startDaemon(t, mesh, "gamma", filepath.Join(t.TempDir(), "gamma.db"), daemonStart{relay: true, inbox: true})
+	bob := beta.agent(t, "bob", "team", nil)
+	carol := gamma.agent(t, "carol", "team", nil)
+	if code, out := gamma.post(t, "/notify", map[string]any{"from_peer": string(carol.id), "to_peer": bob.name + "@beta", "text": "from gamma"}); code != 200 {
+		t.Fatalf("carol to bob = %d %+v", code, out)
+	}
+	frame := bob.next(t, "from gamma")
+	if frame["message_id"] == nil {
+		t.Fatalf("bob's frame has no message_id: %+v", frame)
+	}
+	if code, out := beta.post(t, "/notify", map[string]any{"from_peer": string(bob.id), "to_peer": "human", "text": "carol says hi", "in_reply_to": frame["message_id"]}); code != 200 {
+		t.Fatalf("bob to the human = %d %+v", code, out)
+	}
+	if note := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.Text == "carol says hi" }); note.InReplyTo != "" {
+		t.Fatalf("a reference from gamma crossed home: %q", note.InReplyTo)
 	}
 }

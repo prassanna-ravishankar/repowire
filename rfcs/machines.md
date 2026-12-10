@@ -106,9 +106,14 @@ request, so a stale descriptor can only produce a refusal.
    `POST /spawn` through the tunnel with the header. This adds no new
    cross-machine protocol. Agent-initiated remote spawn is Phase 2.
 4. **The human front door (#798).**
-   - `POST /conversation` with `to: name@machine` opens a cross-machine ask
-     through `remote_outbound`. Its reply and outbound state land in the
-     sending daemon's conversation like a local send's.
+   - `POST /conversation` with `to: name@machine` sends mail, as a send
+     here is: a cross-machine notify (`/remote/notify`), never an ask
+     (#798, revised; Phase 1 first shipped it as an ask). The human's send
+     is recorded at home with the notify's id as its trace. The agent's
+     reply comes home naming that id (its machine maps the message it
+     replies to back to the id home gave it, and sends nothing for a
+     reference home cannot read), and home threads it under the send. Read
+     receipts do not cross, so the send stays `sent`.
    - On the target, a principal with role `human` from a same-owner machine
      is not held to circles; it is the owner. Agents still never bypass
      circles remotely.
@@ -188,8 +193,12 @@ reaches agents in `1` on any machine either way.
   learns immediately; Phase 2 may hold the ask until home is back.
 - Delegating an open ask across machines (#812 part 2). In Phase 1, a
   forward of an open ask to `name@machine` sends a quoted copy, and the ask
-  stays the human's (`kept_ask`). Moving it needs the remote protocol to
-  carry an existing ask and settle its local asker.
+  stays the human's (`kept_ask`). Planned: source-side only. The holder's
+  daemon opens an ordinary cross-machine ask as the delegator and binds the
+  original ask to that `remote_outbound` row; the row's settlement closes
+  the original with the reply, and the human gets a copy. The target sees a
+  normal remote ask, so the protocol does not change.
+- Attachments across machines (#1134).
 - `daemon.machine_id`, to rename a machine without renaming the host.
 - Offline machines and "last seen" for every machine. Phase 1 covers home
   only: the relay keeps when home was last seen (`home_seen_at`) with the
