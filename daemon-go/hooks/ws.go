@@ -320,6 +320,16 @@ func RunWS() int {
 			ClearPaneRuntimeState(paneID)
 			return 0
 		}
+		// The daemon refused this hook's claim on the pane (#1200): its agent is
+		// not running there, or another hook holds the peer's socket. Stop, and
+		// say why in the hook log; the daemon marks the peer offline with the
+		// same reason when no live hook holds it.
+		if code := refusedHookCode(response); code != "" {
+			fmt.Fprintf(os.Stderr, "ws-hook: pane %s: the daemon refused this hook (%s): %s; exiting\n", paneID, code, stringValue(response, "error"))
+			_ = conn.Close(websocket.StatusNormalClosure, code)
+			cancel()
+			return 0
+		}
 		if stringValue(response, "type") != "connected" {
 			_ = conn.CloseNow()
 			cancel()
@@ -558,6 +568,20 @@ func nextGoneStrikes(prev int, gone bool) (int, bool) {
 		return 0, false
 	}
 	return prev + 1, prev+1 >= goneStrikeLimit
+}
+
+// refusedHookCode is the daemon's refusal of this hook's pane claim (#1200),
+// or "": its agent is not running in the pane, or it reports no agent pid
+// while another hook holds the peer's socket. The hook stops on either.
+func refusedHookCode(response map[string]any) string {
+	if stringValue(response, "type") != "error" {
+		return ""
+	}
+	switch code := stringValue(response, "code"); code {
+	case "agent_not_in_pane", "unproven_takeover":
+		return code
+	}
+	return ""
 }
 
 func backoff(failures int) time.Duration {

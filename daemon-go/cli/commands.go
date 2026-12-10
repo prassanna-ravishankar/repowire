@@ -69,6 +69,9 @@ func runStatus() int {
 	if relay, ok := health["relay"].(map[string]any); ok {
 		fmt.Printf("relay: %v\n", first(stringValue(relay, "state"), stringValue(relay, "status")))
 	}
+	if proof, ok := health["hook_proof"].(map[string]any); ok {
+		fmt.Printf("hook proof: %v, %v would-be refusals since the daemon started\n", proof["mode"], proof["would_refuse"])
+	}
 	printNoInboxPeers(c)
 	if updatesEnabled() {
 		if latest, err := latestVersion(); err == nil && versionGreater(latest, Version) {
