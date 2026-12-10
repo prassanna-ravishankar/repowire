@@ -119,6 +119,8 @@ private struct TurnLine: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .buttonStyle(.plain)
+                // The chevron is drawn, not read ("Forward").
+                .accessibilityLabel(text)
                 .accessibilityHint("Opens its work at this turn")
             } else {
                 Text(text)
