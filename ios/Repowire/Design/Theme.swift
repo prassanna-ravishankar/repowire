@@ -53,7 +53,7 @@ nonisolated enum Theme {
             return dynamic(light: colour.light, dark: colour.dark)
         }
 
-        private static func dynamic(light: UInt32, dark: UInt32) -> Color {
+        fileprivate static func dynamic(light: UInt32, dark: UInt32) -> Color {
             Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(hex: dark) : UIColor(hex: light) })
         }
     }
@@ -118,7 +118,48 @@ nonisolated enum Theme {
         static let quick: Animation? = still ? nil : .spring(response: 0.25, dampingFraction: 1)
     }
 
+    /// A pane's colours (#665). The 16 a terminal names follow the theme, in
+    /// light and dark; the 256-colour cube, its greys and truecolour are the
+    /// program's own values.
+    enum Terminal {
+        static let background = Palette.sunken
+        static let foreground = Palette.foreground
+        /// Black, red, green, yellow, blue, magenta, cyan, white, then their
+        /// bright forms. Black and white stay readable on either page.
+        private static let named: [Color] = [
+            Palette.dynamic(light: 0x141413, dark: 0x48484A), Palette.dynamic(light: 0xB83528, dark: 0xE57368),
+            Palette.dynamic(light: 0x1A7349, dark: 0x4EB37E), Palette.dynamic(light: 0x925810, dark: 0xE0B14A),
+            Palette.dynamic(light: 0x2C54DD, dark: 0x7590EC), Palette.dynamic(light: 0x8E3A8C, dark: 0xD483D2),
+            Palette.dynamic(light: 0x16707A, dark: 0x5BBCC6), Palette.dynamic(light: 0x8A867E, dark: 0xD8D4CC),
+            Palette.dynamic(light: 0x67635C, dark: 0x8E8E93), Palette.dynamic(light: 0xD2402F, dark: 0xF08C82),
+            Palette.dynamic(light: 0x23905C, dark: 0x6FD39C), Palette.dynamic(light: 0xA9690F, dark: 0xF0CB6E),
+            Palette.dynamic(light: 0x4A6CF0, dark: 0x97ADF5), Palette.dynamic(light: 0xA449A2, dark: 0xE6A2E4),
+            Palette.dynamic(light: 0x1C8794, dark: 0x7FD4DC), Palette.dynamic(light: 0x4E4B46, dark: 0xF3F1EC),
+        ]
+
+        static func color(_ color: TerminalColor) -> Color {
+            if case .indexed(let index) = color, index < 16 { return named[Int(index)] }
+            guard let (red, green, blue) = color.components else { return foreground }
+            return Color(red: Double(red) / 255, green: Double(green) / 255, blue: Double(blue) / 255)
+        }
+
+    }
+
     enum Typeface {
+        /// A pane's grid at a point size (pinch zoom sets it, not Dynamic
+        /// Type: a reflowed grid would misrepresent the screen).
+        static func terminal(size: CGFloat, bold: Bool = false, italic: Bool = false) -> Font {
+            let font = Font.system(size: size, weight: bold ? .bold : .regular, design: .monospaced)
+            return italic ? font.italic() : font
+        }
+
+        /// How wide a pane's cell is at a point size, and how wide a character
+        /// draws in it (a fallback font draws CJK, emoji and symbols at their
+        /// own widths, which the grid then pads to whole cells).
+        static func terminalWidth(of text: String, size: CGFloat) -> CGFloat {
+            (text as NSString).size(withAttributes: [.font: UIFont.monospacedSystemFont(ofSize: size, weight: .regular)]).width
+        }
+
         /// Technical chrome: peer names, ids, paths, timestamps.
         static func mono(_ style: Font.TextStyle, weight: Font.Weight = .regular) -> Font {
             .system(style, design: .monospaced, weight: weight)

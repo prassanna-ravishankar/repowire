@@ -821,6 +821,40 @@ final class FlowTests: XCTestCase {
     /// ones is rebuilt, and keeps its unfolded calls, its opened subagent
     /// and its open sheet (#1007). With -seamWork the tool-call turn is the
     /// first of the newest rows, and reading its plan call lands a turn.
+    /// The pane view (#665) stays off until the daemon redacts panes; with
+    /// it on, only an agent in a pane offers it, live, saying what was hidden.
+    func testTerminalIsOffAndOnlyAnAgentInAPaneOffersIt() {
+        let off = XCUIApplication.fixtures()
+        off.launch()
+        off.tab("Agents")
+        off.reveal(off.buttons["peer.backend"]).tap()
+        off.buttons["agent.info"].waitToAppear()
+        XCTAssertFalse(off.buttons["agent.terminal"].exists, "Off until redaction lands")
+        off.terminate()
+
+        let app = XCUIApplication.fixtures(extra: ["-terminalView"])
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        app.buttons["agent.terminal"].waitToAppear().tap()
+        XCTAssertTrue(app.element("terminal.status").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Live'")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '2 values hidden'")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'go test -race ./state/...'")).firstMatch.exists)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        app.reveal(app.buttons["peer.docs"]).tap()
+        app.buttons["agent.terminal"].waitToAppear().tap()
+        XCTAssertTrue(app.staticTexts["The peer's agent is not running in its pane any more."].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        app.reveal(app.buttons["peer.infra"]).tap()
+        app.buttons["agent.info"].waitToAppear()
+        XCTAssertFalse(app.buttons["agent.terminal"].exists, "No pane, no terminal (an ACP agent)")
+    }
+
     func testWhatYouOpenedInARowStaysOpenAsItLeavesTheNewestRows() {
         let app = XCUIApplication.fixtures(extra: ["-seamWork"])
         app.launch()

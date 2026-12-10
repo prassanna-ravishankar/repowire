@@ -46,6 +46,9 @@ public struct Peer: Codable, Identifiable, Hashable, Sendable {
     /// machine), as the daemon says; the client never builds it. Nil from
     /// older daemons.
     public var address: String?
+    /// Its tmux pane, while it runs in one; nil for an agent the daemon runs
+    /// itself (ACP) and from a peer with no pane recorded.
+    public var paneId: String?
     public var lastSeenDate: Date? { lastSeen.flatMap(MeshEvent.parseDate) }
 
     public var id: String { peerId }

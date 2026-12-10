@@ -39,6 +39,7 @@ struct AgentView: View {
     @State private var error: MeshError?
     @State private var olderError: MeshError?
     @State private var info = false
+    @State private var terminal = false
     // Not tracking ids: a tracked row is re-aligned on every content change,
     // which fights keeping the reader's row in place.
     @State private var position = ScrollPosition()
@@ -181,11 +182,20 @@ struct AgentView: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            // Its pane, for an agent that runs in one (not ACP), once the
+            // daemon redacts panes (#665).
+            if model.showsTerminal, peer.paneId != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Terminal", systemImage: "apple.terminal") { terminal = true }
+                        .accessibilityIdentifier("agent.terminal")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("About", systemImage: "info.circle") { info = true }
                     .accessibilityIdentifier("agent.info")
             }
         }
+        .navigationDestination(isPresented: $terminal) { TerminalView(peer: peer) }
         .sheet(isPresented: $info) { AgentInfo(peer: peer) }
         .task {
             refetch.read(at: .now)
