@@ -22,6 +22,7 @@ type turnRuntime struct {
 	originKind string // Claude Code: origin.kind
 	isMeta     bool   // Claude Code: isMeta
 	compact    bool   // Claude Code: isCompactSummary
+	reminder   bool   // ACP: the daemon's open-asks reminder prompt
 }
 
 // Provenance is who wrote a user turn.
@@ -100,6 +101,16 @@ func classifyTurn(turn historyTurn) (*Provenance, *proto.Inbound) {
 		default:
 			return unknownProvenance(turn.Text), nil
 		}
+	case acpHistoryBackend:
+		// The plug writes every prompt: a delivery's envelope, or its own
+		// open-asks reminder. Nobody types into an ACP agent directly.
+		if rt.reminder {
+			return system("open_asks_reminder"), nil
+		}
+		if in, ok := proto.ParseInbound(proto.StripRecall(rt.raw)); ok {
+			return nil, &in
+		}
+		return unknownProvenance(turn.Text), nil
 	case "codex":
 		// No origin field; the bridge wraps every delivery in an envelope.
 		if in, ok := proto.ParseInbound(proto.StripRecall(rt.raw)); ok {

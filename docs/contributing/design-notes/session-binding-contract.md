@@ -67,7 +67,7 @@ Recommended persisted fields:
 | `backend` | Runtime backend, using the existing `AgentType` values. |
 | `project_path` | Runtime working directory used for identity matching and history discovery. Store the daemon-local canonical path; do not expose it in public memory. |
 | `runtime_session_id` | Backend-native session/transcript ID from hooks or source metadata. |
-| `runtime_source_uri` | Opaque source locator, for example `claude-jsonl:<encoded-project>/<uuid>.jsonl` or `codex-rollout:<date>/<filename>.jsonl`. |
+| `runtime_source_uri` | Opaque source locator, for example `claude-jsonl:<encoded-project>/<uuid>.jsonl`, `codex-rollout:<date>/<filename>.jsonl`, or `acp-jsonl:///<session>.jsonl` (the transcript the daemon writes for an ACP session). |
 | `source_cursor` | Last indexed source position, such as line offset, byte offset, sequence, or backend cursor. |
 | `provenance` | Structured pointer set for rebuilding and auditing derived state. See below. |
 | `resume_capability` | Backend-specific resume hints and support level. |

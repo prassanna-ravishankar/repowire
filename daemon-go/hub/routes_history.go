@@ -151,7 +151,10 @@ func historyPaths(peer *proto.Peer, binding *state.SessionBinding, sessionID str
 		}
 	}
 	if sessionID != "" {
-		if backend == "claude-code" {
+		if backend == acpHistoryBackend {
+			// The plug writes each session's transcript under one name.
+			paths = append(paths, filepath.Join(service.ACPTranscriptDir(), service.ACPTranscriptName(sessionID)))
+		} else if backend == "claude-code" {
 			// Claude Code writes a session only to <session id>.jsonl, so a
 			// known session reads that one file (#666).
 			for _, dir := range service.ClaudeProjectDirs(peer.Path) {
@@ -166,10 +169,16 @@ func historyPaths(peer *proto.Peer, binding *state.SessionBinding, sessionID str
 	return paths, sessionID
 }
 
+// localHistory reports whether backend has a history the daemon can read:
+// Claude Code's and Codex's own transcripts, and the ACP plug's.
+func localHistory(backend string) bool {
+	return backend == "claude-code" || backend == "codex" || backend == acpHistoryBackend
+}
+
 func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID string) historyResult {
 	backend := string(peer.Backend)
 	historyBackend := backend
-	if backend != "claude-code" && backend != "codex" {
+	if !localHistory(backend) {
 		return historyResult{Turns: []historyTurn{}, Status: "unsupported", Backend: historyBackend, Message: service.RuntimeName(historyBackend) + " local history is not supported."}
 	}
 	paths, sessionID := historyPaths(peer, binding, sessionID)
@@ -188,9 +197,12 @@ func loadHistory(peer *proto.Peer, binding *state.SessionBinding, sessionID stri
 			continue
 		}
 		seen[absolute] = true
-		if backend == "claude-code" {
+		switch backend {
+		case "claude-code":
 			turns = append(turns, claudeHistories.turns(path)...)
-		} else {
+		case acpHistoryBackend:
+			turns = append(turns, readACPHistory(path)...)
+		default:
 			turns = append(turns, parseCodexHistory(path)...)
 		}
 	}
@@ -223,6 +235,9 @@ func historySourcePath(raw, backend string) string {
 		return filepath.Join(home, ".claude", "projects", strings.TrimPrefix(path, "/"))
 	case "codex-rollout":
 		return filepath.Join(home, ".codex", "sessions", strings.TrimPrefix(path, "/"))
+	case service.ACPSourceScheme:
+		// A file name in the plug's directory, never a path out of it.
+		return filepath.Join(service.ACPTranscriptDir(), filepath.Base(path))
 	case "file":
 		return expandHome(path, home)
 	case "":

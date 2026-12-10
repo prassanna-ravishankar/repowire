@@ -823,3 +823,65 @@ func TestACPAdoptionCutShortByShutdownKeepsTheSession(t *testing.T) {
 		t.Fatalf("binding %s, want active for the next daemon", got)
 	}
 }
+
+// The plug writes each session's transcript: the prompt with its frame's
+// ids, the turn's updates and its end. A restart's replayed history is not
+// written again, and the binding names the file.
+func TestACPTranscriptRecordsTurnsOnce(t *testing.T) {
+	t.Setenv("REPOWIRE_CONFIG", filepath.Join(t.TempDir(), "config.yaml"))
+	rig := newACPRig(t)
+	spawned, _ := rig.mustSpawn(t)
+	if _, err := rig.plug.Transport().SendAndWaitDeliveryAck(context.Background(), spawned.PeerID, map[string]any{
+		"type": "notify", "from_peer": "alpha", "to_peer": "w", "text": "edit", "message_id": "msg-7", "correlation_id": "c-7",
+	}, 0); err != nil {
+		t.Fatal(err)
+	}
+	rig.chat.waitFor(t, 2)
+	if _, err := rig.plug.Restart(context.Background(), spawned.PeerID); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(ACPTranscriptDir(), ACPTranscriptName(spawned.SessionID))
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var types []string
+	var prompt map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("line %q: %v", line, err)
+		}
+		types = append(types, entry["type"].(string))
+		if entry["type"] == "prompt" {
+			prompt = entry
+		}
+		if entry["session_id"] != spawned.SessionID || entry["ts"] == nil {
+			t.Fatalf("line %v: every line names its session and time", entry)
+		}
+	}
+	if got := strings.Join(types, ","); got != "prompt,update,update,update,turn_end" {
+		t.Fatalf("lines %s: one turn, written once (the load's replay is not)", got)
+	}
+	if prompt["message_id"] != "msg-7" || prompt["correlation_id"] != "c-7" || prompt["kind"] != "delivery" || !strings.Contains(prompt["text"].(string), "edit") {
+		t.Fatalf("prompt %v", prompt)
+	}
+	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
+		t.Fatalf("transcript mode %v", info.Mode())
+	}
+	bindings, _ := rig.store.ListBindingsByPeer(context.Background(), string(spawned.PeerID))
+	if len(bindings) != 1 || bindings[0].RuntimeSourceURI == nil || *bindings[0].RuntimeSourceURI != ACPSourceURI(spawned.SessionID) {
+		t.Fatalf("bindings %+v", bindings)
+	}
+}
+
+func TestACPTranscriptNamesAreSafe(t *testing.T) {
+	if got := ACPTranscriptName("fc2460e1-e11f-48a7-b01a-53374d991822"); got != "fc2460e1-e11f-48a7-b01a-53374d991822.jsonl" {
+		t.Fatalf("uuid %s", got)
+	}
+	for _, id := range []string{"../../etc/passwd", "..", "a/b", ""} {
+		if got := ACPTranscriptName(id); strings.ContainsAny(got, "/") || strings.HasPrefix(got, ".") || len(got) != 64+len(".jsonl") {
+			t.Fatalf("%q named %q", id, got)
+		}
+	}
+}

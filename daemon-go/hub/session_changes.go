@@ -41,6 +41,7 @@ type editTally struct {
 	files          map[string]bool
 	pending        map[string]claudeUse // Claude: an edit's tool_use, until its result
 	threads        []string             // Codex: the subagent threads it started
+	acpCounted     map[string]bool      // ACP: the edits already counted
 }
 
 type claudeUse struct {
@@ -116,9 +117,12 @@ func (t *editTally) feed(path string, offset int64, backend string) int64 {
 			return read
 		}
 		read += int64(len(line))
-		if backend == "claude-code" {
+		switch backend {
+		case "claude-code":
 			t.claudeLine(line)
-		} else {
+		case acpHistoryBackend:
+			t.acpLine(line)
+		default:
 			t.codexLine(line)
 		}
 	}
@@ -237,7 +241,7 @@ func (t *editTally) count(edit *toolEditDetail) {
 // ok is false for a runtime without local history or a session not known yet.
 func (h *Hub) sessionChangesOf(ctx context.Context, peer *proto.Peer, read map[string]bool) (sessionChanges, bool) {
 	backend := string(peer.Backend)
-	if backend != "claude-code" && backend != "codex" {
+	if !localHistory(backend) {
 		return sessionChanges{}, false
 	}
 	paths, session := historyPaths(peer, h.peerBinding(ctx, peer, ""), "")

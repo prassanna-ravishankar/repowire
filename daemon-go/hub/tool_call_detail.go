@@ -94,9 +94,12 @@ func (h *Hub) handlePeerToolCall(w http.ResponseWriter, r *http.Request) {
 	history := loadHistory(peer, binding, r.URL.Query().Get("session_id"))
 	for _, path := range toolCallSources(history.Turns) {
 		var detail *toolCallDetail
-		if history.Backend == "claude-code" {
+		switch history.Backend {
+		case "claude-code":
 			detail = claudeToolCallDetail(path, id)
-		} else {
+		case acpHistoryBackend:
+			detail = acpToolCallDetail(path, id)
+		default:
 			detail = codexToolCallDetail(path, id)
 		}
 		if detail != nil {

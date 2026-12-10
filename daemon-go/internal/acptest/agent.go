@@ -57,6 +57,7 @@ func RunIfAgent() {
 //   - a prompt "hang" waits for session/cancel and ends cancelled;
 //   - a prompt "fs" asks the client to read a file and echoes the error code;
 //   - a prompt "tool" reports a tool call, then answers "done";
+//   - a prompt "edit" reports an edit_file call and its diff, as agy does;
 //   - a prompt "exit" ends the process (run it only as a child).
 func Agent(r io.Reader, w io.Writer) {
 	var mu sync.Mutex
@@ -170,6 +171,16 @@ func Agent(r io.Reader, w io.Writer) {
 						"sessionId": session, "update": map[string]any{"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Read README", "kind": "read"},
 					}})
 					chunk(session, "done")
+				case "edit":
+					// As agy reports edit_file: the call, then its completion
+					// with the file's whole old and new text.
+					call := map[string]any{"sessionUpdate": "tool_call", "toolCallId": "e1", "name": "edit_file", "kind": "edit", "title": "File notes.txt", "status": "in_progress", "rawInput": map[string]any{"Path": "notes.txt", "Target": "two", "Replacement": "2"}}
+					send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": session, "update": call}})
+					send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": session, "update": map[string]any{"sessionUpdate": "usage_update", "used": 1, "size": 2}}})
+					done := map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "completed", "rawOutput": map[string]any{},
+						"content": []any{map[string]any{"type": "diff", "path": "notes.txt", "oldText": "one\ntwo\nthree\n", "newText": "one\n2\nthree\n"}}}
+					send(map[string]any{"method": "session/update", "params": map[string]any{"sessionId": session, "update": done}})
+					chunk(session, "edited")
 				case "exit":
 					os.Exit(3)
 				case "fs":
