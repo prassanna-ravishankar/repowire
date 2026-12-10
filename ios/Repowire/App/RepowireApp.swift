@@ -106,7 +106,7 @@ struct MainView: View {
                 AgentsView(path: $agentsPath)
             }
         }
-        .minimizingTabBarOnScroll()
+        .tabBarStaysWhole()
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBanner() }
         // A notification tap, or Simplified on an agent, brings the Chat up.
         .onChange(of: model.showChatRequest) { tab = .chat }
@@ -142,10 +142,12 @@ struct MainView: View {
 }
 
 extension View {
-    /// iOS 26 shrinks the tab bar while a conversation scrolls, giving the
-    /// composer room without hiding the way to the inbox.
-    fileprivate func minimizingTabBarOnScroll() -> some View {
-        tabBarMinimizeBehavior(.onScrollDown)
+    /// Both tabs stay on screen and in VoiceOver's reach at every text size.
+    /// iOS 26's minimize-on-scroll collapsed the bar to the current tab alone,
+    /// so Agents left the screen and the accessibility tree, and at the
+    /// largest sizes almost any swipe collapsed it (#1180).
+    fileprivate func tabBarStaysWhole() -> some View {
+        tabBarMinimizeBehavior(.never)
     }
 }
 
