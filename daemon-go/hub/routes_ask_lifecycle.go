@@ -1115,7 +1115,7 @@ func (h *Hub) claimAsk(cid string, fromPeer *string) (*service.Ask, error) {
 // machine. A peer that delegated an ask on may no longer resolve it.
 func (h *Hub) mayResolve(ask *service.Ask, fromPeer *string) error {
 	if proto.IsRemotePeerID(ask.ToPeerID) {
-		return routeErr(http.StatusForbidden, "this ask is answered on the other machine")
+		return heldElsewhereErr(ask)
 	}
 	if len(ask.Delegations) > 0 && fromPeer != nil {
 		// A former holder the registry no longer knows is matched by the id

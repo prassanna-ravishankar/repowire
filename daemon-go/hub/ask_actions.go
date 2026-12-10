@@ -126,7 +126,10 @@ func (h *Hub) actionableAsk(ctx context.Context, cid string) (*service.Ask, erro
 	if ask.Closed {
 		return nil, routeErr(http.StatusGone, fmt.Sprintf("Ask %s is already closed", cid))
 	}
-	if proto.IsRemotePeerID(ask.FromPeerID) || proto.IsRemotePeerID(ask.ToPeerID) {
+	if proto.IsRemotePeerID(ask.ToPeerID) {
+		return nil, heldElsewhereErr(ask)
+	}
+	if proto.IsRemotePeerID(ask.FromPeerID) {
 		return nil, routeErr(http.StatusUnprocessableEntity, "a cross-machine ask cannot be acted on here")
 	}
 	if work := h.jobForAsk(ctx, cid); work != "" {

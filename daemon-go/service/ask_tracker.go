@@ -73,6 +73,10 @@ type Delegation struct {
 	// the holder (FromPeerID) acted and Note is its own.
 	By     string
 	Reason string
+	// RemoteRow, on a hop to an agent on another machine, is the
+	// cross-machine ask (remote_outbound id) that carries the ask there: its
+	// settlement closes this ask (#812).
+	RemoteRow string `json:",omitempty"`
 
 	fromSessionID *string // restored if the hop is undone
 }
@@ -322,6 +326,31 @@ func (t *AskTracker) Get(cid string) (*Ask, bool) {
 		return nil, false
 	}
 	return ask.clone(), true
+}
+
+// RemoteRow is the cross-machine ask that carries this ask to its holder on
+// another machine, when its last hop went there; "" otherwise.
+func (a *Ask) RemoteRow() string {
+	if n := len(a.Delegations); n > 0 && a.Delegations[n-1].ToPeerID == a.ToPeerID {
+		return a.Delegations[n-1].RemoteRow
+	}
+	return ""
+}
+
+// ByRemoteRow is the open ask that the cross-machine ask row carries (a
+// delegation to another machine), or nil.
+func (t *AskTracker) ByRemoteRow(row string) *Ask {
+	if row == "" {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.unlock()
+	for _, ask := range t.asks {
+		if !ask.Closed && ask.RemoteRow() == row {
+			return ask.clone()
+		}
+	}
+	return nil
 }
 
 // OpenAsks returns snapshot copies of every open ask.
@@ -596,6 +625,9 @@ type DelegateParams struct {
 	ToName      proto.DisplayName
 	ToSessionID *string
 	Note        string
+	// RemoteRow links a hop to another machine to the cross-machine ask
+	// that carries it (Delegation.RemoteRow).
+	RemoteRow string
 }
 
 // Delegate retargets an open ask to p.To, keeping its correlation id, and
@@ -651,7 +683,7 @@ func (t *AskTracker) handOff(cid string, p DelegateParams, by, reason string) (*
 	hop := Delegation{
 		FromPeerID: ask.ToPeerID, FromName: ask.ToPeerName,
 		ToPeerID: p.To, ToName: p.ToName, Note: p.Note, At: time.Now().UTC(),
-		By: by, Reason: reason,
+		By: by, Reason: reason, RemoteRow: p.RemoteRow,
 		Generation:    ask.issued + 1,
 		fromSessionID: ask.ToRepowireSessionID,
 	}

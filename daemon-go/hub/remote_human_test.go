@@ -2,7 +2,9 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -259,9 +261,10 @@ func TestHumanSendsToAPeerIDOnAnotherMachine(t *testing.T) {
 	bob.quiet(t, 200*time.Millisecond)
 }
 
-// Forward works to an agent on another machine (#812 part 1): a message is
-// sent on quoted, and so is an open ask the human holds, which stays with
-// the human (an ask is not delegated across machines yet).
+// Forward works to an agent on another machine (#812): a message is sent on
+// quoted, and an open text ask the human holds is delegated there. Its
+// answer comes back to its asker here; while it is held there, nothing here
+// can close it, and the refusal says why.
 func TestForwardToAnAgentOnAnotherMachine(t *testing.T) {
 	_, alpha, beta := humanMesh(t)
 	carol := alpha.agent(t, "carol", "proj", nil)
@@ -278,14 +281,40 @@ func TestForwardToAnAgentOnAnotherMachine(t *testing.T) {
 	cid := asked["correlation_id"].(string)
 	var held state.InboxItem
 	held = waitInbox(t, alpha, func(it state.InboxItem) bool { return it.CorrelationID == cid && it.Kind == "ask" })
-	code, fwd = alpha.post(t, "/conversation", map[string]any{"forward": held.ID, "to": bob.name + "@beta", "idempotency_key": "f2", "surface": "dashboard"})
-	if code != 200 || fwd["forwarded"] != "sent" || fwd["kept_ask"] != cid {
-		t.Fatalf("forward of an open ask = %d %+v, want sent with kept_ask", code, fwd)
+	code, fwd = alpha.post(t, "/conversation", map[string]any{"forward": held.ID, "to": bob.name + "@beta", "text": "you own ports", "idempotency_key": "f2", "surface": "dashboard"})
+	if code != 200 || fwd["forwarded"] != "delegated" || fwd["correlation_id"] != cid || fwd["kept_ask"] != nil {
+		t.Fatalf("forward of an open ask = %d %+v, want delegated", code, fwd)
 	}
-	bob.next(t, "which port?")
-	if ask, ok := alpha.asks.Get(cid); !ok || ask.Closed {
-		t.Fatalf("the ask left the human: %+v", ask)
+	frame := bob.next(t, "which port?")
+	if !strings.Contains(fmt.Sprint(frame["text"]), "you own ports") || frame["correlation_id"] == nil || frame["correlation_id"] == cid {
+		t.Fatalf("bob got %+v, want the ask delegated under its own cross-machine id", frame)
 	}
+	ask, ok := alpha.asks.Get(cid)
+	if !ok || ask.Closed || ask.ToPeerID != proto.RemotePeerID("beta", string(bob.id)) {
+		t.Fatalf("the ask after the forward = %+v, want held by bob@beta", ask)
+	}
+	// Held there: the asker cannot withdraw it here, and is told why.
+	code, out := alpha.post(t, "/ack", map[string]any{"correlation_id": cid, "from_peer": string(carol.id), "message": "never mind"})
+	if code != 409 || out["error"] != "held_elsewhere" || !strings.Contains(fmt.Sprint(out["detail"]), "held on machine beta") {
+		t.Fatalf("withdraw while held there = %d %+v", code, out)
+	}
+	if code, out := beta.post(t, "/ack", map[string]any{"correlation_id": frame["correlation_id"], "from_peer": string(bob.id), "message": "8377"}); code != 200 {
+		t.Fatalf("bob's ack = %d %+v", code, out)
+	}
+	answer := carol.next(t, "8377")
+	if !strings.Contains(fmt.Sprint(answer["text"]), "#"+cid+" from @"+bob.name+"@beta via @prass") {
+		t.Fatalf("carol got %+v, want the answer on her ask", answer)
+	}
+	eventually(t, func() bool { a, ok := alpha.asks.Get(cid); return ok && a.Closed && a.CloseReason == "ack_with_msg" })
+	// A question carries more than text: it goes as a quoted copy, and stays.
+	qa := decodeBody(t, postJSON(t, alpha.srv.URL+"/ask", map[string]any{"from_peer": string(carol.id), "to_peer": "prass", "text": "ship?", "question": map[string]any{"kind": "choice", "options": []map[string]any{{"id": "y", "label": "yes"}, {"id": "n", "label": "no"}}}}))
+	qcid, _ := qa["correlation_id"].(string)
+	qitem := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.CorrelationID == qcid && qcid != "" })
+	code, fwd = alpha.post(t, "/conversation", map[string]any{"forward": qitem.ID, "to": bob.name + "@beta", "idempotency_key": "f3", "surface": "dashboard"})
+	if code != 200 || fwd["forwarded"] != "sent" || fwd["kept_ask"] != qcid {
+		t.Fatalf("forward of a question = %d %+v, want a copy with kept_ask", code, fwd)
+	}
+	bob.next(t, "ship?")
 }
 
 // Home names an agent on another machine by its remote: id, and every item,
@@ -551,7 +580,7 @@ func TestRemoteAddressIsAcceptedEverywhere(t *testing.T) {
 	bob.next(t, "note to pass on")
 	held := decodeBody(t, postJSON(t, alpha.srv.URL+"/ask", map[string]any{"from_peer": string(carol.id), "to_peer": "prass", "text": "held one"}))
 	heldItem := waitInbox(t, alpha, func(it state.InboxItem) bool { return it.CorrelationID == held["correlation_id"] && it.Kind == "ask" })
-	if code, out := alpha.post(t, "/conversation", map[string]any{"forward": heldItem.ID, "to": address, "idempotency_key": "a3", "surface": "dashboard"}); code != 200 || out["kept_ask"] != held["correlation_id"] {
+	if code, out := alpha.post(t, "/conversation", map[string]any{"forward": heldItem.ID, "to": address, "idempotency_key": "a3", "surface": "dashboard"}); code != 200 || out["forwarded"] != "delegated" {
 		t.Fatalf("forward of a held ask = %d %+v", code, out)
 	}
 	bob.next(t, "held one")
@@ -796,12 +825,129 @@ func TestAgentForwardsARemoteAskToAnAgentHere(t *testing.T) {
 	dave.next(t, "which port?")
 	// beta's record of bob's ask is held on alpha: it cannot be moved from beta.
 	erin := beta.agent(t, "erin", "team", nil)
-	if code, out := beta.post(t, "/asks/"+asked["correlation_id"].(string)+"/delegate", map[string]any{"to_peer": erin.name}); code != 422 {
-		t.Fatalf("delegating an ask held on another machine = %d %+v, want 422", code, out)
+	if code, out := beta.post(t, "/asks/"+asked["correlation_id"].(string)+"/delegate", map[string]any{"to_peer": erin.name}); code != 409 || out["error"] != "held_elsewhere" {
+		t.Fatalf("delegating an ask held on another machine = %d %+v, want 409 held_elsewhere", code, out)
 	}
 	erin.quiet(t, 100*time.Millisecond)
 	if code, out := alpha.post(t, "/ack", map[string]any{"correlation_id": cid, "from_peer": string(dave.id), "message": "8377"}); code != 200 {
 		t.Fatalf("dave's ack = %d %+v", code, out)
 	}
 	bob.next(t, "8377")
+}
+
+// A chain across machines (#812): carol's ask, held by dave here, is
+// delegated to bob on beta, survives a restart here, is handed on by bob to
+// erin on beta (S3), and erin's answer settles back to carol.
+func TestDelegationChainAcrossMachinesSettlesBackToTheAsker(t *testing.T) {
+	mesh := newMesh()
+	dir := t.TempDir()
+	alphaDB := filepath.Join(dir, "alpha.db")
+	alpha := startDaemon(t, mesh, "alpha", alphaDB, daemonStart{restore: true, relay: true})
+	beta := newRemoteDaemon(t, mesh, "beta", filepath.Join(dir, "beta.db"))
+	carol := alpha.agent(t, "carol", "team", nil)
+	dave := alpha.agent(t, "dave", "team", nil)
+	bob := beta.agent(t, "bob", "team", nil)
+	erin := beta.agent(t, "erin", "team", nil)
+	beta.agent(t, "zed", "1", nil) // a circle that is local to beta
+	_, asked := alpha.post(t, "/ask", map[string]any{"from_peer": string(carol.id), "to_peer": dave.name, "text": "which port?"})
+	cid := asked["correlation_id"].(string)
+	dave.next(t, "which port?")
+
+	// Circles hold across machines: dave cannot reach zed there.
+	if code, out := alpha.post(t, "/forward", map[string]any{"from_peer": string(dave.id), "message_id": cid, "to": "zed-claude-code@beta"}); code == 200 {
+		t.Fatalf("delegation outside dave's circle = %d %+v", code, out)
+	}
+	if ask, _ := alpha.asks.Get(cid); ask == nil || ask.ToPeerID != dave.id {
+		t.Fatalf("a refused delegation moved the ask: %+v", ask)
+	}
+
+	code, out := alpha.post(t, "/forward", map[string]any{"from_peer": string(dave.id), "message_id": cid, "to": bob.name + "@beta", "note": "bob knows"})
+	if code != 200 || out["outcome"] != "delegated" {
+		t.Fatalf("dave's forward = %d %+v, want delegated", code, out)
+	}
+	frame := bob.next(t, "which port?")
+	carrier, _ := frame["correlation_id"].(string)
+	if carrier == "" || carrier == cid || !strings.Contains(fmt.Sprint(frame["text"]), "for @"+carol.name) {
+		t.Fatalf("bob got %+v", frame)
+	}
+	// An orchestrator cannot reassign it while it is held there.
+	_, err := alpha.h.actionableAsk(context.Background(), cid) // what reassign, nudge and cancel check first
+	var re *routeError
+	if !errors.As(err, &re) || re.status != http.StatusConflict || !strings.Contains(fmt.Sprint(re.detail), "held on machine beta") {
+		t.Fatalf("reassign while held there = %v, want 409 held on machine beta", err)
+	}
+
+	// Restart here: the link is in the ask's record, and the carrier is not
+	// an ask of its own.
+	_ = carol.conn.CloseNow()
+	_ = dave.conn.CloseNow()
+	if err := alpha.asks.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	alpha.close()
+	mesh.mu.Lock()
+	delete(mesh.daemons, "alpha")
+	mesh.mu.Unlock()
+	alpha = startDaemon(t, mesh, "alpha", alphaDB, daemonStart{restore: true, relay: true})
+	if ask, ok := alpha.asks.Get(cid); !ok || ask.Closed || ask.RemoteRow() != carrier {
+		t.Fatalf("after a restart the ask is %+v, want held through %s", ask, carrier)
+	}
+	if _, ok := alpha.asks.Get(carrier); ok {
+		t.Fatal("the carrier was restored as an ask of its own")
+	}
+	carol = alpha.agent(t, "carol", "team", &carol.id)
+
+	if code, out := beta.post(t, "/forward", map[string]any{"from_peer": string(bob.id), "message_id": carrier, "to": erin.name}); code != 200 || out["outcome"] != "delegated" {
+		t.Fatalf("bob's forward = %d %+v, want delegated", code, out)
+	}
+	erin.next(t, "which port?")
+	if code, out := beta.post(t, "/ack", map[string]any{"correlation_id": carrier, "from_peer": string(erin.id), "message": "8377"}); code != 200 {
+		t.Fatalf("erin's ack = %d %+v", code, out)
+	}
+	answer := carol.next(t, "8377")
+	if !strings.Contains(fmt.Sprint(answer["text"]), "#"+cid) {
+		t.Fatalf("carol got %+v, want the answer on her ask", answer)
+	}
+	eventually(t, func() bool { a, ok := alpha.asks.Get(cid); return ok && a.Closed })
+	eventually(t, func() bool {
+		row, err := alpha.store.GetOutbound(context.Background(), carrier)
+		return err == nil && row.Delivered
+	})
+}
+
+// A delegation the other machine refuses moves nothing: the ask stays with
+// its holder, who is told, and the refused carrier is owed to no one.
+func TestRefusedDelegationAcrossMachinesStaysWithTheHolder(t *testing.T) {
+	mesh := newMesh()
+	refusing := &atomic.Bool{}
+	mesh.refuse = func(path string) int {
+		if path == "/remote/ask" && refusing.Load() {
+			return http.StatusConflict
+		}
+		return 0
+	}
+	dir := t.TempDir()
+	alpha := newRemoteDaemon(t, mesh, "alpha", filepath.Join(dir, "alpha.db"))
+	beta := newRemoteDaemon(t, mesh, "beta", filepath.Join(dir, "beta.db"))
+	carol := alpha.agent(t, "carol", "team", nil)
+	dave := alpha.agent(t, "dave", "team", nil)
+	bob := beta.agent(t, "bob", "team", nil)
+	_, asked := alpha.post(t, "/ask", map[string]any{"from_peer": string(carol.id), "to_peer": dave.name, "text": "which port?"})
+	cid := asked["correlation_id"].(string)
+	dave.next(t, "which port?")
+	refusing.Store(true)
+	code, out := alpha.post(t, "/forward", map[string]any{"from_peer": string(dave.id), "message_id": cid, "to": bob.name + "@beta"})
+	if code != http.StatusConflict || !strings.Contains(fmt.Sprint(out["detail"]), "still yours") {
+		t.Fatalf("a refused delegation = %d %+v", code, out)
+	}
+	ask, ok := alpha.asks.Get(cid)
+	if !ok || ask.Closed || ask.ToPeerID != dave.id || len(ask.Delegations) != 0 {
+		t.Fatalf("after the refusal the ask is %+v, want dave's", ask)
+	}
+	// dave still answers it, and carol gets it.
+	if code, out := alpha.post(t, "/ack", map[string]any{"correlation_id": cid, "from_peer": string(dave.id), "message": "8377"}); code != 200 {
+		t.Fatalf("dave's ack = %d %+v", code, out)
+	}
+	carol.next(t, "8377")
+	bob.quiet(t, 100*time.Millisecond)
 }

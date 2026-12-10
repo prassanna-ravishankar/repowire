@@ -37,13 +37,16 @@ type meshLink struct {
 	// lose, when it returns true for a path, drops the request before the
 	// target runs it and reports an unknown outcome.
 	lose func(path string) bool
+	// refuse, when it returns a status for a path, answers with it as the
+	// target refusing the request: a definite outcome.
+	refuse func(path string) int
 	// home is the owner's home machine as the relay would answer it
 	// (rfcs/machines.md); "" is not known yet.
 	home *string
 }
 
 func (l *meshLink) from(self string) *meshLink {
-	return &meshLink{self: self, daemons: l.daemons, extra: l.extra, lose: l.lose, home: l.home}
+	return &meshLink{self: self, daemons: l.daemons, extra: l.extra, lose: l.lose, refuse: l.refuse, home: l.home}
 }
 
 // Home is the relay client's answer to machine_hello.
@@ -56,10 +59,15 @@ func (l *meshLink) Home() (known, isHome bool, homeID string) {
 
 func (l *meshLink) MachineRequest(ctx context.Context, machine, method, path string, body []byte) (int, []byte, error) {
 	l.mu.Lock()
-	target, lose := l.daemons[machine], l.lose
+	target, lose, refuse := l.daemons[machine], l.lose, l.refuse
 	l.mu.Unlock()
 	if lose != nil && lose(path) {
 		return 0, nil, errors.New("relay connection lost")
+	}
+	if refuse != nil {
+		if status := refuse(path); status != 0 {
+			return status, []byte(`{"detail":"refused"}`), nil
+		}
 	}
 	if target == nil {
 		return http.StatusNotFound, []byte(`{"detail":"machine offline"}`), nil
@@ -284,7 +292,7 @@ func TestRemoteAskRoundTrip(t *testing.T) {
 	if status, _ := beta.post(t, "/ack", map[string]any{"correlation_id": cid, "message": "nope", "from_peer": string(carol.id)}); status != http.StatusForbidden {
 		t.Fatalf("carol ack %d", status)
 	}
-	if status, _ := alpha.post(t, "/ack", map[string]any{"correlation_id": cid, "message": "nope", "from_peer": string(asker.id)}); status != http.StatusForbidden {
+	if status, _ := alpha.post(t, "/ack", map[string]any{"correlation_id": cid, "message": "nope", "from_peer": string(asker.id)}); status != http.StatusConflict {
 		t.Fatalf("local ack of the projection %d", status)
 	}
 

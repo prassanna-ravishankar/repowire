@@ -594,6 +594,9 @@ func (h *Hub) recoverRemote(ctx context.Context) error {
 		return err
 	}
 	for _, row := range outbound {
+		if row.ReplyDelivery == replyDelegate {
+			continue // the delegated ask it carries is its projection
+		}
 		h.registerOutboundAsk(ctx, row)
 	}
 	return nil

@@ -81,12 +81,16 @@ but not the human.
   503 `{error: "home_offline", home_id, home_seen_at}` and the detail "Home
   machine X is offline (last seen T). Your message was not sent; send it
   again when home is back." Nothing is queued.
-- **Forward.** Forwarding an item to an agent on another machine sends it
-  on, quoted, as a new message from the human. An open ask you hold is not
-  handed to another machine yet: it stays yours to answer, and surfaces say
-  "Copy sent to @x; still yours to answer" (`kept_ask` in the response). An
-  ask from an agent on another machine can be handed to an agent here, by
-  the human or by the agent holding it: the answer goes back to the asker.
+- **Forward and delegate.** Forwarding an item to an agent on another
+  machine sends it on, quoted, as a new message from the human. An open
+  text ask you hold, or an agent holds, is handed there instead: the answer
+  goes back to its asker. While it is held there, it closes only when
+  answered there; nothing here withdraws or reassigns it, and the refusal
+  says so (#1145 would add that). An ask with attachments or a question
+  goes as a copy and stays yours ("Copy sent to @x; still yours to
+  answer"). An ask from an agent on another machine can be handed to an
+  agent here the same way, and a chain of hand-offs settles back to the
+  first asker.
 - **Broadcasts** do not carry the human across machines. An agent's
   broadcast reaches its own shared circle only.
 
