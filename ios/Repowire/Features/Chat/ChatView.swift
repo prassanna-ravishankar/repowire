@@ -93,20 +93,18 @@ struct ChatView: View {
 
     private var thread: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: Theme.Space.s) {
+            ThreadStack(items: rows, spacing: Theme.Space.s) {
                 if feed.older != nil, landed {
                     ProgressView()
                         .frame(maxWidth: .infinity, minHeight: Theme.Size.tapTarget)
                         .onAppear { loadOlder() }
                 }
                 placeholder
-                ForEach(rows) { row in
-                    ThreadRowView(row: row, feed: feed)
-                        .modifier(ReadWhenSeen(row: row, marked: $marked, active: scenePhase == .active && landed, viewport: viewport))
-                }
+            } row: { row in
+                ThreadRowView(row: row, feed: feed)
+                    .modifier(ReadWhenSeen(row: row, marked: $marked, active: scenePhase == .active && landed, viewport: viewport))
             }
             .padding(.vertical, Theme.Space.s)
-            .scrollTargetLayout()
             // A thread shorter than its room sits at the bottom of it, its
             // newest message by the composer, as Messages does. Laid out here,
             // not by a bottom alignment anchor: that pads the top inset while

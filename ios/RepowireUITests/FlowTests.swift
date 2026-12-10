@@ -816,6 +816,34 @@ final class FlowTests: XCTestCase {
         app.element("info.machine").waitToAppear()
     }
 
+    /// What a reader opened in a row is the thread's, not the row's: a row
+    /// pushed out of the newest rows, which are drawn whole, into the lazy
+    /// ones is rebuilt, and keeps its unfolded calls, its opened subagent
+    /// and its open sheet (#1007). With -seamWork the tool-call turn is the
+    /// first of the newest rows, and reading its plan call lands a turn.
+    func testWhatYouOpenedInARowStaysOpenAsItLeavesTheNewestRows() {
+        let app = XCUIApplication.fixtures(extra: ["-seamWork"])
+        app.launch()
+        app.tab("Agents")
+        app.reveal(app.buttons["peer.backend"]).tap()
+        app.staticTexts["Later step 27"].waitToAppear(10)
+        app.scrollDown(to: app.buttons["calls.earlier"].firstMatch).tap()
+        app.scrollDown(to: app.buttons["call.tc-review"]).tap()
+        app.buttons["call.tc-r1"].waitToAppear()
+        app.scrollDown(to: app.buttons["call.tc-plan"]).tap()
+        app.element("tool.sheet").waitToAppear()
+        // The turn it lands, out of sight under the sheet, pushes the row
+        // out of the newest rows.
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertTrue(app.element("tool.sheet").exists, "The sheet stays open as its row leaves the newest rows")
+        app.closeSheet()
+        XCTAssertTrue(app.buttons["call.tc-r1"].waitToAppear().exists, "The opened subagent is still open")
+        XCTAssertTrue(app.buttons["call.tc-plan"].exists, "The unfolded calls are still unfolded")
+        let landed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'the import runs clean'")).firstMatch
+        for _ in 0..<12 where !landed.exists { app.swipeUp() }
+        XCTAssertTrue(landed.exists, "The turn landed while the sheet was up")
+    }
+
     /// A tap on a tool call shows what it did: an edit as its diff, a failed
     /// command with its output and exit status, a search with its hits, a
     /// running command as running. A call whose result isn't recorded shows

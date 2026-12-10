@@ -326,6 +326,7 @@ final class AppModel {
             excerptOnly: arguments.contains("-excerptOnly"), trickle: arguments.contains("-trickle"),
             oldAsk: arguments.contains("-oldAsk"), buriedAsk: arguments.contains("-buriedAsk"),
             longNewest: arguments.contains("-longNewest"), longWork: arguments.contains("-longWork"),
+            seamWork: arguments.contains("-seamWork"),
             mail: !arguments.contains("-noMail"))
     }
 
