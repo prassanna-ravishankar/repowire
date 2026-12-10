@@ -82,8 +82,8 @@ struct SpawnSheet: View {
             Section {
                 // The web's words.
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                    Text("Spawn is disabled on \(machine?.id ?? "this machine").")
-                    Text("Set daemon.spawn.commands and daemon.spawn.allowed_paths in ~/.repowire/config.yaml")
+                    ExactText("Spawn is disabled on \(machine?.id ?? "this machine").")
+                    ExactText("Set daemon.spawn.commands and daemon.spawn.allowed_paths in ~/.repowire/config.yaml")
                         .font(Theme.Typeface.mono(.caption))
                 }
                 .font(.footnote)
@@ -110,8 +110,12 @@ struct SpawnSheet: View {
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("spawn.path")
                 ForEach(config.allowedPaths ?? [], id: \.self) { allowed in
-                    Button(allowed) { path = allowed }
-                        .font(Theme.Typeface.mono(.footnote))
+                    Button {
+                        path = allowed
+                    } label: {
+                        ExactText(allowed)
+                    }
+                    .font(Theme.Typeface.mono(.footnote))
                 }
             } header: {
                 Text("Folder")

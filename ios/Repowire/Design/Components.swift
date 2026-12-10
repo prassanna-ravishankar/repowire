@@ -249,6 +249,33 @@ struct AvatarBadge: View {
 /// A calm empty state, as ChatGPT greets an empty screen: two lines, centred,
 /// no illustration. The first says what is true, the second what comes next;
 /// an optional third gives a concrete step. Errors keep ContentUnavailableView.
+/// Text that is a name, host, path, id or code, shown exactly as written.
+///
+/// It never gains a hyphen: at the largest sizes the system hyphenated
+/// `Orchestrator` as `Orchestrat-` / `or`, which changes what a name says
+/// while VoiceOver and Copy keep the real string (#1180). A word wider than
+/// the line breaks between characters instead. Hyphenation is per language
+/// and "zxx" (no linguistic content) has none, but SwiftUI also hands the
+/// typesetting language to VoiceOver, which would then read the words as no
+/// language; so VoiceOver gets the same text from a representation in the
+/// user's language. Prose (what an agent or a person wrote) stays a plain
+/// `Text` and hyphenates as its language does. The design lint asks for this
+/// wherever a Text shows a name, host, path or id.
+struct ExactText: View {
+    private let text: Text
+
+    init(_ string: String) { text = Text(verbatim: string) }
+
+    /// A composed run, such as a name and its coloured state.
+    init(_ text: Text) { self.text = text }
+
+    var body: some View {
+        text
+            .typesettingLanguage(Locale.Language(identifier: "zxx"))
+            .accessibilityRepresentation { text.typesettingLanguage(.automatic) }
+    }
+}
+
 struct CalmEmpty: View {
     let title: String
     let line: String
@@ -256,7 +283,7 @@ struct CalmEmpty: View {
 
     var body: some View {
         VStack(spacing: Theme.Space.xxs) {
-            Text(title).foregroundStyle(Theme.Palette.foreground)
+            ExactText(title).foregroundStyle(Theme.Palette.foreground)
             Text(line).foregroundStyle(Theme.Palette.muted)
             if let detail {
                 Text(markdown: detail)

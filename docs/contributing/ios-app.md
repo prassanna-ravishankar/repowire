@@ -103,12 +103,16 @@ The app's code runs on the main actor by default. Types that SwiftUI uses for id
 | `raw-motion` | animations that are not `Theme.Motion` |
 | `emoji`, `exclamation`, `title-case` | copy that breaks the Repowire voice |
 | `isolated-identity` | an `Identifiable`, `Hashable` or `Equatable` type not declared `nonisolated` (whole app) |
+| `exact-text` | a `Text`, `Button`, `Label` or `LabeledContent` value showing a name, host, path or id without `ExactText` (menu items, `.tag(`, excepted) |
+| `zxx` | `typesettingLanguage("zxx")` outside `ExactText` and markdown (whole app) |
 
 Tokens live in `ios/Repowire/Design/Theme.swift` and mirror [Design system](design-system.md): warm-paper neutrals, one cobalt accent, a 4pt grid, 10pt control and 14pt card radii, monospaced type for technical chrome (peer names, ids, timestamps, eyebrows). Add a token instead of a literal.
 
 `ScreenshotTour` (in `--full`) also checks consistency across variants: it captures every screen in light, dark, and accessibility-large text, and `contact-sheet.py` lays them out as `ios/build/design-review/index.html` with screens as rows and variants as columns, so a screen that drifts in one variant stands out.
 
 Agent threads use `EndScrollPosition` to select an explicit newest-message target before writing the scroll position. Measured content that fits targets its inset-adjusted origin; overflowing or unmeasured content keeps the bottom edge. Geometry publishes these facts without rewriting requests. The existing reading, following, initial-load lifecycle, and question-ID navigation remain unchanged.
+
+A name, host, path or id is shown with `ExactText` (`Design/Components.swift`), never a plain `Text`: it never gains a hyphen the text doesn't have, and VoiceOver reads it in the user's language. It sets the "zxx" typesetting language, which has no hyphenation, and gives VoiceOver an `accessibilityRepresentation` in the user's language, because SwiftUI otherwise hands "zxx" to VoiceOver too. Prose stays a plain `Text` and hyphenates as its language does.
 
 Text the user types goes in `WrappingTextView` (`Design/WrappingTextView.swift`): the composer through `MessageField`, a single value such as the relay URL through `WrappingField`. It wraps instead of scrolling sideways, its placeholder wraps too, and it never adds a hyphen, so a host, path or id typed at the largest sizes reads exactly as typed. Hyphenation is refused at the text layout manager, not by language, so VoiceOver's voice is unchanged.
 

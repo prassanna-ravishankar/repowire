@@ -50,6 +50,49 @@ def lint_transaction(path: pathlib.Path):
         if TRANSACTION.search(line) and not line.lstrip().startswith("//") and "nonisolated" not in owner:
             yield f"{path}:{number}: [isolated-transaction] put transaction closures in a nonisolated type\n    {line.strip()}"
 
+# A name, host, path or id is shown with ExactText (Design/Components.swift):
+# no hyphen it doesn't have, and VoiceOver in the user's language (#1180).
+# Flags a Text, Button, Label or LabeledContent value whose argument holds one.
+# Menu items (`.tag(`) are drawn by the system, so they are left alone.
+EXACT_CALL = re.compile(r"(?<![A-Za-z])(Text|Button|Label)\(|LabeledContent\([^)]*value: ")
+NAMEISH = re.compile(
+    r"model\.name|\.name\b|\bhost\b|\bmachine(\.id)?\b|\bpath\b|\baddress\b|wireName|peerId|filename|lastPathComponent|\.tool\b|\bcircle\b|\bserver\b")
+
+LITERAL = re.compile(r'"[^"\\]*"')
+
+def argument(line: str, start: int) -> str:
+    depth, out = 1, []
+    for character in line[start:]:
+        depth += character == "("
+        depth -= character == ")"
+        if depth == 0:
+            break
+        out.append(character)
+    return "".join(out)
+
+def lint_exact(path: pathlib.Path):
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if line.lstrip().startswith("//") or ".tag(" in line:
+            continue
+        for match in EXACT_CALL.finditer(line):
+            # Plain literals ("…", systemImage: "…") hold no name; interpolated ones may.
+            text = LITERAL.sub('""', argument(line, match.end()))
+            if NAMEISH.search(text):
+                yield f"{path}:{number}: [exact-text] show a name, host, path or id with ExactText\n    {line.strip()}"
+                break
+
+# typesettingLanguage("zxx") stops hyphens but also sets VoiceOver's language
+# to "no language": only ExactText and markdown's code may use it.
+ZXX = re.compile(r'identifier: "zxx"')
+ZXX_ALLOWED = {"Components.swift", "Markdown.swift"}
+
+def lint_zxx(path: pathlib.Path):
+    if path.name in ZXX_ALLOWED:
+        return
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        if ZXX.search(line):
+            yield f"{path}:{number}: [zxx] use ExactText, which keeps VoiceOver's language\n    {line.strip()}"
+
 def lint(path: pathlib.Path):
     for number, line in enumerate(path.read_text().splitlines(), 1):
         if line.lstrip().startswith("//"):
@@ -65,6 +108,8 @@ def main(argv):
     app = sorted(pathlib.Path("Repowire").rglob("*.swift")) if not argv else files
     findings += [finding for f in app for finding in lint_identity(f)]
     findings += [finding for f in app for finding in lint_transaction(f)]
+    findings += [finding for f in files for finding in lint_exact(f)]
+    findings += [finding for f in app for finding in lint_zxx(f)]
     print("\n".join(findings) if findings else f"design-lint: {len(files)} files clean")
     return 1 if findings else 0
 

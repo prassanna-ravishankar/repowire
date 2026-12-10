@@ -332,9 +332,13 @@ struct Bubble: View {
                         .accessibilityLabel("In reply to: \(quoted)")
                 }
                 if let tag {
-                    Label(tag.text, systemImage: tag.symbol)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(tag.tint)
+                    Label {
+                        ExactText(tag.text)
+                    } icon: {
+                        Image(systemName: tag.symbol)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tag.tint)
                 }
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     if !parts.text.isEmpty {
@@ -343,9 +347,13 @@ struct Bubble: View {
                             .foregroundStyle(mine ? Theme.Palette.onBubble : Theme.Palette.foreground)
                     }
                     ForEach(parts.files, id: \.self) { file in
-                        Label((file as NSString).lastPathComponent, systemImage: "paperclip")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(mine ? Theme.Palette.onBubble : Theme.Palette.foreground)
+                        Label {
+                            ExactText((file as NSString).lastPathComponent)
+                        } icon: {
+                            Image(systemName: "paperclip")
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(mine ? Theme.Palette.onBubble : Theme.Palette.foreground)
                     }
                 }
                 .padding(.horizontal, mine ? Theme.Space.m : 0)

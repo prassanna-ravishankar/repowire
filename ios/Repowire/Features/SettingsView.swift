@@ -16,7 +16,7 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section("Pairing") {
-                    LabeledContent("Relay", value: host)
+                    LabeledContent("Relay") { ExactText(host) }
                     LabeledContent("Status") {
                         HStack(spacing: Theme.Space.s) {
                             StatusDot(status: model.connection == .live ? .online : .busy)
@@ -33,8 +33,8 @@ struct SettingsView: View {
                     Section {
                         ForEach(model.machines, id: \.id) { machine in
                             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                                Text(machine.isHome ? "\(machine.id) (home)" : machine.id)
-                                Text(details(machine)).font(.footnote).foregroundStyle(Theme.Palette.muted)
+                                ExactText(machine.isHome ? "\(machine.id) (home)" : machine.id)
+                                ExactText(details(machine)).font(.footnote).foregroundStyle(Theme.Palette.muted)
                             }
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("settings.machine.\(machine.id)")

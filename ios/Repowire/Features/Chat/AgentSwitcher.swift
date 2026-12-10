@@ -19,7 +19,7 @@ struct SwitcherTitle: View {
             HStack(spacing: Theme.Space.s) {
                 VStack(spacing: 0) {
                     HStack(spacing: Theme.Space.xs) {
-                        Text(key.map(model.name(key:)) ?? "No orchestrator")
+                        ExactText(key.map(model.name(key:)) ?? "No orchestrator")
                             .font(.headline)
                             .lineLimit(1)
                         Image(systemName: "chevron.down")
@@ -114,7 +114,7 @@ private struct SwitcherRow: View {
                 if let peer { StatusBadge(peer: peer) }
             }
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                Text(model.name(key: key))
+                ExactText(model.name(key: key))
                     .font(.body.weight((row?.unreadCount ?? 0) > 0 ? .semibold : .regular))
                     .foregroundStyle(Theme.Palette.foreground)
                     .lineLimit(1)
