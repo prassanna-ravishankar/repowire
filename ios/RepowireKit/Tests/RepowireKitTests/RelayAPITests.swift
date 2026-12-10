@@ -619,6 +619,24 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
         #expect(try await mesh.events(since: nil).allSatisfy { $0.type != "chat_turn" })
     }
 
+    @Test func `a send to another machine is mail: it opens nothing, the reply threads under it, and it stays sent`() async throws {
+        let mesh = FixtureMesh()
+        let sent = try await mesh.postConversation(ConversationPost(text: "How fast?", to: "p-gpu@build-box", idempotencyKey: "k-mail"))
+        #expect(sent.correlationId == nil)
+        let reply = try await remoteAnswer(mesh)
+        #expect(reply.kind == "notify" && reply.correlationId == nil && reply.inReplyTo == sent.id)
+        let page = try await mesh.conversation(peer: "*", zoom: .direct, types: [], cursor: .newest, limit: 50)
+        let mine = page.items.first { $0.id == sent.id }
+        #expect(mine?.state == "sent")
+    }
+
+    @Test func `before mail a send to another machine is an ask, answered`() async throws {
+        let mesh = FixtureMesh(mail: false)
+        let sent = try await mesh.postConversation(ConversationPost(text: "How fast?", to: "p-gpu@build-box", idempotencyKey: "k-ask"))
+        let answer = try await remoteAnswer(mesh)
+        #expect(sent.correlationId != nil && answer.kind == "answer" && answer.correlationId == sent.correlationId)
+    }
+
     @Test func `an agent on another machine is sent to at its address, never home's remote: key`() async throws {
         let mesh = FixtureMesh()
         await #expect(throws: MeshError.self) {
