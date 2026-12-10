@@ -357,10 +357,10 @@ private struct PathText: View {
     var body: some View {
         Group {
             if widest > line + 0.5 {
-                NoWrap { Text(path).fixedSize() }
+                NoWrap { ExactText(path).fixedSize() }
             } else {
                 WrappingRow(spacing: 0) {
-                    ForEach(Array(Self.parts(path).enumerated()), id: \.offset) { _, part in Text(part).fixedSize() }
+                    ForEach(Array(Self.parts(path).enumerated()), id: \.offset) { _, part in ExactText(part).fixedSize() }
                 }
             }
         }

@@ -194,7 +194,7 @@ struct CircleHeader: View {
         // Stacks at accessibility sizes, so a circle's name never breaks mid-word.
         HeaderRow {
             HStack(spacing: Theme.Space.s) {
-                Text(title).foregroundStyle(Theme.Palette.muted)
+                ExactText(title).foregroundStyle(Theme.Palette.muted)
                 // Plain words in the header's own grey: a badge there failed contrast.
                 if localOnly { Text("· local only").foregroundStyle(Theme.Palette.muted).accessibilityIdentifier("circle.localOnly") }
             }
@@ -230,7 +230,7 @@ struct PeerRow: View {
                 }
             }
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                Text(model.name(peer))
+                ExactText(model.name(peer))
                     .font(.body.weight(.semibold))
                     .foregroundStyle(peer.status == .offline ? Theme.Palette.muted : Theme.Palette.foreground)
                 if let preview, !preview.isEmpty {
@@ -240,8 +240,10 @@ struct PeerRow: View {
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 }
                 // Only the state carries the colour; where and on what stay muted.
-                Text(
-                    "\(Text(state).foregroundStyle(waitsOnYou ? Theme.Palette.accent : Theme.Palette.muted))\(Text(place).foregroundStyle(Theme.Palette.muted))\(lines)"
+                ExactText(
+                    Text(
+                        "\(Text(state).foregroundStyle(waitsOnYou ? Theme.Palette.accent : Theme.Palette.muted))\(Text(place).foregroundStyle(Theme.Palette.muted))\(lines)"
+                    )
                 )
                 .font(.caption)
             }

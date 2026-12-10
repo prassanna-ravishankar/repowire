@@ -447,7 +447,7 @@ struct ErrorNote: View {
             Button("Try again", action: retry)
                 .font(.subheadline.weight(.medium))
             if let detail = error.detail {
-                Text(detail).font(Theme.Typeface.mono(.caption)).foregroundStyle(Theme.Palette.muted).textSelection(.enabled)
+                ExactText(detail).font(Theme.Typeface.mono(.caption)).foregroundStyle(Theme.Palette.muted).textSelection(.enabled)
             }
         }
         .padding(Theme.Space.m)

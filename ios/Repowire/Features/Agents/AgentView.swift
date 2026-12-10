@@ -171,7 +171,7 @@ struct AgentView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
-                    Text(model.name(peer)).font(.headline).lineLimit(1)
+                    ExactText(model.name(peer)).font(.headline).lineLimit(1)
                     HStack(spacing: Theme.Space.xs) {
                         PeerActivity(peer: peer)
                         Text(peer.activityLabel)
@@ -421,8 +421,8 @@ private struct Prompt: View {
         VStack(alignment: .leading, spacing: Theme.Space.xxs) {
             HStack(spacing: Theme.Space.xs) {
                 Image(systemName: "arrow.turn.down.right")
-                Text(from).fontWeight(.semibold)
-                if let source { Text("· \(source)") }
+                ExactText(from).fontWeight(.semibold)
+                if let source { ExactText("· \(source)") }
                 if let date = turn.date {
                     Text(date, format: .dateTime.hour().minute())
                 }
@@ -644,7 +644,7 @@ private struct CallRow: View {
                     .foregroundStyle(tool.server.map(Theme.Palette.server) ?? Theme.Palette.subtle)
                     .accessibilityHidden(true)
             }
-            Text(title)
+            ExactText(title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Theme.Palette.foreground)
         }
@@ -654,7 +654,7 @@ private struct CallRow: View {
 
     /// The MCP server a tool came from, small beside its name.
     private func serverText(_ server: String) -> some View {
-        Text(server)
+        ExactText(server)
             .font(Theme.Typeface.mono(.caption2))
             .foregroundStyle(Theme.Palette.subtle)
             .lineLimit(1)
@@ -798,20 +798,21 @@ private struct AgentInfo: View {
                 Section {
                     if let id = model.machineName(peer) {
                         let machine = model.machines.first { $0.id == id }
-                        LabeledContent("Machine", value: machine?.isHome == true ? "\(id) (home)" : id)
+                        LabeledContent("Machine") { ExactText(machine?.isHome == true ? "\(id) (home)" : id) }
                             .accessibilityIdentifier("info.machine")
                     }
                     if let path = peer.path {
-                        LabeledContent("Folder") { Text(path).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
+                        LabeledContent("Folder") { ExactText(path).font(Theme.Typeface.mono(.footnote)).textSelection(.enabled) }
                     }
                     if let circle = peer.circle {
-                        LabeledContent(
-                            "Circle", value: peer.circleShared == false ? "\(CircleGroup(circle: circle).title), local only" : circle)
+                        LabeledContent("Circle") {
+                            ExactText(peer.circleShared == false ? "\(CircleGroup(circle: circle).title), local only" : circle)
+                        }
                     }
-                    if let runtime = peer.runtimeName { LabeledContent("Runtime", value: runtime) }
-                    if let runtimeModel = peer.model { LabeledContent("Model", value: runtimeModel) }
+                    if let runtime = peer.runtimeName { LabeledContent("Runtime") { ExactText(runtime) } }
+                    if let runtimeModel = peer.model { LabeledContent("Model") { ExactText(runtimeModel) } }
                     LabeledContent("Address") {
-                        Text(peer.address ?? "@\(peer.wireName)").font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
+                        ExactText(peer.address ?? "@\(peer.wireName)").font(Theme.Typeface.mono(.footnote)).textSelection(.enabled)
                     }
                 }
                 if !grants.isEmpty {
@@ -823,7 +824,7 @@ private struct AgentInfo: View {
                                     .foregroundStyle(Theme.Palette.danger)
                                     .accessibilityIdentifier("grant.revoke.\(grant.tool)")
                             } label: {
-                                Text(grant.tool).font(Theme.Typeface.mono(.body)).accessibilityIdentifier("grant.\(grant.tool)")
+                                ExactText(grant.tool).font(Theme.Typeface.mono(.body)).accessibilityIdentifier("grant.\(grant.tool)")
                                 if let date = grant.grantedDate { Text("Since \(date.formatted(date: .omitted, time: .shortened))") }
                             }
                         }

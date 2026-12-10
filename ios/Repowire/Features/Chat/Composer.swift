@@ -147,7 +147,7 @@ struct Composer: View {
             .padding(.vertical, Theme.Space.xxs)
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: Theme.Radius.pill, style: .continuous))
             if let peer, peer.status == .offline {
-                Text("Waits until \(model.name(peer)) is back")
+                ExactText("Waits until \(model.name(peer)) is back")
                     .font(.footnote)
                     .foregroundStyle(Theme.Palette.muted)
                     .padding(.horizontal, Theme.Space.m)
@@ -303,8 +303,9 @@ private struct AttachmentStrip: View {
                 ForEach(attachments) { attachment in
                     tile(attachment)
                         .overlay(alignment: .topTrailing) {
-                            Button("Remove \(attachment.filename)", systemImage: "xmark.circle.fill") { remove(attachment) }
+                            Button("Remove", systemImage: "xmark.circle.fill") { remove(attachment) }
                                 .labelStyle(.iconOnly)
+                                .accessibilityLabel("Remove \(attachment.filename)")
                                 .font(.body)
                                 .symbolRenderingMode(.palette)
                                 .foregroundStyle(Theme.Palette.onBubble, Theme.Palette.foreground.opacity(0.7))
@@ -335,7 +336,7 @@ private struct AttachmentStrip: View {
         } else {
             VStack(spacing: Theme.Space.xxs) {
                 Image(systemName: "doc").font(.title3)
-                Text(attachment.filename).font(.caption2).lineLimit(1).truncationMode(.middle)
+                ExactText(attachment.filename).font(.caption2).lineLimit(1).truncationMode(.middle)
             }
             .foregroundStyle(Theme.Palette.muted)
             .padding(Theme.Space.xs)
