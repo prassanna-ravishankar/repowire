@@ -29,6 +29,37 @@ final class FlowTests: XCTestCase {
         app.buttons["chat.switcher"].waitToAppear()
     }
 
+    /// At the largest text size the relay URL wraps instead of scrolling out
+    /// of sight, Return moves on to the key, and the composer's placeholder
+    /// wraps whole instead of reading "Mess…" (#1180).
+    func testFieldsShowTheirWholeValueAtTheLargestSize() {
+        let size = "UICTContentSizeCategoryAccessibilityXXXL"
+        let onboarding = XCUIApplication.fixtures(onboarding: true, textSize: size)
+        onboarding.launch()
+        let relay = onboarding.element("onboarding.relay").waitToAppear()
+        relay.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.95)).tap()
+        relay.typeText(XCUIKeyboardKey.delete.rawValue.repeated(30))
+        let oneLine = relay.frame.height
+        let url = "my-own-relay.internal.example.com"
+        relay.typeText(url)
+        XCTAssertGreaterThan(relay.frame.height, oneLine * 1.8, "The URL wraps onto more lines")
+        XCTAssertEqual(relay.value as? String, url)
+        relay.typeText("\n")
+        XCTAssertEqual(relay.value as? String, url, "Return adds no newline")
+        let key = onboarding.secureTextFields["onboarding.key"]
+        XCTAssertEqual(key.value(forKey: "hasKeyboardFocus") as? Bool, true, "Return moves on to the key")
+        onboarding.terminate()
+
+        let app = XCUIApplication.fixtures(textSize: size)
+        app.launch()
+        let field = app.textViews["composer.text"].waitToAppear()
+        let empty = field.frame.height
+        field.tap()
+        field.typeText("a")
+        // "Message" wraps to two lines at this size (the agent's name is in the header).
+        XCTAssertGreaterThan(empty, field.frame.height * 1.5, "The empty field is as tall as its wrapped placeholder")
+    }
+
     func testDisconnectReturnsToOnboarding() {
         let app = XCUIApplication.fixtures()
         app.launch()
