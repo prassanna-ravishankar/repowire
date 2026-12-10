@@ -67,7 +67,7 @@ type MessagingRoutes struct {
 // a broadcast (cross-machine circles). The hub supplies it at registration;
 // nil keeps both routes local.
 type remoteMessenger interface {
-	notifyAddress(ctx context.Context, caller, address, text string, attachments []map[string]any, thread, inReplyTo string) (handled bool, id, outcome string, err error)
+	notifyAddress(ctx context.Context, caller, address, text string, attachments []map[string]any, thread, inReplyTo string) (handled bool, id, outcome, warning string, err error)
 	localAddress(to string) string
 	broadcastAcross(ctx context.Context, caller, text string) *remoteBroadcast
 }
@@ -104,12 +104,15 @@ type notifyRequest struct {
 }
 
 type notifyResponse struct {
-	OK                    bool           `json:"ok"`
-	Status                string         `json:"status"`
-	DeliveryState         string         `json:"delivery_state"`
-	Delivered             bool           `json:"delivered"`
-	Queued                bool           `json:"queued"`
-	Reason                string         `json:"reason"`
+	OK            bool   `json:"ok"`
+	Status        string `json:"status"`
+	DeliveryState string `json:"delivery_state"`
+	Delivered     bool   `json:"delivered"`
+	Queued        bool   `json:"queued"`
+	Reason        string `json:"reason"`
+	// Warning is what the sender should know about where the notify went:
+	// a note to the human kept on this machine with its attachments (#1134).
+	Warning               string         `json:"warning,omitempty"`
 	FromPeerID            *string        `json:"from_peer_id"`
 	FromPeerName          *string        `json:"from_peer_name"`
 	ToPeerID              *string        `json:"to_peer_id"`
@@ -164,9 +167,12 @@ func (mr *MessagingRoutes) handleNotify(w http.ResponseWriter, r *http.Request) 
 	// Maintenance piggy-backs on the request; never a timer.
 	mr.reg.LazyRepairAsync(context.Background())
 
+	warning := ""
 	if mr.remote != nil {
 		req.ToPeer = mr.remote.localAddress(req.ToPeer)
-		if handled, id, outcome, err := mr.remote.notifyAddress(ctx, req.FromPeer, req.ToPeer, req.Text, req.Attachments, req.CorrelationID, req.InReplyTo); handled {
+		handled, id, outcome, kept, err := mr.remote.notifyAddress(ctx, req.FromPeer, req.ToPeer, req.Text, req.Attachments, req.CorrelationID, req.InReplyTo)
+		warning = kept
+		if handled {
 			// The source traces under the cross-machine notify id.
 			if id != "" {
 				mr.trace(ctx, id, "notify", "created", "", id, "", req.FromPeer, map[string]any{"to_peer": req.ToPeer})
@@ -226,6 +232,7 @@ func (mr *MessagingRoutes) handleNotify(w http.ResponseWriter, r *http.Request) 
 		InboxItemID:           inboxItemID,
 		Surfaces:              surfaces,
 		ThreadID:              threadID,
+		Warning:               warning,
 	})
 }
 

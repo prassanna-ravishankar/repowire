@@ -162,6 +162,31 @@ func attachmentLabel(a map[string]any) string {
 	return "attachment"
 }
 
+// attachmentsStay says why a note to the human with these attachments
+// cannot go home and stays on this machine, or "" when it can go: home must
+// take attachments, and each file must be one this machine can ship (an
+// upload in its store). Before #1134 every such note stayed here.
+func (h *Hub) attachmentsStay(ctx context.Context, home string, attachments []map[string]any) string {
+	if len(attachments) == 0 {
+		return ""
+	}
+	if ok, err := h.remoteHas(ctx, home, RemoteAttachmentsCapability); err != nil {
+		return "home " + home + " could not be asked whether it takes attachments (" + err.Error() + ")"
+	} else if !ok {
+		return "home " + home + " runs an older version that cannot receive attachments"
+	}
+	store, err := h.attachmentBindingStore(false)
+	for _, a := range attachments {
+		if err != nil || store == nil {
+			return "attachment " + attachmentLabel(a) + " is not in this machine's attachment store"
+		}
+		if _, err := store.record(attachmentInstance(a)); err != nil {
+			return "attachment " + attachmentLabel(a) + " is not in this machine's attachment store"
+		}
+	}
+	return ""
+}
+
 // shipAttachments uploads a send's attachments to the target machine before
 // the send, all or nothing: the first that cannot be read here or does not
 // reach the target refuses the send, naming the file and why, and no ask or

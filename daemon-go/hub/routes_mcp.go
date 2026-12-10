@@ -441,7 +441,12 @@ func (h *Hub) mcpNotifyPeer(ctx context.Context, delivery *service.PeerDelivery,
 	if sent.remote {
 		return textResult(fmt.Sprintf("%s delivery_state=%s", sent.DeliveryID, sent.State)), nil
 	}
-	return textResult(notifyToolResult(sent.DeliveryID, result, args.CorrelationID)), nil
+	out := notifyToolResult(sent.DeliveryID, result, args.CorrelationID)
+	if sent.Note != "" {
+		// As the mail verbs report it (mailLine).
+		out += " note: " + sent.Note
+	}
+	return textResult(out), nil
 }
 
 // notifyOne sends one notify, to a peer here, on another machine, or the
@@ -461,7 +466,8 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 	if delivery == nil {
 		return MailDelivery{}, service.NotifyResult{}, fmt.Errorf("notify_peer is not wired (no delivery service configured)")
 	}
-	if handled, id, state, err := h.notifyAddress(ctx, fromPeer, args.PeerName, args.Message, args.Attachments, args.CorrelationID, args.InReplyTo); handled {
+	handled, id, state, kept, err := h.notifyAddress(ctx, fromPeer, args.PeerName, args.Message, args.Attachments, args.CorrelationID, args.InReplyTo)
+	if handled {
 		if err != nil {
 			return MailDelivery{}, service.NotifyResult{}, err
 		}
@@ -478,7 +484,6 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 	}
 	var result service.NotifyResult
 	var deliveryID string
-	var err error
 	if h.messaging != nil {
 		// Same traced path as HTTP /notify, so an MCP notify leaves a ledger
 		// trail (it used to leave none).
@@ -498,6 +503,9 @@ func (h *Hub) notifyOne(ctx context.Context, delivery *service.PeerDelivery, arg
 	}
 	if result.Inbox != nil {
 		sent.InboxItem = result.Inbox.ItemID
+	}
+	if kept != "" {
+		sent.Note = kept
 	}
 	return sent, result, nil
 }
